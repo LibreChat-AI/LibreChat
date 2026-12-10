@@ -608,6 +608,8 @@ export namespace Agents {
     /** Stable identifier used in approval URLs */
     actionId: string;
     streamId: string;
+    /** Agent that owns this pause, safe to echo in a resume request. */
+    resumeAgentId?: string;
     conversationId?: string;
     /** Stable per-turn identifier (LangGraph checkpoint_ns) when available */
     runId?: string;

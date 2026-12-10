@@ -17,6 +17,11 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  # A newer push to the pull request cancels this run; every other event gets a group per commit.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
 jobs:
   host:
     runs-on: ubuntu-latest

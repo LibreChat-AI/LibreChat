@@ -1,8 +1,56 @@
-import { createContext, useContext, useMemo, useRef } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { apiBaseUrl, codeOutputDownload } from 'librechat-data-provider';
 import type { TAttachment, TFile, TMessage } from 'librechat-data-provider';
 import type { Context, ReactNode } from 'react';
 import type { ConversationFilesIndex } from '../../core/media';
 import { buildConversationFilesIndex } from '../../core/media';
+
+export const MediaBaseContext: Context<string | undefined> = createContext<string | undefined>(
+  undefined,
+);
+
+export function useMediaBase(): string {
+  return useContext(MediaBaseContext) ?? apiBaseUrl();
+}
+
+type LoadImage = (path: string, signal?: AbortSignal) => Promise<Blob>;
+export const ProtectedImageContext: Context<LoadImage | null> = createContext<LoadImage | null>(
+  null,
+);
+
+export function useProtectedImage(src: string | undefined): {
+  url: string | undefined;
+  failed: boolean;
+} {
+  const load = useContext(ProtectedImageContext);
+  const base = useMediaBase();
+  const path = load && src?.startsWith(`${base}/`) ? src.slice(base.length) : undefined;
+  const target = path && codeOutputDownload(path, base) === src ? path : undefined;
+  const [image, setImage] = useState<{ target: string; url?: string; failed: boolean }>();
+  useEffect(() => {
+    if (!load || !target) return;
+    const controller = new AbortController();
+    let url: string | undefined;
+    void load(target, controller.signal).then(
+      (blob) => {
+        if (controller.signal.aborted) return;
+        url = URL.createObjectURL(blob);
+        setImage({ target, url, failed: false });
+      },
+      () => {
+        if (!controller.signal.aborted) setImage({ target, failed: true });
+      },
+    );
+    return () => {
+      controller.abort();
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [load, target]);
+  if (!target) return { url: src, failed: false };
+  return image?.target === target
+    ? { url: image.url, failed: image.failed }
+    : { url: undefined, failed: false };
+}
 
 export type MediaSources = {
   /**

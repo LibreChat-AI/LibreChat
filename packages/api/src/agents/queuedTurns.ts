@@ -1259,7 +1259,7 @@ function createAgentQueuedTurnScheduler({
       },
     );
     return task;
-  });
+  }, 'queue');
   const recover = async (): Promise<number> => (await recoverPass()).repaired;
 
   return {
@@ -1289,7 +1289,7 @@ function createAgentQueuedTurnScheduler({
           scan: async () => (await recoverPass()).idle,
           onError: withDetachedTelemetry((error: unknown) => {
             logger.warn('[agentQueuedTurns] Delivery recovery pass failed', error);
-          }),
+          }, 'queue'),
         });
         await runAsSystem(() => methods.ensureAgentQueuedTurnIndexes());
         if (!stopped) {

@@ -57,7 +57,9 @@ export function Parity({ backend }: { backend: ChatBackend }) {
     setId('');
     setMessages([]);
     try {
-      const rows = await backend.loadMessages(conversationId, request.signal);
+      const rows = await backend.loadMessages(conversationId, request.signal, {
+        toolPreviews: true,
+      });
       if (request.signal.aborted) return;
       setMessages(rows);
       setId(conversationId);

@@ -851,6 +851,7 @@ const PROVIDER_DRAIN_LUA =
   SCHEDULE_MCP_RECEIPT_LUA +
   'if redis.call("HGET", KEYS[1], "createdAt") ~= ARGV[1] then return 0 end ' +
   'if redis.call("HGET", KEYS[1], "providerExecutionId") ~= ARGV[2] then return 0 end ' +
+  'if redis.call("HGET", KEYS[1], "providerLeaseRevoked") == ARGV[2] then return 0 end ' +
   'if ARGV[5] and ARGV[5] ~= "" then ' +
   'local status = redis.call("HGET", KEYS[1], "status") ' +
   'if redis.call("HEXISTS", KEYS[1], "fixedScheduleToken") ~= 1 or redis.call("HGET", KEYS[1], "providerExecutionStartedId") ~= ARGV[2] then return 0 end ' +

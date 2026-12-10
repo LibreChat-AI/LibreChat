@@ -1,6 +1,6 @@
 import winston from 'winston';
 import { OpenTelemetryTransportV3 } from '@opentelemetry/winston-transport';
-import { logger, baseLogFormat, jsonTruncateFormat } from '@librechat/data-schemas';
+import { logger, DETACHED_LOG, baseLogFormat, jsonTruncateFormat } from '@librechat/data-schemas';
 import type { TelemetryConfig } from './config';
 import { CONFIG_DIGEST_ATTRIBUTE, getConfigDigest } from './digest';
 import { emitTelemetryWarning } from './warnings';
@@ -13,6 +13,7 @@ let activeTransport: OpenTelemetryTransportV3 | undefined;
  * of the record, so file and console output keep their shape.
  */
 const configDigestFormat = winston.format((info) => {
+  if (Object.getOwnPropertyDescriptor(info, DETACHED_LOG)?.value === true) return info;
   const digest = getConfigDigest();
   if (digest) {
     info[CONFIG_DIGEST_ATTRIBUTE] = digest;

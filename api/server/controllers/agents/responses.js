@@ -1566,7 +1566,9 @@ const executeResponse = async (envelope, { req, res }) => {
  */
 const createResponse = async (req, res) => {
   const receivedAt = Date.now();
-  const validation = validateResponseRequest(req.body);
+  const validation = validateResponseRequest(req.body, {
+    toolSchemaLimits: req.config?.endpoints?.[EModelEndpoint.agents]?.responsesToolSchemaLimits,
+  });
   if (isValidationFailure(validation)) {
     return sendResponsesErrorResponse(res, 400, validation.error);
   }

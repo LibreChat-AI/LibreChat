@@ -1,5 +1,13 @@
 import { v4 } from 'uuid';
-import { PermissionBits } from 'librechat-data-provider';
+import {
+  PermissionBits,
+  codeOutputDownload,
+  chatResume,
+  fileDownload,
+  messageToolCallPart,
+  TOOL_CALL_PREVIEWS_PARAM,
+  TOOL_CALL_PREVIEWS_VERSION,
+} from 'librechat-data-provider';
 import type {
   AgentListResponse,
   ConversationListResponse,
@@ -7,6 +15,8 @@ import type {
   TPayload,
   TModelsConfig,
   TStartupConfig,
+  ToolCallPartParams,
+  ToolCallPartResponse,
 } from 'librechat-data-provider';
 import type { ChatAbortResult, ChatStreamStatus, ChatTransport } from '../types';
 import { createGenerationTransport } from './generation';
@@ -27,7 +37,14 @@ export type ChatBackend = ChatTransport & {
   listAgents(cursor?: string, signal?: AbortSignal): Promise<AgentListResponse>;
   getStartupConfig(signal?: AbortSignal): Promise<Pick<TStartupConfig, 'interface'>>;
   listModels(endpoint?: string, signal?: AbortSignal): Promise<TModelsConfig>;
-  loadMessages(conversationId: string, signal?: AbortSignal): Promise<TMessage[]>;
+  downloadCodeOutput?(target: string, signal?: AbortSignal): Promise<Blob>;
+  downloadFile?(owner: string, fileId: string, signal?: AbortSignal): Promise<Blob>;
+  loadMessages(
+    conversationId: string,
+    signal?: AbortSignal,
+    options?: { toolPreviews?: boolean },
+  ): Promise<TMessage[]>;
+  getToolCallPart?(params: ToolCallPartParams, signal?: AbortSignal): Promise<ToolCallPartResponse>;
 };
 
 export function createChatBackend({
@@ -64,6 +81,17 @@ export function createChatBackend({
     }
     return response.json().catch(normalize);
   }
+  async function download(url: string, signal?: AbortSignal): Promise<Blob> {
+    const fields = new Headers(headers());
+    fields.set('Accept', 'application/octet-stream');
+    const response = await fetch(url, {
+      headers: fields,
+      signal,
+      redirect: 'error',
+    });
+    if (!response.ok) throw new Error('File download failed');
+    return response.blob();
+  }
   const transport = createGenerationTransport({
     baseUrl: base,
     wire: () => createSSETransport({ headers }),
@@ -80,6 +108,7 @@ export function createChatBackend({
   });
   return {
     ...transport,
+    resume: (payload) => request(chatResume(base), payload),
     sendMessages(request) {
       const { payload } = request;
       const keyed = payload.clientRequestId ? payload : { ...payload, clientRequestId: v4() };
@@ -103,9 +132,23 @@ export function createChatBackend({
       const query = endpoint == null ? '' : `?${new URLSearchParams({ endpoint })}`;
       return request(`${base}/api/models${query}`, undefined, signal);
     },
-    loadMessages(conversationId, signal) {
+    async downloadFile(owner, id, signal) {
+      return download(fileDownload(owner, id, base), signal);
+    },
+    async downloadCodeOutput(target, signal) {
+      const url = codeOutputDownload(target, base);
+      if (!url) throw new Error('Invalid code output download path');
+      return download(url, signal);
+    },
+    getToolCallPart(params, signal) {
+      return request(messageToolCallPart(params, base), undefined, signal);
+    },
+    loadMessages(conversationId, signal, options) {
+      const query = options?.toolPreviews
+        ? `?${TOOL_CALL_PREVIEWS_PARAM}=${TOOL_CALL_PREVIEWS_VERSION}`
+        : '';
       return request(
-        `${base}/api/messages/${encodeURIComponent(conversationId)}`,
+        `${base}/api/messages/${encodeURIComponent(conversationId)}${query}`,
         undefined,
         signal,
       );

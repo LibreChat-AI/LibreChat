@@ -205,6 +205,7 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'telemetry.productTracking': 'operator',
   clientLimits: 'operator',
   'fileConfig.pdfPageCount': 'operator',
+  'endpoints.agents.responsesToolSchemaLimits': 'operator',
   rateLimits: 'operator',
   twoFactor: 'operator',
   cloudfront: 'operator',
@@ -222,6 +223,8 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'registration.openidDiscovery': 'startup',
   'registration.bootstrap': 'operator',
   'registration.oauthStateTtlMs': 'startup',
+  'server.readiness.checks.redis': 'startup',
+  'server.readiness.checks.oidc': 'startup',
   'registration.samlPendingRequests': 'startup',
   'endpoints.agents.sessionReadBudgets': 'operator',
   'endpoints.agents.subagentActivity': 'startup',
@@ -1076,7 +1079,8 @@ export const baseEndpointSchema = z.object({
   /**
    * Send a deterministic `prompt_cache_key` derived from the agent's stable prefix (instructions,
    * tools, delegation and handoff tools, output format, API mode) on first-party OpenAI and Azure
-   * OpenAI. Ignored elsewhere: a gateway or custom endpoint shares the request shape but not the
+   * OpenAI, and on xAI's own host (`api.x.ai`, Chat Completions) for a custom endpoint. Ignored
+   * elsewhere: a gateway, OpenRouter or other custom endpoint shares the request shape but not the
    * caching contract. Disabled unless set to `true`.
    */
   promptCacheKey: z.boolean().optional(),
@@ -2172,6 +2176,13 @@ export const agentBuilderConfigSchema = z
 
 export type TAgentBuilderConfig = z.infer<typeof agentBuilderConfigSchema>;
 
+/** Deployment ceilings keep recursive parsing and hashing bounded even when tuned. */
+export const responsesToolSchemaLimitsSchema = z.object({
+  maxValues: z.number().int().min(1).max(100_000).default(50_000),
+  maxDepth: z.number().int().min(1).max(96).default(64),
+});
+export type ResponsesToolSchemaLimits = z.infer<typeof responsesToolSchemaLimitsSchema>;
+
 export const agentsEndpointSchema = baseEndpointSchema
   .omit({ baseURL: true })
   .merge(
@@ -2327,6 +2338,8 @@ export const agentsEndpointSchema = baseEndpointSchema
           }),
         ])
         .default(DEFAULT_REDIS_GENERATION_LEASE),
+      /** Aggregate parameter schema size and maximum nesting for Responses function tools. */
+      responsesToolSchemaLimits: responsesToolSchemaLimitsSchema.optional(),
       /** Graph steps an agent run may take; a run with fewer than 1 cannot take a step. */
       recursionLimit: z.number().int().min(1).optional(),
       disableBuilder: z.boolean().optional().default(false),
@@ -2455,7 +2468,8 @@ export const agentsEndpointSchema = baseEndpointSchema
       subagentSelfNesting: z.boolean().optional().default(true),
       /** Let signed-in tenant owners inspect persisted agent sessions from chat. */
       sessionReads: z.boolean().optional().default(false),
-      sessionSend: z.boolean().optional().default(true),
+      /** Opt in to owner-approved delivery between saved agent chats. */
+      sessionSend: z.boolean().optional().default(false),
       sessionStart: z.boolean().optional().default(true),
       /** Operator budgets for enabled reads; omission preserves the built-in limits. */
       sessionReadBudgets: sessionReadBudgetsSchema.optional(),
@@ -5842,6 +5856,24 @@ export const persistenceConfigSchema = z
 export const DEFAULT_CONFIG_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 export const DEFAULT_CONFIG_CACHE_MAX_ENTRIES = 1000;
 
+export const serverReadinessChecksSchema = z
+  .object({
+    redis: z.boolean().default(true),
+    oidc: z.boolean().default(false),
+  })
+  .strict();
+
+const serverConfigSchema = z
+  .object({
+    readiness: z
+      .object({ checks: serverReadinessChecksSchema.default({ redis: true, oidc: false }) })
+      .strict()
+      .default({ checks: { redis: true, oidc: false } }),
+  })
+  .strict()
+  .default({ readiness: { checks: { redis: true, oidc: false } } });
+
+export type TServerReadinessChecks = z.infer<typeof serverReadinessChecksSchema>;
 const localCacheLimits = z
   .object({
     maxBytes: z
@@ -5920,8 +5952,13 @@ export const meiliRetentionSchema = z
 
 export const configSchema = z.object({
   sessionHandoff: z.boolean().default(false),
+  protectedSearch: z
+    .object({ enabled: z.boolean().default(false) })
+    .strict()
+    .optional(),
   persistence: persistenceConfigSchema,
   version: z.string(),
+  server: serverConfigSchema,
   telemetry: telemetrySchema.optional(),
   clientLimits: clientLimitsSchema.optional(),
   twoFactor: z

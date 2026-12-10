@@ -12,6 +12,8 @@ export * from './schema';
 export * from './utils';
 export * from './roles/changes';
 export { createModels } from './models';
+export { createSearchSourceStorage } from './methods/searchSource';
+export type { SearchSourceRow, SearchSourceStorage } from './methods/searchSource';
 export {
   createGenerationFenceStorage,
   withGenerationWrites,
@@ -24,6 +26,9 @@ export { startPlaygroundRepair } from './methods/playgroundRepair';
 export { playgroundHistory, PlaygroundHistoryBusy } from './methods/playgroundHistory';
 export type { PlaygroundHistory } from './methods/playgroundHistory';
 export * from './methods/discord/flow';
+export { createDiscordProofStorage } from './methods/discord/proof';
+export type { DiscordProofStorage, StartDiscordProof } from './methods/discord/proof';
+export type { DiscordProofView } from './models/discord/proof';
 export { createDiscordInboxStorage } from './methods/discord/inbox';
 export type { DiscordInboxSubmission } from './methods/discord/inbox';
 export * from './methods/discord/effects';
@@ -256,7 +261,12 @@ export {
 } from './types/admin';
 export { GENESIS_HASH, PLATFORM_CHAIN_KEY } from './schema/auditLog';
 export type { AgentChannelRecord } from './models/channel';
-export { getProtectedTelemetryScope, withProtectedTelemetryScope } from './config/protectedLogs';
+export {
+  DETACHED_LOG,
+  getProtectedTelemetryScope,
+  withProtectedTelemetryScope,
+} from './config/protectedLogs';
+export type { DetachedLogSource } from './config/protectedLogs';
 export { default as logger, baseLogFormat } from './config/winston';
 export { default as meiliLogger } from './config/meiliLogger';
 export { jsonTruncateFormat, redactMessage } from './config/parsers';
@@ -313,6 +323,7 @@ export {
 } from './checkpoints/limits';
 export * from './postgres/backend';
 export * from './postgres/pool';
+export * from './postgres/search';
 export * from './postgres/migrations';
 export * from './postgres/favorite';
 export * from './postgres/import';

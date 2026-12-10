@@ -140,9 +140,9 @@ const withToolCallIdentity = (
   return query === '' ? path : `${path}?${query}`;
 };
 
-export const messageToolCallPart = (params: q.ToolCallPartParams) =>
+export const messageToolCallPart = (params: q.ToolCallPartParams, baseUrl = BASE_URL) =>
   withToolCallIdentity(
-    `${messagesRoot}/${encodeURIComponent(params.conversationId)}/${encodeURIComponent(params.messageId)}/parts/${params.partIndex}`,
+    `${baseUrl}/api/messages/${encodeURIComponent(params.conversationId)}/${encodeURIComponent(params.messageId)}/parts/${params.partIndex}`,
     params,
   );
 
@@ -450,7 +450,7 @@ export const agents = ({ path = '', options }: { path?: string; options?: object
   return url;
 };
 
-export const chatResume = () => `${BASE_URL}/api/agents/chat/resume`;
+export const chatResume = (base = BASE_URL) => `${base}/api/agents/chat/resume`;
 export const fixedScheduleStream = (conversationId: string) =>
   `${BASE_URL}/api/agents/chat/fixed/stream/${encodeURIComponent(conversationId)}`;
 
@@ -492,8 +492,18 @@ export const restoreTrashedFiles = () => `${fileTrash()}/actions/restore`;
 export const restoreFile = (id: string) => `${trashedFile(id)}/restore`;
 export const fileUpload = () => `${BASE_URL}/api/files`;
 export const fileDelete = () => `${BASE_URL}/api/files`;
-export const fileDownload = (userId: string, fileId: string) =>
-  `${BASE_URL}/api/files/download/${userId}/${fileId}`;
+/** Resolve only server-authored, backend-relative code output download routes. */
+export function codeOutputDownload(target: string, base: string): string | undefined {
+  const prefix = new URL(base || '/', 'https://relative.invalid').pathname.replace(/\/+$/, '');
+  const path = prefix && target.startsWith(`${prefix}/`) ? target.slice(prefix.length) : target;
+  if (!/^\/api\/files\/code\/download\/[\w-]{21}\/[\w-]{21}(?:\?[^#\s]*)?$/.test(path)) {
+    return undefined;
+  }
+  return `${base}${path}`;
+}
+
+export const fileDownload = (userId: string, fileId: string, base = BASE_URL) =>
+  `${base}/api/files/download/${encodeURIComponent(userId)}/${encodeURIComponent(fileId)}`;
 /* Deferred-preview lifecycle endpoint. Returns
  * `{ status, text?, textFormat?, previewError? }` so the frontend can
  * poll while background HTML extraction is in flight. See PR #12957. */

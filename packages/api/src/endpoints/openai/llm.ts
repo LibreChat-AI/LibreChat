@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { Providers, isOpenAILike } from '@librechat/agents';
 import {
+  ProviderId,
   EModelEndpoint,
   ReasoningEffort,
   ReasoningParameterFormat,
@@ -32,6 +33,7 @@ import {
   PROMPT_CACHE_RETENTION_LEVER,
   isPromptCacheLeverDropped,
 } from './promptCache';
+import { providerFromBaseURL } from '~/endpoints/custom/providers';
 import { isEnabled } from '~/utils/common';
 
 type OpenAILLMConfig = Omit<Partial<t.OAIClientOptions>, 'verbosity'> &
@@ -1311,6 +1313,10 @@ export function getOpenAILLMConfig({
     endpoint === EModelEndpoint.azureOpenAI &&
     isCanonicalAzureBaseURL(baseURL, azure);
   const firstPartyEndpoint = firstPartyOpenAI || firstPartyAzure;
+  /** xAI's own host honors the body `prompt_cache_key`; a proxy or gateway in front of it does not. */
+  const firstPartyXAI =
+    !useOpenRouter && providerFromBaseURL(baseURL ?? undefined) === ProviderId.xai;
+  const promptCacheKeyHost = firstPartyEndpoint || firstPartyXAI;
   const firstPartyResponsesModel =
     (firstPartyEndpoint && prefersResponsesApiByModel(llmConfig.model)) || cyber;
   if (
@@ -1361,7 +1367,7 @@ export function getOpenAILLMConfig({
   const takesEffort = reasoningEfforts != null || takesReasoningEffort(llmConfig.model);
 
   /**
-   * Prompt caching, first-party OpenAI and Azure only: a gateway or custom endpoint shares the
+   * Prompt caching, first-party OpenAI and Azure (and, for the key alone, api.x.ai): a gateway or custom endpoint shares the
    * request shape but not the caching contract, so it keeps whatever it is configured with.
    *
    * `getOpenAILLMConfig` decides whether a synthesized key is allowed, not what it is: the key
@@ -1377,7 +1383,7 @@ export function getOpenAILLMConfig({
   /** Moved onto the constructor field so LangChain's own `promptCacheKey` write cannot erase it. */
   /** A whole-`modelKwargs` drop discards the raw controls too, so they are not promoted past it. */
   const kwargsDropped = dropParams?.includes('modelKwargs') === true;
-  if (firstPartyEndpoint && !kwargsDropped && typeof modelKwargs.prompt_cache_key === 'string') {
+  if (promptCacheKeyHost && !kwargsDropped && typeof modelKwargs.prompt_cache_key === 'string') {
     llmConfig.promptCacheKey = modelKwargs.prompt_cache_key;
     delete modelKwargs.prompt_cache_key;
   }
@@ -1386,7 +1392,7 @@ export function getOpenAILLMConfig({
     typeof modelKwargs.promptCacheScope === 'string' ? modelKwargs.promptCacheScope : undefined;
   delete modelKwargs.promptCacheScope;
   if (
-    firstPartyEndpoint &&
+    promptCacheKeyHost &&
     promptCacheKeyEnabled === true &&
     !promptCacheKeyPinned &&
     !promptCacheKeyDropped

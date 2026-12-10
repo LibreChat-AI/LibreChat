@@ -126,8 +126,8 @@ export function sessionWritePolicyAllows(
   return (
     config != null &&
     (name === SEND_MESSAGE
-      ? config.endpoints?.agents?.sessionSend
-      : config.endpoints?.agents?.sessionStart) !== false &&
+      ? config.endpoints?.agents?.sessionSend === true
+      : config.endpoints?.agents?.sessionStart !== false) &&
     (config.endpoints?.agents?.capabilities ?? defaultAgentCapabilities).includes(
       AgentCapabilities.tools,
     ) &&

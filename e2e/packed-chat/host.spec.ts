@@ -661,3 +661,297 @@ test('rechecks status when a replacement leaves no saved conversation', async ({
   await expect.poll(() => probes, { timeout: 15_000 }).toBe(2);
   await expect(page.getByRole('alert')).toHaveCount(0);
 });
+
+test('hydrates a stored tool result through the packed root', async ({ page }) => {
+  const tool = {
+    id: 'stored-tool',
+    name: 'lookup_records',
+    args: '{}',
+    output: 'Preview only',
+    outputTruncated: true,
+    runStepStatus: 'completed',
+  };
+  await page.route('**/deployment/api/messages/fixture-parity?toolPreviews=1', (route) =>
+    route.fulfill({
+      json: [
+        {
+          conversationId: 'fixture-parity',
+          messageId: 'stored-message',
+          isCreatedByUser: false,
+          content: [
+            { type: 'tool_call', tool_call: tool },
+            {
+              type: 'activity_label',
+              activity_label: 'Checked stored records',
+              activity_label_type: 'phase',
+              activity_start_index: 0,
+              activity_count: 1,
+              pending: false,
+            },
+          ],
+        },
+      ],
+    }),
+  );
+  let requests = 0;
+  await page.route(
+    '**/deployment/api/messages/fixture-parity/stored-message/parts/0?*',
+    (route) => {
+      requests++;
+      expect(route.request().headers().authorization).toBe('Bearer fixture-token');
+      expect(route.request().headers()['x-tenant']).toBe('fixture-tenant');
+      expect(new URL(route.request().url()).searchParams.get('toolCallId')).toBe('stored-tool');
+      return route.fulfill({
+        json: {
+          conversationId: 'fixture-parity',
+          messageId: 'stored-message',
+          partIndex: 0,
+          tool_call: { ...tool, output: 'Complete stored tool result', outputTruncated: false },
+        },
+      });
+    },
+  );
+  await page.goto('/?theme=parity');
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  await page.getByRole('button', { name: 'Charger davantage' }).click();
+  await page.getByRole('button', { name: 'Fixture history' }).click();
+  const result = page.getByText('Complete stored tool result', { exact: true });
+  const phase = page.getByRole('button', { name: 'Checked stored records' });
+  await expect(phase).toHaveAttribute('aria-expanded', 'false');
+  expect(requests).toBe(0);
+  await phase.click();
+  await expect(result).toBeVisible();
+  await phase.click();
+  await expect(result).toHaveCount(0);
+  await phase.click();
+  await expect(result).toBeVisible();
+  expect(requests).toBe(1);
+});
+
+async function resetPanel(page: Page) {
+  const response = await page.request.post('/deployment/api/fixture/reset', {
+    headers: {
+      Authorization: 'Bearer fixture-token',
+      'X-Tenant': 'fixture-tenant',
+      'X-LibreChat-Generation-Protocol': '2',
+    },
+    data: {},
+  });
+  expect(response.ok()).toBe(true);
+}
+
+test('runs the whole packed panel without host-owned chat orchestration', async ({ page }) => {
+  await resetPanel(page);
+  await page.route('**/deployment/api/files/download/fixture-owner/fixture-csv', (route) => {
+    expect(route.request().headers().authorization).toBe('Bearer fixture-token');
+    expect(route.request().headers()['x-tenant']).toBe('fixture-tenant');
+    return route.fulfill({ contentType: 'text/csv', body: 'name\nfixture\n' });
+  });
+  await page.route('**/deployment/api/files/code/download/**', (route) => {
+    expect(route.request().headers().authorization).toBe('Bearer fixture-token');
+    expect(new URL(route.request().url()).searchParams.get('execution_profile')).toBe('stateful');
+    return route.fulfill({ contentType: 'text/csv', body: 'name\nfixture\n' });
+  });
+  await page.route('**/deployment/images/chart.png', (route) =>
+    route.fulfill({
+      contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"/>',
+    }),
+  );
+  await page.goto('/?theme=panel');
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  await expect(page.locator('.librechat')).toHaveAttribute('data-theme', 'clickhouse');
+  await page.getByRole('button', { name: 'Charger davantage' }).click();
+  await page.getByRole('button', { name: 'Fixture history' }).click();
+  await expect(page.getByText('Stored reply')).toBeVisible();
+  const thumbnail = page.getByRole('button', { name: 'View chart.png in dialog' });
+  await expect(thumbnail).toHaveCount(1);
+  await expect(thumbnail.locator('img')).toHaveAttribute(
+    'src',
+    /\/deployment\/images\/chart\.png$/,
+  );
+  await page.route('**/deployment/api/files/download/fixture-owner/fixture-document', (route) => {
+    expect(route.request().headers().authorization).toBe('Bearer fixture-token');
+    return route.fulfill({ contentType: 'text/plain', body: 'stored notes' });
+  });
+  const notes = page.waitForEvent('download');
+  await page.getByRole('button', { name: /notes\.txt/ }).click();
+  expect((await notes).suggestedFilename()).toBe('notes.txt');
+  await page
+    .getByRole('combobox', { name: 'Sélectionner un agent' })
+    .selectOption('fixture-second');
+  const field = page.getByRole('textbox', { name: 'Saisie du message' });
+  await field.fill('Send parity');
+  await field.press('Enter');
+  await expect(page.getByText('Streaming fixture reply')).toBeVisible();
+  await expect(
+    page
+      .getByText(/(?:Préparation de|Appel de|Running) lookup_records/)
+      .filter({ visible: true })
+      .first(),
+  ).toBeVisible();
+  const live = page.waitForEvent('download');
+  await page.getByRole('link', { name: 'Download live CSV' }).click();
+  expect((await live).suggestedFilename()).toBe('live.csv');
+  const finish = await page.request.post('/deployment/api/fixture/finish', {
+    headers: {
+      Authorization: 'Bearer fixture-token',
+      'X-Tenant': 'fixture-tenant',
+      'X-LibreChat-Generation-Protocol': '2',
+    },
+    data: {},
+  });
+  expect(finish.ok()).toBe(true);
+  await expect(page.getByText('Reloaded final reply')).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Host card' })).toHaveText('Summary resource');
+  await expect(field).toHaveValue('');
+  await page.getByRole('button', { name: 'Afficher 2 fichiers' }).click();
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: /result\.csv/ }).click();
+  expect((await download).suggestedFilename()).toBe('result.csv');
+  const fallback = page.waitForEvent('download');
+  await page.getByRole('button', { name: /fallback\.csv/ }).click();
+  expect((await fallback).suggestedFilename()).toBe('fallback.csv');
+});
+
+test('recovers a new panel conversation when its first stream cannot open', async ({ page }) => {
+  const id = 'acknowledged-chat';
+  const base = '**/deployment/api/agents/chat';
+  await page.route(`${base}/agents`, (route) => {
+    expect(route.request().postDataJSON()).toMatchObject({ text: 'Start a new chat' });
+    return route.fulfill({
+      json: { conversationId: id, streamId: id, generationCreatedAt: 3000 },
+    });
+  });
+  await page.route(`${base}/stream/${id}?*`, (route) => route.fulfill({ status: 502 }));
+  await page.route(`${base}/status/${id}`, (route) => route.fulfill({ json: { active: false } }));
+  await page.route(`**/deployment/api/messages/${id}`, (route) =>
+    route.fulfill({
+      json: [
+        {
+          conversationId: id,
+          messageId: 'saved-first-reply',
+          isCreatedByUser: false,
+          content: [{ type: 'text', text: 'Saved first reply' }],
+        },
+      ],
+    }),
+  );
+  await page.goto('/?theme=panel');
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  await page
+    .getByRole('combobox', { name: 'Sélectionner un agent' })
+    .selectOption('fixture-second');
+  const field = page.getByRole('textbox', { name: 'Saisie du message' });
+  await field.fill('Start a new chat');
+  await expect(page.getByTestId('composer-send-button')).toBeEnabled();
+  await field.press('Enter');
+  await page.getByRole('button', { name: 'Réessayer' }).click();
+  await expect(page.getByText('Saved first reply')).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+for (const pause of ['ask', 'approval']) {
+  test(`resumes the packed panel after ${pause}`, async ({ page }) => {
+    await resetPanel(page);
+    if (pause === 'approval') {
+      await page.route(
+        '**/deployment/api/agents/chat/resume',
+        (route) => route.fulfill({ status: 503 }),
+        {
+          times: 1,
+        },
+      );
+    }
+    await page.goto(`/?theme=panel&pause=${pause}`);
+    await page.getByRole('button', { name: 'Mount chat' }).click();
+    await page.getByRole('button', { name: 'Charger davantage' }).click();
+    await page.getByRole('button', { name: 'Fixture history' }).click();
+    await page
+      .getByRole('combobox', { name: 'Sélectionner un agent' })
+      .selectOption('fixture-second');
+    const field = page.getByRole('textbox', { name: 'Saisie du message' });
+    await field.fill('Send parity');
+    const start = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === '/deployment/api/agents/chat/agents' &&
+        response.request().method() === 'POST',
+    );
+    await expect(page.getByTestId('composer-send-button')).toBeEnabled();
+    await field.press('Enter');
+    expect((await start).ok()).toBe(true);
+    if (pause === 'ask') {
+      await page.getByRole('button', { name: /Staging/ }).click();
+    } else {
+      await page.getByRole('button', { name: 'Approuver', exact: true }).click();
+      await page
+        .getByRole('combobox', { name: 'Sélectionner un agent' })
+        .selectOption('fixture-agent');
+      const submit = page.getByRole('button', { name: 'Soumettre', exact: true });
+      await submit.click();
+      await expect(
+        page.getByText(
+          'Une erreur s’est produite lors de l’envoi de votre décision. Veuillez réessayer.',
+        ),
+      ).toBeVisible();
+      await expect(page.getByTestId('composer-send-button')).toBeDisabled();
+      await submit.click();
+    }
+    await expect(page.getByText('Reloaded final reply')).toBeVisible();
+    await field.fill('Follow up');
+    await expect(page.getByTestId('composer-send-button')).toBeEnabled();
+  });
+}
+
+test('renders a deployment-prefixed Markdown image from the panel backend origin', async ({
+  page,
+}) => {
+  const backend = 'https://backend.example/deployment';
+  const image = `/deployment/api/files/code/download/${'s'.repeat(21)}/${'f'.repeat(21)}`;
+  await page.route(`${backend}/**`, (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const headers = {
+      'access-control-allow-origin': '*',
+      'access-control-allow-headers': 'authorization,x-tenant,x-librechat-generation-protocol',
+    };
+    if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
+    if (path === image) {
+      expect(route.request().headers().authorization).toBe('Bearer fixture-token');
+      return route.fulfill({
+        headers,
+        contentType: 'image/svg+xml',
+        body: '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"/>',
+      });
+    }
+    if (path.endsWith('/convos')) {
+      return route.fulfill({
+        headers,
+        json: {
+          conversations: [{ conversationId: 'media-chat', title: 'Media chat' }],
+          nextCursor: null,
+        },
+      });
+    }
+    if (path.endsWith('/messages/media-chat')) {
+      return route.fulfill({
+        headers,
+        json: [
+          {
+            conversationId: 'media-chat',
+            messageId: 'media-reply',
+            isCreatedByUser: false,
+            content: [{ type: 'text', text: `![Backend chart](${image})` }],
+          },
+        ],
+      });
+    }
+    return route.fulfill({
+      headers,
+      json: path.endsWith('/agents') ? { data: [], has_more: false } : { active: false },
+    });
+  });
+  await page.goto('/?theme=panel&crossOrigin');
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  await page.getByRole('button', { name: 'Media chat' }).click();
+  await expect(page.getByRole('img', { name: 'Backend chart' })).toHaveAttribute('src', /^blob:/);
+});

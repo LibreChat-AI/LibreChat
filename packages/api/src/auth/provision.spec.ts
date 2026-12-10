@@ -400,12 +400,42 @@ describe('provisionLdapUser', () => {
       ...admission,
       appConfig: baseConfig,
       findUser: methods.findUser,
+      tenant: getTenantId,
       countUsersForBootstrap: () => methods.countUsersForBootstrap(),
       withUserBootstrapLock: methods.withUserBootstrapLock,
       createUserIfAbsent: methods.createUserIfAbsent,
       findBalanceByUser,
     });
   }
+
+  it('creates the first LDAP user in an empty tenant as USER', async () => {
+    const result = await tenantStorage.run({ tenantId: 'tenant-a' }, () => ldapLogin(null));
+
+    expect(result.user).toEqual(expect.objectContaining({ role: SystemRoles.USER }));
+    expect(getAppConfig).toHaveBeenCalledWith(roleConfigRead(SystemRoles.USER));
+  });
+
+  it('uses the supplied tenant scope even without ambient context', async () => {
+    const count = jest.fn(methods.countUsersForBootstrap);
+    const result = await provisionLdapUser({
+      user: null,
+      ldapId,
+      name: 'Ldap User',
+      email: 'tenant@example.com',
+      username: 'tenant',
+      ...admission,
+      appConfig: baseConfig,
+      findUser: methods.findUser,
+      tenant: () => 'tenant-a',
+      countUsersForBootstrap: count,
+      withUserBootstrapLock: methods.withUserBootstrapLock,
+      createUserIfAbsent: methods.createUserIfAbsent,
+      findBalanceByUser,
+    });
+
+    expect(result.user).toEqual(expect.objectContaining({ role: SystemRoles.USER }));
+    expect(count).not.toHaveBeenCalled();
+  });
 
   it('creates the first deployment user as ADMIN, under the ADMIN role config', async () => {
     const result = await ldapLogin(null);
