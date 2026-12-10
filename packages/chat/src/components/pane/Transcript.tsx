@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { QueryKeys } from 'librechat-data-provider';
 import { Button, useLocalize } from '@librechat/client';
@@ -102,12 +102,13 @@ function Recovery({
             response.status === 404
           ) {
             await follow.setMessages(seed);
-            return;
+            return !disposed;
           }
           setFailed(true);
-          return;
+          return false;
         }
         await follow.setMessages(result.data);
+        return !disposed;
       } catch {
         if (!disposed) setFailed(true);
       } finally {
@@ -128,6 +129,15 @@ function Recovery({
     const applier = createEventApplier();
     let refreshedWithoutStream = false;
     let earlyAbort = false;
+    let followedReplacement = false;
+    async function followReplacement() {
+      if (!(await reconcile()) || disposed) return;
+      await follow.resumeStream();
+    }
+    function retryReplacement() {
+      followedReplacement = true;
+      void followReplacement();
+    }
     const follow = new Chat({
       id,
       state,
@@ -151,7 +161,20 @@ function Recovery({
       onEvent(event) {
         if (event.type === 'final') earlyAbort = event.data.earlyAbort === true;
       },
-      onFinish({ isSettled }) {
+      onFinish({ isSettled, reconcileReason }) {
+        if (reconcileReason === 'generation_replaced') {
+          setRetry(() => retryReplacement);
+          if (!followedReplacement) {
+            followedReplacement = true;
+            void followReplacement();
+          } else {
+            void reconcile().then(() => {
+              if (!disposed) setFailed(true);
+            });
+          }
+          return;
+        }
+        setRetry(() => () => void reconcile());
         if ((isSettled || earlyAbort) && !refreshedWithoutStream) void reconcile();
       },
     });
@@ -187,7 +210,7 @@ function Live({
   children: ChatTranscriptProps['children'];
 }): ReactElement {
   const localize = useLocalize();
-  const [subscribe] = useState(() => (listener: () => void) => chat.subscribe(listener));
+  const subscribe = useCallback((listener: () => void) => chat.subscribe(listener), [chat]);
   useSyncExternalStore(
     subscribe,
     () => chat.version,

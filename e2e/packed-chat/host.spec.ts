@@ -323,37 +323,53 @@ async function startTranscript(page: Page, earlyAbort = false) {
   return headers;
 }
 
-test('follows a replaced attachment and reloads a reconciliation-only final', async ({ page }) => {
-  const headers = await startTranscript(page);
-  await page.route(
-    '**/deployment/api/agents/chat/status/fixture-parity',
-    (route) =>
-      route.fulfill({ json: { active: true, streamId: 'fixture-parity', createdAt: 2000 } }),
-    { times: 1 },
-  );
-  await page.route(
-    (url) =>
-      url.pathname.endsWith('/stream/fixture-parity') &&
-      url.searchParams.get('generationCreatedAt') === '2000',
-    (route) => route.fulfill({ status: 409, json: { code: 'GENERATION_REPLACED' } }),
-  );
-  await page.route(
-    '**/deployment/api/messages/fixture-parity',
-    (route) => route.fulfill({ status: 503 }),
-    { times: 1 },
-  );
-  await page.goto('/?theme=transcript');
-  await page.getByRole('button', { name: 'Mount chat' }).click();
-  await expect(page.getByText('Stored reply')).toBeVisible();
-  await expect(page.getByText('Streaming fixture reply')).toBeVisible();
-  await expect(page.getByText('Send parity', { exact: true })).toHaveCount(1);
-  const finish = await page.request.post('/deployment/api/fixture/finish?reconcile', {
-    headers,
-    data: {},
+for (const mode of ['HTTP 409', 'SSE final']) {
+  test(`follows a replacement reported by ${mode} and reloads a reconciliation-only final`, async ({
+    page,
+  }) => {
+    const headers = await startTranscript(page);
+    await page.route(
+      '**/deployment/api/agents/chat/status/fixture-parity',
+      (route) =>
+        route.fulfill({ json: { active: true, streamId: 'fixture-parity', createdAt: 2000 } }),
+      { times: 1 },
+    );
+    await page.route(
+      (url) =>
+        url.pathname.endsWith('/stream/fixture-parity') &&
+        url.searchParams.get('generationCreatedAt') === '2000',
+      (route) =>
+        mode === 'HTTP 409'
+          ? route.fulfill({ status: 409, json: { code: 'GENERATION_REPLACED' } })
+          : route.fulfill({
+              contentType: 'text/event-stream',
+              body: `data: ${JSON.stringify({
+                final: true,
+                reconcile: true,
+                reconcileReason: 'generation_replaced',
+                generationCreatedAt: 2000,
+                conversation: { conversationId: 'fixture-parity' },
+              })}\n\n`,
+            }),
+    );
+    await page.route(
+      '**/deployment/api/messages/fixture-parity',
+      (route) => route.fulfill({ status: 503 }),
+      { times: 1 },
+    );
+    await page.goto('/?theme=transcript');
+    await page.getByRole('button', { name: 'Mount chat' }).click();
+    await expect(page.getByText('Stored reply')).toBeVisible();
+    await expect(page.getByText('Streaming fixture reply')).toBeVisible();
+    await expect(page.getByText('Send parity', { exact: true })).toHaveCount(1);
+    const finish = await page.request.post('/deployment/api/fixture/finish?reconcile', {
+      headers,
+      data: {},
+    });
+    expect(finish.ok()).toBe(true);
+    await expect(page.getByText('Reloaded final reply')).toBeVisible();
   });
-  expect(finish.ok()).toBe(true);
-  await expect(page.getByText('Reloaded final reply')).toBeVisible();
-});
+}
 
 test('reloads history when the generation finishes before attachment', async ({ page }) => {
   let finished = false;
