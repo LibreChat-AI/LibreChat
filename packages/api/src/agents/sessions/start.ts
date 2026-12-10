@@ -165,7 +165,7 @@ export async function createSessionStart(
     deps.moderationEnabled
   )
     return;
-  if (req.resolvedConversation === undefined) {
+  if (req.resolvedConversation !== null && req.resolvedConversation?.sessionStarted === undefined) {
     try {
       const conversation = await deps.read(user.id, conversationId);
       if (
