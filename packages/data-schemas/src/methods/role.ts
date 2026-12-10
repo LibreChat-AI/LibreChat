@@ -512,7 +512,7 @@ export function createRoleMethods(
       set[`permissions.${permissionType}.${flag}`] = value;
     }
     const Role = mongoose.models.Role;
-    const filter: FilterQuery<IRole> = {
+    const filter: QueryFilter<IRole> = {
       ...roleDocumentFilter(roleName, 'setRolePermissions', options?.id),
     };
     /**
