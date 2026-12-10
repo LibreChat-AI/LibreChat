@@ -398,6 +398,8 @@ type SaveConversationContext = {
   isTemporary?: boolean;
   expiredAt?: Date;
   interfaceConfig?: AppConfig['interfaceConfig'];
+  /** Approved title for this exact new session, including an error-only first turn. */
+  initialSession?: { conversationId: string; title: string };
   /** A subscription fire must still be current at the first write, with this destination. */
   initialProject?: {
     id: string | null;
@@ -974,7 +976,9 @@ export function createConversationMethods(
       return await Conversation.findOne(
         { user, conversationId },
         options?.omitMessages ? { messages: 0 } : undefined,
-      ).lean<IConversation>();
+      )
+        .select('+sessionStarted')
+        .lean<IConversation>();
     } catch (error) {
       logger.error('[getConvo] Error getting single conversation', error);
       throw new Error('Error getting single conversation');
@@ -2575,7 +2579,14 @@ export function createConversationMethods(
    * Saves a conversation to the database.
    */
   async function saveConvo(
-    { userId, isTemporary, expiredAt, interfaceConfig, initialProject }: SaveConversationContext,
+    {
+      userId,
+      isTemporary,
+      expiredAt,
+      interfaceConfig,
+      initialProject,
+      initialSession,
+    }: SaveConversationContext,
     {
       conversationId,
       newConversationId,
@@ -2621,6 +2632,7 @@ export function createConversationMethods(
       delete update.lastResponseMessageId;
       delete update.initial_agent_id;
       delete update.titleSetByUser;
+      delete update.sessionStarted;
       delete update.titleRevision;
       if (metadata?.titleSource === 'manual') {
         update.titleSetByUser = true;
@@ -2663,6 +2675,7 @@ export function createConversationMethods(
       delete unsetFields.lastResponseAt;
       delete unsetFields.initial_agent_id;
       delete unsetFields.titleSetByUser;
+      delete unsetFields.sessionStarted;
       delete unsetFields.titleRevision;
       delete unsetFields.toolApprovalAllows;
       delete unsetFields.excludedFiles;
@@ -2858,6 +2871,15 @@ export function createConversationMethods(
           ? metadata.initialAgentId
           : null;
 
+      const titleOnInsert =
+        canUpsert && initialSession?.conversationId === (newConversationId ?? conversationId)
+          ? initialSession.title
+          : undefined;
+      if (titleOnInsert) {
+        delete update.title;
+        delete unsetFields.title;
+      }
+
       const buildOperation = (setFields: Record<string, unknown>) => {
         const operation: Record<string, unknown> = {
           $set: target ? { ...setFields, conversationId } : setFields,
@@ -2893,6 +2915,11 @@ export function createConversationMethods(
           : createdAtOnInsert;
         operation.$setOnInsert = {
           initial_agent_id: initialAgentId,
+          ...(titleOnInsert && {
+            title: titleOnInsert,
+            titleSetByUser: true,
+            sessionStarted: true,
+          }),
           ...decisionOnInsert,
           ...retentionOnInsert,
           ...(chatProjectIdOnInsert ? { chatProjectId: chatProjectIdOnInsert } : {}),

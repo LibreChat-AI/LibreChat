@@ -42,7 +42,6 @@ const {
   createStreamServices,
   createCompactionRetirement,
   agentStartupIngressMiddleware,
-  agentStartupTelemetryMiddleware,
   initializeFileStorage,
   initializeDeploymentSkills,
   initializeDeploymentPlugins,
@@ -505,7 +504,6 @@ const startServer = async () => {
   if (telemetry.enabled) {
     app.use(telemetry.telemetryMiddleware);
   }
-  app.use('/api/agents/chat', agentStartupTelemetryMiddleware);
 
   if (!ALLOW_SOCIAL_LOGIN) {
     console.warn('Social logins are disabled. Set ALLOW_SOCIAL_LOGIN=true to enable them.');

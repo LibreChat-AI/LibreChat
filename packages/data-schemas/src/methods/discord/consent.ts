@@ -56,6 +56,11 @@ function parseWorker(fence: Worker): { eventId: string; leaseUntil: Date } {
   };
 }
 const majority = { w: 'majority', j: true } as const;
+const listed = { $in: ['accepted', 'active', 'revoked'] as Array<ConsentRecord['state']> };
+const fields =
+  'linkId revision state expiresAt applicationId guildId installationId channelId actorId bindingRevision';
+const objectId = z.string().regex(/^[a-f0-9]{24}$/);
+const bound = z.number().int().min(1).max(1000);
 
 export function createDiscordConsentStorage(db: typeof import('mongoose')) {
   const model = createConsentModel(db);
@@ -391,14 +396,130 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
     },
     async personal(userId: string): Promise<PersonalConsent[]> {
       return model
-        .find({ ...scope(), userId, state: { $in: ['accepted', 'active', 'revoked'] } })
-        .select(
-          'linkId revision state expiresAt applicationId guildId installationId channelId actorId bindingRevision -_id',
-        )
+        .find({ ...scope(), userId, state: listed })
+        .select(fields + ' -_id')
         .read('primary')
         .lean();
     },
-    async revoke(userId: string, linkId: string, revision: string): Promise<boolean> {
+    /** Keyset page by `_id`; `next` is the last returned row's id when more rows follow. */
+    async page(
+      userId: string,
+      input: { after?: string; limit: number },
+    ): Promise<{ rows: PersonalConsent[]; next: string | null }> {
+      const limit = bound.parse(input.limit);
+      const after = input.after === undefined ? undefined : objectId.parse(input.after);
+      const found = await model
+        .find({
+          ...scope(),
+          userId,
+          state: listed,
+          ...(after && { _id: { $gt: new db.Types.ObjectId(after) } }),
+        })
+        .sort({ _id: 1 })
+        .limit(limit + 1)
+        .select(fields)
+        .read('primary')
+        .lean();
+      const page = found.slice(0, limit);
+      return {
+        rows: page.map(({ _id, ...row }) => row),
+        next: found.length > limit ? String(page[page.length - 1]._id) : null,
+      };
+    },
+    /**
+     * Stored counts over every row: `attention` is the unexpired accepted rows waiting for a
+     * code. Whether a live row is usable is the caller's rule; it reads them through `live`.
+     */
+    async tally(userId: string): Promise<{ total: number; active: number; attention: number }> {
+      const now = await readServerTime(db);
+      const owner = { ...scope(), userId };
+      const [total, active, attention] = await Promise.all([
+        model.countDocuments({ ...owner, state: listed }).read('primary'),
+        model
+          .countDocuments({ ...owner, state: 'active', expiresAt: { $gt: now } })
+          .read('primary'),
+        model
+          .countDocuments({ ...owner, state: 'accepted', expiresAt: { $gt: now } })
+          .read('primary'),
+      ]);
+      return { total, active, attention };
+    },
+    /** Keyset page of the user's unexpired active rows by `_id`, for a caller's health check. */
+    async live(
+      userId: string,
+      input: { after?: string; limit: number },
+    ): Promise<{ rows: PersonalConsent[]; next: string | null }> {
+      const limit = bound.parse(input.limit);
+      const after = input.after === undefined ? undefined : objectId.parse(input.after);
+      const now = await readServerTime(db);
+      const found = await model
+        .find({
+          ...scope(),
+          userId,
+          state: 'active',
+          expiresAt: { $gt: now },
+          ...(after && { _id: { $gt: new db.Types.ObjectId(after) } }),
+        })
+        .sort({ _id: 1 })
+        .limit(limit + 1)
+        .select(fields)
+        .read('primary')
+        .lean();
+      const page = found.slice(0, limit);
+      return {
+        rows: page.map(({ _id, ...row }) => row),
+        next: found.length > limit ? String(page[page.length - 1]._id) : null,
+      };
+    },
+    /** One keyset batch of the user's unexpired active rows, after the `after` id when given. */
+    async revocable(
+      userId: string,
+      limit: number,
+      after?: string,
+    ): Promise<Array<{ id: string; revision: string }>> {
+      const now = await readServerTime(db);
+      const start = after === undefined ? undefined : objectId.parse(after);
+      const rows = await model
+        .find({
+          ...scope(),
+          userId,
+          state: 'active',
+          expiresAt: { $gt: now },
+          ...(start && { _id: { $gt: new db.Types.ObjectId(start) } }),
+        })
+        .sort({ _id: 1 })
+        .limit(bound.parse(limit))
+        .select('_id revision')
+        .read('primary')
+        .lean();
+      return rows.map((row) => ({ id: String(row._id), revision: row.revision }));
+    },
+    /** Revokes only the exact (id, revision) snapshot; rows created or renewed since are not matched. */
+    async revokeMany(
+      userId: string,
+      rows: Array<{ id: string; revision: string }>,
+    ): Promise<number> {
+      if (!rows.length) return 0;
+      const result = await model.updateMany(
+        {
+          ...scope(),
+          userId,
+          state: { $in: ['accepted', 'active'] },
+          $or: rows.map((row) => ({
+            _id: new db.Types.ObjectId(objectId.parse(row.id)),
+            revision: z.uuid().parse(row.revision),
+          })),
+        },
+        {
+          $set: { state: 'revoked', revision: randomUUID() },
+          $unset: { confirmationHash: '', confirmedBy: '', acceptedFrom: '', label: '' },
+        },
+        { writeConcern: majority },
+      );
+      return result.modifiedCount;
+    },
+    async revoke(userId: string, linkId: string, revision: string): Promise<string | null> {
+      const next = randomUUID();
       const result = await model.updateOne(
         {
           ...scope(),
@@ -408,12 +529,12 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
           state: { $in: ['accepted', 'active'] },
         },
         {
-          $set: { state: 'revoked', revision: randomUUID() },
+          $set: { state: 'revoked', revision: next },
           $unset: { confirmationHash: '', confirmedBy: '', acceptedFrom: '', label: '' },
         },
         { writeConcern: majority },
       );
-      return result.modifiedCount === 1;
+      return result.modifiedCount === 1 ? next : null;
     },
   };
 }

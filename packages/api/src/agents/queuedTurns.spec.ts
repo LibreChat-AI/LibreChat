@@ -1,5 +1,6 @@
 import { Types } from 'mongoose';
 import { ReasoningEffort } from 'librechat-data-provider';
+import { getProtectedTelemetryScope, logger } from '@librechat/data-schemas';
 import type {
   AgentQueuedTurnClaim,
   AgentQueuedTurnMethods,
@@ -924,6 +925,11 @@ describe('Agent queued-turn delivery scheduling', () => {
 
   it('waits for sibling lease discovery after an error before allowing shutdown or another scan', async () => {
     jest.useFakeTimers();
+    const scopes: ReturnType<typeof getProtectedTelemetryScope>[] = [];
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => {
+      scopes.push(getProtectedTelemetryScope());
+      return logger;
+    });
     let release!: (turns: AgentQueuedTurnRecord[]) => void;
     const findQueuedTurnsNeedingDelivery = jest
       .fn()
@@ -959,7 +965,14 @@ describe('Agent queued-turn delivery scheduling', () => {
       await jest.advanceTimersByTimeAsync(120_000);
       expect(findQueuedTurnsNeedingDelivery).toHaveBeenCalledTimes(1);
       expect(claimQueuedTurnsForAdmissionReconciliation).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(
+        '[agentQueuedTurns] Delivery recovery pass failed',
+        expect.any(Error),
+      );
+      expect(scopes).toEqual([{}]);
+      expect(getProtectedTelemetryScope()).toBeUndefined();
     } finally {
+      warn.mockRestore();
       await scheduler.stop();
       jest.useRealTimers();
     }

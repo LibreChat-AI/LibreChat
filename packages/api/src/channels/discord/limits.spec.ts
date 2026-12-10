@@ -128,6 +128,28 @@ describe('createDiscordManagementLimiters', () => {
     }
   });
 
+  it('limits provider link pages only for Discord, sharing the read budget', async () => {
+    const { page, reads } = createDiscordManagementLimiters({
+      readSettings: async () => settings(1),
+    });
+    const user = { id: 'user-a' };
+    const links = express();
+    links.use((req, _res, next) => {
+      Object.assign(req, { user });
+      next();
+    });
+    links.get('/links/:provider', page, (_req, res) => {
+      res.json({ ok: true });
+    });
+    expect((await hit(links, '/links/discord')).status).toBe(200);
+    expect((await hit(links, '/links/discord')).status).toBe(429);
+    expect([
+      (await hit(links, '/links/slack')).status,
+      (await hit(links, '/links/slack')).status,
+    ]).toEqual([200, 200]);
+    expect((await hit(appFor(reads, user))).status).toBe(429);
+  });
+
   it('lets requests through when the counter store fails', async () => {
     const failing: Store = {
       increment: async () => {

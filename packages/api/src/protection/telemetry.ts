@@ -83,7 +83,10 @@ export function bindProtectedTelemetry<Args extends unknown[], Result>(
 }
 
 /** Use the existing strict config read; do not enter a content consumer while it is pending. */
-export function protectChatTelemetry(loadConfig: RequestHandler): RequestHandler {
+export function protectChatTelemetry(
+  loadConfig: RequestHandler,
+  onSettled?: RequestHandler,
+): RequestHandler {
   return (
     req: Parameters<RequestHandler>[0] & {
       config?: AppConfig;
@@ -92,30 +95,30 @@ export function protectChatTelemetry(loadConfig: RequestHandler): RequestHandler
     res,
     next,
   ) => {
-    if (req.method !== 'POST' || getProtectedTelemetryScope() != null) {
-      return loadConfig(req, res, next);
-    }
+    if (req.method !== 'POST') return loadConfig(req, res, next);
+    const existing = getProtectedTelemetryScope();
+    const proceed = (error?: unknown) => {
+      if (onSettled == null) return next(error);
+      return onSettled(req, res, (failure?: unknown) => next(error ?? failure));
+    };
     const tenantId = req.user?.tenantId;
     const active = context.active();
     const scoped = allowsProtectedTrace(tenantId)
       ? active
       : suppressTracing(trace.deleteSpan(active));
-    return withProtectedTelemetryScope({ tenantId }, () =>
+    return withProtectedTelemetryScope(existing ?? { tenantId }, () =>
       context.with(scoped, () =>
         loadConfig(req, res, (error?: unknown) => {
-          if (error != null) {
-            return next(error);
-          }
-          if (req.config == null) {
-            return next(new Error('Effective app configuration unavailable'));
-          }
-          if (hasChatProtection(req.config)) {
-            return next();
+          if (error != null) return proceed(error);
+          if (req.config == null)
+            return proceed(new Error('Effective app configuration unavailable'));
+          if (existing != null || hasChatProtection(req.config)) {
+            return proceed();
           }
           const ordinary = isChatTelemetryCandidate(req.method, req.originalUrl)
             ? unsuppressTracing(active)
             : active;
-          return withProtectedTelemetryScope(undefined, () => context.with(ordinary, next));
+          return withProtectedTelemetryScope(undefined, () => context.with(ordinary, proceed));
         }),
       ),
     );

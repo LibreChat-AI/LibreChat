@@ -88,6 +88,7 @@ import type { ReviewedToolApprovals } from './hitl/modes';
 import type { SubagentUsageEvent } from '~/agents/usage';
 import type { ProvisionState } from '~/agents/resources';
 import type { SdkModelHost } from './remoteSdk/builder';
+import type { SessionSend } from './sessions/contract';
 import type { RunFileSession } from './files/session';
 import type { SessionTools } from './sessions/tools';
 import type { PromptClock } from './contextUpdates';
@@ -185,6 +186,7 @@ import { hasModelBoundContentProtection } from '../middleware/modelBoundContent'
 import { reportSubagentResolutionFailure } from '~/agents/failures/subagent';
 import { CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME } from '~/agents/tools';
 import { getOpenAIEndpointParameters } from '~/endpoints/openai/parameters';
+import { SEND_MESSAGE, sessionSendApprovalAsks } from './sessions/contract';
 import { buildAgentInitialToolSessions } from '~/agents/codeFilesSession';
 import { getDirectDispatcher, getProxyDispatcher } from '~/utils/proxy';
 import { getAzureCredentials, constructAzureURL } from '~/utils/azure';
@@ -434,7 +436,7 @@ export function cloneSubagentToolSurface(
   return { toolRegistry, toolDefinitions };
 }
 
-const customProviders = new Set([
+const customProviders = new Set<string>([
   Providers.XAI,
   Providers.DEEPSEEK,
   Providers.MOONSHOT,
@@ -2707,6 +2709,9 @@ export async function createRun({
   runFiles,
   watch,
   sessionReads,
+  sessionSend,
+  sessionStart,
+  sessionSendApproval,
   steering,
   activityLabel,
   activityPhase,
@@ -2839,6 +2844,9 @@ export async function createRun({
   /** The `watch` and `unwatch` tools for the agent whose conversation this run continues. */
   watch?: { agentId: string; tools: GenericTool[] };
   sessionReads?: SessionTools;
+  sessionSend?: SessionSend;
+  sessionStart?: SessionSend;
+  sessionSendApproval?: Parameters<SessionSend['forRun']>[0];
   /**
    * The run-scoped steer-drain hook (a `PostToolBatch` callback built via
    * `createSteerDrainHook`). Registered on the run's hook registry independent
@@ -3113,6 +3121,29 @@ export async function createRun({
     }
     return pressure;
   };
+  const root = agents[0];
+  const sessionTools =
+    hitlCapable &&
+    approvalCard &&
+    !summarizeOnly &&
+    !isTemporary &&
+    !granted &&
+    grantExecution == null &&
+    !eventActorCheckpointing &&
+    registration == null &&
+    appConfig?.endpoints?.agents?.toolApproval?.enabled !== false
+      ? [sessionSend, sessionStart].flatMap((entry) => {
+          if (!entry || entry.agentId !== root.id) return [];
+          const name = entry.name ?? SEND_MESSAGE;
+          if (
+            root.toolRegistry?.has(name) ||
+            root.toolDefinitions?.some((def) => def.name === name) ||
+            root.tools?.some((tool) => tool?.name === name)
+          )
+            return [];
+          return [{ entry, ...entry.forRun(sessionSendApproval) }];
+        })
+      : [];
   const buildAgentInput = (agent: RunAgent, opts: { isSubagent?: boolean } = {}): AgentInputs => {
     if (agent.id !== agents[0]?.id && agent.sdk_runtime != null) {
       throw new SdkAgentRuntimeError('sdk_runtime_composition_unsupported');
@@ -3519,6 +3550,9 @@ export async function createRun({
     ) {
       graphTools = [...(graphTools ?? []), ...sessionReads.tools];
     }
+    if (!isSubagent && agent === root && sessionTools.length > 0) {
+      graphTools = [...(graphTools ?? []), ...sessionTools.map(({ tool }) => tool)];
+    }
     if (graphTools) {
       /**
        * Typed structurally — not as `AgentInputs['graphTools']` — because the
@@ -3706,7 +3740,7 @@ export async function createRun({
     attachedCodeEnvironment: attachedCodeEnvironmentAgentIds.size > 0,
     ownerApproval: grantExecution?.mayAsk === true,
     skillLearning: skillLearning?.layer,
-    asks: builderApproval.asks,
+    asks: sessionSendApprovalAsks(builderApproval.asks, ...sessionTools.map(({ entry }) => entry)),
   });
   // Every caller needs the policy hooks, including API-key ingresses. Only
   // AgentClient supports pause/resume; the SDK blocks `ask` without HITL enabled.
@@ -3770,6 +3804,14 @@ export async function createRun({
       ...(skillLearning ? [{ hook: skillLearning.hook(hitlCapable === true) }] : []),
     ],
     nativeEditFileAgentIds,
+    sessionTools.length > 0
+      ? (input, signal) => {
+          const found = sessionTools.find(
+            ({ entry }) => (entry.name ?? SEND_MESSAGE) === input.toolName,
+          );
+          return found?.hook(input, signal) ?? {};
+        }
+      : undefined,
   );
   approvalWiring?.hooks.register('PostToolUse', { hooks: [agentApprovalSession.rememberHook] });
   if (skillLearning) {

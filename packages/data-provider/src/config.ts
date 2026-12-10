@@ -1438,6 +1438,16 @@ export type DiscordChannelConfig = z.infer<typeof discordChannelConfigSchema>;
 /** Channel runtime and operator policy; execution remains disabled by default. */
 export const channelConfigSchema = channelStorageConfigSchema.extend({
   discord: discordChannelConfigSchema.optional(),
+  /** Account link listing shared by every provider; scans bound the database-only summary. */
+  links: z
+    .object({
+      pageSize: z.number().int().min(1).max(50).default(20),
+      summaryScanLimit: z.number().int().min(1).max(1000).default(200),
+      /** Most active links one bulk revocation or attention check covers for a user. */
+      snapshotLimit: z.number().int().min(1).max(100_000).default(10_000),
+    })
+    .strict()
+    .prefault({}),
   enabled: z.boolean().default(false),
   /** Assert one non-overlapping API process, including during restarts. Ignored with Redis streams. */
   singleProcess: z.boolean().default(false),
@@ -2507,6 +2517,8 @@ export const agentsEndpointSchema = baseEndpointSchema
       subagentSelfNesting: z.boolean().optional().default(true),
       /** Let signed-in tenant owners inspect persisted agent sessions from chat. */
       sessionReads: z.boolean().optional().default(false),
+      sessionSend: z.boolean().optional().default(true),
+      sessionStart: z.boolean().optional().default(true),
       /** Operator budgets for enabled reads; omission preserves the built-in limits. */
       sessionReadBudgets: sessionReadBudgetsSchema.optional(),
       /** Live replay retention, publication recovery and process-local cache budgets. */

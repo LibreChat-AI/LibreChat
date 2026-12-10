@@ -1,0 +1,113 @@
+import { v4 } from 'uuid';
+import { PermissionBits } from 'librechat-data-provider';
+import type {
+  AgentListResponse,
+  ConversationListResponse,
+  TMessage,
+  TPayload,
+  TModelsConfig,
+  TStartupConfig,
+} from 'librechat-data-provider';
+import type { ChatAbortResult, ChatStreamStatus, ChatTransport } from '../types';
+import { createGenerationTransport } from './generation';
+import { generationProtocolHeaders } from '../protocol';
+import { createSSETransport } from './sse';
+
+export type ChatBackendOptions = {
+  /** The LibreChat server origin and optional deployment path, without `/api`. */
+  baseUrl: string;
+  /** Read before every request, including each stream attachment. */
+  headers: () => Record<string, string>;
+  /** Adds JSON fields to a send. Chat-owned fields take precedence. */
+  extendPayload?: (payload: Readonly<TPayload>) => Record<string, unknown>;
+};
+
+export type ChatBackend = ChatTransport & {
+  listConversations(cursor?: string, signal?: AbortSignal): Promise<ConversationListResponse>;
+  listAgents(cursor?: string, signal?: AbortSignal): Promise<AgentListResponse>;
+  getStartupConfig(signal?: AbortSignal): Promise<Pick<TStartupConfig, 'interface'>>;
+  listModels(endpoint?: string, signal?: AbortSignal): Promise<TModelsConfig>;
+  loadMessages(conversationId: string, signal?: AbortSignal): Promise<TMessage[]>;
+};
+
+export function createChatBackend({
+  baseUrl,
+  headers,
+  extendPayload,
+}: ChatBackendOptions): ChatBackend {
+  const base = baseUrl.replace(/\/+$/, '');
+  const path = `${base}/api/agents/chat`;
+  async function request<T>(url: string, payload?: object, signal?: AbortSignal): Promise<T> {
+    const normalize = (error: unknown): never => {
+      if (signal?.aborted || !(error instanceof TypeError)) throw error;
+      throw Object.assign(new Error('Chat network request failed'), {
+        cause: error,
+        code: 'ERR_NETWORK',
+      });
+    };
+    const fields = new Headers(headers());
+    for (const [name, value] of Object.entries(generationProtocolHeaders())) {
+      fields.set(name, value);
+    }
+    if (payload) fields.set('Content-Type', 'application/json');
+    const response = await fetch(url, {
+      method: payload ? 'POST' : 'GET',
+      headers: fields,
+      body: payload && JSON.stringify(payload),
+      signal,
+    }).catch(normalize);
+    if (!response.ok) {
+      const data: unknown = await response.json().catch(() => undefined);
+      throw Object.assign(new Error(`Chat request failed (${response.status})`), {
+        response: { status: response.status, data, headers: Object.fromEntries(response.headers) },
+      });
+    }
+    return response.json().catch(normalize);
+  }
+  const transport = createGenerationTransport({
+    baseUrl: base,
+    wire: () => createSSETransport({ headers }),
+    start: ({ payload }, options) =>
+      request(`${path}/${encodeURIComponent(payload.endpoint ?? '')}`, payload, options?.signal),
+    getStatus: (id) => request<ChatStreamStatus>(`${path}/status/${encodeURIComponent(id)}`),
+    abort: ({ chatId, streamId, generationCreatedAt }) =>
+      request<ChatAbortResult>(`${path}/abort`, {
+        conversationId: chatId,
+        streamId,
+        generationCreatedAt,
+      }),
+  });
+  return {
+    ...transport,
+    sendMessages(request) {
+      const { payload } = request;
+      const keyed = payload.clientRequestId ? payload : { ...payload, clientRequestId: v4() };
+      const extended = extendPayload?.({ ...keyed });
+      return transport.sendMessages({ ...request, payload: { ...extended, ...keyed } });
+    },
+    listConversations(cursor, signal) {
+      const query = new URLSearchParams({ isArchived: 'false' });
+      if (cursor) query.set('cursor', cursor);
+      return request(`${base}/api/convos?${query}`, undefined, signal);
+    },
+    listAgents(cursor, signal) {
+      const query = new URLSearchParams({ requiredPermission: String(PermissionBits.VIEW) });
+      if (cursor) query.set('cursor', cursor);
+      return request(`${base}/api/agents?${query}`, undefined, signal);
+    },
+    getStartupConfig(signal) {
+      return request(`${base}/api/config`, undefined, signal);
+    },
+    listModels(endpoint, signal) {
+      const query = endpoint == null ? '' : `?${new URLSearchParams({ endpoint })}`;
+      return request(`${base}/api/models${query}`, undefined, signal);
+    },
+    loadMessages(conversationId, signal) {
+      return request(
+        `${base}/api/messages/${encodeURIComponent(conversationId)}`,
+        undefined,
+        signal,
+      );
+    },
+  };
+}

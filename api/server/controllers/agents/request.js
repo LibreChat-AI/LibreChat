@@ -35,6 +35,7 @@ const {
   recoverTurnMessageReference,
   filterPersistableAbortContent,
   createChatFinalization,
+  sessionMessageCapability,
   decrementPendingRequest,
   sanitizeMessageForTransmit,
   checkAndIncrementPendingRequest,
@@ -1898,6 +1899,7 @@ async function continueRequest({
         // quotes into the injected turn. Admission on another replica must
         // not store/acknowledge quotes an older owner would drop.
         steerQuotesCapable: true,
+        ...sessionMessageCapability(generationProtocolVersion),
         // Persist the originating agent so a HITL resume can refuse to rebuild this
         // paused run on a different agent (see resume.js).
         agent_id: endpointOption.agent_id ?? req.body?.agent_id,

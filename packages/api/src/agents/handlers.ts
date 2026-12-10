@@ -177,6 +177,7 @@ import {
   INTENT_ARG,
 } from './intent';
 import { editConflictExcerptText, formatEditConflict, parseEditConflict } from '~/code/edits';
+import { runWithDetachedTelemetry, withDetachedTelemetry } from '~/protection/detached';
 import { buildSkillPrimeMessage, isSkillFilePath, SKILL_FILE_PREFIX } from './skills';
 import { CODE_FILE_CONTEXT_ROOTS, getCodeFileLocation } from '~/files/code/priming';
 import { resolveCallerCapabilityProjectionSnapshot } from './callerCapabilities';
@@ -7270,7 +7271,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     backgroundAbortSource = 'shutdown';
                     backgroundAbortController.abort(new DOMException(reason, 'AbortError'));
                   },
-                  flush: async (reason) => {
+                  flush: withDetachedTelemetry(async (reason: string) => {
                     await stopProducerHeartbeat();
                     if (durableReceiptWrite != null) {
                       await durableReceiptWrite;
@@ -7318,7 +7319,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     if (completionPreregistered) {
                       throw new Error(`Background task ${task.id} has no durable shutdown result`);
                     }
-                  },
+                  }),
                 });
                 if (
                   detachedReservation?.status === 'reserved' &&
@@ -7645,7 +7646,9 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     return reportResult(interruptedToolResult(tc.id));
                   }
                   onResultAdmissionStart?.(tc.id);
-                  return reportResult(await dispatchBackgroundToolCall(tc));
+                  return reportResult(
+                    await runWithDetachedTelemetry(() => dispatchBackgroundToolCall(tc)),
+                  );
                 }
 
                 const execute = async (

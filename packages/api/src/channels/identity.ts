@@ -364,6 +364,111 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
       const records = await deps.storage.listChannelLinks(principal.tenantId, principal.userId);
       return Promise.all(records.map(currentView));
     },
+    /** Current views for one keyset page, with the Slack team name when its workspace is active. */
+    async page(
+      principal: ChannelLinkPrincipal,
+      after: string | undefined,
+      limit: number,
+    ): Promise<{ views: Array<ChannelLinkView & { teamName?: string }>; next: string | null }> {
+      const page = await deps.storage.pageChannelLinks(
+        principal.tenantId,
+        principal.userId,
+        after,
+        limit,
+      );
+      const [views, names] = await Promise.all([
+        Promise.all(page.records.map(currentView)),
+        deps.storage.readSlackTeamNames(
+          principal.tenantId,
+          page.records.map((record) => record.identity.teamId),
+        ),
+      ]);
+      return {
+        views: views.map((item) => {
+          const teamName = names.get(item.identity.teamId);
+          return teamName ? { ...item, teamName } : item;
+        }),
+        next: page.next,
+      };
+    },
+    /** Stored states only: count queries over every row, no channel or permission reads. */
+    /**
+     * Stored counts, plus unexpired active rows the link page shows as unavailable (channel no
+     * longer current or agent access revoked). Checks up to `cap` rows in pages of `limit`; rows
+     * past the cap are unchecked and count as needing attention.
+     */
+    async tally(
+      principal: ChannelLinkPrincipal,
+      limit: number,
+      cap: number,
+    ): Promise<{ total: number; active: number; attention: number }> {
+      const counts = await deps.storage.countChannelLinks(
+        principal.tenantId,
+        principal.userId,
+        now(),
+      );
+      let seen = 0;
+      let unavailable = 0;
+      let after: string | undefined;
+      while (seen < Math.min(counts.active, cap)) {
+        const page = await deps.storage.pageChannelLinks(
+          principal.tenantId,
+          principal.userId,
+          after,
+          Math.min(limit, cap - seen),
+          now(),
+        );
+        if (!page.records.length) break;
+        seen += page.records.length;
+        const views = await Promise.all(page.records.map(currentView));
+        unavailable += views.filter((item) => item.state === 'unavailable').length;
+        if (!page.next) break;
+        after = page.next;
+      }
+      return {
+        ...counts,
+        attention: counts.attention + unavailable + Math.max(0, counts.active - seen),
+      };
+    },
+    /**
+     * Reads the whole unexpired active snapshot first in pages of `limit`, confirms its size, then
+     * revokes exactly those (row, revision) pairs, one transaction per channel. Nothing is read after the first write, so rows created or
+     * renewed meanwhile are never matched.
+     */
+    async revokeAll(
+      principal: ChannelLinkPrincipal,
+      expectedActiveCount: number,
+      limit: number,
+      cap: number,
+    ): Promise<
+      { ok: true; revoked: number } | { ok: false; activeCount: number } | { ok: false; cap: true }
+    > {
+      const records: ChannelIdentityRecord[] = [];
+      let after: string | undefined;
+      do {
+        const page = await deps.storage.pageChannelLinks(
+          principal.tenantId,
+          principal.userId,
+          after,
+          limit,
+          now(),
+        );
+        records.push(...page.records);
+        if (records.length > cap) return { ok: false, cap: true };
+        after = page.next ?? undefined;
+      } while (after);
+      if (records.length !== expectedActiveCount) return { ok: false, activeCount: records.length };
+      const revoked = await deps.storage.revokeChannelLinks(
+        { tenantId: principal.tenantId, userId: principal.userId },
+        records.map((record) => ({
+          linkId: record.linkId,
+          revision: record.revision,
+          channelId: record.identity.channelId,
+        })),
+        nonce(),
+      );
+      return { ok: true, revoked };
+    },
     async revoke(
       principal: ChannelLinkPrincipal,
       linkId: string,

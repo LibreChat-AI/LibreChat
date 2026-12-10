@@ -12,6 +12,7 @@ import {
   protectChatReplayTelemetry,
   protectChatTelemetry,
 } from '../protection/telemetry';
+import { protectDetachedDispatchTelemetry, runWithDetachedTelemetry } from '../protection/detached';
 import { initializeTelemetry, resetTelemetryForTests, shutdownTelemetry } from './sdk';
 import { createFixedStreamHandler, FIXED_STREAM_HEADER } from '../schedules/stream';
 import { RedisEventTransport } from '../stream/implementations/RedisEventTransport';
@@ -43,11 +44,18 @@ const audit: AppConfig = {
   filters: { messages: { pii: { action: 'audit' } } },
 };
 
-function chat(tenantId: string, config: AppConfig | Error | undefined, emit: () => Promise<void>) {
+function chat(
+  tenantId: string,
+  config: AppConfig | Error | undefined,
+  emit: () => Promise<void>,
+  authenticated?: { _isAgentTrigger: boolean },
+) {
   const req = Object.assign({} as Request & { config?: AppConfig }, {
     method: 'POST',
     user: { tenantId },
+    headers: { 'x-lc-agent-trigger': '1' },
     body: { route: 'do-not-modify', control: 'do-not-modify-either' },
+    ...authenticated,
   });
   const middleware = protectChatTelemetry(async (_req, _res, next) => {
     await Promise.resolve();
@@ -62,18 +70,21 @@ function chat(tenantId: string, config: AppConfig | Error | undefined, emit: () 
     { tenantId },
     () =>
       new Promise<void>((resolve, reject) => {
-        void middleware(req, {} as Response, async (error?: unknown) => {
-          try {
-            expect(req.body).toEqual({ route: 'do-not-modify', control: 'do-not-modify-either' });
-            if (error) {
-              logger.error('config error', { error, tenantId: 'tenant-b', proof: 'allowlisted' });
+        const res = {} as Response;
+        const dispatch = () =>
+          middleware(req, res, async (error?: unknown) => {
+            try {
+              expect(req.body).toEqual({ route: 'do-not-modify', control: 'do-not-modify-either' });
+              if (error) {
+                logger.error('config error', { error, tenantId: 'tenant-b', proof: 'allowlisted' });
+              }
+              await emit();
+              resolve();
+            } catch (failure) {
+              reject(failure);
             }
-            await emit();
-            resolve();
-          } catch (failure) {
-            reject(failure);
-          }
-        });
+          });
+        protectDetachedDispatchTelemetry(req, res, dispatch);
       }),
   );
 }
@@ -381,6 +392,18 @@ describe('OTLP/gRPC export', () => {
       socket.emit('close');
       await fixedReplay();
       await redisReplay();
+      await Promise.all([
+        tenantStorage.run({ tenantId: 'tenant-a' }, () =>
+          runWithDetachedTelemetry(() => runAsSystem(async () => emitCanary('detached-a'))),
+        ),
+        tenantStorage.run({ tenantId: 'tenant-b' }, () =>
+          runWithDetachedTelemetry(async () => emitCanary('detached-b')),
+        ),
+        chat('tenant-b', ordinary, async () => emitCanary('ordinary-concurrent')),
+        chat('tenant-a', ordinary, async () => emitCanary('detached-trigger-receiver'), {
+          _isAgentTrigger: true,
+        }),
+      ]);
       await chat('tenant-a', ordinary, async () => emitCanary('recovered-a'));
     } finally {
       logger.uncork();
@@ -450,6 +473,9 @@ describe('OTLP/gRPC export', () => {
     const logs = Buffer.concat(receivedLogs);
     const spans = Buffer.concat(receivedTraces);
     for (const canary of [
+      'detached-a',
+      'detached-b',
+      'detached-trigger-receiver',
       'protected-audit',
       'protected-missing-config',
       'protected-config-failure',
@@ -468,7 +494,7 @@ describe('OTLP/gRPC export', () => {
       expect(spans.includes(canary)).toBe(false);
     }
     expect(logs.includes('ordinary-redis-gap')).toBe(true);
-    for (const canary of ['ordinary-b', 'recovered-a']) {
+    for (const canary of ['ordinary-b', 'ordinary-concurrent', 'recovered-a']) {
       expect(logs.includes(`${canary}-log`)).toBe(true);
       expect(spans.includes(`${canary}-span`)).toBe(true);
     }

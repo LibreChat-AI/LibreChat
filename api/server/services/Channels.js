@@ -6,6 +6,8 @@ const {
   createChannelResponseProjection,
   createChannelResponseRetirement,
   createChannelIdentityHandlers,
+  createChannelLinkHandlers,
+  createSlackLinkAdapter,
   createChannelFeedbackRuntime,
   sendFeedbackScore,
   getSafeErrorMetadata,
@@ -109,6 +111,17 @@ const identityHandlers = createChannelIdentityHandlers({
   discord: require('./DiscordControl').browser,
   personal: require('./DiscordControl').personal,
   guard: handlers.service,
+  logError: (metadata) => logger.error('[Channels] Link route failed', metadata),
+});
+/** The API's Channels registrations; link routes recognize exactly these providers. */
+const registrations = [
+  { name: 'slack', channels: { links: createSlackLinkAdapter(authority.identity) } },
+  require('./DiscordControl').descriptor,
+];
+const linkHandlers = createChannelLinkHandlers({
+  registrations,
+  links: async () => (await getChannelConfig()).links,
+  logError: (metadata) => logger.error('[Channels] Link route failed', metadata),
 });
 const feedback = createChannelFeedbackRuntime({
   guard: handlers.service,
@@ -132,6 +145,7 @@ module.exports = {
   ...handlers,
   runs,
   identityHandlers,
+  linkHandlers,
   feedbackHandlers: feedback.handlers,
   initializeChannelFeedback: feedback.initialize,
   stopChannelFeedback: feedback.stop,

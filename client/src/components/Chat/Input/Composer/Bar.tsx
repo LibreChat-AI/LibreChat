@@ -162,7 +162,7 @@ export function ChipModes({ modes }: ChipModesProps) {
             : localize('com_ui_mode')
         }
         onClick={(e) => e.stopPropagation()}
-        className="bg-accent-primary/15 text-accent-primary hover:bg-accent-primary/25 aria-expanded:bg-accent-primary/25 border-accent-primary/25 rounded-e-theme-control focus-visible:ring-text-primary flex shrink-0 items-center gap-0.5 border-s px-2 text-xs transition-colors focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset"
+        className="bg-accent-primary/15 text-accent-primary-hover hover:bg-accent-primary/25 aria-expanded:bg-accent-primary/25 border-accent-primary/25 rounded-e-theme-control focus-visible:ring-text-primary flex shrink-0 items-center gap-0.5 border-s px-2 text-xs transition-colors focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset"
       >
         {active != null && <span className="max-w-[7rem] truncate">{active.label}</span>}
         <ChevronDown

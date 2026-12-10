@@ -4,9 +4,9 @@ import type {
   TAzureModelGroupMap,
   TValidatedAzureConfig,
   TAzureConfigValidationResult,
-} from '../src/config';
+} from './config';
 import { extractEnvVariable, envVarRegex } from '../src/utils';
-import { azureGroupConfigsSchema } from '../src/config';
+import { azureGroupConfigsSchema } from './config';
 import { errorsToString } from '../src/parsers';
 
 export function validateAzureGroups(configs: unknown): TAzureConfigValidationResult {

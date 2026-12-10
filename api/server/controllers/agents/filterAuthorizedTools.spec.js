@@ -152,6 +152,19 @@ describe('MCP Tool Authorization', () => {
     const userId = 'test-user-123';
     const testUser = { id: userId, role: 'USER' };
 
+    test('keeps send_message when the native catalog defines it', async () => {
+      const { getSessionSendCatalogTools } = jest.requireActual('@librechat/api');
+      const [definition] = getSessionSendCatalogTools([], []);
+      const input = { tools: ['send_message'], userId, user: testUser };
+      await expect(
+        filterAuthorizedTools({
+          ...input,
+          availableTools: { [definition.function.name]: definition },
+        }),
+      ).resolves.toEqual(['send_message']);
+      await expect(filterAuthorizedTools({ ...input, availableTools: {} })).resolves.toEqual([]);
+    });
+
     test('should keep authorized MCP tools and strip unauthorized ones', async () => {
       const result = await filterAuthorizedTools({
         tools: [`toolA${d}authorizedServer`, `toolB${d}forbiddenServer`, 'web_search'],

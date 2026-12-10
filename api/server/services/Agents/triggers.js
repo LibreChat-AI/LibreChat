@@ -1,5 +1,7 @@
 const {
   createAgentTriggerService,
+  createSessionStartAuthorization,
+  isEnabled,
   createManualActivity,
   createDeadLetters,
   createCheckpointDeletionReclaimer,
@@ -107,6 +109,18 @@ const queuedTurnLifecycle = createAgentQueuedTurnLifecycle({
 service = createAgentTriggerService({
   sourceDispatchers: require('../Responses').backgroundResponseSourceDispatchers,
   methods,
+  authorizeSource: createSessionStartAuthorization({
+    db: methods,
+    moderationEnabled: isEnabled(process.env.OPENAI_MODERATION),
+    getConfig: ({ id, tenantId, role, idOnTheSource }) =>
+      require('~/server/services/Config/app').getAppConfig({
+        userId: id,
+        tenantId,
+        role,
+        idOnTheSource,
+        failClosed: true,
+      }),
+  }),
   recordManualActivity: createManualActivity({
     getSubscription: subscriptions.get,
     getAppConfig: (...args) => require('~/server/services/Config/app').getAppConfig(...args),

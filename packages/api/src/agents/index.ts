@@ -162,3 +162,7 @@ export { createSdkFileHost, createChatSdkFileSession } from './remoteSdk/attachm
 export type { SdkFileHost, SdkFileSession } from './remoteSdk/attachments';
 
 export * from './sessions/tools';
+export * from './sessions/contract';
+export * from './sessions/send';
+
+export * from './sessions/start';

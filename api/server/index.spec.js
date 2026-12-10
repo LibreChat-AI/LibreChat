@@ -71,6 +71,7 @@ jest.mock(
       shutdown: jest.fn(),
     })),
     protectChatReplayTelemetry: (_req, _res, next) => next(),
+    protectDetachedDispatchTelemetry: (_req, _res, next) => next(),
     protectChatTelemetry: (loadConfig) => loadConfig,
     telemetryMiddleware: jest.fn((_req, _res, next) => next()),
     telemetryErrorMiddleware: jest.fn((err, _req, _res, next) => next(err)),
@@ -117,7 +118,7 @@ describe('Telemetry wiring', () => {
     expect(telemetryErrorMiddlewareIndex).toBeLessThan(errorControllerIndex);
   });
 
-  it('captures agent ingress before parsing and creates its recorder before auth routes', () => {
+  it('captures agent ingress before parsing but does not create a span before routing', () => {
     const ingressIndex = source.indexOf(
       "app.use('/api/agents/chat', agentStartupIngressMiddleware);",
     );
@@ -127,15 +128,11 @@ describe('Telemetry wiring', () => {
     const recorderIndex = source.indexOf(
       "app.use('/api/agents/chat', agentStartupTelemetryMiddleware);",
     );
-    const tracingIndex = source.indexOf('app.use(telemetry.telemetryMiddleware);');
-    const agentsRouteIndex = source.indexOf("app.use('/api/agents', routes.agents);");
 
     expect(ingressIndex).toBeGreaterThan(-1);
-    expect(recorderIndex).toBeGreaterThan(-1);
+    expect(recorderIndex).toBe(-1);
     expect(jsonParserIndex).toBeGreaterThan(-1);
     expect(ingressIndex).toBeLessThan(jsonParserIndex);
-    expect(tracingIndex).toBeLessThan(recorderIndex);
-    expect(recorderIndex).toBeLessThan(agentsRouteIndex);
   });
 });
 

@@ -1,0 +1,186 @@
+import { createChatBackend } from '@librechat/chat';
+import { StrictMode, useState } from 'react';
+import { atom, createStore, Provider, useAtomValue } from 'jotai';
+import { createRoot } from 'react-dom/client';
+import { styled } from 'styled-components';
+import { ContentParts } from '@librechat/chat/components';
+import { Markdown, LazyImportProvider } from '@librechat/chat/markdown';
+import en from '@librechat/chat/locales/en.json';
+import fr from '@librechat/chat/locales/fr.json';
+import languages from '@librechat/chat/locales/index.json';
+import {
+  DropdownPopup,
+  MenuButton,
+  ChatHistory,
+  ChatRoot,
+  useLocalize,
+  useTheme,
+} from '@librechat/chat/host';
+
+import type { ThemeDefinition } from '@librechat/chat/host';
+import type { MarkdownProps, LazyImport } from '@librechat/chat/markdown';
+import { Parity } from './parity';
+import { cycle } from './transport';
+import '@librechat/chat/standalone.css';
+
+if (!languages.includes('fr') || !fr.com_ui_copy_code || !en.com_ui_copy_code)
+  throw new Error('Missing locale index entry');
+
+const Host = styled.main`
+  color: rgb(123, 45, 67);
+  font-family: Georgia, serif;
+`;
+const store = createStore();
+const hostAtom = atom(false);
+
+let loads = 0;
+const lazy: LazyImport = (load) => {
+  document.querySelector('#lazy')!.textContent = String(++loads);
+  return load();
+};
+const initial: MarkdownProps = { content: '**Plain assistant reply**', isLatestMessage: false };
+
+function Controls() {
+  const localize = useLocalize();
+  const { resolvedMode, setTheme } = useTheme();
+  const [content, setContent] = useState(initial.content);
+  const [status, setStatus] = useState('');
+  const [reply, setReply] = useState<Awaited<ReturnType<typeof cycle>>>();
+  const [menu, setMenu] = useState(false);
+  return (
+    <>
+      <p data-testid="locale">{localize('com_ui_copy_code')}</p>
+      <button onClick={() => setTheme(resolvedMode === 'light' ? 'dark' : 'light')}>
+        Toggle theme
+      </button>
+      <button onClick={() => setContent((text) => text + '\n\n```js\nconst answer = 42;\n```')}>
+        Add code
+      </button>
+      <button onClick={() => setContent((text) => text + '\n\n$x^2$')}>Add math</button>
+      <button
+        onClick={() =>
+          void cycle().then(
+            (reply) => {
+              setReply(reply);
+              setStatus('started, streamed, resumed, aborted');
+            },
+            (error: Error) => setStatus(error.message),
+          )
+        }
+      >
+        Run protocol
+      </button>
+      <output id="protocol">{status}</output>
+      {reply && (
+        <ContentParts
+          {...reply}
+          content={reply.content}
+          isCreatedByUser={false}
+          showThinking={false}
+          isLast
+          isSubmitting={false}
+        />
+      )}
+      <DropdownPopup
+        menuId="fixture-menu"
+        isOpen={menu}
+        setIsOpen={setMenu}
+        portal
+        trigger={<MenuButton>Portal menu</MenuButton>}
+        items={[{ label: 'Portal item', onClick: () => undefined }]}
+      />
+      <div className="markdown prose">
+        <code data-testid="theme-font" className="font-mono">
+          Theme font sample
+        </code>
+        <Markdown {...initial} content={content} />
+      </div>
+      <div data-testid="inside-utility" className="hidden">
+        Scoped utility
+      </div>
+    </>
+  );
+}
+
+const scenario = new URLSearchParams(location.search).get('theme');
+const backend = scenario
+  ? createChatBackend({
+      baseUrl: `${location.origin}/deployment/${scenario === 'inline' ? 'inline/' : ''}`,
+      extendPayload: scenario === 'parity' ? () => ({ fixtureContext: 'external' }) : undefined,
+      headers: () => ({ Authorization: 'Bearer fixture-token', 'X-Tenant': 'fixture-tenant' }),
+    })
+  : undefined;
+const override: ThemeDefinition | undefined =
+  scenario === 'override'
+    ? {
+        version: 1,
+        name: 'override',
+        modes: { light: { colors: { 'rgb-surface-primary': '47 58 69' } } },
+      }
+    : undefined;
+
+function SessionHistory() {
+  const [session, setSession] = useState('first');
+  const [account] = useState(() => ({ session }));
+  const [backend] = useState(() =>
+    createChatBackend({
+      baseUrl: `${location.origin}/deployment`,
+      headers: () => ({ Authorization: `Bearer fixture-${account.session}` }),
+    }),
+  );
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => {
+          account.session = account.session === 'first' ? 'second' : 'first';
+          setSession(account.session);
+        }}
+      >
+        Switch account
+      </button>
+      <ChatHistory backend={backend} sessionKey={session} onSelect={() => undefined} />
+    </>
+  );
+}
+
+function App() {
+  const [mounted, setMounted] = useState(false);
+  const flag = useAtomValue(hostAtom);
+  return (
+    <>
+      <Host data-testid="host">
+        <div className="prose katex hidden" data-testid="outside-utility">
+          Host content
+        </div>
+        <button onClick={() => setMounted(!mounted)}>
+          {mounted ? 'Unmount chat' : 'Mount chat'}
+        </button>
+        <output id="lazy">0</output>
+        <button onClick={() => store.set(hostAtom, !flag)}>Toggle host atom</button>
+        <output id="store">{String(flag)}</output>
+      </Host>
+      {mounted && (
+        <ChatRoot backend={backend} theme={override}>
+          <LazyImportProvider value={lazy}>
+            {scenario === 'session' ? (
+              <SessionHistory />
+            ) : scenario === 'parity' && backend ? (
+              <Parity backend={backend} />
+            ) : (
+              <Controls />
+            )}
+          </LazyImportProvider>
+        </ChatRoot>
+      )}
+    </>
+  );
+}
+
+createRoot(document.getElementById('root')!).render(
+  <StrictMode>
+    <Provider store={store}>
+      <App />
+    </Provider>
+  </StrictMode>,
+);

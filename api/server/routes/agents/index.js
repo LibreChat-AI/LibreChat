@@ -1,6 +1,7 @@
 const express = require('express');
 const {
   reportLocatorTraversalFailure,
+  agentStartupTelemetryMiddleware,
   isEnabled,
   GenerationJobManager,
   handleQueuedCompactionRequest,
@@ -40,6 +41,7 @@ const {
   bindProtectedTelemetry,
   createSseStreamTelemetry,
   protectChatReplayTelemetry,
+  protectDetachedDispatchTelemetry,
   protectChatTelemetry,
 } = require('@librechat/api/telemetry');
 const { logger } = require('@librechat/data-schemas');
@@ -160,6 +162,7 @@ router.use((req, _res, next) => {
   next();
 });
 router.post('/chat/fixed/dispatch', authenticateFixedDispatch);
+router.use(protectDetachedDispatchTelemetry);
 // Denials may persist submitted text on chat control routes too. Load policy before
 // any such denial; transformation remains limited to fresh interactive turns.
 const privateTextIngress = createPrivateTextIngress({
@@ -168,10 +171,14 @@ const privateTextIngress = createPrivateTextIngress({
   getKey: () => process.env.CREDS_KEY ?? '',
 });
 const chatConfigMiddleware = protectChatTelemetry(strictConfigMiddleware);
+const startupConfigMiddleware = protectChatTelemetry(
+  strictConfigMiddleware,
+  agentStartupTelemetryMiddleware,
+);
 router.use(
   '/chat',
   rejectPrivateScheduleStream,
-  unless((req) => !isPreDenialTextSubmission(req), chatConfigMiddleware),
+  unless((req) => !isPreDenialTextSubmission(req), startupConfigMiddleware),
   unless((req) => !isPrivateTextChatSubmission(req), privateTextIngress),
 );
 router.use(checkBan);

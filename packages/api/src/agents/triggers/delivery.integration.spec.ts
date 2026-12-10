@@ -1,10 +1,16 @@
 import mongoose from 'mongoose';
+import { promisify } from 'node:util';
+import { execFile } from 'node:child_process';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import {
   AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_RECEIPT_V2,
   AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_BATCH_V3,
   createMethods,
   createModels,
+  getProtectedTelemetryScope,
+  getTenantId,
+  runAsSystem,
+  tenantStorage,
 } from '@librechat/data-schemas';
 import type { AgentTriggerDeliveryPersistence, AgentTriggerService } from './service';
 import type { AgentTriggerFetch } from './host';
@@ -90,6 +96,83 @@ async function eventuallySucceeded(deliveryKey: string) {
 }
 
 describe('durable trigger delivery integration', () => {
+  it('withholds telemetry when a fresh worker recovers a different process’s expired claim', async () => {
+    const prepared = prepareAgentTriggerDelivery(envelope(), {
+      orderingKey: 'expired-worker-claim',
+      availableAt: new Date(Date.now() - 60_000),
+    });
+    const methods = createMethods(mongoose);
+    await runAsSystem(() => methods.enqueueAgentTriggerDelivery(prepared));
+    const { stdout } = await promisify(execFile)(
+      process.execPath,
+      [
+        '-e',
+        `const mongoose = require('mongoose');
+       const { createMethods, createModels, runAsSystem } = require('@librechat/data-schemas');
+       async function main() {
+         await mongoose.connect(process.argv[1], { autoIndex: false });
+         try {
+           createModels(mongoose);
+           const now = Date.now() - 30_000;
+           const claim = await runAsSystem(() => createMethods(mongoose).claimNextAgentTriggerDelivery({
+             workerId: 'exited-worker', claimToken: 'exited-claim',
+             now: new Date(now), leaseUntil: new Date(now + 1_000),
+           }));
+           if (claim?.deliveryKey !== process.argv[2]) throw new Error('Fixture did not claim delivery');
+           process.stdout.write(claim.claimToken);
+         } finally {
+           await mongoose.disconnect();
+         }
+       }
+       main().catch(() => { process.exitCode = 1; });`,
+        mongoServer.getUri(),
+        prepared.deliveryKey,
+      ],
+      { timeout: 10_000 },
+    );
+    expect(stdout).toBe('exited-claim');
+
+    const scopes: Array<{ protected: boolean; tenantId?: string }> = [];
+    const fetcher: AgentTriggerFetch = async () => {
+      scopes.push({ protected: getProtectedTelemetryScope() != null, tenantId: getTenantId() });
+      return new Response(
+        JSON.stringify({
+          status: 'started',
+          streamId: 'recovered',
+          conversationId: 'recovered',
+          generationCreatedAt: 25,
+        }),
+        {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        },
+      );
+    };
+    const worker = createAgentTriggerService({
+      methods: {
+        ...methods,
+        getAgentTriggerDeliveryBatch: ({ id, batchMemberIds }) =>
+          methods.getAgentTriggerDeliveryBatch({
+            id,
+            batchMemberIds: batchMemberIds?.map((id) => new mongoose.Types.ObjectId(String(id))),
+          }),
+      },
+      fetch: fetcher,
+      mintToken: () => 'trigger-token',
+      deliveryOptions: { concurrency: 1, tickMs: 5 },
+    });
+    service = worker;
+    await tenantStorage.run({ tenantId: 'unrelated-waker' }, () =>
+      worker.initialize({
+        address: { address: '127.0.0.1', family: 'IPv4', port: 3080 },
+      }),
+    );
+    const delivered = await eventuallySucceeded(prepared.deliveryKey);
+    expect(delivered).toMatchObject({ tenantId: 'tenant-1', attempts: 1 });
+    expect(scopes).toEqual([{ protected: true, tenantId: 'tenant-1' }]);
+    expect(getProtectedTelemetryScope()).toBeUndefined();
+  });
+
   it('recovers an abandoned publication across two idle workers without a producer wake', async () => {
     const fetcher = jest.fn<ReturnType<AgentTriggerFetch>, Parameters<AgentTriggerFetch>>(
       async () =>

@@ -160,6 +160,7 @@ jest.mock('@librechat/api', () => ({
   createHandoffTurn: jest.requireActual('@librechat/api').createHandoffTurn,
   handoffFailureWriter: (...args) =>
     jest.requireActual('@librechat/api').handoffFailureWriter(...args),
+  sessionMessageCapability: jest.requireActual('@librechat/api').sessionMessageCapability,
   createChatFinalization: (...args) =>
     jest.requireActual('@librechat/api').createChatFinalization(...args),
   filterPersistableAbortContent: (...args) => mockFilterPersistableAbortContent(...args),

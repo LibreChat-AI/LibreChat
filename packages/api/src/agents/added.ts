@@ -10,6 +10,7 @@ import {
   getEphemeralSender,
   appendAgentIdSuffix,
   resolveSpecArtifacts,
+  normalizeArtifactMode,
   encodeEphemeralAgentId,
   resolveMCPAppsPolicy,
   resolveSpecUserToggles,
@@ -351,7 +352,9 @@ export async function loadAddedAgent(
     };
     applyModelSpecSkills(result, modelSpec, ephemeralAgent?.skills);
     applyModelSpecSubagents(result, modelSpec);
-    const mirroredArtifacts = resolveSpecArtifacts(ephemeralAgent?.artifacts, modelSpec?.artifacts);
+    const mirroredArtifacts = normalizeArtifactMode(
+      resolveSpecArtifacts(ephemeralAgent?.artifacts, modelSpec?.artifacts),
+    );
     if (mirroredArtifacts != null) {
       result.artifacts = mirroredArtifacts;
     }
@@ -428,7 +431,9 @@ export async function loadAddedAgent(
     tools,
   };
 
-  const artifacts = resolveSpecArtifacts(ephemeralAgent?.artifacts, modelSpec?.artifacts);
+  const artifacts = normalizeArtifactMode(
+    resolveSpecArtifacts(ephemeralAgent?.artifacts, modelSpec?.artifacts),
+  );
   if (artifacts != null) {
     result.artifacts = artifacts;
   }

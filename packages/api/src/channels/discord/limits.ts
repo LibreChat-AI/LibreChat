@@ -35,6 +35,7 @@ export function createDiscordManagementLimiters(deps: {
   reads: RequestHandler;
   writes: RequestHandler;
   inspect: RequestHandler;
+  page: RequestHandler;
 } {
   const create = (kind: Kind): RequestHandler => {
     const ceilings = new WeakMap<Request, number>();
@@ -75,5 +76,8 @@ export function createDiscordManagementLimiters(deps: {
   /** Binding reads reach Discord only with `inspect=true`; plain reads are database-only. */
   const inspect: RequestHandler = (req, res, next) =>
     req.query.inspect === 'true' ? reads(req, res, next) : next();
-  return { reads, writes, inspect };
+  /** Provider link pages reach Discord only for `:provider` = `discord`. */
+  const page: RequestHandler = (req, res, next) =>
+    req.params.provider === 'discord' ? reads(req, res, next) : next();
+  return { reads, writes, inspect, page };
 }

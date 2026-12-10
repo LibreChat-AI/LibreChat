@@ -83,6 +83,7 @@ import { describeErrorCauses, describeStackFrames } from './failures/subagent';
 import { ActivityRecorder, activityTreeFromProjection } from './digest';
 import { runWithDetachedSubagentUsage } from './subagentTaskContext';
 import { SUBAGENT_COMPLETION_DELIVERY } from './subagentDelivery';
+import { withDetachedTelemetry } from '~/protection/detached';
 import { captureTrigger } from '~/agents/authority/trigger';
 import { createConcurrencyLimiter } from '~/utils/promise';
 import { retainMCPRequestContext } from '~/mcp/request';
@@ -1266,12 +1267,15 @@ export class SubagentThreadTaskStore extends InMemorySubagentTaskStore {
     ) {
       return;
     }
-    const timer = setTimeout(() => {
-      this.controlPersistenceRetryTimers.delete(key);
-      void this.flushControlReceipts(scopeId, taskId).catch((error) => {
-        logger.warn('[subagentThreads] Failed to retry child control receipts', error);
-      });
-    }, this.controlReceiptRetryMs);
+    const timer = setTimeout(
+      withDetachedTelemetry(() => {
+        this.controlPersistenceRetryTimers.delete(key);
+        void this.flushControlReceipts(scopeId, taskId).catch((error) => {
+          logger.warn('[subagentThreads] Failed to retry child control receipts', error);
+        });
+      }),
+      this.controlReceiptRetryMs,
+    );
     this.controlPersistenceRetryTimers.set(key, timer);
   }
 
@@ -1720,7 +1724,7 @@ export class SubagentThreadTaskStore extends InMemorySubagentTaskStore {
       started = super.start({
         ...request,
         threadId,
-        run: (runtime: SubagentTaskRuntime) => {
+        run: withDetachedTelemetry((runtime: SubagentTaskRuntime) => {
           executionStarted = true;
           if (releaseContext) {
             runtime.signal.addEventListener('abort', releaseContext, { once: true });
@@ -2130,7 +2134,7 @@ export class SubagentThreadTaskStore extends InMemorySubagentTaskStore {
             if (releaseContext) runtime.signal.removeEventListener('abort', releaseContext);
             releaseContext?.();
           });
-        },
+        }),
       });
     } catch (error) {
       releaseContext?.();
