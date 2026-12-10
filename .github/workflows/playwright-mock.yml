@@ -61,127 +61,6 @@ env:
   PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
 
 jobs:
-  # Stage 2 of codegraph gating (stage 1 = backend jest in backend-review.yml). The graph decides
-  # two matrix lanes whose relevance is a reachability question: the redis-transport shards (the
-  # stream-boundary specs under a real Redis round-trip) and the MCP list_changed lanes. Memory
-  # shards always run. Monotone and fail-open: a lane is dropped ONLY on an explicit `false` from
-  # the service; unavailable/unconfigured/non-synchronize events (dev pushes among them) keep the
-  # full matrix. Lock attribution rides along so a backend dependency bump (reaches nothing in
-  # the graph) still earns both lanes. Kill switch: repo variable CODEGRAPH_GATING=off.
-  codegraph_select:
-    name: Codegraph select
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    if: >-
-      github.event_name == 'pull_request' &&
-      github.event.action == 'synchronize' &&
-      vars.CODEGRAPH_GATING != 'off' &&
-      github.event.pull_request != null &&
-      contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association)
-    outputs:
-      decided: ${{ steps.sel.outputs.decided }}
-      e2e_include: ${{ steps.sel.outputs.e2e_include }}
-      mcp_run: ${{ steps.sel.outputs.mcp_run }}
-      e2e_skip: ${{ steps.sel.outputs.e2e_skip }}
-    steps:
-      - name: Select matrix lanes, fail open on any doubt
-        id: sel
-        env:
-          URL: ${{ secrets.CODEGRAPH_URL }}
-          TOKEN: ${{ secrets.CODEGRAPH_TOKEN }}
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          CHANGED: ${{ github.event.pull_request.changed_files }}
-          E2E_SKIP_ARMED: ${{ vars.CODEGRAPH_E2E_SKIP }}
-          FULL_INCLUDE: '{"include":[{"name":"memory, shard 1/36","stream_store":"memory","redis_image":"","suite":"full","shard":"1/36","artifact":"memory-1-of-36","email_change":"true"},{"name":"memory, shard 2/36","stream_store":"memory","redis_image":"","suite":"full","shard":"2/36","artifact":"memory-2-of-36"},{"name":"memory, shard 3/36","stream_store":"memory","redis_image":"","suite":"full","shard":"3/36","artifact":"memory-3-of-36"},{"name":"memory, shard 4/36","stream_store":"memory","redis_image":"","suite":"full","shard":"4/36","artifact":"memory-4-of-36"},{"name":"memory, shard 5/36","stream_store":"memory","redis_image":"","suite":"full","shard":"5/36","artifact":"memory-5-of-36"},{"name":"memory, shard 6/36","stream_store":"memory","redis_image":"","suite":"full","shard":"6/36","artifact":"memory-6-of-36"},{"name":"memory, shard 7/36","stream_store":"memory","redis_image":"","suite":"full","shard":"7/36","artifact":"memory-7-of-36"},{"name":"memory, shard 8/36","stream_store":"memory","redis_image":"","suite":"full","shard":"8/36","artifact":"memory-8-of-36"},{"name":"memory, shard 9/36","stream_store":"memory","redis_image":"","suite":"full","shard":"9/36","artifact":"memory-9-of-36"},{"name":"memory, shard 10/36","stream_store":"memory","redis_image":"","suite":"full","shard":"10/36","artifact":"memory-10-of-36"},{"name":"memory, shard 11/36","stream_store":"memory","redis_image":"","suite":"full","shard":"11/36","artifact":"memory-11-of-36"},{"name":"memory, shard 12/36","stream_store":"memory","redis_image":"","suite":"full","shard":"12/36","artifact":"memory-12-of-36"},{"name":"memory, shard 13/36","stream_store":"memory","redis_image":"","suite":"full","shard":"13/36","artifact":"memory-13-of-36"},{"name":"memory, shard 14/36","stream_store":"memory","redis_image":"","suite":"full","shard":"14/36","artifact":"memory-14-of-36"},{"name":"memory, shard 15/36","stream_store":"memory","redis_image":"","suite":"full","shard":"15/36","artifact":"memory-15-of-36"},{"name":"memory, shard 16/36","stream_store":"memory","redis_image":"","suite":"full","shard":"16/36","artifact":"memory-16-of-36"},{"name":"memory, shard 17/36","stream_store":"memory","redis_image":"","suite":"full","shard":"17/36","artifact":"memory-17-of-36"},{"name":"memory, shard 18/36","stream_store":"memory","redis_image":"","suite":"full","shard":"18/36","artifact":"memory-18-of-36"},{"name":"memory, shard 19/36","stream_store":"memory","redis_image":"","suite":"full","shard":"19/36","artifact":"memory-19-of-36"},{"name":"memory, shard 20/36","stream_store":"memory","redis_image":"","suite":"full","shard":"20/36","artifact":"memory-20-of-36"},{"name":"memory, shard 21/36","stream_store":"memory","redis_image":"","suite":"full","shard":"21/36","artifact":"memory-21-of-36"},{"name":"memory, shard 22/36","stream_store":"memory","redis_image":"","suite":"full","shard":"22/36","artifact":"memory-22-of-36"},{"name":"memory, shard 23/36","stream_store":"memory","redis_image":"","suite":"full","shard":"23/36","artifact":"memory-23-of-36"},{"name":"memory, shard 24/36","stream_store":"memory","redis_image":"","suite":"full","shard":"24/36","artifact":"memory-24-of-36"},{"name":"memory, shard 25/36","stream_store":"memory","redis_image":"","suite":"full","shard":"25/36","artifact":"memory-25-of-36"},{"name":"memory, shard 26/36","stream_store":"memory","redis_image":"","suite":"full","shard":"26/36","artifact":"memory-26-of-36"},{"name":"memory, shard 27/36","stream_store":"memory","redis_image":"","suite":"full","shard":"27/36","artifact":"memory-27-of-36"},{"name":"memory, shard 28/36","stream_store":"memory","redis_image":"","suite":"full","shard":"28/36","artifact":"memory-28-of-36"},{"name":"memory, shard 29/36","stream_store":"memory","redis_image":"","suite":"full","shard":"29/36","artifact":"memory-29-of-36"},{"name":"memory, shard 30/36","stream_store":"memory","redis_image":"","suite":"full","shard":"30/36","artifact":"memory-30-of-36"},{"name":"memory, shard 31/36","stream_store":"memory","redis_image":"","suite":"full","shard":"31/36","artifact":"memory-31-of-36"},{"name":"memory, shard 32/36","stream_store":"memory","redis_image":"","suite":"full","shard":"32/36","artifact":"memory-32-of-36"},{"name":"memory, shard 33/36","stream_store":"memory","redis_image":"","suite":"full","shard":"33/36","artifact":"memory-33-of-36"},{"name":"memory, shard 34/36","stream_store":"memory","redis_image":"","suite":"full","shard":"34/36","artifact":"memory-34-of-36"},{"name":"memory, shard 35/36","stream_store":"memory","redis_image":"","suite":"full","shard":"35/36","artifact":"memory-35-of-36"},{"name":"memory, shard 36/36","stream_store":"memory","redis_image":"","suite":"full","shard":"36/36","artifact":"memory-36-of-36"},{"name":"redis transport, shard 1/4","stream_store":"redis","redis_image":"redis:7-alpine","suite":"transport","shard":"1/4","artifact":"redis-transport-1-of-4"},{"name":"redis transport, shard 2/4","stream_store":"redis","redis_image":"redis:7-alpine","suite":"transport","shard":"2/4","artifact":"redis-transport-2-of-4"},{"name":"redis transport, shard 3/4","stream_store":"redis","redis_image":"redis:7-alpine","suite":"transport","shard":"3/4","artifact":"redis-transport-3-of-4"},{"name":"redis transport, shard 4/4","stream_store":"redis","redis_image":"redis:7-alpine","suite":"transport","shard":"4/4","artifact":"redis-transport-4-of-4"}]}'
-        run: |
-          set +e
-          note() { echo "$1" >> "$GITHUB_STEP_SUMMARY"; }
-          note "### Codegraph select — GATING (Playwright matrix lanes)"
-          if [ -z "$URL" ] || [ -z "$TOKEN" ]; then note "_no codegraph config; running FULL_"; exit 0; fi
-          # A failed or truncated page must not become a shorter file list: the pipeline would hide
-          # gh's exit status behind jq, and a partial list can turn a required lane off. Check the
-          # fetch status AND the count against the PR's own changed_files (Codex P1, #15136).
-          if ! gh api "repos/$REPO/pulls/$PR/files" --paginate \
-              --jq '.[] | {path: .filename, status, patch}' > files.ndjson; then
-            note "_could not fetch changed files; running FULL_"; exit 0
-          fi
-          jq -s . files.ndjson > files.json
-          N=$(jq 'length' files.json)
-          if [ "$N" -eq 0 ] || { [ -n "$CHANGED" ] && [ "$N" -ne "$CHANGED" ]; }; then
-            note "_changed-file list incomplete ($N of ${CHANGED:-?}); running FULL_"; exit 0
-          fi
-          jq -c --arg b "$BASE_SHA" --arg h "$HEAD_SHA" \
-            '{files: ., mode: "safe", lockBaseSha: $b, lockHeadSha: $h}' files.json > body.json
-          # curl's status is checked explicitly: a transfer that times out or truncates after a
-          # parseable body must fail open, not be honoured (Codex P1, #15136). --fail-with-body
-          # also turns HTTP errors into a failure while keeping the error text for the summary.
-          RESP=$(curl -sS --fail-with-body -m 45 -H "Authorization: Bearer $TOKEN" \
-            -H 'content-type: application/json' --data-binary @body.json "$URL/v1/select"); RC=$?
-          if [ "$RC" -ne 0 ] || [ -z "$RESP" ] || ! echo "$RESP" | jq -e '.matrix["playwright-mock"]' >/dev/null 2>&1; then
-            note "_codegraph unavailable (curl exit $RC: ${RESP:0:120}); running FULL_"
-            exit 0
-          fi
-          # A lane is skipped only on the JSON boolean false — tested inside jq, because `jq -r`
-          # prints the string "false" and the boolean identically (Codex P1, #15136). Anything
-          # else (true, null, a string, missing) runs.
-          if echo "$RESP" | jq -e '.e2e.fail_open == true' >/dev/null 2>&1; then
-            note "_fail-open decision (root/workflow/lockfile change or stale graph): everything runs_"
-          fi
-          REDIS=$(echo "$RESP" | jq -c '.matrix["playwright-mock"].redis_transport')
-          MCP=$(echo "$RESP" | jq -c '.matrix["playwright-mock"].mcp_tool_list_changed')
-          REDIS_SKIP=0; MCP_SKIP=0
-          echo "$RESP" | jq -e '.matrix["playwright-mock"].redis_transport == false' >/dev/null 2>&1 && REDIS_SKIP=1
-          echo "$RESP" | jq -e '.matrix["playwright-mock"].mcp_tool_list_changed == false' >/dev/null 2>&1 && MCP_SKIP=1
-          note "| lane | decision |"
-          note "|---|---|"
-          if [ "$REDIS_SKIP" = 1 ]; then
-            INCLUDE=$(echo "$FULL_INCLUDE" | jq -c '.include |= map(select(.suite != "transport"))')
-            note "| redis transport | skip (no reach into the stream boundary) |"
-          else
-            INCLUDE="$FULL_INCLUDE"
-            note "| redis transport | run |"
-          fi
-          if ! echo "$INCLUDE" | jq -e '.include | length >= 36' >/dev/null 2>&1; then
-            note "_matrix assembly failed; running FULL_"
-            exit 0
-          fi
-          echo "e2e_include=$INCLUDE" >> "$GITHUB_OUTPUT"
-          # Graduated per-spec skips are DARK until the operator arms repo variable
-          # CODEGRAPH_E2E_SKIP=on (the election switch — flipped only when the pre-registered
-          # resume condition holds). Even then, act only on a well-typed list from a non-fail-open
-          # decision: every entry must be a pool spec path, or nothing is skipped. The server
-          # already intersects with this PR's skippable tier and applies the streak bars
-          # (2x where history-coupled); see codegraph-poc service/graduate.ts.
-          SKIP=""
-          if [ "$E2E_SKIP_ARMED" = "on" ]; then
-            if echo "$RESP" | jq -e '(.e2e.fail_open != true) and (.e2e.graduated | type == "array" and all(.[]?; type == "string" and test("^e2e/specs/mock/[A-Za-z0-9._/-]+\\.spec\\.ts$") and (contains("..") | not)))' >/dev/null 2>&1; then
-              SKIP=$(echo "$RESP" | jq -r '[.e2e.graduated[] | sub("^e2e/"; "")] | join(" ")')
-            else
-              note "_graduated list absent or malformed; no specs skipped_"
-            fi
-          fi
-          echo "e2e_skip=$SKIP" >> "$GITHUB_OUTPUT"
-          if [ -n "$SKIP" ]; then
-            note "| graduated spec skips | $(echo "$SKIP" | wc -w | tr -d ' ') (armed) |"
-            echo "codegraph-e2e-graduated-skips: $SKIP"
-          fi
-          echo "codegraph-select: redis_transport=$REDIS mcp_tool_list_changed=$MCP matrix_entries=$(echo "$INCLUDE" | jq '.include | length')"
-          if [ "$MCP_SKIP" = 1 ]; then
-            echo "mcp_run=false" >> "$GITHUB_OUTPUT"
-            note "| MCP list_changed | skip (no reach into MCP) |"
-          else
-            echo "mcp_run=true" >> "$GITHUB_OUTPUT"
-            note "| MCP list_changed | run |"
-          fi
-          echo "decided=true" >> "$GITHUB_OUTPUT"
-          note ""
-          note "memory shards always run · kill switch: repo variable \`CODEGRAPH_GATING=off\` · full matrix on PR open, on every dev push and nightly"
-          exit 0
-
   # Every shard has to plan from the same timings, or the partition stops being disjoint and a
   # spec runs twice or not at all. The newest recorded copy is therefore resolved once, here,
   # and handed to the shards as a job output: a shard that restored the cache itself could see
@@ -277,7 +156,7 @@ jobs:
 
   e2e_shards:
     name: e2e (${{ matrix.name }})
-    needs: [codegraph_select, shard_timings]
+    needs: [shard_timings]
     if: >-
       !cancelled() &&
       (github.event_name == 'schedule' ||
@@ -296,8 +175,6 @@ jobs:
       fail-fast: false
       matrix: >-
         ${{
-          (github.event_name == 'pull_request' && needs.codegraph_select.outputs.e2e_include != '' &&
-          fromJSON(needs.codegraph_select.outputs.e2e_include)) ||
           ((github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'merge_group' || inputs.coverage == 'pr') &&
           fromJSON('{"include":[{"name":"memory, shard 1/36","stream_store":"memory","redis_image":"","suite":"full","shard":"1/36","artifact":"memory-1-of-36","email_change":"true"},{"name":"memory, shard 2/36","stream_store":"memory","redis_image":"","suite":"full","shard":"2/36","artifact":"memory-2-of-36"},{"name":"memory, shard 3/36","stream_store":"memory","redis_image":"","suite":"full","shard":"3/36","artifact":"memory-3-of-36"},{"name":"memory, shard 4/36","stream_store":"memory","redis_image":"","suite":"full","shard":"4/36","artifact":"memory-4-of-36"},{"name":"memory, shard 5/36","stream_store":"memory","redis_image":"","suite":"full","shard":"5/36","artifact":"memory-5-of-36"},{"name":"memory, shard 6/36","stream_store":"memory","redis_image":"","suite":"full","shard":"6/36","artifact":"memory-6-of-36"},{"name":"memory, shard 7/36","stream_store":"memory","redis_image":"","suite":"full","shard":"7/36","artifact":"memory-7-of-36"},{"name":"memory, shard 8/36","stream_store":"memory","redis_image":"","suite":"full","shard":"8/36","artifact":"memory-8-of-36"},{"name":"memory, shard 9/36","stream_store":"memory","redis_image":"","suite":"full","shard":"9/36","artifact":"memory-9-of-36"},{"name":"memory, shard 10/36","stream_store":"memory","redis_image":"","suite":"full","shard":"10/36","artifact":"memory-10-of-36"},{"name":"memory, shard 11/36","stream_store":"memory","redis_image":"","suite":"full","shard":"11/36","artifact":"memory-11-of-36"},{"name":"memory, shard 12/36","stream_store":"memory","redis_image":"","suite":"full","shard":"12/36","artifact":"memory-12-of-36"},{"name":"memory, shard 13/36","stream_store":"memory","redis_image":"","suite":"full","shard":"13/36","artifact":"memory-13-of-36"},{"name":"memory, shard 14/36","stream_store":"memory","redis_image":"","suite":"full","shard":"14/36","artifact":"memory-14-of-36"},{"name":"memory, shard 15/36","stream_store":"memory","redis_image":"","suite":"full","shard":"15/36","artifact":"memory-15-of-36"},{"name":"memory, shard 16/36","stream_store":"memory","redis_image":"","suite":"full","shard":"16/36","artifact":"memory-16-of-36"},{"name":"memory, shard 17/36","stream_store":"memory","redis_image":"","suite":"full","shard":"17/36","artifact":"memory-17-of-36"},{"name":"memory, shard 18/36","stream_store":"memory","redis_image":"","suite":"full","shard":"18/36","artifact":"memory-18-of-36"},{"name":"memory, shard 19/36","stream_store":"memory","redis_image":"","suite":"full","shard":"19/36","artifact":"memory-19-of-36"},{"name":"memory, shard 20/36","stream_store":"memory","redis_image":"","suite":"full","shard":"20/36","artifact":"memory-20-of-36"},{"name":"memory, shard 21/36","stream_store":"memory","redis_image":"","suite":"full","shard":"21/36","artifact":"memory-21-of-36"},{"name":"memory, shard 22/36","stream_store":"memory","redis_image":"","suite":"full","shard":"22/36","artifact":"memory-22-of-36"},{"name":"memory, shard 23/36","stream_store":"memory","redis_image":"","suite":"full","shard":"23/36","artifact":"memory-23-of-36"},{"name":"memory, shard 24/36","stream_store":"memory","redis_image":"","suite":"full","shard":"24/36","artifact":"memory-24-of-36"},{"name":"memory, shard 25/36","stream_store":"memory","redis_image":"","suite":"full","shard":"25/36","artifact":"memory-25-of-36"},{"name":"memory, shard 26/36","stream_store":"memory","redis_image":"","suite":"full","shard":"26/36","artifact":"memory-26-of-36"},{"name":"memory, shard 27/36","stream_store":"memory","redis_image":"","suite":"full","shard":"27/36","artifact":"memory-27-of-36"},{"name":"memory, shard 28/36","stream_store":"memory","redis_image":"","suite":"full","shard":"28/36","artifact":"memory-28-of-36"},{"name":"memory, shard 29/36","stream_store":"memory","redis_image":"","suite":"full","shard":"29/36","artifact":"memory-29-of-36"},{"name":"memory, shard 30/36","stream_store":"memory","redis_image":"","suite":"full","shard":"30/36","artifact":"memory-30-of-36"},{"name":"memory, shard 31/36","stream_store":"memory","redis_image":"","suite":"full","shard":"31/36","artifact":"memory-31-of-36"},{"name":"memory, shard 32/36","stream_store":"memory","redis_image":"","suite":"full","shard":"32/36","artifact":"memory-32-of-36"},{"name":"memory, shard 33/36","stream_store":"memory","redis_image":"","suite":"full","shard":"33/36","artifact":"memory-33-of-36"},{"name":"memory, shard 34/36","stream_store":"memory","redis_image":"","suite":"full","shard":"34/36","artifact":"memory-34-of-36"},{"name":"memory, shard 35/36","stream_store":"memory","redis_image":"","suite":"full","shard":"35/36","artifact":"memory-35-of-36"},{"name":"memory, shard 36/36","stream_store":"memory","redis_image":"","suite":"full","shard":"36/36","artifact":"memory-36-of-36"},{"name":"redis transport, shard 1/4","stream_store":"redis","redis_image":"redis:7-alpine","suite":"transport","shard":"1/4","artifact":"redis-transport-1-of-4"},{"name":"redis transport, shard 2/4","stream_store":"redis","redis_image":"redis:7-alpine","suite":"transport","shard":"2/4","artifact":"redis-transport-2-of-4"},{"name":"redis transport, shard 3/4","stream_store":"redis","redis_image":"redis:7-alpine","suite":"transport","shard":"3/4","artifact":"redis-transport-3-of-4"},{"name":"redis transport, shard 4/4","stream_store":"redis","redis_image":"redis:7-alpine","suite":"transport","shard":"4/4","artifact":"redis-transport-4-of-4"}]}')) ||
           (github.event_name == 'schedule' && needs.shard_timings.outputs.memory_covered == 'true' &&
@@ -479,8 +356,6 @@ jobs:
           # The Redis transport lanes run the stream-transport selection in its own config; every
           # other lane runs the whole mock suite.
           E2E_CONFIG: ${{ matrix.suite == 'transport' && 'e2e/playwright.config.redis.ts' || 'e2e/playwright.config.mock.ts' }}
-          # Graduated skips cover the whole-suite lanes only; the transport selection runs whole.
-          E2E_SKIP: ${{ matrix.suite == 'full' && needs.codegraph_select.outputs.e2e_skip || '' }}
           # Seconds of work memory shard 1 does after its suite (both registered-email profiles,
           # the graph subagent regression and the title ownership regressions: 149 to 183 s), so
           # the plan hands it that much less of the suite. With 130 s its job ran 29 s above the
@@ -496,12 +371,6 @@ jobs:
         # partition of the files its config lists, so together they run exactly that suite. The
         # transport lanes plan from the same timings: their specs are memory-lane specs, and the
         # two stores' recorded seconds agree within a few percent.
-        #
-        # Graduated-spec skipping (dark until repo var CODEGRAPH_E2E_SKIP=on upstream) subtracts
-        # the earned skips from that listing before planning, so an unknown or stale name simply
-        # matches nothing; if subtraction would drop everything, nothing is skipped. Skipped specs
-        # still execute post-merge in every full-suite vote run, which is the net that catches a
-        # wrong skip.
         run: |
           TIMINGS=e2e/timings.mock.json
           if [ -n "$E2E_SHARD_TIMINGS" ]; then
@@ -516,7 +385,6 @@ jobs:
             --timings "$TIMINGS" \
             --shard '${{ matrix.shard }}' \
             --reserve "$E2E_SHARD_RESERVE" \
-            --skip "$E2E_SKIP" \
             --out e2e/.generated/shard-tests.txt
           # Skips or the reservation can leave a shard no files: the plan warns and writes an
           # empty list, which Playwright would fail with "No tests found". An empty suite
@@ -604,18 +472,15 @@ jobs:
 
   mcp_tool_list_changed:
     name: MCP list_changed (replica count ${{ matrix.replicas }})
-    needs: [codegraph_select]
     if: >-
-      !cancelled() &&
-      needs.codegraph_select.outputs.mcp_run != 'false' &&
-      (github.event_name == 'schedule' ||
+      github.event_name == 'schedule' ||
       github.event_name == 'workflow_dispatch' ||
       github.event_name == 'push' ||
       github.event_name == 'merge_group' ||
       (github.event_name == 'pull_request' &&
       github.event.pull_request != null &&
       (contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association) ||
-      github.event.pull_request.head.repo.full_name == github.repository)))
+      github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -792,7 +657,7 @@ jobs:
   mcp_apps:
     name: MCP Apps (browser and server)
     # Always run the dedicated fixture on eligible PRs, dev pushes, schedule, and manual runs. The
-    # regular mock shards skip it unless E2E_MCP_APPS=true; codegraph gating must not omit this lane.
+    # regular mock shards skip it unless E2E_MCP_APPS=true.
     if: >-
       github.event_name == 'schedule' ||
       github.event_name == 'workflow_dispatch' ||
@@ -1176,21 +1041,12 @@ jobs:
       github.event.pull_request != null &&
       (contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association) ||
       github.event.pull_request.head.repo.full_name == github.repository)))
-    needs:
-      [
-        codegraph_select,
-        shard_timings,
-        e2e_shards,
-        mcp_tool_list_changed,
-        mcp_apps,
-        tooling_select,
-        e2e_tooling,
-      ]
+    needs: [shard_timings, e2e_shards, mcp_tool_list_changed, mcp_apps, tooling_select, e2e_tooling]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      # A codegraph-skipped MCP lane reports `skipped`, and so do the tooling specs when the
-      # selection named no group; those are decisions, not failures.
+      # The tooling specs report `skipped` when the selection named no group; that is a decision,
+      # not a failure. Every other lane runs on every event the gate runs for.
       - name: Verify every Playwright job passed
         if: >-
           needs.shard_timings.result != 'success' ||
@@ -1199,6 +1055,5 @@ jobs:
           needs.tooling_select.result != 'success' ||
           (needs.e2e_tooling.result != 'success' &&
           !(needs.e2e_tooling.result == 'skipped' && needs.tooling_select.outputs.groups == '[]')) ||
-          (needs.mcp_tool_list_changed.result != 'success' &&
-          !(needs.mcp_tool_list_changed.result == 'skipped' && needs.codegraph_select.outputs.mcp_run == 'false'))
+          needs.mcp_tool_list_changed.result != 'success'
         run: exit 1
