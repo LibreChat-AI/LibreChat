@@ -132,7 +132,7 @@ function AskUserQuestionsCard({
   return (
     <div
       className={cn(
-        'border-border-light bg-surface-secondary my-2 flex w-full flex-col rounded-2xl border',
+        'bg-surface-secondary rounded-theme-surface-lg my-2 flex w-full flex-col p-2',
         live && '[view-transition-name:ask-question]',
         reserved && 'invisible',
       )}
@@ -388,7 +388,7 @@ function AskUserQuestionSingle({
     <div
       ref={cardRef}
       className={cn(
-        'border-border-light bg-surface-secondary my-2 flex w-full flex-col gap-2.5 rounded-2xl border p-3',
+        'border-border-light bg-surface-primary-alt rounded-theme-surface my-2 flex w-full flex-col gap-2.5 border p-3',
         showPlaceholder && 'invisible',
         isLivePause && !showPlaceholder && '[view-transition-name:ask-question]',
       )}
@@ -401,15 +401,23 @@ function AskUserQuestionSingle({
           NAV_CLEARANCE.pad,
         )}
       >
-        <div className="min-w-0 pt-1">
-          <p className="text-text-primary text-sm font-medium [overflow-wrap:anywhere]">
-            {question.question}
-          </p>
-          {question.description != null && question.description.length > 0 && (
-            <p className="text-text-secondary mt-0.5 text-xs [overflow-wrap:anywhere]">
-              {question.description}
+        <div className="flex min-w-0 flex-1 items-start gap-3">
+          <span
+            aria-hidden="true"
+            className="bg-surface-tertiary text-text-secondary flex size-8 shrink-0 items-center justify-center rounded-sm"
+          >
+            <MessageCircleQuestion className="size-4" />
+          </span>
+          <div className="flex min-h-8 min-w-0 flex-1 flex-col justify-center">
+            <p className="text-text-primary text-sm font-medium wrap-anywhere">
+              {question.question}
             </p>
-          )}
+            {question.description != null && question.description.length > 0 && (
+              <p className="text-text-secondary mt-0.5 text-xs wrap-anywhere">
+                {question.description}
+              </p>
+            )}
+          </div>
         </div>
         {collapsed && isLivePause && (
           <TooltipAnchor
@@ -462,7 +470,13 @@ function AskUserQuestionSingle({
       />
 
       <div className={cn('flex items-center gap-3', NAV_CLEARANCE.pad)}>
-        <Button size="sm" variant="outline" disabled={locked} onClick={handleSkip}>
+        <Button
+          size="compact"
+          shape="round"
+          variant="outline"
+          disabled={locked}
+          onClick={handleSkip}
+        >
           {localize('com_ui_skip')}
         </Button>
         {(status === 'expired' || status === 'error') && (
@@ -472,7 +486,8 @@ function AskUserQuestionSingle({
           </span>
         )}
         <Button
-          size="sm"
+          size="compact"
+          shape="round"
           variant="submit"
           className="ms-auto"
           disabled={!canSubmit || locked}
