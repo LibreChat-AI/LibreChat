@@ -6,6 +6,19 @@ import type { NextFunction, Response } from 'express';
 import { generateCapabilityCheck } from '~/middleware/capabilities';
 import { createAdminSkillsSyncAccess } from './skills';
 
+interface MockResponse {
+  status: jest.Mock;
+  json: jest.Mock;
+}
+
+function mockResponse(): Response & MockResponse {
+  const res: MockResponse = {
+    status: jest.fn().mockReturnThis(),
+    json: jest.fn().mockReturnThis(),
+  };
+  return res as Partial<Response> as Response & MockResponse;
+}
+
 let server: MongoMemoryServer;
 let methods: ReturnType<typeof createMethods>;
 
@@ -54,10 +67,7 @@ it('restricts platform credential read, sync run, and credential management to p
       const req = {
         user: { id: new Types.ObjectId().toString(), role: SystemRoles.ADMIN, tenantId },
       };
-      const res = {
-        status: jest.fn().mockReturnThis(),
-        json: jest.fn().mockReturnThis(),
-      } as unknown as Response & { status: jest.Mock; json: jest.Mock };
+      const res = mockResponse();
       const next: NextFunction = jest.fn();
       await gate(req as never, res, next);
       if (tenantId) {
