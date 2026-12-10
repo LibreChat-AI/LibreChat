@@ -18,6 +18,7 @@ const {
   createRoleChangeSource,
   createSearchSourceStorage,
   createSearchOwnerReader,
+  createSearchTitleReader,
   createPostgresDatabase,
   createGenerationFenceStorage,
 } = require('@librechat/data-schemas');
@@ -331,6 +332,7 @@ const startServer = async () => {
     {
       storage: createSearchSourceStorage(mongoose),
       readOwner: createSearchOwnerReader(mongoose),
+      readTitles: createSearchTitleReader(mongoose),
       readConfig: getAppConfig,
       warn: () => logger.warn('[search] Protected search unavailable or rebuild failed'),
     },

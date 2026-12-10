@@ -28,6 +28,43 @@ export interface SearchSourceStorage {
   scan(owner: Owner): AsyncIterable<SearchSourceRow>;
 }
 
+function conversationScope({ tenantId, userId }: Owner) {
+  return {
+    tenantId,
+    user: userId,
+    isTemporary: false,
+    subagentThread: { $exists: false },
+    agentEventBinding: { $exists: false },
+    chatProjectId: null,
+    playgroundPublication: { $exists: false },
+    messageDeletionInProgress: { $exists: false },
+  };
+}
+
+export function createSearchTitleReader(
+  mongoose: typeof import('mongoose'),
+): (owner: Owner, ids: readonly string[]) => Promise<Map<string, string>> {
+  return async (owner, ids) => {
+    if (!ids.length) return new Map();
+    const now = new Date();
+    const rows = await mongoose
+      .model('Conversation')
+      .find({
+        ...conversationScope(owner),
+        conversationId: { $in: ids },
+        $and: [
+          { $or: [{ expiredAt: null }, { expiredAt: { $gt: now } }] },
+          { $or: [{ retentionDeadline: null }, { retentionDeadline: { $gt: now } }] },
+        ],
+      })
+      .select('conversationId title -_id')
+      .read('primary')
+      .lean<{ conversationId: string; title?: string }[]>()
+      .exec();
+    return new Map(rows.map(({ conversationId, title }) => [conversationId, title ?? '']));
+  };
+}
+
 /** Reads only owner-visible message text and its lifetime, never private originals or content parts. */
 export function createSearchSourceStorage(
   mongoose: typeof import('mongoose'),
@@ -60,15 +97,7 @@ export function createSearchSourceStorage(
           // Lookup stages do not run Conversation middleware, so scope this join explicitly.
           pipeline: [
             {
-              $match: {
-                ...scope,
-                isTemporary: false,
-                subagentThread: { $exists: false },
-                agentEventBinding: { $exists: false },
-                chatProjectId: null,
-                playgroundPublication: { $exists: false },
-                messageDeletionInProgress: { $exists: false },
-              },
+              $match: conversationScope({ tenantId, userId }),
             },
             { $project: { _id: 0, expiredAt: 1, retentionDeadline: 1 } },
           ],

@@ -209,6 +209,7 @@ postgres('protected search with disposable PostgreSQL', () => {
     const options = {
       config,
       storage: source,
+      readTitles: async () => new Map([[key.conversationId, 'Current title']]),
       readOwner: async (scope: SearchOwner) =>
         present ? { _id: scope.userId, tenantId: scope.tenantId } : null,
       readConfig: async (): Promise<AppConfig> => ({
@@ -225,6 +226,7 @@ postgres('protected search with disposable PostgreSQL', () => {
     });
     expect(rejected?.available).toBe(false);
     await expect(rejected?.search(owner, 'apple', 2)).rejects.toThrow('unavailable');
+    await rejected?.close();
 
     const role = 'librechat_search_runtime';
     await admin.query(`CREATE ROLE ${role} LOGIN`);
@@ -233,13 +235,18 @@ postgres('protected search with disposable PostgreSQL', () => {
     const open = () => createPostgresDatabase({ ...runtime, connectionString: url.toString() });
     let host: Awaited<ReturnType<typeof startProtectedSearchHost>>;
     try {
+      host = await startProtectedSearchHost({ ...options, open });
+      expect(host?.available).toBe(false);
+      await expect(host?.search(owner, 'apple', 2)).rejects.toThrow('unavailable');
       await provision.query(
         readFileSync(
           resolve(__dirname, '../../../data-schemas/src/postgres/searchOwners.sql'),
           'utf8',
         ),
       );
-      host = await startProtectedSearchHost({ ...options, open });
+      for (let attempt = 0; attempt < 60 && !host?.available; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
       if (!host?.available) throw new Error('Protected search fixture did not start');
       await tenantStorage.run(owner, async () => {
         await expect(host?.search(other, 'apple', 2)).resolves.toEqual([]);
@@ -257,7 +264,7 @@ postgres('protected search with disposable PostgreSQL', () => {
       await waitFor(1);
       await tenantStorage.run(owner, async () => {
         await expect(host?.search(owner, 'apple', 2)).resolves.toMatchObject([
-          { text: 'approved apple' },
+          { text: 'approved apple', title: 'Current title' },
         ]);
       });
       present = false;

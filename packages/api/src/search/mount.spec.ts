@@ -6,6 +6,7 @@ import { mountProtectedSearch } from './mount';
 
 const options = {
   storage: { read: async () => [], async *scan() {} },
+  readTitles: async () => new Map<string, string>(),
   readOwner: async () => null,
   readConfig: async () => undefined,
   warn: jest.fn(),

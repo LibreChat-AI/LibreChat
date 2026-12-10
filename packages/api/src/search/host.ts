@@ -17,9 +17,11 @@ type Account = Omit<AppConfigUserLike, 'id'> & {
   agentTriggerDeletionStartedAt?: Date | null;
 };
 
+type Result = Pick<IndexedMessage, 'messageId' | 'conversationId' | 'text'> & { title: string };
+
 export interface SearchHost {
   readonly available: boolean;
-  search(owner: SearchOwner, query: string, limit: number): Promise<IndexedMessage[]>;
+  search(owner: SearchOwner, query: string, limit: number): Promise<Result[]>;
   close(): Promise<void>;
 }
 
@@ -27,6 +29,7 @@ interface Options {
   config?: Config;
   open(): PostgresDatabase | undefined;
   storage: SearchSourceStorage;
+  readTitles(owner: SearchOwner, ids: readonly string[]): Promise<Map<string, string>>;
   readOwner(owner: SearchOwner): Promise<Account | null>;
   readConfig(options: GetAppConfigOptions): Promise<AppConfig | undefined>;
   warn(): void;
@@ -40,31 +43,65 @@ export class ProtectedSearchUnavailable extends Error {
 
 /** No DDL runs in the API process. Keyed, durable scheduling survives deleted Mongo owners. */
 export async function startProtectedSearchHost(options: Options): Promise<SearchHost | undefined> {
-  const enabled = options.config?.enabled === true;
-  const unavailable = {
-    available: false,
-    async search(): Promise<IndexedMessage[]> {
-      throw new ProtectedSearchUnavailable();
-    },
-    async close() {},
-  };
-  let db: PostgresDatabase | undefined;
-  try {
-    db = options.open();
-  } catch {
-    options.warn();
-    return enabled ? unavailable : undefined;
-  }
-  if (!db) return enabled ? unavailable : undefined;
-  const owners = createPostgresSearchOwners(db);
-  try {
-    await owners.assertReady();
-  } catch {
-    options.warn();
-    await db.close().catch(() => options.warn());
-    return enabled ? unavailable : undefined;
+  let current: SearchHost | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let active: Promise<void> | undefined;
+  let closed = false;
+  let delay = options.config?.intervalMs ?? 15_000;
+  const ceiling = Math.max(delay, 60_000);
+
+  async function initialize(): Promise<boolean> {
+    let db: PostgresDatabase | undefined;
+    try {
+      db = options.open();
+      if (!db) return false;
+      const owners = createPostgresSearchOwners(db);
+      await owners.assertReady();
+      if (closed) {
+        await db.close();
+        return false;
+      }
+      current = startReadyHost(options, db, owners);
+      return true;
+    } catch {
+      options.warn();
+      await db?.close().catch(() => options.warn());
+      if (!closed) {
+        timer = setTimeout(() => {
+          active = initialize().then(() => undefined);
+        }, delay);
+        timer.unref();
+        delay = Math.min(delay * 2, ceiling);
+      }
+      return false;
+    }
   }
 
+  const ready = await initialize();
+  if (!ready && !timer && options.config?.enabled !== true) return;
+  return {
+    get available() {
+      return !closed && current?.available === true;
+    },
+    async search(owner, query, limit) {
+      if (closed || !current) throw new ProtectedSearchUnavailable();
+      return current.search(owner, query, limit);
+    },
+    async close() {
+      closed = true;
+      clearTimeout(timer);
+      await active;
+      await current?.close();
+    },
+  };
+}
+
+function startReadyHost(
+  options: Options,
+  db: PostgresDatabase,
+  owners: ReturnType<typeof createPostgresSearchOwners>,
+): SearchHost {
+  const enabled = options.config?.enabled === true;
   const interval = options.config?.intervalMs ?? 15_000;
   const batch = options.config?.batchSize ?? 8;
   const search = createProtectedSearch({
@@ -141,7 +178,17 @@ export async function startProtectedSearchHost(options: Options): Promise<Search
       }
       return runWithDetachedTelemetry(async () => {
         await owners.enroll(owner);
-        return search.search(owner, query, limit);
+        const rows = await search.search(owner, query, limit);
+        if (!rows.length) return [];
+        const titles = await options.readTitles(owner, [
+          ...new Set(rows.map((row) => row.conversationId)),
+        ]);
+        const results: Result[] = [];
+        for (const { messageId, conversationId, text } of rows) {
+          const title = titles.get(conversationId);
+          if (title != null) results.push({ messageId, conversationId, text, title });
+        }
+        return results;
       }, 'search');
     },
     async close() {

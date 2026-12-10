@@ -12,7 +12,11 @@ export * from './schema';
 export * from './utils';
 export * from './roles/changes';
 export { createModels } from './models';
-export { createSearchSourceStorage, createSearchOwnerReader } from './methods/searchSource';
+export {
+  createSearchSourceStorage,
+  createSearchOwnerReader,
+  createSearchTitleReader,
+} from './methods/searchSource';
 export type { SearchSourceRow, SearchSourceStorage } from './methods/searchSource';
 export {
   createGenerationFenceStorage,

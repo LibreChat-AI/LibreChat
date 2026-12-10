@@ -28,10 +28,11 @@ export async function sendMessageSearch(
     if (!tenantId || !userId)
       return res.status(503).json({ error: 'Protected search is unavailable' });
     const rows = await host.search({ tenantId, userId }, query, limit);
-    const messages = rows.map(({ messageId, conversationId, text }) => ({
+    const messages = rows.map(({ messageId, conversationId, text, title }) => ({
       messageId,
       conversationId,
       text,
+      title,
       isCreatedByUser: true,
     }));
     return res.status(200).json({ messages, nextCursor: null });

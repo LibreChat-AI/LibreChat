@@ -25,6 +25,7 @@ const {
   createRoleChangeSource,
   createSearchSourceStorage,
   createSearchOwnerReader,
+  createSearchTitleReader,
   createPostgresDatabase,
 } = require('@librechat/data-schemas');
 const { CacheKeys } = require('librechat-data-provider');
@@ -564,6 +565,7 @@ if (cluster.isMaster) {
       {
         storage: createSearchSourceStorage(mongoose),
         readOwner: createSearchOwnerReader(mongoose),
+        readTitles: createSearchTitleReader(mongoose),
         readConfig: getAppConfig,
         warn: () => logger.warn('[search] Protected search unavailable or rebuild failed'),
       },
