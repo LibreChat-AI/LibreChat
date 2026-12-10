@@ -113,6 +113,7 @@ function Recovery({
         }
         persisted = result.data;
         await follow.setMessages(persisted);
+        if (!disposed) follow.clearError();
         return !disposed;
       } catch {
         if (!disposed) setFailed(true);
