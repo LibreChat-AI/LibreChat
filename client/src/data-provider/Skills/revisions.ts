@@ -66,6 +66,9 @@ export const useRestoreSkillRevisionMutation = (): UseMutationResult<
     },
     onSettled: (_skill, _error, { skillId }) => {
       void queryClient.invalidateQueries([QueryKeys.skillRevisions, skillId]);
+      /* The file tree and an open SKILL.md hold the content the restore replaced. */
+      void queryClient.invalidateQueries([QueryKeys.skillTree, skillId]);
+      void queryClient.invalidateQueries([QueryKeys.skillNodeContent, skillId]);
     },
   });
 };

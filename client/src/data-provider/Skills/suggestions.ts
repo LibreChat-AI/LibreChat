@@ -35,11 +35,14 @@ export const useSkillSuggestionQuery = (
     },
   );
 
-/** Reloads what a suggestion's fate may have changed: the suggestions, the revisions and the skill. */
+/** Reloads what a suggestion's fate may have changed: the suggestions, the revisions, the skill
+ *  and its file tree with any open SKILL.md. */
 function invalidate(queryClient: ReturnType<typeof useQueryClient>, skillId: string) {
   void queryClient.invalidateQueries([QueryKeys.skillSuggestions, skillId]);
   void queryClient.invalidateQueries([QueryKeys.skillRevisions, skillId]);
   void queryClient.invalidateQueries([QueryKeys.skill, skillId]);
+  void queryClient.invalidateQueries([QueryKeys.skillTree, skillId]);
+  void queryClient.invalidateQueries([QueryKeys.skillNodeContent, skillId]);
 }
 
 /**
