@@ -369,7 +369,13 @@ export function createGenerationTransport(init: GenerationTransportInit): ChatTr
       const followLatest = request.generationCreatedAt == null && request.streamId == null;
       let retried = false;
       while (!request.abortSignal?.aborted) {
-        const status = await init.getStatus(request.chatId, request.abortSignal);
+        let status: ChatStreamStatus;
+        try {
+          status = await init.getStatus(request.chatId, request.abortSignal);
+        } catch (error) {
+          if (request.abortSignal?.aborted) return null;
+          throw error;
+        }
         if (!status.active || request.abortSignal?.aborted === true) {
           return null;
         }

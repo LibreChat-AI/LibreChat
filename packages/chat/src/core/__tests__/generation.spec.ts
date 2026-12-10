@@ -272,6 +272,25 @@ describe('createGenerationTransport', () => {
     expect(attachments[0].options.signal.aborted).toBe(true);
   });
 
+  it('resolves null when the caller aborts an in-flight status request', async () => {
+    const caller = new AbortController();
+    const wire = jest.fn();
+    const getStatus = jest.fn(
+      (_id: string, signal?: AbortSignal) =>
+        new Promise<never>((_resolve, reject) => {
+          signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+        }),
+    );
+    const transport = createGenerationTransport({ wire, getStatus });
+    const opening = transport.reconnectToStream({ chatId: 'thread 1', abortSignal: caller.signal });
+    expect(getStatus).toHaveBeenCalledWith('thread 1', caller.signal);
+
+    caller.abort();
+
+    await expect(opening).resolves.toBeNull();
+    expect(wire).not.toHaveBeenCalled();
+  });
+
   it('resolves null when the caller aborts an attachment whose wire reports nothing more', async () => {
     const attachments: Attachment[] = [];
     /** A wire mid token refresh: its connection is gone, and an abort draws no event from it. */
