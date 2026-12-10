@@ -3,13 +3,13 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { EModelEndpoint } from 'librechat-data-provider';
 import type { ClientSession, QueryFilter, Model } from 'mongoose';
 import type { IConversation, IMessage } from '~/types';
+import { assertGenerationClaim, onceForGeneration } from './generationFence';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
 import { responseOwnerFilter, responseScopeKeys } from './responseScope';
 import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { withoutMeiliIndexing } from '~/models/plugins/mongoMeili';
 import { createResponseScopeModel } from '~/models/responseScope';
 import { createStoredResponseModel } from '~/models/response';
-import { onceForGeneration } from './generationFence';
 
 interface Scope {
   user: string;
@@ -194,6 +194,7 @@ export function createFixedScheduleHold(mongoose: typeof import('mongoose')): {
         .readConcern('majority')) != null,
     release,
     claim: async (scope, { retention, session } = {}) => {
+      assertGenerationClaim({ ...scope, tenantId: getTenantId() });
       const occurrence = writer.getStore();
       const token =
         occurrence?.user === scope.user &&

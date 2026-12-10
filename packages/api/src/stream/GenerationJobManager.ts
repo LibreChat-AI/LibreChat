@@ -49,6 +49,7 @@ import type {
   EarlyBufferRecoveryFailureReason,
   EarlyBufferRecoveryOutcome,
 } from '../types/earlyBufferRecovery';
+import type { ConversationClaim, createConversationClaims } from '../schedules/claim';
 import type { WorkspaceDispatchLease } from './internal/providerLease';
 import type { ErrorTurnSnapshot } from '../conversations/announce';
 import type { RedisFinalizationRecovery } from './redisOutage';
@@ -88,6 +89,7 @@ import {
   monitorProviderLease,
 } from './internal/providerLease';
 import { REDIS_STREAM_INTERRUPTED, isRedisOutage, retryRedisFinalization } from './redisOutage';
+import { claimConversationGeneration, conversationClaimUnavailable } from '../schedules/claim';
 import { isRecoveredSteerPayload, RecoveredSteerPayloadMismatchError } from './SteerRecovery';
 import { bindProtectedTelemetry } from '~/protection/telemetry';
 import { projectTerminalEvent } from './terminalProjection';
@@ -993,6 +995,11 @@ type DeferredDelivery =
  * });
  * ```
  */
+type ConversationClaims = {
+  enabled: () => Promise<boolean>;
+  acquire: ReturnType<typeof createConversationClaims>;
+};
+
 class GenerationJobManagerClass {
   private admissionGuard?: (userId: string) => Promise<boolean>;
 
@@ -1095,6 +1102,7 @@ class GenerationJobManagerClass {
   private _deltaCoalescingEnabled = false;
 
   private recordFixedDrain?: (job: SerializableJobData, paused?: true) => Promise<void | boolean>;
+  private conversationClaims?: ConversationClaims;
   private generationFence?: Pick<GenerationFenceStorage, 'advance'>;
 
   private retireCompaction?: (job: SerializableJobData) => Promise<void>;
@@ -1205,6 +1213,7 @@ class GenerationJobManagerClass {
     isRedis?: boolean;
     cleanupOnComplete?: boolean;
     generationFence?: Pick<GenerationFenceStorage, 'advance'>;
+    conversationClaims?: ConversationClaims;
     retireCompaction?: (job: SerializableJobData) => Promise<void>;
     recordFixedDrain?: (job: SerializableJobData, paused?: true) => Promise<void | boolean>;
   }): void {
@@ -1268,6 +1277,7 @@ class GenerationJobManagerClass {
     this.eventTransport = services.eventTransport;
     this._isRedis = services.isRedis ?? false;
     this.generationFence = services.generationFence;
+    this.conversationClaims = services.conversationClaims;
     /** Coalescing needs BOTH configured services to actually batch: the flush
      * capabilities are how implementations advertise it. A custom transport
      * without them would silently lose the awaited per-event ordering contract
@@ -9327,6 +9337,33 @@ class GenerationJobManagerClass {
         return false;
     }
     return this.recordProviderExecutionDrain(streamId, expectedCreatedAt, providerExecutionId);
+  }
+
+  async claimConversation(
+    user: string,
+    conversationId: string,
+    fixed: boolean,
+    destination?: string,
+  ): Promise<ConversationClaim | undefined> {
+    const claims = this.conversationClaims;
+    if (!claims) return;
+    if (!fixed) {
+      const enabled = await claims.enabled().catch((error: unknown) => {
+        logger.warn(
+          '[GenerationJobManager] Conversation claim policy unavailable',
+          getSafeErrorMetadata(error),
+        );
+        throw conversationClaimUnavailable();
+      });
+      if (!enabled) return;
+    }
+    const tenantId = getTenantId();
+    if (tenantId === SYSTEM_TENANT_ID) throw new Error('Invalid chat generation tenant');
+    return claimConversationGeneration(
+      claims.acquire,
+      { user, conversationId, tenantId, fixed },
+      destination,
+    );
   }
 
   async beginFencedChatProvider(
