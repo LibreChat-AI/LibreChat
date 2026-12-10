@@ -198,6 +198,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build:data-provider && npm run build:data-schemas && npm run build:api
+      - uses: ./.github/actions/mongodb-binary
       - run: npm run test:postgres --workspace packages/data-schemas
       - run: npx --no-install jest src/app/persistence.spec.ts src/app/postgres.spec.ts src/favorites/handlers.spec.ts src/user/erasure.spec.ts src/search/live.spec.ts --coverage=false --runInBand
         working-directory: packages/api
