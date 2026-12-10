@@ -4158,7 +4158,7 @@ function fixedChatRace(text) {
     responses: [''],
     resolveInvocation: async (_messages, options) => {
       fs.appendFileSync(artifact('calls'), `${turn}:${process.env.E2E_REPLICA_INDEX}\n`);
-      if (turn === 'fixed') {
+      if (turn === 'fixed' || fs.existsSync(artifact('hold-both'))) {
         const deadline = Date.now() + 60_000;
         while (!fs.existsSync(artifact('release'))) {
           options?.signal?.throwIfAborted();
