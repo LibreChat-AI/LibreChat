@@ -51,7 +51,11 @@ beforeAll(async () => {
   server = await MongoMemoryServer.create({
     instance: { args: ['--nounixsocket', '--setParameter', 'enableTestCommands=1'] },
   });
-  await db.connect(server.getUri(), { autoIndex: false, retryReads: false });
+  await db.connect(server.getUri(), {
+    autoIndex: false,
+    readPreference: 'secondaryPreferred',
+    retryReads: false,
+  });
   createModels(db);
 });
 
@@ -62,6 +66,18 @@ afterEach(async () => {
 afterAll(async () => {
   await db.disconnect();
   await server?.stop();
+});
+
+it('pins hydration and rebuild reads to primary despite the connection preference', async () => {
+  await seed(owner, 'current');
+  const read = jest.spyOn(mongoose.Aggregate.prototype, 'read');
+  try {
+    await expect(source.read(owner, [key])).resolves.toHaveLength(1);
+    await expect(rebuild(source)).resolves.toHaveLength(1);
+    expect(read.mock.calls).toEqual([['primary'], ['primary']]);
+  } finally {
+    read.mockRestore();
+  }
 });
 
 it('hydrates only the current authorized text for exact keys and rejects stale evidence', async () => {

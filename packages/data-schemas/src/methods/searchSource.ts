@@ -84,7 +84,8 @@ export function createSearchSourceStorage(
         },
       },
     ];
-    return mongoose.model('Message').aggregate<SearchSourceRow>(stages);
+    // Matching evidence does not make a lagging replica's row current.
+    return mongoose.model('Message').aggregate<SearchSourceRow>(stages).read('primary');
   }
 
   function assertScope({ tenantId, userId }: Owner): void {
