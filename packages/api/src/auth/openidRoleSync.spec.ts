@@ -1,5 +1,6 @@
 import { SystemRoles } from 'librechat-data-provider';
 import {
+  getOpenIdAdminRoleOutcome,
   getOpenIdRoleSyncOptions,
   getOpenIdRolesForOpenIdSync,
   getLibreChatRolesForOpenIdSync,
@@ -7,6 +8,38 @@ import {
   writeIdpRoleChange,
   recordIdpRoleChange,
 } from './openidRoleSync';
+
+describe('getOpenIdAdminRoleOutcome', () => {
+  it('preserves an existing ADMIN on a mismatched access-token audience', () => {
+    expect(
+      getOpenIdAdminRoleOutcome({
+        kind: 'access',
+        source: null,
+        roles: undefined,
+        adminRole: 'admin',
+      }),
+    ).toBeUndefined();
+  });
+
+  it('demotes an existing ADMIN only when its accepted token lacks the admin claim', () => {
+    expect(
+      getOpenIdAdminRoleOutcome({
+        kind: 'access',
+        source: {},
+        roles: ['other'],
+        adminRole: 'admin',
+      }),
+    ).toBe(false);
+    expect(
+      getOpenIdAdminRoleOutcome({
+        kind: 'access',
+        source: { roles: ['admin'] },
+        roles: ['admin'],
+        adminRole: 'admin',
+      }),
+    ).toBe(true);
+  });
+});
 
 describe('getOpenIdRoleSyncOptions', () => {
   it('defaults role sync and API role sync to disabled', () => {

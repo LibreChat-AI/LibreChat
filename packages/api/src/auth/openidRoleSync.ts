@@ -11,6 +11,29 @@ import { isEnabled } from '~/utils';
 /** Roles that always exist: a write to one never needs reading back. */
 const systemRoles = new Set<string>(Object.values(SystemRoles));
 
+export function getOpenIdAdminRoleOutcome({
+  kind,
+  source,
+  roles,
+  adminRole,
+}: {
+  kind: string;
+  source: object | null;
+  roles: unknown;
+  adminRole: string;
+}): boolean | undefined {
+  if (kind === 'access' && !source) {
+    return undefined;
+  }
+  let values: unknown[] = [];
+  if (Array.isArray(roles)) {
+    values = roles;
+  } else if (typeof roles === 'string') {
+    values = roles.split(/[\s,]+/).filter(Boolean);
+  }
+  return Boolean(roles && (roles === true || values.includes(adminRole)));
+}
+
 export type OpenIdRoleSyncClaimSource = 'access' | 'id' | 'userinfo';
 
 export type OpenIdRoleSyncOptions = {

@@ -31,6 +31,7 @@ const {
   preserveAdminOAuthState,
   getOpenIDAuthorizationAudience,
   getOpenIdRolesForOpenIdSync,
+  getOpenIdAdminRoleOutcome,
   getOpenIDRoleSource,
   getOpenIDRequiredRoleSource,
   getLibreChatRolesForOpenIdSync,
@@ -553,7 +554,6 @@ async function hasOpenIdAdminRole({ tokenset, claims, userinfo, resolvedOverageG
   }
 
   const adminRoleObject = getRoleSource(adminRoleTokenKind, 'admin role', tokenset, userinfo);
-  if (adminRoleTokenKind === 'access' && !adminRoleObject) return undefined;
 
   let adminRoles = get(adminRoleObject, adminRoleParameterPath);
 
@@ -574,14 +574,12 @@ async function hasOpenIdAdminRole({ tokenset, claims, userinfo, resolvedOverageG
     }
   }
 
-  let adminRoleValues = [];
-  if (Array.isArray(adminRoles)) {
-    adminRoleValues = adminRoles;
-  } else if (typeof adminRoles === 'string') {
-    adminRoleValues = adminRoles.split(/[\s,]+/).filter(Boolean);
-  }
-
-  return Boolean(adminRoles && (adminRoles === true || adminRoleValues.includes(adminRole)));
+  return getOpenIdAdminRoleOutcome({
+    kind: adminRoleTokenKind,
+    source: adminRoleObject,
+    roles: adminRoles,
+    adminRole,
+  });
 }
 
 /**
