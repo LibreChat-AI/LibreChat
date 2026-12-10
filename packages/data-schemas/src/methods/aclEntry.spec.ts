@@ -1338,6 +1338,13 @@ describe('AclEntry Model Tests', () => {
       );
 
       expect(shared.sort()).toEqual([withUser, withPublic].map(String).sort());
+      const editable = await methods.findSharedResourceIds(
+        ResourceType.SKILL,
+        [own, withUser, withPublic].map(String),
+        owner.toString(),
+        PermissionBits.EDIT,
+      );
+      expect(editable).toEqual([String(withUser)]);
     });
   });
 

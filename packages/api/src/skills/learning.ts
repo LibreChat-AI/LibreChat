@@ -2,7 +2,13 @@ import yaml from 'js-yaml';
 import { isDeepStrictEqual } from 'node:util';
 import { Constants } from '@librechat/agents';
 import { logger } from '@librechat/data-schemas';
-import { isEphemeralAgentId, resolveSkillLearningConfig } from 'librechat-data-provider';
+import {
+  actionDelimiter,
+  isEphemeralAgentId,
+  resolveSkillLearningConfig,
+  PermissionBits,
+  Constants as ProviderConstants,
+} from 'librechat-data-provider';
 import type {
   SkillLearningMode,
   TSkillLearningStamp,
@@ -87,11 +93,18 @@ export interface SkillLearningBranch {
   files?: Readonly<Record<string, ReadonlyArray<unknown> | null | undefined>> | null;
   /** The branch starts at a compaction checkpoint, so its earlier turns are only a summary. */
   compacted?: boolean;
+  /**
+   * The stored rows `messages` was formatted from. Formatting folds a row's extracted file text
+   * (`fileContext`) and event payload (`trigger`) into plain text and drops its files and
+   * attachments, so those are read here.
+   */
+  rows?: ReadonlyArray<unknown> | null;
 }
 
 /** Why a conversation counts as having read content from outside it. */
 export type TaintSource =
   | 'unknown'
+  | 'trigger'
   | 'files'
   | 'tool'
   | 'skill'
@@ -117,8 +130,8 @@ export interface SkillLearningState {
   taint?: TaintSource;
   /** Memoized branch check, run on the first automatic candidate only. */
   branchTaint?: Promise<TaintSource | undefined>;
-  /** Sharing of each skill the gate looked up, per run. */
-  shared: Map<string, Promise<boolean>>;
+  /** Access entries of each skill the gate looked up, per run. */
+  shared: Map<string, Promise<ReadonlyArray<SkillAccessEntry>>>;
 }
 
 export interface SkillWriteOrigin {
@@ -145,12 +158,19 @@ export interface SkillLearningDeps {
   canEditSkill: (params: { req: ServerRequest; skillId: string }) => Promise<boolean>;
   /** The same rows by id, for skills earlier turns of the branch loaded. */
   getSkillsByIds?: (ids: string[]) => Promise<SkillLearningTarget[]>;
-  /** Which of the caller's skills anyone else can reach, in one read (the catalog check). */
+  /** Which of the caller's skills anyone else can edit, in one read (the catalog check). */
   findSharedSkillIds?: (skillIds: string[], ownerId: string) => Promise<string[]>;
+  /** Of the caller's own agents, those anyone else can edit (whose instructions they can set). */
+  findEditableSharedAgentIds?: (agentIds: string[], ownerId: string) => Promise<string[]>;
   /** Access entries of a skill, to tell whether anyone besides its author can reach it. */
-  findSkillAccess?: (
-    skillId: string,
-  ) => Promise<Array<{ principalType?: string; principalId?: SkillId | null }>>;
+  findSkillAccess?: (skillId: string) => Promise<SkillAccessEntry[]>;
+}
+
+/** An access entry of a skill, as far as the sharing checks need it. */
+export interface SkillAccessEntry {
+  principalType?: string;
+  principalId?: SkillId | null;
+  permBits?: number;
 }
 
 /** A skill a prime put in the agent's context. */
@@ -161,9 +181,20 @@ interface PrimedSkill {
   source?: string | null;
 }
 
+/** A tool definition as far as learning needs it. */
+interface LearningTool {
+  name?: string;
+  toolType?: string;
+}
+
 /** An initialized agent as far as learning needs it, with its subagents. */
 export interface LearningAgent extends PolicyAgentTree<LearningAgent> {
   id?: string;
+  /** Database id of a stored agent, which its access entries name. */
+  _id?: SkillId;
+  /** The agent's tools; an MCP or action tool puts its server's text in the prompt. */
+  toolDefinitions?: readonly LearningTool[];
+  toolRegistry?: ReadonlyMap<string, LearningTool>;
   /** The agent's author; another user's agent brings instructions the caller did not write. */
   author?: SkillId | null;
   skillAuthoringAvailable?: boolean;
@@ -327,6 +358,7 @@ export function resolveSkillLearningRun({
   conversationId,
   messageId,
   branch,
+  reviewed,
 }: {
   req: ServerRequest;
   /** The run's agents, primary first. */
@@ -338,6 +370,8 @@ export function resolveSkillLearningRun({
   messageId?: string;
   /** The conversation the run continues; without one no edit applies unreviewed. */
   branch?: SkillLearningBranch;
+  /** On a resume, the decisions the user just made on the paused calls. */
+  reviewed?: { decisions: ReadonlyArray<{ tool_call_id: string; decision: string }> } | null;
 }): SkillLearningRun | undefined {
   const config = readConfig(req);
   if (!config.enabled) {
@@ -388,7 +422,13 @@ export function resolveSkillLearningRun({
   if (!branches.has(state) || branch != null) {
     branches.set(state, { req, branch, agents: policyAgents, deps: resolvedDeps });
   }
-  const decide = createDecision({ req, state, scopes, deps: resolvedDeps });
+  /** Calls a person approved on the card: written as reviewed, whatever the replay decides. */
+  const approved = new Set(
+    (reviewed?.decisions ?? [])
+      .filter((item) => item.decision === 'approve')
+      .map((item) => item.tool_call_id),
+  );
+  const decide = createDecision({ req, state, scopes, deps: resolvedDeps, approved });
   const admissionHook: HookCallback<'PreToolUse'> = async () => ({ decision: 'ask' });
   const current = state;
   const track = (async (input: {
@@ -454,6 +494,22 @@ function isTrustedTool(
   return matchesToolApprovalPatterns(state.config.trustedTools, toolName);
 }
 
+/** Whether the agent has an MCP or action tool that the admin's `trustedTools` does not cover. */
+function hasServerTool(state: SkillLearningState, agent: LearningAgent): boolean {
+  for (const tool of [...(agent.toolDefinitions ?? []), ...(agent.toolRegistry?.values() ?? [])]) {
+    const name = tool.name ?? '';
+    const server =
+      tool.toolType === 'mcp' ||
+      tool.toolType === 'action' ||
+      name.includes(ProviderConstants.mcp_delimiter) ||
+      name.includes(actionDelimiter);
+    if (server && !matchesToolApprovalPatterns(state.config.trustedTools, name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Content parts a branch may hold without having read anything from outside it. Anything else
  * (images, files, media, summaries, provider parts) taints: the scan is an allowlist.
@@ -486,6 +542,31 @@ function scanBranch(
   }
   for (const files of Object.values(branch.files ?? {})) {
     if (files != null && files.length > 0) {
+      return { taint: 'files', skillIds };
+    }
+  }
+  for (const raw of branch.rows ?? []) {
+    const row = raw as {
+      trigger?: unknown;
+      fileContext?: unknown;
+      files?: unknown;
+      attachments?: unknown;
+    } | null;
+    if (row == null || typeof row !== 'object') {
+      continue;
+    }
+    if (row.trigger != null) {
+      return { taint: 'trigger', skillIds };
+    }
+    const attachments = Array.isArray(row.attachments) ? row.attachments : [];
+    if (attachments.some((item) => (item as { type?: string } | null)?.type === 'web_search')) {
+      return { taint: 'web_search', skillIds };
+    }
+    if (
+      (typeof row.fileContext === 'string' && row.fileContext.length > 0) ||
+      hasItems(row.files) ||
+      attachments.length > 0
+    ) {
       return { taint: 'files', skillIds };
     }
   }
@@ -567,26 +648,31 @@ function parseArgs(args: unknown): Record<string, unknown> | undefined {
   return args != null && typeof args === 'object' ? (args as Record<string, unknown>) : undefined;
 }
 
-/** Whether anyone besides the author can reach the skill: a share or a public grant. */
-function isShared(
+/**
+ * Whether anyone besides the author can reach the skill (a share or a public grant), or with
+ * `edit`, change it. Fails closed: without the lookup every skill counts as shared.
+ */
+async function isShared(
   state: SkillLearningState,
   deps: SkillLearningDeps,
   skillId: string,
   author: string,
+  edit = false,
 ): Promise<boolean> {
-  let shared = state.shared.get(skillId);
-  if (!shared) {
-    const findSkillAccess = deps.findSkillAccess;
-    shared = findSkillAccess
-      ? findSkillAccess(skillId).then((entries) =>
-          entries.some(
-            (entry) => entry.principalType !== 'user' || entry.principalId?.toString() !== author,
-          ),
-        )
-      : Promise.resolve(true);
-    state.shared.set(skillId, shared);
+  const findSkillAccess = deps.findSkillAccess;
+  if (!findSkillAccess) {
+    return true;
   }
-  return shared;
+  let entries = state.shared.get(skillId);
+  if (!entries) {
+    entries = findSkillAccess(skillId);
+    state.shared.set(skillId, entries);
+  }
+  return (await entries).some(
+    (entry) =>
+      (entry.principalType !== 'user' || entry.principalId?.toString() !== author) &&
+      (!edit || ((entry.permBits ?? 0) & PermissionBits.EDIT) !== 0),
+  );
 }
 
 /**
@@ -602,9 +688,19 @@ function checkBranch(state: SkillLearningState): Promise<TaintSource | undefined
     }
     const { req, branch, agents, deps } = inputs;
     const userId = req.user?.id;
+    /** An event, channel or schedule run starts from text the caller did not type in the chat. */
+    if ((req as { _isAgentTrigger?: boolean })._isAgentTrigger === true) {
+      return 'trigger';
+    }
+    const stored: string[] = [];
     for (const agent of agents) {
       if (agent.providerWebSearch === true) {
         return 'web_search';
+      }
+      /** Tool descriptions and server instructions of MCP servers and actions reach the prompt
+       *  without any call, so an untrusted one counts as read. */
+      if (hasServerTool(state, agent)) {
+        return 'tool';
       }
       if (
         hasItems(agent.requestAttachments) ||
@@ -617,10 +713,22 @@ function checkBranch(state: SkillLearningState): Promise<TaintSource | undefined
       if (!isEphemeralAgentId(agent.id) && (author == null || author !== userId)) {
         return 'agent';
       }
+      if (!isEphemeralAgentId(agent.id) && agent._id != null) {
+        stored.push(agent._id.toString());
+      }
     }
     const scan = scanBranch(req, state, branch);
     if (scan.taint) {
       return scan.taint;
+    }
+    /** A collaborator with edit access to one of the caller's agents writes its instructions. */
+    if (stored.length > 0) {
+      const editable = deps.findEditableSharedAgentIds
+        ? await deps.findEditableSharedAgentIds(stored, userId ?? '')
+        : stored;
+      if (editable.length > 0) {
+        return 'agent';
+      }
     }
     const used = usedByRequest.get(req) ?? new Map<string, UsedSkill>();
     const unknown = [...scan.skillIds].filter((id) => !used.has(id));
@@ -659,7 +767,8 @@ function checkBranch(state: SkillLearningState): Promise<TaintSource | undefined
         }
         own.push(id);
       }
-      /** A collaborator with access to one of the caller's own skills can write its description. */
+      /** A collaborator with edit access to one of the caller's own skills writes its description;
+       *  a read-only share does not. */
       if (own.length > 0) {
         const shared = deps.findSharedSkillIds
           ? await deps.findSharedSkillIds(own, userId ?? '')
@@ -692,7 +801,7 @@ function foreignSkill(req: ServerRequest): boolean {
   return false;
 }
 
-/** Whether a skill the request used, other than `skillId`, is reachable by someone else. */
+/** Whether a skill the request used, other than `skillId`, can be edited by someone else. */
 async function otherSharedSkillUsed(
   state: SkillLearningState,
   deps: SkillLearningDeps,
@@ -701,7 +810,8 @@ async function otherSharedSkillUsed(
 ): Promise<boolean> {
   const userId = req.user?.id ?? '';
   const ids = [...(usedByRequest.get(req)?.keys() ?? [])].filter((id) => id !== skillId);
-  const shared = await Promise.all(ids.map((id) => isShared(state, deps, id, userId)));
+  /** Only someone who can edit a skill can put text in its body; a read-only share cannot. */
+  const shared = await Promise.all(ids.map((id) => isShared(state, deps, id, userId, true)));
   return shared.some(Boolean);
 }
 
@@ -804,12 +914,15 @@ function createDecision({
   state,
   deps,
   scopes,
+  approved,
 }: {
   req: ServerRequest;
   state: SkillLearningState;
   deps: SkillLearningDeps;
   /** Each authoring agent's resolvable skill ids. */
   scopes: ReadonlyMap<string, ReadonlySet<string>>;
+  /** Tool call ids a person approved before this resume. */
+  approved: ReadonlySet<string>;
 }): HookCallback<'PreToolUse'> {
   /**
    * Whether the handler could write this row for the agent: the handler resolves a name inside
@@ -869,6 +982,11 @@ function createDecision({
         }
         state.ledger.delete(id);
         return {};
+      }
+      /** The replay of a call the user approved: their approval is the review, so it is not
+       *  re-decided (a resumed run has no branch and would queue it as a suggestion). */
+      if (approved.has(id)) {
+        return ask(state, id, { name, ids, agentId, verdict: 'ask', reason: 'review' });
       }
       const [target] = targets.values();
       const automatic =
