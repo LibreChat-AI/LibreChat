@@ -111,15 +111,13 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
 
     expect(await methods.trimSkillRevisions({ skillId, keep: 1 })).toBe(1);
     const since = new Date(Date.now() - 86_400_000);
-    expect(await methods.countAutomaticSkillRevisions({ skillId, since, version: 6 })).toBe(3);
+    expect(await methods.countAutomaticSkillRevisions({ skillId, since })).toBe(3);
 
     /** An edit still in flight is counted, so a concurrent one past the new version is held. */
     await methods.createPendingSkillRevision(
       pending(skillId, { fromVersion: 6, mode: 'automatic', verdict: 'automatic' }),
     );
-    expect(await methods.countAutomaticSkillRevisions({ skillId, since, version: 6 })).toBe(4);
-    /** Once the skill moved two versions past it, a row still pending lost or died: it is free. */
-    expect(await methods.countAutomaticSkillRevisions({ skillId, since, version: 8 })).toBe(3);
+    expect(await methods.countAutomaticSkillRevisions({ skillId, since })).toBe(4);
   });
 
   it('commits one row per version and leaves a settled row alone', async () => {
@@ -250,9 +248,7 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
       ]);
       expect(await methods.getSkillRevision({ skillId, revisionId: first.id })).toBeNull();
       expect(await methods.trimSkillRevisions({ skillId, keep: 1 })).toBe(0);
-      expect(
-        await methods.countAutomaticSkillRevisions({ skillId, since: new Date(0), version: 1 }),
-      ).toBe(0);
+      expect(await methods.countAutomaticSkillRevisions({ skillId, since: new Date(0) })).toBe(0);
       expect(await methods.getSkillSuggestion({ skillId, suggestionId: first.id })).toMatchObject({
         proposed: { body: 'Better body' },
         preImage: { body: 'Original body' },

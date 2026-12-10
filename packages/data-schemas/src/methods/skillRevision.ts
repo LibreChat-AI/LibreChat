@@ -156,17 +156,10 @@ export interface SkillRevisionMethods {
   deleteSkillRevision: (params: { skillId: string; revisionId: string }) => Promise<boolean>;
   /**
    * Agent edits a skill took without review since `since`, the automatic edits the daily cap
-   * counts. A pending row from `version` or the one before counts too: it is written before the
-   * skill update, so a concurrent edit that already sees the version that write produced also
-   * sees the row, and the cap holds exactly. Older pending rows belong to writes that lost or
-   * died, and stop counting.
+   * counts. A pending row counts too: it is written before the skill update, so a concurrent edit
+   * that already sees the new skill version also sees the row, and the cap holds exactly.
    */
-  countAutomaticSkillRevisions: (params: {
-    skillId: string;
-    since: Date;
-    /** The skill's current version. */
-    version: number;
-  }) => Promise<number>;
+  countAutomaticSkillRevisions: (params: { skillId: string; since: Date }) => Promise<number>;
   /** Removes every row of a skill, whatever its status. Part of deleting the skill. */
   deleteSkillRevisionsBySkill: (skillId: string) => Promise<number>;
   /**
@@ -558,17 +551,13 @@ export function createSkillRevisionMethods(
   async function countAutomaticSkillRevisions(params: {
     skillId: string;
     since: Date;
-    version: number;
   }): Promise<number> {
     if (!isValidObjectIdString(params.skillId)) {
       return 0;
     }
     return model().countDocuments({
       skillId: new ObjectId(params.skillId),
-      $or: [
-        { status: 'committed' },
-        { status: 'pending', fromVersion: { $gte: params.version - 1 } },
-      ],
+      status: { $in: ['pending', 'committed'] },
       createdAt: { $gte: params.since },
       actor: 'agent',
       verdict: 'automatic',

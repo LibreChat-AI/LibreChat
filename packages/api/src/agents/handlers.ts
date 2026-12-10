@@ -3839,7 +3839,6 @@ async function writeSkillMd({
           revisions.countAutomaticSkillRevisions({
             skillId: skill._id.toString(),
             since: automaticCapSince(),
-            version: skill.version,
           }),
       },
     });
