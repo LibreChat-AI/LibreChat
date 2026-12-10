@@ -2189,7 +2189,7 @@ const initializeClientWithProvider = async ({
     subagentTasks,
     runFiles: runFileBindings.session,
     sessionReads: createSessionReadTools(req, primaryConfig.id, process.env.JWT_SECRET, db),
-    sessionStart: createSessionStart(
+    sessionStart: await createSessionStart(
       req,
       {
         agentId: primaryConfig.id,
@@ -2200,6 +2200,7 @@ const initializeClientWithProvider = async ({
       },
       {
         db,
+        read: db.getSessionStartState,
         jobs: GenerationJobManager,
         moderationEnabled: isEnabled(process.env.OPENAI_MODERATION),
         getConfig: ({ id, tenantId, role, idOnTheSource }) =>

@@ -603,6 +603,10 @@ export interface ConversationMethods {
     conversationId: string,
     options?: ConversationProjection,
   ): Promise<IConversation | null>;
+  getSessionStartState(
+    user: string,
+    conversationId: string,
+  ): Promise<Pick<IConversation, 'sessionStarted' | 'isTemporary' | 'expiredAt'> | null>;
   getConvoForDisplay(
     user: string,
     conversationId: string,
@@ -983,6 +987,13 @@ export function createConversationMethods(
       logger.error('[getConvo] Error getting single conversation', error);
       throw new Error('Error getting single conversation');
     }
+  }
+
+  async function getSessionStartState(user: string, conversationId: string) {
+    const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    return Conversation.findOne({ user, conversationId })
+      .select('sessionStarted isTemporary expiredAt -_id')
+      .lean<Pick<IConversation, 'sessionStarted' | 'isTemporary' | 'expiredAt'>>();
   }
 
   /** Expose the history-edit capability without returning private actor state to the browser. */
@@ -5330,6 +5341,7 @@ export function createConversationMethods(
     getConvosByCursor,
     getConvosQueried,
     getConvo,
+    getSessionStartState,
     getConvoTitleState,
     getConvoForDisplay,
     getSubagentThreadForParent,

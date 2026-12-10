@@ -81,9 +81,13 @@ import {
   setGenerationJobsInFlight,
   recordGenerationJob,
 } from '~/app/metrics';
+import {
+  bindWorkspaceDispatchLease,
+  generationWriteEpoch,
+  monitorProviderLease,
+} from './internal/providerLease';
 import { REDIS_STREAM_INTERRUPTED, isRedisOutage, retryRedisFinalization } from './redisOutage';
 import { isRecoveredSteerPayload, RecoveredSteerPayloadMismatchError } from './SteerRecovery';
-import { generationWriteEpoch, monitorProviderLease } from './internal/providerLease';
 import { bindProtectedTelemetry } from '~/protection/telemetry';
 import { projectTerminalEvent } from './terminalProjection';
 import { assertJobStoreV2 } from './jobStoreCapabilities';
@@ -116,6 +120,7 @@ import {
   REDIS_ABORT_TERMINAL_GRACE_MS,
   REDIS_EVENT_REORDER_TIMEOUT_MS,
   REDIS_REPLACEMENT_HANDOFF_MAX_WAIT_MS,
+  TERMINAL_PERSISTENCE_TIMEOUT_MS,
 } from './internal/timing';
 import { filterPersistableAbortContent } from './abortContent';
 import { toClientPendingAction } from '~/agents/hitl/policy';
@@ -179,10 +184,6 @@ const SHUTTING_DOWN_ERROR = 'Generation job manager is shutting down';
 export const TERMINAL_PUBLICATION_RECONNECT_ERROR =
   'Terminal publication failed; reconnect to load the durable result';
 export const GENERATION_RECOVERY_FAILED_ERROR = 'generation_recovery_failed';
-/** Upper bound for a terminal owner's required persistence barrier. A crashed
- * owner leaves the durable pending bit behind; the next read or subscriber
- * promotes it to conservative reconciliation after this window. */
-const TERMINAL_PERSISTENCE_TIMEOUT_MS = 30_000;
 /** Hard bounds for a runtime's local early-event replay buffer. The buffer
  * bridges emission to first attachment, but a generation streaming with no
  * attached subscriber would otherwise grow it for its entire duration. On
@@ -1079,6 +1080,7 @@ class GenerationJobManagerClass {
       drain?: Promise<boolean>;
       retryDrain?: () => Promise<boolean>;
       stopLease?: () => void;
+      canDispatchWorkspace?: () => boolean;
     }
   >();
 
@@ -9365,7 +9367,12 @@ class GenerationJobManagerClass {
       recovery,
       lease,
     );
-    if (started) bindGenerationWrites(scope, writeEpoch);
+    if (started) {
+      bindGenerationWrites(scope, writeEpoch);
+      const key = this.providerExecutionKey(streamId, createdAt, provider);
+      const canDispatch = this.openProviderExecutions.get(key)?.canDispatchWorkspace;
+      bindWorkspaceDispatchLease(canDispatch ?? (() => false));
+    }
     return started;
   }
 
@@ -9436,7 +9443,7 @@ class GenerationJobManagerClass {
         );
         if (started) {
           const controller = runtime.abortController;
-          entry.stopLease = monitorProviderLease({
+          const monitor = monitorProviderLease({
             ...lease,
             startedAt: sentAt,
             renew: () => renew(streamId, expectedCreatedAt, providerExecutionId, lease),
@@ -9454,6 +9461,8 @@ class GenerationJobManagerClass {
               }
             },
           });
+          entry.stopLease = monitor.stop;
+          entry.canDispatchWorkspace = monitor.canDispatch;
           if (
             this.openProviderExecutions.get(key) !== entry ||
             this.shuttingDown ||

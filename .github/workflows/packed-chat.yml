@@ -43,7 +43,7 @@ jobs:
           fi
           version=$(jq -er 'select(type == "string")' "$metadata")
           mkdir "$RUNNER_TEMP/previous-chat"
-          npm pack "@librechat/chat@$version" --ignore-scripts --pack-destination "$RUNNER_TEMP/previous-chat"
+          (cd "$RUNNER_TEMP" && npm pack "@librechat/chat@$version" --ignore-scripts --pack-destination "$RUNNER_TEMP/previous-chat")
       - uses: actions/setup-node@v5
         with:
           node-version: 22.23.4

@@ -1153,6 +1153,7 @@ class UsageEmittingFakeChatModel extends FakeChatModel {
     toolCalls,
     textDeltaBlocks,
     beforeToolsDelayMs,
+    beforeTools,
     runManager,
   }) {
     if (this.emitCustomEvent) {
@@ -1177,6 +1178,7 @@ class UsageEmittingFakeChatModel extends FakeChatModel {
     }
 
     if (toolCalls?.length) {
+      await beforeTools?.();
       await new Promise((resolve) => setTimeout(resolve, beforeToolsDelayMs ?? this.streamSleep));
       if (!toolCalls.some((toolCall) => toolCall.streamArgs)) {
         const toolCallChunks = toolCalls.map((toolCall, index) => ({
@@ -1258,6 +1260,7 @@ class UsageEmittingFakeChatModel extends FakeChatModel {
         toolCalls: scriptedResponse.toolCalls,
         textDeltaBlocks: scriptedResponse.textDeltaBlocks === true,
         beforeToolsDelayMs: scriptedResponse.beforeToolsDelayMs,
+        beforeTools: scriptedResponse.beforeTools,
         runManager,
       });
     } else if (dynamicResponse) {
@@ -4099,7 +4102,63 @@ function codeExecResponses({ filename, toolCallId, finalText, code }, toolNames)
   };
 }
 
+function sessionResponses(text) {
+  if (text.startsWith('E2E_SESSION_TOOL:')) {
+    const { id, tool, args } = JSON.parse(text.slice('E2E_SESSION_TOOL:'.length));
+    return {
+      responses: [''],
+      toolCalls: [{ id: `call_e2e_session_${id}`, name: tool, args, type: 'tool_call' }],
+    };
+  }
+  const id = /^E2E_SESSION_TARGET:([a-f0-9-]{36})$/.exec(text)?.[1];
+  if (!id) return;
+  const release = path.resolve(__dirname, '../.generated', `session-target-${id}.release`);
+  let started = false;
+  return {
+    responses: [''],
+    resolveInvocation: async (messages, options) => {
+      if (started) {
+        return { response: `Session target complete ${id} ${steerEchoSuffix(messages)}` };
+      }
+      started = true;
+      return {
+        response: `Session target ready ${id}`,
+        toolCalls: [
+          { id: `call_e2e_session_boundary_${id}`, name: 'calculator', args: { input: '2+2' } },
+        ],
+        // Keep the provider in flight until the browser has approved and replayed the decision.
+        beforeTools: async () => {
+          const deadline = Date.now() + 90_000;
+          while (!fs.existsSync(release)) {
+            options?.signal?.throwIfAborted();
+            if (Date.now() >= deadline) throw new Error('Session target gate timed out');
+            await new Promise((resolve) => setTimeout(resolve, 100));
+          }
+        },
+      };
+    },
+  };
+}
+
+function sessionOutcome(messages) {
+  for (let index = (messages?.length ?? 0) - 1; index >= 0; index--) {
+    const message = messages[index];
+    const type = messageType(message);
+    if (type === 'human' || type === 'user') return;
+    if (
+      type === 'tool' &&
+      message.tool_call_id?.startsWith('call_e2e_session_') &&
+      !message.tool_call_id.startsWith('call_e2e_session_boundary_')
+    ) {
+      return { responses: [`E2E session outcome: ${getContentText(message.content)}`] };
+    }
+  }
+}
+
 function resolveResponses({ graph, messages, text, toolNames }) {
+  const session = sessionResponses(text);
+  if (session) return session;
+
   if (text.startsWith('E2E_STORED_CLIENT_TOOLS:')) {
     const results = messages.filter((message) => messageType(message) === 'tool');
     if (results.length) {
@@ -4603,6 +4662,7 @@ module.exports = function fakeModelHook(run, context) {
       resolveInvocation?.(streamMessages, streamOptions, runManager) ??
       null,
     resolveOnStream: (streamMessages, streamOptions, runManager) =>
+      sessionOutcome(streamMessages) ??
       approvalOutcomeResponses(streamMessages) ??
       resolveOnStream?.(streamMessages, streamOptions, runManager) ??
       null,

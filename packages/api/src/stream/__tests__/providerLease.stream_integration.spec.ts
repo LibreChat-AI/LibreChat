@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { codeEnvironmentAdmissionSchema } from 'librechat-data-provider';
 import {
   createModels,
   createMethods,
@@ -14,6 +15,7 @@ import { startRedis, sleep, waitUntil } from '~/cache/__tests__/outage.helper';
 import { RedisEventTransport } from '../implementations/RedisEventTransport';
 import { GenerationJobManagerClass } from '../GenerationJobManager';
 import { RedisJobStore } from '../implementations/RedisJobStore';
+import { executeWorkspaceTool } from '~/code/workspace';
 
 let redis: Awaited<ReturnType<typeof startRedis>>;
 let mongo: MongoMemoryServer;
@@ -529,3 +531,69 @@ test('an owner cut off from Redis while a successor takes over is fenced, then s
     await waitUntil(() => job.abortController.signal.aborted);
   });
 });
+
+test.each([false, true])(
+  'blocks stale workspace POST retries after a Redis partition (durable=%s)',
+  async (durableRequests) => {
+    const stream = randomUUID();
+    const predecessor = await replica();
+    const successor = await replica(directUrl());
+    await withGenerationWrites(async () => {
+      const job = await predecessor.manager.createJob(stream, owner, stream, options);
+      expect(
+        await predecessor.manager.beginFencedChatProvider(
+          stream,
+          job.createdAt,
+          job.metadata.providerExecutionId!,
+          undefined,
+          policy,
+        ),
+      ).toBe(true);
+      let posts = 0;
+      const fetchImpl = jest.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        if (String(input).endsWith('/capabilities')) {
+          return Response.json({ durableWorkspaceRequests: 1 });
+        }
+        if (init?.method === 'GET') return new Response(null, { status: 404 });
+        if (init?.method !== 'POST') return new Response(null, { status: 204 });
+        posts++;
+        if (posts > 1) {
+          return Response.json({
+            protocolVersion: 1,
+            operation: 'execute_command',
+            workspaceId: 'primary',
+            stdout: '',
+            stderr: '',
+            exitCode: 0,
+          });
+        }
+        redis.block();
+        await waitUntil(() => predecessor.client.status !== 'ready');
+        await waitForLease(stream);
+        const replacement = await successor.manager.createJob(stream, owner, stream, options);
+        expect(replacement.createdAt).toBeGreaterThan(job.createdAt);
+        expect(job.abortController.signal.aborted).toBe(false);
+        return Response.json(
+          { error: 'rate_limited', retry_after_seconds: 1 },
+          { status: 429, headers: { 'Retry-After': '1' } },
+        );
+      });
+      const result = executeWorkspaceTool({
+        baseURL: 'https://code.example.test',
+        authHeaders: {},
+        request: {
+          protocolVersion: 1,
+          operation: 'execute_command',
+          workspaceId: 'primary',
+          command: 'echo test',
+        },
+        signal: job.abortController.signal,
+        fetchImpl,
+        admission: codeEnvironmentAdmissionSchema.parse({ durableRequests }),
+      }).catch((error: unknown) => error);
+      const failure = await result;
+      expect(posts).toBe(1);
+      expect(failure).toMatchObject({ reason: 'generation_lease_unavailable' });
+    });
+  },
+);
