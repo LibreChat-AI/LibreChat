@@ -25,9 +25,12 @@ import { branches, noteSkillUsed, usedByRequest } from './state';
  * is checked separately), skill file writes, reads of skills the conversation used, and the
  * admin's `trustedTools`.
  */
-/** First segment of a relative path, which `read_file` resolves as a skill name. */
+/**
+ * First segment of a relative path, which `read_file` resolves as a skill name. `workspace/`
+ * goes to the attached code environment before any skill lookup, so it never names a skill.
+ */
 function relativeRoot(path: unknown): string | undefined {
-  if (typeof path !== 'string' || path.startsWith('/')) {
+  if (typeof path !== 'string' || path.startsWith('/') || path.startsWith('workspace/')) {
     return undefined;
   }
   return path.split('/')[0] || undefined;
