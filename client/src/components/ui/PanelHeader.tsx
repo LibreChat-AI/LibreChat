@@ -63,7 +63,7 @@ export default function PanelHeader({
             <div className="min-w-0 flex-1">{search}</div>
           </WorkspaceSearch>
         )}
-        {children != null && (
+        {Boolean(children) && (
           <div className={cn('shrink-0 space-y-4 pb-5', className)}>{children}</div>
         )}
       </>
