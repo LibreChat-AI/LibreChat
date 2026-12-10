@@ -1,6 +1,6 @@
 import { createEventApplier } from '@librechat/chat';
-import { useEffect, useRef, useState } from 'react';
-import { ContentParts, extendPartRenderers } from '@librechat/chat/components';
+import { Fragment, useEffect, useRef, useState } from 'react';
+import { ContentParts, MessageFiles, extendPartRenderers } from '@librechat/chat/components';
 import { ChatComposer, ChatHistory, EModelEndpoint } from '@librechat/chat/host';
 import type { ChatBackend, TMessage } from '@librechat/chat';
 import type { ContentPartsSlots } from '@librechat/chat/components';
@@ -154,18 +154,20 @@ export function Parity({ backend }: { backend: ChatBackend }) {
         onSelect={(id) => void open(id)}
       />
       {messages.map((message, index) => (
-        <ContentParts
-          key={message.messageId}
-          messageId={message.messageId}
-          conversationId={message.conversationId}
-          content={message.content}
-          attachments={message.attachments}
-          slots={cards}
-          isCreatedByUser={message.isCreatedByUser}
-          showThinking={false}
-          isLast={index === messages.length - 1}
-          isSubmitting={sending && index === messages.length - 1 && !message.isCreatedByUser}
-        />
+        <Fragment key={message.messageId}>
+          <MessageFiles files={message.files} />
+          <ContentParts
+            messageId={message.messageId}
+            conversationId={message.conversationId}
+            content={message.content}
+            attachments={message.attachments}
+            slots={cards}
+            isCreatedByUser={message.isCreatedByUser}
+            showThinking={false}
+            isLast={index === messages.length - 1}
+            isSubmitting={sending && index === messages.length - 1 && !message.isCreatedByUser}
+          />
+        </Fragment>
       ))}
       {error && <p role="alert">{error}</p>}
       <ChatComposer ready={ready} onSend={send} />

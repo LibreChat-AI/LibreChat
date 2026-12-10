@@ -389,41 +389,6 @@ test('accepted consent clearly points back to the verified Slack workspace witho
   expect(screen.queryByText('com_ui_channel_link_active')).not.toBeInTheDocument();
 });
 
-test('shows only the private Discord label before consent and directs the user to confirm in Discord', async () => {
-  const user = userEvent.setup();
-  const ticket = 'discord.' + 'x'.repeat(43);
-  const value = {
-    provider: 'discord' as const,
-    revision: 'revision',
-    expiresAtMs: Date.now() + 60000,
-    accountLabel: 'Verification code ABCD0123',
-    state: 'pending' as const,
-  };
-  api.preview.mockResolvedValue({ ok: true, value });
-  api.accept.mockImplementation(async () => {
-    const accepted = { ok: true as const, value: { ...value, state: 'accepted' as const } };
-    api.preview.mockResolvedValue(accepted);
-    return accepted;
-  });
-  renderPage(
-    <Link
-      api={api}
-      ticket={ticket}
-      principalKey="secret-user"
-      agentLabel="Private agent"
-      accountLabel="secret@example.test"
-    />,
-  );
-  await screen.findByText('Verification code ABCD0123');
-  expect(screen.getByText('com_ui_discord_consent_disclosure')).toBeVisible();
-  expect(screen.queryByText('secret@example.test')).not.toBeInTheDocument();
-  expect(screen.queryByText('Private agent')).not.toBeInTheDocument();
-  expect(screen.queryByText('com_ui_channel_link_details')).not.toBeInTheDocument();
-  await user.click(screen.getByRole('button', { name: 'com_ui_channel_link_accept' }));
-  expect(await screen.findByText('com_ui_discord_consent_confirm')).toBeVisible();
-  expect(api.accept).toHaveBeenCalledWith({ ticket, expectedRevision: 'revision' });
-});
-
 test('directs an invalid Discord ticket back to Discord', async () => {
   api.preview.mockResolvedValue({ ok: false, error: { code: 'invalid_ticket' } });
   renderPage(

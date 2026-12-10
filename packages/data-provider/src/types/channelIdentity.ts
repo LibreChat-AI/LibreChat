@@ -51,10 +51,21 @@ export interface ChannelLinkView {
 /** Browser-only projection. Discord actor, tenant and agent identifiers stay on the server. */
 export interface DiscordConsentPreview {
   provider: 'discord';
-  state: 'pending' | 'accepted';
+  state: 'pending' | 'accepted' | 'active';
   revision: string;
   expiresAtMs: number;
   accountLabel: string;
+  /** Where the link applies. Shown only to a user who may use the bound agent. */
+  scopeType: 'guild' | 'channel' | 'dm';
+  workspaceName?: string;
+  channelName?: string;
+  /** Discord username of the member who ran `/link`. */
+  actorHandle?: string;
+  /** How the Discord account is proven after the browser accepts. */
+  authMode: 'oauth' | 'modal_pin';
+  /** Present on an accepted ticket: the proof step this browser must take next. */
+  nextStep?: 'oauth_redirect' | 'modal_pin';
+  redirectUrl?: string;
 }
 export type ChannelConsentView = ChannelLinkView | DiscordConsentPreview;
 
@@ -87,6 +98,7 @@ export type ChannelIdentityError =
   | 'already_linked'
   | 'confirmation_required'
   | 'revoked'
+  | 'reauthenticate'
   | 'unavailable';
 
 export type ChannelIdentityResult<T> =

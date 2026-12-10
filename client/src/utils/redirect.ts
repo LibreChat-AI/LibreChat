@@ -112,6 +112,19 @@ export function isSafeRedirect(url: string): boolean {
   return resolvesToSameOrigin(url);
 }
 
+/** The URL when it is Discord's own OAuth authorize page; any other server-supplied target is refused. */
+export function discordAuthorizeURL(url: unknown): string | null {
+  if (typeof url !== 'string') return null;
+  try {
+    const target = new URL(url);
+    return target.origin === 'https://discord.com' && target.pathname === '/oauth2/authorize'
+      ? target.href
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Resolves the post-login redirect from URL params and sessionStorage,
  * cleans up both sources, and returns the validated target (or null).
@@ -205,16 +218,20 @@ export function rememberInstall(path: string, user: Identity, expiresAt: number)
   }
 }
 
-function readPendingInstall(): z.infer<typeof pending> | undefined {
+function readPending(key: string): z.infer<typeof pending> | undefined {
   try {
-    const saved = sessionStorage.getItem(storageKey);
+    const saved = sessionStorage.getItem(key);
     if (!saved) return;
     const record = pending.safeParse(JSON.parse(saved));
     if (record.success && Date.now() < record.data[3]) return record.data;
-    sessionStorage.removeItem(storageKey);
+    sessionStorage.removeItem(key);
   } catch {
-    // Unavailable storage cannot resume an installation.
+    // Unavailable storage cannot resume an installation or a link.
   }
+}
+
+function readPendingInstall() {
+  return readPending(storageKey);
 }
 
 export function takeInstall(path: string, user: Identity): number | undefined {
@@ -227,4 +244,50 @@ export function takeInstall(path: string, user: Identity): number | undefined {
   } catch {
     return undefined;
   }
+}
+
+const linkPath = '/channels/link';
+const linkKey = 'channel-link-return';
+
+/** Sends the next sign-in back to the link page, for this account only, until `expiresAt`. */
+/** Tab storage for the `/channels/link` ticket that survives a sign-in or a provider redirect. */
+export const linkTicketKey = 'channel_link_pending_ticket';
+
+/** Whether this tab still holds a link ticket the link page can resume. */
+export function hasLinkTicket(): boolean {
+  try {
+    return sessionStorage.getItem(linkTicketKey) != null;
+  } catch {
+    return false;
+  }
+}
+
+export function rememberLink(user: Identity, expiresAt: number): boolean {
+  try {
+    if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) return false;
+    sessionStorage.setItem(
+      linkKey,
+      JSON.stringify([linkPath, user.id, user.tenantId ?? null, expiresAt]),
+    );
+    sessionStorage.setItem(SESSION_KEY, linkPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Consumes a pending link sign-in: `other` when a different account or tenant came back,
+ * `none` when no link sign-in was pending (or it lapsed), `same` otherwise.
+ */
+export function takeLink(user: Identity): 'none' | 'same' | 'other' {
+  const record = readPending(linkKey);
+  try {
+    sessionStorage.removeItem(linkKey);
+  } catch {
+    // Unavailable storage never held a record.
+  }
+  if (!record) return 'none';
+  const [, id, tenant] = record;
+  return id === user.id && tenant === (user.tenantId ?? null) ? 'same' : 'other';
 }

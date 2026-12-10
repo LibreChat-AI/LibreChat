@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { getTenantId, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
 import { channelSnowflakeSchema, configureDiscordApplicationSchema } from 'librechat-data-provider';
 import type {
@@ -26,6 +26,7 @@ import type { DiscordKeyring } from './keys';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { reconcileCommands } from './registration';
 import { discordCredentialScope } from './keys';
+import { discordOAuthState } from './states';
 
 type Applications = ReturnType<typeof createDiscordApplicationStorage>;
 type Guilds = ReturnType<typeof createDiscordGuildStorage>;
@@ -480,7 +481,7 @@ export function createDiscordManagementService(deps: {
           : null;
         if (input.installationId && (!guild || guild.applicationId !== input.applicationId))
           return failure('installation_changed');
-        const state = randomBytes(32).toString('base64url');
+        const state = discordOAuthState('install');
         const url = deps.provider.authorizationURL({
           applicationId: application.applicationId,
           state,

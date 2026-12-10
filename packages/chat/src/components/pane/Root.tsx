@@ -11,13 +11,14 @@ import { PortalProvider, ThemeProvider, resolveDeploymentTheme } from '@librecha
 import type { ThemeDefinition } from 'librechat-data-provider';
 import type { ReactElement, ReactNode } from 'react';
 import type { ChatBackend } from '../../core/transport/backend';
+import { FilePreviews } from './FilePreviews';
 import { backendId } from './backend';
 import { Results } from './Results';
 import { locales } from './locales';
 
 export type ChatRootProps = {
   children: ReactNode;
-  backend?: Pick<ChatBackend, 'getStartupConfig' | 'getToolCallPart'>;
+  backend?: Pick<ChatBackend, 'getStartupConfig' | 'getToolCallPart' | 'getFilePreview'>;
   /** Non-secret account or tenant session key. Change it when identity changes. */
   sessionKey?: string;
   theme?: ThemeDefinition;
@@ -81,7 +82,9 @@ function Scope({
             <DeploymentTheme root={root} theme={theme} backend={backend}>
               <PortalProvider container={root}>
                 <Results backend={backend} sessionKey={sessionKey}>
-                  {children}
+                  <FilePreviews backend={backend} sessionKey={sessionKey}>
+                    {children}
+                  </FilePreviews>
                 </Results>
               </PortalProvider>
             </DeploymentTheme>

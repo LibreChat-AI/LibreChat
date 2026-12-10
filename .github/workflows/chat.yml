@@ -25,7 +25,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
           cache: npm
       - id: version
         name: Check for an unpublished prerelease of an existing package
@@ -98,7 +98,7 @@ jobs:
     steps:
       - uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
           registry-url: https://registry.npmjs.org
       - uses: actions/download-artifact@v7
         with:

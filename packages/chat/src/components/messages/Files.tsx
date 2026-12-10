@@ -1,4 +1,4 @@
-import { Fragment, memo, useMemo, useState, useCallback } from 'react';
+import { Fragment, memo, useMemo, useRef, useState, useCallback } from 'react';
 import { useLocalize } from '@librechat/client';
 import type { TFile, TMessage } from 'librechat-data-provider';
 import type { MouseEvent, NamedExoticComponent } from 'react';
@@ -35,6 +35,7 @@ const MessageFiles: NamedExoticComponent<FilesProps> = memo(function MessageFile
     () => hydratedFiles?.filter((file) => !usesImagePreview(file)) ?? [],
     [hydratedFiles],
   );
+  const trigger = useRef<HTMLButtonElement | null>(null);
   const [selectedFile, setSelectedFile] = useState<Partial<TFile> | null>(null);
   const handleClose = useCallback((open: boolean) => {
     if (!open) {
@@ -50,7 +51,14 @@ const MessageFiles: NamedExoticComponent<FilesProps> = memo(function MessageFile
           file={file}
           buttonClassName="border-surface-user-message max-w-full bg-transparent"
           containerClassName="max-w-full"
-          onClick={(event) => (onOpen ? onOpen(file, event) : setSelectedFile(file))}
+          onClick={(event) => {
+            if (onOpen) {
+              onOpen(file, event);
+              return;
+            }
+            trigger.current = event.currentTarget;
+            setSelectedFile(file);
+          }}
         />
       ))}
       {imageFiles.map((file) => {
@@ -72,6 +80,7 @@ const MessageFiles: NamedExoticComponent<FilesProps> = memo(function MessageFile
         renderFilePreview({
           open: selectedFile !== null,
           onOpenChange: handleClose,
+          triggerRef: trigger,
           fileName: selectedFile?.filename ?? '',
           fileId: selectedFile?.file_id,
           filePath: selectedFile?.filepath,

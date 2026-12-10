@@ -91,6 +91,7 @@ export {
   fixedScheduleStream,
   messageToolCallPart,
   sharedFileDownload,
+  filePreview,
   fileDownload,
   codeOutputDownload,
   buildLoginRedirectUrl,

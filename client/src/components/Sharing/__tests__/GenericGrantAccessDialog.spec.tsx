@@ -60,10 +60,6 @@ jest.mock('../PeoplePicker/UnifiedPeopleSearch', () => ({
   __esModule: true,
   default: () => <div data-testid="unified-people-search" />,
 }));
-jest.mock('../PeoplePickerAdminSettings', () => ({
-  __esModule: true,
-  default: () => <div data-testid="admin-settings" />,
-}));
 jest.mock('../PublicSharingToggle', () => ({
   __esModule: true,
   default: () => <div data-testid="public-toggle" />,
@@ -160,7 +156,6 @@ describe('GenericGrantAccessDialog - permissions load failure', () => {
     expect(screen.getByText('com_ui_share_access_description')).toHaveClass('sr-only');
     expect(screen.getByTestId('unified-people-search').closest('section')).toHaveClass('w-full');
     expect(screen.getByTestId('public-toggle').parentElement).not.toHaveClass('border-t');
-    expect(screen.getByTestId('admin-settings')).toBeInTheDocument();
     expect(dialog.firstElementChild).not.toHaveClass('border-b');
     expect(dialog.firstElementChild).toHaveClass('pe-14');
     expect(dialog.firstElementChild).not.toHaveClass('sm:px-6');

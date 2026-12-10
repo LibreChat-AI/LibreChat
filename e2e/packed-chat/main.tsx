@@ -148,6 +148,7 @@ function SessionHistory() {
 
 function App() {
   const [mounted, setMounted] = useState(false);
+  const [replaceBackend, setReplaceBackend] = useState(false);
   const flag = useAtomValue(hostAtom);
   return (
     <>
@@ -158,6 +159,11 @@ function App() {
         <button onClick={() => setMounted(!mounted)}>
           {mounted ? 'Unmount chat' : 'Mount chat'}
         </button>
+        {scenario === 'parity' && (
+          <button type="button" onClick={() => setReplaceBackend((replace) => !replace)}>
+            Replace preview backend
+          </button>
+        )}
         <output id="lazy">0</output>
         <button onClick={() => store.set(hostAtom, !flag)}>Toggle host atom</button>
         <output id="store">{String(flag)}</output>
@@ -178,7 +184,11 @@ function App() {
         />
       )}
       {mounted && scenario !== 'panel' && (
-        <ChatRoot backend={backend} theme={override} sessionKey="fixture-session">
+        <ChatRoot
+          backend={replaceBackend && backend ? { ...backend } : backend}
+          theme={override}
+          sessionKey="fixture-session"
+        >
           <LazyImportProvider value={lazy}>
             {scenario === 'session' ? (
               <SessionHistory />
