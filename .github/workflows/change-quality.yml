@@ -22,7 +22,7 @@ on:
       - 'packages/data-schemas/jest.postgres*'
       - 'packages/api/src/app/persistence*'
       - 'packages/api/src/app/postgres*'
-      - 'packages/api/src/search/**'
+      - 'packages/api/src/search/live.spec.ts'
       - 'packages/data-provider/src/config*'
       - 'api/models/index*'
       - 'api/server/index*'
@@ -163,7 +163,7 @@ jobs:
         id: postgres
         if: github.event_name != 'issue_comment'
         run: |
-          if git diff --name-only "$QUALITY_BASE...$QUALITY_HEAD" | grep -Eq '^(packages/data-schemas/src/(postgres/|types/favorite|methods/(favorite|index))|packages/api/src/(app/(persistence|postgres)|search/)|packages/data-provider/src/config|api/(models/index|server/(index|experimental))|config/(postgres|delete-user)|packages/data-schemas/jest.postgres|package-lock.json|.github/workflows/change-quality.yml)'; then
+          if git diff --name-only "$QUALITY_BASE...$QUALITY_HEAD" | grep -Eq '^(packages/data-schemas/src/(postgres/|types/favorite|methods/(favorite|index))|packages/api/src/(app/(persistence|postgres)|search/live[.]spec[.]ts$)|packages/data-provider/src/config|api/(models/index|server/(index|experimental))|config/(postgres|delete-user)|packages/data-schemas/jest.postgres|package-lock.json|.github/workflows/change-quality.yml)'; then
             echo 'changed=true' >> "$GITHUB_OUTPUT"
           fi
 

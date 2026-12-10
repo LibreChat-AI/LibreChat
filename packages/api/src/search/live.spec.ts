@@ -29,15 +29,23 @@ function row(changes: Partial<SearchCandidate> = {}): SearchCandidate {
 }
 
 it('does not construct the adapter without explicit opt-in', () => {
-  const db = { transaction: jest.fn() } as PostgresDatabase;
-  const candidates = { read: jest.fn(), scan: jest.fn() };
-  const resolvePolicy = jest.fn();
+  const transaction = jest.fn(async () => {
+    throw new Error('Disabled search must not open a transaction');
+  });
+  const db: PostgresDatabase = {
+    transaction,
+    query: transaction,
+    session: transaction,
+    close: transaction,
+  };
+  const candidates: SearchCandidates = { read: async () => [], async *scan() {} };
+  const resolvePolicy = jest.fn(async (): Promise<SearchPolicy | undefined> => undefined);
   const config = configSchema.parse({ version: '1.0.0', protectedSearch: {} });
   expect(config.protectedSearch?.enabled).toBe(false);
   const deps = { db, candidates, resolvePolicy };
   expect(createProtectedSearch(deps)).toBeUndefined();
   expect(createProtectedSearch({ ...deps, config: config.protectedSearch })).toBeUndefined();
-  expect(db.transaction).not.toHaveBeenCalled();
+  expect(transaction).not.toHaveBeenCalled();
   expect(resolvePolicy).not.toHaveBeenCalled();
 });
 
@@ -50,7 +58,9 @@ it.each<[SearchPolicy | undefined]>([
   [
     {
       filters: {
-        messages: { pii: { customPatterns: [{ id: 'invalid', label: 'invalid', regex: '(?=a)' }] } },
+        messages: {
+          pii: { customPatterns: [{ id: 'invalid', label: 'invalid', regex: '(?=a)' }] },
+        },
       },
     },
   ],
@@ -106,7 +116,7 @@ postgres('protected search with disposable PostgreSQL', () => {
   let policyFails: boolean;
   let finishScan: Promise<void> | undefined;
   let scanStarted: (() => void) | undefined;
-  const matches = (scope: SearchOwner, candidate: SearchCandidate) =>
+  const matches = (scope: SearchOwner, candidate: SearchOwner) =>
     scope.tenantId === candidate.tenantId && scope.userId === candidate.userId;
   const candidates: SearchCandidates = {
     async read(scope, keys) {
