@@ -104,6 +104,8 @@ export interface SkillRevisionMethods {
     suggestionId: string;
     toVersion: number;
     userId: string;
+    /** Retention of the revision the approval records, counted from now. */
+    expiresAt: Date;
   }) => Promise<boolean>;
   /** Dismisses a suggestion. `false` when there is none. */
   deleteSkillSuggestion: (params: { skillId: string; suggestionId: string }) => Promise<boolean>;
@@ -154,6 +156,21 @@ export interface SkillRevisionMethods {
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+/**
+ * How long an approval holds a claimed suggestion. A claim left behind by a crashed request is
+ * open to approval, dismissal and listing again once this passes; one approval takes seconds.
+ */
+const CLAIM_LEASE_MS = 10 * 60 * 1000;
+
+/** Suggestions waiting for the author: queued, or claimed by an approval that never settled. */
+function openSuggestion(now: number = Date.now()) {
+  return {
+    $or: [
+      { status: 'suggested' },
+      { status: 'applying', claimedAt: { $lt: new Date(now - CLAIM_LEASE_MS) } },
+    ],
+  };
+}
 
 /** A committed agent edit that applied without review, as the daily cap counts it. */
 function isAutomatic(row: Pick<RevisionRow, 'actor' | 'verdict'>): boolean {
@@ -271,7 +288,7 @@ export function createSkillRevisionMethods(
   }): Promise<SkillSuggestionSummary[]> {
     if (!isValidObjectIdString(params.skillId)) return [];
     const rows = await model()
-      .find({ skillId: new ObjectId(params.skillId), status: 'suggested' })
+      .find({ skillId: new ObjectId(params.skillId), ...openSuggestion() })
       .sort({ createdAt: -1, _id: -1 })
       .limit(MAX_LIST_LIMIT)
       .select('-preImage -proposed')
@@ -301,7 +318,7 @@ export function createSkillRevisionMethods(
       .findOne({
         _id: new ObjectId(params.suggestionId),
         skillId: new ObjectId(params.skillId),
-        status: 'suggested',
+        ...openSuggestion(),
       })
       .lean();
     return toSuggestionRecord(row as RevisionRow | null);
@@ -319,9 +336,9 @@ export function createSkillRevisionMethods(
         {
           _id: new ObjectId(params.suggestionId),
           skillId: new ObjectId(params.skillId),
-          status: 'suggested',
+          ...openSuggestion(),
         },
-        { $set: { status: 'applying' } },
+        { $set: { status: 'applying', claimedAt: new Date() } },
         { returnDocument: 'after' },
       )
       .lean();
@@ -353,6 +370,7 @@ export function createSkillRevisionMethods(
     suggestionId: string;
     toVersion: number;
     userId: string;
+    expiresAt: Date;
   }): Promise<boolean> {
     if (!isValidObjectIdString(params.skillId) || !isValidObjectIdString(params.suggestionId)) {
       return false;
@@ -369,8 +387,9 @@ export function createSkillRevisionMethods(
             status: 'committed',
             toVersion: params.toVersion,
             userId: new ObjectId(params.userId),
+            expiresAt: params.expiresAt,
           },
-          $unset: { proposed: '' },
+          $unset: { proposed: '', claimedAt: '' },
         },
       );
       return result.modifiedCount === 1;
@@ -390,7 +409,7 @@ export function createSkillRevisionMethods(
     const result = await model().deleteOne({
       _id: new ObjectId(params.suggestionId),
       skillId: new ObjectId(params.skillId),
-      status: 'suggested',
+      ...openSuggestion(),
     });
     return result.deletedCount === 1;
   }

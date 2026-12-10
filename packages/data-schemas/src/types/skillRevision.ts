@@ -13,6 +13,7 @@ import type { Document, Types } from 'mongoose';
 /** `applying` is a suggestion one approval has claimed; no other approval or dismissal can take it. */
 export type SkillRevisionStatus = 'pending' | 'committed' | 'suggested' | 'applying';
 
+
 /** The skill fields a revision preserves: what restoring it writes back. */
 export interface ISkillRevisionPreImage {
   name: string;
@@ -53,6 +54,8 @@ export interface ISkillRevision {
   /** `automatic`: an agent edit applied without review. `review`: a person approved it. Rows
    *  from before this field existed carry neither. */
   verdict?: 'automatic' | 'review';
+  /** When an approval claimed the suggestion; a claim older than the lease is open again. */
+  claimedAt?: Date;
   /** The TTL index removes the row once this passes. */
   expiresAt: Date;
   createdAt?: Date;

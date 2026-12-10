@@ -253,6 +253,21 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
       expect(list.map((row) => row.id)).toEqual([ids[3], ids[2], ids[1]]);
     });
 
+    it('reopens a claim an approval left behind once its lease passes', async () => {
+      const skillId = newSkillId();
+      const a = await suggest(skillId);
+      expect(await methods.claimSkillSuggestion({ skillId, suggestionId: a.id })).not.toBeNull();
+      expect(await methods.listSkillSuggestions({ skillId })).toEqual([]);
+
+      await db.models.SkillRevision.updateOne(
+        { _id: new Types.ObjectId(a.id) },
+        { $set: { claimedAt: new Date(Date.now() - 11 * 60 * 1000) } },
+      );
+
+      expect(await methods.listSkillSuggestions({ skillId })).toHaveLength(1);
+      expect(await methods.claimSkillSuggestion({ skillId, suggestionId: a.id })).not.toBeNull();
+    });
+
     it('commits a claimed suggestion once, credited to the approver, and dismisses others', async () => {
       const skillId = newSkillId();
       const a = await suggest(skillId);
@@ -268,6 +283,7 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
           suggestionId: a.id,
           toVersion: 2,
           userId: author,
+          expiresAt: new Date(Date.now() + 86_400_000),
         }),
       ).toBe(true);
       expect(
@@ -276,6 +292,7 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
           suggestionId: a.id,
           toVersion: 2,
           userId: author,
+          expiresAt: new Date(Date.now() + 86_400_000),
         }),
       ).toBe(false);
       expect(
@@ -284,6 +301,7 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
           suggestionId: b.id,
           toVersion: 2,
           userId: author,
+          expiresAt: new Date(Date.now() + 86_400_000),
         }),
       ).toBe(false);
       await methods.releaseSkillSuggestion({ skillId, suggestionId: b.id, discard: false });

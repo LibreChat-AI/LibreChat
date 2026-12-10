@@ -1052,6 +1052,8 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
               suggestionId,
               toVersion: result.skill.version,
               userId,
+              /** The approved edit is kept as long as any other: retention counts from now. */
+              expiresAt: new Date(Date.now() + revisions.retentionDays * 24 * 60 * 60 * 1000),
             });
             if (!committed) {
               await releaseSkillSuggestion({ skillId: id, suggestionId, discard: true });
