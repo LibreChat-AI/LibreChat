@@ -54,8 +54,6 @@ jest.mock('~/hooks', () => ({
       com_ui_pin: 'Pin',
       com_ui_unpin: 'Unpin',
       com_ui_updating: 'Updating...',
-      com_ui_official_status: 'Official status',
-      com_ui_mark_official_agent: 'Mark agent as official',
       com_agents_chat_with: `Chat with ${values?.name ?? ''}`,
     };
     return translations[key] || key;
@@ -230,12 +228,13 @@ describe('AgentDetailContent', () => {
     expect(screen.getByRole('img', { name: 'Official agent' })).toBeInTheDocument();
   });
 
-  it('lets a capability manager set official status from the read-only detail view', () => {
+  it('keeps status management out of the detail view while displaying the Official badge', () => {
     mockCanManageOfficialStatus = true;
-    renderDetail({ ...baseAgent, is_official: false, isEditable: false });
+    renderDetail({ ...baseAgent, is_official: true });
 
-    expect(screen.getByText('Official status')).toBeInTheDocument();
-    expect(screen.getByRole('checkbox', { name: 'Mark agent as official' })).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Official agent' })).toBeInTheDocument();
+    expect(screen.queryByText('Official status')).not.toBeInTheDocument();
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
   });
 
   it('renders a rich description as sanitized markup outside a paragraph', () => {

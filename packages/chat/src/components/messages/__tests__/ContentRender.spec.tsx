@@ -53,6 +53,7 @@ const messagesHost = createMessagesHost({
   renderMessageIcon: ({ agent }) => (
     <span data-testid="message-icon" data-agent={agent?.name ?? ''} />
   ),
+  renderOfficialAgentAdornment: () => <span role="img" aria-label="Official" />,
 });
 
 jest.mock('../HoverButtons', () => ({ __esModule: true, default: () => null }));
@@ -144,5 +145,13 @@ describe('ContentRender resume author header', () => {
     renderRow({ ...assistantMessage, messageId: 'user-2', isCreatedByUser: true });
 
     expect(screen.getByTestId('parts')).toBeEmptyDOMElement();
+  });
+
+  it('shows the official badge beside a structured agent reply author', () => {
+    const { resolveAgent } = renderRow(assistantMessage);
+
+    resolveAgent({ ...lia, is_official: true });
+
+    expect(screen.getByRole('img', { name: 'Official' })).toBeInTheDocument();
   });
 });

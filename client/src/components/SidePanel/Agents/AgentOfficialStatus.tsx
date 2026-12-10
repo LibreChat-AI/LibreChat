@@ -5,8 +5,8 @@ import { useSetAgentOfficialStatusMutation } from '~/data-provider';
 import { useAgentOfficialStatus, useLocalize } from '~/hooks';
 
 /**
- * Admin-only control for central official status. It saves on confirm rather than with the
- * form, because official status is not part of the agent's versioned configuration: an
+ * Capability-gated control for central official status. It saves on confirm rather than with
+ * the form, because official status is not part of the agent's versioned configuration: an
  * unsaved form edit must not ride along, and a revert must not undo it.
  */
 export default function AgentOfficialStatus({
@@ -91,14 +91,20 @@ export default function AgentOfficialStatus({
         triggerRef={checkboxRef}
       >
         <OGDialogTemplate
-          title={localize(markingOfficial ? 'com_ui_mark_official_agent' : 'com_ui_remove_official_status_agent')}
+          title={localize(
+            markingOfficial ? 'com_ui_mark_official_agent' : 'com_ui_remove_official_status_agent',
+          )}
           className="max-w-[28.125rem]"
           description={localize(
-            markingOfficial ? 'com_ui_mark_official_agent_confirm' : 'com_ui_remove_official_status_agent_confirm',
+            markingOfficial
+              ? 'com_ui_mark_official_agent_confirm'
+              : 'com_ui_remove_official_status_agent_confirm',
           )}
           selection={{
             selectHandler: confirm,
-            selectText: localize(markingOfficial ? 'com_ui_mark_official' : 'com_ui_remove_official_status'),
+            selectText: localize(
+              markingOfficial ? 'com_ui_mark_official' : 'com_ui_remove_official_status',
+            ),
             isLoading: mutation.isLoading,
           }}
         />

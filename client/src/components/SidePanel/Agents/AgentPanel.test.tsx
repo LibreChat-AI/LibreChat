@@ -248,6 +248,17 @@ jest.mock('./AgentConfig', () => ({
   },
 }));
 
+jest.mock('./AgentOfficialStatus', () => ({
+  __esModule: true,
+  default: ({ agentId, isOfficial }: { agentId: string; isOfficial: boolean }) => (
+    <div
+      data-testid="agent-official-status"
+      data-agent-id={agentId}
+      data-official={String(isOfficial)}
+    />
+  ),
+}));
+
 jest.mock('./AgentSelect', () => ({
   __esModule: true,
   default: (props: { agentQuery: { data?: Agent } }) => {
@@ -485,6 +496,19 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
         expect(mockUseGetAgentByIdQuery.mock.calls.every(([id]) => id === 'agent-123')).toBe(true);
       },
     );
+
+    it('shows the status control in the read-only builder for a VIEW-only agent', async () => {
+      const { mockUseGetAgentByIdQuery } = setupMocks();
+      mockAgentQuery(mockUseGetAgentByIdQuery, { is_official: true });
+      mockPermissionBits = PermissionBits.VIEW;
+
+      render(<AgentPanel />, { wrapper: createWrapper() });
+
+      const control = await screen.findByTestId('agent-official-status');
+      expect(control).toHaveAttribute('data-agent-id', 'agent-123');
+      expect(control).toHaveAttribute('data-official', 'true');
+      expect(screen.queryByTestId('save-agent-button')).not.toBeInTheDocument();
+    });
 
     it.each([
       [PermissionBits.SHARE, true, true],
@@ -1944,6 +1968,19 @@ describe('AgentPanel - full page', () => {
     ).toBeInTheDocument();
     expect(mockFooterProps?.save).toBe('saved');
     expect(screen.getByTestId('agent-back')).toBeInTheDocument();
+  });
+
+  it('shows official status management in the full-page read-only builder for VIEW-only access', async () => {
+    mockPermissionBits = PermissionBits.VIEW;
+    const { mockUseGetAgentByIdQuery } = setupMocks();
+    mockAgentQuery(mockUseGetAgentByIdQuery, { is_official: false });
+
+    render(<AgentPanel />, { wrapper: createPageWrapper() });
+
+    const control = await screen.findByTestId('agent-official-status');
+    expect(control).toHaveAttribute('data-agent-id', 'agent-123');
+    expect(control).toHaveAttribute('data-official', 'false');
+    expect(screen.queryByText(/Agent Config/)).not.toBeInTheDocument();
   });
 
   it('opens a chat at once when nothing is pending, and saves first when something is', () => {

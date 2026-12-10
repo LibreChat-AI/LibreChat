@@ -300,11 +300,12 @@ describe('Marketplace controls and agent results', () => {
   });
 
   it('filters official agents without dropping category or search', async () => {
-    renderMarketplace('/agents/productivity?q=invoice');
+    renderMarketplace('/workspace/marketplace/productivity?q=invoice');
     await screen.findByRole('list');
 
     const officialFilter = screen.getByRole('button', { name: 'Official' });
-    expect(officialFilter).toHaveClass('h-8', 'rounded-full');
+    expect(officialFilter).toHaveClass('min-h-theme-target', 'rounded-full');
+    expect(officialFilter).toHaveAttribute('aria-pressed', 'false');
     expect(
       officialFilter.compareDocumentPosition(screen.getByRole('tab', { name: /All category/ })),
     ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
@@ -312,8 +313,9 @@ describe('Marketplace controls and agent results', () => {
 
     fireEvent.click(officialFilter);
 
+    expect(officialFilter).toHaveAttribute('aria-pressed', 'true');
     await waitFor(() => {
-      expect(currentUrl()).toBe('/agents/productivity?q=invoice&is_official=true');
+      expect(currentUrl()).toBe('/workspace/marketplace/productivity?q=invoice&is_official=true');
       expect(marketplace).toHaveBeenLastCalledWith(
         expect.objectContaining({
           category: 'productivity',
@@ -324,8 +326,9 @@ describe('Marketplace controls and agent results', () => {
     });
 
     fireEvent.click(screen.getByRole('button', { name: 'Official' }));
+    expect(officialFilter).toHaveAttribute('aria-pressed', 'false');
     await waitFor(() => {
-      expect(currentUrl()).toBe('/agents/productivity?q=invoice');
+      expect(currentUrl()).toBe('/workspace/marketplace/productivity?q=invoice');
     });
     expect(marketplace).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -339,7 +342,7 @@ describe('Marketplace controls and agent results', () => {
   it('hides the official filter and ignores a shared filter link while official status is off', async () => {
     mockOfficialStatusEnabled = false;
     try {
-      renderMarketplace('/agents/productivity?is_official=true');
+      renderMarketplace('/workspace/marketplace/productivity?is_official=true');
       await screen.findByRole('list');
 
       expect(screen.queryByRole('button', { name: 'Official' })).not.toBeInTheDocument();

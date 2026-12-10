@@ -1,5 +1,5 @@
+import { Button } from '@librechat/client';
 import { useLocalize } from '~/hooks';
-import { cn } from '~/utils';
 
 interface OfficialAgentsFilterProps {
   checked: boolean;
@@ -12,20 +12,15 @@ function OfficialAgentsFilter({ checked, onCheckedChange }: OfficialAgentsFilter
   const label = localize('com_agents_filter_official_agents');
 
   return (
-    <button
-      type="button"
+    <Button
+      variant="chip-toggle"
       aria-label={label}
       aria-pressed={checked}
-      className={cn(
-        'focus-visible:ring-text-primary inline-flex h-8 shrink-0 cursor-pointer items-center justify-center rounded-full border px-2.5 text-xs font-medium whitespace-nowrap select-none focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset',
-        checked
-          ? 'border-border-chrome-heavy bg-surface-active-alt text-text-primary'
-          : 'border-border-chrome bg-surface-secondary text-text-secondary hover:bg-surface-hover hover:text-text-primary',
-      )}
+      className="shrink-0"
       onClick={() => onCheckedChange(!checked)}
     >
       {label}
-    </button>
+    </Button>
   );
 }
 
