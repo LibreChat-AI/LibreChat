@@ -537,6 +537,7 @@ const aggregateModels = {
   'minimax-m2': 204800,
   'minimax-m2.7': 204800,
   'minimax-m3': 1048576,
+  'minimax-m4': 1000000,
   // GPT-OSS
   'gpt-oss': 131000,
   'gpt-oss:20b': 131000,
