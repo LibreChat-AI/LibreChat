@@ -49,6 +49,7 @@ import type {
   EarlyBufferRecoveryFailureReason,
   EarlyBufferRecoveryOutcome,
 } from '../types/earlyBufferRecovery';
+import type { WorkspaceDispatchLease } from './internal/providerLease';
 import type { ErrorTurnSnapshot } from '../conversations/announce';
 import type { RedisFinalizationRecovery } from './redisOutage';
 import type { AgentStartupTelemetry } from '~/agents/startup';
@@ -1039,6 +1040,7 @@ class GenerationJobManagerClass {
   private terminalClaimRuntimes = new WeakMap<TerminalJobClaim, RuntimeJobState | null>();
   /** Runtimes whose claimant is still finalizing: their cleanup belongs to finishTerminalJob. */
   private finalizingRuntimes = new WeakSet<RuntimeJobState>();
+  private readonly completedProviderSignals = new WeakSet<AbortSignal>();
   private terminalClaimRecoveries = new WeakMap<TerminalJobClaim, RedisFinalizationRecovery>();
 
   /** Claims whose durable final exists but whose DONE transport publication
@@ -1080,7 +1082,8 @@ class GenerationJobManagerClass {
       drain?: Promise<boolean>;
       retryDrain?: () => Promise<boolean>;
       stopLease?: () => void;
-      canDispatchWorkspace?: () => boolean;
+      beginLeaseDrain?: () => (marked: boolean) => void;
+      workspaceDispatch?: WorkspaceDispatchLease;
     }
   >();
 
@@ -5058,6 +5061,11 @@ class GenerationJobManagerClass {
           recordGenerationStreamAttachment(this.storeLabel, 'never_attached');
         }
         this.releaseAbortSubscription(runtime);
+        const { signal } = runtime.abortController;
+        if (status === 'complete' && !signal.aborted) {
+          // Successful cleanup aborts the runtime before its provider records the drain.
+          this.completedProviderSignals.add(signal);
+        }
         runtime.abortController.abort();
         if (status === 'error') {
           runtime.startupTelemetry?.end('error', new Error(error ?? 'Generation failed'));
@@ -9128,10 +9136,11 @@ class GenerationJobManagerClass {
     const owner = this.openProviderExecutions.get(key);
     // The caller has finished its writes. Disarm before the durable drain can
     // let a same-replica resume reuse this runtime's AbortController.
-    owner?.stopLease?.();
     const drain = async () => {
+      const confirm = owner?.beginLeaseDrain?.();
+      let marked = false;
       try {
-        const marked = await this.recordProviderExecutionDrain(
+        marked = await this.recordProviderExecutionDrain(
           streamId,
           expectedCreatedAt,
           providerExecutionId,
@@ -9141,6 +9150,7 @@ class GenerationJobManagerClass {
         if (owner) owner.retryDrain = undefined;
         return marked;
       } finally {
+        confirm?.(marked);
         if (owner) owner.drain = undefined;
         if (!owner?.retryDrain && this.openProviderExecutions.get(key) === owner) {
           this.closeProviderExecution(streamId, expectedCreatedAt, providerExecutionId);
@@ -9370,8 +9380,10 @@ class GenerationJobManagerClass {
     if (started) {
       bindGenerationWrites(scope, writeEpoch);
       const key = this.providerExecutionKey(streamId, createdAt, provider);
-      const canDispatch = this.openProviderExecutions.get(key)?.canDispatchWorkspace;
-      bindWorkspaceDispatchLease(canDispatch ?? (() => false));
+      const dispatch = this.openProviderExecutions.get(key)?.workspaceDispatch;
+      bindWorkspaceDispatchLease(
+        dispatch ?? { canDispatch: () => false, canDispatchDetached: () => false },
+      );
     }
     return started;
   }
@@ -9446,6 +9458,8 @@ class GenerationJobManagerClass {
           const monitor = monitorProviderLease({
             ...lease,
             startedAt: sentAt,
+            signal: controller.signal,
+            completed: () => this.completedProviderSignals.has(controller.signal),
             renew: () => renew(streamId, expectedCreatedAt, providerExecutionId, lease),
             unreachable: (error) =>
               logger.warn(
@@ -9462,7 +9476,8 @@ class GenerationJobManagerClass {
             },
           });
           entry.stopLease = monitor.stop;
-          entry.canDispatchWorkspace = monitor.canDispatch;
+          entry.beginLeaseDrain = monitor.beginDrain;
+          entry.workspaceDispatch = monitor;
           if (
             this.openProviderExecutions.get(key) !== entry ||
             this.shuttingDown ||
