@@ -3906,6 +3906,9 @@ async function writeSkillMd({
         revisions: reviewed.revisions,
       },
     );
+    if ('gone' in stored) {
+      return errorResult(tc, `Skill "${skillName}" not found or not accessible.`);
+    }
     if ('full' in stored) {
       return errorResult(
         tc,

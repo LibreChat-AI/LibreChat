@@ -255,7 +255,11 @@ import {
 } from './triggerDelivery';
 import { createSkillSyncMethods, type SkillSyncMethods } from './skillSync';
 import { createSkillLifecycleMethods, type SkillLifecycleMethods } from './skillLifecycle';
-import { createSkillRevisionMethods, type SkillRevisionMethods } from './skillRevision';
+import {
+  createSkillRevisionMethods,
+  type SkillRevisionMethods,
+  type SkillSuggestionOutcome,
+} from './skillRevision';
 import type {
   SkillSyncStatusInput,
   SkillSyncCredentialSummary,
@@ -782,6 +786,7 @@ export type {
   SkillSyncMethods,
   SkillLifecycleMethods,
   SkillRevisionMethods,
+  SkillSuggestionOutcome,
   AgentTriggerDeliveryMethods,
   AgentQueuedTurnMethods,
   AgentTriggerProducerLeaseStatus,

@@ -554,16 +554,17 @@ export function createResponseExecutionRuntime(
           : {};
       /** An interactive run can pause on a skill review; any other run leaves the handler to
        *  refuse writes to skills that need one. */
-      const skillLearning =
+      const learning = (reviewed?: { decisions: Agents.ToolApprovalResolution[] }) =>
         hitlCapable && agents && continuation.skillLearningDeps
           ? resolveSkillLearningRun({
               req: request,
               agents,
               deps: continuation.skillLearningDeps,
               conversationId: admission?.record.conversationId,
+              reviewed,
             })
           : undefined;
-      if (!admission?.resume) return { hitlCapable, skillLearning, ...policy() };
+      if (!admission?.resume) return { hitlCapable, skillLearning: learning(), ...policy() };
       const action: Agents.PendingAction = JSON.parse(
         admission.record.review?.pendingActionJSON ?? 'null',
       );
@@ -658,7 +659,8 @@ export function createResponseExecutionRuntime(
       }
       return {
         hitlCapable,
-        skillLearning,
+        /** A call the user just approved is written as reviewed, as on the chat resume path. */
+        skillLearning: learning({ decisions: decision.decisions ?? [] }),
         ...policy(),
         sessionStartSource: 'resume',
         ...(Array.isArray(discovered) ? { discoveredToolNames: discovered } : {}),
