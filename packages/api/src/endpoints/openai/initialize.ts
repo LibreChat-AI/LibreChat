@@ -5,13 +5,7 @@ import type {
   ProviderInitializeParams,
   UserKeyValues,
 } from '~/types';
-import {
-  mergeHeaders,
-  resolveHeaders,
-  isUserProvided,
-  checkUserKeyExpiry,
-  getAzureCredentials,
-} from '~/utils';
+import { mergeHeaders, isUserProvided, checkUserKeyExpiry, getAzureCredentials } from '~/utils';
 import { resolveModelTransportTimeouts } from '~/agents/config';
 import { getOpenAIEndpointParameters } from './parameters';
 import { resolveEndpointRuntime } from '~/types';
@@ -123,14 +117,9 @@ export async function initializeOpenAI(
     if (configBaseURL) {
       clientOptions.baseURLIsUserProvided = false;
     }
-    clientOptions.headers = resolveHeaders({
-      headers: { ...headers, ...(clientOptions.headers ?? {}) },
-      user,
-    });
-    /** `endpoints.all` headers apply globally, but stay unresolved here — they are
-     *  resolved once at request time by `resolveConfigHeaders`. Resolving them now
-     *  (in addition) would re-expand already-substituted user values, violating the
-     *  env-before-user invariant. Azure-managed headers stay authoritative. */
+    /** Keep group and global templates unresolved until the request-time pass,
+     *  before user fields are substituted. Azure-managed headers win. */
+    clientOptions.headers = { ...headers, ...(clientOptions.headers ?? {}) };
     if (globalHeaders) {
       clientOptions.headers = mergeHeaders(globalHeaders, clientOptions.headers);
     }

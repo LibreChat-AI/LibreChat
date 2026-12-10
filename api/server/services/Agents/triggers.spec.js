@@ -24,6 +24,7 @@ jest.mock('@librechat/api', () => ({
   createEphemeralRunAccess: jest.fn(() => ({ authorize: jest.fn(), bind: jest.fn() })),
   createCheckpointDeletionReclaimer: jest.fn((getJobs) => () => getJobs('owner', 'tenant')),
   createBackgroundToolDeadClaimRecovery: jest.fn(() => jest.fn()),
+  createSessionRunBudgetReader: jest.requireActual('@librechat/api').createSessionRunBudgetReader,
   createSessionStartAuthorization:
     jest.requireActual('@librechat/api').createSessionStartAuthorization,
   isEnabled: jest.requireActual('@librechat/api').isEnabled,

@@ -251,11 +251,32 @@ process.once('SIGTERM', async () => {
   process.exit(143);
 });
 
+function gateFixedChatClaims() {
+  if (process.env.E2E_FIXED_CHAT_RACE !== 'true') return;
+  const { GenerationJobManager } = require('@librechat/api');
+  const claim = GenerationJobManager.claimConversation.bind(GenerationJobManager);
+  GenerationJobManager.claimConversation = async (user, conversation, fixed, destination) => {
+    if (!/^[a-f0-9-]{36}$/.test(conversation)) return claim(user, conversation, fixed, destination);
+    const gate = path.resolve(__dirname, '../.generated', `fixed-chat-admission-${conversation}`);
+    if (!fs.existsSync(`${gate}.armed`) || fs.existsSync(`${gate}.start`)) {
+      return claim(user, conversation, fixed, destination);
+    }
+    fs.writeFileSync(`${gate}.${fixed ? 'fixed' : 'ordinary'}`, process.env.E2E_REPLICA_INDEX);
+    const deadline = Date.now() + 20_000;
+    while (!fs.existsSync(`${gate}.start`)) {
+      if (Date.now() >= deadline) throw new Error('Fixed chat admission gate timed out');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    return claim(user, conversation, fixed, destination);
+  };
+}
+
 function startServer() {
   return maybeStartMemoryMongo()
     .then(requireRedisStreams)
     .then(exposeScheduleTick)
     .then(async () => {
+      gateFixedChatClaims();
       require(path.resolve(__dirname, '../../api/server/index.js'));
       await verifyRedisStreams();
     })

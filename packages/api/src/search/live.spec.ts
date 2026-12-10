@@ -1,13 +1,24 @@
+import mongoose from 'mongoose';
 import { resolve } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
-import { configSchema } from 'librechat-data-provider';
-import { createPostgresDatabase, tenantStorage } from '@librechat/data-schemas';
-import type { PostgresDatabase } from '@librechat/data-schemas';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { configSchema, FileSources } from 'librechat-data-provider';
+import {
+  createModels,
+  createSearchSourceStorage,
+  createSearchOwnerReader,
+  createSearchTitleReader,
+  createPostgresDatabase,
+  createPostgresSearchOwners,
+  tenantStorage,
+} from '@librechat/data-schemas';
+import type { AppConfig, PostgresDatabase } from '@librechat/data-schemas';
 import type { SearchCandidate, SearchOwner } from './projection';
 import type { ProtectedSearch, SearchCandidates } from './live';
 import type { SearchPolicy } from './evidence';
 import { createSearchInspector } from './evidence';
+import { startProtectedSearchHost } from './host';
 import { createProtectedSearch } from './live';
 
 const owner = { tenantId: 'tenant-a', userId: 'user-a' };
@@ -42,6 +53,7 @@ it('does not construct the adapter without explicit opt-in', () => {
   const resolvePolicy = jest.fn(async (): Promise<SearchPolicy | undefined> => undefined);
   const config = configSchema.parse({ version: '1.0.0', protectedSearch: {} });
   expect(config.protectedSearch?.enabled).toBe(false);
+  expect(config.protectedSearch?.startupRetryMaxMs).toBe(60_000);
   const deps = { db, candidates, resolvePolicy };
   expect(createProtectedSearch(deps)).toBeUndefined();
   expect(createProtectedSearch({ ...deps, config: config.protectedSearch })).toBeUndefined();
@@ -191,6 +203,139 @@ postgres('protected search with disposable PostgreSQL', () => {
       await admin.close();
     }
   });
+
+  it('refuses a privileged connection and recovers durable enrollment across hosts', async () => {
+    const config = configSchema.parse({
+      version: '1.0.0',
+      protectedSearch: { enabled: true, intervalMs: 1000, batchSize: 8 },
+    }).protectedSearch;
+    const mongo = new mongoose.Mongoose();
+    const principal = { ...owner, userId: new mongoose.Types.ObjectId().toHexString() };
+    const foreign = { ...other, userId: new mongoose.Types.ObjectId().toHexString() };
+    let server: MongoMemoryServer | undefined;
+    const options = {
+      config,
+      storage: createSearchSourceStorage(mongo),
+      readTitles: createSearchTitleReader(mongo),
+      readOwner: createSearchOwnerReader(mongo),
+      readConfig: async (): Promise<AppConfig> => ({
+        config: { protectedSearch: config },
+        filters: policy.filters,
+        imageOutputType: 'png',
+        fileStrategy: FileSources.local,
+      }),
+      warn: jest.fn(),
+    };
+    const role = 'librechat_search_runtime';
+    let roleCreated = false;
+    let provisioned = false;
+    const url = new URL(runtime.connectionString);
+    url.username = role;
+    const open = () => createPostgresDatabase({ ...runtime, connectionString: url.toString() });
+    let host: Awaited<ReturnType<typeof startProtectedSearchHost>>;
+    try {
+      server = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
+      await mongo.connect(server.getUri(), {
+        autoIndex: false,
+        readPreference: 'secondaryPreferred',
+      });
+      createModels(mongo);
+      for (const scope of [principal, foreign]) {
+        const fields = { tenantId: scope.tenantId, user: scope.userId, isTemporary: false };
+        await mongo.model('User').collection.insertOne({
+          _id: new mongoose.Types.ObjectId(scope.userId),
+          tenantId: scope.tenantId,
+          role: 'USER',
+        });
+        await mongo.model('Conversation').collection.insertOne({
+          ...fields,
+          conversationId: key.conversationId,
+          title: scope === principal ? 'Current title' : 'Foreign title',
+        });
+        await mongo.model('Message').collection.insertOne({
+          ...fields,
+          ...key,
+          isCreatedByUser: true,
+          text: scope === principal ? 'approved apple' : 'foreign apple',
+        });
+      }
+      await mongo.model('Message').collection.insertOne({
+        ...key,
+        messageId: 'withheld',
+        tenantId: principal.tenantId,
+        user: principal.userId,
+        isTemporary: false,
+        isCreatedByUser: true,
+        text: 'sk-never-index-piicanary',
+        privateText: 'sealed-original-piicanary',
+      });
+      const rejected = await startProtectedSearchHost({
+        ...options,
+        open: () => createPostgresDatabase({ ...runtime, connectionString: env }),
+      });
+      expect(rejected?.available).toBe(false);
+      await expect(rejected?.search(owner, 'apple', 2)).rejects.toThrow('unavailable');
+      await rejected?.close();
+
+      await admin.query(`CREATE ROLE ${role} LOGIN`);
+      roleCreated = true;
+      host = await startProtectedSearchHost({ ...options, open });
+      expect(host?.available).toBe(false);
+      await expect(host?.search(principal, 'apple', 2)).rejects.toThrow('unavailable');
+      await provision.query(
+        readFileSync(
+          resolve(__dirname, '../../../data-schemas/src/postgres/searchOwners.sql'),
+          'utf8',
+        ),
+      );
+      provisioned = true;
+      for (let attempt = 0; attempt < 60 && !host?.available; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      if (!host?.available) throw new Error('Protected search fixture did not start');
+      await tenantStorage.run(principal, async () => {
+        await expect(host?.search(foreign, 'apple', 2)).resolves.toEqual([]);
+        await expect(host?.search(principal, 'apple', 2)).resolves.toEqual([]);
+      });
+      await host.close();
+      host = await startProtectedSearchHost({ ...options, open });
+      const waitFor = async (count: number) => {
+        for (let attempt = 0; attempt < 60; attempt++) {
+          if ((await stored()).length === count) return;
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        throw new Error('Protected search did not reconcile');
+      };
+      await waitFor(1);
+      await tenantStorage.run(principal, async () => {
+        await expect(host?.search(principal, 'apple', 2)).resolves.toMatchObject([
+          { text: 'approved apple', title: 'Current title' },
+        ]);
+      });
+      const indexed = await stored();
+      expect(indexed).toHaveLength(1);
+      expect(JSON.stringify(indexed)).not.toContain('piicanary');
+      await mongo
+        .model('User')
+        .collection.deleteOne({ _id: new mongoose.Types.ObjectId(principal.userId) });
+      await tenantStorage.run(principal, async () => {
+        await expect(host?.search(principal, 'apple', 2)).resolves.toEqual([]);
+      });
+      await waitFor(0);
+      const verifier = open();
+      try {
+        await expect(createPostgresSearchOwners(verifier).assertReady()).resolves.toBeUndefined();
+      } finally {
+        await verifier.close();
+      }
+    } finally {
+      await host?.close();
+      await mongo.disconnect();
+      await server?.stop();
+      if (provisioned) await provision.query(`DROP OWNED BY ${role}`);
+      if (roleCreated) await admin.query(`DROP ROLE ${role}`);
+    }
+  }, 60_000);
 
   it('persists only scoped search terms, and hydrates current rows across a new pool', async () => {
     current = [

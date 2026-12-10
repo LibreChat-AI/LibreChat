@@ -1,11 +1,12 @@
 import { z } from 'zod';
 import { createHash, randomUUID } from 'node:crypto';
 import { EModelEndpoint, ErrorTypes } from 'librechat-data-provider';
-import type { AllMethods } from '@librechat/data-schemas';
+import type { AllMethods, AppConfig } from '@librechat/data-schemas';
 import type { Agent } from 'librechat-data-provider';
 import type { RequestHandler } from 'express';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { OAIClientOptions, ServerRequest } from '~/types';
+import type { GetAppConfigOptions } from '~/app/service';
 import { readSessionStartTitle } from './origin';
 import { isEnabled } from '~/utils/common';
 
@@ -95,6 +96,17 @@ function parseBody(value: string): unknown {
   }
 }
 
+export function createSessionRunBudgetReader(
+  load: (options: GetAppConfigOptions) => Promise<AppConfig>,
+): () => Promise<number | undefined> {
+  return async () =>
+    (await load({ baseOnly: true, failClosed: true })).endpoints?.agents?.sessionRunBudget;
+}
+
+export function acceptsSessionCeiling(pinned?: number, current?: number): boolean {
+  return current == null || (pinned != null && pinned <= current);
+}
+
 export function sessionRunBudgetPolicy(
   req:
     | {
@@ -110,6 +122,7 @@ export function sessionRunBudgetPolicy(
   const pinned = trusted && raw !== undefined ? delivery.safeParse(raw) : undefined;
   if (pinned?.success === false) throw unavailable();
   const required = pinned?.success === true;
+  if (required && !acceptsSessionCeiling(pinned.data.ceiling, units)) throw unavailable();
   if (
     trusted &&
     !required &&

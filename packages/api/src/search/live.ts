@@ -37,7 +37,7 @@ export function createProtectedSearch({
   candidates,
   resolvePolicy,
 }: {
-  config?: TCustomConfig['protectedSearch'];
+  config?: Pick<NonNullable<TCustomConfig['protectedSearch']>, 'enabled'>;
   db: PostgresDatabase;
   candidates: SearchCandidates;
   /** Resolve current trusted owner policy; undefined means withheld, rejection is an outage. */

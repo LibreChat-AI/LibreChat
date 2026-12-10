@@ -6,6 +6,7 @@ import {
   resolveModelHeaders,
   resolveConfigHeaders,
 } from './headers';
+import { getOpenAIConfig } from '~/endpoints/openai/config';
 
 describe('mediaTypeEssence', () => {
   it('returns the bare type for a header with no parameters', () => {
@@ -113,6 +114,52 @@ describe('resolveConfigHeaders', () => {
   it('is a no-op when llmConfig is null/undefined', () => {
     expect(() => resolveConfigHeaders({ llmConfig: null, user, body })).not.toThrow();
     expect(() => resolveConfigHeaders({ llmConfig: undefined, user, body })).not.toThrow();
+  });
+
+  it('keeps a credential header literal while resolving adjacent admin templates', () => {
+    const key = '${HEADERS_SPEC_GATEWAY_KEY}';
+    process.env.HEADERS_SPEC_GATEWAY_KEY = 'server-value';
+    const { configOptions } = getOpenAIConfig(key, {
+      azure: {
+        azureOpenAIApiKey: key,
+        azureOpenAIApiInstanceName: 'instance',
+        azureOpenAIApiDeploymentName: 'deployment',
+        azureOpenAIApiVersion: '2024-10-21',
+      },
+      modelOptions: { model: 'gpt-4o', useResponsesApi: true },
+      headers: { 'X-Admin': '${HEADERS_SPEC_GATEWAY_KEY}' },
+    });
+    const llmConfig = { configuration: configOptions } as RunLLMConfig;
+
+    resolveConfigHeaders({ llmConfig });
+    resolveConfigHeaders({ llmConfig });
+
+    expect(llmConfig.configuration?.defaultHeaders).toMatchObject({
+      'api-key': key,
+      'X-Admin': 'server-value',
+    });
+    delete process.env.HEADERS_SPEC_GATEWAY_KEY;
+  });
+
+  it('resolves a mapped Azure header once, after admin env expansion', () => {
+    process.env.HEADERS_SPEC_GATEWAY_KEY = 'server-value';
+    const llmConfig = {
+      configuration: {
+        defaultHeaders: {
+          'X-Name': '{{LIBRECHAT_USER_NAME}}',
+          'X-Admin': '${HEADERS_SPEC_GATEWAY_KEY}',
+        },
+      },
+    } as unknown as RunLLMConfig;
+
+    resolveConfigHeaders({ llmConfig, user: { name: '${HEADERS_SPEC_GATEWAY_KEY}' } });
+    resolveConfigHeaders({ llmConfig, user: { name: '${HEADERS_SPEC_GATEWAY_KEY}' } });
+
+    expect(llmConfig.configuration?.defaultHeaders).toEqual({
+      'X-Name': '${HEADERS_SPEC_GATEWAY_KEY}',
+      'X-Admin': 'server-value',
+    });
+    delete process.env.HEADERS_SPEC_GATEWAY_KEY;
   });
 
   it('resolves OpenAI-style configuration.defaultHeaders', () => {

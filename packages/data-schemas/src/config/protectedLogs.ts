@@ -4,6 +4,7 @@ import { logLevels } from './utils';
 
 const messages = {
   schedule: '[schedules] Protected worker diagnostic (details withheld)',
+  search: '[search] Protected worker diagnostic (details withheld)',
   trigger: '[agent-triggers] Protected worker diagnostic (details withheld)',
   queue: '[agentQueuedTurns] Protected worker diagnostic (details withheld)',
   subscription: '[events] Protected worker diagnostic (details withheld)',

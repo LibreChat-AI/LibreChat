@@ -789,7 +789,7 @@ describe('Agent Methods', () => {
 
         expect(candidates).toHaveLength(1);
         expect(candidates[0].mcpServerNames).toEqual(['server-a', 'server-b']);
-        expect(Object.keys(candidates[0]).sort()).toEqual(['_id', 'mcpServerNames']);
+        expect(Object.keys(candidates[0]).sort()).toEqual(['_id', 'author', 'mcpServerNames']);
       });
 
       test('getAgentsWithMCPServerNames returns empty when no agent references MCP servers', async () => {

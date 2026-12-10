@@ -690,6 +690,15 @@ jobs:
           E2E_REPLICA_DIAGNOSTIC: 'true'
         run: npx playwright test --config=e2e/playwright.config.mock.ts protected-restart.spec.ts --retries=0
 
+      - name: Test fixed-chat admission across two replicas
+        if: matrix.replicas == 2
+        env:
+          E2E_STREAM_STORE: redis
+          REDIS_URI: redis://127.0.0.1:6379
+          E2E_REDIS_KEY_PREFIX: LibreChatE2E-FixedChatRace-${{ github.run_id }}-${{ github.run_attempt }}
+          E2E_FIXED_CHAT_RACE: 'true'
+        run: npx playwright test --config=e2e/playwright.config.mock.ts fixed-chat-race.spec.ts --retries=0
+
       # Debugging aids that no job downloads: non-fatal and bounded, as the note on the
       # e2e_shards uploads explains.
       - name: Upload Playwright HTML report
