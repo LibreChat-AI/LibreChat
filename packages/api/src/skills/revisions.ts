@@ -217,7 +217,8 @@ export async function withSkillRevision<R extends SkillWriteOutcome>(
  * Queues an edit for the skill's author without writing the skill. The row keeps the skill as it
  * stands (`fromVersion`, `skill`) and what approving would write (`proposed`); approving later is
  * a compare-and-swap against `fromVersion`, so a suggestion the skill outgrew is discarded
- * instead of applied. Keeps at most `maxPerSkill` suggestions per skill, dropping the oldest.
+ * instead of applied. A skill holds at most `maxPerSkill` open suggestions; beyond that the new
+ * one is refused (`full`), so queued edits the author has not seen are never dropped.
  */
 export async function storeSkillSuggestion(
   deps: SkillSuggestionDeps,
@@ -237,7 +238,7 @@ export async function storeSkillSuggestion(
     context: SkillRevisionContext & { held: SkillLearningHoldReason };
     revisions: { retentionDays: number; maxPerSkill: number };
   },
-): Promise<{ id: string }> {
+): Promise<{ id: string } | { full: true }> {
   const { skill, proposed, context, revisions } = params;
   return deps.createSkillSuggestion({
     skillId: skill._id,

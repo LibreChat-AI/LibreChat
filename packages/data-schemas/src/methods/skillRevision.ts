@@ -67,13 +67,19 @@ export type CreateSkillSuggestionInput = {
   /** Why the edit was queued instead of applied. */
   held: SkillLearningHoldReason;
   expiresAt: Date;
-  /** Suggestions a skill keeps; the oldest beyond it are dropped. */
+  /** Open suggestions a skill holds; beyond it new ones are refused. */
   maxPerSkill: number;
 };
 
 export interface SkillRevisionMethods {
-  /** Stores an edit held for the author. The skill is not written. */
-  createSkillSuggestion: (input: CreateSkillSuggestionInput) => Promise<{ id: string }>;
+  /**
+   * Stores an edit held for the author. The skill is not written. A skill whose queue already
+   * holds `maxPerSkill` open suggestions takes no more (`full`): suggestions the author has not
+   * seen are never dropped for newer ones.
+   */
+  createSkillSuggestion: (
+    input: CreateSkillSuggestionInput,
+  ) => Promise<{ id: string } | { full: true }>;
   /** A skill's suggestions without their content, newest first. */
   listSkillSuggestions: (params: { skillId: string }) => Promise<SkillSuggestionSummary[]>;
   getSkillSuggestion: (params: {
@@ -266,8 +272,15 @@ export function createSkillRevisionMethods(
     return { id: String(row._id), attemptId };
   }
 
-  async function createSkillSuggestion(input: CreateSkillSuggestionInput) {
+  async function createSkillSuggestion(
+    input: CreateSkillSuggestionInput,
+  ): Promise<{ id: string } | { full: true }> {
     const skillId = new ObjectId(input.skillId);
+    /** Abandoned claims are open again, so they count; a live approval's row does not. */
+    const open = await model().countDocuments({ skillId, ...openSuggestion() });
+    if (open >= Math.max(1, input.maxPerSkill)) {
+      return { full: true };
+    }
     const row = await model().create({
       skillId,
       attemptId: randomUUID(),
@@ -287,19 +300,20 @@ export function createSkillRevisionMethods(
       held: input.held,
       expiresAt: input.expiresAt,
     });
-    /** Abandoned claims are open again, so they count; a live approval's row is never pruned. */
-    const beyond = await model()
+    /**
+     * Concurrent suggestions can all pass the count above. The open rows are ordered oldest
+     * first, and a row past the cap in that order is the newer one of a race: it removes itself,
+     * so the cap holds and no queued suggestion is ever dropped for a newer one.
+     */
+    const kept = await model()
       .find({ skillId, ...openSuggestion() })
-      .sort({ createdAt: -1, _id: -1 })
-      .skip(Math.max(1, input.maxPerSkill))
+      .sort({ createdAt: 1, _id: 1 })
+      .limit(Math.max(1, input.maxPerSkill))
       .select('_id')
       .lean();
-    if (beyond.length > 0) {
-      await model().deleteMany({
-        _id: { $in: beyond.map((old) => old._id) },
-        skillId,
-        ...openSuggestion(),
-      });
+    if (!kept.some((open) => open._id.equals(row._id))) {
+      await model().deleteOne({ _id: row._id, skillId, status: 'suggested' });
+      return { full: true };
     }
     return { id: String(row._id) };
   }

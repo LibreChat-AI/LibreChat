@@ -503,7 +503,7 @@ describe('skill revision endpoints', () => {
   /** An edit the agent proposed in automatic mode, held for the author. */
   async function suggest(id: string) {
     const skill = await loadSkill(id);
-    const { id: suggestionId } = await inTenant(() =>
+    const stored = await inTenant(() =>
       storeSkillSuggestion(db, {
         skill: held(skill),
         proposed: { name: skill.name, description: skill.description, body: 'Proposed body' },
@@ -511,7 +511,8 @@ describe('skill revision endpoints', () => {
         revisions,
       }),
     );
-    return suggestionId;
+    if (!('id' in stored)) throw new Error('The suggestion queue is full');
+    return stored.id;
   }
 
   it('applies a suggestion against the version it was made for and commits its row', async () => {
