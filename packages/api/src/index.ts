@@ -53,6 +53,7 @@ export * from './mcp/request';
 export * from './mcp/admission';
 export * from './mcp/agent';
 export * from './mcp/arguments';
+export * from './mcp/contact';
 export * from './mcp/reinitialize';
 export * from './mcp/readiness';
 export * from './mcp/connect';

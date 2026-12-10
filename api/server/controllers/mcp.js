@@ -20,6 +20,8 @@ const {
   redactServerSecrets,
   sanitizeMcpIconPath,
   redactAllServerSecrets,
+  resolveMCPServerOwnerContacts,
+  attachMCPServerOwnerContacts,
   createMCPServerAuditor,
   settleMCPCommit,
   getMCPErrorResponse,
@@ -359,10 +361,17 @@ const getMCPServersList = async (req, res) => {
     }
 
     const serverConfigs = await resolveAllMcpConfigs(userId, req.user);
-    const canEditByServer = await computeCanEditByServer(req, serverConfigs, {
-      skipCapabilityWithoutDbIds: true,
-    });
-    return res.json(redactAllServerSecrets(serverConfigs, { canEditByServer }));
+    const [canEditByServer, ownerContacts] = await Promise.all([
+      computeCanEditByServer(req, serverConfigs, { skipCapabilityWithoutDbIds: true }),
+      resolveMCPServerOwnerContacts(serverConfigs, {
+        enabled: req.config?.interfaceConfig?.mcpServerContact === true,
+        getFirstOwnerIdsByResource: db.getFirstOwnerIdsByResource,
+        findOwnerContactUsers: db.findOwnerContactUsers,
+        logger,
+      }),
+    ]);
+    const response = redactAllServerSecrets(serverConfigs, { canEditByServer });
+    return res.json(attachMCPServerOwnerContacts(response, ownerContacts));
   } catch (error) {
     logger.error('[getMCPServersList]', error);
     res.status(500).json({ error: error.message });
@@ -392,7 +401,7 @@ function configHasObo(parsedConfig) {
  * (`url`, `proxy`, `headers`), change scopes (`obo`), or reroute auth (`oauth`,
  * `apiKey`, `customUserVars`) MUST stay locked.
  */
-const OBO_USER_EDITABLE_FIELDS = new Set(['title', 'description', 'iconPath']);
+const OBO_USER_EDITABLE_FIELDS = new Set(['title', 'description', 'iconPath', 'support_contact']);
 
 /**
  * Returns true when any non-allowlisted user-input field differs between the

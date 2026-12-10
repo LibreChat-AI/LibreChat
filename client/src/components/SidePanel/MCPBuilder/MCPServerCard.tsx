@@ -11,6 +11,7 @@ import {
   getMCPStatusLabelKey,
 } from '~/components/MCP/mcpServerUtils';
 import { useWorkspace } from '~/components/Workspace/presentation';
+import MCPServerContact from '~/components/MCP/MCPServerContact';
 import McpOAuthDialog from '~/components/MCP/McpOAuthDialog';
 import { useMCPServerManager, useLocalize } from '~/hooks';
 import MCPServerDialog from './MCPServerDialog';
@@ -211,6 +212,7 @@ export default function MCPServerCard({
           }
         />
       )}
+      <MCPServerContact server={server} className="text-xs" />
     </div>
   );
 
