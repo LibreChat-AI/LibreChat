@@ -1,4 +1,4 @@
-# v0.8.9
+# v0.9.0-rc1
 
 # Base node image
 FROM docker.io/library/node:24.24.0-alpine AS node

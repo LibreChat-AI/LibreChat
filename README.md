@@ -49,21 +49,21 @@
   </a>
 </p>
 
-## 🚀 What's New in v0.8.9
+## 🚀 What's New in v0.9.0-rc1
 
-- **Chat Projects:** Organize conversations with shared instructions and reference files.
-- **Account protection:** Register passkeys, change your email, and manage stronger account security controls.
-- **Agent Channels (beta):** Connect Agents to Slack with linked accounts, approvals, and feedback.
-- **Background Responses:** Save, review, cancel, and recover Agent API responses independently of a chat connection.
-- **SDK-backed Agents (experimental):** Register local or remote runtimes with authorized host-tool access.
-- **Tools and prompts:** Use MCP Apps, deferred Tool Search, clearer approvals, and Langfuse prompts in the catalog and Agent instructions.
-- **BYOM (highly experimental):** Enroll personal machines, select per-chat workspaces, copy attachments, and track pull requests.
-- **Agent controls:** Answer inline Ask User questions and follow resumable background Subagents with clearer task progress.
-- **Models:** Added Gemini 4 Hydrogen, GPT-6.1 Terra, Claude Fable 5.2, GPT Image 2.6 Sunburst/Flare, and restricted-access Mythos 5.2/GPT-6 Cyber.
-- **UI polish:** Deployment themes, chat controls, notifications, right-to-left layouts, restored drafts, thinking settings, and Read Aloud.
-- **Performance and security:** Faster chat loading, fewer composer re-renders, Node.js security updates, and stronger auth, file, and tool safeguards.
+- Unified Automations workspace, with opt-in schedules that continue an existing chat
+- Agent Channels (beta) adds Discord slash commands alongside Slack
+- Conversation Playground edits chat history without calling a model
+- Approval cards group pending tool reviews in one tray
+- Session rail for Subagents and background work, plus approval-gated session handoffs
+- Projects open beside chat; My Files adds Trash and restore
+- Redesigned Insights, workspace navigation, and full-page prompt editors
+- GPT-6.2 Sol, Gemini 4 Neon, and prompt caching controls for OpenAI and xAI
+- Experimental SDK Agents gain host model and file adapters
+- Highly experimental BYOM adds linked worktree tools and workspace defaults
+- Embeddable React chat panel, transcript recovery, and tool rendering in `@librechat/chat`
 
-Read the [full v0.8.9 changelog](https://www.librechat.ai/changelog/v0.8.9).
+Read the [full v0.9.0-rc1 changelog](https://www.librechat.ai/changelog/v0.9.0-rc1).
 
 # ✨ Features
 
