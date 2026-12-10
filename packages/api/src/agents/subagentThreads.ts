@@ -76,6 +76,10 @@ import {
   controlFingerprint,
   SubagentTaskOwnerUnavailableError,
 } from './subagentTaskRouting';
+import {
+  getWorkspaceDispatchLease,
+  withDetachedWorkspaceDispatch,
+} from '~/stream/internal/providerLease';
 import { boundSubagentActivityUpdate, SubagentActivityStream } from './subagentActivity';
 import { createSubagentAttemptKey, createSubagentThreadId } from './subagentThreadIds';
 import { SubagentContentJournal, subagentContentFrame } from './subagentContent';
@@ -86,6 +90,7 @@ import { SUBAGENT_COMPLETION_DELIVERY } from './subagentDelivery';
 import { withDetachedTelemetry } from '~/protection/detached';
 import { captureTrigger } from '~/agents/authority/trigger';
 import { createConcurrencyLimiter } from '~/utils/promise';
+import { WorkspaceToolHttpError } from '~/code/workspace';
 import { retainMCPRequestContext } from '~/mcp/request';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { recordPayload } from '~/telemetry/memory';
@@ -1687,6 +1692,10 @@ export class SubagentThreadTaskStore extends InMemorySubagentTaskStore {
     if (request.subagentKind !== 'agent' && request.subagentKind !== 'graph') {
       throw new Error('Subagent task kind must be agent or graph.');
     }
+    const parent = getWorkspaceDispatchLease();
+    if (parent?.canDispatch() === false) {
+      throw new WorkspaceToolHttpError('generation_lease_unavailable');
+    }
     const scope = parseScope(request.scopeId);
     const context = (request as HostSubagentTaskStartRequest).requestScopedConnections;
     const parentReady = (
@@ -1982,8 +1991,18 @@ export class SubagentThreadTaskStore extends InMemorySubagentTaskStore {
                   publish(activityEvent);
                 },
               };
-              const result = await runWithDetachedSubagentUsage(detachedUsage, () =>
-                request.run(activityRuntime, preparedThread.initialMessages),
+              const result = await withDetachedWorkspaceDispatch(
+                () =>
+                  !runtime.signal.aborted &&
+                  this.activeThreads.get(lockKey) === lease &&
+                  lease.shared != null &&
+                  !lease.shared.lost &&
+                  Date.now() < lease.shared.expiresAt &&
+                  parent?.canDispatchDetached() !== false,
+                () =>
+                  runWithDetachedSubagentUsage(detachedUsage, () =>
+                    request.run(activityRuntime, preparedThread.initialMessages),
+                  ),
               );
               if (runtime.signal.aborted) {
                 throw runtime.signal.reason ?? new Error('Subagent task was cancelled.');
@@ -3525,6 +3544,7 @@ export class SubagentThreadTaskStore extends InMemorySubagentTaskStore {
     if (shared == null) {
       return;
     }
+    shared.lost = true;
     if (shared.heartbeat != null) {
       clearInterval(shared.heartbeat);
     }

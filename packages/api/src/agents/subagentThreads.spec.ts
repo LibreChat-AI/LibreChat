@@ -1,10 +1,14 @@
 import mongoose from 'mongoose';
 import { randomUUID } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { Constants, EModelEndpoint, ContentTypes } from 'librechat-data-provider';
 import { InMemorySubagentTaskStore, SubagentResolutionError } from '@librechat/agents';
 import { AIMessage, HumanMessage, ToolMessage } from '@librechat/agents/langchain/messages';
 import {
+  bindGenerationWrites,
+  getGenerationWrites,
+  withGenerationWrites,
   createMethods,
   createModels,
   getTenantId,
@@ -42,6 +46,7 @@ import {
   cleanupMCPRequestContext,
   getMCPRequestSignal,
 } from '~/mcp/request';
+import { bindWorkspaceDispatchLease, monitorProviderLease } from '~/stream/internal/providerLease';
 import { controlFingerprint, SubagentTaskOwnerUnavailableError } from './subagentTaskRouting';
 import { createTriggerExecutionContext } from '~/agents/authority/context';
 import { snapshotActivity, snapshotActivitySummary } from './digest';
@@ -49,6 +54,7 @@ import { resolveScheduledMCPBearerConfig } from '~/schedules/bearer';
 import { SUBAGENT_COMPLETION_DELIVERY } from './subagentDelivery';
 import { createSubagentAttemptKey } from './subagentThreadIds';
 import { SubagentActivityStream } from './subagentActivity';
+import { executeWorkspaceTool } from '~/code/workspace';
 import { runCheckBackgroundTask } from './background';
 import { SUBAGENT_ACTIVITY_LIMITS } from './activity';
 import { InMemoryEventTransport } from '~/stream';
@@ -299,6 +305,117 @@ beforeEach(async () => {
 });
 
 describe('SubagentThreadTaskStore', () => {
+  it.each(['drain', 'abort', 'release', 'parent loss'] as const)(
+    'checks detached workspace ownership after %s',
+    async (event) => {
+      const userId = randomUUID();
+      const parentConversationId = randomUUID();
+      await saveParent(userId, parentConversationId);
+      const store = new SubagentThreadTaskStore(methods);
+      const { scopeId } = buildSubagentThreadTaskConfig(store, { userId, parentConversationId });
+      const parent = new AbortController();
+      let ownsParent = true;
+      let lost = false;
+      const lease = monitorProviderLease({
+        ttlMs: 3000,
+        startedAt: performance.now(),
+        signal: parent.signal,
+        renew: async () => ownsParent,
+        lost: () => {
+          lost = true;
+        },
+      });
+      const running = Promise.withResolvers<SubagentTaskRuntime>();
+      const finish = Promise.withResolvers<void>();
+      const released = Promise.withResolvers<void>();
+      const release = methods.releaseSubagentThreadLease;
+      jest.spyOn(methods, 'releaseSubagentThreadLease').mockImplementation(async (input) => {
+        try {
+          return await release(input);
+        } finally {
+          released.resolve();
+        }
+      });
+      const fetchImpl = jest.fn(async () =>
+        Response.json({
+          protocolVersion: 1,
+          operation: 'read_file',
+          workspaceId: 'primary',
+          path: 'note.txt',
+          content: 'ready',
+          startLine: 1,
+          endLine: 1,
+          truncated: false,
+        }),
+      );
+      const request = () =>
+        executeWorkspaceTool({
+          baseURL: 'https://code.example.test',
+          authHeaders: {},
+          request: {
+            protocolVersion: 1,
+            operation: 'read_file',
+            workspaceId: 'primary',
+            path: 'note.txt',
+          },
+          fetchImpl,
+        });
+      const dispatch = Promise.withResolvers<() => ReturnType<typeof request>>();
+      try {
+        await withGenerationWrites(async () => {
+          bindGenerationWrites({ user: userId, conversationId: parentConversationId }, 1);
+          const fence = getGenerationWrites();
+          bindWorkspaceDispatchLease(lease);
+          const started = store.start(
+            taskRequest(scopeId, {
+              run: async (runtime) => {
+                expect(getGenerationWrites()).toBe(fence);
+                const run = AsyncLocalStorage.snapshot();
+                dispatch.resolve(() => run(request));
+                running.resolve(runtime);
+                await finish.promise;
+                return { content: 'done' };
+              },
+            }),
+          );
+          const task = requireAccepted(started).task;
+          const runtime = await running.promise;
+          const submit = await dispatch.promise;
+          if (event === 'drain') {
+            lease.beginDrain()(true);
+            expect(() => store.start(taskRequest(scopeId))).toThrow(
+              expect.objectContaining({ reason: 'generation_lease_unavailable' }),
+            );
+            await expect(submit()).resolves.toMatchObject({ content: 'ready' });
+            expect(fetchImpl).toHaveBeenCalledTimes(1);
+          } else {
+            if (event === 'abort') {
+              await store.controlTask(scopeId, task.taskId, { action: 'cancel' }, randomUUID());
+              expect(runtime.signal.aborted).toBe(true);
+            } else if (event === 'release') {
+              finish.resolve();
+              await released.promise;
+              expect(runtime.signal.aborted).toBe(false);
+            } else {
+              ownsParent = false;
+              await waitUntil(() => lost, 'parent lease loss');
+            }
+            await expect(submit()).rejects.toMatchObject({
+              reason: 'generation_lease_unavailable',
+            });
+            expect(fetchImpl).not.toHaveBeenCalled();
+          }
+          finish.resolve();
+          await released.promise;
+          await waitForSettled(store, scopeId, started);
+        });
+      } finally {
+        finish.resolve();
+        lease.stop();
+      }
+    },
+  );
+
   it('forwards the same immutable activity identity to the parent and detached stream', async () => {
     const userId = 'shared-progress-identity';
     const parentConversationId = randomUUID();

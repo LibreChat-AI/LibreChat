@@ -13,6 +13,7 @@ import {
 } from '@librechat/data-schemas';
 import { startRedis, sleep, waitUntil } from '~/cache/__tests__/outage.helper';
 import { RedisEventTransport } from '../implementations/RedisEventTransport';
+import { getWorkspaceDispatchLease } from '../internal/providerLease';
 import { GenerationJobManagerClass } from '../GenerationJobManager';
 import { RedisJobStore } from '../implementations/RedisJobStore';
 import { executeWorkspaceTool } from '~/code/workspace';
@@ -489,6 +490,23 @@ test('a Redis outage longer than the lease keeps a live owner running when no su
   });
 });
 
+test('a confirmed provider drain ends direct dispatch but allows an admitted child to continue', async () => {
+  const stream = randomUUID();
+  const { manager } = await replica();
+  await withGenerationWrites(async () => {
+    const job = await manager.createJob(stream, owner, stream, options);
+    const provider = job.metadata.providerExecutionId!;
+    expect(
+      await manager.beginFencedChatProvider(stream, job.createdAt, provider, undefined, policy),
+    ).toBe(true);
+    const dispatch = getWorkspaceDispatchLease();
+    expect(dispatch?.canDispatch()).toBe(true);
+    expect(await manager.markProviderExecutionDrained(stream, job.createdAt, provider)).toBe(true);
+    expect(dispatch?.canDispatch()).toBe(false);
+    expect(dispatch?.canDispatchDetached()).toBe(true);
+  });
+});
+
 test('an owner cut off from Redis while a successor takes over is fenced, then stops', async () => {
   const stream = randomUUID();
   const predecessor = await replica();
@@ -505,6 +523,8 @@ test('an owner cut off from Redis while a successor takes over is fenced, then s
         policy,
       ),
     ).toBe(true);
+    const dispatch = getWorkspaceDispatchLease();
+    expect(dispatch?.canDispatchDetached()).toBe(true);
     const message = {
       messageId: randomUUID(),
       conversationId: stream,
@@ -529,6 +549,7 @@ test('an owner cut off from Redis while a successor takes over is fenced, then s
     });
     redis.restore();
     await waitUntil(() => job.abortController.signal.aborted);
+    expect(dispatch?.canDispatchDetached()).toBe(false);
   });
 });
 
