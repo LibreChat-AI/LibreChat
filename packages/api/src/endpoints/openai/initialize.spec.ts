@@ -191,6 +191,33 @@ describe('initializeOpenAI – SSRF guard wiring', () => {
 });
 
 describe('initializeOpenAI – user-provided credentials', () => {
+  it('passes the stored Azure key unchanged to Responses configuration', async () => {
+    const params = createParams({ AZURE_API_KEY: AuthType.USER_PROVIDED });
+    params.endpoint = EModelEndpoint.azureOpenAI;
+    params.model_parameters = { model: 'gpt-4o', useResponsesApi: true };
+    (params.db.getUserKeyValues as jest.Mock).mockResolvedValue({
+      apiKey: JSON.stringify({
+        azureOpenAIApiKey: '${HEADER_TEST_SECRET}',
+        azureOpenAIApiInstanceName: 'instance',
+        azureOpenAIApiDeploymentName: 'deployment',
+        azureOpenAIApiVersion: '2024-10-21',
+      }),
+    });
+
+    try {
+      await initializeOpenAI(params);
+    } finally {
+      (params as unknown as { _restore: () => void })._restore();
+    }
+
+    expect(mockGetOpenAIConfig).toHaveBeenCalledWith(
+      '${HEADER_TEST_SECRET}',
+      expect.objectContaining({
+        azure: expect.objectContaining({ azureOpenAIApiKey: '${HEADER_TEST_SECRET}' }),
+      }),
+      EModelEndpoint.azureOpenAI,
+    );
+  });
   afterEach(() => {
     jest.clearAllMocks();
   });
@@ -218,6 +245,49 @@ describe('initializeOpenAI – user-provided credentials', () => {
 });
 
 describe('initializeOpenAI – custom headers', () => {
+  it('passes mapped Azure group header templates through without early substitution', async () => {
+    const params = createParams({ AZURE_API_KEY: 'admin-key' });
+    params.endpoint = EModelEndpoint.azureOpenAI;
+    params.model_parameters = { model: 'gpt-4o' };
+    params.req.user = { id: 'user-1', name: '${HEADER_TEST_SECRET}' } as typeof params.req.user;
+    params.req.config = {
+      endpoints: {
+        [EModelEndpoint.azureOpenAI]: {
+          modelGroupMap: { 'gpt-4o': { group: 'mapped' } },
+          groupMap: {
+            mapped: {
+              apiKey: 'admin-key',
+              baseURL: 'https://admin-azure.example.com/openai/v1',
+              version: '2024-10-21',
+              serverless: true,
+              additionalHeaders: {
+                'X-Name': '{{LIBRECHAT_USER_NAME}}',
+                'X-Admin': '${HEADER_TEST_SECRET}',
+              },
+            },
+          },
+        },
+      },
+    } as unknown as BaseInitializeParams['req']['config'];
+
+    try {
+      await initializeOpenAI(params);
+    } finally {
+      (params as unknown as { _restore: () => void })._restore();
+    }
+
+    expect(mockGetOpenAIConfig).toHaveBeenCalledWith(
+      'admin-key',
+      expect.objectContaining({
+        headers: {
+          'X-Name': '{{LIBRECHAT_USER_NAME}}',
+          'X-Admin': '${HEADER_TEST_SECRET}',
+          'api-key': 'admin-key',
+        },
+      }),
+      EModelEndpoint.azureOpenAI,
+    );
+  });
   afterEach(() => {
     jest.clearAllMocks();
   });
