@@ -138,6 +138,8 @@ export interface LearningAgent extends PolicyAgentTree<LearningAgent> {
   id?: string;
   /** Database id of a stored agent, which its access entries name. */
   _id?: SkillId;
+  /** The same id on a lazy subagent's metadata, which carries no `_id` of its own. */
+  learningAclId?: SkillId;
   /** The agent's tools; an MCP or action tool puts its server's text in the prompt. */
   toolDefinitions?: readonly LearningTool[];
   toolRegistry?: ReadonlyMap<string, LearningTool>;

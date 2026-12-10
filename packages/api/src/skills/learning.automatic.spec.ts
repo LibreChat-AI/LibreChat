@@ -222,6 +222,23 @@ describe('automatic skill learning', () => {
     ['an always-apply skill', { deps: makeDeps({ ...SKILL, alwaysApply: true }) }, 'always_apply'],
     ['a run an event or channel message started', { trigger: true }, 'tainted'],
     [
+      "a lazy subagent of the caller's that a collaborator can edit",
+      {
+        agent: {
+          ...AGENT,
+          lazySubagentConfigs: [
+            { id: 'agent_lazy', author: USER, learningAclId: '0123456789abcdef0123456b' },
+          ],
+        },
+        deps: {
+          ...makeDeps(),
+          findEditableSharedAgentIds: async (ids: string[]) =>
+            ids.filter((id) => id === '0123456789abcdef0123456b'),
+        },
+      },
+      'tainted',
+    ],
+    [
       'an earlier turn an event started, whose payload formatting folded into text',
       { branch: { ...CLEAN, rows: [{ trigger: { type: 'issue.opened' } }] } },
       'tainted',
