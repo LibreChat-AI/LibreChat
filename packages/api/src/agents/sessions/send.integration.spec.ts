@@ -68,15 +68,21 @@ integration('session messages across two Redis replicas', () => {
     fileStrategy: FileSources.local,
     imageOutputType: 'png',
   };
+  let startConfig = appConfig;
   const startDeps = {
     db,
     read: db.getSessionStartState,
     jobs: ingress,
-    getConfig: async () => appConfig,
+    getConfig: async () => startConfig,
     enqueue: (...args: Parameters<AgentTriggerService['enqueue']>) => service.enqueue(...args),
   };
   const started: Array<{ id: string; title: string; text: string }> = [];
-  const dispatched: { conversationId: string; text: string; parentMessageId: string }[] = [];
+  const dispatched: {
+    conversationId: string;
+    text: string;
+    parentMessageId: string;
+    sessionRunBudget?: { id: string; ceiling: number };
+  }[] = [];
   const queue = createAgentQueuedTurnLifecycle({
     methods: db,
     getGenerationJob: async (id) => (await ingress.getJob(id)) ?? null,
@@ -121,8 +127,13 @@ integration('session messages across two Redis replicas', () => {
             generationCreatedAt: Date.now(),
           });
         }
-        const { conversationId, text, parentMessageId } = body;
-        dispatched.push({ conversationId, text, parentMessageId });
+        const { conversationId, text, parentMessageId, sessionRunBudget } = body;
+        dispatched.push({
+          conversationId,
+          text,
+          parentMessageId,
+          ...(sessionRunBudget && { sessionRunBudget }),
+        });
         const job = await within(() => running(owner, conversationId));
         return Response.json({
           status: 'started',
@@ -198,8 +209,8 @@ integration('session messages across two Redis replicas', () => {
     return conversationId;
   }
 
-  async function running(manager: GenerationJobManagerClass, id: string) {
-    return manager.createJob(id, user.id, id, {
+  async function running(manager: GenerationJobManagerClass, id: string, protectedRun = true) {
+    const job = await manager.createJob(id, user.id, id, {
       initialMetadata: {
         agent_id: agentId,
         endpoint: 'agents',
@@ -207,6 +218,16 @@ integration('session messages across two Redis replicas', () => {
         sessionMessageCapable: true,
       },
     });
+    if (protectedRun) {
+      await manager.updateMetadata(
+        id,
+        {
+          sessionBudgetExecutionId: job.metadata?.providerExecutionId,
+        },
+        job.createdAt,
+      );
+    }
+    return job;
   }
 
   async function proposal(
@@ -214,11 +235,12 @@ integration('session messages across two Redis replicas', () => {
     sourceId = randomUUID(),
     sourceCreatedAt?: number,
     title = 'Project notes',
+    ceiling?: number,
   ) {
     const createdAt = sourceCreatedAt ?? (await running(ingress, sourceId)).createdAt;
     const appConfig: AppConfig = {
       config: {},
-      endpoints: { agents: { sessionSend: true } },
+      endpoints: { agents: { sessionSend: true, sessionRunBudget: ceiling } },
       fileStrategy: FileSources.local,
       imageOutputType: 'png',
     };
@@ -332,6 +354,17 @@ integration('session messages across two Redis replicas', () => {
       expect(last(chain.result.messages)?.content).toContain('not delivered:');
     }));
 
+  it('refuses a live legacy run without falling back to a queued turn', () =>
+    within(async () => {
+      const id = await chat();
+      const target = await running(owner, id, false);
+      const request = await proposal(id);
+      expect(request.interrupt).toBeUndefined();
+      expect(last(request.result.messages)?.content).toContain('not delivered:');
+      expect(await owner.steering.peek(id, target.createdAt)).toEqual([]);
+      expect(dispatched.some((turn) => turn.conversationId === id)).toBe(false);
+    }));
+
   it('queues an idle target and wakes it through the existing trigger worker', () =>
     within(async () => {
       const id = await chat();
@@ -346,6 +379,21 @@ integration('session messages across two Redis replicas', () => {
         conversationId: id,
         text: request.text,
         parentMessageId: parent(id),
+      });
+    }));
+
+  it('carries the approved idle recipient ceiling through durable dispatch', () =>
+    within(async () => {
+      const id = await chat();
+      const request = await proposal(id, undefined, undefined, undefined, 30_000);
+      expect(last((await request.approve()).messages)?.content).toBe('queued as the next turn');
+      const deadline = Date.now() + 5_000;
+      while (!dispatched.some((turn) => turn.conversationId === id) && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(dispatched.find((turn) => turn.conversationId === id)?.sessionRunBudget).toEqual({
+        id: expect.any(String),
+        ceiling: 30_000,
       });
     }));
 
@@ -392,6 +440,58 @@ integration('session messages across two Redis replicas', () => {
       expect(await mongoose.models.AgentQueuedTurn.countDocuments({ conversationId: id })).toBe(0);
       expect(await owner.steering.peek(id, job.createdAt)).toEqual([]);
     }));
+  it.each([
+    [undefined, 30_000, false],
+    [40_000, 30_000, false],
+    [30_000, 30_000, true],
+    [20_000, 30_000, true],
+    [20_000, undefined, true],
+    [0, undefined, false],
+  ])('checks a pinned start ceiling of %s against current policy %s', (pinned, current, allowed) =>
+    within(async () => {
+      const id = randomUUID();
+      const envelope = createAgentTriggerEnvelope({
+        mode: 'fire',
+        requestId: id,
+        deliveryId: id,
+        receivedAt: Date.now(),
+        principal: { id: user.id, tenantId },
+        event: {
+          id,
+          type: SESSION_START_EVENT,
+          occurredAt: Date.now(),
+          source: { type: 'internal', id: SESSION_START_SOURCE },
+        },
+        target: { agentId },
+        input: 'Approved first message',
+        run: {
+          conversationId: id,
+          metadata: {
+            title: 'Approved chat',
+            agent_name: 'Session agent',
+            ...(pinned != null && { sessionCeiling: pinned }),
+          },
+        },
+      });
+      startConfig = { ...appConfig, endpoints: { agents: { sessionRunBudget: current } } };
+      try {
+        if (allowed) {
+          await expect(
+            createSessionStartAuthorization(startDeps)(envelope),
+          ).resolves.toBeUndefined();
+        } else {
+          await expect(service.dispatch(envelope)).rejects.toMatchObject({
+            code: 'SESSION_START_STALE',
+            retryable: false,
+          });
+          expect(started.some((entry) => entry.id === id)).toBe(false);
+        }
+      } finally {
+        startConfig = appConfig;
+      }
+    }),
+  );
+
   it('refuses an approved start when the worker reloads an explicit tool deny', () =>
     within(async () => {
       const id = randomUUID();

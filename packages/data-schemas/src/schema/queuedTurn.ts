@@ -123,7 +123,11 @@ const queuedTurnSchema: Schema<IAgentQueuedTurnDocument> = new Schema(
     reasoningOverride: { type: reasoningOverrideSchema },
     sessionTarget: {
       type: new Schema(
-        { document: { type: String, required: true }, revision: { type: String, default: null } },
+        {
+          document: { type: String, required: true },
+          revision: { type: String, default: null },
+          ceiling: { type: Number, min: 1, max: Number.MAX_SAFE_INTEGER },
+        },
         { _id: false },
       ),
       default: undefined,
