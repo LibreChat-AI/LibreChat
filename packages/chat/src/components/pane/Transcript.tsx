@@ -84,7 +84,7 @@ function Recovery({
     let messages = seed;
     let persisted = seed;
     let disposed = false;
-    async function reconcile() {
+    async function reconcile(probingReplacement = false) {
       if (disposed) return;
       setRefreshing(true);
       setFailed(false);
@@ -95,16 +95,18 @@ function Recovery({
           const { error } = result;
           const response = error instanceof Error && 'response' in error ? error.response : null;
           if (
-            (mayBeUnsaved || refreshedWithoutStream) &&
             persisted.length === 0 &&
             response != null &&
             typeof response === 'object' &&
             'status' in response &&
             response.status === 404
           ) {
-            await follow.setMessages(persisted);
-            if (!disposed) follow.clearError();
-            return !disposed;
+            if (probingReplacement) return true;
+            if (mayBeUnsaved || refreshedWithoutStream) {
+              await follow.setMessages(persisted);
+              if (!disposed) follow.clearError();
+              return !disposed;
+            }
           }
           setFailed(true);
           return false;
@@ -135,7 +137,8 @@ function Recovery({
     let receivedTerminal = false;
     let followedReplacement = false;
     async function followReplacement() {
-      if (!(await reconcile()) || disposed) return;
+      // A successor can end before it saves a first turn. Probe even if its history is absent.
+      if (!(await reconcile(true)) || disposed) return;
       await follow.resumeStream();
     }
     function retryReplacement() {

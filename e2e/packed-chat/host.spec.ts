@@ -293,9 +293,13 @@ test('sends from the packed composer and reloads tool and MCP cards from history
   }
   await field.fill('Send parity');
   await expect(field).toHaveValue('Send parity');
-  await page.route('**/deployment/api/agents/chat/agents', (route) => route.fulfill({ status: 400 }), {
-    times: 1,
-  });
+  await page.route(
+    '**/deployment/api/agents/chat/agents',
+    (route) => route.fulfill({ status: 400 }),
+    {
+      times: 1,
+    },
+  );
   await field.press('Enter');
   await expect(page.getByRole('alert')).toBeVisible();
   await expect(field).toHaveValue('Send parity');
@@ -604,3 +608,36 @@ for (const terminal of ['a server error', 'a control-only final']) {
     await expect(page.getByRole('button', { name: 'Réessayer' })).toHaveCount(0);
   });
 }
+
+test('rechecks status when a replacement leaves no saved conversation', async ({ page }) => {
+  let replaced = false;
+  let probes = 0;
+  await page.route('**/deployment/api/messages/fixture-parity', (route) =>
+    replaced ? route.fulfill({ status: 404 }) : route.fulfill({ json: [] }),
+  );
+  await page.route('**/deployment/api/agents/chat/status/fixture-parity', (route) => {
+    probes++;
+    return route.fulfill({
+      json: { active: !replaced, streamId: 'fixture-parity', createdAt: 3000 },
+    });
+  });
+  await page.route(
+    (url) => url.pathname.endsWith('/stream/fixture-parity'),
+    (route) => {
+      replaced = true;
+      return route.fulfill({
+        contentType: 'text/event-stream',
+        body: `data: ${JSON.stringify({
+          final: true,
+          reconcile: true,
+          reconcileReason: 'generation_replaced',
+          conversation: { conversationId: 'fixture-parity' },
+        })}\n\n`,
+      });
+    },
+  );
+  await page.goto('/?theme=transcript');
+  await page.getByRole('button', { name: 'Mount chat' }).click();
+  await expect.poll(() => probes, { timeout: 15_000 }).toBe(2);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
