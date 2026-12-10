@@ -17,12 +17,7 @@ export function createToolCallMethods(mongoose: typeof import('mongoose')): {
     conversationId: string,
     userId: string,
   ) => Promise<
-    (import('mongoose').FlattenMaps<{
-      [x: string]: unknown;
-      messageId?: string | undefined;
-      conversationId?: string | undefined;
-      user?: string | undefined;
-    }> & {
+    (IToolCallData & {
       _id: import('mongoose').Types.ObjectId;
     } & {
       __v: number;
@@ -48,12 +43,7 @@ export function createToolCallMethods(mongoose: typeof import('mongoose')): {
     conversationId: string,
     userId: string,
   ): Promise<
-    (import('mongoose').FlattenMaps<{
-      [x: string]: unknown;
-      messageId?: string | undefined;
-      conversationId?: string | undefined;
-      user?: string | undefined;
-    }> & {
+    (IToolCallData & {
       _id: import('mongoose').Types.ObjectId;
     } & {
       __v: number;

@@ -94,18 +94,52 @@ npm run e2e:mock:redis
 
 Memory mode explicitly disables Redis. Redis mode defaults to database 15 with a `LibreChatE2E` key prefix, and fails closed: the test server pings Redis and verifies that the generation job manager did not silently fall back to memory. Override `REDIS_URI` or `E2E_REDIS_KEY_PREFIX` when needed.
 
-Pull request CI runs the complete mock suite in memory mode across fifteen shards, plus a
-focused Redis transport suite across two. The Redis suite covers streaming fidelity, steering,
-interrupts, resumptions, HITL approvals, completion, thread folding, model icons, and usage:
+Pull request CI runs the complete mock suite in memory mode across thirty-six shards, plus a
+focused Redis transport suite across four, planned from the same recorded timings. The Redis
+suite covers streaming fidelity, steering, interrupts, resumptions, HITL approvals, completion,
+thread folding, model icons, and usage:
 
 ```sh
-npx playwright test --config=e2e/playwright.config.mock.ts --shard=1/15
+npx playwright test --config=e2e/playwright.config.mock.ts --shard=1/36
 npm run e2e:mock:redis:transport
 ```
 
 The nightly schedule and manual workflow dispatch run the complete mock suite in both stream
-modes, across fifteen memory shards and ten Redis shards. Every shard keeps one worker so tests do not contend for its
-authenticated user and database.
+modes, across thirty-six memory shards and ten Redis shards. A nightly whose head commit already
+has a green push run on `dev` runs the Redis shards alone, because that push run passed the same
+memory shards; a manual dispatch always runs both.
+
+The mock config runs one worker unless you pass `--workers`:
+
+```sh
+npx playwright test --config=e2e/playwright.config.mock.ts --project=chromium --workers=4 sidebar bookmarks
+npx playwright test --config=e2e/playwright.config.mock.ts --project=chromium-serial sidebar bookmarks
+```
+
+- Global setup signs in one account per worker (`e2e/setup/global-setup.mock.ts`), each with
+  the role of worker 0's account, which is the deployment's first and so an admin.
+  `getE2EUser()` and `getSecondaryE2EUser()` return the account of the worker they run in, and
+  the config points each worker's `storageState` at its own file. Worker 0 keeps
+  `testuser@example.com`, so a one-worker run uses the accounts it always has.
+- The sign-in is saved once, when the run starts, and every test loads it. Its refresh token lasts
+  48 hours (`REFRESH_TOKEN_EXPIRY`, set in `e2e/setup/env.ts`), because a `NODE_ENV=CI` server
+  renews the cookie of the browser that asks and never the saved file: a token shorter than the run
+  would leave every later test on the sign-in page, and one pass over the mock suite on one worker
+  takes hours.
+- A spec file is the unit of parallelism (`fullyParallel: false`): its tests run in order on one
+  worker.
+- Spec files that change what every worker sees belong to a second project, `<profile>-serial`
+  (`chrome-serial` in CI): specs that spawn tooling, rewrite the server's base config, override
+  config for a whole role or group, or set, reset or read a fake harness server's behavior and
+  request log (label, code, RAG, git host, Flux, MCP app), which every worker's
+  requests share, or start the management OIDC fixture, whose one port, user and tenant every
+  management spec uses. `e2e/setup/serial.ts` finds them by those patterns, so a new spec that does
+  any of this is serial without being listed. A spec that touches only its user's data, a
+  tenant of its own, or a throwaway account runs beside any other. With one worker the serial
+  project simply runs last. With more, run the two projects as two commands, as above: in one
+  command Playwright can start the first serial file while the last parallel one is still
+  running. The second command replaces the first one's HTML report and test results, so open or
+  copy them in between.
 
 CI retries a failed test, twice on the memory shards and three times on the Redis transport
 suite, so the report carries a trace of each failed attempt and shows whether the failure
@@ -118,12 +152,15 @@ to the least-loaded shard by recorded seconds. A spec with no recorded time is e
 test count, so new specs need nothing.
 
 The timings keep themselves current. On each push to `dev`, `.github/workflows/playwright-timings.yml`
-rebuilds them from the three most recent green runs on `dev` and saves the result to the Actions
-cache. The `Shard timings` job of a later run restores the newest entry once and hands the same
-copy to every shard, because shards that planned from different timings would run a spec twice
-or not at all. `e2e/timings.mock.json` is the fallback whenever no entry can be read, such as
-the nightly on the default branch or an evicted cache, so it only needs rebuilding if those runs
-drift apart. Rebuilding it is the command the workflow runs: each shard's report artifact
+rebuilds them from the three most recent green runs on `dev` and publishes the result as an
+`e2e-shard-timings` artifact, kept for 90 days. Every shard of a later run on any branch,
+stacked pull requests and the nightly included, downloads the newest one built on `dev` that is
+ten minutes or more older than its run, so all of its shards and any re-run of them read the same
+copy: shards that planned from different timings would run a spec twice or not at all. Each shard
+reports a digest of the file it planned from, and the `e2e` gate fails a run whose shards
+disagree. `e2e/timings.mock.json` is the fallback when there is no artifact or it is malformed
+(a failed download fails the shard instead), so it only needs rebuilding if the published timings
+stop being refreshed. Rebuilding it is the command the workflow runs: each shard's report artifact
 carries a `results.json`, so download the `playwright-report-memory-*` artifacts of a few recent
 runs and rebuild the file from them. A spec measured by several runs is recorded at their mean,
 which keeps one slow runner from skewing it:
@@ -163,6 +200,25 @@ or `socket hang up`. The harness therefore runs LibreChat with `HTTP_KEEP_ALIVE_
 every fixture server the mock profiles start as a `webServer` passes its server through `keepIdleConnections()` from
 `e2e/setup/keepalive.js`. A new fixture server that specs reach from Node does the same.
 `fixtures.spec.ts` checks that each harness server answers without an idle deadline.
+
+## Agent events
+
+The lane runs with agent events off, as a deployment does until an operator turns them on, so no
+other scenario builds a run with a subscription lookup in it or sees an Events section in the agent
+builder. The events scenarios (`e2e/specs/mock/scenarios/agent-events*.spec.ts`) turn them on for
+themselves: `setRuntimeEvents` in `e2e/specs/mock/events.helpers.ts` writes the
+`endpoints.agents.events` block into the server's base config, reloads it, and gives the lane's
+role the permission to subscribe an agent; the file's `undoAfterEach` puts both back after every
+test, passed, failed or timed out. That changes what every worker sees, so these specs run in the
+serial project.
+
+GitHub is `e2e/setup/fake-github-app.js`, mounted on the fake git host: one app, one install on
+`example-org`, one repository, and three accounts with write access. `bindConnection` binds the
+install through the admin routes the Admin Panel uses, and `deliver` posts a webhook signed with
+the app's secret, as GitHub would. The events config may only name environment variables, so
+`playwright.config.mock.ts` makes the app's throwaway key and secrets once a run and puts them in
+the server's environment. The fake model calls the `watch` and `unwatch` tools for
+`E2E_WATCH:<owner/repo#number>` and `E2E_UNWATCH:<owner/repo#number>`.
 
 ## Count budgets for a long thread
 

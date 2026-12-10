@@ -531,7 +531,9 @@ describe('file storage fence', () => {
 
   it('propagates database failures instead of reporting contention or absence', async () => {
     const disconnected = new mongoose.Mongoose();
-    disconnected.model<IMongoFile>('File', File.schema.clone().set('bufferCommands', false));
+    const schema = File.schema.clone();
+    schema.set('bufferCommands', false);
+    disconnected.model('File', schema);
     const unavailable = createFileStorageMethods(disconnected);
     await expect(unavailable.acquireFileProvision(claim)).rejects.toThrow();
     await expect(unavailable.releaseFileProvision(claim)).rejects.toThrow();

@@ -7,14 +7,17 @@ function createDeps(overrides: Partial<ErasureResolverDeps> = {}) {
   const disconnectUserConnection = jest.fn().mockResolvedValue(undefined);
   const deps = {
     db: { deleteConvos: jest.fn() },
-    getAppConfig: jest
-      .fn()
-      .mockResolvedValue({ endpoints: { agents: { checkpointer: { ttl: 5 } } } }),
+    getAppConfig: jest.fn().mockResolvedValue({
+      endpoints: { agents: { checkpointer: { ttl: 5 } } },
+      fileConfig: { retainedFileCleanup: true },
+    }),
+    isRagEnabled: jest.fn(() => true),
     processDeleteRequest: jest.fn().mockResolvedValue({ deletedFileIds: [], failedFileIds: [] }),
     invalidateCachedTools: jest.fn().mockResolvedValue(undefined),
     getMCPManager: jest.fn(() => ({ disconnectUserConnection })),
     openCheckpointDeletion: jest.fn(),
     deleteSharedLinks: jest.fn(),
+    deleteSubscriptions: jest.fn(),
     withTenant: <T>(tenant: string | undefined, operation: () => Promise<T>) =>
       tenant ? tenantStorage.run({ tenantId: tenant }, operation) : runAsSystem(operation),
     ...overrides,
@@ -36,6 +39,8 @@ describe('createErasureResolver', () => {
       failClosed: true,
     });
     expect(result.checkpointer).toEqual({ ttl: 5 });
+    expect(result.ragEnabled).toBe(true);
+    expect(result.fileConfig).toEqual({ retainedFileCleanup: true });
     expect(result.deps.openCheckpointDeletion).toBe(deps.openCheckpointDeletion);
     expect(result.deps.deleteSharedLinks).toBe(deps.deleteSharedLinks);
   });
@@ -171,9 +176,6 @@ describe('createErasureResolver', () => {
     expect(deps.processDeleteRequest).toHaveBeenCalledWith({
       req: expect.objectContaining({
         user: { id: 'user-1', _id: 'user-1', role: 'USER', tenantId: 'tenant-1' },
-        body: {},
-        query: {},
-        baseUrl: '',
       }),
       files,
     });

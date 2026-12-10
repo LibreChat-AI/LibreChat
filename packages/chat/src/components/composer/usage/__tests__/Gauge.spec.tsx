@@ -42,4 +42,11 @@ describe('Gauge', () => {
     const { container } = render(<Gauge percent={75.4} indeterminate={false} />);
     expect(container.querySelectorAll('circle')[1]).toHaveClass('stroke-status-warning');
   });
+
+  it('marks the fill ring for explicit stroke transitions instead of transition-all', () => {
+    const { container } = render(<Gauge percent={50} indeterminate={false} />);
+    const fill = container.querySelectorAll('circle')[1];
+    expect(fill).toHaveAttribute('data-usage-gauge-fill');
+    expect(fill).not.toHaveClass('transition-all');
+  });
 });

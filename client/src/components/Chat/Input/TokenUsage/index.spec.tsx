@@ -129,6 +129,24 @@ describe('TokenUsage gauge', () => {
     localStorage.clear();
   });
 
+  it('keeps fixed meter bounds and accessible labels across indeterminate and threshold states', () => {
+    mockTokenUsage.mockReturnValue({ usedTokens: 12000, maxTokens: undefined, percent: 0 });
+    const { rerender } = renderGauge();
+    const meter = () => screen.getByRole('meter');
+    expect(meter()).toHaveClass('size-5', 'shrink-0');
+    expect(meter()).toHaveAttribute('aria-valuenow', '12000');
+    expect(meter()).not.toHaveAttribute('aria-valuemax');
+
+    mockTokenUsage.mockReturnValue({ usedTokens: 185000, maxTokens: 200000, percent: 92.5 });
+    rerender(<TokenUsage index={0} conversation={{ ...conversation }} isSubmitting={false} />);
+    expect(meter()).toHaveClass('size-5', 'shrink-0');
+    expect(meter()).toHaveAttribute('aria-valuenow', '185000');
+    expect(meter()).toHaveAttribute('aria-valuemax', '200000');
+    expect(screen.getByTestId('token-usage').querySelectorAll('circle')[1]).toHaveClass(
+      'stroke-status-error',
+    );
+  });
+
   it('mounts nothing while the startup config is loading', () => {
     mockStartupConfig.mockReturnValue(undefined);
     const { container } = renderGauge();

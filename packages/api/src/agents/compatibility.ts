@@ -7,6 +7,8 @@ import {
 } from '@librechat/data-schemas';
 import type { IAgentEventActorSummary } from '@librechat/data-schemas';
 import { NO_CHAT_PROJECT_CONTEXT_KEY } from '../projects/context';
+import { getTemporalAgentInstructions } from './contextUpdates';
+import { canonicalize } from '~/utils/canonicalize';
 
 export const AGENT_CONTEXT_FINGERPRINT_VERSION = 1;
 export const AGENT_GRAPH_SCHEMA_VERSION = 1;
@@ -38,6 +40,7 @@ export interface AgentContextDefinition {
   model?: string;
   instructions?: string;
   additionalInstructions?: string;
+  conversationInstructions?: string;
   modelParameters?: object;
   toolDefinitions?: readonly object[];
   toolRegistryDefinitions?: readonly object[];
@@ -66,6 +69,8 @@ export interface InitializedAgentContextSource {
   model?: string;
   instructions?: string;
   additional_instructions?: string;
+  conversationInstructions?: string;
+  dynamicToolContextMap?: Readonly<Record<string, unknown>>;
   model_parameters?: object;
   toolDefinitions?: readonly object[];
   toolRegistryDefinitions?: readonly object[];
@@ -194,35 +199,6 @@ function redactModelParameterCredentials(value: object | undefined): object | un
   return redacted;
 }
 
-function canonicalize(value: unknown, seen: WeakSet<object>): unknown {
-  if (value == null || typeof value === 'string' || typeof value === 'boolean') {
-    return value;
-  }
-  if (typeof value === 'number') {
-    return Number.isFinite(value) ? value : String(value);
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => canonicalize(item, seen)).filter((item) => item !== undefined);
-  }
-  if (typeof value !== 'object') {
-    return undefined;
-  }
-  if (seen.has(value)) {
-    throw new TypeError('Agent semantic context cannot contain circular references');
-  }
-  seen.add(value);
-  const record = value as Record<string, unknown>;
-  const normalized: Record<string, unknown> = {};
-  for (const key of Object.keys(record).sort()) {
-    const item = canonicalize(record[key], seen);
-    if (item !== undefined) {
-      normalized[key] = item;
-    }
-  }
-  seen.delete(value);
-  return normalized;
-}
-
 function sortSkillIdentities(
   skills: readonly AgentContextSkillIdentity[] | undefined,
 ): AgentContextSkillIdentity[] | undefined {
@@ -330,6 +306,8 @@ export function createInitializedAgentContextFingerprint(input: {
       model: agent.model,
       instructions: agent.instructions,
       additionalInstructions: agent.additional_instructions,
+      conversationInstructions:
+        agent.conversationInstructions ?? getTemporalAgentInstructions(agent.dynamicToolContextMap),
       modelParameters: agent.model_parameters,
       toolDefinitions: agent.toolDefinitions,
       toolRegistryDefinitions: agent.toolRegistryDefinitions,

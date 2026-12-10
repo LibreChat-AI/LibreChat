@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Search } from 'lucide-react';
 import debounce from 'lodash/debounce';
 import * as Ariakit from '@ariakit/react';
-import { Input, Spinner, Skeleton, useNestedPopoverStyle } from '@librechat/client';
+import { Input, Spinner, Skeleton, useHeldEscape, useNestedPopoverStyle } from '@librechat/client';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
@@ -58,19 +58,22 @@ export function SearchPicker<TOption extends { key: string; value: string }>({
     setLocalQuery(query);
   }, [query]);
 
+  /**
+   * One debounce per mount, calling the latest `onQueryChange` through a ref. Hosts pass inline
+   * handlers, and rebuilding the debounce on each new identity would cancel a pending query
+   * whenever the host re-renders inside the debounce window.
+   */
+  const onQueryChangeRef = React.useRef(onQueryChange);
+  React.useLayoutEffect(() => {
+    onQueryChangeRef.current = onQueryChange;
+  }, [onQueryChange]);
+
   const debouncedOnQueryChange = React.useMemo(
-    () =>
-      debounce((value: string) => {
-        onQueryChange(value);
-      }, 500),
-    [onQueryChange],
+    () => debounce((value: string) => onQueryChangeRef.current(value), 500),
+    [],
   );
 
-  React.useEffect(() => {
-    return () => {
-      debouncedOnQueryChange.cancel();
-    };
-  }, [debouncedOnQueryChange]);
+  React.useEffect(() => () => debouncedOnQueryChange.cancel(), [debouncedOnQueryChange]);
 
   /**
    * A modal Radix dialog cancels every wheel and touchmove that reaches the document from outside
@@ -78,6 +81,19 @@ export function SearchPicker<TOption extends { key: string; value: string }>({
    * `overscroll-behavior: contain` on `.popover-ui` still keeps the page behind it from scrolling.
    */
   const keepScroll = (event: React.SyntheticEvent) => event.stopPropagation();
+
+  const clearQuery = () => {
+    debouncedOnQueryChange.cancel();
+    setLocalQuery('');
+    onQueryChange('');
+  };
+
+  /** Escape closes the list and clears the search in one press. Inside an `OGDialog` the dialog
+   *  holds that Escape back for the list, and the hook takes it from there. */
+  useHeldEscape(combobox, () => {
+    clearQuery();
+    combobox.hide();
+  });
 
   const onPickHandler = (option: TOption) => {
     debouncedOnQueryChange.cancel();
@@ -111,16 +127,6 @@ export function SearchPicker<TOption extends { key: string; value: string }>({
             render={<Input />}
             ref={inputRef}
             onFocus={() => setOpen(true)}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape' && combobox.getState().open) {
-                e.preventDefault();
-                e.stopPropagation();
-                setLocalQuery('');
-                onQueryChange('');
-                debouncedOnQueryChange.cancel();
-                combobox.hide();
-              }
-            }}
             store={combobox}
             setValueOnClick={false}
             setValueOnChange={false}
@@ -146,6 +152,13 @@ export function SearchPicker<TOption extends { key: string; value: string }>({
         autoFocusOnShow={false}
         modal={false}
         autoFocusOnHide={false}
+        /* Outside a dialog Ariakit answers Escape itself. Marking it handled keeps a container
+           that also closes on Escape open, the way the dialog's hold does. */
+        hideOnEscape={(event) => {
+          event.preventDefault();
+          clearQuery();
+          return true;
+        }}
         // Shared modal depth determines portal stacking and pointer interaction.
         style={popoverStyle}
         onWheel={keepScroll}

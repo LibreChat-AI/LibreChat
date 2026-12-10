@@ -1,7 +1,16 @@
 import { randomUUID } from 'crypto';
-import { logger } from '@librechat/data-schemas';
+import { resolveSubagents } from 'librechat-data-provider';
+import { logger, tenantStorage } from '@librechat/data-schemas';
 import { ensureHandler } from '@langchain/core/callbacks/manager';
-import { Run, Providers, Constants, GraphEvents, HookRegistry } from '@librechat/agents';
+import {
+  Run,
+  Providers,
+  Constants,
+  GraphEvents,
+  HookRegistry,
+  ProviderTextProtectionError,
+  ToolResultProtectionError,
+} from '@librechat/agents';
 import {
   hasActivePiiPatterns,
   KnownEndpoints,
@@ -21,11 +30,13 @@ import type {
   MultiAgentGraphConfig,
   ContextPruningConfig,
   CompactionSemanticIndex,
+  ContextUsageEvent,
   OpenAIClientOptions,
   StandardGraphConfig,
   StreamPreemption,
   LCToolRegistry,
   SubagentConfig,
+  GraphEdge,
   SubagentResolveContext,
   SubagentConfigEntry,
   HookCallback,
@@ -57,10 +68,13 @@ import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { Callbacks } from '@langchain/core/callbacks/manager';
 import type { TerminalSteerHook, SteerPreemption } from '~/agents/steering/runtime';
 import type { ModelBoundChatModelCallback } from '~/middleware/modelBoundContent';
+import type { createQueuedCompactionControl } from '~/agents/queuedCompaction';
 import type { ModelErrorTrackerCallback } from '~/agents/failures/tracker';
+import type { OverflowSignalCallback, ContextPressure } from './overflow';
 import type { ToolInputValidationError } from '~/agents/toolValidation';
 import type { RunGrantExecution } from '~/agents/authority/execution';
 import type { RunGrantPolicyError } from '~/agents/authority/policy';
+import type { LiveCodeApprovalModeSource } from '~/agents/hitl/byom';
 import type { ResolvedToolApprovalHook } from '~/agents/hitl/hooks';
 import type { ScheduledPauseGap } from '~/agents/hitl/admission';
 import type { LangfuseTraceContext } from '~/langfuse/identity';
@@ -68,12 +82,16 @@ import type { ResolvedAlwaysApplySkill } from '~/agents/skills';
 import type { CodeExecutionContext } from '~/agents/execution';
 import type { SubagentCodeHostArgSpecs } from '~/code/targets';
 import type { SdkFileSession } from './remoteSdk/attachments';
+import type { SessionSpendFetch } from './sessions/budget';
 import type { MCPToolAlias } from '~/tools/classification';
 import type { ReviewedToolApprovals } from './hitl/modes';
 import type { SubagentUsageEvent } from '~/agents/usage';
 import type { ProvisionState } from '~/agents/resources';
 import type { SdkModelHost } from './remoteSdk/builder';
+import type { SessionSend } from './sessions/contract';
 import type { RunFileSession } from './files/session';
+import type { SessionTools } from './sessions/tools';
+import type { PromptClock } from './contextUpdates';
 import type { SdkAgentRuntimeLoader } from './sdk';
 import type { RunFadingTiers } from './fading';
 import type * as t from '~/types';
@@ -85,7 +103,26 @@ import {
   collectAttachedCodeApprovalPolicies,
   createAttachedCodeEnvironmentPolicyHook,
   resolveAttachedCodeApprovalMode,
+  createLiveCodeApprovalMode,
 } from '~/agents/hitl/byom';
+import {
+  takesReasoningEffort,
+  clearSamplingControls,
+  extractDefaultParams,
+  limitsSamplingToNoEffort,
+  getOpenAILLMConfig,
+  isNativeCyberRequest,
+  resolveReasoningParams,
+  applySol62Constraints,
+} from '~/endpoints/openai/llm';
+import {
+  createAssistantModel,
+  createAssistantProtection,
+  gateAssistantRelease,
+  bindAssistantOwner,
+  protectAssistantDeltas,
+  inspectAssistantHistory,
+} from '~/protection/assistant';
 import {
   CHECK_BACKGROUND_TASK_NAME,
   registerBackgroundTaskTool,
@@ -93,17 +130,17 @@ import {
   stripBackgroundFromToolDefinitions,
 } from '~/agents/background';
 import {
-  extractDefaultParams,
-  getOpenAILLMConfig,
-  isNativeCyberRequest,
-  resolveReasoningParams,
-  applySol62Constraints,
-} from '~/endpoints/openai/llm';
-import {
   createSubagentWakeupHandleHook,
   agentUsesSubagentCompletionWakeups,
   usesSubagentCompletionWakeups,
 } from '~/agents/subagentDelivery';
+import {
+  sumTokenCounts,
+  createOverflowSignal,
+  createThresholdClaim,
+  createContextPressure,
+  resolveCompactionPolicy,
+} from './overflow';
 import {
   resolveStreamLimits,
   resolveModelTransportTimeouts,
@@ -116,6 +153,11 @@ import {
   isSteerTerminalContinuationSupported,
 } from '~/agents/steering/runtime';
 import {
+  assertCalculatorSurface,
+  createCalculatorProtection,
+  protectCalculatorHandler,
+} from '~/protection/calculator';
+import {
   ASK_USER_QUESTION_TOOL_NAME,
   createAskUserQuestionTool,
 } from '~/agents/hitl/askUserQuestionTool';
@@ -126,19 +168,25 @@ import {
 } from './files/runtime';
 import { resolveToolApprovalPolicy, exemptAskUserQuestionFromApproval } from '~/agents/hitl/policy';
 import { applyCustomHandoffPromptKeyCompatibility } from '~/agents/handoffPromptKeyCompatibility';
+import { buildPromptCacheKey, PROMPT_CACHE_MARKER_FIELDS } from '~/endpoints/openai/promptCache';
 import { stripIntentFromToolRegistry, stripIntentFromToolDefinitions } from '~/agents/intent';
+import { resolveAgentBuilderRunApproval, removeAgentBuilderTools } from '~/agents/builder';
 import { createAgentToolApprovalSession, bindRunToolApprovalSession } from './hitl/modes';
 import { resolveConfigHeaders, resolveModelHeaders, mergeHeaders } from '~/utils/headers';
 import { createSdkAgentRun, resolveSdkAgentBinding, SdkAgentRuntimeError } from './sdk';
 import { interruptToolHandler, supportsRunInterruption } from '~/agents/steering/tools';
 import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
+import { formatRunDateContext, splitConversationContext } from './contextUpdates';
 import { hasModelBoundContentProtection } from '../middleware/modelBoundContent';
 import { reportSubagentResolutionFailure } from '~/agents/failures/subagent';
 import { CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME } from '~/agents/tools';
+import { getOpenAIEndpointParameters } from '~/endpoints/openai/parameters';
+import { SEND_MESSAGE, sessionSendApprovalAsks } from './sessions/contract';
 import { buildAgentInitialToolSessions } from '~/agents/codeFilesSession';
 import { getDirectDispatcher, getProxyDispatcher } from '~/utils/proxy';
 import { getAzureCredentials, constructAzureURL } from '~/utils/azure';
 import { buildEffectiveToolApprovalPolicy } from '~/agents/hitl/allow';
+import { supportsQueuedCompaction } from '~/agents/queuedCompaction';
 import { prepareQueuedCodeFileContext } from '~/files/code/queued';
 import { getBuiltInBaseURL } from '~/endpoints/openai/initialize';
 import { getProviderConfig } from '~/endpoints/config/providers';
@@ -151,8 +199,12 @@ import { getOpenAIConfig } from '~/endpoints/openai/config';
 import { createStepBudgetHook } from '~/agents/stepBudget';
 import { buildHITLRunWiring } from '~/agents/hitl/runtime';
 import { createRunPolicy } from '~/agents/authority/run';
+import { limitToolSurfaceForModel } from '~/tools/clamp';
 import { buildLangfuseConfig } from '~/langfuse/config';
 import { getCustomEndpointConfig } from '~/app/config';
+import { isStableContextEnabled } from './promptCache';
+import { applySessionSpend } from './sessions/budget';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { applyTestRunHook } from '~/agents/testHook';
 import { frameDynamicInstructions } from './tail';
 import { isUserProvided } from '~/utils/common';
@@ -379,7 +431,7 @@ export function cloneSubagentToolSurface(
   return { toolRegistry, toolDefinitions };
 }
 
-const customProviders = new Set([
+const customProviders = new Set<string>([
   Providers.XAI,
   Providers.DEEPSEEK,
   Providers.MOONSHOT,
@@ -484,12 +536,20 @@ type RunAgent = Omit<Agent, 'tools'> & {
   azureOptions?: t.AzureOptions;
   tools?: GenericTool[];
   maxContextTokens?: number;
-  /** Pre-ratio context budget from initializeAgent. */
+  /** Input budget before headroom, from initializeAgent. */
   baseContextTokens?: number;
   useLegacyContent?: boolean;
   imageDetail?: ImageDetail;
+  /** `false` when the agent's model cannot read images (see `resolveVision`). */
+  vision?: boolean;
   toolContextMap?: Record<string, unknown>;
   dynamicToolContextMap?: Record<string, unknown>;
+  /**
+   * The author's `additional_instructions`, captured before the host appended
+   * this run's memory, file and tool context to the same field. Stable, so it
+   * belongs in the prompt cache identity; the appended remainder does not.
+   */
+  configuredAdditionalInstructions?: string;
   toolRegistry?: LCToolRegistry;
   /** Serializable tool definitions for event-driven execution */
   toolDefinitions?: LCTool[];
@@ -696,11 +756,13 @@ function agentModelKwargs(
   return isPlainObject(modelParameters.modelKwargs) ? modelParameters.modelKwargs : undefined;
 }
 
-/** The SDK inherits same-provider kwargs. Model switches must drop deployment aliases and Cyber access. */
+/** The SDK inherits same-provider kwargs. Model switches must drop deployment aliases, Cyber
+ *  access, and a reasoning effort the summary model does not take (`dropEffort`). */
 function summarizationModelKwargs(
   agentKwargs: Record<string, unknown> | undefined,
   agentModel: string | undefined,
   summarizationModel: string | undefined,
+  dropEffort = false,
 ): Record<string, unknown> | undefined {
   if (
     agentKwargs == null ||
@@ -710,12 +772,16 @@ function summarizationModelKwargs(
     return undefined;
   }
   const cyberAccess = agentModel === 'gpt-6-cyber' && 'access_programs' in agentKwargs;
-  if (!('model' in agentKwargs) && !cyberAccess) {
+  const effort = dropEffort && 'reasoning_effort' in agentKwargs;
+  if (!('model' in agentKwargs) && !cyberAccess && !effort) {
     return undefined;
   }
   const { model: _alias, ...kwargs } = agentKwargs;
   if (cyberAccess) {
     delete kwargs.access_programs;
+  }
+  if (effort) {
+    delete kwargs.reasoning_effort;
   }
   return kwargs;
 }
@@ -1180,6 +1246,11 @@ function resolveAzureSummarization(
       dropParams: group?.dropParams?.filter(
         (key) => key !== 'useResponsesApi' || typeof parameters?.useResponsesApi !== 'boolean',
       ),
+      reasoningEfforts: getOpenAIEndpointParameters(
+        appConfig,
+        EModelEndpoint.azureOpenAI,
+        source?.model ?? model,
+      ).reasoningEfforts,
       transportTimeouts: resolveModelTransportTimeouts(appConfig?.endpoints?.agents),
     },
     EModelEndpoint.azureOpenAI,
@@ -1406,14 +1477,18 @@ function resolveSummarizationProvider(
     }
     /**
      * On the agent's provider the SDK layers these over the agent's own client options, so this
-     * different endpoint replaces the agent's API mode, first-party declaration, reasoning and
-     * request kwargs (an Azure Astra agent's Responses routing, for one) instead of inheriting them.
+     * different endpoint replaces the agent's API mode, first-party declaration, reasoning,
+     * request kwargs (an Azure Astra agent's Responses routing, for one) and prompt-cache
+     * identity instead of inheriting them. The cache key in particular names the agent's stable
+     * prefix, which a summarization request does not send.
      */
     if (provider === target.agentProvider) {
       clientOverrides.useResponsesApi ??= false;
       clientOverrides.firstPartyEndpoint ??= false;
       clientOverrides.modelKwargs ??= {};
       clientOverrides.reasoning ??= undefined;
+      clientOverrides.promptCacheKey ??= undefined;
+      clientOverrides.promptCacheExplicit ??= false;
     }
     return { provider, clientOverrides };
   } catch (error) {
@@ -1535,10 +1610,23 @@ function shapeSummarizationConfig(
           azureOverrides != null || openAIOverrides != null,
         )
       : userParameters;
+  /** A summary on another model of the agent's OpenAI endpoint inherits the agent's client
+   *  options, so an effort that model does not take has to stay behind. */
+  const dropEffort =
+    agentEndpoint === EModelEndpoint.openAI &&
+    provider === fallbackProvider &&
+    isNonEmptyString(model) &&
+    model !== fallbackModel &&
+    !takesReasoningEffort(model);
   /** Placed first so an explicit user `modelKwargs` still replaces the agent's wholesale. */
   const modelKwargs =
     provider === fallbackProvider
-      ? summarizationModelKwargs(agentModelKwargs(agent?.model_parameters), fallbackModel, model)
+      ? summarizationModelKwargs(
+          agentModelKwargs(agent?.model_parameters),
+          fallbackModel,
+          model,
+          dropEffort,
+        )
       : undefined;
   /**
    * A scalar `reasoning_effort` — the only reasoning shape the yaml schema
@@ -1551,6 +1639,65 @@ function shapeSummarizationConfig(
     model,
     parameters: modelKwargs != null ? { modelKwargs, ...mergedParameters } : mergedParameters,
   });
+  if (dropEffort && parameters?.reasoning === undefined) {
+    parameters = { ...parameters, reasoning: undefined };
+  }
+  /** An agent's Chat Completions effort rides in its `modelKwargs`, which the SDK's Azure client
+   *  sends even for a deployment name it cannot classify, where it ignores `reasoning`. A summary
+   *  that sets its own effort replaces the inherited one there too. */
+  const summaryEffort = isPlainObject(parameters?.reasoning)
+    ? parameters.reasoning.effort
+    : undefined;
+  const agentKwargs =
+    provider === fallbackProvider ? agentModelKwargs(agent?.model_parameters) : undefined;
+  const carriedKwargs = isPlainObject(parameters?.modelKwargs)
+    ? parameters.modelKwargs
+    : agentKwargs;
+  if (
+    typeof mergedParameters?.reasoning_effort === 'string' &&
+    typeof summaryEffort === 'string' &&
+    carriedKwargs != null &&
+    'reasoning_effort' in carriedKwargs
+  ) {
+    parameters = {
+      ...parameters,
+      modelKwargs: { ...carriedKwargs, reasoning_effort: summaryEffort },
+    };
+  }
+  /** The summary's effective effort, its own or the agent's it inherits, follows the main
+   *  request's rule on the OpenAI and Azure clients: a model that takes sampling controls only at
+   *  `none` cannot keep them beside another effort, whether the agent or the summary
+   *  configuration supplies them. */
+  const inheritedOptions = provider === fallbackProvider ? agent?.model_parameters : undefined;
+  const effortKwargs = isPlainObject(parameters?.modelKwargs)
+    ? parameters.modelKwargs
+    : agentModelKwargs(inheritedOptions);
+  const effortReasoning =
+    parameters != null && 'reasoning' in parameters
+      ? parameters.reasoning
+      : (inheritedOptions as Record<string, unknown> | undefined)?.reasoning;
+  const effectiveEffort =
+    (isPlainObject(effortReasoning) ? effortReasoning.effort : undefined) ??
+    effortKwargs?.reasoning_effort;
+  const summaryKey =
+    model === fallbackModel ? ((agent?.model as string | undefined) ?? model) : model;
+  if (
+    (provider === Providers.OPENAI || provider === Providers.AZURE) &&
+    typeof effectiveEffort === 'string' &&
+    effectiveEffort !== ReasoningEffort.none &&
+    limitsSamplingToNoEffort(
+      summaryKey,
+      targetsAzure
+        ? getOpenAIEndpointParameters(appConfig, EModelEndpoint.azureOpenAI, summaryKey)
+            .reasoningEfforts
+        : undefined,
+    )
+  ) {
+    parameters = clearSamplingControls(
+      parameters ?? {},
+      inheritedOptions as Record<string, unknown> | undefined,
+    );
+  }
 
   const inheritedParameters: Record<string, unknown> | undefined =
     provider === fallbackProvider ? agent?.model_parameters : undefined;
@@ -1671,6 +1818,61 @@ function shapeSummarizationConfig(
     parameters = { ...parameters, modelKwargs: kwargs };
   }
 
+  /**
+   * A summarization request on a different model inherits the agent's `prompt_cache_key`,
+   * which names a prefix that model never sees. The agent's own model keeps it: the SDK's
+   * cache-hit compaction resends the agent's system prompt and tools, so the key still routes
+   * to the machine holding that prefix.
+   */
+  const agentParameters = agent?.model_parameters as
+    | {
+        promptCacheKeyEnabled?: boolean;
+        promptCacheKey?: string;
+        modelKwargs?: Record<string, unknown>;
+      }
+    | undefined;
+  /**
+   * The target's own request kwargs, from both layers that can carry one.
+   */
+  const targetKwargs = isPlainObject(clientOverrides?.modelKwargs)
+    ? clientOverrides.modelKwargs
+    : undefined;
+  const ownKwargs =
+    targetKwargs != null || isPlainObject(userParameters?.modelKwargs)
+      ? { ...targetKwargs, ...(userParameters?.modelKwargs as Record<string, unknown> | undefined) }
+      : undefined;
+  if (
+    provider === fallbackProvider &&
+    model !== fallbackModel &&
+    parameters?.promptCacheKey == null
+  ) {
+    /**
+     * Whether `createRun` is going to synthesize one or an administrator
+     * already pinned it: either way the value names the agent's stable prefix,
+     * which this request does not send.
+     */
+    if (
+      agentParameters?.promptCacheKeyEnabled === true ||
+      agentParameters?.promptCacheKey != null
+    ) {
+      parameters = { ...parameters, promptCacheKey: undefined };
+    }
+    /**
+     * And the wire spelling of it, which an administrator can pin through `addParams`: the
+     * agent's request kwargs are inherited whole, so that key arrives on a request that does not
+     * send the prefix it names.
+     */
+    if (inheritedKwargs?.prompt_cache_key != null && ownKwargs?.prompt_cache_key == null) {
+      parameters = {
+        ...parameters,
+        modelKwargs: {
+          ...(isPlainObject(parameters?.modelKwargs) ? parameters.modelKwargs : {}),
+          prompt_cache_key: undefined,
+        },
+      };
+    }
+  }
+
   return {
     enabled:
       !targetUnavailable &&
@@ -1689,7 +1891,6 @@ function shapeSummarizationConfig(
       retainRecent: config?.retainRecent,
     } satisfies AgentSummarizationConfig,
     contextPruning: config?.contextPruning as ContextPruningConfig | undefined,
-    reserveRatio: config?.reserveRatio,
   };
 }
 
@@ -1700,25 +1901,19 @@ function shapeSummarizationConfig(
  * the recursion limit aborts the run. Dozens of wasted LLM calls surfaced to
  * the user as an opaque LangGraph error. Falling back to plain pruning instead
  * either fits the request or fails fast with the actionable `empty_messages`
- * token-budget breakdown. Matches the floor `initializeAgent` applies when the
- * user supplies no override.
+ * token-budget breakdown.
  */
 const MIN_SUMMARIZATION_CONTEXT_TOKENS = 1024;
 
-/**
- * Applies `reserveRatio` against the pre-ratio base context budget, falling
- * back to the pre-computed `maxContextTokens` from initializeAgent.
- */
+/** Mirror SDK rounding for viability only; leave the unconfigured behavior unchanged. */
 function computeEffectiveMaxContextTokens(
-  reserveRatio: number | undefined,
-  baseContextTokens: number | undefined,
   maxContextTokens: number | undefined,
+  reserveRatio: number | undefined,
 ): number | undefined {
-  if (reserveRatio == null || reserveRatio <= 0 || reserveRatio >= 1 || baseContextTokens == null) {
+  if (maxContextTokens == null || reserveRatio == null || reserveRatio <= 0 || reserveRatio >= 1) {
     return maxContextTokens;
   }
-  const ratioComputed = Math.max(1024, Math.round(baseContextTokens * (1 - reserveRatio)));
-  return Math.min(maxContextTokens ?? ratioComputed, ratioComputed);
+  return maxContextTokens - Math.round(maxContextTokens * reserveRatio);
 }
 
 type CallbackClientOptions = {
@@ -1726,7 +1921,10 @@ type CallbackClientOptions = {
   fallbacks?: FallbackConfig[];
 };
 
-type RunModelCallback = ModelBoundChatModelCallback | ModelErrorTrackerCallback;
+type RunModelCallback =
+  | ModelBoundChatModelCallback
+  | ModelErrorTrackerCallback
+  | OverflowSignalCallback;
 
 /**
  * Installs run-stable callbacks on the model client itself. Subagent child
@@ -1848,10 +2046,7 @@ function createLazySubagentConfig(
       false,
       onResolvedAgent,
     );
-    if (grandchildConfigs.length > 0) {
-      childInputs.subagentConfigs = grandchildConfigs;
-    }
-    return childInputs;
+    return sealSubagentInputs(childInputs, grandchildConfigs);
   };
   const config: SubagentConfig = {
     type: child.id,
@@ -2050,6 +2245,66 @@ export function anyAgentReplaysReasoningContent(
 }
 
 /**
+ * Stamps the deterministic `prompt_cache_key` onto one finished `AgentInputs`.
+ */
+function finalizePromptCacheKey(input: AgentInputs, handoffEdges?: readonly unknown[]): void {
+  const options = input.clientOptions as Partial<t.OAIClientOptions> | undefined;
+  if (options == null) {
+    return;
+  }
+  if (options.promptCacheKeyEnabled === true && options.promptCacheKey == null) {
+    options.promptCacheKey = buildPromptCacheKey(input, { handoffEdges });
+  }
+  for (const field of PROMPT_CACHE_MARKER_FIELDS) {
+    delete options[field];
+  }
+}
+
+/**
+ * Projects one outgoing handoff edge onto what the model actually sees of it.
+ */
+function handoffEdgeIdentity(edge: GraphEdge): unknown {
+  /**
+   * The generated transfer tool takes its input parameter only from a string prompt
+   * (`MultiAgentGraph` builds the schema when `typeof edge.prompt === 'string'`), so a
+   * callback prompt reaches the model in no form at all.
+   */
+  const prompt = typeof edge.prompt === 'string' ? edge.prompt : undefined;
+  return {
+    /**
+     * The tool the model sees is `lc_transfer_to_<to>`, and its description falls back to a
+     * template over the same value, so the target id is the whole of the destination's
+     * contribution, renaming the destination agent changes nothing in this tool.
+     */
+    /**
+     * One `lc_transfer_to_<destination>` tool per target, pushed in the order the targets are
+     * listed, so the order is part of the serialized tool prefix and stays in the identity,
+     * while a single target and a one-element list, which advertise the same tool, hash alike.
+     */
+    to: Array.isArray(edge.to) ? [...edge.to] : [edge.to],
+    ...(typeof edge.description === 'string' ? { description: edge.description } : {}),
+    /** Absent means `handoff`, so both spellings must hash alike. */
+    edgeType: edge.edgeType ?? 'handoff',
+    ...(prompt != null
+      ? {
+          prompt,
+          promptKey: typeof edge.promptKey === 'string' ? edge.promptKey : 'instructions',
+        }
+      : {}),
+  };
+}
+
+/**
+ * The handoff tools that leave one agent.
+ */
+function outgoingHandoffEdges(edges: readonly GraphEdge[] | undefined, agentId: string): unknown[] {
+  return (edges ?? [])
+    .filter((edge) => edge.edgeType !== 'direct')
+    .filter((edge) => (Array.isArray(edge.from) ? edge.from : [edge.from]).includes(agentId))
+    .map(handoffEdgeIdentity);
+}
+
+/**
  * Builds SubagentConfig entries for an agent: optional self-spawn plus any
  * explicit eager children and inert lazy descriptors. Returns an empty array
  * when subagents are disabled or no spawn targets are available.
@@ -2083,6 +2338,34 @@ function buildIsolatedAgentInputs(
     childInputs.toolDefinitions,
     childInputs.toolRegistry,
   );
+  /**
+   * Deliberately not finalized here.
+   */
+  return childInputs;
+}
+
+/**
+ * Gives one occurrence of an input its own mutable shell before it is sealed.
+ */
+function ownSealableInputs(input: AgentInputs): AgentInputs {
+  return {
+    ...input,
+    clientOptions: { ...(input.clientOptions ?? {}) },
+  } as AgentInputs;
+}
+
+/**
+ * Attaches a child's resolved descendants and seals its cache identity.
+ */
+function sealSubagentInputs(
+  childInputs: AgentInputs,
+  descendants: SubagentConfigEntry[],
+  handoffEdges?: readonly unknown[],
+): AgentInputs {
+  if (descendants.length > 0) {
+    childInputs.subagentConfigs = descendants;
+  }
+  finalizePromptCacheKey(childInputs, handoffEdges);
   return childInputs;
 }
 
@@ -2098,24 +2381,32 @@ function buildSubagentConfigs(
   detachedTasksEnabled = false,
   onResolvedAgent?: (agent: RunAgent) => void,
 ): SubagentConfigEntry[] {
+  agent = { ...agent, subagents: resolveSubagents(agent.subagents, agentsEConfig?.capabilities) };
   if (!agent.subagents?.enabled) {
     return [];
   }
 
   const configs: SubagentConfigEntry[] = [];
   const allowSelf = agent.subagents.allowSelf !== false;
+  let selfConfig: SubagentConfig | undefined;
 
   if (allowSelf) {
     const selfName = agentInput.name ?? agent.name ?? 'self';
     countSubagentConfig(state);
     /**
      * Self-spawn reuses the parent's AgentInputs. When the parent has
-     * background or host-injected intent tools, provide a sanitized copy so
-     * the isolated child — which runs the direct/child-graph path rather
-     * than the host interceptors — doesn't advertise `run_in_background` /
+     * background or host-injected intent tools, the copy is sanitized so
+     * the isolated child (which runs the direct/child-graph path rather
+     * than the host interceptors) doesn't advertise `run_in_background` /
      * `check_background_task` or an injected `intent` param its direct tool
      * invocations would forward to tools that never declared it. The
      * resolver keeps a provided `agentInputs` even with `self: true`.
+     *
+     * The copy is provided even when nothing needs sanitizing, so the child
+     * is sealed under its own key: left to the SDK, it would spread the
+     * parent's finished inputs and send the parent's key with a prefix that
+     * lacks the delegation tool and `graphTools`, both of which the SDK
+     * strips from a self child.
      */
     const hasBackground = detachedTasksEnabled || (agent.backgroundToolNames?.length ?? 0) > 0;
     const hasInjectedIntent = (agent.intentToolNames?.length ?? 0) > 0;
@@ -2123,16 +2414,19 @@ function buildSubagentConfigs(
       stripBackgroundFromToolRegistry(agentInput.toolRegistry, agent.backgroundToolNames),
       agent.intentToolNames,
     );
-    configs.push({
-      self: true,
-      type: SELF_SUBAGENT_TYPE,
-      name: selfName,
-      description: `Spawn ${selfName} in an isolated context to handle a focused subtask. Verbose tool output stays in the child's context; only a summary returns.`,
-      /** Self-spawn reuses the parent's config, so mirror the parent's recursion limit. */
-      maxTurns: resolveSubagentMaxTurns(agentsEConfig, agent),
-      ...(hasBackground || hasInjectedIntent
-        ? {
-            agentInputs: {
+    /**
+     * Provided even when nothing needs sanitizing while a cache key is in play.
+     */
+    const needsOwnInputs =
+      hasBackground ||
+      hasInjectedIntent ||
+      (agentInput.clientOptions as Partial<t.OAIClientOptions> | undefined)
+        ?.promptCacheKeyEnabled === true;
+    let selfChildInputs: AgentInputs | undefined;
+    if (needsOwnInputs) {
+      selfChildInputs = ownSealableInputs(
+        hasBackground || hasInjectedIntent
+          ? {
               ...agentInput,
               toolDefinitions: shareDeferredDefinitions(
                 stripIntentFromToolDefinitions(
@@ -2151,10 +2445,21 @@ function buildSubagentConfigs(
                 detachedTasksEnabled && sanitizedToolRegistry != null
                   ? new Map(sanitizedToolRegistry)
                   : sanitizedToolRegistry,
-            },
-          }
-        : {}),
-    });
+            }
+          : agentInput,
+      );
+      delete (selfChildInputs as AgentInputs & { graphTools?: unknown }).graphTools;
+    }
+    selfConfig = {
+      self: true,
+      type: SELF_SUBAGENT_TYPE,
+      name: selfName,
+      description: `Spawn ${selfName} in an isolated context to handle a focused subtask. Verbose tool output stays in the child's context; only a summary returns.`,
+      /** Self-spawn reuses the parent's config, so mirror the parent's recursion limit. */
+      maxTurns: resolveSubagentMaxTurns(agentsEConfig, agent),
+      ...(selfChildInputs != null ? { agentInputs: selfChildInputs } : {}),
+    };
+    configs.push(selfConfig);
   }
 
   /** Cycle-safety: include the current agent in `ancestors` before
@@ -2196,9 +2501,7 @@ function buildSubagentConfigs(
       detachedTasksEnabled,
       onResolvedAgent,
     );
-    if (grandchildConfigs.length > 0) {
-      childInputs.subagentConfigs = grandchildConfigs;
-    }
+    sealSubagentInputs(childInputs, grandchildConfigs);
     configs.push({
       type: child.id,
       name: child.name ?? child.id,
@@ -2233,7 +2536,9 @@ function buildSubagentConfigs(
     );
   }
 
-  for (const { definition, memberConfigs } of agent.subagentGraphConfigs ?? []) {
+  for (const { definition, memberConfigs } of agent.subagents.graphsEnabled !== false
+    ? (agent.subagentGraphConfigs ?? [])
+    : []) {
     if (memberConfigs.length === 0) {
       continue;
     }
@@ -2246,9 +2551,19 @@ function buildSubagentConfigs(
       type: definition.type,
       name: definition.name,
       description: definition.description,
-      agents: memberConfigs.map(
-        (member) =>
-          prebuiltGraphInputs?.get(member.id) ?? buildIsolatedAgentInputs(member, toInput),
+      /**
+       * A graph member attaches no descendants, it delegates through the graph's edges rather
+       * than through a delegation tool of its own, but those edges are exactly what the SDK turns
+       * into its handoff tools, so each member is sealed with the ones that leave it.
+       */
+      agents: memberConfigs.map((member) =>
+        sealSubagentInputs(
+          ownSealableInputs(
+            prebuiltGraphInputs?.get(member.id) ?? buildIsolatedAgentInputs(member, toInput),
+          ),
+          [],
+          outgoingHandoffEdges(definition.edges, member.id),
+        ),
       ),
       /**
        * The persisted API accepts `excludeResults: false` as the explicit
@@ -2267,6 +2582,36 @@ function buildSubagentConfigs(
       resultAgentId: definition.result_agent_id,
       maxTurns,
     });
+  }
+
+  const delegates = configs.filter((config) => config !== selfConfig);
+  if (selfConfig != null && delegates.length > 0) {
+    /**
+     * A copy keeps the agent's explicit subagents, never the self entry, so a copy cannot spawn
+     * a copy. The description tells the model which it got: nothing else says a copy cannot
+     * reach data only a subagent holds.
+     *
+     * `depth` counts saved hops only. Each agent above may itself have been reached through its
+     * own copy, a hop the run counts and this builder cannot see, so an agent `depth` hops down
+     * can sit up to `2 * depth` hops down when it runs. A copy is given subagents only where it
+     * would still have a hop to spend on the longest such path, so the promise holds on all.
+     */
+    const nests =
+      agentsEConfig?.subagentSelfNesting !== false && 2 * depth + 1 < MAX_SUBAGENT_DEPTH;
+    if (nests) {
+      selfConfig.allowNested = true;
+      selfConfig.agentInputs = {
+        ...(selfConfig.agentInputs ?? agentInput),
+        subagentConfigs: delegates,
+      };
+    }
+    selfConfig.description += nests
+      ? ' The copy can delegate to the same subagents.'
+      : ' The copy cannot delegate to subagents; give a subtask that needs one to that subagent directly.';
+  }
+  if (selfConfig?.agentInputs != null) {
+    /** Sealed last: whether the copy nests decides the delegation tool its prefix carries. */
+    finalizePromptCacheKey(selfConfig.agentInputs);
   }
 
   return configs;
@@ -2316,7 +2661,9 @@ export async function createRun({
   messages,
   discoveredToolNames,
   requestBody,
+  promptClock,
   codeApprovalMode: requestedCodeApprovalMode,
+  liveCodeApprovalMode,
   user,
   tenantId,
   centralTraceExportEnabled,
@@ -2328,6 +2675,7 @@ export async function createRun({
   initialSessions,
   summarizationConfig,
   summarizeOnly = false,
+  queuedCompaction,
   compactionSemanticIndex,
   initialSummary,
   modelCallbacks,
@@ -2339,16 +2687,24 @@ export async function createRun({
   subagentUsageSink,
   subagentTasks,
   runFiles,
+  watch,
+  sessionReads,
+  sessionSpend,
+  sessionSend,
+  sessionStart,
+  sessionSendApproval,
   steering,
   activityLabel,
   activityPhase,
   eventActorCheckpointing = false,
   hitlCapable = false,
+  approvalCard = false,
   pauseGap,
   resolvedToolApprovalHooks,
   toolApprovalStorage,
   reviewedToolApprovals,
   grantExecution,
+  granted = false,
   recordGrantDenial,
   toolApprovalAllows,
   toolInputValidationErrors,
@@ -2359,6 +2715,7 @@ export async function createRun({
   sdkResumeState,
   streaming = true,
   streamUsage = true,
+  interactiveAssistant = false,
   eagerToolExecution = true,
 }: {
   agents: RunAgent[];
@@ -2369,10 +2726,18 @@ export async function createRun({
   conversationId?: string;
   streaming?: boolean;
   streamUsage?: boolean;
+  interactiveAssistant?: boolean;
   /** Host-owned execution policy; observed Chat results require post-acceptance execution. */
   eagerToolExecution?: boolean;
   requestBody?: t.RequestBody;
+  /** Trusted chat timestamps, restored from the original turn on resume. */
+  promptClock?: PromptClock;
   codeApprovalMode?: CodeApprovalMode;
+  /**
+   * Set for a run its owner follows: a mode they choose while it runs governs the calls gated
+   * after it. Absent, the run keeps `codeApprovalMode` throughout (scheduled and triggered runs).
+   */
+  liveCodeApprovalMode?: LiveCodeApprovalModeSource;
   user?: IUser;
   tenantId?: string;
   /**
@@ -2413,6 +2778,7 @@ export async function createRun({
    * primary agent only; a chained or delegated agent never runs.
    */
   summarizeOnly?: boolean;
+  queuedCompaction?: ReturnType<typeof createQueuedCompactionControl>;
   /** Bounded, source-addressed navigation guidance derived with provider messages. */
   compactionSemanticIndex?: CompactionSemanticIndex;
   /** Cross-run summary from formatAgentMessages, forwarded to AgentContext */
@@ -2455,6 +2821,13 @@ export async function createRun({
   subagentTasks?: SubagentTaskConfig;
   /** Run-scoped file authorization and child context, supplied by the host. */
   runFiles?: RunFileSession;
+  /** The `watch` and `unwatch` tools for the agent whose conversation this run continues. */
+  watch?: { agentId: string; tools: GenericTool[] };
+  sessionReads?: SessionTools;
+  sessionSpend?: SessionSpendFetch;
+  sessionSend?: SessionSend;
+  sessionStart?: SessionSend;
+  sessionSendApproval?: Parameters<SessionSend['forRun']>[0];
   /**
    * The run-scoped steer-drain hook (a `PostToolBatch` callback built via
    * `createSteerDrainHook`). Registered on the run's hook registry independent
@@ -2502,6 +2875,11 @@ export async function createRun({
    */
   hitlCapable?: boolean;
   /**
+   * Whether a person follows this run and sees its approval cards (`showsApprovalCard`).
+   * Builder write tools that ask are offered only then, and only with `hitlCapable`.
+   */
+  approvalCard?: boolean;
+  /**
    * What a scheduled run that could pause is missing on this deployment, from
    * `resolveScheduledPause`. Such a run arrives with `hitlCapable` off and starts anyway:
    * its ask-user tool is left out and a call that needs approval is refused. Only that
@@ -2517,6 +2895,11 @@ export async function createRun({
   toolApprovalStorage?: ToolApprovalGrantStorage;
   reviewedToolApprovals?: ReviewedToolApprovals;
   grantExecution?: RunGrantExecution<RunGrantIdentity>;
+  /**
+   * Whether the run is under a saved grant that is not passed as `grantExecution`: an API key's
+   * on the Agents API routes. An enrolled `grantExecution` implies it.
+   */
+  granted?: boolean;
   recordGrantDenial?: (error: RunGrantPolicyError) => Promise<boolean>;
   /** Plugin-hook SessionStart lifecycle source: 'startup' (default) or 'resume' on HITL-rebuild paths. */
   sessionStartSource?: string;
@@ -2530,6 +2913,13 @@ export async function createRun({
   RunConfig,
   'tokenCounter' | 'customHandlers' | 'indexTokenCountMap' | 'initialSessions'
 >): Promise<Run<IState>> {
+  if (sessionSpend) hitlCapable = false;
+  agents = agents.map((agent) => ({
+    ...agent,
+    subagents: resolveSubagents(agent.subagents, appConfig?.endpoints?.agents?.capabilities),
+  }));
+  const stableContext = isStableContextEnabled(appConfig);
+  let runDate: string | undefined;
   const resolvedRunId = runId ?? randomUUID();
   const registration = resolveSdkAgentBinding(
     agents,
@@ -2542,7 +2932,74 @@ export async function createRun({
         (callback) => callback.name === 'librechat-model-bound-content-filter',
       ) === true,
   );
+  const output = appConfig?.config?.outputProtection;
+  const toolText = output?.toolText;
+  if (toolText != null) {
+    if (
+      output?.version !== 1 ||
+      output.assistantText != null ||
+      !interactiveAssistant ||
+      registration != null ||
+      !streaming ||
+      summarizeOnly ||
+      initialSummary != null ||
+      eventActorCheckpointing ||
+      grantExecution != null ||
+      granted ||
+      sdkResumeState != null ||
+      sessionStartSource === 'resume' ||
+      watch != null ||
+      clientToolNames?.size ||
+      agents.length !== 1 ||
+      agents[0].edges?.length ||
+      agents[0].subagents?.enabled ||
+      agents[0].subagentAgentConfigs?.length ||
+      agents[0].hasDeferredTools ||
+      agents[0].backgroundToolNames?.length ||
+      agents[0].intentToolNames?.length ||
+      agents[0].codeEnvAvailable ||
+      agentRequestsAskUserQuestion(agents[0]) ||
+      getPluginHookSource()?.hasHooks() === true
+    ) {
+      throw new ToolResultProtectionError('unsupported');
+    }
+    hitlCapable = false;
+    steering = undefined;
+  }
+  const toolProtection =
+    toolText == null
+      ? undefined
+      : createCalculatorProtection(toolText, {
+          runId: resolvedRunId,
+          tenantId: tenantId ?? user?.tenantId,
+          resolveActiveTenant: () => tenantStorage.getStore()?.tenantId,
+        });
+  if (
+    output !== undefined &&
+    toolText == null &&
+    (!interactiveAssistant ||
+      output?.version !== 1 ||
+      output.assistantText == null ||
+      registration != null ||
+      summarizeOnly ||
+      initialSummary != null ||
+      eventActorCheckpointing ||
+      !streaming ||
+      grantExecution != null ||
+      agents.some((agent) => agent.reasoningKey != null || agentRequestsAskUserQuestion(agent)))
+  ) {
+    throw new ProviderTextProtectionError('unsupported');
+  }
+  const assistant =
+    output?.assistantText == null ? undefined : createAssistantProtection(output.assistantText);
+  if (assistant != null) {
+    hitlCapable = false;
+    steering = undefined;
+    if (messages != null) inspectAssistantHistory(assistant, messages, signal);
+  }
+  const protection = assistant == null ? undefined : gateAssistantRelease(assistant);
   const runFilesActive =
+    toolProtection == null &&
     runFiles?.activate(
       resolvedRunId,
       conversationId ?? requestBody?.conversationId ?? '',
@@ -2566,7 +3023,8 @@ export async function createRun({
   // hooks and narrowed tools, and its completion turn resolves the schedule's grant afresh.
   // A grant whose completion turn could not find it again (`detaches` false) still does.
   const foregroundOnly = grantExecution?.enrolled === true && grantExecution.detaches !== true;
-  const activeSubagentTasks = runFilesActive || foregroundOnly ? undefined : subagentTasks;
+  const activeSubagentTasks =
+    toolProtection != null || runFilesActive || foregroundOnly ? undefined : subagentTasks;
   /**
    * Only extract discovered tools if:
    * 1. We have message history to parse
@@ -2615,7 +3073,57 @@ export async function createRun({
     prepareQueuedCodeFileContext(agent, codeFileAgents.values(), user?.id);
   }
 
+  /**
+   * Builder writes ask before each call, only in a run that holds one now and shows cards. A
+   * run under a saved grant holds none.
+   */
+  const builderApproval = resolveAgentBuilderRunApproval({
+    config: appConfig?.endpoints?.[EModelEndpoint.agents],
+    agents: [...codeFileAgents.values()],
+    approvalCard: approvalCard && hitlCapable,
+    grant: granted || grantExecution?.enrolled === true,
+  });
+  removeAgentBuilderTools([...codeFileAgents.values()], builderApproval.removed);
+
   const preparedCodeFileAgents = new WeakSet(codeFileAgents.values());
+  /** Context usage per agent, measured by the SDK before each of its model calls. */
+  const pressures = new Map<string, ContextPressure>();
+  const pressureFor = (agentId: string, budget?: number): ContextPressure => {
+    let pressure = pressures.get(agentId);
+    if (pressure == null) {
+      pressure = createContextPressure({
+        agentId,
+        budget,
+        initialTokens: agentId === agents[0]?.id ? sumTokenCounts(indexTokenCountMap) : undefined,
+        calibrationRatio,
+      });
+      pressures.set(agentId, pressure);
+    }
+    return pressure;
+  };
+  const root = agents[0];
+  const sessionTools =
+    hitlCapable &&
+    approvalCard &&
+    !summarizeOnly &&
+    !isTemporary &&
+    !granted &&
+    grantExecution == null &&
+    !eventActorCheckpointing &&
+    registration == null &&
+    appConfig?.endpoints?.agents?.toolApproval?.enabled !== false
+      ? [sessionSend, sessionStart].flatMap((entry) => {
+          if (!entry || entry.agentId !== root.id) return [];
+          const name = entry.name ?? SEND_MESSAGE;
+          if (
+            root.toolRegistry?.has(name) ||
+            root.toolDefinitions?.some((def) => def.name === name) ||
+            root.tools?.some((tool) => tool?.name === name)
+          )
+            return [];
+          return [{ entry, ...entry.forRun(sessionSendApproval) }];
+        })
+      : [];
   const buildAgentInput = (agent: RunAgent, opts: { isSubagent?: boolean } = {}): AgentInputs => {
     if (agent.id !== agents[0]?.id && agent.sdk_runtime != null) {
       throw new SdkAgentRuntimeError('sdk_runtime_composition_unsupported');
@@ -2671,7 +3179,7 @@ export async function createRun({
 
     const modelParameters = normalizeAgentModelParameters(agent.model_parameters);
     const shapedSummarization = shapeSummarizationConfig(
-      agent.summarization ?? summarizationConfig,
+      sessionSpend ? { enabled: false } : (agent.summarization ?? summarizationConfig),
       provider as string,
       selfModel,
       appConfig,
@@ -2679,6 +3187,26 @@ export async function createRun({
       { user, tenantId, requestBody, agent: safePrimaryAgent },
       agent,
     );
+    const budget =
+      shapedSummarization.config.reserveRatio != null
+        ? (agent.baseContextTokens ?? agent.maxContextTokens)
+        : agent.maxContextTokens;
+    /** Recognizes a generic rejection of a near-full context on this agent's model and summarizer. */
+    const overflowSignal =
+      !sessionSpend &&
+      resolveCompactionPolicy((agent.summarization ?? summarizationConfig)?.compaction)
+        .overflowRecovery
+        ? createOverflowSignal({
+            budget,
+            tokenCounter,
+            calibrationRatio,
+            pressure: pressureFor(agent.id, budget),
+          })
+        : undefined;
+    const agentCallbacks =
+      overflowSignal == null ? modelCallbacks : [...(modelCallbacks ?? []), overflowSignal];
+    /** A summarizer on the agent's provider inherits the client callbacks; parameters that carry
+     *  their own replace them, so those carry every callback, the overflow signal included. */
     const summarization = modelCallbacks?.length
       ? {
           ...shapedSummarization,
@@ -2686,7 +3214,7 @@ export async function createRun({
             ...shapedSummarization.config,
             parameters: withModelCallbacks(
               { ...(shapedSummarization.config.parameters ?? {}) },
-              modelCallbacks,
+              agentCallbacks,
             ),
           },
         }
@@ -2705,8 +3233,41 @@ export async function createRun({
         },
         modelParameters,
       ) as t.RunLLMConfig,
-      modelCallbacks,
+      agentCallbacks,
     );
+    /**
+     * The cache partition identity, taken from the authenticated user of this run rather than
+     * from the `user` field the request happens to carry.
+     */
+    const cacheOptions = llmConfig as Partial<t.OAIClientOptions>;
+    if (sessionSpend) applySessionSpend(cacheOptions, sessionSpend);
+    /**
+     * `_id` as well as `id`.
+     */
+    const scopeUserId =
+      typeof user?.id === 'string' && user.id.length > 0
+        ? user.id
+        : ((user as { _id?: unknown } | undefined)?._id?.toString() ?? undefined);
+    const scopeTenantId = tenantId ?? (user as { tenantId?: string } | undefined)?.tenantId;
+    if (cacheOptions.promptCacheKeyEnabled === true && isNonEmptyString(scopeTenantId)) {
+      cacheOptions.promptCacheTenantId = scopeTenantId;
+    }
+    if (cacheOptions.promptCacheKeyEnabled === true) {
+      if (isNonEmptyString(scopeUserId)) {
+        cacheOptions.promptCacheScopeId = scopeUserId;
+      } else if (cacheOptions.promptCacheScope !== 'shared') {
+        /**
+         * No identity, no key.
+         */
+        delete cacheOptions.promptCacheKeyEnabled;
+      }
+    }
+    /**
+     * The stable half of the dynamic tail.
+     */
+    if (typeof agent.configuredAdditionalInstructions === 'string') {
+      cacheOptions.promptCacheStableInstructions = agent.configuredAdditionalInstructions;
+    }
 
     const joinInstructionMap = (map?: Record<string, unknown>) =>
       Object.values(map ?? {})
@@ -2715,18 +3276,46 @@ export async function createRun({
         .trim();
 
     const toolInstructions = joinInstructionMap(agent.toolContextMap);
-    const dynamicToolInstructions = joinInstructionMap(agent.dynamicToolContextMap);
+    const { conversation: conversationInstructions, dynamic: dynamicToolContext } =
+      splitConversationContext(agent.dynamicToolContextMap, stableContext);
+    const dynamicToolInstructions = joinInstructionMap(dynamicToolContext);
 
-    const systemContent = [toolInstructions, agent.instructions ?? ''].join('\n').trim();
+    let systemContent = [toolInstructions, agent.instructions ?? ''].join('\n').trim();
+    if (!isSubagent && grantExecution?.instructions != null) {
+      systemContent = systemContent
+        ? `${systemContent}\n${grantExecution.instructions}`
+        : grantExecution.instructions;
+    }
 
-    let additionalInstructions = [dynamicToolInstructions, agent.additional_instructions ?? '']
+    /** With `stableContext` the one-turn context follows the agent's own additional
+     *  instructions, so a provider cache keeps those. */
+    let additionalInstructions = (
+      stableContext
+        ? [agent.additional_instructions ?? '', dynamicToolInstructions]
+        : [dynamicToolInstructions, agent.additional_instructions ?? '']
+    )
       .join('\n')
       .trim();
+    if (conversationInstructions !== '') {
+      runDate ??= formatRunDateContext(promptClock) ?? '';
+      if (runDate !== '') {
+        additionalInstructions = additionalInstructions
+          ? `${additionalInstructions}\n\n${runDate}`
+          : runDate;
+      }
+    }
     if (isSubagent && agent.alwaysApplySkillPrimes?.length) {
       const skillInstructions = agent.alwaysApplySkillPrimes
         .map((prime) => `# Always-apply skill: ${prime.name}\n${prime.body}`)
         .join('\n\n');
       additionalInstructions = [additionalInstructions, skillInstructions]
+        .filter(Boolean)
+        .join('\n\n');
+      /** Configuration, not conversation: editing an always-applied skill retires the key. */
+      cacheOptions.promptCacheStableInstructions = [
+        cacheOptions.promptCacheStableInstructions,
+        skillInstructions,
+      ]
         .filter(Boolean)
         .join('\n\n');
     }
@@ -2758,11 +3347,34 @@ export async function createRun({
      */
     let toolDefinitions = agent.toolDefinitions ?? [];
     let toolRegistry = agent.toolRegistry;
+    /**
+     * Definitions this conversation discovered through `tool_search` must not reach the cache
+     * identity: hashing them would give every conversation its own entry, which is the reuse the
+     * key exists for.
+     */
+    /** Null-prototype, so a tool named `__proto__` records an entry rather than a prototype. */
+    const configuredToolState: Record<string, { appended?: true; deferLoading?: boolean }> =
+      Object.create(null) as Record<string, { appended?: true; deferLoading?: boolean }>;
     if (!isSubagent && discoveredTools.size > 0 && agent.toolRegistry) {
+      const existingToolNames = new Set(toolDefinitions.map((d) => d.name));
+      /**
+       * Read before the override below, which rewrites `defer_loading` on the definitions
+       * themselves, `toolDefinitions` is built from the registry's own values, so those are the
+       * same objects the identity hashes.
+       */
+      for (const toolName of discoveredTools) {
+        const toolDef = agent.toolRegistry.get(toolName);
+        if (!toolDef) {
+          continue;
+        }
+        configuredToolState[toolName] = existingToolNames.has(toolName)
+          ? { deferLoading: toolDef.defer_loading }
+          : { appended: true };
+      }
+
       overrideDeferLoadingForDiscoveredTools(agent.toolRegistry, discoveredTools);
 
       /** Add discovered tools' definitions so the LLM can see their schemas */
-      const existingToolNames = new Set(toolDefinitions.map((d) => d.name));
       for (const toolName of discoveredTools) {
         if (existingToolNames.has(toolName)) {
           continue;
@@ -2826,36 +3438,46 @@ export async function createRun({
       tools = eventOnlyRunFileTools(tools, toolDefinitions);
     }
 
-    const effectiveMaxContextTokens = computeEffectiveMaxContextTokens(
-      summarization.reserveRatio,
-      agent.baseContextTokens,
-      agent.maxContextTokens,
+    const { reserveRatio } = summarization.config;
+    const maxContextTokens =
+      reserveRatio != null
+        ? (agent.baseContextTokens ?? agent.maxContextTokens)
+        : agent.maxContextTokens;
+    const summarizationContextTokens = computeEffectiveMaxContextTokens(
+      maxContextTokens,
+      reserveRatio,
     );
 
     const summarizationViable =
-      effectiveMaxContextTokens == null ||
-      effectiveMaxContextTokens >= MIN_SUMMARIZATION_CONTEXT_TOKENS;
+      summarizationContextTokens == null ||
+      summarizationContextTokens >= MIN_SUMMARIZATION_CONTEXT_TOKENS;
     if (summarization.enabled && !summarizationViable) {
       logger.warn(
         '[createRun] Summarization disabled for this run: context budget below viable minimum',
         {
           agentId: agent.id,
-          effectiveMaxContextTokens,
+          summarizationContextTokens,
           minimum: MIN_SUMMARIZATION_CONTEXT_TOKENS,
         },
       );
     }
 
     const reasoningKey = getReasoningKey(provider, llmConfig, agent.endpoint, agent.reasoningKey);
+    /** Every schema this agent's model sees leaves LibreChat here; see `limitToolSurfaceForModel`. */
+    const modelToolSurface = limitToolSurfaceForModel(
+      { provider, model: selfModel },
+      { toolDefinitions, toolRegistry },
+    );
     const agentInput: AgentInputs = {
       provider,
       endpoint: agent.endpoint ?? provider,
       reasoningKey,
-      toolDefinitions,
+      toolDefinitions: modelToolSurface.toolDefinitions,
       agentId: agent.id,
       tools,
       clientOptions: llmConfig,
       instructions: systemContent,
+      conversation_instructions: conversationInstructions || undefined,
       additional_instructions:
         frameDynamicInstructions({
           instructions: additionalInstructions,
@@ -2863,12 +3485,18 @@ export async function createRun({
           promptCache: 'promptCache' in llmConfig && llmConfig.promptCache === true,
         }) || undefined,
       name: agent.name ?? undefined,
-      toolRegistry,
-      maxContextTokens: effectiveMaxContextTokens,
+      toolRegistry: modelToolSurface.toolRegistry,
+      maxContextTokens,
       useLegacyContent: agent.useLegacyContent ?? false,
+      vision: agent.vision,
       discoveredTools:
         !isSubagent && discoveredTools.size > 0 ? Array.from(discoveredTools) : undefined,
-      summarizationEnabled: summarization.enabled && summarizationViable,
+      summarizationEnabled:
+        sessionSpend == null &&
+        protection == null &&
+        toolProtection == null &&
+        summarization.enabled &&
+        summarizationViable,
       summarizationConfig: summarization.config,
       ...(!isSubagent && compactionSemanticIndex != null ? { compactionSemanticIndex } : {}),
       initialSummary: isSubagent ? undefined : initialSummary,
@@ -2880,6 +3508,34 @@ export async function createRun({
     if (runFilesActive && runFiles != null && (isSubagent || agent.subagents?.enabled === true)) {
       graphTools = [...(graphTools ?? []), ...createRunFileTools(runFiles, agent.id, signal)];
     }
+    // Following a pull request continues this conversation, so only its own agent is offered it.
+    if (watch != null && !isSubagent && agent.id === watch.agentId) {
+      graphTools = [...(graphTools ?? []), ...watch.tools];
+    }
+    if (
+      appConfig?.endpoints?.agents?.sessionReads === true &&
+      sessionReads != null &&
+      !isSubagent &&
+      agent === agents[0] &&
+      sessionReads.agentId === agent.id &&
+      !summarizeOnly &&
+      !isTemporary &&
+      !granted &&
+      grantExecution == null &&
+      !eventActorCheckpointing &&
+      registration == null &&
+      !sessionReads.tools.some(
+        ({ name }) =>
+          toolRegistry?.has(name) ||
+          toolDefinitions.some((def) => def.name === name) ||
+          tools?.some((tool) => tool?.name === name),
+      )
+    ) {
+      graphTools = [...(graphTools ?? []), ...sessionReads.tools];
+    }
+    if (!isSubagent && agent === root && sessionTools.length > 0) {
+      graphTools = [...(graphTools ?? []), ...sessionTools.map(({ tool }) => tool)];
+    }
     if (graphTools) {
       /**
        * Typed structurally — not as `AgentInputs['graphTools']` — because the
@@ -2889,16 +3545,21 @@ export async function createRun({
        */
       (agentInput as AgentInputs & { graphTools?: GenericTool[] }).graphTools = graphTools;
     }
+    if (Object.keys(configuredToolState).length > 0) {
+      cacheOptions.promptCacheConfiguredToolState = configuredToolState;
+    }
     return agentInput;
   };
 
   const agentsEndpointConfig = appConfig?.endpoints?.[EModelEndpoint.agents];
   const attachedCodeEnvironmentAgentIds = collectAttachedCodeEnvironmentAgentIds(agents);
   const attachedCodeEnvironmentSettings = collectAttachedCodeEnvironmentPolicySettings(agents);
+  const codeApprovalPolicies = collectAttachedCodeApprovalPolicies(agents);
+  const approvalsEnabled = agentsEndpointConfig?.toolApproval?.enabled !== false;
   const codeApprovalMode = resolveAttachedCodeApprovalMode(
     requestedCodeApprovalMode,
-    collectAttachedCodeApprovalPolicies(agents),
-    agentsEndpointConfig?.toolApproval?.enabled !== false,
+    codeApprovalPolicies,
+    approvalsEnabled,
   );
   const approvalExplicitlyDisabled = agentsEndpointConfig?.toolApproval?.enabled === false;
   assertAttachedCodeEnvironmentApprovalSupported({
@@ -2915,6 +3576,18 @@ export async function createRun({
           attachedCodeEnvironmentSettings,
           codeApprovalMode,
           hitlCapable,
+          liveCodeApprovalMode &&
+            createLiveCodeApprovalMode({
+              initial: codeApprovalMode,
+              source: liveCodeApprovalMode,
+              policies: codeApprovalPolicies,
+              approvalsEnabled,
+              onReadError: (error) =>
+                logger.warn(
+                  '[createRun] Could not read the code approval mode; asking instead',
+                  getSafeErrorMetadata(error),
+                ),
+            }),
         )
       : undefined;
 
@@ -2947,6 +3620,11 @@ export async function createRun({
     }
     enqueueSubagentChildren(config, pendingConfigs, visitedConfigIds, false, false);
   }
+  /**
+   * The run's handoff edges, which live on the first agent and become
+   * `lc_transfer_to_*` tools on whichever agent they leave from.
+   */
+  const runEdges = agents[0].edges ?? [];
   for (const agent of agents) {
     const agentInput = buildAgentInput(agent);
     if (summarizeOnly && agent === agents[0]) {
@@ -2970,15 +3648,34 @@ export async function createRun({
       agentInput.maxSubagentDepth = MAX_SUBAGENT_DEPTH;
     }
     if (activeSubagentTasks != null) {
-      agentInput.toolDefinitions = registerBackgroundTaskTool({
+      const withBackgroundTool = registerBackgroundTaskTool({
         toolRegistry: agentInput.toolRegistry,
         toolDefinitions: agentInput.toolDefinitions,
         subagentCompletionWakeups: agentUsesSubagentCompletionWakeups(
           activeSubagentTasks,
           agent.id,
         ),
-      }).toolDefinitions;
+      });
+      /** The poll tool is injected after `buildAgentInput` limited the surface. */
+      const modelToolSurface = limitToolSurfaceForModel(
+        {
+          provider: agentInput.provider,
+          model: agent.model_parameters?.model ?? agent.model ?? undefined,
+        },
+        {
+          toolDefinitions: withBackgroundTool.toolDefinitions,
+          toolRegistry: agentInput.toolRegistry,
+        },
+      );
+      agentInput.toolDefinitions = modelToolSurface.toolDefinitions;
+      agentInput.toolRegistry = modelToolSurface.toolRegistry;
     }
+    /**
+     * Last, so the background-task tools registered just above are named, and
+     * carrying this agent's own outgoing handoff edges, the tools the graph
+     * generates for it are as much of its prefix as its own tool arrays.
+     */
+    finalizePromptCacheKey(agentInput, outgoingHandoffEdges(runEdges, agent.id));
     agentInputs.push(agentInput);
   }
 
@@ -3025,6 +3722,7 @@ export async function createRun({
     endpoint: agentsEndpointConfig?.toolApproval,
     attachedCodeEnvironment: attachedCodeEnvironmentAgentIds.size > 0,
     ownerApproval: grantExecution?.mayAsk === true,
+    asks: sessionSendApprovalAsks(builderApproval.asks, ...sessionTools.map(({ entry }) => entry)),
   });
   // Every caller needs the policy hooks, including API-key ingresses. Only
   // AgentClient supports pause/resume; the SDK blocks `ask` without HITL enabled.
@@ -3086,6 +3784,14 @@ export async function createRun({
       ...(attachedHook ? [{ hook: attachedHook }] : []),
     ],
     nativeEditFileAgentIds,
+    sessionTools.length > 0
+      ? (input, signal) => {
+          const found = sessionTools.find(
+            ({ entry }) => (entry.name ?? SEND_MESSAGE) === input.toolName,
+          );
+          return found?.hook(input, signal) ?? {};
+        }
+      : undefined,
   );
   approvalWiring?.hooks.register('PostToolUse', { hooks: [agentApprovalSession.rememberHook] });
   approvalWiring?.hooks.register('PostToolBatch', {
@@ -3096,6 +3802,8 @@ export async function createRun({
     ? createRunPolicy(grantExecution, agents, agents[0].edges ?? [], recordGrantDenial)
     : undefined;
   registerResolvedMCPToolAliases = (resolvedAgent) => {
+    /** The policy was fixed at run start; a write tool it does not ask about cannot arrive. */
+    removeAgentBuilderTools([resolvedAgent], builderApproval.removed);
     /**
      * The machine policy hook exists only if a machine was known when the run was built,
      * and adding to its collections below does nothing without it. An agent that reaches a
@@ -3279,19 +3987,77 @@ export async function createRun({
     preemption = undefined;
   }
   const toolHandler = customHandlers?.[GraphEvents.ON_TOOL_EXECUTE];
-  const runHandlers =
-    toolHandler != null && preemption != null && isSteerPreemptSupported()
-      ? {
-          ...customHandlers,
-          [GraphEvents.ON_TOOL_EXECUTE]: interruptToolHandler(toolHandler, preemption),
-        }
-      : customHandlers;
+  if (toolProtection != null) assertCalculatorSurface(agentInputs[0], messages);
+  let runHandlers = customHandlers;
+  if (toolProtection != null) {
+    runHandlers = {
+      ...customHandlers,
+      [GraphEvents.ON_TOOL_EXECUTE]: protectCalculatorHandler(toolHandler, agents[0].id, signal),
+    };
+  } else if (toolHandler != null && preemption != null && isSteerPreemptSupported()) {
+    runHandlers = {
+      ...customHandlers,
+      [GraphEvents.ON_TOOL_EXECUTE]: interruptToolHandler(toolHandler, preemption),
+    };
+  }
 
+  if (protection != null) {
+    runHandlers = {
+      ...runHandlers,
+      [GraphEvents.ON_MESSAGE_DELTA]: protectAssistantDeltas(
+        protection,
+        resolvedRunId,
+        runHandlers?.[GraphEvents.ON_MESSAGE_DELTA],
+      ),
+    };
+  }
+
+  const assistantModel =
+    protection == null
+      ? undefined
+      : createAssistantModel(
+          agentInputs,
+          graphConfig.type !== 'standard',
+          protection.batching == null ? undefined : protection.maxCharacters,
+        );
+  const canCompact =
+    registration == null &&
+    graphConfig.type === 'standard' &&
+    !summarizeOnly &&
+    agentInputs[0].summarizationEnabled === true;
+  const compactionControl = canCompact ? queuedCompaction : undefined;
+  let claimQueuedCompaction: RunConfig['claimQueuedCompaction'] = compactionControl?.claim;
+  const { threshold } = resolveCompactionPolicy(
+    (agents[0].summarization ?? summarizationConfig)?.compaction,
+  );
+  if (canCompact && threshold != null && supportsQueuedCompaction()) {
+    claimQueuedCompaction = createThresholdClaim({
+      pressure: pressureFor(agents[0].id, agentInputs[0].maxContextTokens),
+      threshold,
+      claim: compactionControl?.claim,
+    });
+  }
+  if (pressures.size > 0) {
+    const usageHandler = runHandlers?.[GraphEvents.ON_CONTEXT_USAGE];
+    runHandlers = {
+      ...runHandlers,
+      [GraphEvents.ON_CONTEXT_USAGE]: {
+        handle: (event, data, metadata, graph) => {
+          const usage = data as ContextUsageEvent;
+          pressures.get(usage.agentId ?? agents[0].id)?.observe(usage);
+          return usageHandler?.handle(event, data, metadata, graph);
+        },
+      },
+    };
+  }
   const runConfig = {
+    claimQueuedCompaction,
     runId: resolvedRunId,
     graphConfig,
     tokenCounter,
     customHandlers: runHandlers,
+    ...(protection != null && { providerTextProtection: protection }),
+    ...(toolProtection != null && { toolResultProtection: toolProtection }),
     initialSessions,
     calibrationRatio,
     fadingTier,
@@ -3317,7 +4083,7 @@ export async function createRun({
     // `interrupt()` from its tool body, which must run inside the Pregel task
     // frame — a speculative eager execution could never pause the run.
     eagerEventToolExecution: {
-      enabled: eagerToolExecution,
+      enabled: toolProtection == null && eagerToolExecution,
       excludeToolNames: [
         CREATE_FILE_TOOL_NAME,
         EDIT_FILE_TOOL_NAME,
@@ -3362,15 +4128,23 @@ export async function createRun({
     // feedback can be scored against the trace without a lookup (see the
     // feedback route in api/server/routes/messages.js). No-op unless Langfuse
     // tracing is enabled. Requires @librechat/agents >= 3.2.21.
-    langfuse: buildLangfuseConfig({
-      appConfig,
-      runId: resolvedRunId,
-      tenantId: tenantId ?? user?.tenantId,
-      centralTraceExportEnabled,
-      isTemporary,
-      user,
-      traceContext: resolveRunTraceContext({ agents, conversationId, requestBody, traceContext }),
-    }),
+    langfuse:
+      protection != null || toolProtection != null
+        ? { enabled: false }
+        : buildLangfuseConfig({
+            appConfig,
+            runId: resolvedRunId,
+            tenantId: tenantId ?? user?.tenantId,
+            centralTraceExportEnabled,
+            isTemporary,
+            user,
+            traceContext: resolveRunTraceContext({
+              agents,
+              conversationId,
+              requestBody,
+              traceContext,
+            }),
+          }),
     ...(enableToolOutputReferences && {
       toolOutputReferences: { enabled: true },
     }),
@@ -3409,9 +4183,35 @@ export async function createRun({
         },
       })
     : await Run.create(runConfig);
+  if (toolProtection != null && run.Graph?.toolResultProtection !== toolProtection) {
+    throw new ToolResultProtectionError('incompatible');
+  }
+  if (assistantModel != null) {
+    if (run.Graph == null || run.Graph.providerTextProtection !== protection) {
+      throw new ProviderTextProtectionError('incompatible');
+    }
+    bindAssistantOwner(run, {
+      id: user?.id ?? '',
+      tenantId: tenantId ?? user?.tenantId,
+      resolvePrincipal: () => {
+        const principal = tenantStorage.getStore();
+        return principal?.userId == null
+          ? undefined
+          : { id: principal.userId, tenantId: principal.tenantId };
+      },
+    });
+    run.Graph.overrideModel = assistantModel;
+  }
   if (approvalWiring != null) bindRunToolApprovalSession(run, agentApprovalSession);
   runMCPToolAliases.set(run, mcpToolAliases);
 
+  if (compactionControl != null) {
+    try {
+      await compactionControl.enable();
+    } catch {
+      logger.warn('[createRun] Could not enable queued compaction');
+    }
+  }
   applyCustomHandoffPromptKeyCompatibility(run, runConfig.graphConfig);
   applyTestRunHook(run, {
     messages,

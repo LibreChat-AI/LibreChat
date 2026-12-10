@@ -110,6 +110,9 @@ jest.mock('../parts/ToolCallGroup', () => ({
   ),
 }));
 
+/** Every renderer a part was offered for parts of its own, in render order. */
+const mockNestedRenderers: unknown[] = [];
+
 /** Every set of message-level MCP App attachments a part read from its context, in render order. */
 const mockSuppressedSets: unknown[] = [];
 
@@ -157,6 +160,7 @@ jest.mock('../Part', () => {
   const { SoleToolContext } = jest.requireActual<typeof import('../../react/parts/disclosure')>(
     '../../react/parts/disclosure',
   );
+  const { NestedContentContext } = jest.requireActual<typeof import('../nested')>('../nested');
   const { AppSuppressionContext } =
     jest.requireActual<typeof import('../../react/parts/apps')>('../../react/parts/apps');
   const { SubagentAttachmentsContext } = jest.requireActual<
@@ -180,6 +184,7 @@ jest.mock('../Part', () => {
       const soleTool = useContext(SoleToolContext);
       mockNestedMaps.push(useContext(SubagentAttachmentsContext));
       mockSuppressedSets.push(useContext(AppSuppressionContext));
+      mockNestedRenderers.push(useContext(NestedContentContext));
       return (
         <div
           data-testid={`real-part-${part.type}`}
@@ -194,6 +199,9 @@ jest.mock('../Part', () => {
   };
 });
 
+/** The branch hook the parallel layout was last handed. */
+const mockColumnBranch: { current?: unknown } = {};
+
 jest.mock('../Parallel', () => ({
   /** Invokes `renderResumeAttribution` per content index like the real
    *  renderer does for its sequential stretches, so the wiring is testable. */
@@ -201,15 +209,23 @@ jest.mock('../Parallel', () => ({
     content,
     contentIndexOffset = 0,
     renderResumeAttribution,
+    renderColumnHeader,
+    useColumnBranch,
   }: {
     content?: Array<TMessageContentParts | undefined>;
     contentIndexOffset?: number;
     renderResumeAttribution?: (idx: number) => React.ReactNode;
-  }) => (
-    <div data-testid="parallel-renderer" data-index-offset={contentIndexOffset}>
-      {content?.map((_, idx) => renderResumeAttribution?.(idx + contentIndexOffset))}
-    </div>
-  ),
+    renderColumnHeader?: (props: { agentId: string }) => React.ReactNode;
+    useColumnBranch?: unknown;
+  }) => {
+    mockColumnBranch.current = useColumnBranch;
+    return (
+      <div data-testid="parallel-renderer" data-index-offset={contentIndexOffset}>
+        {renderColumnHeader?.({ agentId: 'agent_a' })}
+        {content?.map((_, idx) => renderResumeAttribution?.(idx + contentIndexOffset))}
+      </div>
+    );
+  },
 }));
 
 import { ContentParts as ChatContentParts } from '../ContentParts';
@@ -1841,6 +1857,38 @@ describe('ContentParts: settled content identity across compaction', () => {
   });
 });
 
+describe('ContentParts: parts that draw parts', () => {
+  const text = (value: string) =>
+    ({ type: ContentTypes.TEXT, text: value }) as TMessageContentParts;
+
+  it('offers its parts a renderer that draws with the same slots, one per slots object', () => {
+    const renderers = { parts: {}, tools: {} } as NonNullable<ContentPartsSlots['renderers']>;
+    const slots: ContentPartsSlots = { renderers };
+    mockNestedRenderers.length = 0;
+    const { rerender } = render(
+      <ChatContentParts {...baseProps} content={[text('hello')]} slots={slots} />,
+    );
+    rerender(<ChatContentParts {...baseProps} content={[text('hello again')]} slots={slots} />);
+
+    const offered = mockNestedRenderers.filter(Boolean);
+    expect(offered.length).toBeGreaterThan(1);
+    expect(new Set(offered).size).toBe(1);
+
+    const nested = offered[0] as (props: Omit<ContentPartsProps, 'slots'>) => React.ReactNode;
+    const { container } = render(
+      <>
+        {nested({
+          ...baseProps,
+          messageId: 'child-message',
+          content: [text('child row')],
+        })}
+      </>,
+    );
+    const child = container.querySelector(`[data-testid="real-part-${ContentTypes.TEXT}"]`);
+    expect(child).toHaveAttribute('data-host-renderers', 'true');
+  });
+});
+
 describe('ContentParts: host slots', () => {
   const realIndex = () =>
     jest
@@ -1895,6 +1943,25 @@ describe('ContentParts: host slots', () => {
     expect(screen.queryByTestId('workspace-changes')).not.toBeInTheDocument();
     expect(screen.getByTestId('tool-call-group')).toHaveAttribute('data-attachments', 'report.csv');
     expect(screen.queryByTestId('app-views')).not.toBeInTheDocument();
+  });
+
+  it("hands the columns the host's header and its branch, and neither when it has none", () => {
+    const lanes = ['agent_a', 'agent_b'].map(
+      (agentId) =>
+        ({ type: ContentTypes.TEXT, text: agentId, agentId, groupId: 1 }) as TMessageContentParts,
+    );
+    const columnSlots: ContentPartsSlots = {
+      renderColumnHeader: ({ agentId }) => <h3>{agentId}</h3>,
+      useColumnBranch: () => ({ branch: () => undefined, pending: true }),
+    };
+    const { rerender } = render(<ChatContentParts {...baseProps} content={lanes} />);
+    expect(screen.getByTestId('parallel-renderer')).toBeInTheDocument();
+    expect(mockColumnBranch.current).toBeUndefined();
+    expect(screen.queryByRole('heading')).not.toBeInTheDocument();
+
+    rerender(<ChatContentParts {...baseProps} content={lanes} slots={columnSlots} />);
+    expect(mockColumnBranch.current).toBe(columnSlots.useColumnBranch);
+    expect(screen.getByRole('heading', { name: 'agent_a' })).toBeInTheDocument();
   });
 
   it('hands the host renderer table to every part, and none when the host has none', () => {

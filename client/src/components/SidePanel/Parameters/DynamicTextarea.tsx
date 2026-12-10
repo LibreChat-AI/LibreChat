@@ -1,10 +1,9 @@
 import { OptionTypes } from 'librechat-data-provider';
-import { Label, TextareaAutosize, HoverCard, HoverCardTrigger } from '@librechat/client';
+import { Label, TextareaAutosize } from '@librechat/client';
 import type { DynamicSettingProps } from 'librechat-data-provider';
 import { useLocalize, useDebouncedInput, useParameterEffects, TranslationKeys } from '~/hooks';
 import { useChatContext } from '~/Providers';
-import OptionHover from './OptionHover';
-import { ESide } from '~/common';
+import ParamInfo from './ParamInfo';
 import { cn } from '~/utils';
 
 function DynamicTextarea({
@@ -53,9 +52,9 @@ function DynamicTextarea({
         columnSpan != null ? `col-span-${columnSpan}` : 'col-span-full'
       }`}
     >
-      <HoverCard openDelay={300}>
-        <HoverCardTrigger className="grid h-full w-full content-between items-center gap-2">
-          <div className="flex w-full justify-between">
+      <div className="grid h-full w-full content-between items-center gap-2">
+        <div className="flex w-full justify-between">
+          <span className="flex items-center gap-1">
             <Label
               htmlFor={`${settingKey}-dynamic-textarea`}
               className="text-start text-xs font-medium"
@@ -71,43 +70,36 @@ function DynamicTextarea({
                 </small>
               )}
             </Label>
-          </div>
-          <TextareaAutosize
-            focusOutline="hidden"
-            id={`${settingKey}-dynamic-textarea`}
-            /** The field is measured by a shadow copy of itself, and the panel mounts
-             *  before the sidebar has settled on a width, so that measurement can come
-             *  back as one word per line. Capping the rows lets the library clamp its
-             *  own answer instead of leaving a CSS max-height to hide a wrong one. */
-            minRows={3}
-            maxRows={8}
-            disabled={readonly}
-            value={inputValue ?? ''}
-            onChange={setInputValue}
-            /** Clicking Save blurs this first, so the pending edit is committed
-             *  before submitPreset reads the preset. */
-            onBlur={flushInputValue}
-            aria-label={localize(label as TranslationKeys)}
-            placeholder={
-              placeholderCode
-                ? (localize(placeholder as TranslationKeys) ?? placeholder)
-                : placeholder
-            }
-            variant="field"
-            className={cn('max-h-[13.75rem] min-h-[4.75rem] resize-none py-2')}
-          />
-        </HoverCardTrigger>
-        {description && (
-          <OptionHover
-            description={
-              descriptionCode
-                ? (localize(description as TranslationKeys) ?? description)
-                : description
-            }
-            side={ESide.Left}
-          />
-        )}
-      </HoverCard>
+            <ParamInfo description={description} descriptionCode={descriptionCode} />
+          </span>
+        </div>
+        <TextareaAutosize
+          focusOutline="hidden"
+          id={`${settingKey}-dynamic-textarea`}
+          /** The field is measured by a shadow copy of itself, and the panel mounts
+           *  before the sidebar has settled on a width, so that measurement can come
+           *  back as one word per line. Capping the rows lets the library clamp its
+           *  own answer instead of leaving a CSS max-height to hide a wrong one. */
+          minRows={3}
+          maxRows={8}
+          disabled={readonly}
+          value={inputValue ?? ''}
+          onChange={setInputValue}
+          /** Clicking Save blurs this first, so the pending edit is committed
+           *  before submitPreset reads the preset. */
+          onBlur={flushInputValue}
+          aria-label={localize(label as TranslationKeys)}
+          placeholder={
+            placeholderCode
+              ? (localize(placeholder as TranslationKeys) ?? placeholder)
+              : placeholder
+          }
+          /** Filled like the other fields (`DynamicInput`, `DynamicTags`), so a textarea beside
+           *  them reads as one of the set instead of an empty outline. */
+          variant="field-filled"
+          className={cn('max-h-[13.75rem] min-h-[4.75rem] resize-none py-2')}
+        />
+      </div>
     </div>
   );
 }

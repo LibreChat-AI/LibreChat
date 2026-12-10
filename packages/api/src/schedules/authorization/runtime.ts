@@ -1,15 +1,21 @@
-import type { ScheduleMCPOutcome, ScheduledMCPIdentity } from 'librechat-data-provider';
+import type { ScheduleMCPOutcome } from 'librechat-data-provider';
+import type { ScheduleMethods } from '@librechat/data-schemas';
 import type { RunGrantExecutionFactory } from '~/agents/authority/execution';
 import type { ScheduleMCPCompletionLookup } from './continuation';
 import type { RunGrantOfferDeps } from '~/agents/authority/offer';
 import type { ScheduleInput, ScheduleHost } from './subject';
+import {
+  restoreSkippedMCPServers,
+  readSkippedMCPServers,
+  isScheduleFireRequest,
+  readScheduleFireContext,
+} from '../trigger';
 import {
   SCHEDULE_WORDING,
   scheduledMCPIdentity,
   completionOrigin,
   scheduleSubject,
 } from './subject';
-import { restoreSkippedMCPServers, readSkippedMCPServers, isScheduleFireRequest } from '../trigger';
 import { resolveScheduleMCPCompletion, parseScheduleMCPCompletion } from './continuation';
 import { getScheduleSource, toScheduledTokenContext } from '~/agents/authority/context';
 import { isCompletionTurn, completionMarker, placeRun } from '~/agents/authority/host';
@@ -33,11 +39,7 @@ export function createScheduleMCPRuntimeHost(
         scheduleId: string,
         scheduledFor: string | Date,
       ) => Promise<ScheduleMCPOutcome[]>;
-      /** The same, for the occurrence that started a conversation. */
-      getScheduleConversationMCP: (
-        scope: Pick<ScheduledMCPIdentity, 'scheduleId' | 'ownerId' | 'tenantId'>,
-        conversationId: string,
-      ) => Promise<ScheduleMCPOutcome[]>;
+      getScheduleConversationOrigin: ScheduleMethods['getScheduleConversationOrigin'];
     };
   },
 ): {
@@ -126,6 +128,13 @@ export function createScheduleMCPRuntimeHost(
         if (!identity) return;
         if (identity.ownerId !== req.user.id || identity.tenantId !== (req.user.tenantId ?? null))
           throw new RunGrantPolicyError('binding_mismatch', '');
+        const conversationId =
+          completion !== undefined ? restoredJob?.conversationId : req.body?.conversationId;
+        const origin =
+          typeof conversationId === 'string' && conversationId !== ''
+            ? await deps.methods.getScheduleConversationOrigin(identity, conversationId)
+            : null;
+        if (origin) restoreSkippedMCPServers(req, origin.mcp);
         // Resolved afresh: the turn runs under the grant the schedule holds now, if any, and
         // not at all where the schedule can no longer be put over it. A resumed turn carries
         // the approvals its owner gave while it was paused.
@@ -136,6 +145,7 @@ export function createScheduleMCPRuntimeHost(
           require: 'run',
           options: {
             completion: true,
+            scheduleWorkspace: { revision: origin?.revision, useDefaults: false },
             ...(completion !== undefined && { approvedToolCalls: input.approvedToolCalls }),
           },
         };
@@ -180,6 +190,12 @@ export function createScheduleMCPRuntimeHost(
         ...(enrolled && { require: 'grant' as const }),
         options: {
           legacy: !enrolled,
+          scheduleWorkspace: {
+            revision: restoredContext
+              ? restoredJob?.scheduleConfigRevision
+              : readScheduleFireContext(req)?.configRevision,
+            useDefaults: true,
+          },
           manual: restoredContext
             ? restoredJob?.scheduleId === scheduleId && restoredJob.scheduleManual === true
             : fresh?.manual === true,
@@ -197,17 +213,8 @@ export function createScheduleMCPRuntimeHost(
      * job's when the turn is resumed.
      */
     async restore({ req, executionContext, restoredJob }, found) {
-      if (found.options?.completion === true) {
-        const conversationId =
-          restoredJob?.scheduleMCPCompletion !== undefined
-            ? restoredJob.conversationId
-            : req.body?.conversationId;
-        if (typeof conversationId === 'string' && conversationId !== '')
-          restoreSkippedMCPServers(
-            req,
-            await deps.methods.getScheduleConversationMCP(found.identity, conversationId),
-          );
-      } else if (
+      if (
+        found.options?.completion !== true &&
         getScheduleSource(executionContext)?.resumed === true &&
         restoredJob?.scheduledFor != null
       )

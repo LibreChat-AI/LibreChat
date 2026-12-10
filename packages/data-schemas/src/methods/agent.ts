@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import {
+  CacheKeys,
   Constants,
   EToolResources,
   PermissionBits,
@@ -10,13 +11,31 @@ import {
   isActionTool,
   pruneSubagentReferences,
 } from 'librechat-data-provider';
-import type { FilterQuery, Model, PipelineStage, ProjectionType, Types } from 'mongoose';
+import type { QueryFilter, Model, PipelineStage, ProjectionType, Types } from 'mongoose';
 import type { AgentSortOption, AgentToolResources } from 'librechat-data-provider';
 import type { IAgent, IAclEntry, IMongoFile, IUser, ActionQuery, CacheStore } from '~/types';
+import type { AuthorOrderRecord, AuthorOversizeRecord } from '~/utils/authorOrder';
+import {
+  AUTHOR_ORDER_MAX_IDS,
+  authorOrderScopeKey,
+  authorOversizeKey,
+  isOrderFingerprint,
+  orderFingerprint,
+  holdAuthorOrder,
+  findAuthorOrder,
+  isAuthorOversize,
+  indexOfPackedId,
+  packIds,
+  packedCount,
+  slicePackedIds,
+} from '~/utils/authorOrder';
 import { evictAuthUserDocsForUsers, isAuthUserDocCacheEnabled } from '~/utils/eviction';
 import { withCodeEnvironmentReferences } from './codeEnvironment';
 import { OWNER_ACL_PERMISSION_BIT_SUPERSETS } from './aclEntry';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
+import { releaseAgentFavorites } from '~/utils/favorites';
+import { holdFiles, holdScope } from './fileHolds';
+import { createAgentModel } from '~/models/agent';
 import { filterExistingSkillIds } from './skill';
 import logger from '~/config/winston';
 
@@ -225,6 +244,25 @@ function favoriteCountKey(tenantId: string | null | undefined, agentId: string):
 }
 
 /**
+ * How far before a cursor's read the popular walk looks for agents whose count rose. It covers
+ * the gap between the clock that stamped a rise and the one that stamped the read, and the time
+ * a write takes to land; an agent inside it is at worst served twice, which the client drops.
+ *
+ * Not configurable on purpose: it is a bound on how far server clocks and write latency can
+ * disagree, which the operator has no basis to tune. Raising it only adds repeats, and
+ * lowering it below the real disagreement brings the skipped agents back.
+ */
+const FAVORITE_RISE_MARGIN_MS = 5_000;
+/**
+ * Most agents one page serves again because they climbed past its cursor. Beyond that the
+ * ranking moved too far to patch, and the walk restarts the way any unreadable cursor does.
+ *
+ * Not configurable on purpose: it bounds the size of one response and is only reached by a mass
+ * change such as a recount, where restarting is the right answer whatever the value.
+ */
+const FAVORITE_CATCH_UP_LIMIT = 200;
+
+/**
  * Marks a list row whose owner contact the list query already resolved, so `attachOwnerContacts`
  * skips the ACL aggregation and the user lookup for it and strips this field from the response.
  */
@@ -241,6 +279,17 @@ interface AgentSortCursor {
   primary: string;
   /** The last row's `_id`, used as the tie-break. */
   secondary: string;
+  /**
+   * `popular` only: when the page that issued the cursor started reading, in epoch milliseconds.
+   * Absent from a cursor a server without the catch-up issued, which then gets no catch-up.
+   */
+  readAt?: number;
+  /**
+   * `author` only: the fingerprint of the held order that served the page that issued the cursor.
+   * The next page resumes by position only in an order with this fingerprint. Absent from a
+   * cursor the uncached pipeline issued, which resumes by the boundary's author key.
+   */
+  order?: string;
 }
 
 export type AgentSortCursorFailure = 'ordering-mismatch' | 'unreadable';
@@ -260,6 +309,7 @@ export interface RevertAgentVersionOptions {
   tools?: string[];
   /** Index resolved for `tools`. Derived from the restored tools when omitted. */
   mcpServerNames?: string[];
+  mcpServerGrants?: IAgent['mcpServerGrants'];
   /** The revision the caller authorized against; the restore is refused once it moves. */
   expectedUpdatedAt?: Date;
 }
@@ -294,6 +344,17 @@ function castCursorPrimary(
     return Number(raw);
   }
   return raw;
+}
+
+/** Everything a popular cursor has already walked past: the complement of what follows it. */
+function buildPopularAtOrBeforeCondition(
+  decoded: AgentSortCursor,
+  secondaryId: Types.ObjectId,
+): Record<string, unknown> {
+  const count = Number(decoded.primary);
+  return {
+    $or: [{ favoriteCount: { $gt: count } }, { favoriteCount: count, _id: { $lte: secondaryId } }],
+  };
 }
 
 /**
@@ -401,7 +462,23 @@ function decodeAgentSortCursor(
         return { kind: 'unreadable' };
       }
     }
-    return { kind: 'usable', cursor: { primary, secondary: decoded.secondary } };
+    const readAt =
+      sort === 'popular' &&
+      typeof decoded.readAt === 'number' &&
+      Number.isSafeInteger(decoded.readAt)
+        ? decoded.readAt
+        : undefined;
+    const order =
+      sort === 'author' && isOrderFingerprint(decoded.order) ? decoded.order : undefined;
+    return {
+      kind: 'usable',
+      cursor: {
+        primary,
+        secondary: decoded.secondary,
+        ...(readAt === undefined ? {} : { readAt }),
+        ...(order === undefined ? {} : { order }),
+      },
+    };
   } catch {
     return { kind: 'unreadable' };
   }
@@ -476,6 +553,10 @@ function buildAgentSortCursorCondition(
 function encodeAgentSortCursor(
   sort: AgentListSortOption,
   lastAgent: Record<string, unknown>,
+  /** `popular`: when the issuing page started reading; see {@link AgentSortCursor.readAt}. */
+  readAt?: number,
+  /** `author`: the held order that served the page; see {@link AgentSortCursor.order}. */
+  order?: string,
 ): string {
   const { field, valueType, version } = AGENT_SORT_CONFIG[sort];
   const rawValue = lastAgent[field];
@@ -512,7 +593,12 @@ function encodeAgentSortCursor(
   const secondary = String(lastAgent._id);
   if (version > 1) {
     return Buffer.from(
-      JSON.stringify({ sort, version, boundary: { primary, secondary } }),
+      JSON.stringify({
+        sort,
+        version,
+        boundary: { primary, secondary },
+        ...(order === undefined ? {} : { order }),
+      }),
     ).toString('base64');
   }
 
@@ -524,6 +610,7 @@ function encodeAgentSortCursor(
       primary,
       secondary,
       ...(legacyUpdatedAt == null ? {} : { updatedAt: legacyUpdatedAt, _id: secondary }),
+      ...(readAt === undefined ? {} : { readAt }),
     }),
   ).toString('base64');
 }
@@ -546,16 +633,48 @@ function requiresSkillsDisable(scope: unknown): boolean {
 /**
  * Mirrors `TOOL_RESOURCE_KEYS` in `@librechat/api` — the subset of
  * `EToolResources` that actually carries `file_ids` on an agent document.
- * `code_interpreter` is excluded (it belongs to the Assistants API, not
+ * `code_interpreter` is excluded (it is a legacy resource key, not
  * `AgentToolResources`) to avoid emitting dead MongoDB clauses.
  */
-const TOOL_RESOURCE_KEYS: ReadonlyArray<keyof AgentToolResources> = [
+export const TOOL_RESOURCE_KEYS: ReadonlyArray<keyof AgentToolResources> = [
   EToolResources.execute_code,
   EToolResources.file_search,
   EToolResources.image_edit,
   EToolResources.context,
   EToolResources.ocr,
 ];
+
+/**
+ * Every file id an agent document, or an update to one, puts in its tool resources: a whole
+ * `tool_resources` value, a `$set` of one, and an `$addToSet` or `$push` of a single id or an
+ * `$each` list, each also by dotted path.
+ */
+export function toolResourceFileIds(update: Record<string, unknown>): string[] {
+  const ids: string[] = [];
+  const collect = (value: unknown): void => {
+    if (typeof value === 'string') ids.push(value);
+    else if (Array.isArray(value)) value.forEach(collect);
+    else if (value != null && typeof value === 'object' && '$each' in value) {
+      collect((value as { $each: unknown }).$each);
+    }
+  };
+  const scan = (fields: unknown): void => {
+    if (fields == null || typeof fields !== 'object') return;
+    for (const [path, value] of Object.entries(fields)) {
+      if (path === 'tool_resources') {
+        for (const key of TOOL_RESOURCE_KEYS) {
+          collect((value as AgentToolResources | null | undefined)?.[key]?.file_ids);
+        }
+      } else if (/^tool_resources\.[^.]+\.file_ids$/.test(path)) {
+        collect(value);
+      } else if (/^tool_resources\.[^.]+$/.test(path)) {
+        collect((value as { file_ids?: unknown } | null | undefined)?.file_ids);
+      }
+    }
+  };
+  for (const fields of [update, update.$set, update.$addToSet, update.$push]) scan(fields);
+  return ids;
+}
 
 /** Graphs read per cleanup pass; bounds application memory the way the server-side update did. */
 export const EDGE_CLEANUP_BATCH = 200;
@@ -618,7 +737,7 @@ async function removeAgentIdsFromEdges(
   if (agentIds.length === 0) {
     return;
   }
-  const filter: FilterQuery<IAgent> = {
+  const filter: QueryFilter<IAgent> = {
     /** `null` pins the cleanup to tenantless graphs (matches a missing field). */
     ...(tenantId !== undefined ? { tenantId } : {}),
     $or: [
@@ -700,18 +819,18 @@ export interface AgentDeps {
   /** Returns resource IDs solely owned by the given user. From createAclEntryMethods. */
   getSoleOwnedResourceIds: (
     userObjectId: Types.ObjectId,
-    resourceTypes: string | string[],
+    resourceTypes: ResourceType | ResourceType[],
   ) => Promise<Types.ObjectId[]>;
   /** Resolves ACL principals. Kept inside data-schemas so callers pass plain identity. */
   getUserPrincipals: (params: {
     userId: string | Types.ObjectId;
     role?: string | null;
     idOnTheSource?: string | null;
-  }) => Promise<Array<{ principalType: string; principalId?: string | Types.ObjectId }>>;
+  }) => Promise<Array<{ principalType: PrincipalType; principalId?: string | Types.ObjectId }>>;
   /** Resolves ACL-visible resources. Kept inside data-schemas so callers use logical IDs. */
   findAccessibleResources: (
-    principals: Array<{ principalType: string; principalId?: string | Types.ObjectId }>,
-    resourceType: string,
+    principals: Array<{ principalType: PrincipalType; principalId?: string | Types.ObjectId }>,
+    resourceType: ResourceType,
     requiredPermissions: number,
     resourceIds?: Types.ObjectId[],
   ) => Promise<Types.ObjectId[]>;
@@ -719,6 +838,11 @@ export interface AgentDeps {
   isExternalSkillId?: (id: string) => boolean;
   /** Returns a cache store for the given key, so favorite cleanup can evict cached auth users. */
   getCache?: (key: string) => CacheStore | undefined;
+  /** Bounds of the author-order cache; the defaults apply when omitted. */
+  authorOrder?: {
+    /** Most agents one scope's author order may hold before it is left uncached. */
+    maxIds?: number;
+  };
 }
 
 /** Plain projection used to discover runnable agent graphs without exposing Mongoose. */
@@ -749,9 +873,11 @@ export interface AgentGraphAccess {
   idOnTheSource?: string | null;
 }
 
-declare const agentGraphAccessContext: unique symbol;
+const agentGraphAccessContext: unique symbol = Symbol('agentGraphAccessContext');
 /** Opaque resolved ACL context. Only data-schemas creates or consumes its contents. */
-export type AgentGraphAccessContext = { readonly [agentGraphAccessContext]: true };
+export type AgentGraphAccessContext = {
+  readonly [agentGraphAccessContext]: Awaited<ReturnType<AgentDeps['getUserPrincipals']>>;
+};
 
 /**
  * Extracts unique MCP server names from tools array.
@@ -1105,10 +1231,40 @@ async function generateActionMetadataHash(
 }
 
 export interface GetAgent {
-  (searchParameter: FilterQuery<IAgent>): Promise<Omit<IAgent, 'versions'> | null>;
+  (searchParameter: QueryFilter<IAgent>): Promise<Omit<IAgent, 'versions'> | null>;
   (
-    searchParameter: FilterQuery<IAgent>,
+    searchParameter: QueryFilter<IAgent>,
     projection: ProjectionType<IAgent>,
+  ): Promise<IAgent | null>;
+}
+
+type AgentGrantInput = Record<string, unknown> & { mcpServerGrants?: IAgent['mcpServerGrants'] };
+
+type ExpectedMCPAccess = { names: string[]; updatedAt?: Date };
+
+type UpdateAgentOptions = {
+  updatingUserId?: string | null;
+  forceVersion?: boolean;
+  skipVersioning?: boolean;
+  /** Action edits may retain existing MCP grants, but cannot derive new grants from keys. */
+  preserveMCPAccess?: boolean;
+  expectedMCPAccess?: ExpectedMCPAccess;
+  /** The tool list the caller read; the write lands only while the stored list equals it. */
+  expectedTools?: string[];
+};
+
+/** With `expectedMCPAccess`, a missing or changed agent throws `AgentRevisionConflictError`,
+ *  so the result is never null. */
+export interface UpdateAgent {
+  (
+    searchParameter: QueryFilter<IAgent>,
+    updateData: AgentGrantInput,
+    options: UpdateAgentOptions & { expectedMCPAccess: ExpectedMCPAccess },
+  ): Promise<IAgent>;
+  (
+    searchParameter: QueryFilter<IAgent>,
+    updateData: AgentGrantInput,
+    options?: UpdateAgentOptions,
   ): Promise<IAgent | null>;
 }
 
@@ -1123,12 +1279,12 @@ export function createAgentMethods(
     tenantId?: string,
     viewer?: { userId: string },
   ) => Promise<string | undefined>;
-  getAgentVersions: (searchParameter: FilterQuery<IAgent>) => Promise<IAgent['versions'] | null>;
+  getAgentVersions: (searchParameter: QueryFilter<IAgent>) => Promise<IAgent['versions'] | null>;
   getAgentWithVersionCount: (
-    searchParameter: FilterQuery<IAgent>,
+    searchParameter: QueryFilter<IAgent>,
   ) => Promise<(IAgent & { version: number }) | null>;
   getAgents: (
-    searchParameter: FilterQuery<IAgent>,
+    searchParameter: QueryFilter<IAgent>,
     select?: string | Record<string, number>,
   ) => Promise<IAgent[]>;
   resolveAgentGraphAccess: (access: AgentGraphAccess) => Promise<AgentGraphAccessContext>;
@@ -1136,24 +1292,18 @@ export function createAgentMethods(
     ids: string[],
     access?: AgentGraphAccessContext,
   ) => Promise<AgentGraphNode[]>;
-  createAgent: (agentData: Record<string, unknown>) => Promise<IAgent>;
+  createAgent: (agentData: AgentGrantInput) => Promise<IAgent>;
   getAgentIdsByMCPServerName: (serverName: string) => Promise<Types.ObjectId[]>;
-  getAgentsWithMCPServerNames: () => Promise<Array<Pick<IAgent, '_id' | 'mcpServerNames'>>>;
+  getAgentsByMCPServerName: (
+    serverName: string,
+  ) => Promise<Array<Pick<IAgent, '_id' | 'author' | 'mcpServerGrants'>>>;
+  getAgentsWithMCPServerNames: () => Promise<
+    Array<Pick<IAgent, '_id' | 'author' | 'mcpServerNames' | 'mcpServerGrants'>>
+  >;
   getAgentModelSummaries: (
     agentIds: Array<Types.ObjectId | string>,
   ) => Promise<AgentModelSummary[]>;
-  updateAgent: (
-    searchParameter: FilterQuery<IAgent>,
-    updateData: Record<string, unknown>,
-    options?: {
-      updatingUserId?: string | null;
-      forceVersion?: boolean;
-      skipVersioning?: boolean;
-      /** Action edits may retain existing MCP grants, but cannot derive new grants from keys. */
-      preserveMCPAccess?: boolean;
-      expectedMCPAccess?: { names: string[]; updatedAt?: Date };
-    },
-  ) => Promise<IAgent | null>;
+  updateAgent: UpdateAgent;
   updateAgentAvatar: (params: {
     id: string;
     avatar: { filepath: string; source: string };
@@ -1161,10 +1311,10 @@ export function createAgentMethods(
      *  still matches it. */
     previousAvatar?: { filepath: string; source: string } | null;
   }) => Promise<boolean>;
-  deleteAgent: (searchParameter: FilterQuery<IAgent>) => Promise<IAgent | null>;
+  deleteAgent: (searchParameter: QueryFilter<IAgent>) => Promise<IAgent | null>;
   deleteUserAgents: (userId: string) => Promise<void>;
   revertAgentVersion: (
-    searchParameter: FilterQuery<IAgent>,
+    searchParameter: QueryFilter<IAgent>,
     versionIndex: number,
     options?: RevertAgentVersionOptions,
   ) => Promise<IAgent>;
@@ -1264,6 +1414,13 @@ export function createAgentMethods(
   ): Promise<void> {
     if (agentAfterWrite == null) return;
     const { updatedAt } = agentAfterWrite as IAgent & { updatedAt: Date };
+    /** A replacement document carries only what the caller read, and the counter and its rise stamp
+     *  are unselected. Counter writes keep `updatedAt`, so both are fenced separately: one that
+     *  moved before the replacement lands leaves the guarded write unmatched. */
+    const counter = await Agent.findOne(
+      { _id: agentAfterWrite._id },
+      { favoriteCount: 1, favoriteRaisedAt: 1 },
+    ).lean();
     const restored = await Agent.replaceOne(
       {
         _id: agentAfterWrite._id,
@@ -1272,8 +1429,16 @@ export function createAgentMethods(
           { code_environment_ids: lostEnvironmentId },
         ],
         updatedAt,
+        favoriteCount: counter?.favoriteCount ?? { $exists: false },
+        favoriteRaisedAt: counter?.favoriteRaisedAt ?? { $exists: false },
       },
-      originalAgent,
+      {
+        ...originalAgent,
+        ...(counter?.favoriteCount == null ? {} : { favoriteCount: counter.favoriteCount }),
+        ...(counter?.favoriteRaisedAt == null
+          ? {}
+          : { favoriteRaisedAt: counter.favoriteRaisedAt }),
+      },
       { timestamps: false },
     );
     if (restored.matchedCount === 0) {
@@ -1294,7 +1459,7 @@ export function createAgentMethods(
   /**
    * Create an agent with the provided data.
    */
-  async function createAgent(agentData: Record<string, unknown>): Promise<IAgent> {
+  async function createAgent(agentData: AgentGrantInput): Promise<IAgent> {
     const Agent = mongoose.models.Agent as Model<IAgent>;
     if (Array.isArray(agentData.skills) && agentData.skills.length > 0) {
       const prunedSkills = await filterExistingSkillIds(
@@ -1314,6 +1479,8 @@ export function createAgentMethods(
     const timestamp = new Date();
     const initialAgentData = {
       ...agentData,
+      /** A new agent has no favourites; the schema has no default, so a counter is only ever written on purpose. */
+      favoriteCount: 0,
       versions: [
         {
           ...versionData,
@@ -1327,12 +1494,29 @@ export function createAgentMethods(
       mcpServerNames:
         (agentData.mcpServerNames as string[] | undefined) ??
         extractMCPServerNames(agentData.tools as string[] | undefined),
+      ...(agentData.mcpServerGrants !== undefined && {
+        mcpServerGrants: agentData.mcpServerGrants,
+      }),
     };
 
+    /** An agent keeps what its tool resources reference for as long as it lives. */
+    if (agentData.author != null) {
+      await holdFiles(
+        mongoose,
+        toolResourceFileIds(agentData),
+        holdScope(String(agentData.author)),
+        {},
+      );
+    }
     return await withCodeEnvironmentReferences(
       mongoose,
       codeEnvironmentReferences(agentData),
-      async () => (await Agent.create(initialAgentData)).toObject() as IAgent,
+      async () => {
+        const { favoriteCount: _counter, ...created } = (
+          await Agent.create(initialAgentData)
+        ).toObject() as IAgent;
+        return created as IAgent;
+      },
       async (createdAgent) => {
         await Agent.deleteOne({ _id: createdAgent._id });
       },
@@ -1345,7 +1529,7 @@ export function createAgentMethods(
    * pass `{}` (or a projection including `versions`) to read the full history.
    */
   const getAgent: GetAgent = async (
-    searchParameter: FilterQuery<IAgent>,
+    searchParameter: QueryFilter<IAgent>,
     projection: ProjectionType<IAgent> = { versions: 0 },
   ): Promise<IAgent | null> => {
     const Agent = mongoose.models.Agent as Model<IAgent>;
@@ -1382,7 +1566,7 @@ export function createAgentMethods(
    * when no agent matches the search parameter.
    */
   async function getAgentVersions(
-    searchParameter: FilterQuery<IAgent>,
+    searchParameter: QueryFilter<IAgent>,
   ): Promise<IAgent['versions'] | null> {
     const Agent = mongoose.models.Agent as Model<IAgent>;
     const result = await Agent.findOne(searchParameter, { versions: 1, _id: 0 }).lean<
@@ -1397,15 +1581,17 @@ export function createAgentMethods(
   /**
    * Get an agent document with a `version` count, excluding the heavy `versions` array.
    * Used when loading the editor so large version histories aren't transferred eagerly.
+   * An aggregate ignores the schema's `select: false`, so the favorite counters are
+   * excluded here.
    */
   async function getAgentWithVersionCount(
-    searchParameter: FilterQuery<IAgent>,
+    searchParameter: QueryFilter<IAgent>,
   ): Promise<(IAgent & { version: number }) | null> {
     const Agent = mongoose.models.Agent as Model<IAgent>;
     const [agent] = await Agent.aggregate<IAgent & { version: number }>([
       { $match: searchParameter },
       { $addFields: { version: { $size: { $ifNull: ['$versions', []] } } } },
-      { $project: { versions: 0 } },
+      { $project: { versions: 0, favoriteCount: 0, favoriteRaisedAt: 0 } },
     ]);
     return agent ?? null;
   }
@@ -1414,7 +1600,7 @@ export function createAgentMethods(
    * Get multiple agent documents based on the provided search parameters.
    */
   async function getAgents(
-    searchParameter: FilterQuery<IAgent>,
+    searchParameter: QueryFilter<IAgent>,
     select?: string | Record<string, number>,
   ): Promise<IAgent[]> {
     const Agent = mongoose.models.Agent as Model<IAgent>;
@@ -1428,7 +1614,7 @@ export function createAgentMethods(
   async function resolveAgentGraphAccess(
     access: AgentGraphAccess,
   ): Promise<AgentGraphAccessContext> {
-    return (await deps.getUserPrincipals(access)) as unknown as AgentGraphAccessContext;
+    return { [agentGraphAccessContext]: await deps.getUserPrincipals(access) };
   }
 
   async function getAgentGraphNodes(
@@ -1476,10 +1662,7 @@ export function createAgentMethods(
     >();
     let visible = agents;
     if (access != null) {
-      const principals = access as unknown as Array<{
-        principalType: string;
-        principalId?: string | Types.ObjectId;
-      }>;
+      const principals = access[agentGraphAccessContext];
       const resourceIds = await deps.findAccessibleResources(
         principals,
         ResourceType.AGENT,
@@ -1528,6 +1711,15 @@ export function createAgentMethods(
     return agents.map((agent) => agent._id);
   }
 
+  async function getAgentsByMCPServerName(
+    serverName: string,
+  ): Promise<Array<Pick<IAgent, '_id' | 'author' | 'mcpServerGrants'>>> {
+    const Agent = createAgentModel(mongoose);
+    return await Agent.find({ mcpServerNames: serverName }, { author: 1, mcpServerGrants: 1 }).lean<
+      Array<Pick<IAgent, '_id' | 'author' | 'mcpServerGrants'>>
+    >();
+  }
+
   /** Loads only the fields a models list shows, never the unbounded `versions` history. */
   async function getAgentModelSummaries(
     agentIds: Array<Types.ObjectId | string>,
@@ -1543,12 +1735,13 @@ export function createAgentMethods(
    *  calculations can start from the (typically small) set of agents that
    *  actually reference MCP servers instead of every accessible agent. */
   async function getAgentsWithMCPServerNames(): Promise<
-    Array<Pick<IAgent, '_id' | 'mcpServerNames'>>
+    Array<Pick<IAgent, '_id' | 'author' | 'mcpServerNames' | 'mcpServerGrants'>>
   > {
     const Agent = mongoose.models.Agent as Model<IAgent>;
-    return await Agent.find({ mcpServerNames: { $type: 'string' } }, { mcpServerNames: 1 }).lean<
-      Array<Pick<IAgent, '_id' | 'mcpServerNames'>>
-    >();
+    return await Agent.find(
+      { mcpServerNames: { $type: 'string' } },
+      { author: 1, mcpServerNames: 1, mcpServerGrants: 1 },
+    ).lean<Array<Pick<IAgent, '_id' | 'author' | 'mcpServerNames' | 'mcpServerGrants'>>>();
   }
 
   /**
@@ -1556,17 +1749,20 @@ export function createAgentMethods(
    * or create a new agent if it doesn't exist.
    * When an agent is updated, a copy of the current state will be saved to the versions array.
    */
+  function updateAgent(
+    searchParameter: QueryFilter<IAgent>,
+    updateData: AgentGrantInput,
+    options: UpdateAgentOptions & { expectedMCPAccess: ExpectedMCPAccess },
+  ): Promise<IAgent>;
+  function updateAgent(
+    searchParameter: QueryFilter<IAgent>,
+    updateData: AgentGrantInput,
+    options?: UpdateAgentOptions,
+  ): Promise<IAgent | null>;
   async function updateAgent(
-    searchParameter: FilterQuery<IAgent>,
-    updateData: Record<string, unknown>,
-    options: {
-      updatingUserId?: string | null;
-      forceVersion?: boolean;
-      skipVersioning?: boolean;
-      /** Action edits may retain existing MCP grants, but cannot derive new grants from keys. */
-      preserveMCPAccess?: boolean;
-      expectedMCPAccess?: { names: string[]; updatedAt?: Date };
-    } = {},
+    searchParameter: QueryFilter<IAgent>,
+    updateData: AgentGrantInput,
+    options: UpdateAgentOptions = {},
   ): Promise<IAgent | null> {
     const Agent = mongoose.models.Agent as Model<IAgent>;
     const { updatingUserId = null, forceVersion = false, skipVersioning = false } = options;
@@ -1576,10 +1772,11 @@ export function createAgentMethods(
     let suppressedVersionEntry = false;
 
     const currentAgent = await Agent.findOne(searchParameter);
-    if (!currentAgent && (options.preserveMCPAccess || options.expectedMCPAccess)) {
-      throw new AgentRevisionConflictError(
-        'Agent changed during Action update; reload and try again',
-      );
+    const fenced = Boolean(
+      options.preserveMCPAccess || options.expectedMCPAccess || options.expectedTools,
+    );
+    if (!currentAgent && fenced) {
+      throw new AgentRevisionConflictError('Agent changed during update; reload and try again');
     }
     const currentRevision = (currentAgent as (IAgent & { updatedAt: Date }) | null)?.updatedAt;
     if (currentAgent) {
@@ -1616,7 +1813,7 @@ export function createAgentMethods(
         }
       }
 
-      // Sync mcpServerNames when tools are updated
+      // Sync MCP indexes when tools are updated
       if ((directUpdates as Record<string, unknown>).tools !== undefined) {
         /** Callers that authorized the tools pass resolved names; deriving from the key
          * alone cannot tell a config server's suffix from a real DB server name. */
@@ -1633,6 +1830,15 @@ export function createAgentMethods(
               );
         (directUpdates as Record<string, unknown>).mcpServerNames = mcpServerNames;
         updateData.mcpServerNames = mcpServerNames;
+        const suppliedGrants = directUpdates.mcpServerGrants;
+        const grants =
+          !options.preserveMCPAccess && suppliedGrants !== undefined
+            ? suppliedGrants
+            : (currentAgent.mcpServerGrants ?? []).filter((grant) =>
+                mcpServerNames.includes(grant.name),
+              );
+        directUpdates.mcpServerGrants = grants;
+        updateData.mcpServerGrants = grants;
       }
 
       let actionsHash: string | null = null;
@@ -1778,6 +1984,24 @@ export function createAgentMethods(
         ],
       };
     }
+    if (options.expectedTools) {
+      /** Two saves in one millisecond pass the `updatedAt` check; the tool list does not. */
+      const tools = options.expectedTools;
+      updateFilter = {
+        $and: [
+          updateFilter,
+          tools.length > 0 ? { tools } : { $or: [{ tools: [] }, { tools: null }] },
+        ],
+      };
+    }
+    if (currentAgent?.author != null) {
+      await holdFiles(
+        mongoose,
+        toolResourceFileIds(updateData),
+        holdScope(String(currentAgent.author)),
+        {},
+      );
+    }
     const updatedAgent = await withCodeEnvironmentReferences(
       mongoose,
       nextEnvironmentIds,
@@ -1799,10 +2023,8 @@ export function createAgentMethods(
       },
     );
 
-    if (currentAgent && (options.preserveMCPAccess || options.expectedMCPAccess) && !updatedAgent) {
-      throw new AgentRevisionConflictError(
-        'Agent changed during Action update; reload and try again',
-      );
+    if (currentAgent && fenced && !updatedAgent) {
+      throw new AgentRevisionConflictError('Agent changed during update; reload and try again');
     }
 
     /** `version` is a response-only field holding the count of `versions`. It is reported
@@ -1827,7 +2049,7 @@ export function createAgentMethods(
     previousAvatar?: { filepath: string; source: string } | null;
   }): Promise<boolean> {
     const Agent = mongoose.models.Agent as Model<IAgent>;
-    const searchParameter: FilterQuery<IAgent> = { id };
+    const searchParameter: QueryFilter<IAgent> = { id };
     if (previousAvatar === null) {
       searchParameter.avatar = null;
     } else if (previousAvatar !== undefined) {
@@ -2013,7 +2235,7 @@ export function createAgentMethods(
 
     const Agent = mongoose.models.Agent as Model<IAgent>;
     const requested = new Set(file_ids);
-    const searchParameter: FilterQuery<IAgent> = {
+    const searchParameter: QueryFilter<IAgent> = {
       $or: TOOL_RESOURCE_KEYS.map((key) => ({
         [`tool_resources.${key}.file_ids`]: { $in: file_ids },
       })),
@@ -2044,7 +2266,7 @@ export function createAgentMethods(
   }
 
   /** Users whose favorites match, read only when their cached auth documents need evicting. */
-  async function findFavoriteHolders(filter: FilterQuery<unknown>): Promise<string[]> {
+  async function findFavoriteHolders(filter: QueryFilter<unknown>): Promise<string[]> {
     if (!isAuthUserDocCacheEnabled()) {
       return [];
     }
@@ -2052,13 +2274,44 @@ export function createAgentMethods(
     return ids.map(String);
   }
 
+  async function removeActionCredentials(ids: string[], tenantId: string | null): Promise<void> {
+    if (!ids.length) return;
+    const Action = mongoose.models.Action;
+    const Token = mongoose.models.Token;
+    const actions = await Action.find({ agent_id: { $in: ids }, tenantId })
+      .select('action_id')
+      .lean();
+    await Promise.all(
+      actions.flatMap((action) => {
+        const escaped = (action.action_id as string).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        return [
+          Token.deleteMany({
+            type: 'oauth',
+            tenantId,
+            identifier: { $regex: `^[^:]+:${escaped}$` },
+          }),
+          Token.deleteMany({
+            type: 'oauth_refresh',
+            tenantId,
+            identifier: { $regex: `^[^:]+:${escaped}:refresh$` },
+          }),
+        ];
+      }),
+    );
+    await Action.deleteMany({ agent_id: { $in: ids }, tenantId });
+  }
+
   /**
    * Deletes an agent based on the provided search parameter.
    */
-  async function deleteAgent(searchParameter: FilterQuery<IAgent>): Promise<IAgent | null> {
+  async function deleteAgent(searchParameter: QueryFilter<IAgent>): Promise<IAgent | null> {
     const Agent = mongoose.models.Agent as Model<IAgent>;
     const User = mongoose.models.User as Model<unknown>;
-    const agent = await Agent.findOneAndDelete(searchParameter);
+    const agent = await Agent.findOne(searchParameter);
+    if (agent) {
+      await removeActionCredentials([agent.id], agent.tenantId ?? null);
+      await Agent.deleteOne({ _id: agent._id });
+    }
     if (agent) {
       const deletedAgent = agent as unknown as { id: string; tenantId?: string };
       await Promise.all([
@@ -2167,6 +2420,9 @@ export function createAgentMethods(
         await evictAuthUserDocsForUsers(deps.getCache, holders);
       }
 
+      for (const [tenant, ids] of idsByTenant) {
+        await removeActionCredentials(ids, tenant);
+      }
       await Agent.deleteMany({ _id: { $in: agentObjectIds } });
       /** ACL entries are the retry discovery key for sole-owned agents, so they go last. */
       await AclEntry.deleteMany({
@@ -2261,12 +2517,14 @@ export function createAgentMethods(
       projection.stateful_code_sessions = 1;
       projection.code_environment_id = 1;
       projection.code_workspace_id = 1;
+      projection.code_additional_workspace_ids = 1;
       projection.code_environment_ids = 1;
       projection.repositoryInstructions = 1;
       projection.agent_ids = 1;
       projection['edges.from'] = 1;
       projection['edges.to'] = 1;
       projection['subagents.enabled'] = 1;
+      projection['subagents.graphsEnabled'] = 1;
       projection['subagents.agent_ids'] = 1;
       projection['subagents.graphs.agent_ids'] = 1;
     }
@@ -2318,7 +2576,188 @@ export function createAgentMethods(
       throw new AgentSortCursorError(decoded.kind);
     };
 
-    if (sort === 'popular') {
+    /**
+     * Pages an author-ordered walk from an order held for its length. The order is the agents in
+     * author order and nothing else: building it joins every accessible agent to its owner, so
+     * the first page of a walk builds it afresh and holds it, and the pages after it only read
+     * it, find the cursor's agent in it, and resolve authors for the one page they return.
+     *
+     * A cursor names the order that served its page by fingerprint, and a page resumes by position
+     * only in that order. A scope holds the few most recent distinct orders its walks built, so a
+     * walk keeps its own while another walk of the scope starts from changed data. Once its order
+     * has been pushed out, has expired, or never reached this process, the page is served by the
+     * pipeline that resumes by the cursor's author key, as every walk was before orders were held.
+     * A page never resumes by position in an order its cursor did not come from, because the
+     * agent at that position may since have moved.
+     *
+     * The cache is an accelerator and never the authority. A missing, unreadable or failing
+     * store, an order too large to hold, a filter that cannot be keyed, a cursor that names an
+     * order that is not held, and a cursor whose agent is no longer in its order all return
+     * `null`, and the caller runs the pipeline that resolves everything from the database.
+     *
+     * Staleness is limited to the walk: while its order is held, a rename or an ownership transfer
+     * after the first page does not move an agent within the walk under way, and the next walk
+     * starts from fresh data. The agents come back through the same filter on every page, so one
+     * deleted or no longer matching since is left out, and the key names the viewer's accessible
+     * ids, so a change in access starts a new order rather than reusing the old one.
+     */
+    const listFromCachedAuthorOrder = async (
+      stages: PipelineStage[],
+      cursor: AgentSortCursor | null,
+    ): Promise<ReturnType<typeof buildEnvelope> | null> => {
+      const store = deps.getCache?.(CacheKeys.AGENT_AUTHOR_ORDER);
+      if (store == null || !isPaginated || !normalizedLimit) {
+        return null;
+      }
+      const named = cursor?.order;
+      if (cursor != null && named === undefined) {
+        /* The page that issued this cursor was not served from a held order, so there is none
+           to resume in; the cursor's author key says where it was. */
+        return null;
+      }
+      const scope = authorOrderScopeKey({
+        tenantId,
+        query: baseQuery,
+        version: AGENT_SORT_CONFIG.author.version,
+      });
+      if (scope === undefined) {
+        return null;
+      }
+      const maxIds = deps.authorOrder?.maxIds ?? AUTHOR_ORDER_MAX_IDS;
+
+      const readRecord = async (key: string): Promise<unknown> => {
+        try {
+          return await store.get(key);
+        } catch (error) {
+          logger.warn('[getListAgentsByAccess] Author order cache read failed', error);
+          return undefined;
+        }
+      };
+      const writeRecord = async (
+        key: string,
+        record: AuthorOrderRecord | AuthorOversizeRecord,
+      ): Promise<void> => {
+        try {
+          await store.set(key, record);
+        } catch (error) {
+          logger.warn('[getListAgentsByAccess] Author order cache write failed', error);
+        }
+      };
+      /** `null` when the scope holds more agents than an order may. */
+      const buildOrder = async (): Promise<string | null> => {
+        const rows = (await Agent.aggregate([
+          { $match: baseQuery },
+          ...stages,
+          { $project: { _id: 1, authorSortKey: 1 } },
+          { $sort: { authorSortKey: 1, _id: 1 } },
+          { $limit: maxIds + 1 },
+        ])) as Array<{ _id: Types.ObjectId }>;
+        return rows.length > maxIds ? null : packIds(rows.map((row) => String(row._id)));
+      };
+
+      /* A walk's first page always starts from the database and holds what it builds; a later
+         page reads the order its cursor names, and never builds one to resume in. */
+      let order: string;
+      let fingerprint: string;
+      if (named === undefined) {
+        if (isAuthorOversize(await readRecord(authorOversizeKey(scope)))) {
+          /* A scope this size is not retried until the mark expires, rather than at every walk. */
+          return null;
+        }
+        const built = await buildOrder();
+        if (built == null) {
+          await writeRecord(authorOversizeKey(scope), { v: 1, oversize: true });
+          return null;
+        }
+        order = built;
+        fingerprint = orderFingerprint(built);
+        /* The orders other walks of this scope are still reading stay beside the new one. */
+        await writeRecord(
+          scope,
+          holdAuthorOrder(await readRecord(scope), { id: fingerprint, ids: built }),
+        );
+      } else {
+        const held = findAuthorOrder(await readRecord(scope), named);
+        if (held == null) {
+          return null;
+        }
+        order = held;
+        fingerprint = named;
+      }
+      const boundaryAt =
+        cursor == null ? -1 : indexOfPackedId(order, cursor.secondary.toLowerCase());
+      if (cursor != null && boundaryAt < 0) {
+        /* The cursor's agent has left the order's scope since the page that named it, so there
+           is no place to resume from; the cursor's own key says where it was. */
+        return null;
+      }
+
+      /* A window can come back empty when everything in it was deleted or stopped matching
+         since the order was built, so the walk moves on to the next one rather than ending. */
+      let offset = cursor == null ? 0 : boundaryAt + 1;
+      for (let attempt = 0; attempt < 5 && offset < packedCount(order); attempt++) {
+        const window = slicePackedIds(order, offset, offset + normalizedLimit + 1);
+        const hasMore = window.length > normalizedLimit;
+        const pageIds = window.slice(0, normalizedLimit);
+        const found = (await Agent.aggregate([
+          {
+            $match: {
+              $and: [
+                baseQuery,
+                { _id: { $in: pageIds.map((id) => new mongoose.Types.ObjectId(id)) } },
+              ],
+            },
+          },
+          ...stages,
+          {
+            $project: {
+              ...projection,
+              authorDisplayName: 1,
+              authorSortKey: 1,
+              owner_contact: 1,
+            },
+          },
+        ])) as Array<Record<string, unknown>>;
+        const byId = new Map(found.map((agent) => [String(agent._id), agent]));
+        const rows = pageIds
+          .map((id) => byId.get(id))
+          .filter((agent): agent is Record<string, unknown> => agent != null);
+        if (rows.length === 0) {
+          offset += normalizedLimit;
+          continue;
+        }
+        const data = rows.map((agent) => {
+          if (agent.owner_contact == null) {
+            delete agent.owner_contact;
+          }
+          agent[AGENT_OWNER_CONTACT_RESOLVED_FIELD] = true;
+          return finalizeAgent(agent);
+        });
+        const nextCursor = hasMore
+          ? encodeAgentSortCursor(sort, rows[rows.length - 1], undefined, fingerprint)
+          : null;
+        return buildEnvelope(data, hasMore, nextCursor);
+      }
+      return offset >= packedCount(order) ? buildEnvelope([], false, null) : null;
+    };
+
+    /* A stored count is only a ranking once every agent in scope has a sound one. An agent
+       that has not been through `backfillAgentFavoriteCounts` has none, and sorting by the
+       field would place it among the unfavourited whatever its favourites are; a negative
+       count is a change the counter lost track of, and ranks below agents nobody favourited.
+       Until the backfill has run, the ranking below is counted from the users, as it was
+       before the field existed; from then on `popular` is an ordinary stored-field walk
+       served by the path after it. */
+    const storedRanking =
+      sort === 'popular' &&
+      (await Agent.exists({
+        $and: [
+          baseQuery,
+          { $or: [{ favoriteCount: { $exists: false } }, { favoriteCount: { $lt: 0 } }] },
+        ],
+      })) == null;
+
+    if (sort === 'popular' && !storedRanking) {
       const User = mongoose.models.User as Model<IUser>;
       /* Favourites live on user documents, so popularity has to be counted there. The
          group is keyed by tenant as well as agent id because ids collide across
@@ -2479,13 +2918,14 @@ export function createAgentMethods(
     }
 
     if (sort === 'author') {
-      const pipeline: PipelineStage[] = [{ $match: baseQuery }];
+      /* The joins and the computed author key, applied after `$match: baseQuery`. */
+      const stages: PipelineStage[] = [];
       /* Resolve the same owner contact used by the agent card before sorting. The join
          matches on `resourceId` alone because a compound `localField` is not a thing, so
          the resource type is asserted in the filter below: `AGENT` and `REMOTE_AGENT`
          entries share an agent's `_id`, and `attachOwnerContacts` counts only the
          `AGENT` ones as ownership. */
-      pipeline.push({
+      stages.push({
         $lookup: {
           from: 'aclentries',
           localField: '_id',
@@ -2496,7 +2936,7 @@ export function createAgentMethods(
           as: '_ownerAclEntries',
         },
       });
-      pipeline.push({
+      stages.push({
         $addFields: {
           _ownerAclEntries: {
             $filter: {
@@ -2509,7 +2949,7 @@ export function createAgentMethods(
           },
         },
       });
-      pipeline.push({
+      stages.push({
         $addFields: {
           _ownerId: {
             $let: {
@@ -2549,7 +2989,7 @@ export function createAgentMethods(
           },
         },
       });
-      pipeline.push({
+      stages.push({
         $lookup: {
           from: 'users',
           localField: '_ownerId',
@@ -2559,7 +2999,7 @@ export function createAgentMethods(
           as: '_ownerUser',
         },
       });
-      pipeline.push({
+      stages.push({
         $addFields: {
           _ownerUser: {
             $filter: {
@@ -2572,7 +3012,7 @@ export function createAgentMethods(
           },
         },
       });
-      pipeline.push({
+      stages.push({
         $addFields: {
           /* Trimmed once so the sort key and the owner contact below read exactly the
            * same values. Every operand is checked for BSON string type first because
@@ -2588,7 +3028,7 @@ export function createAgentMethods(
           _hasOwnerUser: { $gt: [{ $size: { $ifNull: ['$_ownerUser', []] } }, 0] },
         },
       });
-      pipeline.push({
+      stages.push({
         $addFields: {
           authorDisplayName: {
             $switch: {
@@ -2643,15 +3083,22 @@ export function createAgentMethods(
           },
         },
       });
-      pipeline.push({
+      stages.push({
         $addFields: {
           authorSortKey: { $toLower: '$authorDisplayName' },
         },
       });
 
+      const decodedCursor = readCursor();
+
+      const cached = await listFromCachedAuthorOrder(stages, decodedCursor);
+      if (cached != null) {
+        return cached;
+      }
+
+      const pipeline: PipelineStage[] = [{ $match: baseQuery }, ...stages];
       // Applied after the `$addFields` above, since it compares against the computed
       // sort key rather than a stored field.
-      const decodedCursor = readCursor();
       if (decodedCursor) {
         pipeline.push({
           $match: buildAgentSortCursorCondition(
@@ -2702,10 +3149,16 @@ export function createAgentMethods(
       return buildEnvelope(data, hasMore, nextCursor);
     }
 
-    /* The remaining modes sort by a stored date: `createdAt` for the marketplace's newest
+    /* The remaining modes sort by a stored field: `createdAt` for the marketplace's newest
        and oldest, whose descending compound index supports both directions by reversing
-       the scan, and `updatedAt` for the order this endpoint serves when nothing asks. */
+       the scan, `updatedAt` for the order this endpoint serves when nothing asks, and
+       `favoriteCount` for popular once every agent in scope carries one. The count is
+       unselected by default, and the cursor needs the last row's value of it. */
     const { field: dateField, direction: dir, tieBreakDirection } = AGENT_SORT_CONFIG[sort];
+    const listProjection = sort === 'popular' ? { ...projection, favoriteCount: 1 } : projection;
+    /* Taken before any read, so a rise that lands while this page is read is never older than
+       the cursor this page hands out. */
+    const readAt = Date.now();
 
     let finalQuery: Record<string, unknown> = baseQuery;
     const decodedCursor = readCursor();
@@ -2721,7 +3174,7 @@ export function createAgentMethods(
           : { ...cursorCondition };
     }
 
-    let query = Agent.find(finalQuery, projection).sort({
+    let query = Agent.find(finalQuery, listProjection).sort({
       [dateField]: dir,
       _id: tieBreakDirection,
     });
@@ -2730,16 +3183,56 @@ export function createAgentMethods(
       query = query.limit(normalizedLimit + 1);
     }
 
+    /* A walk by popularity reads a ranking that moves under it. A row that has not been served
+       yet and gains favourites can climb past the cursor, and every later page starts below it,
+       so it would never be sent. Rows whose count rose since the cursor's read and now sit at
+       or before it are therefore served again here, ahead of the next rows: the ones already
+       served are dropped by the client, and the others are no longer missed. */
+    const rose =
+      sort === 'popular' && decodedCursor?.readAt !== undefined
+        ? Agent.find(
+            {
+              $and: [
+                baseQuery,
+                {
+                  favoriteRaisedAt: {
+                    $gte: new Date(decodedCursor.readAt - FAVORITE_RISE_MARGIN_MS),
+                  },
+                },
+                buildPopularAtOrBeforeCondition(
+                  decodedCursor,
+                  new mongoose.Types.ObjectId(decodedCursor.secondary),
+                ),
+              ],
+            },
+            listProjection,
+          )
+            .sort({ [dateField]: dir, _id: tieBreakDirection })
+            .limit(FAVORITE_CATCH_UP_LIMIT + 1)
+            .lean()
+        : null;
+
+    /* The page is read first and the climbers after it. A row that climbs while the page is
+       read is then either in the page or, having left the rows after the cursor, found here;
+       read the other way round, one that climbed between the two reads is in neither. A row
+       that climbs and falls back within those few milliseconds can still be missed. */
     const agents = (await query.lean()) as Array<Record<string, unknown>>;
+    const climbed = rose == null ? null : ((await rose) as Array<Record<string, unknown>>);
+    if (climbed != null && climbed.length > FAVORITE_CATCH_UP_LIMIT) {
+      throw new AgentSortCursorError('ordering-mismatch');
+    }
 
     const hasMore = isPaginated && normalizedLimit ? agents.length > normalizedLimit : false;
-    const data = (isPaginated && normalizedLimit ? agents.slice(0, normalizedLimit) : agents).map(
-      finalizeAgent,
-    );
+    const page = isPaginated && normalizedLimit ? agents.slice(0, normalizedLimit) : agents;
+    const data = [...(climbed ?? []), ...page].map(finalizeAgent);
 
     let nextCursor: string | null = null;
     if (isPaginated && hasMore && data.length > 0 && normalizedLimit) {
-      nextCursor = encodeAgentSortCursor(sort, agents[normalizedLimit - 1]);
+      nextCursor = encodeAgentSortCursor(
+        sort,
+        agents[normalizedLimit - 1],
+        sort === 'popular' ? readAt : undefined,
+      );
     }
 
     return buildEnvelope(data, hasMore, nextCursor);
@@ -2766,7 +3259,7 @@ export function createAgentMethods(
     after: string | null;
   }> {
     const Agent = mongoose.models.Agent as Model<IAgent>;
-    const match: FilterQuery<IAgent> = {
+    const match: QueryFilter<IAgent> = {
       tenantId,
       ...(accessibleIds != null ? { _id: { $in: accessibleIds } } : {}),
     };
@@ -2819,7 +3312,7 @@ export function createAgentMethods(
    * and agent-scoped MCP access is granted from this index.
    */
   async function revertAgentVersion(
-    searchParameter: FilterQuery<IAgent>,
+    searchParameter: QueryFilter<IAgent>,
     versionIndex: number,
     options: RevertAgentVersionOptions = {},
   ): Promise<IAgent> {
@@ -2880,18 +3373,25 @@ export function createAgentMethods(
           ? (revertToVersion.mcpServerNames as string[])
           : (agent.mcpServerNames ?? []),
       );
+    revertToVersion.mcpServerGrants =
+      options.mcpServerGrants ??
+      (agent.mcpServerGrants ?? []).filter((grant) =>
+        (revertToVersion.mcpServerNames as string[]).includes(grant.name),
+      );
 
     const unsetOnRestore: Record<string, 1> = {};
     for (const field of [
       'sdk_runtime',
       'code_environment_id',
       'code_workspace_id',
+      'code_additional_workspace_ids',
       'code_environment_ids',
       'repositoryInstructions',
       'git_identity',
       'instructionsPrompt',
       'skills_scope',
       'skill_authoring_enabled',
+      'text_only',
     ]) {
       if (!Object.prototype.hasOwnProperty.call(revertToVersion, field)) {
         unsetOnRestore[field] = 1;
@@ -2901,6 +3401,12 @@ export function createAgentMethods(
       Object.keys(unsetOnRestore).length > 0
         ? { $set: revertToVersion, $unset: unsetOnRestore }
         : { $set: revertToVersion };
+    await holdFiles(
+      mongoose,
+      toolResourceFileIds(revertToVersion),
+      holdScope(String(agent.author)),
+      {},
+    );
     const revertedAgent = await withCodeEnvironmentReferences(
       mongoose,
       codeEnvironmentReferences(revertToVersion),
@@ -2950,7 +3456,7 @@ export function createAgentMethods(
       return;
     }
 
-    await User.updateMany(
+    const pulled = await User.updateMany(
       {
         _id: { $in: userIds },
         ...(agent.tenantId !== undefined ? { tenantId: agent.tenantId } : {}),
@@ -2959,11 +3465,12 @@ export function createAgentMethods(
       { $pull: { favorites: { agentId: agent.id } } },
     );
     await evictAuthUserDocsForUsers(deps.getCache, userIds);
+    await releaseAgentFavorites(Agent, resourceId, pulled.modifiedCount);
   }
 
   async function findAgentIdentity(agentId: string): Promise<{ _id: string } | null> {
     const Agent = mongoose.models.Agent as Model<IAgent>;
-    const agent = await Agent.findOne({ id: agentId }).select('_id').lean();
+    const agent = await Agent.findOne({ id: agentId }).select('_id').read('primary').lean();
     return agent ? { _id: agent._id.toString() } : null;
   }
 
@@ -2978,6 +3485,7 @@ export function createAgentMethods(
     getAgentGraphNodes,
     createAgent,
     getAgentIdsByMCPServerName,
+    getAgentsByMCPServerName,
     getAgentsWithMCPServerNames,
     getAgentModelSummaries,
     updateAgent,

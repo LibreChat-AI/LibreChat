@@ -20,11 +20,10 @@ import type {
   CheckpointGeneration,
   CheckpointReference,
 } from '@librechat/data-schemas';
-import type { MongoDBSaverParams } from '@langchain/langgraph-checkpoint-mongodb';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { TCheckpointerConfig } from 'librechat-data-provider';
 import type { RunnableConfig } from '@langchain/core/runnables';
-import type { OwnedCheckpointSaverOptions } from './checkpoints/saver';
+import type { MongoCheckpointSaverOptions, OwnedCheckpointSaverOptions } from './checkpoints/saver';
 import type { ResolvedCheckpointerConfig } from './checkpoints/config';
 import {
   OwnedMongoSaver,
@@ -286,7 +285,7 @@ interface LazyCheckpointLimits {
   hardLimitBytes?: number;
 }
 
-export type LazyMongoSaverOptions = MongoDBSaverParams & LazyCheckpointLimits;
+export type LazyMongoSaverOptions = MongoCheckpointSaverOptions & LazyCheckpointLimits;
 
 export class LazyMongoSaver extends OwnedMongoSaver {
   /** checkpoint id → time the resumable `putWrites` anchoring it arrived; consumed by `put`. */
@@ -609,8 +608,9 @@ export async function hasDurableAgentInterruptCheckpoint(
 }
 
 /**
- * One saver per process, built lazily on first use so `setup()` (index creation)
- * runs exactly once. Keyed by the resolved settings so a config change rebuilds.
+ * One saver per process, warmed during server startup before readiness so
+ * `setup()` (index creation) runs off the first chat turn, and keyed by the
+ * resolved settings so a config change rebuilds.
  */
 let saverPromise: Promise<LazyMongoSaver | undefined> | undefined;
 let cachedKey: string | undefined;

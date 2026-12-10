@@ -2,7 +2,7 @@ import { useState, useRef, useMemo, useEffect, useContext, useCallback } from 'r
 import { cn, useLocalize } from '@librechat/client';
 import { Tools, Constants, ContentTypes } from 'librechat-data-provider';
 import { ListChecks, MessageCircleQuestion, TriangleAlert, Users } from 'lucide-react';
-import type { TAttachment, TMessageContentParts } from 'librechat-data-provider';
+import type { TAttachment, StoredContentPart } from 'librechat-data-provider';
 import type { CSSProperties } from 'react';
 import type { ToolMeta } from '../../core/parts/outcome';
 import type { PartWithIndex } from '../../core/content';
@@ -43,7 +43,7 @@ export interface ToolCallGroupProps {
   /** Prose after this batch ends its streaming expansion window. */
   followedByAnswer?: boolean;
   renderPart: (
-    part: TMessageContentParts,
+    part: StoredContentPart,
     idx: number,
     isLastPart: boolean,
     onToolExpand?: () => void,
@@ -474,10 +474,16 @@ export default function ToolCallGroup({
    *  tool calls fall back to the user-facing concept of "actions". */
   const resolveGroupLabel = (): string => {
     if (isGroupLive && activitySummary.preparingCount > 0 && activitySummary.executingCount === 0) {
+      /** A batch of subagents being written reads as the agents it is about to start. */
+      if (allSubagents) {
+        return count === 1
+          ? localize('com_ui_starting_one_subagent')
+          : localize('com_ui_starting_n_subagents', { 0: String(count) });
+      }
       if (count === 1) {
         return singleToolLabel
           ? localize('com_ui_tool_preparing', { 0: singleToolLabel })
-          : localize('com_assistants_preparing_action');
+          : localize('com_ui_preparing_action');
       }
       return localize(
         activitySummary.preparingCount === 1
@@ -546,10 +552,10 @@ export default function ToolCallGroup({
           return localize('com_ui_cancelled');
         }
         if (!groupDone) {
-          return localize('com_assistants_running_var', { 0: singleToolLabel });
+          return localize('com_ui_running_var', { 0: singleToolLabel });
         }
         return only?.hasOutput
-          ? localize('com_assistants_completed_function', { 0: singleToolLabel })
+          ? localize('com_ui_completed_function', { 0: singleToolLabel })
           : singleToolLabel;
       }
       return singleToolLabel || localize('com_ui_used_one_tool');

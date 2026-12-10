@@ -1,10 +1,27 @@
-import React, { memo, useMemo, useRef, useEffect } from 'react';
-import { useLocalize } from '@librechat/client';
-import { apiBaseUrl } from 'librechat-data-provider';
+import React, { memo, useMemo, useRef, useState, useEffect, useContext, useCallback } from 'react';
+import { ImageOff } from 'lucide-react';
+import { cn, useLocalize } from '@librechat/client';
+import type { TFile, TAttachmentMetadata } from 'librechat-data-provider';
 import type { Element, ElementContent } from 'hast';
-import { resolveInlineMedia, toAbsoluteFilePath } from '../../core/media';
+import {
+  markImagePainted,
+  cacheImageDimensions,
+  parseImageDimensions,
+  getCachedImageDimensions,
+} from '../../core/dimensions';
+import {
+  ConversationFilesContext,
+  useMediaBase,
+  useMediaContext,
+  useProtectedImage,
+} from '../../react/parts/media';
+import {
+  resolveInlineMedia,
+  resolveSandboxLink,
+  toAbsoluteFilePath,
+  findAttachmentByPath,
+} from '../../core/media';
 import { useCodeBlockContext } from '../../react/parts/codeIndex';
-import { useMediaContext } from '../../react/parts/media';
 import { strongDirection } from '../../core/direction';
 import { useMessagePartsHost } from '../../react/host';
 import { triggerDownload } from '../../core/download';
@@ -116,10 +133,21 @@ type TAnchorProps = {
 };
 
 export const a: React.ElementType = memo(function MarkdownAnchor({ href, children }: TAnchorProps) {
-  const { useUser, useToast, useFileDownload = useNoDownload } = useMessagePartsHost();
+  const {
+    useUser,
+    useToast,
+    useMessage,
+    renderFileLink,
+    useFileDownload = useNoDownload,
+  } = useMessagePartsHost();
   const user = useUser();
   const showToast = useToast();
   const localize = useLocalize();
+  const { messageId } = useMessage();
+  const { filesByName } = useMediaContext();
+  const conversationFiles = useContext(ConversationFilesContext);
+  const base = useMediaBase();
+  const sandbox = resolveSandboxLink(href, filesByName, conversationFiles, messageId);
 
   const {
     file_id = '',
@@ -127,7 +155,7 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
     filepath,
   } = useMemo(() => {
     const pattern = new RegExp(`(?:files|outputs)/${user?.id}/([^\\s]+)`);
-    const match = href.match(pattern);
+    const match = (href ?? '').match(pattern);
     if (match && match[0]) {
       const path = match[0];
       const parts = path.split('/');
@@ -140,6 +168,33 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
 
   const downloadFile = useFileDownload(file_id);
   const props: { target?: string; onClick?: React.MouseEventHandler } = { target: '_blank' };
+
+  /** `/mnt/data/...` exists only inside the sandbox, so the browser would request
+   *  it from this app and land on the SPA's 404. Link the attachment the run
+   *  produced, or leave plain text when there is none. */
+  if (sandbox.isSandboxPath) {
+    const { attachment } = sandbox;
+    if (!attachment?.filepath) {
+      return <span>{children}</span>;
+    }
+    const file = attachment as TFile;
+    const link = {
+      href: attachment.filepath,
+      filename: attachment.filename ?? '',
+      file_id: file.file_id,
+      user: file.user,
+      source: file.source,
+    };
+    const customLink = renderFileLink?.({ ...link, children });
+    if (customLink != null) {
+      return <>{customLink}</>;
+    }
+    return (
+      <a href={toAbsoluteFilePath(link.href, base)} rel="noopener noreferrer" {...props}>
+        {children}
+      </a>
+    );
+  }
 
   if (!file_id || !filename || useFileDownload === useNoDownload) {
     return (
@@ -170,7 +225,7 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
   props.onClick = handleDownload;
   props.target = '_blank';
 
-  const domainServerBaseUrl = `${apiBaseUrl()}/api`;
+  const domainServerBaseUrl = `${base}/api`;
 
   return (
     <a
@@ -282,32 +337,132 @@ type TImageProps = {
   src?: string;
   alt?: string;
   title?: string;
+  width?: number | string;
+  height?: number | string;
+  loading?: React.ImgHTMLAttributes<HTMLImageElement>['loading'];
+  decoding?: React.ImgHTMLAttributes<HTMLImageElement>['decoding'];
   className?: string;
-  style?: React.CSSProperties;
 };
 
 export const img: React.ElementType = memo(function MarkdownImage({
   src,
   alt,
   title,
+  width,
+  height,
+  loading,
+  decoding,
   className,
-  style,
 }: TImageProps) {
-  // Get the base URL from the API endpoints
-  const baseURL = apiBaseUrl();
+  const localize = useLocalize();
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const baseURL = useMediaBase();
   /** A model writing `![DTI](5_dti.png)` is naming a file its run produced,
    *  not a path the browser can fetch. Resolving the reference against the
    *  turn's attachments is what turns those into the chart instead of a
    *  broken-image glyph; an unmatched source keeps its original behavior. */
   const { attachmentsByName } = useMediaContext();
 
-  const fixedSrc = useMemo(() => {
-    if (!src) return src;
-    const resolved = resolveInlineMedia(src, attachmentsByName)?.filepath ?? src;
-    return toAbsoluteFilePath(resolved, baseURL);
+  const { resolved, attachment } = useMemo(() => {
+    if (!src) {
+      return { resolved: src, attachment: undefined };
+    }
+    const inlineAttachment = resolveInlineMedia(src, attachmentsByName);
+    const resolvedPath = inlineAttachment?.filepath ?? src;
+    const matchedAttachment =
+      inlineAttachment ?? findAttachmentByPath(src, attachmentsByName, baseURL);
+    return {
+      resolved: toAbsoluteFilePath(resolvedPath, baseURL),
+      attachment: matchedAttachment as (TFile & TAttachmentMetadata) | undefined,
+    };
   }, [src, baseURL, attachmentsByName]);
+  const image = useProtectedImage(resolved);
+  const fixedSrc = image.url;
 
-  return <img src={fixedSrc} alt={alt} title={title} className={className} style={style} />;
+  const dims = useMemo(() => {
+    const explicit = parseImageDimensions(width, height);
+    if (explicit) {
+      return explicit;
+    }
+    const stored = parseImageDimensions(attachment?.width, attachment?.height);
+    if (stored) {
+      return stored;
+    }
+    return getCachedImageDimensions(fixedSrc);
+  }, [width, height, attachment?.width, attachment?.height, fixedSrc]);
+
+  useEffect(() => {
+    if (dims && fixedSrc) {
+      cacheImageDimensions(fixedSrc, dims.width, dims.height);
+    }
+  }, [dims, fixedSrc]);
+
+  const handleLoad = useCallback(
+    (event: React.SyntheticEvent<HTMLImageElement>) => {
+      if (!fixedSrc) {
+        return;
+      }
+      markImagePainted(fixedSrc);
+      cacheImageDimensions(
+        fixedSrc,
+        event.currentTarget.naturalWidth,
+        event.currentTarget.naturalHeight,
+      );
+    },
+    [fixedSrc],
+  );
+
+  const handleError = useCallback(() => {
+    if (fixedSrc) {
+      setFailedSrc(fixedSrc);
+    }
+  }, [fixedSrc]);
+
+  const hasError = image.failed || Boolean(fixedSrc && failedSrc === fixedSrc);
+  if (hasError) {
+    const altLabel = alt?.trim();
+    const unavailableText = localize('com_ui_image_unavailable');
+    const ariaLabel = altLabel ? `${altLabel} — ${unavailableText}` : unavailableText;
+    return (
+      <span
+        role="img"
+        aria-label={ariaLabel}
+        title={title ?? altLabel ?? unavailableText}
+        data-testid="markdown-image-fallback"
+        className={cn(
+          'border-border-light bg-surface-secondary text-text-secondary my-2 inline-flex max-w-full items-center gap-2 rounded-lg border px-3 py-2 align-middle text-sm',
+          className,
+        )}
+      >
+        <ImageOff className="size-4 shrink-0" aria-hidden="true" />
+        <span className="min-w-0 truncate">
+          {altLabel ? (
+            <>
+              <span className="text-text-primary">{altLabel}</span>
+              <span className="text-text-secondary">{` · ${unavailableText}`}</span>
+            </>
+          ) : (
+            unavailableText
+          )}
+        </span>
+      </span>
+    );
+  }
+
+  return (
+    <img
+      src={fixedSrc}
+      alt={alt}
+      title={title}
+      width={dims?.width}
+      height={dims?.height}
+      loading={loading}
+      decoding={decoding}
+      className={dims ? cn('h-auto max-w-full', className) : className}
+      onLoad={handleLoad}
+      onError={handleError}
+    />
+  );
 });
 img.displayName = 'MarkdownImage';
 

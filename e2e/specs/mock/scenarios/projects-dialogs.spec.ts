@@ -87,12 +87,43 @@ async function openPicker(page: Page): Promise<Locator> {
 }
 
 test.describe('project dialogs', () => {
+  test('sidebar Edit project returns to the open workspace draft @scenario:focus-draft', async ({
+    page,
+  }) => {
+    const project = await createProject(page, 'E2E Workspace Draft');
+    await page.goto(`/projects/${project.id}?edit=1`);
+    const name = page.getByRole('textbox', { name: 'Project name', exact: true });
+    const draft = `${project.name} draft`;
+    await name.fill(draft);
+    const openSidebar = page
+      .getByRole('main')
+      .getByRole('button', { name: 'Open sidebar', exact: true });
+    if (await openSidebar.isVisible()) {
+      await openSidebar.click();
+      await expect(page.getByTestId('close-sidebar-button')).toBeFocused();
+    }
+    const projects = page
+      .getByRole('button', { name: 'Projects', exact: true })
+      .and(page.locator('[aria-expanded]'));
+    if ((await projects.getAttribute('aria-expanded')) === 'false') {
+      await projects.click();
+    }
+    const row = page.locator('li').filter({
+      has: page.getByRole('button', { name: project.name, exact: true }),
+    });
+    await row.getByRole('button', { name: 'More options', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(name).toBeFocused();
+    await expect(name).toHaveValue(draft);
+  });
+
   test('Edit project opens a dialog, saves, and restores focus on Escape @scenario:project-edit-opens-dialog', async ({
     page,
   }) => {
     const project = await createProject(page, 'E2E Edit Dialog');
     await page.goto('/projects', { timeout: 10000 });
-    const card = page.locator('article').filter({ hasText: project.name });
+    const card = page.locator('main [role="listitem"] > div').filter({ hasText: project.name });
     await expect(card).toBeVisible();
 
     const trigger = card.getByRole('button', { name: 'More options', exact: true });
@@ -109,10 +140,12 @@ test.describe('project dialogs', () => {
     await nameInput.fill(renamed);
     await dialog.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(dialog).toBeHidden();
-    await expect(page.locator('article').filter({ hasText: renamed })).toBeVisible();
+    await expect(
+      page.locator('main [role="listitem"] > div').filter({ hasText: renamed }),
+    ).toBeVisible();
 
     // Second open: Escape closes the dialog without saving and leaves nothing open.
-    const renamedCard = page.locator('article').filter({ hasText: renamed });
+    const renamedCard = page.locator('main [role="listitem"] > div').filter({ hasText: renamed });
     const renamedTrigger = renamedCard.getByRole('button', {
       name: 'More options',
       exact: true,
@@ -146,7 +179,7 @@ test.describe('project dialogs', () => {
       },
     );
     await page.goto('/projects', { timeout: 10000 });
-    const card = page.locator('article').filter({ hasText: project.name });
+    const card = page.locator('main [role="listitem"] > div').filter({ hasText: project.name });
     await card.getByRole('button', { name: 'More options', exact: true }).click();
     await page.getByRole('menuitem', { name: 'Edit project', exact: true }).click();
 
@@ -227,7 +260,7 @@ test.describe('project dialogs', () => {
 
     const picker = await openPicker(page);
     await expect(picker.getByText('first-page-file.txt')).toBeVisible();
-    await picker.getByRole('button', { name: 'Load more', exact: true }).click();
+    /* The list asks for its next page as the end comes into reach, with no button to press. */
 
     const alert = picker.getByRole('alert').filter({ hasText: 'Could not load project files' });
     await expect(alert).toBeVisible({ timeout: 20000 });
@@ -304,7 +337,9 @@ test.describe('project dialogs', () => {
     expect(await surfaceColor(page)).toBe(landing);
 
     await page.goto('/projects', { timeout: 10000 });
-    await expect(page.locator('article').filter({ hasText: project.name })).toBeVisible();
+    await expect(
+      page.locator('main [role="listitem"] > div').filter({ hasText: project.name }),
+    ).toBeVisible();
     expect(await surfaceColor(page)).toBe(landing);
   });
 });

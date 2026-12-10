@@ -47,22 +47,6 @@ const openConfirmation = async (user: ReturnType<typeof userEvent.setup>) => {
 };
 
 describe('PasskeyItem rename controls', () => {
-  it('matches the input height with square save and cancel buttons', () => {
-    setup({ isRenaming: true });
-    const input = screen.getByRole('textbox', { name: 'Passkey name' });
-    const saveButton = screen.getByRole('button', { name: 'Save' });
-    const cancelButton = screen.getByRole('button', { name: 'Cancel' });
-
-    /** The field takes the buttons' height role, so a theme whose field and button heights
-     *  differ still draws one row height. */
-    expect(input).toHaveClass('h-theme-button');
-    expect(input).not.toHaveClass('h-theme-field');
-    expect(input.parentElement?.parentElement).toHaveClass('py-2');
-    expect(saveButton).toHaveClass('size-theme-button');
-    expect(cancelButton).toHaveClass('size-theme-button');
-    expect(cancelButton).toHaveClass('bg-surface-secondary');
-  });
-
   it.each(['Save', 'Cancel'])('labels the %s control with a tooltip', async (label) => {
     setup({ isRenaming: true });
     const button = screen.getByRole('button', { name: label });

@@ -8,6 +8,7 @@ import {
   useLayoutEffect,
   startTransition,
 } from 'react';
+import { flushSync } from 'react-dom';
 import type { ReactNode, RefObject } from 'react';
 
 /**
@@ -237,6 +238,9 @@ export function useProgressiveRowMount({
     documentOffset: number;
     /** Whether the mount is the one holding the reader for this step (`pinsByHand`). */
     byHand: boolean;
+    /** Where the anchor sat on the reader's screen, when the commit follows its capture within
+     *  the same task (`finish`): the reader cannot have scrolled between the two. */
+    restingTop: number | null;
   } | null>(null);
   /**
    * What the scroll position still owes the reader after a step, and the position that step
@@ -305,29 +309,36 @@ export function useProgressiveRowMount({
     }
   }, [isSubmitting, mountWindow, moveTo]);
 
-  const captureAnchor = useCallback(() => {
-    const container = scrollableRef.current;
-    heightRef.current = container && anchorBottom ? container.scrollHeight : null;
-    if (!container || !anchorBottom) {
-      anchorRef.current = null;
-      return;
-    }
-    /** Taken even where the browser anchors: whether it will for this step is only known once
-     *  the rows are in, by where the reader is then. */
-    const element = container.querySelector('.message-render');
-    /** Document-space offset (viewport top + scrollTop): the widening commit
-     *  is transition-deferred, so the user may scroll between capture and
-     *  commit. User scrolling moves viewport coordinates but not document
-     *  ones, so measuring here isolates the inserted-row shift and never
-     *  folds the user's own movement into the correction. */
-    anchorRef.current = element
-      ? {
-          element,
-          documentOffset: element.getBoundingClientRect().top + container.scrollTop,
-          byHand: pinsByHand(isSubmitting),
-        }
-      : null;
-  }, [anchorBottom, isSubmitting, scrollableRef]);
+  const captureAnchor = useCallback(
+    (finishing = false) => {
+      const container = scrollableRef.current;
+      heightRef.current = container && anchorBottom ? container.scrollHeight : null;
+      if (!container || !anchorBottom) {
+        anchorRef.current = null;
+        return;
+      }
+      /** Taken even where the browser anchors: whether it will for this step is only known once
+       *  the rows are in, by where the reader is then. */
+      const element = container.querySelector('.message-render');
+      if (!element) {
+        anchorRef.current = null;
+        return;
+      }
+      const top = element.getBoundingClientRect().top;
+      /** Document-space offset (viewport top + scrollTop): the widening commit
+       *  is transition-deferred, so the user may scroll between capture and
+       *  commit. User scrolling moves viewport coordinates but not document
+       *  ones, so measuring here isolates the inserted-row shift and never
+       *  folds the user's own movement into the correction. */
+      anchorRef.current = {
+        element,
+        documentOffset: top + container.scrollTop,
+        byHand: pinsByHand(isSubmitting),
+        restingTop: finishing ? top : null,
+      };
+    },
+    [anchorBottom, isSubmitting, scrollableRef],
+  );
 
   useEffect(() => {
     if (mountWindow == null || tailDepth == null) {
@@ -376,6 +387,32 @@ export function useProgressiveRowMount({
       }
     }
     if (!captured || !container || !captured.element.isConnected) {
+      return;
+    }
+    const { element, restingTop: sat } = captured;
+    if (sat != null) {
+      /**
+       * The rest of the thread, landed in the commit that also ends the window (`finish`). The
+       * scroller's anchoring comes back on in this commit, and who holds the reader through it
+       * is not known beforehand. A browser that was anchoring all along has. One whose anchoring
+       * was off until now, beside a reply, may have (Chromium, Firefox) or may not (WebKit), and
+       * one that does not anchor never has. Pinning the reader regardless corrects twice wherever
+       * the browser did hold them, and throws them to the end of the thread. So the mount looks:
+       * any adjustment the browser makes is in by the time the row is measured here, and the row
+       * is put back where it sat only when it is not there. Again once the commit has finished,
+       * as for a step below.
+       */
+      const putBack = () => {
+        if (!element.isConnected) {
+          return;
+        }
+        const drift = element.getBoundingClientRect().top - sat;
+        if (Math.abs(drift) >= 1) {
+          container.scrollTop += drift;
+        }
+      };
+      putBack();
+      queueMicrotask(putBack);
       return;
     }
     const before = container.scrollTop;
@@ -429,29 +466,39 @@ export function useProgressiveRowMount({
     });
   }, [mountWindow, scrollableRef]);
 
-  /** Registered while a window is active so `completeProgressiveRowMounts`
-   *  (screenshot capture) can force the remaining rows in and wait for the
-   *  commit to paint before cloning the DOM. */
+  /** Registered while a window is active, so a consumer of the whole thread can bring the
+   *  remaining rows in (`completeProgressiveRowMounts`, `finishProgressiveRowMounts`). */
   const isWindowActive = mountWindow != null;
+  /** Whether rows after the mounted ones are still to come: a thread that opened at its start
+   *  mounts towards its end, where one that opened at its end has had its latest rows all along. */
+  const laterRef = useRef(false);
+  laterRef.current = mountWindow != null && tailDepth != null && mountWindow.end < tailDepth;
   useEffect(() => {
     if (!isWindowActive) {
       return;
     }
-    const complete = () =>
-      new Promise<void>((resolve) => {
-        moveTo(null);
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-      });
-    activeCompleters.add(complete);
-    return () => {
-      activeCompleters.delete(complete);
+    /**
+     * The rest of the thread lands above the reader like any step, in the commit that ends the
+     * window. Called inside `flushSync`, so that commit follows the capture at once and the
+     * layout effect can tell whether the reader's row is still where it sat.
+     */
+    const finish = () => {
+      captureAnchor(true);
+      moveTo(null);
     };
-  }, [isWindowActive, moveTo]);
+    const thread = { finish, later: () => laterRef.current };
+    mounting.add(thread);
+    return () => {
+      mounting.delete(thread);
+    };
+  }, [isWindowActive, captureAnchor, moveTo]);
 
   return mountWindow;
 }
 
-const activeCompleters = new Set<() => Promise<void>>();
+/** Each thread that is still mounting: what mounts the rest of its rows, and whether any of
+ *  those come after the rows already in. */
+const mounting = new Set<{ finish: () => void; later: () => boolean }>();
 
 /**
  * Forces every in-flight progressive mount to completion and resolves after
@@ -460,8 +507,43 @@ const activeCompleters = new Set<() => Promise<void>>();
  * silently truncate the rows still outside the window.
  */
 export async function completeProgressiveRowMounts(): Promise<void> {
-  if (activeCompleters.size === 0) {
+  if (mounting.size === 0) {
     return;
   }
-  await Promise.all([...activeCompleters].map((complete) => complete()));
+  flushSync(() => {
+    for (const thread of [...mounting]) {
+      thread.finish();
+    }
+  });
+  await new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  });
+}
+
+/**
+ * Mounts the remaining rows of every thread still mounting before it returns, and says whether
+ * there were any. For an action that reads the thread from the document and has to answer
+ * inside the event that asked. `beforeMount` runs only when rows will be mounted, for actions
+ * that need to use the current browser activation before a long commit.
+ *
+ * The rest of the thread lands in one commit, which is what mounting in steps exists to avoid,
+ * so call it once the rows already in have been found not to hold the answer. `'later'` keeps
+ * to the threads with rows still to come after the ones already in, for an action that wants
+ * the latest of something: there the rows already in cannot be trusted to hold it.
+ */
+export function finishProgressiveRowMounts(
+  which: 'all' | 'later' = 'all',
+  beforeMount?: () => void,
+): boolean {
+  const threads = [...mounting].filter((thread) => which === 'all' || thread.later());
+  if (threads.length === 0) {
+    return false;
+  }
+  beforeMount?.();
+  flushSync(() => {
+    for (const thread of threads) {
+      thread.finish();
+    }
+  });
+  return true;
 }

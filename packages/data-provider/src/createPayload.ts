@@ -41,18 +41,15 @@ export default function createPayload(submission: t.TSubmission) {
     expectedPredecessorCreatedAt,
   } = submission;
   const { conversationId } = s.tConvoUpdateSchema.parse(conversation);
-  const { endpoint: _e, endpointType } = endpointOption as {
-    endpoint: s.EModelEndpoint;
-    endpointType?: s.EModelEndpoint;
-  };
-
-  const endpoint = _e as s.EModelEndpoint;
-  let server = generationServer(endpoint);
-  if (s.isAssistantsEndpoint(endpoint)) {
-    server =
-      EndpointURLs[(endpointType ?? endpoint) as 'assistants' | 'azureAssistants'] +
-      (isEdited ? '/modify' : '');
+  const { endpoint } = endpointOption;
+  if (
+    !endpoint ||
+    s.isRetiredEndpoint(endpoint) ||
+    s.isRetiredEndpoint(endpointOption.endpointType)
+  ) {
+    throw new Error('Unsupported generation endpoint');
   }
+  const server = generationServer(endpoint);
 
   const payload: t.TPayload = {
     ...userMessage,
@@ -65,13 +62,14 @@ export default function createPayload(submission: t.TSubmission) {
     isRegenerate: compact === true ? undefined : isRegenerate,
     ...(compact === true && { compact: true }),
     editedContent,
+    ...(isEdited && { isEdited: true }),
     conversationId,
     isContinued: !!(isEdited && isContinued),
-    ephemeralAgent: s.isAssistantsEndpoint(endpoint) ? undefined : ephemeralAgent,
-    manualSkills: s.isAssistantsEndpoint(endpoint) ? undefined : manualSkills,
-    codeApprovalMode: s.isAssistantsEndpoint(endpoint) ? undefined : codeApprovalMode,
-    codeEnvironmentMode: s.isAssistantsEndpoint(endpoint) ? undefined : codeEnvironmentMode,
-    codeWorkspaces: s.isAssistantsEndpoint(endpoint) ? undefined : codeWorkspaces,
+    ephemeralAgent,
+    manualSkills,
+    codeApprovalMode,
+    codeEnvironmentMode,
+    codeWorkspaces,
     timezone: getUserTimezone(),
     clientRequestId,
     recoverySteerId,

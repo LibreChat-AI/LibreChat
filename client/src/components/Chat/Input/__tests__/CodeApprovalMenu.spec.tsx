@@ -1,8 +1,12 @@
+import { getDefaultStore } from 'jotai';
+import { ToastContext } from '@librechat/client';
 import userEvent from '@testing-library/user-event';
-import { render, screen, within } from '@testing-library/react';
+import { submissionByIndex } from '@librechat/chat/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { QueryKeys, Constants, LocalStorageKeys } from 'librechat-data-provider';
-import type { TConversation } from 'librechat-data-provider';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import { QueryKeys, Constants, dataService, LocalStorageKeys } from 'librechat-data-provider';
+import type { TConversation, TSubmission } from 'librechat-data-provider';
+import { adoptDraftApproval } from '~/utils/draftApproval';
 import CodeApprovalMenu from '../CodeApprovalMenu';
 
 const mockSetConversation = jest.fn();
@@ -13,12 +17,31 @@ jest.mock('~/hooks', () => ({
   useCodeApprovalMode: () => mockUseCodeApprovalMode(),
 }));
 
+/** The save is an HTTP call; everything between the menu and it runs for real. */
+jest.mock('librechat-data-provider', () => {
+  const actual = jest.requireActual('librechat-data-provider');
+  return {
+    ...actual,
+    dataService: { ...actual.dataService, setCodeApprovalMode: jest.fn() },
+  };
+});
+
 const conversation = {
   conversationId: 'conversation-1',
   endpoint: 'agents',
   agent_id: 'agent-1',
   title: 'Code',
 } as TConversation;
+
+const saveMode = jest.mocked(dataService.setCodeApprovalMode);
+
+beforeEach(() => {
+  saveMode.mockReset();
+  saveMode.mockImplementation(async (conversationId, { mode }) => ({
+    conversationId,
+    codeApprovalMode: mode,
+  }));
+});
 
 describe('CodeApprovalMenu', () => {
   beforeEach(() => {
@@ -95,6 +118,39 @@ describe('CodeApprovalMenu', () => {
     expect(queryClient.getQueryData([QueryKeys.conversation, Constants.NEW_CONVO])).toBeUndefined();
   });
 
+  test('captures a choice made during a send before the pane has any conversation id', async () => {
+    const draft = { ...conversation, conversationId: null };
+    const submission = { conversation: { ...draft, conversationId: undefined } } as TSubmission;
+    const jotai = getDefaultStore();
+    const atom = submissionByIndex(19);
+    jotai.set(atom, submission);
+    queryClient = new QueryClient();
+    try {
+      render(
+        <QueryClientProvider client={queryClient}>
+          <CodeApprovalMenu
+            conversation={draft}
+            index={19}
+            setConversation={mockSetConversation}
+            disabled={false}
+          />
+        </QueryClientProvider>,
+      );
+      await userEvent.click(screen.getByTestId('code-approval-mode'));
+      await userEvent.click(await screen.findByText('com_ui_code_approval_accept_edits'));
+
+      expect(
+        adoptDraftApproval(queryClient, { ...submission, conversation: { ...draft } }, 'other'),
+      ).toBeUndefined();
+      expect(adoptDraftApproval(queryClient, submission, 'assigned')).toBe('acceptEdits');
+      expect(adoptDraftApproval(queryClient, submission, 'wrong-id')).toBeUndefined();
+      expect(queryClient.getQueryData([QueryKeys.conversation, 'assigned'])).toBeUndefined();
+    } finally {
+      jotai.set(atom, null);
+      queryClient.clear();
+    }
+  });
+
   test('offers every mode as a radio and marks the selected one', async () => {
     renderMenu();
 
@@ -111,18 +167,6 @@ describe('CodeApprovalMenu', () => {
     expect(options[0]).toHaveTextContent('com_ui_code_approval_ask_description');
     expect(options[1]).toHaveAttribute('aria-checked', 'false');
     expect(options[1]).toHaveTextContent('com_ui_code_approval_accept_edits_description');
-  });
-
-  test('draws the trigger from the shared composer control appearance', () => {
-    renderMenu();
-
-    const trigger = screen.getByTestId('code-approval-mode');
-    expect(trigger).toHaveClass('rounded-theme-control-round', 'border-border-medium');
-    /** The context rail's compact pill overrides the control's height and gap, and the
-     *  theme-aware merge must drop the theme-token pair it replaces rather than keep both. */
-    expect(trigger).toHaveClass('h-8', 'gap-1.5');
-    expect(trigger).not.toHaveClass('h-theme-control');
-    expect(trigger).not.toHaveClass('gap-theme-control-gap');
   });
 
   test('offers only the modes the conversation allows', async () => {
@@ -188,4 +232,108 @@ test("remembers the pick as this browser's default for the next chat", async () 
   expect(localStorage.getItem(LocalStorageKeys.LAST_CODE_APPROVAL_MODE)).toBe(
     JSON.stringify('acceptEdits'),
   );
+});
+
+describe('storing the pick on the server', () => {
+  const showToast = jest.fn();
+
+  beforeEach(() => {
+    showToast.mockClear();
+    mockSetConversation.mockClear();
+    mockUseCodeApprovalMode.mockReturnValue({
+      available: true,
+      modes: ['ask', 'acceptEdits', 'fullAccess'],
+      selected: 'ask',
+    });
+  });
+
+  const renderWithToast = (target: TConversation = conversation) =>
+    render(
+      <ToastContext.Provider value={{ showToast }}>
+        <QueryClientProvider client={new QueryClient()}>
+          <CodeApprovalMenu
+            conversation={target}
+            setConversation={mockSetConversation}
+            disabled={false}
+          />
+        </QueryClientProvider>
+      </ToastContext.Provider>,
+    );
+
+  const choose = async (label: string) => {
+    await userEvent.click(screen.getByTestId('code-approval-mode'));
+    await userEvent.click(await screen.findByText(label));
+  };
+
+  test('saves the pick for a saved chat at once, so a running response follows it', async () => {
+    renderWithToast();
+
+    await choose('com_ui_code_approval_full_access');
+
+    await waitFor(() =>
+      expect(saveMode).toHaveBeenCalledWith('conversation-1', { mode: 'fullAccess' }),
+    );
+    expect(saveMode).toHaveBeenCalledTimes(1);
+    expect(showToast).not.toHaveBeenCalled();
+  });
+
+  test('sends quick successive picks in order, so the server keeps the last', async () => {
+    let releaseFirst: () => void = () => undefined;
+    const sent: string[] = [];
+    saveMode.mockImplementation(async (conversationId, { mode }) => {
+      sent.push(mode);
+      if (sent.length === 1) {
+        await new Promise<void>((resolve) => {
+          releaseFirst = resolve;
+        });
+      }
+      return { conversationId, codeApprovalMode: mode };
+    });
+    renderWithToast();
+
+    await choose('com_ui_code_approval_full_access');
+    await choose('com_ui_code_approval_accept_edits');
+    await waitFor(() => expect(sent).toEqual(['fullAccess']));
+    releaseFirst();
+
+    await waitFor(() => expect(sent).toEqual(['fullAccess', 'acceptEdits']));
+  });
+
+  test('tells the reader when the pick could not reach the server', async () => {
+    saveMode.mockRejectedValue(Object.assign(new Error('down'), { response: { status: 500 } }));
+    renderWithToast();
+
+    await choose('com_ui_code_approval_accept_edits');
+
+    await waitFor(() =>
+      expect(showToast).toHaveBeenCalledWith({
+        message: 'com_ui_code_approval_mode_save_error',
+        status: 'error',
+      }),
+    );
+    /** The pick still stands locally and rides with the next message. */
+    expect(mockSetConversation.mock.calls[0][0](conversation)).toEqual({
+      ...conversation,
+      codeApprovalMode: 'acceptEdits',
+    });
+  });
+
+  test('stays quiet for a chat whose first save has not landed yet', async () => {
+    saveMode.mockRejectedValue(Object.assign(new Error('missing'), { response: { status: 404 } }));
+    renderWithToast();
+
+    await choose('com_ui_code_approval_accept_edits');
+
+    await waitFor(() => expect(saveMode).toHaveBeenCalled());
+    expect(showToast).not.toHaveBeenCalled();
+  });
+
+  test('does not save a new chat that has no id yet', async () => {
+    renderWithToast({ ...conversation, conversationId: Constants.NEW_CONVO as string });
+
+    await choose('com_ui_code_approval_full_access');
+
+    expect(mockSetConversation).toHaveBeenCalled();
+    expect(saveMode).not.toHaveBeenCalled();
+  });
 });

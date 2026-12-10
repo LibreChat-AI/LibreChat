@@ -1,4 +1,5 @@
 export * from './agents';
+export * from './archive';
 export * from './audio';
 export * from './code';
 export * from './citations';
@@ -24,6 +25,7 @@ export * from './upload/routing';
 export * from './upload/diagnostics';
 export * from './upload/fallback';
 export * from './rag';
+export * from './embeddingRecovery';
 export * from './rag/context';
 export * from './rag/search';
 export * from './rag/errors';
@@ -33,6 +35,7 @@ export * from './resize';
 export * from './retention';
 export * from './speech';
 export * from './sse';
+export * from './stt';
 export * from './sweep';
 export * from './usage';
 export * from './validation';
@@ -42,3 +45,5 @@ export * from './access';
 
 export { SpreadsheetBusyError } from './upload/errors';
 export { SpreadsheetLimitError } from './documents/workbook';
+export * from './trash';
+export * from './trashAccess';

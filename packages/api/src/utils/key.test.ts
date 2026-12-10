@@ -55,14 +55,14 @@ describe('loadServiceKey', () => {
   });
 
   it('should load from file path', async () => {
-    const filePath = '/path/to/service-key.json';
+    const filePath = path.resolve('path', 'to', 'service-key.json');
     (readFileAsString as jest.Mock).mockResolvedValue({
       content: JSON.stringify(mockServiceKey),
       bytes: JSON.stringify(mockServiceKey).length,
     });
 
     const result = await loadServiceKey(filePath);
-    expect(readFileAsString).toHaveBeenCalledWith(path.resolve(filePath));
+    expect(readFileAsString).toHaveBeenCalledWith(filePath);
     expect(result).toEqual(mockServiceKey);
   });
 
@@ -111,23 +111,6 @@ describe('loadServiceKey', () => {
       ...mockServiceKey,
       private_key: '-----BEGIN PRIVATE KEY-----\\ntest-key\\n-----END PRIVATE KEY-----',
     };
-    const jsonString = JSON.stringify(serviceKeyWithEscapedNewlines);
-
-    const result = await loadServiceKey(jsonString);
-    expect(result).not.toBeNull();
-    expect(result?.private_key).toBe(
-      '-----BEGIN PRIVATE KEY-----\ntest-key\n-----END PRIVATE KEY-----',
-    );
-  });
-
-  it('should handle double-escaped newlines in private key', async () => {
-    // When you have \\n in JavaScript, JSON.stringify converts it to \\\\n
-    // But we want to test the case where the JSON string contains \\n (single backslash + n)
-    const serviceKeyWithEscapedNewlines = {
-      ...mockServiceKey,
-      private_key: '-----BEGIN PRIVATE KEY-----\\ntest-key\\n-----END PRIVATE KEY-----',
-    };
-    // This will create a JSON string where the private_key contains literal \n (backslash-n)
     const jsonString = JSON.stringify(serviceKeyWithEscapedNewlines);
 
     const result = await loadServiceKey(jsonString);

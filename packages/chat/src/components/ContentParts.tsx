@@ -1,7 +1,7 @@
 import { memo, useRef, useMemo, useEffect, useCallback, useContext, Fragment } from 'react';
 import { useStore } from 'jotai';
 import { ContentTypes, imageGenTools } from 'librechat-data-provider';
-import type { TMessageContentParts, TAttachment } from 'librechat-data-provider';
+import type { StoredContentPart, TAttachment } from 'librechat-data-provider';
 import type { NamedExoticComponent, ReactNode, ReactElement } from 'react';
 import type { ReasoningDisclosures, ToolDisclosures } from '../react/parts/disclosure';
 import type { ToolCallStepOwner, ToolCallStepOwners } from '../core/parts/owners';
@@ -11,6 +11,7 @@ import type { ActivityPhaseSegment } from '../core/parts/activityLabels';
 import type { WorkspaceChangeAttachment } from '../core/attachments';
 import type { MCPAppResourceOccurrence } from '../core/apps';
 import type { RenderIdentity } from '../core/parts/identity';
+import type { NestedContentRenderer } from './nested';
 import type { PartWithIndex } from '../core/content';
 import {
   isFileOutput,
@@ -47,10 +48,10 @@ import {
   toolGroupOccurrences,
   groupSequentialToolCalls,
 } from '../core/parts/groups';
+import { attachmentRenderKey, buildAttachmentsByName, buildFilesByName } from '../core/media';
 import { PreviewedToolCallPart, isPreviewedToolCallPart } from './parts/hydration';
 import { mapAttachments, partitionWorkspaceChanges } from '../core/attachments';
 import MemoryArtifacts, { hasMemoryArtifacts } from './parts/MemoryArtifacts';
-import { attachmentRenderKey, buildAttachmentsByName } from '../core/media';
 import { hasParallelLanes, parallelLaneGroups } from '../core/lanes';
 import { getPartKeyIndex, isEmptyTextPart } from '../core/content';
 import { advanceRenderIdentity } from '../core/parts/identity';
@@ -70,6 +71,7 @@ import { MediaContext } from '../react/parts/media';
 import { MessageContext } from '../react/message';
 import ToolCallGroup from './parts/ToolCallGroup';
 import ApprovalProvider from './approval/context';
+import { NestedContentContext } from './nested';
 import { useShared } from '../react/shared';
 import Container from './parts/Container';
 import AgentUpdate from './AgentUpdate';
@@ -109,7 +111,7 @@ const splitWorkspace = (
     : { inlineAttachments: attachments ?? NO_ATTACHMENTS, workspaceChanges: NO_CHANGES };
 
 type PartWithContextProps = {
-  part: TMessageContentParts;
+  part: StoredContentPart;
   idx: number;
   isLastPart: boolean;
   messageId: string;
@@ -167,7 +169,7 @@ const PartWithContext = memo(function PartWithContext({
       ? JSON.stringify([partAgentId(part) ?? '', partToolCallId(part), getPartKeyIndex(part, idx)])
       : undefined;
 
-  const renderPart = (renderedPart: TMessageContentParts) => (
+  const renderPart = (renderedPart: StoredContentPart) => (
     <Part
       part={renderedPart}
       attachments={partAttachments}
@@ -240,7 +242,7 @@ type PhaseCardProps = {
   nested: NestedBodyProps;
   /** Transcript index of a position in the parent body's content. */
   indexAt: (localIndex: number) => number;
-  attachmentsFor: (part: TMessageContentParts) => TAttachment[] | undefined;
+  attachmentsFor: (part: StoredContentPart) => TAttachment[] | undefined;
   /** Whether the body inside holds the message's tail, and with it the cursor. */
   holdsTail: boolean;
   showCursor: boolean;
@@ -410,7 +412,7 @@ const ContentPartsBody = memo(function ContentPartsBody({
     [nestedAttachments],
   );
   const attachmentsForPart = useCallback(
-    (part: TMessageContentParts): TAttachment[] | undefined => {
+    (part: StoredContentPart): TAttachment[] | undefined => {
       const matched = acceptedAttachments(part, attachmentMap, resolvedToolCallStepOwners);
       /** A tool run inside a subagent saves its files under the child tool
        *  call id, which only the subagent call's transcript carries. */
@@ -487,7 +489,7 @@ const ContentPartsBody = memo(function ContentPartsBody({
   const inheritedHiddenFiles = useContext(HiddenAttachmentsContext);
   const sharedRows = useRef<ReadonlyMap<string, FileRow>>(new Map());
   const fileRows = useMemo(() => {
-    const rows = new Map<TMessageContentParts, FileRow>();
+    const rows = new Map<StoredContentPart, FileRow>();
     const ownerByFile = new Map<string, { row: FileRow; index: number }>();
     if (
       nestedActivityPhase ||
@@ -568,7 +570,7 @@ const ContentPartsBody = memo(function ContentPartsBody({
     hiddenFilesRef.current = nextHiddenFiles;
   }
   const hiddenFiles = hiddenFilesRef.current;
-  const renderFiles = (parts: ReadonlyArray<TMessageContentParts | undefined>): ReactElement[] => {
+  const renderFiles = (parts: ReadonlyArray<StoredContentPart | undefined>): ReactElement[] => {
     const rows: ReactElement[] = [];
     for (const part of parts) {
       const row = part == null ? undefined : fileRows.get(part);
@@ -715,10 +717,10 @@ const ContentPartsBody = memo(function ContentPartsBody({
 
   const renderPart = useCallback(
     (
-      part: TMessageContentParts,
+      part: StoredContentPart,
       idx: number,
       isLastPart: boolean,
-      nextInLane?: TMessageContentParts['type'] | null,
+      nextInLane?: StoredContentPart['type'] | null,
     ) => {
       const localIdx = localIndexByAbsolute?.get(idx) ?? idx - contentIndexOffset;
       // A lane tail reports null rather than falling through to another lane's part.
@@ -759,7 +761,7 @@ const ContentPartsBody = memo(function ContentPartsBody({
   );
 
   const renderGroupedPart = useCallback(
-    (part: TMessageContentParts, idx: number, isLastPart: boolean, onToolExpand?: () => void) => {
+    (part: StoredContentPart, idx: number, isLastPart: boolean, onToolExpand?: () => void) => {
       const localIdx = localIndexByAbsolute?.get(idx) ?? idx - contentIndexOffset;
       return (
         <PartWithContext
@@ -1019,7 +1021,7 @@ const ContentPartsBody = memo(function ContentPartsBody({
      *  a run streams and vanish from the compacted final content, so ordinal
      *  keys shift at settle and remount every segment body after them. */
     const segmentKeyIndex = (segment: {
-      content: Array<TMessageContentParts | undefined>;
+      content: Array<StoredContentPart | undefined>;
       contentIndices: number[];
       startIndex: number;
     }): number => {
@@ -1091,7 +1093,7 @@ const ContentPartsBody = memo(function ContentPartsBody({
           : absoluteIndexAt(segment.labelIndex) === lastContentIdx;
       });
     const renderSegment = (
-      segmentContent: Array<TMessageContentParts | undefined>,
+      segmentContent: Array<StoredContentPart | undefined>,
       segmentStartIndex: number,
       segmentIndices: ReadonlyArray<number>,
       key: string,
@@ -1240,6 +1242,7 @@ const ContentPartsBody = memo(function ContentPartsBody({
           isSubmitting={effectiveIsSubmitting}
           renderPart={renderPart}
           renderColumnHeader={slots.renderColumnHeader}
+          useColumnBranch={slots.useColumnBranch}
           renderResumeAttribution={renderResumeAttribution}
           showDecorations={!nestedActivityPhase && !continuation}
           contentIndexOffset={contentIndexOffset}
@@ -1292,6 +1295,15 @@ export const ContentParts: NamedExoticComponent<ContentPartsProps> = memo(functi
   props: ContentPartsProps,
 ) {
   const slots = props.slots ?? NO_SLOTS;
+  /** What a part drawing parts of its own uses when the host names no renderer: this one, with
+   *  the same slots, so a subagent's row draws the way the message around it does. */
+  const nested = useMemo<NestedContentRenderer>(
+    () =>
+      function renderNested(nestedProps) {
+        return <ContentParts {...nestedProps} slots={props.slots} />;
+      },
+    [props.slots],
+  );
   const { renderApp, renderSources, renderWorkspaceChanges } = slots;
   const summarized = renderWorkspaceChanges != null;
   const useAppsEnabled = slots.useAppsEnabled ?? useAppsAllowed;
@@ -1469,7 +1481,7 @@ export const ContentParts: NamedExoticComponent<ContentPartsProps> = memo(functi
       if (end <= start) return;
       // Sparse slices preserve provider/phase indices. App siblings never belong to a fold,
       // parallel column, or tool card that can change parents while the response streams.
-      const slice: Array<TMessageContentParts | undefined> = [];
+      const slice: Array<StoredContentPart | undefined> = [];
       for (let index = start; index < end; index++) {
         const part = props.content?.[index];
         if (part != null) slice[index] = part;
@@ -1536,36 +1548,42 @@ export const ContentParts: NamedExoticComponent<ContentPartsProps> = memo(functi
    *  itself referentially stable there, so a churning array cannot push a new
    *  value at every markdown block in the message. */
   const attachmentsByName = useMemo(() => buildAttachmentsByName(attachments), [attachments]);
-  const media = useMemo(() => ({ attachmentsByName }), [attachmentsByName]);
+  const filesByName = useMemo(() => buildFilesByName(attachments), [attachments]);
+  const media = useMemo(
+    () => ({ attachmentsByName, filesByName }),
+    [attachmentsByName, filesByName],
+  );
   return (
-    <MessageContext.Provider value={messageContext}>
-      <MediaContext.Provider value={media}>
-        <ReasoningDisclosureContext.Provider value={reasoningDisclosures}>
-          <ToolDisclosureContext.Provider value={toolDisclosures}>
-            {!props.edit &&
-              renderSources != null &&
-              hasParallelLanes(props.content, props.laneGroups) && (
-                <SearchContext.Provider value={{ searchResults: props.searchResults }}>
-                  {renderSources({ messageId, conversationId: conversationId || undefined })}
-                </SearchContext.Provider>
-              )}
-            <SubagentAttachmentsContext.Provider value={nestedAttachments}>
-              {appContent ?? (
-                <AppSuppressionContext.Provider key="body-0" value={suppressedAppAttachments}>
-                  <SoleToolContext.Provider value={undefined}>
-                    <ContentPartsBody
-                      {...props}
-                      mediaScope={appRenderScope}
-                      resumeAuthors={props.resumeAuthors ?? resumeAuthors}
-                      toolCallStepOwnersById={owners}
-                    />
-                  </SoleToolContext.Provider>
-                </AppSuppressionContext.Provider>
-              )}
-            </SubagentAttachmentsContext.Provider>
-          </ToolDisclosureContext.Provider>
-        </ReasoningDisclosureContext.Provider>
-      </MediaContext.Provider>
-    </MessageContext.Provider>
+    <NestedContentContext.Provider value={nested}>
+      <MessageContext.Provider value={messageContext}>
+        <MediaContext.Provider value={media}>
+          <ReasoningDisclosureContext.Provider value={reasoningDisclosures}>
+            <ToolDisclosureContext.Provider value={toolDisclosures}>
+              {!props.edit &&
+                renderSources != null &&
+                hasParallelLanes(props.content, props.laneGroups) && (
+                  <SearchContext.Provider value={{ searchResults: props.searchResults }}>
+                    {renderSources({ messageId, conversationId: conversationId || undefined })}
+                  </SearchContext.Provider>
+                )}
+              <SubagentAttachmentsContext.Provider value={nestedAttachments}>
+                {appContent ?? (
+                  <AppSuppressionContext.Provider key="body-0" value={suppressedAppAttachments}>
+                    <SoleToolContext.Provider value={undefined}>
+                      <ContentPartsBody
+                        {...props}
+                        mediaScope={appRenderScope}
+                        resumeAuthors={props.resumeAuthors ?? resumeAuthors}
+                        toolCallStepOwnersById={owners}
+                      />
+                    </SoleToolContext.Provider>
+                  </AppSuppressionContext.Provider>
+                )}
+              </SubagentAttachmentsContext.Provider>
+            </ToolDisclosureContext.Provider>
+          </ReasoningDisclosureContext.Provider>
+        </MediaContext.Provider>
+      </MessageContext.Provider>
+    </NestedContentContext.Provider>
   );
 });

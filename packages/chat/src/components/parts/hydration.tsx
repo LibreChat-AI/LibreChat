@@ -8,6 +8,7 @@ import {
 } from 'librechat-data-provider';
 import type {
   FullToolCall,
+  StoredContentPart,
   TMessageContentParts,
   ToolCallPartResponse,
 } from 'librechat-data-provider';
@@ -17,6 +18,7 @@ import {
   ToolContentRequestContext,
   ToolContentPendingContext,
   ToolContentQueryContext,
+  ToolContentScopeContext,
 } from '../../react/parts/disclosure';
 import { useMessagePartsHost } from '../../react/host';
 
@@ -32,7 +34,7 @@ const useNoToolContent: ToolContentQuery = (_params, config) =>
 export type ToolCallPart = Extract<TMessageContentParts, { type: ContentTypes.TOOL_CALL }>;
 
 /** A tool-call part whose content the server sent as a preview. */
-export function isPreviewedToolCallPart(part: TMessageContentParts): part is ToolCallPart {
+export function isPreviewedToolCallPart(part: StoredContentPart): part is ToolCallPart {
   return (
     part.type === ContentTypes.TOOL_CALL &&
     part.tool_call != null &&
@@ -70,18 +72,22 @@ export function withFullToolCall(part: ToolCallPart, full: FullToolCall): ToolCa
   } as ToolCallPart;
 }
 
+type PreviewProps = {
+  part: ToolCallPart;
+  children: (part: ToolCallPart) => ReactNode;
+};
+
 /**
  * Renders a previewed tool-call part. Nothing loads until the reader opens the card (or its
  * subagent panel); then the stored part is fetched once, cached under its own key, and rendered
  * in place of the preview, with a status line while it loads or if it fails.
  */
-export function PreviewedToolCallPart({
-  part,
-  children,
-}: {
-  part: ToolCallPart;
-  children: (part: TMessageContentParts) => ReactNode;
-}): ReactNode {
+export function PreviewedToolCallPart(props: PreviewProps): ReactNode {
+  const scope = useContext(ToolContentScopeContext);
+  return <Preview key={scope} {...props} />;
+}
+
+function Preview({ part, children }: PreviewProps): ReactNode {
   const localize = useLocalize();
   const { useMessage, useToolCallPart } = useMessagePartsHost();
   const { messageId, conversationId, partIndex } = useMessage();

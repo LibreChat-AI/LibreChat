@@ -5,10 +5,16 @@ const { v4: uuidv4 } = require('uuid');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 
 jest.mock('@librechat/agents', () => ({
+  ...jest.requireActual('@librechat/agents'),
   sleep: jest.fn(),
 }));
 
 jest.mock('@librechat/api', () => ({
+  ...jest.requireActual('../__test-utils__/playground'),
+  handleDeleteMessage: jest.requireActual('@librechat/api').handleDeleteMessage,
+  GenerationJobManager: {
+    getCleanupBlockingJobIdsForConversations: jest.fn().mockResolvedValue([]),
+  },
   prepareToolCallPreviews: jest.fn(() => (messages) => Promise.resolve(messages)),
   createToolCallPartHandler: jest.fn(() => (_req, res) => res.status(404).end()),
   createSubagentAttachmentCallsHandler: jest.fn(() => (_req, res) => res.status(404).end()),
@@ -24,14 +30,16 @@ jest.mock('@librechat/api', () => ({
   countTokens: jest.fn().mockResolvedValue(10),
   sendFeedbackScore: jest.fn().mockResolvedValue(undefined),
   traceIdForMessage: jest.fn((messageId) => `trace-${messageId}`),
-  CHILD_THREAD_READ_ONLY_ERROR: 'Child thread is view-only.',
-  isSubagentThreadWriteBlocked: jest.fn().mockResolvedValue(false),
+  createConversationWriteGuard: jest.requireActual('../../../../packages/api/src/agents/guard')
+    .createConversationWriteGuard,
   requireFeedbackEnabled: (req, res, next) => next(),
 }));
 
 jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 
-jest.mock('~/server/services/Endpoints/agents/subagentThreadStore', () => ({}));
+jest.mock('~/server/services/Endpoints/agents/subagentThreadStore', () => ({
+  isThreadActiveForOwner: jest.fn().mockReturnValue(false),
+}));
 
 jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),
@@ -53,7 +61,11 @@ jest.mock('~/models', () => ({
   saveMessage: jest.fn(),
   getMessages: jest.fn(),
   updateMessage: jest.fn(),
-  deleteMessages: jest.fn(),
+  deleteMessage: jest.fn(),
+  getConvo: jest.fn().mockResolvedValue(null),
+  acquireResourceLock: jest.fn().mockResolvedValue(true),
+  renewResourceLock: jest.fn().mockResolvedValue(true),
+  releaseResourceLock: jest.fn().mockResolvedValue(true),
   getConvosQueried: jest.fn(),
   searchMessages: jest.fn(),
   getMessagesByCursor: jest.fn(),
@@ -179,11 +191,11 @@ describe('deleteMessages – model-level IDOR prevention', () => {
   });
 });
 
-/* ─── Route-level tests: supertest + mocked deleteMessages ─── */
+/* ─── Route-level tests: supertest + mocked deleteMessage ─── */
 
 describe('DELETE /:conversationId/:messageId – route handler', () => {
   let app;
-  const { deleteMessages } = require('~/models');
+  const { deleteMessage } = require('~/models');
 
   const authenticatedUserId = 'user-owner-123';
 
@@ -203,38 +215,87 @@ describe('DELETE /:conversationId/:messageId – route handler', () => {
     jest.clearAllMocks();
   });
 
-  it('should pass user and conversationId in the deleteMessages filter', async () => {
-    deleteMessages.mockResolvedValue({ deletedCount: 1 });
+  it('should pass user and conversationId in the deleteMessage filter', async () => {
+    deleteMessage.mockResolvedValue({ deletedCount: 1 });
 
     await request(app).delete('/api/messages/convo-1/msg-1');
 
-    expect(deleteMessages).toHaveBeenCalledTimes(1);
-    expect(deleteMessages).toHaveBeenCalledWith({
-      messageId: 'msg-1',
-      conversationId: 'convo-1',
-      user: authenticatedUserId,
-    });
+    expect(deleteMessage).toHaveBeenCalledTimes(1);
+    expect(deleteMessage).toHaveBeenCalledWith(
+      {
+        messageId: 'msg-1',
+        conversationId: 'convo-1',
+        user: authenticatedUserId,
+      },
+      expect.any(Function),
+    );
   });
 
   it('should return 204 on successful deletion', async () => {
-    deleteMessages.mockResolvedValue({ deletedCount: 1 });
+    deleteMessage.mockResolvedValue({ deletedCount: 1 });
 
     const response = await request(app).delete('/api/messages/convo-1/msg-owned');
 
     expect(response.status).toBe(204);
-    expect(deleteMessages).toHaveBeenCalledWith({
-      messageId: 'msg-owned',
-      conversationId: 'convo-1',
-      user: authenticatedUserId,
-    });
+    expect(deleteMessage).toHaveBeenCalledWith(
+      {
+        messageId: 'msg-owned',
+        conversationId: 'convo-1',
+        user: authenticatedUserId,
+      },
+      expect.any(Function),
+    );
   });
 
-  it('should return 500 when deleteMessages throws', async () => {
-    deleteMessages.mockRejectedValue(new Error('DB failure'));
+  it('rejects a retired conversation before taking the history lease', async () => {
+    const { getConvo, acquireResourceLock } = require('~/models');
+    getConvo.mockResolvedValueOnce({ endpointType: 'azureAssistants' });
+
+    const response = await request(app).delete('/api/messages/convo-1/msg-owned');
+
+    expect(response.status).toBe(409);
+    expect(response.body.code).toBe('CONVERSATION_ENDPOINT_RETIRED');
+    expect(getConvo).toHaveBeenCalledWith(authenticatedUserId, 'convo-1', { omitMessages: true });
+    expect(acquireResourceLock).not.toHaveBeenCalled();
+    expect(deleteMessage).not.toHaveBeenCalled();
+  });
+
+  it('refuses a running conversation without writing', async () => {
+    const { GenerationJobManager } = require('@librechat/api');
+    GenerationJobManager.getCleanupBlockingJobIdsForConversations.mockResolvedValueOnce(['run']);
+    const response = await request(app).delete('/api/messages/convo-1/msg-owned');
+    expect(response.status).toBe(409);
+    expect(response.body.error).toBe('conversation_busy');
+    expect(deleteMessage).not.toHaveBeenCalled();
+  });
+
+  it('keeps history intact if the active-job lookup fails', async () => {
+    const { GenerationJobManager } = require('@librechat/api');
+    GenerationJobManager.getCleanupBlockingJobIdsForConversations.mockRejectedValueOnce(
+      new Error('internal store detail'),
+    );
+    const response = await request(app).delete('/api/messages/convo-1/msg-owned');
+    expect(response.status).toBe(500);
+    expect(response.body).toEqual({ error: 'Internal server error' });
+    expect(deleteMessage).not.toHaveBeenCalled();
+  });
+
+  it('should return 500 when deleteMessage throws', async () => {
+    deleteMessage.mockRejectedValue(new Error('DB failure'));
 
     const response = await request(app).delete('/api/messages/convo-1/msg-1');
 
     expect(response.status).toBe(500);
     expect(response.body).toEqual({ error: 'Internal server error' });
   });
+
+  it.each(['agent_history_locked', 'assistants_history_locked', 'compaction_history_locked'])(
+    'returns the stable refusal code %s',
+    async (reason) => {
+      deleteMessage.mockResolvedValueOnce(reason);
+      const response = await request(app).delete('/api/messages/convo-1/protected');
+      expect(response.status).toBe(409);
+      expect(response.body.code).toBe(reason);
+    },
+  );
 });

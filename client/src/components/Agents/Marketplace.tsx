@@ -2,12 +2,18 @@ import React, { useEffect, useMemo, useRef } from 'react';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import { useSearchParams, useParams, useNavigate } from 'react-router-dom';
 import type t from 'librechat-data-provider';
-import { useGetEndpointsQuery, useGetAgentCategoriesQuery } from '~/data-provider';
+import {
+  useGetStartupConfig,
+  useGetEndpointsQuery,
+  useGetAgentCategoriesQuery,
+} from '~/data-provider';
 import SortDropdown, { SORT_OPTIONS, DEFAULT_SORT_OPTION } from './SortDropdown';
 import { useDocumentTitle, useHasAccess, useLocalize } from '~/hooks';
 import MarketplaceAdminSettings from './MarketplaceAdminSettings';
+import { marketplacePath } from '~/components/Workspace/paths';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
+import { DEFAULT_APP_TITLE } from '~/utils/documentTitle';
 import { SidePanelGroup } from '~/components/SidePanel';
 import MineFilterToggle from './MineFilterToggle';
 import CategoryTabs from './CategoryTabs';
@@ -34,7 +40,10 @@ const AgentMarketplace: React.FC<AgentMarketplaceProps> = ({ className = '' }) =
   }, [searchParams]);
   const mine: 0 | 1 = searchParams.get('mine') === '1' ? 1 : 0;
 
-  useDocumentTitle(`${localize('com_agents_marketplace')} | LibreChat`);
+  const { data: config } = useGetStartupConfig();
+  useDocumentTitle(
+    `${localize('com_agents_marketplace')} | ${config?.appTitle || DEFAULT_APP_TITLE}`,
+  );
   useGetEndpointsQuery();
   const categoriesQuery = useGetAgentCategoriesQuery({
     staleTime: 1000 * 60 * 15,
@@ -43,8 +52,8 @@ const AgentMarketplace: React.FC<AgentMarketplaceProps> = ({ className = '' }) =
     refetchOnMount: false,
   });
   const hasPromotedCategory = categoriesQuery.data?.some((item) => item.value === 'promoted');
-  /* Turning the filter on from Top Picks navigates to `/agents/all`, because an authored
-     agent is rarely promoted. A restored or shared `/agents?mine=1` carries no path
+  /* Turning the filter on from Top Picks navigates to the `all` category, because an authored
+     agent is rarely promoted. A restored or shared `?mine=1` carries no path
      category, so defaulting it to `promoted` would answer the same intent with the empty
      promoted-and-mine intersection instead of the caller's agents. */
   const defaultCategory = hasPromotedCategory && mine !== 1 ? 'promoted' : 'all';
@@ -55,14 +64,14 @@ const AgentMarketplace: React.FC<AgentMarketplaceProps> = ({ className = '' }) =
       return;
     }
     const params = new URLSearchParams(searchParams);
-    /* Top Picks is a curated set, so the filter that sent the user to `/agents/all` when
+    /* Top Picks is a curated set, so the filter that sent the user to the `all` category when
        they turned it on is released when they choose Top Picks again. Carrying it here
        would resolve straight back to All below and make the tab unselectable. */
     if (value === 'promoted') {
       params.delete('mine');
     }
     navigate({
-      pathname: value === 'promoted' ? '/agents' : `/agents/${encodeURIComponent(value)}`,
+      pathname: marketplacePath(value === 'promoted' ? undefined : value),
       search: params.toString(),
     });
   };
@@ -95,14 +104,14 @@ const AgentMarketplace: React.FC<AgentMarketplaceProps> = ({ className = '' }) =
       params.delete('mine');
     }
     if (checked && activeCategory === 'promoted') {
-      navigate({ pathname: '/agents/all', search: params.toString() });
+      navigate({ pathname: marketplacePath('all'), search: params.toString() });
       return;
     }
     /* Dropping the filter on a path that carries no category would hand the view back to
        Top Picks, which is not what turning a filter off means. Name the category the user
        was already looking at instead. */
     if (!checked && category == null && activeCategory === 'all') {
-      navigate({ pathname: '/agents/all', search: params.toString() });
+      navigate({ pathname: marketplacePath('all'), search: params.toString() });
       return;
     }
     setSearchParams(params);
@@ -138,9 +147,13 @@ const AgentMarketplace: React.FC<AgentMarketplaceProps> = ({ className = '' }) =
             {localize('com_agents_marketplace')}
           </h1>
           <div className="border-border-light shrink-0 border-b">
-            <div className="flex items-center gap-2 p-3">
+            <div className="flex flex-wrap items-center gap-2 p-3">
               {isSmallScreen && <OpenSidebar className="size-9 shrink-0 rounded-lg" />}
-              <SearchBar value={searchQuery} onSearch={handleSearch} className="min-w-0 flex-1" />
+              <SearchBar
+                value={searchQuery}
+                onSearch={handleSearch}
+                className="min-w-[min(100%,10rem)] flex-1"
+              />
               <MarketplaceAdminSettings />
             </div>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 pb-3">
@@ -152,7 +165,7 @@ const AgentMarketplace: React.FC<AgentMarketplaceProps> = ({ className = '' }) =
                   onChange={handleTabChange}
                 />
               </div>
-              <div className="ms-auto flex shrink-0 items-center gap-1.5">
+              <div className="ms-auto flex max-w-full min-w-0 flex-wrap items-center justify-end gap-1.5">
                 <MineFilterToggle checked={mine === 1} onCheckedChange={handleMineChange} />
                 <SortDropdown value={sort} onChange={handleSortChange} />
               </div>
@@ -174,6 +187,7 @@ const AgentMarketplace: React.FC<AgentMarketplaceProps> = ({ className = '' }) =
               scrollElementRef={scrollContainerRef}
               sort={sort}
               mine={mine}
+              onClearSearch={() => handleSearch('')}
             />
           </div>
         </main>

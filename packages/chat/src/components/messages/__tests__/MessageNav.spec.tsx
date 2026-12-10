@@ -26,12 +26,10 @@ let mockRemScale = 1;
 
 jest.mock('@librechat/client', () => ({
   ...jest.requireActual('@librechat/client'),
-  useLocalize:
-    () =>
-    (key: string, opts?: Record<string, string | number>): string =>
-      opts ? `${key}|${JSON.stringify(opts)}` : key,
   useRemScale: () => mockRemScale,
 }));
+
+beforeAll(initEnglish);
 
 if (typeof window.ResizeObserver !== 'function') {
   window.ResizeObserver = class {
@@ -128,6 +126,7 @@ import RealMessageNav, {
 import { createMessagesHost } from '../../../__fixtures__/messagesHost';
 import { MessagesHostProvider } from '../../../react/messages/host';
 import { ChatContext } from '../../../react/chat/context';
+import { initEnglish } from '../../../__fixtures__/i18n';
 
 const host = createMessagesHost({
   useConversationMessages: (conversationId, isStreaming) =>
@@ -324,7 +323,7 @@ describe('MessageNav', () => {
       const { container } = renderNav(messages);
       const nav = container.querySelector('nav');
       expect(nav).not.toBeNull();
-      expect(nav).toHaveAttribute('aria-label', 'com_ui_message_nav');
+      expect(nav).toHaveAttribute('aria-label', 'Message navigation');
 
       const indicators = messageRibs(container);
       expect(indicators).toHaveLength(3);
@@ -412,8 +411,8 @@ describe('MessageNav', () => {
       expect(ribA.querySelector('span')?.className).not.toMatch(/bg-gray-|dark:bg-gray-/);
       expect(ribB.querySelector('span')?.className).not.toMatch(/bg-gray-|dark:bg-gray-/);
 
-      const previous = screen.getByRole('button', { name: 'com_ui_message_nav_previous' });
-      const next = screen.getByRole('button', { name: 'com_ui_message_nav_next' });
+      const previous = screen.getByRole('button', { name: 'Navigate to previous message' });
+      const next = screen.getByRole('button', { name: 'Navigate to next message' });
       expect(previous).toHaveClass('text-text-tertiary', 'high-contrast:opacity-50');
       expect(next).toHaveClass('text-text-tertiary', 'high-contrast:opacity-50');
     });
@@ -563,7 +562,7 @@ describe('MessageNav', () => {
       expect(ids).toEqual(['u1', 'a1', 'steer-s1', 'u2', 'a2']);
 
       const steerRib = container.querySelector('[data-msg-id="steer-s1"]');
-      expect(steerRib?.getAttribute('aria-label')).toMatch(/^com_ui_message_nav_go_to_user\|/);
+      expect(steerRib?.getAttribute('aria-label')).toMatch(/^Go to user message: /);
       expect(steerRib?.getAttribute('aria-label')).toContain('steer mid-run words');
       expect(steerRib?.getAttribute('aria-label')).not.toContain('Danny');
     });
@@ -671,10 +670,10 @@ describe('MessageNav', () => {
       ];
       const { container } = renderNav(messages);
 
-      expect(container.querySelector('nav')).toHaveAttribute('aria-label', 'com_ui_message_nav');
+      expect(container.querySelector('nav')).toHaveAttribute('aria-label', 'Message navigation');
 
-      const prevBtn = container.querySelector('button[aria-label="com_ui_message_nav_previous"]');
-      const nextBtn = container.querySelector('button[aria-label="com_ui_message_nav_next"]');
+      const prevBtn = container.querySelector('button[aria-label="Navigate to previous message"]');
+      const nextBtn = container.querySelector('button[aria-label="Navigate to next message"]');
       expect(prevBtn).not.toBeNull();
       expect(nextBtn).not.toBeNull();
     });
@@ -687,11 +686,9 @@ describe('MessageNav', () => {
       ];
       const { container } = renderNav(messages);
       const [userInd, assistantInd] = messageRibs(container);
-      expect(userInd.getAttribute('aria-label')).toMatch(/^com_ui_message_nav_go_to_user\|/);
+      expect(userInd.getAttribute('aria-label')).toMatch(/^Go to user message: /);
       expect(userInd.getAttribute('aria-label')).toContain('hi there');
-      expect(assistantInd.getAttribute('aria-label')).toMatch(
-        /^com_ui_message_nav_go_to_assistant\|/,
-      );
+      expect(assistantInd.getAttribute('aria-label')).toMatch(/^Go to assistant message: /);
     });
 
     it('sets aria-current on the entry the viewport has reached', () => {
@@ -839,7 +836,7 @@ describe('MessageNav', () => {
       });
 
       const prev = container.querySelector(
-        'button[aria-label="com_ui_message_nav_previous"]',
+        'button[aria-label="Navigate to previous message"]',
       ) as HTMLButtonElement;
       expect(prev.disabled).toBe(true);
       /** A theme that paints disabled controls draws it in the disabled ink at full opacity. */
@@ -869,10 +866,10 @@ describe('MessageNav', () => {
       });
 
       const prev = container.querySelector(
-        'button[aria-label="com_ui_message_nav_previous"]',
+        'button[aria-label="Navigate to previous message"]',
       ) as HTMLButtonElement;
       const next = container.querySelector(
-        'button[aria-label="com_ui_message_nav_next"]',
+        'button[aria-label="Navigate to next message"]',
       ) as HTMLButtonElement;
 
       expect(prev.disabled).toBe(true);
@@ -1848,9 +1845,9 @@ describe('MessageNav', () => {
       const ribs = container.querySelectorAll('[data-msg-id]');
       expect(ribs).toHaveLength(5);
       expect(ribs[0].getAttribute('data-msg-id')).toBe('messages-start');
-      expect(ribs[0].getAttribute('aria-label')).toBe('com_ui_scroll_to_top');
+      expect(ribs[0].getAttribute('aria-label')).toBe('Scroll to top');
       expect(ribs[4].getAttribute('data-msg-id')).toBe('messages-end');
-      expect(ribs[4].getAttribute('aria-label')).toBe('com_ui_scroll_to_bottom');
+      expect(ribs[4].getAttribute('aria-label')).toBe('Scroll to bottom');
     });
 
     it('pins the terminus outside the scrolling column, between it and the next chevron', () => {
@@ -1864,7 +1861,7 @@ describe('MessageNav', () => {
       const kids = Array.from(nav.children);
       const endIndex = kids.findIndex((k) => k.querySelector('[data-msg-id="messages-end"]'));
       const nextIndex = kids.findIndex(
-        (k) => k.getAttribute('aria-label') === 'com_ui_message_nav_next',
+        (k) => k.getAttribute('aria-label') === 'Navigate to next message',
       );
       expect(endIndex).toBe(kids.indexOf(column) + 1);
       expect(nextIndex).toBe(endIndex + 1);
@@ -1930,39 +1927,241 @@ describe('MessageNav', () => {
       restoreLayout();
     });
 
-    it.each([0.5, 1.5])('keeps magnified ribs inside their rows at scale %s', (scale) => {
-      mockRemScale = scale;
-      const messages = Array.from({ length: 6 }, (_, i) =>
+    const parseScale = (transform: string): [number, number] => {
+      const match = /scale\(([^,]+),\s*([^)]+)\)/.exec(transform);
+      return match ? [parseFloat(match[1]), parseFloat(match[2])] : [1, 1];
+    };
+
+    it.each([0.5, 1.5])(
+      'magnifies ribs via transform without mutating layout size at scale %s',
+      (scale) => {
+        mockRemScale = scale;
+        const messages = Array.from({ length: 6 }, (_, i) =>
+          buildMessage({ messageId: `m-${i}`, text: `message ${i}` }),
+        );
+        const restoreLayout = stubRibLayout(
+          messages.map((message) => message.messageId),
+          12 * scale,
+          6 * scale,
+        );
+        const { container } = renderNavWithEnd(messages);
+        const column = getColumn(container);
+        column.getBoundingClientRect = () =>
+          ({ top: 0, bottom: 72 * scale, height: 72 * scale, left: 0, right: 0 }) as DOMRect;
+        const row = messageRibs(container)[3];
+        const line = row.querySelector('span') as HTMLElement;
+        const pixels = (length: string) =>
+          parseFloat(length) * (length.endsWith('rem') ? 16 * scale : 1);
+        const restingWidth = line.style.width;
+        const restingHeight = line.style.height;
+        const restingHeightPx = pixels(restingHeight);
+
+        expect(line).toHaveClass('origin-right', 'dir-rtl:origin-left');
+        expect(line.className).not.toContain('will-change');
+
+        act(() => {
+          fireEvent.pointerMove(column, { pointerId: 1, clientY: 39 * scale });
+          jest.advanceTimersByTime(80);
+        });
+
+        expect(line.style.width).toBe(restingWidth);
+        expect(line.style.height).toBe(restingHeight);
+        const [sx, sy] = parseScale(line.style.transform);
+        expect(sx).toBeGreaterThan(1);
+        expect(restingHeightPx * sy).toBeGreaterThan(restingHeightPx);
+        expect(restingHeightPx * sy).toBeLessThanOrEqual(pixels(row.style.height));
+
+        act(() => {
+          fireEvent.pointerLeave(column, { pointerId: 1 });
+        });
+        expect(line.style.width).toBe(restingWidth);
+        expect(line.style.height).toBe(restingHeight);
+        expect(line.style.transform).toBe('');
+        expect(line.style.transition).toBe('transform 140ms ease-out');
+
+        act(() => {
+          jest.advanceTimersByTime(200);
+        });
+        expect(line.style.transition).toBe('');
+        restoreLayout();
+      },
+    );
+
+    it('updates only ribs inside the influence radius and handles rapid leave/re-entry', () => {
+      const messages = Array.from({ length: 30 }, (_, i) =>
         buildMessage({ messageId: `m-${i}`, text: `message ${i}` }),
       );
-      const restoreLayout = stubRibLayout(
-        messages.map((message) => message.messageId),
-        12 * scale,
-        6 * scale,
-      );
+      const restoreLayout = stubRibLayout(messages.map((message) => message.messageId));
       const { container } = renderNavWithEnd(messages);
       const column = getColumn(container);
       column.getBoundingClientRect = () =>
-        ({ top: 0, bottom: 72 * scale, height: 72 * scale, left: 0, right: 0 }) as DOMRect;
-      const row = messageRibs(container)[3];
-      const line = row.querySelector('span') as HTMLElement;
-      const pixels = (length: string) =>
-        parseFloat(length) * (length.endsWith('rem') ? 16 * scale : 1);
-      const restingHeight = pixels(line.style.height);
+        ({ top: 0, bottom: 360, height: 360, left: 0, right: 0 }) as DOMRect;
+      const ribs = messageRibs(container);
+      const spans = ribs.map((rib) => rib.querySelector('span') as HTMLElement);
+      const restingSizes = spans.map((span) => [span.style.width, span.style.height]);
 
+      /** Hover near rib 15 (center = 183): ribs far away must remain completely untouched. */
       act(() => {
-        fireEvent.pointerMove(column, { pointerId: 1, clientY: 39 * scale });
-        jest.advanceTimersByTime(80);
+        fireEvent.pointerMove(column, { pointerId: 1, clientY: 183 });
+        jest.advanceTimersByTime(32);
       });
 
-      expect(pixels(line.style.height)).toBeGreaterThan(restingHeight);
-      expect(pixels(line.style.height)).toBeLessThanOrEqual(pixels(row.style.height));
+      const magnifiedIndices = spans
+        .map((span, idx) => (span.style.transform !== '' ? idx : -1))
+        .filter((idx) => idx >= 0);
+      expect(magnifiedIndices.length).toBeGreaterThan(0);
+      expect(magnifiedIndices.length).toBeLessThan(12);
+      expect(spans[0].style.transform).toBe('');
+      expect(spans[0].style.transition).toBe('');
+      expect(spans[29].style.transform).toBe('');
+      expect(spans[29].style.transition).toBe('');
+      spans.forEach((span, idx) => {
+        expect([span.style.width, span.style.height]).toEqual(restingSizes[idx]);
+      });
 
+      /** Leave starts a transform-only transition on the previously magnified ribs only. */
       act(() => {
         fireEvent.pointerLeave(column, { pointerId: 1 });
       });
-      expect(pixels(line.style.height)).toBe(restingHeight);
+      expect(spans[15].style.transition).toBe('transform 140ms ease-out');
+      expect(spans[15].style.transform).toBe('');
+      expect(spans[0].style.transition).toBe('');
+
+      /** Re-enter mid-leave (40ms later) at rib 15: cancels the leave transition cleanly. */
+      act(() => {
+        jest.advanceTimersByTime(40);
+        fireEvent.pointerMove(column, { pointerId: 1, clientY: 183 });
+        jest.advanceTimersByTime(20);
+      });
+      expect(spans[15].style.transition).toBe('');
+      expect(parseScale(spans[15].style.transform)[0]).toBeGreaterThan(1);
+
+      /** Wait past the prior leave timer: active magnification must survive untouched. */
+      act(() => {
+        jest.advanceTimersByTime(200);
+      });
+      expect(spans[15].style.transition).toBe('');
+      expect(parseScale(spans[15].style.transform)[0]).toBeGreaterThan(1);
+
+      /** Moving to rib 4 clears rib 15 without leaving stale inline transition styles behind. */
+      act(() => {
+        fireEvent.pointerMove(column, { pointerId: 1, clientY: 51 });
+        jest.advanceTimersByTime(32);
+      });
+      expect(spans[15].style.transform).toBe('');
+      expect(spans[15].style.transition).toBe('');
+      expect(parseScale(spans[4].style.transform)[0]).toBeGreaterThan(1);
+
+      act(() => {
+        fireEvent.pointerLeave(column, { pointerId: 1 });
+        jest.advanceTimersByTime(200);
+      });
+      expect(
+        spans.every((span) => span.style.transform === '' && span.style.transition === ''),
+      ).toBe(true);
       restoreLayout();
+    });
+
+    it('recalculates scale ratios when currentId changes under an active pointer', () => {
+      const messages = Array.from({ length: 6 }, (_, i) =>
+        buildMessage({ messageId: `m-${i}`, text: `message ${i}` }),
+      );
+      const restoreLayout = stubRibLayout(messages.map((message) => message.messageId));
+      const { container, scrollable } = renderNavWithEnd(messages);
+      const column = getColumn(container);
+      column.getBoundingClientRect = () =>
+        ({ top: 0, bottom: 72, height: 72, left: 0, right: 0 }) as DOMRect;
+      const targetSpan = messageRibs(container)[3].querySelector('span') as HTMLElement;
+
+      /** Hover m-3 while m-0 is current (baseW=12 -> sx=39/12=3.25). */
+      act(() => {
+        fireEvent.pointerMove(column, { pointerId: 1, clientY: 39 });
+        jest.advanceTimersByTime(32);
+      });
+      expect(parseScale(targetSpan.style.transform)[0]).toBeCloseTo(39 / 12, 2);
+
+      /** Scroll to m-3 so m-3 becomes current (baseW grows 12 -> 21): sx must tighten to 39/21. */
+      (scrollable as HTMLElement).scrollTop = 750;
+      act(() => {
+        fireEvent.scroll(scrollable);
+        jest.advanceTimersByTime(32);
+      });
+      expect(parseFloat(targetSpan.style.width) * 16).toBeCloseTo(21, 1);
+      expect(parseScale(targetSpan.style.transform)[0]).toBeCloseTo(39 / 21, 2);
+      restoreLayout();
+    });
+
+    it('skips rib scaling, clears active transforms, and jumps immediately under reduced motion', () => {
+      const originalMatchMedia = window.matchMedia;
+      let matches = false;
+      const listeners = new Set<() => void>();
+      window.matchMedia = ((query: string) => ({
+        get matches() {
+          return query.includes('prefers-reduced-motion') ? matches : false;
+        },
+        media: query,
+        onchange: null,
+        addEventListener: (_: string, cb: () => void) => listeners.add(cb),
+        removeEventListener: (_: string, cb: () => void) => listeners.delete(cb),
+        addListener: (cb: () => void) => listeners.add(cb),
+        removeListener: (cb: () => void) => listeners.delete(cb),
+        dispatchEvent: () => false,
+      })) as unknown as typeof window.matchMedia;
+
+      try {
+        const messages = Array.from({ length: 6 }, (_, i) =>
+          buildMessage({ messageId: `m-${i}`, text: `message ${i}` }),
+        );
+        const restoreLayout = stubRibLayout(messages.map((message) => message.messageId));
+        const { container, scrollable } = renderNavWithEnd(messages);
+        const column = getColumn(container);
+        column.getBoundingClientRect = () =>
+          ({ top: 0, bottom: 72, height: 72, left: 0, right: 0 }) as DOMRect;
+        const rib = messageRibs(container)[3];
+        const span = rib.querySelector('span') as HTMLElement;
+
+        /** Magnify first, then toggle reduced motion ON mid-hover: transform clears immediately. */
+        act(() => {
+          fireEvent.pointerMove(column, { pointerId: 1, clientY: 39 });
+          jest.advanceTimersByTime(32);
+        });
+        expect(span.style.transform).not.toBe('');
+
+        matches = true;
+        act(() => {
+          listeners.forEach((cb) => cb());
+        });
+        expect(span.style.transform).toBe('');
+        expect(span.style.transition).toBe('');
+
+        /** Hovering under reduced motion shows preview without scaling ribs. */
+        act(() => {
+          fireEvent.pointerMove(column, { pointerId: 1, clientY: 27 });
+          jest.advanceTimersByTime(80);
+        });
+        expect(span.style.transform).toBe('');
+        expect(document.body.querySelector('[role="tooltip"]')).toHaveTextContent('message 2');
+
+        /** Clicking a rib or scroll-to-top jumps immediately without scheduling a scroll rAF. */
+        const rafSpy = jest.spyOn(window, 'requestAnimationFrame');
+        const scrollToSpy = jest.fn();
+        (scrollable as HTMLElement).scrollTo = scrollToSpy;
+        act(() => {
+          fireEvent.click(rib);
+        });
+        expect(rafSpy).not.toHaveBeenCalled();
+
+        const origin = container.querySelector('[data-msg-id="messages-start"]') as HTMLElement;
+        act(() => {
+          fireEvent.click(origin);
+        });
+        expect(scrollToSpy).toHaveBeenCalledWith({ top: 0, behavior: 'auto' });
+
+        rafSpy.mockRestore();
+        restoreLayout();
+      } finally {
+        window.matchMedia = originalMatchMedia;
+      }
     });
 
     it('peaks the fisheye and preview on the rib under the pointer', () => {
@@ -2030,7 +2229,7 @@ describe('MessageNav', () => {
       const kids = Array.from(nav.children);
       const originIndex = kids.findIndex((k) => k.querySelector('[data-msg-id="messages-start"]'));
       const prevIndex = kids.findIndex(
-        (k) => k.getAttribute('aria-label') === 'com_ui_message_nav_previous',
+        (k) => k.getAttribute('aria-label') === 'Navigate to previous message',
       );
       expect(originIndex).toBe(prevIndex + 1);
       expect(originIndex).toBe(kids.indexOf(column) - 1);
@@ -2052,9 +2251,7 @@ describe('MessageNav', () => {
         fireEvent.pointerEnter(wrapper, { pointerId: 1, clientY: 5 });
         jest.advanceTimersByTime(80);
       });
-      expect(document.body.querySelector('[role="tooltip"]')).toHaveTextContent(
-        'com_ui_scroll_to_top',
-      );
+      expect(document.body.querySelector('[role="tooltip"]')).toHaveTextContent('Scroll to top');
     });
 
     it('leaves the origin out of the current mark, so only one entry is current', () => {
@@ -2095,9 +2292,7 @@ describe('MessageNav', () => {
         fireEvent.pointerEnter(wrapper, { pointerId: 1, clientY: 5 });
         jest.advanceTimersByTime(80);
       });
-      expect(document.body.querySelector('[role="tooltip"]')).toHaveTextContent(
-        'com_ui_scroll_to_bottom',
-      );
+      expect(document.body.querySelector('[role="tooltip"]')).toHaveTextContent('Scroll to bottom');
 
       act(() => {
         fireEvent.pointerLeave(wrapper, { pointerId: 1 });
@@ -2113,9 +2308,7 @@ describe('MessageNav', () => {
         endRib.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
         jest.advanceTimersByTime(80);
       });
-      expect(document.body.querySelector('[role="tooltip"]')).toHaveTextContent(
-        'com_ui_scroll_to_bottom',
-      );
+      expect(document.body.querySelector('[role="tooltip"]')).toHaveTextContent('Scroll to bottom');
 
       act(() => {
         endRib.dispatchEvent(
@@ -2164,10 +2357,10 @@ describe('MessageNav', () => {
       });
 
       const prev = container.querySelector(
-        'button[aria-label="com_ui_message_nav_previous"]',
+        'button[aria-label="Navigate to previous message"]',
       ) as HTMLButtonElement;
       const next = container.querySelector(
-        'button[aria-label="com_ui_message_nav_next"]',
+        'button[aria-label="Navigate to next message"]',
       ) as HTMLButtonElement;
 
       expect(next.disabled).toBe(true);
@@ -2256,9 +2449,7 @@ describe('MessageNav', () => {
       mockUseMessagesSubmission.mockReturnValue({ isSubmitting: true });
       const { container } = renderNav(streamingMessages());
       const pending = container.querySelector('[data-msg-id="d"]') as HTMLElement;
-      expect(pending.getAttribute('aria-label')).toBe(
-        'com_ui_message_nav_go_to_assistant|{"0":"com_ui_generating"}',
-      );
+      expect(pending.getAttribute('aria-label')).toBe('Go to assistant message: Generating...');
     });
 
     it('never opens an empty preview beside a rib with no text yet', () => {
@@ -2276,7 +2467,7 @@ describe('MessageNav', () => {
 
       const tip = document.body.querySelector('[role="tooltip"]');
       expect(tip).not.toBeNull();
-      expect(tip).toHaveTextContent('com_ui_generating');
+      expect(tip).toHaveTextContent('Generating...');
       restoreLayout();
     });
 
@@ -2287,9 +2478,7 @@ describe('MessageNav', () => {
       mockUseMessagesSubmission.mockReturnValue({ isSubmitting: false });
       const { container } = renderNav(streamingMessages());
       const settled = container.querySelector('[data-msg-id="d"]') as HTMLElement;
-      expect(settled.getAttribute('aria-label')).toBe(
-        'com_ui_message_nav_go_to_assistant|{"0":"com_ui_message_nav_no_preview"}',
-      );
+      expect(settled.getAttribute('aria-label')).toBe('Go to assistant message: No preview');
     });
 
     it('only the tail of a live submission is pending, never an earlier gap', () => {
@@ -2302,10 +2491,10 @@ describe('MessageNav', () => {
         buildMessage({ messageId: 'd', text: '', content: [] }),
       ]);
       expect(container.querySelector('[data-msg-id="b"]')?.getAttribute('aria-label')).toContain(
-        'com_ui_message_nav_no_preview',
+        'No preview',
       );
       expect(container.querySelector('[data-msg-id="d"]')?.getAttribute('aria-label')).toContain(
-        'com_ui_generating',
+        'Generating...',
       );
     });
 
@@ -2342,8 +2531,8 @@ describe('MessageNav', () => {
         buildMessage({ messageId: 'c', text: '', content: [], isCreatedByUser: true }),
       ]);
       const last = container.querySelector('[data-msg-id="c"]');
-      expect(last?.getAttribute('aria-label')).toContain('com_ui_message_nav_no_preview');
-      expect(last?.getAttribute('aria-label')).not.toContain('com_ui_generating');
+      expect(last?.getAttribute('aria-label')).toContain('No preview');
+      expect(last?.getAttribute('aria-label')).not.toContain('Generating...');
     });
 
     it('reads the rendered row when the message itself carries no text part', () => {

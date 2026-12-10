@@ -268,6 +268,53 @@ describe('buildFireClientRequestId', () => {
 });
 
 describe('fireSchedule', () => {
+  const roots = [{ environmentId: 'worker', workspaceId: 'notes' }];
+
+  it('refuses a freshly leased paused schedule with roots before any run work', async () => {
+    const { methods } = makeMethods();
+    const getUserContext = jest.fn(async () => OWNER);
+    const deps = makeDeps(methods, { getUserContext });
+    const schedule = makeSchedule({ enabled: false, codeWorkspaces: roots });
+    await expect(fireSchedule(deps, schedule, LIMITS, dueAt(), { manual: true })).resolves.toEqual({
+      fired: false,
+      skipped: 'workspace_enable_required',
+    });
+    expect(methods.releaseLease).toHaveBeenCalledWith(schedule.id, schedule.claimToken);
+    expect(getUserContext).not.toHaveBeenCalled();
+    expect(deps.enqueueTrigger).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    'keeps the enabled fence for manual runs only if rooted (%s)',
+    async (rooted) => {
+      const { methods } = makeMethods();
+      const deps = makeDeps(methods);
+      const schedule = makeSchedule({
+        enabled: rooted,
+        configRevision: 4,
+        ...(rooted && { codeWorkspaces: roots }),
+      });
+      await expect(
+        fireSchedule(deps, schedule, LIMITS, dueAt(), { manual: true }),
+      ).resolves.toMatchObject({ fired: true });
+      expect(methods.revalidateClaim).toHaveBeenLastCalledWith(
+        schedule.id,
+        schedule.claimToken,
+        rooted,
+      );
+      const envelope = jest.mocked(deps.enqueueTrigger).mock.calls[0][0];
+      expect(envelope).toMatchObject({
+        run: {
+          metadata: {
+            manual: true,
+            configRevision: 4,
+            ...(rooted && { workspaceDefaults: true }),
+          },
+        },
+      });
+    },
+  );
+
   it('preserves a claimed occurrence when the deployment switch turns off', async () => {
     const { methods } = makeMethods();
     const getLimits = jest.fn(async () => ({ ...LIMITS, enabled: false }));
@@ -448,6 +495,28 @@ describe('fireSchedule', () => {
         files: [{ file_id: 'file-1' }],
         metadata: { manual: false, configRevision: 7 },
       },
+    });
+  });
+
+  it('fills the prompt’s placeholders for the occurrence before sending it', async () => {
+    const { methods } = makeMethods();
+    const enqueueTrigger = jest.fn<
+      ReturnType<ScheduleEngineDeps['enqueueTrigger']>,
+      Parameters<ScheduleEngineDeps['enqueueTrigger']>
+    >(async () => undefined);
+    const occurrence = dueAt();
+    await fireSchedule(
+      makeDeps(methods, { enqueueTrigger }),
+      makeSchedule({ prompt: 'Digest {{weekday}} {{ticket}}' } as never),
+      LIMITS,
+      occurrence,
+    );
+    const weekday = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/New_York',
+      weekday: 'long',
+    }).format(occurrence);
+    expect(enqueueTrigger.mock.calls[0][0]).toMatchObject({
+      input: `Digest ${weekday} {{ticket}}`,
     });
   });
 
@@ -1276,4 +1345,16 @@ it('does not enqueue when Run Now is cancelled during final claim validation', a
   expect(methods.deleteScheduleRun).toHaveBeenCalled();
   expect(deps.enqueueTrigger).not.toHaveBeenCalled();
   expect(methods.recordRunOutcome).not.toHaveBeenCalled();
+});
+
+it('never reserves or dispatches a new chat for a stored fixed target', async () => {
+  const { methods } = makeMethods();
+  const deps = makeDeps(methods);
+  const schedule = makeSchedule({ target: 'fixed', targetConversationId: 'fixed-conversation' });
+  await expect(fireSchedule(deps, schedule, { ...LIMITS, fixed: true }, dueAt())).resolves.toEqual({
+    fired: false,
+    error: 'Fixed schedule dispatch is unavailable',
+  });
+  expect(methods.reserveStartedRun).not.toHaveBeenCalled();
+  expect(deps.enqueueTrigger).not.toHaveBeenCalled();
 });

@@ -16,6 +16,7 @@ jest.mock('~/hooks/AuthContext', () => ({
 
 jest.mock('react-router-dom', () => ({
   useParams: () => ({ conversationId: 'child-thread' }),
+  useSearchParams: () => [new URLSearchParams()],
 }));
 
 jest.mock('recoil', () => ({
@@ -87,6 +88,7 @@ jest.mock('~/data-provider', () => ({
 }));
 
 jest.mock('../Input/ConversationStarters', () => () => null);
+jest.mock('../Watching', () => ({ __esModule: true, default: () => null }));
 jest.mock('../Presentation', () => ({ children }: { children: React.ReactNode }) => (
   <>{children}</>
 ));

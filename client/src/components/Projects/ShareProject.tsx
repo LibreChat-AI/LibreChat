@@ -34,12 +34,12 @@ export default function ShareProject({ project }: ShareProjectProps) {
         render={
           <Button
             type="button"
-            variant="outline"
+            variant="ghost"
             size="icon"
             className="shrink-0"
             aria-label={localize('com_ui_share_project')}
           >
-            <Share2Icon className="size-5" aria-hidden="true" />
+            <Share2Icon className="size-4" aria-hidden="true" />
           </Button>
         }
       />

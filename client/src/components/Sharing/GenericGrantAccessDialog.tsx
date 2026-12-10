@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Link, CopyCheck } from 'lucide';
 import { Share2Icon, Users, UserCheck, AlertCircle } from 'lucide-react';
-import { AccessRoleIds, ResourceType, SystemRoles } from 'librechat-data-provider';
+import { AccessRoleIds, PrincipalType, ResourceType, SystemRoles } from 'librechat-data-provider';
 import {
   Alert,
   Label,
@@ -20,22 +20,29 @@ import {
   useToastContext,
 } from '@librechat/client';
 import type { TPrincipal } from 'librechat-data-provider';
+import type { TranslationKeys } from '~/hooks';
 import {
-  usePeoplePickerPermissions,
   useResourcePermissionState,
   useCopyToClipboard,
-  useCanSharePublic,
   useAuthContext,
+  useShareScopes,
   useLocalize,
 } from '~/hooks';
 import { computeShareChanges, dedupeNewShares, principalKey } from './shareChanges';
 import UnifiedPeopleSearch from './PeoplePicker/UnifiedPeopleSearch';
-import PeoplePickerAdminSettings from './PeoplePickerAdminSettings';
 import PublicSharingToggle from './PublicSharingToggle';
 import { SelectedPrincipalsList } from './PeoplePicker';
 import { MenuContainerContext } from './container';
 import { permissionErrorKey } from './errors';
 import { cn } from '~/utils';
+
+const adminNames: Partial<Record<ResourceType, TranslationKeys>> = {
+  [ResourceType.AGENT]: 'com_ui_share_admin_agents',
+  [ResourceType.REMOTE_AGENT]: 'com_ui_share_admin_agents',
+  [ResourceType.PROMPTGROUP]: 'com_ui_share_admin_prompts',
+  [ResourceType.MCPSERVER]: 'com_ui_share_admin_mcp',
+  [ResourceType.SKILL]: 'com_ui_share_admin_skills',
+};
 
 export default function GenericGrantAccessDialog({
   resourceName,
@@ -45,7 +52,12 @@ export default function GenericGrantAccessDialog({
   onGrantAccess,
   disabled = false,
   buttonClassName,
+  compact = false,
+  canSharePublic: sharePublic,
   children,
+  open,
+  onOpenChange,
+  triggerRef,
 }: {
   resourceDbId?: string | null;
   resourceId?: string | null;
@@ -54,23 +66,49 @@ export default function GenericGrantAccessDialog({
   onGrantAccess?: (shares: TPrincipal[], isPublic: boolean, publicRole?: AccessRoleIds) => void;
   disabled?: boolean;
   buttonClassName?: string;
+  /** Draws the trigger as one of a bar's quiet icon actions, keeping its count. */
+  compact?: boolean;
+  /**
+   * Lets the caller share with everyone where no role permission says so: a resource whose
+   * sharing is held by a system capability (an event connection, by `manage:events`).
+   */
+  canSharePublic?: boolean;
   children?: React.ReactNode;
+  /** Opens the dialog from elsewhere, such as a menu item, instead of its own trigger. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  /** Where focus returns when a controlled dialog closes. */
+  triggerRef?: React.RefObject<HTMLElement | null>;
 }) {
   const localize = useLocalize();
   const { user } = useAuthContext();
   const { showToast } = useToastContext();
   const [isCopying, setIsCopying] = useState(false);
-  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const controlled = open !== undefined;
+  const isModalOpen = controlled ? open : uncontrolledOpen;
   const [menuContainer, setMenuContainer] = useState<HTMLElement | null>(null);
   const peopleSectionId = React.useId();
   const ownerErrorId = React.useId();
-  const canSharePublic = useCanSharePublic(resourceType);
+  const scopes = useShareScopes(resourceType);
+  const canSharePublic = scopes.everyone || sharePublic === true;
   const canEditAgentInsights =
     resourceType === ResourceType.AGENT && user?.role === SystemRoles.ADMIN;
-  const { hasPeoplePickerAccess, peoplePickerTypeFilter } = usePeoplePickerPermissions();
-  const canManagePrincipals = hasPeoplePickerAccess || canEditAgentInsights;
+  /** Agent admins keep every principal type whatever their role's sharing scopes say. */
+  const canGrant = canEditAgentInsights ? undefined : scopes.canGrant;
+  const typeFilter = canEditAgentInsights ? null : scopes.filter;
+  const canManagePrincipals = canEditAgentInsights || scopes.types.length > 0;
+  /** Sharing with specific people is off but sharing with everyone is on: say so instead of a dead picker. */
+  const peopleUnavailable = scopes.scoped && !canManagePrincipals;
+  const peopleOff = scopes.scoped && !canEditAgentInsights && !scopes.canGrant(PrincipalType.USER);
+  const groupsOff =
+    scopes.scoped &&
+    !canEditAgentInsights &&
+    !scopes.canGrant(PrincipalType.GROUP) &&
+    !scopes.canGrant(PrincipalType.ROLE);
+  const adminName = localize(adminNames[resourceType] ?? 'com_ui_share_admin_agents');
 
-  /** User can use the dialog if they can manage principals or share publicly. */
+  /** Nothing grantable at all keeps the dialog closed, as before: it would have nothing to do. */
   const canUseShareDialog = canManagePrincipals || canSharePublic;
 
   const {
@@ -238,11 +276,15 @@ export default function GenericGrantAccessDialog({
     setHasChanges(false);
   };
 
-  const handleModalOpenChange = (open: boolean) => {
-    if (!open) {
+  const handleModalOpenChange = (next: boolean) => {
+    if (!next) {
       resetDraft();
     }
-    setIsModalOpen(open);
+    if (controlled) {
+      onOpenChange?.(next);
+      return;
+    }
+    setUncontrolledOpen(next);
   };
 
   // Validation and calculated values
@@ -288,9 +330,22 @@ export default function GenericGrantAccessDialog({
     );
   }
 
-  const TriggerComponent = children ? (
-    children
-  ) : (
+  const compactTrigger = (
+    <Button
+      size="sm"
+      variant="ghost"
+      aria-label={localize('com_ui_share_var', {
+        0: config?.getShareMessage(resourceName),
+      })}
+      type="button"
+      disabled={disabled}
+    >
+      <Share2Icon className="size-4" aria-hidden="true" />
+      {totalCurrentShares > 0 && <span className="tabular-nums">{totalCurrentShares}</span>}
+    </Button>
+  );
+
+  const defaultTrigger = (
     <Button
       size="sm"
       variant="outline"
@@ -313,25 +368,54 @@ export default function GenericGrantAccessDialog({
       </div>
     </Button>
   );
+  let TriggerComponent: React.ReactNode = defaultTrigger;
+  if (children) {
+    TriggerComponent = children;
+  } else if (compact) {
+    TriggerComponent = compactTrigger;
+  }
+
+  const shareTitle = localize('com_ui_share_var', {
+    0: config?.getShareMessage(resourceName),
+  });
 
   const dialog = (
-    <OGDialog open={isModalOpen} onOpenChange={handleModalOpenChange} modal>
-      <OGDialogTrigger asChild>{TriggerComponent}</OGDialogTrigger>
+    <OGDialog open={isModalOpen} onOpenChange={handleModalOpenChange} triggerRef={triggerRef} modal>
+      {!controlled && <OGDialogTrigger asChild>{TriggerComponent}</OGDialogTrigger>}
       <OGDialogContent
         ref={setMenuContainer}
         className="flex max-h-[90dvh] w-11/12 max-w-5xl flex-col gap-0 overflow-visible p-0"
+        onOpenAutoFocus={(event) => {
+          /** Without the search, the first focusable control is the public hint, whose card
+           *  would open over the notice; start on the switch it explains instead. */
+          const toggle = canManagePrincipals
+            ? null
+            : document.getElementById('share-everyone-toggle');
+          if (toggle) {
+            event.preventDefault();
+            toggle.focus();
+          }
+        }}
       >
-        <OGDialogHeader className="shrink-0 px-5 py-5 pe-14 text-start sm:px-6">
+        <OGDialogHeader className="shrink-0 py-5 ps-5 pe-14 text-start sm:ps-6">
           <div className="flex items-start gap-3">
             <div className="border-border-light bg-surface-secondary text-text-secondary flex size-10 shrink-0 items-center justify-center rounded-xl border">
               <Users className="size-5" aria-hidden="true" />
             </div>
-            <div className="min-w-0 space-y-1">
-              <OGDialogTitle className="truncate text-xl leading-7">
-                {localize('com_ui_share_var', {
-                  0: config?.getShareMessage(resourceName),
-                })}
-              </OGDialogTitle>
+            <div className="min-w-0 flex-1 space-y-1">
+              <TooltipAnchor
+                description={shareTitle}
+                side="bottom"
+                focusable={false}
+                render={
+                  <OGDialogTitle
+                    dir="auto"
+                    className="cursor-default truncate text-xl leading-7 ltr:text-left rtl:text-right"
+                  >
+                    {shareTitle}
+                  </OGDialogTitle>
+                }
+              />
               <OGDialogDescription className="sr-only">
                 {localize('com_ui_share_access_description')}
               </OGDialogDescription>
@@ -343,12 +427,12 @@ export default function GenericGrantAccessDialog({
           className="min-h-0 flex-1 overflow-y-auto px-5 py-3 sm:px-6 sm:py-4"
           aria-busy={isLoadingPermissions}
         >
-          {canManagePrincipals && (
+          {(canManagePrincipals || peopleUnavailable) && (
             <section aria-labelledby={peopleSectionId} className="w-full min-w-0">
               <div className="flex items-center justify-between gap-3 px-1 pb-3">
                 <h3
                   id={peopleSectionId}
-                  className="text-text-primary flex min-w-0 items-center gap-2 text-sm font-semibold"
+                  className="text-text-primary flex min-w-0 items-center gap-2 text-sm font-semibold tracking-wide uppercase"
                 >
                   <UserCheck className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
                   <span className="truncate">{localize('com_ui_user_group_permissions')}</span>
@@ -368,13 +452,34 @@ export default function GenericGrantAccessDialog({
                   </div>
                 ) : (
                   <>
-                    <UnifiedPeopleSearch
-                      onAddPeople={handleAddFromSearch}
-                      label={localize('com_ui_search_people_placeholder')}
-                      placeholder={localize('com_ui_search_people_placeholder')}
-                      typeFilter={peoplePickerTypeFilter}
-                      excludeIds={allShares.map((s) => s.idOnTheSource)}
-                    />
+                    {canManagePrincipals && (
+                      <UnifiedPeopleSearch
+                        onAddPeople={handleAddFromSearch}
+                        label={localize('com_ui_search_people_placeholder')}
+                        placeholder={localize('com_ui_search_people_placeholder')}
+                        typeFilter={typeFilter}
+                        excludeIds={allShares.map((s) => s.idOnTheSource)}
+                      />
+                    )}
+
+                    {peopleUnavailable && (
+                      <Alert role="status" variant="info">
+                        <p className="font-medium">{localize('com_ui_share_people_disabled')}</p>
+                        <p className="mt-0.5">
+                          {localize('com_ui_share_people_disabled_hint', { 0: adminName })}
+                        </p>
+                      </Alert>
+                    )}
+                    {canManagePrincipals && peopleOff && (
+                      <Alert role="status" variant="info">
+                        {localize('com_ui_share_people_off_role')}
+                      </Alert>
+                    )}
+                    {canManagePrincipals && groupsOff && (
+                      <Alert role="status" variant="info">
+                        {localize('com_ui_share_groups_off_role')}
+                      </Alert>
+                    )}
 
                     {!hasAtLeastOneOwner && hasChanges && (
                       <Alert id={ownerErrorId} variant="error">
@@ -383,23 +488,26 @@ export default function GenericGrantAccessDialog({
                     )}
 
                     {allShares.length === 0 ? (
-                      <div className="border-border-medium rounded-xl border border-dashed px-5 py-8 text-center">
-                        <div className="bg-surface-tertiary text-text-secondary mx-auto flex size-10 items-center justify-center rounded-full">
-                          <Users className="size-5" aria-hidden="true" />
+                      canManagePrincipals && (
+                        <div className="border-border-light rounded-xl border border-dashed px-5 py-8 text-center">
+                          <div className="bg-surface-tertiary text-text-secondary mx-auto flex size-10 items-center justify-center rounded-full">
+                            <Users className="size-5" aria-hidden="true" />
+                          </div>
+                          <p className="text-text-primary mt-3 text-sm font-medium">
+                            {localize('com_ui_no_individual_resource_access')}
+                          </p>
+                          <p className="text-text-secondary mt-1 text-xs">
+                            {localize('com_ui_search_above_to_add_people')}
+                          </p>
                         </div>
-                        <p className="text-text-primary mt-3 text-sm font-medium">
-                          {localize('com_ui_no_individual_resource_access')}
-                        </p>
-                        <p className="text-text-secondary mt-1 text-xs">
-                          {localize('com_ui_search_above_to_add_people')}
-                        </p>
-                      </div>
+                      )
                     ) : (
                       <SelectedPrincipalsList
                         principles={allShares}
                         onRemoveHandler={handleRemoveShare}
                         resourceType={resourceType}
                         onRoleChange={(id, newRole) => handleRoleChange(id, newRole)}
+                        canGrant={canGrant}
                         showInsightsAccess={canEditAgentInsights}
                         onInsightsAccessChange={handleInsightsChange}
                       />
@@ -409,20 +517,22 @@ export default function GenericGrantAccessDialog({
               </div>
 
               {canSharePublic && (
-                <div className="border-border-light mt-4 border-t pt-4">
+                <div className="mt-4">
                   <PublicSharingToggle
                     isPublic={isPublic}
                     publicRole={publicRole}
                     onPublicToggle={handlePublicToggle}
                     onPublicRoleChange={handlePublicRoleChange}
                     resourceType={resourceType}
+                    orgScope={scopes.scoped}
+                    withPeople={canManagePrincipals}
                   />
                 </div>
               )}
             </section>
           )}
 
-          {canSharePublic && !canManagePrincipals && (
+          {canSharePublic && !canManagePrincipals && !peopleUnavailable && (
             <section className="w-full">
               <PublicSharingToggle
                 isPublic={isPublic}
@@ -435,60 +545,66 @@ export default function GenericGrantAccessDialog({
           )}
         </div>
 
-        <OGDialogFooter className="shrink-0 gap-3 bg-transparent px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:space-x-0 sm:px-6">
-          <div className="flex flex-col-reverse gap-2 sm:flex-row">
-            <PeoplePickerAdminSettings />
-            {resourceId && resourceUrl && (
-              <TooltipAnchor
-                description={
-                  isCopying ? config?.getCopyUrlMessage() : localize('com_ui_copy_url_to_clipboard')
-                }
-                render={
-                  <Button
-                    variant="outline"
-                    onClick={() => {
-                      if (isCopying) return;
-                      if (!copyResourceUrl(setIsCopying)) return;
-                      showToast({
-                        message: localize('com_ui_agent_url_copied'),
-                        status: 'success',
-                      });
-                    }}
-                    disabled={isCopying}
-                    className={cn('shrink-0', isCopying ? 'cursor-default' : '')}
-                    aria-label={localize('com_ui_copy_url_to_clipboard')}
-                  >
-                    <MorphIcon icon={isCopying ? CopyCheck : Link} className="size-4" />
-                    {isCopying
+        <div className="border-border-light bg-surface-dialog shrink-0 rounded-b-2xl border-t">
+          <OGDialogFooter className="gap-3 px-4 py-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:space-x-0 sm:px-6">
+            <div className="flex flex-col-reverse gap-2 sm:flex-row sm:flex-wrap">
+              {resourceId && resourceUrl && (
+                <TooltipAnchor
+                  description={
+                    isCopying
                       ? config?.getCopyUrlMessage()
-                      : localize('com_ui_copy_url_to_clipboard')}
-                  </Button>
-                }
-              />
-            )}
-          </div>
-          <Button
-            variant="submit"
-            onClick={handleSave}
-            disabled={
-              updatePermissionsMutation.isLoading ||
-              !submitButtonActive ||
-              (hasChanges && !hasAtLeastOneOwner)
-            }
-            className="w-full sm:w-auto"
-            aria-label={localize('com_ui_save')}
-            aria-describedby={hasChanges && !hasAtLeastOneOwner ? ownerErrorId : undefined}
-          >
-            {updatePermissionsMutation.isLoading ? (
-              <div className="flex items-center gap-2">
-                <Spinner className="size-4" />
-                {localize('com_ui_saving')}
-              </div>
-            ) : (
-              localize('com_ui_save')
-            )}
-          </Button>
-        </OGDialogFooter>
+                      : localize('com_ui_copy_url_to_clipboard')
+                  }
+                  render={
+                    <Button
+                      variant="outline"
+                      onClick={() => {
+                        if (isCopying) return;
+                        if (!copyResourceUrl(setIsCopying)) return;
+                        showToast({
+                          message: localize('com_ui_agent_url_copied'),
+                          status: 'success',
+                        });
+                      }}
+                      disabled={isCopying}
+                      className={cn('shrink-0', isCopying ? 'cursor-default' : '')}
+                      aria-label={localize('com_ui_copy_url_to_clipboard')}
+                    >
+                      <MorphIcon
+                        icon={isCopying ? CopyCheck : Link}
+                        size="var(--theme-icon-size, 1rem)"
+                      />
+                      {isCopying
+                        ? config?.getCopyUrlMessage()
+                        : localize('com_ui_copy_url_to_clipboard')}
+                    </Button>
+                  }
+                />
+              )}
+            </div>
+            <Button
+              variant="submit"
+              onClick={handleSave}
+              disabled={
+                updatePermissionsMutation.isLoading ||
+                !submitButtonActive ||
+                (hasChanges && !hasAtLeastOneOwner)
+              }
+              className="w-full sm:w-auto"
+              aria-label={localize('com_ui_save')}
+              aria-describedby={hasChanges && !hasAtLeastOneOwner ? ownerErrorId : undefined}
+            >
+              {updatePermissionsMutation.isLoading ? (
+                <div className="flex items-center gap-2">
+                  <Spinner className="size-4" />
+                  {localize('com_ui_saving')}
+                </div>
+              ) : (
+                localize('com_ui_save')
+              )}
+            </Button>
+          </OGDialogFooter>
+        </div>
       </OGDialogContent>
     </OGDialog>
   );

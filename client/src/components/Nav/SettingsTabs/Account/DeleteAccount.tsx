@@ -66,7 +66,9 @@ const DeleteAccount = ({ disabled = false }: { title?: string; disabled?: boolea
     <>
       <OGDialog open={isDialogOpen} onOpenChange={setDialogOpen}>
         <div className="flex items-center justify-between">
-          <Label id="delete-account-label">{localize('com_nav_delete_account')}</Label>
+          <Label variant="row" id="delete-account-label">
+            {localize('com_nav_delete_account')}
+          </Label>
           <OGDialogTrigger asChild>
             <Button
               aria-labelledby="delete-account-label"
@@ -175,7 +177,7 @@ const renderDeleteButton = (
   <Button
     variant="destructive"
     className={cn(
-      'bg-surface-tertiary text-text-primary hover:bg-surface-tertiary mt-4 w-full gap-0 transition-all duration-200',
+      'bg-surface-tertiary text-text-primary hover:bg-surface-tertiary mt-4 w-full gap-0',
       isLocked
         ? 'cursor-not-allowed opacity-30 disabled:opacity-30'
         : 'bg-surface-destructive text-text-on-status hover:bg-surface-destructive-hover disabled:opacity-100',

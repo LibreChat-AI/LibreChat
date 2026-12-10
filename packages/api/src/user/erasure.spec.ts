@@ -12,6 +12,7 @@ import {
   createMethods,
   tenantStorage,
   createSkillDeletionPersistenceAdapter,
+  createSubscriptions,
   logger,
 } from '@librechat/data-schemas';
 import type { PostgresDatabase } from '@librechat/data-schemas';
@@ -19,17 +20,23 @@ import type { AppConfig } from '@librechat/data-schemas';
 import type { CheckpointDeletion } from '~/agents/checkpoints/deletion';
 import type { UserErasureDeps, MCPOAuthErasureHooks } from './erasure';
 import type { MCPOAuthTokens } from '~/mcp/oauth/types';
+import type { ErasureFile } from './resolver';
 import {
   deleteUserMCPServers,
   eraseUserData,
+  eraseAccountData,
   cancelUserDataDeletion,
   createUserDeletionAttempt,
 } from './erasure';
+import { autoMigrateLegacyLink, deleteAllSharedLinksWithCleanup } from '~/shared-links/service';
 import { MCPOAuthHandler, MCPTokenStorage, getMCPOAuthLeaseId } from '~/mcp/oauth';
-import { deleteAllSharedLinksWithCleanup } from '~/shared-links/service';
+import { createDeleteFileWithSecondaryStorage } from '../files/storage';
 import { createSkillDeletionService } from '../skills/deletionService';
+import { runFileEmbeddingRecovery } from '../files/embeddingRecovery';
+import { createFileProvisionRecovery } from '../files/operations';
 import { cleanupMCPServerOAuth } from '~/mcp/oauth/cleanup';
 import { createFavoriteRuntime } from '~/app/persistence';
+import { createVectorFileDeleter } from '../files/rag';
 import { FlowStateManager } from '~/flow/manager';
 
 /** Stored OAuth credentials are encrypted with a key read when the module loads. */
@@ -64,6 +71,18 @@ const count = (name: string, filter: Record<string, unknown>) => model(name).cou
 
 async function seedUser(userId: mongoose.Types.ObjectId) {
   const user = userId.toString();
+  await tenantStorage.run({ tenantId: 'tenant-1' }, () =>
+    createSubscriptions(mongoose).create(user, {
+      connection: 'conn_1',
+      agentId: 'agent_1',
+      events: ['github.check_suite.completed'],
+      target: 'new',
+      prompt: 'Look at the failing checks.',
+      actors: 'write',
+      bots: false,
+      enabled: true,
+    }),
+  );
   const skillId = new mongoose.Types.ObjectId();
   const mcpServerId = new mongoose.Types.ObjectId();
   const legacyServerId = new mongoose.Types.ObjectId();
@@ -134,18 +153,20 @@ function createDeps() {
       order.push('acknowledge');
     }),
   };
-  const deps: UserErasureDeps = {
+  const deps = {
     ...methods,
     openCheckpointDeletion: jest.fn(async () => checkpointDeletion),
     deleteSharedLinks: deleteAllSharedLinksWithCleanup,
-    deleteStoredFiles: jest.fn(async (files) => {
+    deleteSubscriptions: createSubscriptions(mongoose).purge,
+    deleteStoredFiles: jest.fn(async (files: ErasureFile[]) => {
       order.push('deleteStoredFiles');
       return { deletedFileIds: files.map((file) => file.file_id), failedFileIds: [] };
     }),
     invalidateMCPServerTools: jest.fn(async () => undefined),
     disconnectMCPServer: jest.fn(async () => undefined),
   };
-  return { deps, checkpointDeletion, order };
+  const legacy: UserErasureDeps = deps;
+  return { deps: legacy, plain: deps, checkpointDeletion, order };
 }
 
 async function finishSkillCleanup(skillId: mongoose.Types.ObjectId) {
@@ -173,15 +194,25 @@ async function finishSkillCleanup(skillId: mongoose.Types.ObjectId) {
 }
 
 describe('eraseUserData', () => {
-  it('clears skills, MCP servers, shared links, file objects and checkpoints', async () => {
+  const entries = ['plain', 'legacy'] as const;
+  it.each(entries)('@scenario:erasure clears only the target via %s', async (entry) => {
     const userId = new mongoose.Types.ObjectId();
     const otherId = new mongoose.Types.ObjectId();
     const user = userId.toString();
     const { skillId } = await seedUser(userId);
     const other = await seedUser(otherId);
-    const { deps, checkpointDeletion, order } = createDeps();
+    for (const owner of [userId, otherId]) {
+      await model('Balance').insertOne({ user: owner, tokenCredits: 1 });
+      await model('AgentApiKey').insertOne({ userId: owner, keyHash: owner.toString() });
+    }
+    const legacy = mongoose.connection.db!.collection('assistants');
+    const owned = await legacy.insertOne({ user: userId, tenantId: 'tenant-1' });
+    const unrelated = await legacy.insertOne({ user: otherId, tenantId: 'tenant-1' });
+    const { deps, plain, checkpointDeletion, order } = createDeps();
 
-    await eraseUserData({ userId: user, tenantId: 'tenant-1', checkpointer: { ttl: 60 } }, deps);
+    const params = { userId: user, tenantId: 'tenant-1', checkpointer: { ttl: 60 } };
+    if (entry === 'plain') await eraseAccountData(params, plain);
+    else await eraseUserData(params, deps);
 
     expect(deps.openCheckpointDeletion).toHaveBeenCalledWith(user, 'tenant-1', undefined, {
       ttl: 60,
@@ -189,6 +220,12 @@ describe('eraseUserData', () => {
     expect(checkpointDeletion.remember).toHaveBeenCalledWith([`convo-${user}`]);
     expect(order.slice(0, 3)).toEqual(['remember', 'cleanup', 'acknowledge']);
     expect(await count('Conversation', { user })).toBe(0);
+    expect(await legacy.findOne({ _id: owned.insertedId })).toBeNull();
+    expect(await legacy.findOne({ _id: unrelated.insertedId })).not.toBeNull();
+    expect(await count('Balance', { user: userId })).toBe(0);
+    expect(await count('Balance', { user: otherId })).toBe(1);
+    expect(await count('AgentApiKey', { userId })).toBe(0);
+    expect(await count('AgentApiKey', { userId: otherId })).toBe(1);
 
     expect(deps.deleteStoredFiles).toHaveBeenCalledTimes(1);
     const storedFiles = (deps.deleteStoredFiles as jest.Mock).mock.calls[0][0];
@@ -215,6 +252,7 @@ describe('eraseUserData', () => {
     expect(await count('AgentQueuedTurn', { user: userId })).toBe(0);
     expect(await count('AgentQueuedTurnSequence', { user: userId })).toBe(0);
     expect(await count('RefreshTokenBridge', { userId: user })).toBe(0);
+    expect(await count('AgentEventSubscription', { user: userId })).toBe(0);
 
     expect(await count('Skill', { _id: other.skillId })).toBe(1);
     expect(await count('MCPServer', { author: otherId })).toBe(2);
@@ -226,6 +264,7 @@ describe('eraseUserData', () => {
     expect(await count('AgentQueuedTurn', { user: otherId })).toBe(1);
     expect(await count('AgentQueuedTurnSequence', { user: otherId })).toBe(1);
     expect(await count('RefreshTokenBridge', { userId: otherId.toString() })).toBe(1);
+    expect(await count('AgentEventSubscription', { user: otherId })).toBe(1);
   });
 
   it('keeps new file retry anchors and provider credentials after concurrent provisioning', async () => {
@@ -237,6 +276,7 @@ describe('eraseUserData', () => {
       await model('File').insertOne({
         user: userId,
         file_id: 'newly-provisioned',
+        trashedAt: new Date(),
         metadata: { codeEnvRefs: { default: { file_id: 'remote-copy' } } },
       });
       return { deletedFileIds: files.map((file) => file.file_id), failedFileIds: [] };
@@ -248,7 +288,9 @@ describe('eraseUserData', () => {
     );
     expect(await count('File', { user: userId, file_id: 'newly-provisioned' })).toBe(1);
     expect(deleteKeys).not.toHaveBeenCalled();
-    expect(getFiles).toHaveBeenNthCalledWith(2, { user }, undefined, { _id: 1 }, 1);
+    expect(getFiles).toHaveBeenNthCalledWith(2, { user }, undefined, { _id: 1 }, 1, {
+      includeTrashed: true,
+    });
   });
 
   it('keeps the transaction ledger when the operator retains it', async () => {
@@ -504,6 +546,193 @@ describe('eraseUserData', () => {
     expect(await count('MCPServer', { author: userId })).toBe(2);
   });
 
+  it.each(['readers', 'owners', 'cutoff', 'rag'])(
+    'preflights %s before deleting chats',
+    async (blocker) => {
+      const owner = new mongoose.Types.ObjectId();
+      const userId = owner.toString();
+      await seedUser(owner);
+      await model('Message').insertOne({
+        user: userId,
+        messageId: 'message',
+        conversationId: `convo-${userId}`,
+      });
+      await model('File').updateOne(
+        { user: owner },
+        {
+          $set: {
+            embedded: true,
+            trashedAt: new Date(),
+            ...(blocker !== 'owners' && {
+              embeddingOwnersComplete: true,
+              embeddingOwnersTrackedAt: new Date(),
+            }),
+          },
+        },
+      );
+      const { deps } = createDeps();
+      await expect(
+        eraseUserData(
+          {
+            userId,
+            ragEnabled: blocker !== 'rag',
+            fileConfig: {
+              retainedFileCleanup: blocker !== 'readers',
+              vectorOwnershipTrackingStart:
+                blocker === 'cutoff' ? undefined : '2020-01-01T00:00:00Z',
+            },
+          },
+          deps,
+        ),
+      ).rejects.toThrow('Stored file deletion preflight failed');
+      expect(deps.openCheckpointDeletion).not.toHaveBeenCalled();
+      expect(deps.deleteStoredFiles).not.toHaveBeenCalled();
+      expect(await count('Conversation', { user: userId })).toBe(1);
+      expect(await count('Message', { user: userId })).toBe(1);
+      expect(await count('File', { user: owner })).toBe(2);
+    },
+  );
+
+  it('finishes erasure after offline legacy recovery without backdating ownership', async () => {
+    const owner = new mongoose.Types.ObjectId();
+    const userId = owner.toString();
+    await seedUser(owner);
+    const { insertedId } = await model('File').insertOne({
+      user: owner,
+      file_id: 'legacy',
+      source: 'local',
+      embedded: true,
+      metadata: { embeddedEntities: ['known-agent'] },
+    });
+    const { deps } = createDeps();
+    const params = { userId };
+    await expect(eraseUserData(params, deps)).rejects.toThrow(
+      'Stored file deletion preflight failed',
+    );
+    const recovery = {
+      connect: jest.fn(),
+      disconnect: jest.fn(),
+      reconcile: methods.reconcileOfflineFileEmbeddings,
+      write: jest.fn(),
+      writeError: jest.fn(),
+    };
+    const args = [String(insertedId), userId, '--no-tenant', '--confirm-offline-vectors-absent'];
+    expect(await runFileEmbeddingRecovery(args.slice(0, -1), recovery)).toBe(2);
+    expect(recovery.connect).not.toHaveBeenCalled();
+    expect(
+      await runFileEmbeddingRecovery(
+        [args[0], String(new mongoose.Types.ObjectId()), ...args.slice(2)],
+        recovery,
+      ),
+    ).toBe(1);
+    expect(
+      await runFileEmbeddingRecovery([args[0], userId, 'wrong-tenant', args[3]], recovery),
+    ).toBe(1);
+    await model('File').updateOne(
+      { _id: insertedId },
+      { $set: { 'storageOperations.provisioning': ['active'] } },
+    );
+    expect(await runFileEmbeddingRecovery(args, recovery)).toBe(1);
+    await model('File').updateOne({ _id: insertedId }, { $unset: { storageOperations: '' } });
+    expect(await count('File', { _id: insertedId, embedded: true })).toBe(1);
+    expect(await runFileEmbeddingRecovery(args, recovery)).toBe(0);
+    expect(await runFileEmbeddingRecovery(args, recovery)).toBe(0);
+    expect(
+      await count('File', {
+        _id: insertedId,
+        embedded: false,
+        embeddingOwnersComplete: { $exists: false },
+        'metadata.embeddedEntities': { $exists: false },
+        'metadata.searchDestination': true,
+      }),
+    ).toBe(1);
+    await eraseUserData(params, deps);
+    expect(await count('File', { user: owner })).toBe(0);
+    expect(await count('Conversation', { user: userId })).toBe(0);
+  });
+
+  it('resumes account erasure after a tracked File Search namespace temporarily fails', async () => {
+    const owner = new mongoose.Types.ObjectId();
+    const userId = owner.toString();
+    await seedUser(owner);
+    const fileId = `file-a-${userId}`;
+    await model('File').updateOne(
+      { user: owner, file_id: fileId },
+      {
+        $set: {
+          embedded: true,
+          embeddingOwnersComplete: true,
+          embeddingOwnersTrackedAt: new Date(),
+          metadata: { embeddedEntities: ['agent'] },
+        },
+      },
+    );
+    const fileConfig = {
+      retainedFileCleanup: true,
+      vectorOwnershipTrackingStart: '2020-01-01T00:00:00Z',
+    };
+    const baseUrl = 'http://rag.test';
+    const env = jest.replaceProperty(process, 'env', { ...process.env, RAG_API_URL: undefined });
+    const namespaces = new Set(['agent', 'default']);
+    let outage = true;
+    const httpClient = {
+      delete: jest
+        .fn()
+        .mockImplementation(async (_url: string, req: { params?: { entity_id?: string } }) => {
+          const namespace = req.params?.entity_id ?? 'default';
+          if (namespace === 'agent' && outage) throw new Error('RAG unavailable');
+          if (!namespaces.delete(namespace)) {
+            throw Object.assign(new Error('Already absent'), { response: { status: 404 } });
+          }
+        }),
+      get: jest.fn().mockResolvedValue({ data: [] }),
+    };
+    const deleteVectors = createVectorFileDeleter({
+      baseUrl,
+      httpClient,
+      generateToken: () => 'token',
+      ownershipTrackingStart: fileConfig.vectorOwnershipTrackingStart,
+    });
+    const primary = jest.fn(async () => undefined);
+    const deleteStorage = createDeleteFileWithSecondaryStorage<
+      { user: { id: string }; config: { fileConfig: typeof fileConfig } },
+      Parameters<UserErasureDeps['deleteStoredFiles']>[0][number],
+      never
+    >({
+      source: 'local',
+      deleteFile: primary,
+      getDeleteFile: () => (req, file) => deleteVectors({ user: req.user }, file),
+      fileStorage: { ...methods, recovery: createFileProvisionRecovery() },
+      clearFileEmbeddings: methods.clearFileEmbeddings,
+      isFileStorageClean: methods.isFileStorageClean,
+      logger,
+    });
+    const { deps } = createDeps();
+    deps.deleteStoredFiles = async (files) => {
+      for (const file of files) {
+        if (file.file_id === fileId)
+          await deleteStorage({ user: { id: userId }, config: { fileConfig } }, file);
+      }
+      return { deletedFileIds: files.map((file) => file.file_id), failedFileIds: [] };
+    };
+    try {
+      await expect(eraseUserData({ userId, fileConfig, ragEnabled: true }, deps)).rejects.toThrow(
+        'Vector deletion was not confirmed',
+      );
+      expect(primary).not.toHaveBeenCalled();
+      expect(namespaces).toEqual(new Set(['agent']));
+      expect(await count('File', { user: owner, file_id: fileId, embedded: true })).toBe(1);
+      outage = false;
+      await eraseUserData({ userId, fileConfig, ragEnabled: true }, deps);
+      expect(httpClient.get).toHaveBeenCalledTimes(1);
+      expect(primary).toHaveBeenCalledTimes(1);
+      expect(namespaces.size).toBe(0);
+      expect(await count('File', { user: owner })).toBe(0);
+    } finally {
+      env.restore();
+    }
+  });
+
   it('removes stored files while the user keys their provider clients need still exist', async () => {
     const userId = new mongoose.Types.ObjectId();
     await seedUser(userId);
@@ -556,6 +785,29 @@ describe('eraseUserData', () => {
     expect(deleteUserPrompts).toHaveBeenCalledWith(userId.toString());
   });
 
+  it('names the member tenant when removing the user from groups, for cache eviction', async () => {
+    const userId = new mongoose.Types.ObjectId();
+    await seedUser(userId);
+    const groupId = new mongoose.Types.ObjectId();
+    await model('Group').insertOne({
+      _id: groupId,
+      name: 'Team',
+      source: 'local',
+      tenantId: 'tenant-1',
+      memberIds: [userId.toString()],
+    });
+    const { deps } = createDeps();
+    const removeUserFromAllGroups = jest.fn(deps.removeUserFromAllGroups);
+
+    await eraseUserData(
+      { userId: userId.toString(), tenantId: 'tenant-1' },
+      { ...deps, removeUserFromAllGroups },
+    );
+
+    expect(removeUserFromAllGroups).toHaveBeenCalledWith(userId.toString(), 'tenant-1');
+    expect(await count('Group', { _id: groupId, memberIds: userId.toString() })).toBe(0);
+  });
+
   for (const modelName of ['Agent', 'PromptGroup']) {
     it(`keeps the account erasable when the ${modelName} lookup fails`, async () => {
       const userId = new mongoose.Types.ObjectId();
@@ -576,6 +828,34 @@ describe('eraseUserData', () => {
       expect(await count('MCPServer', { author: userId })).toBe(2);
     });
   }
+
+  it('leaves no grant on a legacy shared link first viewed while the account is erased', async () => {
+    const userId = new mongoose.Types.ObjectId();
+    const user = userId.toString();
+    await seedUser(userId);
+    await methods.seedDefaultRoles();
+    const link = {
+      _id: new mongoose.Types.ObjectId(),
+      user,
+      conversationId: `legacy-${user}`,
+      shareId: `legacy-${user}`,
+      isPublic: true,
+    };
+    await model('SharedLink').insertOne(link);
+    const { deps } = createDeps();
+    deps.deleteSharedLinks = (id) => deleteAllSharedLinksWithCleanup(id, { awaitCleanup: true });
+    /** The view read the link before the erasure reached it, and grants after its ACL cleanup. */
+    const deleteLinks = model('SharedLink').deleteMany.bind(model('SharedLink'));
+    jest.spyOn(model('SharedLink'), 'deleteMany').mockImplementationOnce(async (...args) => {
+      await autoMigrateLegacyLink(link);
+      return deleteLinks(...args);
+    });
+
+    await eraseUserData({ userId: user }, deps);
+
+    expect(await count('SharedLink', { user })).toBe(0);
+    expect(await count('AclEntry', { resourceId: link._id })).toBe(0);
+  });
 });
 
 describe('removing a shared MCP server with its owner', () => {

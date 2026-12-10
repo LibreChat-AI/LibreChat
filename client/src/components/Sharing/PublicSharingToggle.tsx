@@ -3,6 +3,7 @@ import { Globe, Shield } from 'lucide-react';
 import { ResourceType } from 'librechat-data-provider';
 import { Switch, InfoHoverCard, ESide, Label } from '@librechat/client';
 import type { AccessRoleIds } from 'librechat-data-provider';
+import type { TranslationKeys } from '~/hooks';
 import AccessRolesPicker from './AccessRolesPicker';
 import { Collapse } from '~/components/ui';
 import { useLocalize } from '~/hooks';
@@ -14,6 +15,10 @@ interface PublicSharingToggleProps {
   onPublicToggle: (isPublic: boolean) => void;
   onPublicRoleChange: (role: AccessRoleIds) => void;
   resourceType?: ResourceType;
+  /** Names the audience as the org and states the current state under the label. */
+  orgScope?: boolean;
+  /** With `orgScope`, the off state names the people list above it as the audience. */
+  withPeople?: boolean;
   className?: string;
 }
 
@@ -26,6 +31,7 @@ const accessDescriptions: Partial<
     | 'com_ui_skill'
     | 'com_ui_shared_link'
     | 'com_ui_project'
+    | 'com_ui_events_connection_resource'
   >
 > = {
   [ResourceType.AGENT]: 'com_ui_agent',
@@ -35,6 +41,7 @@ const accessDescriptions: Partial<
   [ResourceType.SKILL]: 'com_ui_skill',
   [ResourceType.SHARED_LINK]: 'com_ui_shared_link',
   [ResourceType.CHAT_PROJECT]: 'com_ui_project',
+  [ResourceType.EVENT_CONNECTION]: 'com_ui_events_connection_resource',
 };
 
 export default function PublicSharingToggle({
@@ -43,6 +50,8 @@ export default function PublicSharingToggle({
   onPublicToggle,
   onPublicRoleChange,
   resourceType = ResourceType.AGENT,
+  orgScope = false,
+  withPeople = false,
   className,
 }: PublicSharingToggleProps) {
   const localize = useLocalize();
@@ -53,6 +62,13 @@ export default function PublicSharingToggle({
     },
     [onPublicToggle],
   );
+
+  let orgStateKey: TranslationKeys = 'com_ui_share_everyone_org_on';
+  if (!isPublic) {
+    orgStateKey = withPeople
+      ? 'com_ui_share_everyone_org_off'
+      : 'com_ui_share_everyone_org_off_private';
+  }
 
   return (
     <div className={className}>
@@ -68,25 +84,33 @@ export default function PublicSharingToggle({
             >
               <Globe className="size-5" />
             </div>
-            <div className="flex items-center gap-2">
-              <Label htmlFor="share-everyone-toggle" className="cursor-pointer text-sm font-medium">
-                {localize('com_ui_share_everyone')}
-              </Label>
-              <InfoHoverCard
-                side={ESide.Top}
-                text={localize('com_ui_share_everyone_description_var', {
-                  resource:
-                    localize(accessDescriptions[resourceType] ?? 'com_ui_resource') ||
-                    localize('com_ui_resource'),
-                })}
-              />
+            <div className="flex flex-col gap-0.5">
+              <div className="flex items-center gap-2">
+                <Label
+                  htmlFor="share-everyone-toggle"
+                  className="cursor-pointer text-sm font-medium"
+                >
+                  {localize(orgScope ? 'com_ui_share_everyone_org' : 'com_ui_share_everyone')}
+                </Label>
+                <InfoHoverCard
+                  side={ESide.Top}
+                  text={localize('com_ui_share_everyone_description_var', {
+                    resource:
+                      localize(accessDescriptions[resourceType] ?? 'com_ui_resource') ||
+                      localize('com_ui_resource'),
+                  })}
+                />
+              </div>
+              {orgScope && (
+                <span className="text-text-secondary text-xs">{localize(orgStateKey)}</span>
+              )}
             </div>
           </div>
           <Switch
             id="share-everyone-toggle"
             checked={isPublic}
             onCheckedChange={handleToggle}
-            aria-label={localize('com_ui_share_everyone')}
+            aria-label={localize(orgScope ? 'com_ui_share_everyone_org' : 'com_ui_share_everyone')}
           />
         </div>
       </div>

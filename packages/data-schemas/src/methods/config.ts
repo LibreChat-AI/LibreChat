@@ -21,10 +21,14 @@ import type { StoredKeyForm } from './encoding';
 import type { IConfig } from '~/types';
 import {
   ABSENT_CONFIG_REVISION,
+  CONFIG_WRITE_ATTEMPTS,
+  ConfigMoveRefusedError,
   ConfigRevisionConflictError,
   createConfigOperations,
   getConfigRevision,
   parseConfigRevision,
+  getPlatformSectionFingerprint,
+  verifiedPlatformSections,
   isConfigRevisionConflict,
 } from '~/app/store';
 import {
@@ -34,7 +38,9 @@ import {
   CONFIG_KEY_ENCODING_VERSION,
 } from './encoding';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
+import { isBaseConfigPrincipal } from '~/app/precedence';
 import { isFieldNameRejection } from '~/utils/fields';
+import { principalClauses } from '~/utils/principal';
 import logger from '~/config/winston';
 
 /** A config document as MongoDB returns it, before the binding decodes it. */
@@ -49,6 +55,7 @@ interface StoredConfig {
   isActive?: boolean;
   configVersion?: number | null;
   keyEncoding?: number;
+  platformSections?: Record<string, string> | Map<string, string>;
   tenantId?: string;
   createdAt?: Date;
   updatedAt?: Date;
@@ -70,6 +77,12 @@ function toRecord(document: StoredConfig): ConfigRecord {
     isActive: document.isActive === true,
     configVersion: document.configVersion ?? 0,
   };
+  record.platformSections = verifiedPlatformSections(
+    record,
+    document.platformSections instanceof Map
+      ? Object.fromEntries(document.platformSections)
+      : document.platformSections,
+  );
   if (document.tenantId != null) {
     record.tenantId = document.tenantId;
   }
@@ -226,7 +239,7 @@ export function createConfigStore(mongoose: typeof import('mongoose')): ConfigSt
     const documents = await model()
       .find({
         $and: [
-          { $or: principals.map(identityFilter) },
+          { $or: principalClauses(principals) },
           tenantPartitionFilter('configStore.listActive'),
         ],
         isActive: true,
@@ -297,22 +310,48 @@ export function createConfigStore(mongoose: typeof import('mongoose')): ConfigSt
     draft: ConfigDraft,
     expected: ConfigRevision,
   ): Promise<ConfigRecord> {
+    const version =
+      expected === ABSENT_CONFIG_REVISION
+        ? 1
+        : (parseConfigRevision(expected)?.configVersion ?? 0) + 1;
+    const filter =
+      expected === ABSENT_CONFIG_REVISION
+        ? null
+        : revisionFilter(principal, expected, 'configStore.write');
+    if (expected !== ABSENT_CONFIG_REVISION && !filter) {
+      throw new ConfigRevisionConflictError();
+    }
+    const sections = verifiedPlatformSections(
+      { ...draft, configVersion: version },
+      draft.platformSections,
+    );
+    if (filter) {
+      const current = await read(principal);
+      const previous = current && verifiedPlatformSections(current, current.platformSections);
+      for (const section of Object.keys(previous ?? {})) {
+        if (sections[section]) continue;
+        const fingerprint = getPlatformSectionFingerprint(section, draft);
+        if (current && getPlatformSectionFingerprint(section, current) === fingerprint) {
+          sections[section] = `${version}:${fingerprint}`;
+        }
+      }
+    }
     const fields = (keys: StoredKeys): Record<string, unknown> => ({
       principalModel: draft.principalModel,
       priority: draft.priority,
       overrides: keys.overrides,
       tombstones: [...draft.tombstones],
       isActive: draft.isActive,
+      ...(Object.keys(sections).length > 0 && { platformSections: sections }),
       ...(keys.encoded ? { keyEncoding: CONFIG_KEY_ENCODING_VERSION } : {}),
     });
     if (expected === ABSENT_CONFIG_REVISION) {
       return storeKeys(draft.overrides ?? {}, (keys) => create(principal, fields(keys)));
     }
-    const filter = revisionFilter(principal, expected, 'configStore.write');
     if (!filter) {
       throw new ConfigRevisionConflictError();
     }
-    const configVersion = (parseConfigRevision(expected)?.configVersion ?? 0) + 1;
+    const configVersion = version;
     const updated = await storeKeys(draft.overrides ?? {}, (keys) =>
       model()
         .findOneAndUpdate(
@@ -320,7 +359,14 @@ export function createConfigStore(mongoose: typeof import('mongoose')): ConfigSt
           {
             $set: { ...fields(keys), configVersion },
             /** A raw write clears a marker an earlier encoded write left. */
-            ...(keys.encoded ? {} : { $unset: { keyEncoding: '' } }),
+            ...(!keys.encoded || Object.keys(sections).length === 0
+              ? {
+                  $unset: {
+                    ...(!keys.encoded && { keyEncoding: '' }),
+                    ...(Object.keys(sections).length === 0 && { platformSections: '' }),
+                  },
+                }
+              : {}),
           },
           { new: true },
         )
@@ -578,6 +624,70 @@ export function createConfigMethods(mongoose: typeof import('mongoose')) {
       options?: ConfigWriteOptions,
     ): Promise<ConfigWriteOutcome | null> =>
       operations.setPriority(toPrincipal(principalType, principalId), priority, options),
+
+    /** Keeps the profile's identity across a journaled role rename. A retry can identify
+     * a committed move even after the process that initiated it has exited. */
+    moveRoleProfile: async (
+      principalType: PrincipalType,
+      from: string,
+      to: string,
+      options?: ConfigMoveOptions,
+    ): Promise<ConfigRecord | null> => {
+      const source = { principalType, principalId: from };
+      const target = { principalType, principalId: to };
+      if (
+        principalType !== PrincipalType.ROLE ||
+        isBaseConfigPrincipal(source) ||
+        isBaseConfigPrincipal(target)
+      ) {
+        throw new ConfigMoveRefusedError('CONFIG_PRINCIPAL_RESERVED');
+      }
+      try {
+        const model = mongoose.models.Config as Model<IConfig>;
+        const filter = {
+          ...principalFilter(source, 'moveRoleProfile'),
+          ...(options?.identity && { _id: options.identity }),
+        };
+        for (let attempt = 0; attempt < CONFIG_WRITE_ATTEMPTS; attempt += 1) {
+          const current = await model.findOne(filter).lean<StoredConfig>();
+          if (!current) return null;
+          const record = toRecord(current);
+          const version = record.configVersion + 1;
+          const sections = verifiedPlatformSections(record, record.platformSections);
+          const stamps = Object.fromEntries(
+            Object.keys(sections).map((section) => [
+              section,
+              `${version}:${getPlatformSectionFingerprint(section, record)}`,
+            ]),
+          );
+          const profile = await model
+            .findOneAndUpdate(
+              { ...filter, _id: current._id, configVersion: versionFilter(record.configVersion) },
+              {
+                $set: {
+                  principalId: to,
+                  configVersion: version,
+                  ...(Object.keys(stamps).length > 0 && { platformSections: stamps }),
+                },
+                ...(Object.keys(stamps).length === 0 && { $unset: { platformSections: '' } }),
+              },
+              { new: true },
+            )
+            .lean<StoredConfig>();
+          if (profile) return toRecord(profile);
+        }
+        throw new ConfigRevisionConflictError();
+      } catch (error) {
+        if (isDuplicateKeyError(error)) {
+          throw new ConfigMoveRefusedError('CONFIG_PRINCIPAL_EXISTS');
+        }
+        if (options?.identity) {
+          const committed = await store.read(target);
+          if (committed?._id === options.identity) return committed;
+        }
+        throw error;
+      }
+    },
 
     /**
      * Moves a principal's document to another id of the same type (a role rename) and

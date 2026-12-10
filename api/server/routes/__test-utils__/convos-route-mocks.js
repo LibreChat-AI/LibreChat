@@ -85,6 +85,8 @@ module.exports = {
   agents: () => ({ sleep: jest.fn() }),
 
   api: (overrides = {}) => ({
+    createModelsService: jest.fn(() => ({ getEndpointModelsConfig: jest.fn() })),
+    createSavedSpecTargetResolver: jest.fn(() => jest.fn()),
     createGetConversationHandler: jest.requireActual(
       '../../../../packages/api/src/conversations/load.ts',
     ).createGetConversationHandler,
@@ -94,6 +96,9 @@ module.exports = {
     createFileExclusionReadHandler: jest.requireActual(
       '../../../../packages/api/src/conversations/exclusion.ts',
     ).createFileExclusionReadHandler,
+    createCodeApprovalModeHandler: jest.requireActual(
+      '../../../../packages/api/src/conversations/approval.ts',
+    ).createCodeApprovalModeHandler,
     withToolCallPreviews: (_req, result) => result,
     createGeneratedTitleHandler: jest.fn(() => jest.fn()),
     createRenameConversationHandler: jest.fn((deps) => {
@@ -155,7 +160,7 @@ module.exports = {
     restoreTenantContextFromReq: jest.fn((req, res, next) => next()),
     createArchiveAllHandler: jest.fn(({ archiveAllConvos }) => {
       archiveAllHandler.mockImplementation(async (req, res) => {
-        const result = await archiveAllConvos(req.user.id);
+        const result = await archiveAllConvos(req.user.id, req.config?.interfaceConfig);
         return res.status(200).json(result);
       });
       return archiveAllHandler;
@@ -271,10 +276,10 @@ module.exports = {
   dataProvider: (overrides = {}) => ({
     conversationListConfigSchema:
       jest.requireActual('librechat-data-provider').conversationListConfigSchema,
+    CODE_APPROVAL_MODES: jest.requireActual('librechat-data-provider').CODE_APPROVAL_MODES,
     CacheKeys: { GEN_TITLE: 'GEN_TITLE' },
     EModelEndpoint: {
-      azureAssistants: 'azureAssistants',
-      assistants: 'assistants',
+      agents: 'agents',
     },
     ...overrides,
   }),
@@ -305,6 +310,7 @@ module.exports = {
     markConvoUnread: jest.fn(),
     setConvoFileExclusion: jest.fn(),
     getConvoExcludedFiles: jest.fn(),
+    changeConvoCodeApprovalMode: jest.fn(),
     deleteAllSharedLinks: jest.fn(),
     deleteConvoSharedLink: jest.fn(),
     deleteToolCalls: jest.fn(),
@@ -349,8 +355,6 @@ module.exports = {
         next();
       }),
     })),
-
-  assistantEndpoint: () => ({ initializeClient: jest.fn() }),
 
   subagentThreadStore: () => ({
     subscribeActivity: jest.fn(),

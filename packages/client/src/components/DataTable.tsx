@@ -106,20 +106,14 @@ const TableRowComponent = <TData, TValue>({
       data-index={index}
       data-state={row.getIsSelected() ? 'selected' : undefined}
       className={cn(
-        'motion-safe:animate-fadeIn border-border-light hover:bg-surface-secondary border-b transition-all duration-300 ease-out [animation-delay:var(--row-delay)]',
+        'border-border-light hover:bg-surface-secondary duration-theme-fast border-b transition-[background-color,opacity] ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none',
         isSearching && 'opacity-50',
       )}
-      style={
-        {
-          '--row-delay': `${index * 20}ms`,
-          transform: `translateY(${isSearching ? '4px' : '0'})`,
-        } as React.CSSProperties
-      }
     >
       {row.getVisibleCells().map((cell) => {
         if (cell.column.id === 'select') {
           return (
-            <TableCell key={cell.id} size="dense" className="px-2 transition-all duration-300">
+            <TableCell key={cell.id} size="dense" className="px-2">
               <SelectionCheckbox
                 checked={row.getIsSelected()}
                 onChange={handleSelection}
@@ -136,7 +130,7 @@ const TableRowComponent = <TData, TValue>({
             <TableHead
               key={cell.id}
               size="row"
-              className="text-text-secondary w-0 max-w-0 px-2 align-middle text-xs transition-all duration-300 sm:px-4 sm:text-sm"
+              className="text-text-secondary w-0 max-w-0 px-2 align-middle text-xs sm:px-4 sm:text-sm"
               style={getColumnStyle(
                 cell.column.columnDef as TableColumn<TData, TValue>,
                 isSmallScreen,
@@ -154,7 +148,7 @@ const TableRowComponent = <TData, TValue>({
           <TableCell
             key={cell.id}
             size="compact"
-            className="w-0 max-w-0 overflow-visible px-2 align-middle text-xs transition-all duration-300 sm:px-4 sm:text-sm"
+            className="w-0 max-w-0 overflow-visible px-2 align-middle text-xs sm:px-4 sm:text-sm"
             style={getColumnStyle(
               cell.column.columnDef as TableColumn<TData, TValue>,
               isSmallScreen,
@@ -205,7 +199,7 @@ const DeleteButton = memo(
         variant="outline"
         onClick={onDelete}
         disabled={disabled}
-        className={cn('min-w-[2.5rem] transition-all duration-200', isSmallScreen && 'px-2 py-1')}
+        className={cn('min-w-[2.5rem] motion-reduce:transition-none', isSmallScreen && 'px-2 py-1')}
         aria-label={ariaLabel}
       >
         {isDeleting ? (
@@ -402,7 +396,7 @@ export default function DataTable<TData, TValue>({
     const firstDataColumnIndex = tableColumns[0]?.id === 'select' ? 1 : 0;
 
     return (
-      <TableRow key={index} className="motion-safe:animate-fadeIn border-border-light border-b">
+      <TableRow key={index} className="border-border-light border-b">
         {tableColumns.map((column, columnIndex) => {
           const style = getColumnStyle(column as TableColumn<TData, TValue>, isSmallScreen);
           const isFirstDataColumn = columnIndex === firstDataColumnIndex;
@@ -454,7 +448,7 @@ export default function DataTable<TData, TValue>({
         ref={tableContainerRef}
         className={cn(
           'border-border-light relative min-h-0 max-w-full flex-1 overflow-x-auto overflow-y-auto rounded-md border',
-          'transition-all duration-300 ease-out',
+          'duration-theme-fast transition-colors ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none',
           isSearching && 'bg-surface-secondary/50',
           className,
         )}

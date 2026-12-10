@@ -53,6 +53,8 @@ spec:
                   key: {{ .Values.langfuseFanout.central.authHeaderSecret.key | quote }}
             - name: LANGFUSE_FANOUT_TENANT_DESTINATIONS
               value: {{ include "librechat.langfuseFanout.tenantDestinationsEnv" . | quote }}
+            - name: LANGFUSE_FANOUT_MEDIA_UPLOAD_V2_ENABLED
+              value: {{ .Values.langfuseFanout.mediaUploadV2Enabled | quote }}
             - name: LANGFUSE_FANOUT_UPSTREAM_TIMEOUT
               value: {{ .Values.langfuseFanout.upstreamTimeout | quote }}
             - name: LANGFUSE_FANOUT_TRACE_COLLECTOR_URL

@@ -4,6 +4,7 @@ import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import type { SubagentThreadTaskStore } from './subagentThreads';
 import { PARTIAL_RESOLVED_CONVERSATION } from './conversationSymbols';
 import { isReservedSubagentThreadId } from './subagentThreadIds';
+import { getRetiredConversationRefusal } from './conversation';
 import { isAgentEventRetentionActive } from './eventRetention';
 
 export const CHILD_THREAD_READ_ONLY_ERROR =
@@ -98,6 +99,7 @@ export function backgroundChildJobRefusal(
 
 interface SubagentTurnBody {
   conversationId?: unknown;
+  overrideConvoId?: unknown;
   arg?: { conversationId?: unknown };
 }
 
@@ -129,6 +131,7 @@ interface SubagentThreadWriteResolution {
 
 interface ResolvedConversationRequest extends Request {
   resolvedConversation?: IConversation | null;
+  resolvedRunConversation?: { id: string; conversation: IConversation | null };
   _isAgentTrigger?: boolean;
   _agentEventBindingRetention?: {
     isTemporary?: boolean;
@@ -181,7 +184,9 @@ async function isBoundEventContinuation(
   ) {
     return null;
   }
-  const parent = await deps.getConvo(target.userId, binding.lineage.parentConversationId);
+  const parent = await deps.getConvo(target.userId, binding.lineage.parentConversationId, {
+    omitMessages: true,
+  });
   if (
     parent == null ||
     parent.subagentThread != null ||
@@ -212,7 +217,7 @@ async function resolveSubagentThreadWrite(
   const readConversation = (): Promise<IConversation | null> =>
     target.conversation !== undefined
       ? Promise.resolve(target.conversation)
-      : getConvo(userId, conversationId);
+      : getConvo(userId, conversationId, { omitMessages: true });
   /** New child IDs are returned synchronously by the SDK before Mongo creation can
    * finish. Their reserved UUID namespace closes that brief window on every replica. */
   if (isReservedSubagentThreadId(conversationId)) {
@@ -234,17 +239,49 @@ export async function isSubagentThreadWriteBlocked(
   return (await resolveSubagentThreadWrite(deps, target)).blocked;
 }
 
+type ConversationWriteRequest = {
+  user: { id: string; tenantId?: string };
+  resolvedConversation?: Partial<IConversation> | null;
+};
+
+/** Reuses the ownership read for downstream message writes and their retention policy. */
+export function createConversationWriteGuard(
+  deps: SubagentThreadWriteGuardDeps,
+): (
+  req: ConversationWriteRequest,
+  res: Response,
+  conversationId: string,
+  reason?: { error: string; code?: string },
+) => Promise<boolean> {
+  return async (req, res, conversationId, reason = { error: CHILD_THREAD_READ_ONLY_ERROR }) => {
+    const { id: userId, tenantId } = req.user;
+    const { blocked, conversation } = await resolveSubagentThreadWrite(deps, {
+      userId,
+      conversationId,
+      ...(typeof tenantId === 'string' && tenantId !== '' ? { tenantId } : {}),
+    });
+    if (conversation !== undefined) req.resolvedConversation = conversation;
+    const refusal = getRetiredConversationRefusal(conversation) ?? (blocked ? reason : null);
+    if (!refusal) return false;
+    res.status(409).json(refusal);
+    return true;
+  };
+}
+
 /** Rejects model-bound turns for durable or provisionally-created child threads. */
 export function createSubagentThreadTurnGuard(deps: SubagentThreadWriteGuardDeps): RequestHandler {
   return async (request: Request, res: Response, next: NextFunction): Promise<void> => {
     const body = request.body as SubagentTurnBody | undefined;
     const user = request.user as SubagentTurnUser | undefined;
     const candidateConversationId = body?.conversationId ?? body?.arg?.conversationId;
-    if (
-      typeof candidateConversationId !== 'string' ||
-      candidateConversationId === '' ||
-      candidateConversationId === Constants.NEW_CONVO
-    ) {
+    const rawOverride = body?.overrideConvoId;
+    const [overrideId] =
+      typeof rawOverride === 'string' ? rawOverride.split(Constants.COMMON_DIVIDER, 1) : [];
+    const hasSource =
+      typeof candidateConversationId === 'string' &&
+      candidateConversationId !== '' &&
+      candidateConversationId !== Constants.NEW_CONVO;
+    if (!overrideId && !hasSource) {
       next();
       return;
     }
@@ -259,6 +296,19 @@ export function createSubagentThreadTurnGuard(deps: SubagentThreadWriteGuardDeps
 
     try {
       const resolvedRequest = request as ResolvedConversationRequest;
+      if (overrideId && overrideId !== candidateConversationId) {
+        const conversation = await deps.getConvo(userId, overrideId, { omitMessages: true });
+        const refusal = getRetiredConversationRefusal(conversation);
+        if (refusal) {
+          res.status(409).json(refusal);
+          return;
+        }
+        resolvedRequest.resolvedRunConversation = { id: overrideId, conversation };
+      }
+      if (!hasSource) {
+        next();
+        return;
+      }
       const resolved = await resolveSubagentThreadWrite(deps, {
         userId,
         conversationId: candidateConversationId,
@@ -269,6 +319,11 @@ export function createSubagentThreadTurnGuard(deps: SubagentThreadWriteGuardDeps
       });
       if (resolved.conversation !== undefined) {
         (request as ResolvedConversationRequest).resolvedConversation = resolved.conversation;
+      }
+      const refusal = getRetiredConversationRefusal(resolved.conversation);
+      if (refusal) {
+        res.status(409).json(refusal);
+        return;
       }
       if (!resolved.blocked) {
         next();
@@ -289,7 +344,9 @@ export function createSubagentThreadTurnGuard(deps: SubagentThreadWriteGuardDeps
           ...(tenantId == null ? {} : { tenantId }),
         }))
       ) {
-        const parent = await deps.getConvo(userId, lineage.parentConversationId);
+        const parent = await deps.getConvo(userId, lineage.parentConversationId, {
+          omitMessages: true,
+        });
         if (
           parent != null &&
           parent.subagentThread == null &&

@@ -16,6 +16,7 @@ export * from './Schedules';
 export * from './Subagents';
 export * from './BackgroundTasks';
 export * from './FileExclusion';
+export * from './CodeApproval';
 export * from './PullRequest';
 export * from './Tools';
 export * from './Traces';

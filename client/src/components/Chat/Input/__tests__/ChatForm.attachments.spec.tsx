@@ -184,7 +184,14 @@ function Harness() {
     <ChatFormProvider {...methods}>
       <ChatContext.Provider value={chatHelpers}>
         <TargetContext.Provider
-          value={{ ready: true, pending: false, failed: false, retry: () => {} }}
+          value={{
+            ready: true,
+            pending: false,
+            failed: false,
+            denied: false,
+            missing: false,
+            retry: () => {},
+          }}
         >
           <Profiler id="composer" onRender={() => (commits += 1)}>
             <ChatForm
@@ -273,6 +280,11 @@ describe('ChatForm attachments', () => {
   });
 
   test('keeps the mic disabled until speech settings hydrate', async () => {
+    /** The mic is also disabled in a browser with no recognizer, which jsdom is. */
+    Object.defineProperty(window, 'webkitSpeechRecognition', {
+      configurable: true,
+      value: function Recognition() {},
+    });
     const pending = renderComposer({ speechSettingsInitialized: false });
     const micName = 'Use microphone';
 
@@ -282,6 +294,7 @@ describe('ChatForm attachments', () => {
     renderComposer({ speechSettingsInitialized: true });
 
     expect(await screen.findByRole('button', { name: micName })).toBeEnabled();
+    delete (window as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition;
   }, 20000);
 
   test('re-enables send once an attachment finishes uploading', async () => {

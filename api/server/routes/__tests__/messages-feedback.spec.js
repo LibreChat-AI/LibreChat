@@ -6,6 +6,7 @@ jest.mock('@librechat/agents', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  ...jest.requireActual('../__test-utils__/playground'),
   prepareToolCallPreviews: jest.fn(() => (messages) => Promise.resolve(messages)),
   createToolCallPartHandler: jest.fn(() => (_req, res) => res.status(404).end()),
   createSubagentAttachmentCallsHandler: jest.fn(() => (_req, res) => res.status(404).end()),
@@ -15,10 +16,8 @@ jest.mock('@librechat/api', () => ({
   countTokens: jest.fn().mockResolvedValue(10),
   createPrivateTextView: jest.fn(() => (_req, _res, next) => next()),
   createContentFilter: jest.fn(() => (req, res, next) => next()),
-  sendFeedbackScore: jest.fn().mockResolvedValue(undefined),
-  traceIdForMessage: jest.fn((messageId) => `trace-${messageId}`),
-  CHILD_THREAD_READ_ONLY_ERROR: 'Child thread is view-only.',
-  isSubagentThreadWriteBlocked: jest.fn().mockResolvedValue(false),
+  exportBrowserFeedback: jest.fn().mockResolvedValue(undefined),
+  createConversationWriteGuard: () => jest.fn().mockResolvedValue(false),
   requireFeedbackEnabled: jest.fn((req, res, next) => next()),
   applyForcedRetention: jest.fn(),
 }));
@@ -76,7 +75,12 @@ jest.mock('~/db/models', () => ({
 
 describe('PUT /:conversationId/:messageId/feedback', () => {
   let app;
-  const { sendFeedbackScore, requireFeedbackEnabled } = require('@librechat/api');
+  const {
+    exportBrowserFeedback,
+    requireFeedbackEnabled,
+    applyForcedRetention,
+  } = require('@librechat/api');
+  const { getAppConfig } = require('~/server/services/Config');
   const { updateMessage } = require('~/models');
 
   beforeAll(() => {
@@ -101,6 +105,7 @@ describe('PUT /:conversationId/:messageId/feedback', () => {
         endpoint: 'openAI',
         langfuseSampled: true,
         langfuseDestinationIds: ['destination-1'],
+        langfuseCentralTraceExportEnabled: false,
         feedback,
       }),
     );
@@ -131,17 +136,25 @@ describe('PUT /:conversationId/:messageId/feedback', () => {
       },
       { context: 'updateFeedback' },
     );
-    expect(sendFeedbackScore).toHaveBeenCalledWith(
+    expect(exportBrowserFeedback).toHaveBeenCalledWith(
+      expect.objectContaining({ user: { id: 'user-1' } }),
       expect.objectContaining({
-        sampled: true,
-        destinationIds: ['destination-1'],
+        langfuseSampled: true,
+        langfuseDestinationIds: ['destination-1'],
+        langfuseCentralTraceExportEnabled: false,
         feedback: {
           rating: 'thumbsDown',
           tag: 'inaccurate',
           text: 'The answer is incorrect',
         },
       }),
+      getAppConfig,
+      undefined,
     );
+    expect(applyForcedRetention.mock.invocationCallOrder[0]).toBeLessThan(
+      exportBrowserFeedback.mock.invocationCallOrder[0],
+    );
+    expect(response.body).not.toHaveProperty('langfuseCentralTraceExportEnabled');
   });
 
   it('passes a temporary message to the scorer as temporary', async () => {
@@ -155,15 +168,22 @@ describe('PUT /:conversationId/:messageId/feedback', () => {
       }),
     );
 
+    const deadline = new Date(Date.now() + 60_000);
+    applyForcedRetention.mockResolvedValueOnce(deadline);
     const response = await request(app)
       .put('/api/messages/conversation-1/message-1/feedback')
       .send({ feedback: { rating: 'thumbsDown', tag: 'other' } });
 
     expect(response.status).toBe(200);
-    expect(sendFeedbackScore).toHaveBeenCalledWith(expect.objectContaining({ isTemporary: true }));
+    expect(exportBrowserFeedback).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ isTemporary: true }),
+      getAppConfig,
+      deadline,
+    );
   });
 
-  it('scores the trace of the run a failed turn stands for', async () => {
+  it('passes the stored run identity of a failed turn', async () => {
     updateMessage.mockImplementationOnce((userId, { messageId, feedback }) =>
       Promise.resolve({
         messageId,
@@ -171,6 +191,7 @@ describe('PUT /:conversationId/:messageId/feedback', () => {
         endpoint: 'agents',
         langfuseSampled: true,
         langfuseDestinationIds: ['destination-1'],
+        langfuseCentralTraceExportEnabled: false,
         langfuseRunId: 'run-1',
         feedback,
       }),
@@ -181,11 +202,11 @@ describe('PUT /:conversationId/:messageId/feedback', () => {
       .send({ feedback: { rating: 'thumbsDown', tag: 'other' } });
 
     expect(response.status).toBe(200);
-    expect(sendFeedbackScore).toHaveBeenCalledWith(
-      expect.objectContaining({
-        traceId: 'trace-run-1',
-        metadata: expect.objectContaining({ messageId: 'user-1_' }),
-      }),
+    expect(exportBrowserFeedback).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ langfuseRunId: 'run-1', messageId: 'user-1_' }),
+      getAppConfig,
+      undefined,
     );
   });
 
@@ -201,7 +222,7 @@ describe('PUT /:conversationId/:messageId/feedback', () => {
     expect(response.status).toBe(400);
     expect(response.body).toEqual({ error: 'Invalid feedback' });
     expect(updateMessage).not.toHaveBeenCalled();
-    expect(sendFeedbackScore).not.toHaveBeenCalled();
+    expect(exportBrowserFeedback).not.toHaveBeenCalled();
   });
 
   it('gates the route on the shared feedback-enabled middleware', async () => {
@@ -216,7 +237,26 @@ describe('PUT /:conversationId/:messageId/feedback', () => {
     expect(response.status).toBe(403);
     expect(response.body).toEqual({ error: 'Feedback is disabled' });
     expect(updateMessage).not.toHaveBeenCalled();
-    expect(sendFeedbackScore).not.toHaveBeenCalled();
+    expect(exportBrowserFeedback).not.toHaveBeenCalled();
+  });
+
+  it('returns saved feedback without waiting for the export', async () => {
+    let finish;
+    const pending = new Promise((resolve) => {
+      finish = resolve;
+    });
+    exportBrowserFeedback.mockReturnValueOnce(pending);
+    try {
+      const feedback = { rating: 'thumbsUp', tag: 'accurate_reliable' };
+      const response = await request(app)
+        .put('/api/messages/conversation-1/message-1/feedback')
+        .send({ feedback });
+      expect(response.status).toBe(200);
+      expect(response.body.feedback).toEqual(feedback);
+      expect(exportBrowserFeedback).toHaveBeenCalledTimes(1);
+    } finally {
+      finish();
+    }
   });
 
   it('preserves clearing feedback', async () => {

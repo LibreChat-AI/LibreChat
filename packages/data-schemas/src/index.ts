@@ -12,6 +12,40 @@ export * from './schema';
 export * from './utils';
 export * from './roles/changes';
 export { createModels } from './models';
+export {
+  createSearchSourceStorage,
+  createSearchOwnerReader,
+  createSearchTitleReader,
+} from './methods/searchSource';
+export type { SearchSourceRow, SearchSourceStorage } from './methods/searchSource';
+export {
+  createGenerationFenceStorage,
+  withGenerationWrites,
+  captureGenerationWrites,
+  bindGenerationWrites,
+  getGenerationWrites,
+  bindGenerationClaim,
+} from './methods/generationFence';
+export type { GenerationFenceStorage, GenerationTarget } from './methods/generationFence';
+export { startPlaygroundRepair } from './methods/playgroundRepair';
+export { playgroundHistory, PlaygroundHistoryBusy } from './methods/playgroundHistory';
+export type { PlaygroundHistory } from './methods/playgroundHistory';
+export * from './methods/discord/flow';
+export { createDiscordProofStorage } from './methods/discord/proof';
+export type { DiscordProofStorage, StartDiscordProof } from './methods/discord/proof';
+export type { DiscordProofView } from './models/discord/proof';
+export { createDiscordInboxStorage } from './methods/discord/inbox';
+export type { DiscordInboxSubmission } from './methods/discord/inbox';
+export * from './methods/discord/effects';
+export * from './methods/discord/session';
+export type { DiscordInstallView } from './models/discord/flow';
+export { createDiscordDirectoryStorage } from './methods/discord/directory';
+export { createDiscordBindingStorage } from './methods/discord/binding';
+export { createDiscordGuildStorage } from './methods/discord/guild';
+export {
+  createDiscordApplicationStorage,
+  createDiscordApplicationLookup,
+} from './methods/discord/application';
 export { createSlackWorkspaceStorage } from './methods/slackWorkspace';
 export { createSlackRouteStorage } from './methods/slackRoute';
 export { createSlackDispatchStorage } from './methods/slackDispatch';
@@ -29,13 +63,70 @@ export type {
   SlackClaimedInstall,
   SlackInstallGeneration,
 } from './models/slackWorkspace';
+export type { FixedScheduleClaim } from './methods/fixedSchedule';
+export { createFixedScheduleHold } from './methods/fixedSchedule';
 export { createResponseStorage, sameResponseTerminalReceipt } from './methods/response';
 export {
+  createSubscriptionGrantStorage,
   createAgentKeyMCPConsentStorage,
   createScheduleMCPConsentStorage,
 } from './methods/runGrant';
+export type { OwnedRunGrant, SubscriptionGrantStorage } from './methods/runGrant';
+export {
+  fixedOccurrenceToken,
+  withFixedScheduleWriter,
+  FixedScheduleConflict,
+} from './methods/fixedSchedule';
 export { createTriggerRuns } from './methods/triggerRun';
-export type { TriggerRuns } from './methods/triggerRun';
+export type { TriggerRuns, TriggerRunAnswering, TriggerRunStopping } from './methods/triggerRun';
+export { createConnections } from './methods/connection';
+export type {
+  Held,
+  Added,
+  Listed,
+  Rotated,
+  Retired,
+  Renewed,
+  Lapsing,
+  Recorded,
+  SourceDraft,
+  Connections,
+  InstallState,
+  HeldCredentials,
+  ConnectionRef,
+  ConnectionBound,
+  ConnectionBinding,
+  ConnectionView,
+  TokenDraft,
+  HeldToken,
+} from './methods/connection';
+export type { StoredHook } from './models/connection';
+export { createSubscriptions } from './methods/subscription';
+export type {
+  Subscriptions,
+  SubscriptionDraft,
+  SubscriptionPatch,
+  SubscriptionWrite,
+} from './methods/subscription';
+export { createWatches } from './methods/watch';
+export type {
+  WatchClaimDraft,
+  WatchBounds,
+  WatchClaim,
+  WatchDraft,
+  WatchAdd,
+  Watches,
+} from './methods/watch';
+export { createEventLogs } from './methods/eventLog';
+export type {
+  EventLogs,
+  EventLogScope,
+  EventLogCursor,
+  EventLogEntry,
+  EventLogDraft,
+  EventLogDecision,
+  EventLogSettlement,
+} from './methods/eventLog';
 export type {
   ResponseOwner,
   ResponseStorage,
@@ -73,6 +164,7 @@ export {
   SUBAGENT_TRANSCRIPT_SOURCE_BYTE_LIMIT,
   RoleConflictError,
   RoleDeletionError,
+  REFRESH_TOKEN_ROTATED,
   DEFAULT_REFRESH_TOKEN_EXPIRY,
   DEFAULT_SESSION_EXPIRY,
   tokenValues,
@@ -80,6 +172,7 @@ export {
   premiumTokenValues,
   defaultRate,
   createTxMethods,
+  getEndpointTokenConfigEntry,
   permissionBitSupersets,
   PERM_BITS_WRITE_ATTEMPTS,
   partitionIssues,
@@ -109,6 +202,14 @@ export {
   createMCPAuthorizationFenceRetryStorage,
   MAX_MCP_AUTHORITY_TARGETS,
   InvalidAvailableProjectFilesCursorError,
+  InvalidFileCursorError,
+  encodeFileCursor,
+  decodeFileCursor,
+  buildCursorPredicate,
+  FILE_LIST_SORT_FIELDS,
+  TRASH_SORT_FIELDS,
+  SORT_ORDERS,
+  ChatProjectError,
   parseAvailableProjectFilesCursor,
   MAX_AVAILABLE_PROJECT_FILES_LIMIT,
   DEFAULT_AVAILABLE_PROJECT_FILES_LIMIT,
@@ -145,8 +246,15 @@ export {
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3,
+  AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V4,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_RUN_BUDGET_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_MESSAGE_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_START_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_RESUME_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2,
+  AGENT_TRIGGER_WORKER_CAPABILITY_FIXED_SCHEDULE_V1,
 } from './types/triggerDelivery';
 export type * from './types';
 export type * from './methods';
@@ -160,6 +268,12 @@ export {
 } from './types/admin';
 export { GENESIS_HASH, PLATFORM_CHAIN_KEY } from './schema/auditLog';
 export type { AgentChannelRecord } from './models/channel';
+export {
+  DETACHED_LOG,
+  getProtectedTelemetryScope,
+  withProtectedTelemetryScope,
+} from './config/protectedLogs';
+export type { DetachedLogSource } from './config/protectedLogs';
 export { default as logger, baseLogFormat } from './config/winston';
 export { default as meiliLogger } from './config/meiliLogger';
 export { jsonTruncateFormat, redactMessage } from './config/parsers';
@@ -185,8 +299,11 @@ export {
   backfillMCPServerNormalizedNames,
   backfillSearchTokens,
   warnOnMissingSearchTokens,
+  backfillAgentFavoriteCounts,
+  migrateAgentMCPGrants,
+  warnOnUnbackfilledAgentFavoriteCounts,
 } from './migrations';
-export type { SearchTokenBackfillResult } from './migrations';
+export type { SearchTokenBackfillResult, AgentFavoriteBackfillResult } from './migrations';
 
 export { createBrowserSetupStore, createBrowserSetupBackend } from './methods/browserSetup';
 export type * from './types/browserSetup';
@@ -214,6 +331,8 @@ export {
 } from './checkpoints/limits';
 export * from './postgres/backend';
 export * from './postgres/pool';
+export * from './postgres/search';
+export * from './postgres/searchOwners';
 export * from './postgres/migrations';
 export * from './postgres/favorite';
 export * from './postgres/import';
@@ -229,3 +348,56 @@ export type {
   ConversationMetadataMethods,
   ConversationMetadataScope,
 } from './methods/conversationMetadata';
+
+export {
+  createRestoreAdmissionStore,
+  isRestoreTarget,
+  physicalLane,
+} from './methods/restoreAdmission';
+export type {
+  AdmissionGrant,
+  AdmissionScope,
+  AdmissionSnapshot,
+  ManagedLane,
+  RestoreAdmissionStore,
+  RestoreIntent,
+  RestoreOutcome,
+  RestoreReceipt,
+} from './methods/restoreAdmission';
+
+export {
+  createRestoreBindingStore,
+  restoreBindingFingerprint,
+  conversationWorkspaceInstanceId,
+} from './methods/restoreBinding';
+export type {
+  RestoreBindingGrant,
+  RestoreBindingRequest,
+  RestoreBindingScope,
+  RestoreBindingStore,
+  RestoreRunAdmission,
+  RestoreRunDrain,
+  RestoreRunGrant,
+  RestoreRunRequest,
+} from './methods/restoreBinding';
+
+export { createEventStops } from './methods/eventStop';
+export type { EventStops } from './methods/eventStop';
+
+export type {
+  SessionReadMethods,
+  SessionReadPosition,
+  SessionReaderScope,
+  SessionReadStorage,
+} from './methods/sessionReads';
+
+export { createHandoffStore } from './methods/handoff';
+export type { HandoffForkFact, HandoffIntent, HandoffScope, HandoffStore } from './methods/handoff';
+export { createDiscordAdmissionLookup } from './methods/discord/admission';
+export type { DiscordApplicationAuthority } from './methods/discord/admission';
+
+export { createDiscordConsentStorage } from './methods/discord/consent';
+export type { DiscordConsentDestination } from './methods/discord/consent';
+
+export { createDiscordAckMarker } from './methods/discord/inbox';
+export { createDiscordWebhookPause } from './methods/discord/pause';

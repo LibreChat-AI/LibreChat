@@ -1,4 +1,5 @@
-import { readTwoFactorSetupToken } from 'librechat-data-provider';
+import { z } from 'zod';
+import { channelSnowflakeSchema, readTwoFactorSetupToken } from 'librechat-data-provider';
 
 export const REDIRECT_PARAM = 'redirect_to';
 export const SESSION_KEY = 'post_login_redirect_to';
@@ -91,6 +92,11 @@ export function isRequiredTwoFactorSetupRoute(): boolean {
   return pathname.endsWith(SETUP_PATH_SUFFIX) && !!readTwoFactorSetupToken();
 }
 
+/** Whether the current page is a login route, so its `redirect_to` param is already in place. */
+export function isLoginRoute(): boolean {
+  return LOGIN_PATH_RE.test(window.location.pathname);
+}
+
 /** Validates that a redirect target is a safe relative path (not an absolute or protocol-relative URL) */
 export function isSafeRedirect(url: string): boolean {
   if (hasControlChar(url)) {
@@ -106,6 +112,19 @@ export function isSafeRedirect(url: string): boolean {
   return resolvesToSameOrigin(url);
 }
 
+/** The URL when it is Discord's own OAuth authorize page; any other server-supplied target is refused. */
+export function discordAuthorizeURL(url: unknown): string | null {
+  if (typeof url !== 'string') return null;
+  try {
+    const target = new URL(url);
+    return target.origin === 'https://discord.com' && target.pathname === '/oauth2/authorize'
+      ? target.href
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Resolves the post-login redirect from URL params and sessionStorage,
  * cleans up both sources, and returns the validated target (or null).
@@ -113,6 +132,8 @@ export function isSafeRedirect(url: string): boolean {
 export function getPostLoginRedirect(searchParams: URLSearchParams): string | null {
   const target = peekPostLoginRedirect(searchParams);
   dropStoredRedirect();
+  const install = readPendingInstall();
+  if (target && isInstallResume(target) && !install) return null;
   return target;
 }
 
@@ -160,4 +181,113 @@ export function persistRedirectToSession(value: string): void {
   if (isSafeRedirect(value)) {
     writeStoredRedirect(value);
   }
+}
+
+const resumePath = '/channels/discord/install/resume';
+const storageKey = 'discord-install-return';
+export function isInstallResume(path: string): boolean {
+  return path.startsWith(resumePath + '?');
+}
+type Identity = { id: string; tenantId?: string };
+
+export function installDestination(search: string) {
+  const params = new URLSearchParams(search);
+  const app = channelSnowflakeSchema.safeParse(params.get('applicationId'));
+  const guild = params.get('installationId');
+  if (!app.success || (guild !== null && !z.uuid().safeParse(guild).success)) return null;
+  const input = { applicationId: app.data, ...(guild ? { installationId: guild } : {}) };
+  const path = resumePath + '?' + new URLSearchParams(input);
+  if (!isSafeRedirect(path) || search !== path.slice(resumePath.length)) return null;
+  return { input, path };
+}
+
+const pending = z.tuple([z.string(), z.string(), z.string().nullable(), z.number().int()]);
+
+export function rememberInstall(path: string, user: Identity, expiresAt: number): boolean {
+  if (!isInstallResume(path) || !installDestination(path.slice(resumePath.length))) return false;
+  try {
+    if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) return false;
+    sessionStorage.setItem(
+      storageKey,
+      JSON.stringify([path, user.id, user.tenantId ?? null, expiresAt]),
+    );
+    sessionStorage.setItem(SESSION_KEY, path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function readPending(key: string): z.infer<typeof pending> | undefined {
+  try {
+    const saved = sessionStorage.getItem(key);
+    if (!saved) return;
+    const record = pending.safeParse(JSON.parse(saved));
+    if (record.success && Date.now() < record.data[3]) return record.data;
+    sessionStorage.removeItem(key);
+  } catch {
+    // Unavailable storage cannot resume an installation or a link.
+  }
+}
+
+function readPendingInstall() {
+  return readPending(storageKey);
+}
+
+export function takeInstall(path: string, user: Identity): number | undefined {
+  try {
+    const record = readPendingInstall();
+    sessionStorage.removeItem(storageKey);
+    if (!record) return;
+    const [target, id, tenant, expiresAt] = record;
+    if (target === path && id === user.id && tenant === (user.tenantId ?? null)) return expiresAt;
+  } catch {
+    return undefined;
+  }
+}
+
+const linkPath = '/channels/link';
+const linkKey = 'channel-link-return';
+
+/** Sends the next sign-in back to the link page, for this account only, until `expiresAt`. */
+/** Tab storage for the `/channels/link` ticket that survives a sign-in or a provider redirect. */
+export const linkTicketKey = 'channel_link_pending_ticket';
+
+/** Whether this tab still holds a link ticket the link page can resume. */
+export function hasLinkTicket(): boolean {
+  try {
+    return sessionStorage.getItem(linkTicketKey) != null;
+  } catch {
+    return false;
+  }
+}
+
+export function rememberLink(user: Identity, expiresAt: number): boolean {
+  try {
+    if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) return false;
+    sessionStorage.setItem(
+      linkKey,
+      JSON.stringify([linkPath, user.id, user.tenantId ?? null, expiresAt]),
+    );
+    sessionStorage.setItem(SESSION_KEY, linkPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Consumes a pending link sign-in: `other` when a different account or tenant came back,
+ * `none` when no link sign-in was pending (or it lapsed), `same` otherwise.
+ */
+export function takeLink(user: Identity): 'none' | 'same' | 'other' {
+  const record = readPending(linkKey);
+  try {
+    sessionStorage.removeItem(linkKey);
+  } catch {
+    // Unavailable storage never held a record.
+  }
+  if (!record) return 'none';
+  const [, id, tenant] = record;
+  return id === user.id && tenant === (user.tenantId ?? null) ? 'same' : 'other';
 }

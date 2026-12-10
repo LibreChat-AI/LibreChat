@@ -40,8 +40,11 @@ const express = require('express');
 const { SystemCapabilities, configCapability } = require('@librechat/data-schemas');
 const configRoute = require('../config');
 
-function createApp(user) {
+function createApp(user, clustered = false) {
   const app = express();
+  if (clustered) {
+    app.locals.automationsUnavailable = 'clustered';
+  }
   app.disable('x-powered-by');
   if (user) {
     app.use((req, _res, next) => {
@@ -125,6 +128,20 @@ afterEach(() => {
 });
 
 describe('GET /api/config', () => {
+  it('reports clustered unavailability only on the signed-in, non-cacheable config', async () => {
+    mockGetAppConfig.mockResolvedValue(baseAppConfig);
+    const [anonymous, standard, clustered] = await Promise.all([
+      request(createApp(null, true)).get('/api/config'),
+      request(createApp(mockUser)).get('/api/config'),
+      request(createApp(mockUser, true)).get('/api/config'),
+    ]);
+
+    expect([anonymous.status, standard.status, clustered.status]).toEqual([200, 200, 200]);
+    expect(anonymous.body).not.toHaveProperty('automationsUnavailable');
+    expect(standard.body).not.toHaveProperty('automationsUnavailable');
+    expect(clustered.body.automationsUnavailable).toBe('clustered');
+    expect(clustered.headers['cache-control']).toBe('private, no-store');
+  });
   describe('unauthenticated (no req.user)', () => {
     it('should resolve the __base__ overrides without runtime augmentation when no tenant context', async () => {
       mockGetAppConfig.mockResolvedValue(baseAppConfig);
@@ -256,6 +273,7 @@ describe('GET /api/config', () => {
       expect(response.body).not.toHaveProperty('conversationImportMaxFileSize');
       expect(response.body).not.toHaveProperty('insightsEnabled');
       expect(response.body).not.toHaveProperty('pullRequestsEnabled');
+      expect(response.body).not.toHaveProperty('agentEventsEnabled');
       expect(response.body).not.toHaveProperty('pullRequestsBatchVersion');
       expect(response.body).not.toHaveProperty('mcpApps');
     });
@@ -829,6 +847,19 @@ describe('GET /api/config', () => {
         const response = await request(createApp(mockUser)).get('/api/config');
         expect(response.body.pullRequestsEnabled).toBe(false);
       });
+
+      it.each([
+        ['no events section', undefined, false],
+        ['events switched off', { enabled: false }, false],
+        ['events switched on', { enabled: true }, true],
+      ])('should say whether agent events are on (%s)', async (_label, events, expected) => {
+        mockGetAppConfig.mockResolvedValue({
+          ...baseAppConfig,
+          endpoints: { agents: events ? { events } : {} },
+        });
+        const response = await request(createApp(mockUser)).get('/api/config');
+        expect(response.body.agentEventsEnabled).toBe(expected);
+      });
     });
 
     /** A held-capability set that grants connection access and prompt-sync manage access. */
@@ -1051,6 +1082,29 @@ describe('GET /api/config', () => {
       expect(response.body.langfusePromptSyncAccess).toBe(true);
       expect(response.body.langfuseConnectionAccess).toBe(false);
       expect(response.body.langfusePromptManageAccess).toBe(false);
+    });
+
+    it('advertises only user-provided archive key slots to signed-in users', async () => {
+      const env = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        ASSISTANTS_API_KEY: 'user_provided',
+        ASSISTANTS_BASE_URL: 'user_provided',
+        AZURE_ASSISTANTS_API_KEY: 'fixture-private-key',
+        AZURE_ASSISTANTS_BASE_URL: 'https://private-archive.example.test/openai',
+      });
+      mockGetAppConfig.mockResolvedValue(baseAppConfig);
+
+      const [guest, owner] = await Promise.all([
+        request(createApp(null)).get('/api/config'),
+        request(createApp(mockUser)).get('/api/config'),
+      ]).finally(() => env.restore());
+
+      expect(guest.status).toBe(200);
+      expect(guest.body).not.toHaveProperty('archiveFileKeys');
+      expect(owner.status).toBe(200);
+      expect(owner.body.archiveFileKeys).toEqual([{ name: 'assistants', userProvideURL: true }]);
+      expect(owner.text).not.toContain('fixture-private-key');
+      expect(owner.text).not.toContain('private-archive.example.test');
     });
 
     it('should include post-login informational fields', async () => {

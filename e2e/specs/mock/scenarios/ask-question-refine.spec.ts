@@ -1,7 +1,12 @@
 import { expect, test } from '@playwright/test';
 import type { Page, Request } from '@playwright/test';
 import type { AgentDetail } from '../agents.helpers';
-import { cleanupAgent, openAgentBuilder, uniqueAgentName } from '../agents.helpers';
+import {
+  cleanupAgent,
+  conversationIdFromUrl,
+  openAgentBuilder,
+  uniqueAgentName,
+} from '../agents.helpers';
 import {
   MOCK_ENDPOINTS,
   NEW_CHAT_PATH,
@@ -140,6 +145,31 @@ const shadowReach = (boxShadow: string): number =>
       return Math.max(reach, y + blur + spread);
     }, 0);
 
+/**
+ * Stops any paused `ask_user_question` run before the test ends. A run left waiting stays in
+ * `/api/agents/chat/active` after its agent is deleted, leaking `Running` rows into later specs
+ * sharing the user and risking 404 console errors once another spec deletes its conversation.
+ */
+async function abortPausedRun(page: Page) {
+  if (page.isClosed()) {
+    return;
+  }
+  const conversationId = conversationIdFromUrl(page);
+  if (!conversationId) {
+    return;
+  }
+  try {
+    const token = await getAccessToken(page);
+    await page.request.post('/api/agents/chat/abort', {
+      headers: { Authorization: `Bearer ${token}` },
+      data: { streamId: conversationId, conversationId },
+      failOnStatusCode: false,
+    });
+  } catch {
+    // Best-effort cleanup so a teardown error never masks the test failure.
+  }
+}
+
 test.describe('ask question batch refinements', () => {
   test('Enter in an answer field confirms the step instead of sending the composer @scenario:ask-batch-enter-confirms-answer', async ({
     page,
@@ -193,6 +223,7 @@ test.describe('ask question batch refinements', () => {
       });
       expect(generationStarts).toEqual([]);
     } finally {
+      await abortPausedRun(page);
       await cleanupAgent(page, agentId);
     }
   });
@@ -245,6 +276,7 @@ test.describe('ask question batch refinements', () => {
       });
       await expect(popover.getByRole('textbox')).toBeInViewport();
     } finally {
+      await abortPausedRun(page);
       await cleanupAgent(page, agentId);
     }
   });
@@ -281,6 +313,7 @@ test.describe('ask question batch refinements', () => {
       await expect(row).toBeDisabled();
       expectNoFade(await fadeOf(row));
     } finally {
+      await abortPausedRun(page);
       await cleanupAgent(page, agentId);
     }
   });
@@ -315,6 +348,7 @@ test.describe('ask question batch refinements', () => {
       await expect(card.getByRole('button', { name: MOVE_TO_COMPOSER })).toBeVisible();
       await expect(answerField(card, questions[0].question)).toHaveValue('kept-across-surfaces');
     } finally {
+      await abortPausedRun(page);
       await cleanupAgent(page, agentId);
     }
   });
@@ -360,6 +394,7 @@ test.describe('ask question batch refinements', () => {
         .poll(async () => (await composer.boundingBox())?.height ?? 0)
         .toBeGreaterThan(640 * 0.4);
     } finally {
+      await abortPausedRun(page);
       await cleanupAgent(page, agentId);
     }
   });
@@ -393,6 +428,7 @@ test.describe('ask question batch refinements', () => {
       };
       await expect.poll(slack, { timeout: 5000 }).toBeGreaterThanOrEqual(0);
     } finally {
+      await abortPausedRun(page);
       await cleanupAgent(page, agentId);
     }
   });
@@ -430,6 +466,7 @@ test.describe('ask question batch refinements', () => {
       await expect(production).toBeEnabled();
       await expect(staging).toHaveAttribute('aria-pressed', 'false');
     } finally {
+      await abortPausedRun(page);
       await cleanupAgent(page, agentId);
     }
   });
@@ -469,6 +506,7 @@ test.describe('ask question batch refinements', () => {
       await expect(composer).toBeEnabled();
       await expect(composer).toBeInViewport();
     } finally {
+      await abortPausedRun(page);
       await cleanupAgent(page, agentId);
     }
   });

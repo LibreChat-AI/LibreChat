@@ -1,10 +1,16 @@
 import mongoose from 'mongoose';
+import { promisify } from 'node:util';
+import { execFile } from 'node:child_process';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import {
   AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_RECEIPT_V2,
   AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_BATCH_V3,
   createMethods,
   createModels,
+  getProtectedTelemetryScope,
+  getTenantId,
+  runAsSystem,
+  tenantStorage,
 } from '@librechat/data-schemas';
 import type { AgentTriggerDeliveryPersistence, AgentTriggerService } from './service';
 import type { AgentTriggerFetch } from './host';
@@ -90,6 +96,83 @@ async function eventuallySucceeded(deliveryKey: string) {
 }
 
 describe('durable trigger delivery integration', () => {
+  it('withholds telemetry when a fresh worker recovers a different process’s expired claim', async () => {
+    const prepared = prepareAgentTriggerDelivery(envelope(), {
+      orderingKey: 'expired-worker-claim',
+      availableAt: new Date(Date.now() - 60_000),
+    });
+    const methods = createMethods(mongoose);
+    await runAsSystem(() => methods.enqueueAgentTriggerDelivery(prepared));
+    const { stdout } = await promisify(execFile)(
+      process.execPath,
+      [
+        '-e',
+        `const mongoose = require('mongoose');
+       const { createMethods, createModels, runAsSystem } = require('@librechat/data-schemas');
+       async function main() {
+         await mongoose.connect(process.argv[1], { autoIndex: false });
+         try {
+           createModels(mongoose);
+           const now = Date.now() - 30_000;
+           const claim = await runAsSystem(() => createMethods(mongoose).claimNextAgentTriggerDelivery({
+             workerId: 'exited-worker', claimToken: 'exited-claim',
+             now: new Date(now), leaseUntil: new Date(now + 1_000),
+           }));
+           if (claim?.deliveryKey !== process.argv[2]) throw new Error('Fixture did not claim delivery');
+           process.stdout.write(claim.claimToken);
+         } finally {
+           await mongoose.disconnect();
+         }
+       }
+       main().catch(() => { process.exitCode = 1; });`,
+        mongoServer.getUri(),
+        prepared.deliveryKey,
+      ],
+      { timeout: 10_000 },
+    );
+    expect(stdout).toBe('exited-claim');
+
+    const scopes: Array<{ protected: boolean; tenantId?: string }> = [];
+    const fetcher: AgentTriggerFetch = async () => {
+      scopes.push({ protected: getProtectedTelemetryScope() != null, tenantId: getTenantId() });
+      return new Response(
+        JSON.stringify({
+          status: 'started',
+          streamId: 'recovered',
+          conversationId: 'recovered',
+          generationCreatedAt: 25,
+        }),
+        {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        },
+      );
+    };
+    const worker = createAgentTriggerService({
+      methods: {
+        ...methods,
+        getAgentTriggerDeliveryBatch: ({ id, batchMemberIds }) =>
+          methods.getAgentTriggerDeliveryBatch({
+            id,
+            batchMemberIds: batchMemberIds?.map((id) => new mongoose.Types.ObjectId(String(id))),
+          }),
+      },
+      fetch: fetcher,
+      mintToken: () => 'trigger-token',
+      deliveryOptions: { concurrency: 1, tickMs: 5 },
+    });
+    service = worker;
+    await tenantStorage.run({ tenantId: 'unrelated-waker' }, () =>
+      worker.initialize({
+        address: { address: '127.0.0.1', family: 'IPv4', port: 3080 },
+      }),
+    );
+    const delivered = await eventuallySucceeded(prepared.deliveryKey);
+    expect(delivered).toMatchObject({ tenantId: 'tenant-1', attempts: 1 });
+    expect(scopes).toEqual([{ protected: true, tenantId: 'tenant-1' }]);
+    expect(getProtectedTelemetryScope()).toBeUndefined();
+  });
+
   it('recovers an abandoned publication across two idle workers without a producer wake', async () => {
     const fetcher = jest.fn<ReturnType<AgentTriggerFetch>, Parameters<AgentTriggerFetch>>(
       async () =>
@@ -161,6 +244,90 @@ describe('durable trigger delivery integration', () => {
       await Promise.all(workers.map((worker) => worker.stop()));
       scans.forEach((scan) => scan.mockRestore());
     }
+  });
+
+  it.each([
+    { maintenanceMaxIntervalMs: 640, idleCeilingMs: undefined },
+    { maintenanceMaxIntervalMs: 80, idleCeilingMs: 640 },
+  ])(
+    'backs off across full empty conversation pages with maintenance cap $maintenanceMaxIntervalMs and deployment ceiling $idleCeilingMs',
+    async ({ maintenanceMaxIntervalMs, idleCeilingMs }) => {
+      const Conversation = mongoose.models.Conversation;
+      const rows = await Conversation.insertMany(
+        Array.from({ length: 20 }, () => ({
+          conversationId: new mongoose.Types.ObjectId().toString(),
+          user: 'sweep-user',
+          endpoint: 'agents',
+        })),
+      );
+      const methods = createMethods(mongoose);
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now());
+      const timers = jest.spyOn(globalThis, 'setTimeout');
+      const scan = methods.expireLegacyAgentEventActorReceipts;
+      let passes = 0;
+      let fifth!: () => void;
+      const started = new Promise<void>((resolve) => {
+        fifth = resolve;
+      });
+      jest.spyOn(methods, 'expireLegacyAgentEventActorReceipts').mockImplementation((...args) => {
+        if (++passes === 5) fifth();
+        return scan(...args);
+      });
+      service = createAgentTriggerService({
+        methods: methods as typeof methods & AgentTriggerDeliveryPersistence,
+        purgeRecoveryIntervalMs: 40,
+        purgeRecoveryLimit: 2,
+        deliveryOptions: { concurrency: 1, tickMs: 60_000 },
+      });
+      try {
+        await service.initialize({
+          address: { address: '127.0.0.1', family: 'IPv4', port: 3080 },
+          idlePolling: { maintenanceMaxIntervalMs },
+          idleCeilingMs,
+        });
+        await started;
+        // Check requested delays, not the elapsed time between Mongo scans.
+        const waits = [40, 80, 160, 320, 640];
+        expect(
+          timers.mock.calls
+            .map(([, delay]) => delay)
+            .filter((delay) => delay != null && waits.includes(delay)),
+        ).toEqual([80, 160, 320, 640]);
+      } finally {
+        await service.stop();
+        timers.mockRestore();
+        clock.mockRestore();
+        await Conversation.deleteMany({ _id: { $in: rows.map((row) => row._id) } });
+      }
+    },
+  );
+
+  it('lets the deployment-wide ceiling replace the delivery claim cap', async () => {
+    const methods = createMethods(mongoose);
+    const claim = methods.claimNextAgentTriggerDelivery.bind(methods);
+    const polls: number[] = [];
+    jest.spyOn(methods, 'claimNextAgentTriggerDelivery').mockImplementation((...args) => {
+      polls.push(Date.now());
+      return claim(...args);
+    });
+    service = createAgentTriggerService({
+      methods: methods as typeof methods & AgentTriggerDeliveryPersistence,
+      purgeRecoveryIntervalMs: 60_000,
+      deliveryOptions: { concurrency: 1, tickMs: 20 },
+    });
+    await service.initialize({
+      address: { address: '127.0.0.1', family: 'IPv4', port: 3080 },
+      idlePolling: { deliveryMaxIntervalMs: 40 },
+      idleCeilingMs: 320,
+    });
+    const deadline = Date.now() + 8_000;
+    while (polls.length < 6) {
+      if (Date.now() >= deadline) throw new Error('Timed out waiting for six claim passes');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    const gaps = polls.slice(1, 6).map((at, index) => at - polls[index]);
+    /** The 40 ms cap would hold every gap near 40 ms; the ceiling lets the claim polls double to 320 ms. */
+    expect(gaps[4]).toBeGreaterThan(gaps[0] * 4);
   });
 
   it('moves a trusted envelope through Mongo, the lease worker, and host admission', async () => {

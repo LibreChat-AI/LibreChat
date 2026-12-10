@@ -79,9 +79,12 @@ export async function loadDefaultInterface({
 
   const loadedInterface: AppConfig['interfaceConfig'] = removeNullishValues({
     // UI elements - use schema defaults
+    sidebarLabels: interfaceConfig?.sidebarLabels,
+    sidebarPresentation: interfaceConfig?.sidebarPresentation,
     modelSelect:
       interfaceConfig?.modelSelect ??
       (hasModelSpecs ? includesAddedEndpoints : defaults.modelSelect),
+    playground: interfaceConfig?.playground ?? defaults.playground,
     runningChatRename: interfaceConfig?.runningChatRename ?? defaults.runningChatRename,
     codeHighlightThrottleMs:
       interfaceConfig?.codeHighlightThrottleMs ?? defaults.codeHighlightThrottleMs,
@@ -108,8 +111,10 @@ export async function loadDefaultInterface({
     analyticsConsent: interfaceConfig?.analyticsConsent,
     contextCost: interfaceConfig?.contextCost ?? defaults.contextCost,
     feedback: interfaceConfig?.feedback ?? defaults.feedback,
+    insights: interfaceConfig?.insights ?? defaults.insights,
     currency: interfaceConfig?.currency ?? defaults.currency,
     theme: interfaceConfig?.theme,
+    logo: interfaceConfig?.logo,
     steerArmConfirmationTimeoutMs:
       interfaceConfig?.steerArmConfirmationTimeoutMs ?? defaults.steerArmConfirmationTimeoutMs,
     queuedTurnReconciliationTimeoutMs:
@@ -126,6 +131,7 @@ export async function loadDefaultInterface({
     bookmarks: interfaceConfig?.bookmarks,
     memories: shouldDisableMemories ? false : interfaceConfig?.memories,
     prompts: interfaceConfig?.prompts,
+    projects: interfaceConfig?.projects,
     multiConvo: interfaceConfig?.multiConvo,
     agents: interfaceConfig?.agents,
     temporaryChat: interfaceConfig?.temporaryChat,
@@ -142,9 +148,9 @@ export async function loadDefaultInterface({
     peoplePicker: interfaceConfig?.peoplePicker,
     marketplace: interfaceConfig?.marketplace,
     remoteAgents: interfaceConfig?.remoteAgents,
+    agentEvents: interfaceConfig?.agentEvents,
     skills: interfaceConfig?.skills,
     sharedLinks: interfaceConfig?.sharedLinks,
-    projects: interfaceConfig?.projects,
     schedules: interfaceConfig?.schedules,
 
     /* Merged per field rather than taken whole, so an operator who sets one capability keeps

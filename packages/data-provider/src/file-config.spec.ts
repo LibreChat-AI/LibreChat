@@ -10,6 +10,7 @@ import {
   getConfiguredMimeAccept,
   getDocumentFileExtension,
   bedrockDocumentMimeTypes,
+  codeInterpreterMimeTypes,
   isAnthropicDocumentType,
   isPermissiveMimeConfig,
   isExplicitMimeConfig,
@@ -20,9 +21,11 @@ import {
   applicationMimeTypes,
   defaultOCRMimeTypes,
   supportedMimeTypes,
+  retrievalMimeTypes,
   mergeFileConfig,
   inferMimeType,
   textMimeTypes,
+  defaultTextMimeTypes,
 } from './file-config';
 import { resolveDefaultLLMDeliveryPath } from './resolve-llm-delivery-path';
 import { EModelEndpoint } from './schemas';
@@ -66,8 +69,127 @@ describe('inferMimeType', () => {
     expect(inferMimeType('Main.java', '')).toBe('text/x-java');
   });
 
+  it.each([
+    'script.ahk',
+    'macro.vbs',
+    'Module1.vb',
+    'legacy.bas',
+    'project.dpr',
+    'form.dfm',
+    'app.csproj',
+    'SCRIPT.AHK',
+    'APP.CSPROJ',
+  ])('should infer text/plain from %s when the browser reports no type', (fileName) => {
+    expect(inferMimeType(fileName, '')).toBe('text/plain');
+  });
+
+  it.each([
+    'script.ahk',
+    'macro.vbs',
+    'Module1.vb',
+    'legacy.bas',
+    'project.dpr',
+    'form.dfm',
+    'app.csproj',
+  ])('should accept the inferred type of %s for provider and text uploads alike', (fileName) => {
+    const inferred = inferMimeType(fileName, '');
+    expect(baseFileConfig.checkType(inferred)).toBe(true);
+    expect(defaultTextMimeTypes.some((regex) => regex.test(inferred))).toBe(true);
+  });
+
+  it.each([
+    ['macro.vbs', 'text/vbscript'],
+    ['macro.vbs', 'text/vbs'],
+    ['macro.vbs', 'text/x-vbscript'],
+    ['macro.vbs', 'application/x-vbscript'],
+    ['Module1.vb', 'text/x-vb'],
+    ['legacy.bas', 'text/x-basic'],
+  ])('should normalize %s browser MIME type %s to text/plain', (fileName, browserType) => {
+    const normalized = inferMimeType(fileName, browserType);
+    expect(normalized).toBe('text/plain');
+    expect(baseFileConfig.checkType(normalized)).toBe(true);
+    expect(baseFileConfig.checkType(browserType)).toBe(false);
+  });
+
+  it.each(['docs.rst', 'README.RST'])(
+    'should infer text/plain for %s when the browser reports no type',
+    (fileName) => {
+      const inferred = inferMimeType(fileName, '');
+      expect(inferred).toBe('text/plain');
+      expect(baseFileConfig.checkType(inferred)).toBe(true);
+      expect(retrievalMimeTypes.some((regex) => regex.test(inferred))).toBe(true);
+      expect(defaultTextMimeTypes.some((regex) => regex.test(inferred))).toBe(true);
+    },
+  );
+
+  it.each(['text/x-rst', 'text/prs.fallenstein.rst'])(
+    'should normalize .rst browser MIME type %s to text/plain',
+    (browserType) => {
+      const normalized = inferMimeType('docs.rst', browserType);
+      expect(normalized).toBe('text/plain');
+      expect(baseFileConfig.checkType(normalized)).toBe(true);
+      expect(retrievalMimeTypes.some((regex) => regex.test(normalized))).toBe(true);
+      expect(baseFileConfig.checkType(browserType)).toBe(false);
+    },
+  );
+
   it('should return empty string for unknown extension with no browser type', () => {
     expect(inferMimeType('file.xyz', '')).toBe('');
+  });
+
+  it.each([
+    ['settings.reg', 'application/octet-stream'],
+    ['SETTINGS.REG', 'APPLICATION/OCTET-STREAM'],
+    ['settings.reg', 'application/octet-stream; charset=binary'],
+  ])('should infer text/plain for %s when browser reports %s', (fileName, browserType) => {
+    const inferred = inferMimeType(fileName, browserType);
+    expect(inferred).toBe('text/plain');
+    expect(baseFileConfig.checkType(inferred)).toBe(true);
+    expect(retrievalMimeTypes.some((regex) => regex.test(inferred))).toBe(true);
+    expect(defaultTextMimeTypes.some((regex) => regex.test(inferred))).toBe(true);
+  });
+
+  it('should infer text/plain for .reg files when browser type is empty', () => {
+    expect(inferMimeType('settings.reg', '')).toBe('text/plain');
+    expect(inferMimeType('EXPORT.REG', '')).toBe('text/plain');
+    expect(baseFileConfig.checkType(inferMimeType('settings.reg', ''))).toBe(true);
+  });
+
+  it.each(['text/x-ms-regedit', 'TEXT/X-MS-REGEDIT; charset=utf-8'])(
+    'should normalize .reg browser MIME type %s to text/plain',
+    (browserType) => {
+      const normalized = inferMimeType('settings.reg', browserType);
+      expect(normalized).toBe('text/plain');
+      expect(baseFileConfig.checkType(normalized)).toBe(true);
+      expect(retrievalMimeTypes.some((regex) => regex.test(normalized))).toBe(true);
+      expect(baseFileConfig.checkType(browserType)).toBe(false);
+    },
+  );
+
+  it('should fall back to extension mapping when browser reports application/octet-stream', () => {
+    expect(inferMimeType('script.ps1', 'application/octet-stream')).toBe('text/plain');
+    expect(inferMimeType('photo.heic', 'application/octet-stream')).toBe('image/heic');
+    expect(inferMimeType('query.sql', 'application/octet-stream')).toBe('application/sql');
+    expect(inferMimeType('Dockerfile', 'application/octet-stream')).toBe('text/plain');
+    expect(inferMimeType('pkg.v1/Dockerfile', 'application/octet-stream')).toBe('text/plain');
+    expect(inferMimeType('.env', 'application/octet-stream')).toBe('text/plain');
+  });
+
+  it('should retain application/octet-stream for unknown, extensionless, or prototype-named files', () => {
+    expect(inferMimeType('unknown.xyz', 'application/octet-stream')).toBe(
+      'application/octet-stream',
+    );
+    expect(inferMimeType('noextension', 'application/octet-stream')).toBe(
+      'application/octet-stream',
+    );
+    expect(inferMimeType('reg', 'application/octet-stream')).toBe('application/octet-stream');
+    expect(inferMimeType('dir.py/noext', 'application/octet-stream')).toBe(
+      'application/octet-stream',
+    );
+    expect(inferMimeType('file.constructor', 'application/octet-stream')).toBe(
+      'application/octet-stream',
+    );
+    expect(inferMimeType('file.__proto__', '')).toBe('');
   });
 
   it('should produce a type accepted by checkType after normalizing text/x-python-script', () => {
@@ -115,6 +237,38 @@ describe('inferMimeType', () => {
     expect(baseFileConfig.checkType(normalized)).toBe(true);
   });
 
+  it.each([
+    ['email.msg', ''],
+    ['EMAIL.MSG', ''],
+    ['email.msg', 'application/octet-stream'],
+    ['EMAIL.MSG', 'APPLICATION/OCTET-STREAM; charset=binary'],
+  ])(
+    'should infer application/vnd.ms-outlook for %s when browser reports "%s"',
+    (fileName, browserType) => {
+      expect(inferMimeType(fileName, browserType)).toBe('application/vnd.ms-outlook');
+    },
+  );
+
+  it('should pass through application/vnd.ms-outlook when browser reports it', () => {
+    expect(inferMimeType('email.msg', 'application/vnd.ms-outlook')).toBe(
+      'application/vnd.ms-outlook',
+    );
+  });
+
+  it.each(['application/x-msg', 'APPLICATION/X-MSG; charset=binary'])(
+    'should normalize %s to application/vnd.ms-outlook',
+    (browserType) => {
+      expect(inferMimeType('email.msg', browserType)).toBe('application/vnd.ms-outlook');
+    },
+  );
+
+  it('should reject .msg by default and accept it once an operator allows the type', () => {
+    const normalized = inferMimeType('test.msg', '');
+    const optedIn = convertStringsToRegex(['^application/vnd\\.ms-outlook$']);
+    expect(baseFileConfig.checkType(normalized)).toBe(false);
+    expect(baseFileConfig.checkType(normalized, optedIn)).toBe(true);
+  });
+
   it('infers Office MIME types from extension when the browser reports none', () => {
     expect(inferMimeType('legacy.doc', '')).toBe('application/msword');
     expect(inferMimeType('report.docx', '')).toBe(
@@ -124,12 +278,16 @@ describe('inferMimeType', () => {
     expect(inferMimeType('sheet.xlsx', '')).toBe(
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     );
+    expect(inferMimeType('workbook.xlsb', '')).toBe(
+      'application/vnd.ms-excel.sheet.binary.macroenabled.12',
+    );
     expect(inferMimeType('deck.pptx', '')).toBe(
       'application/vnd.openxmlformats-officedocument.presentationml.presentation',
     );
     expect(inferMimeType('template.potx', '')).toBe(
       'application/vnd.openxmlformats-officedocument.presentationml.template',
     );
+    expect(inferMimeType('macros.xlsm', '')).toBe('application/vnd.ms-excel.sheet.macroEnabled.12');
   });
 
   it('produces Office types accepted by checkType after inference', () => {
@@ -137,6 +295,64 @@ describe('inferMimeType', () => {
     expect(baseFileConfig.checkType(inferMimeType('sheet.xlsx', ''))).toBe(true);
     expect(baseFileConfig.checkType(inferMimeType('legacy.doc', ''))).toBe(true);
     expect(baseFileConfig.checkType(inferMimeType('template.potx', ''))).toBe(true);
+    expect(baseFileConfig.checkType(inferMimeType('macros.xlsm', ''))).toBe(true);
+    expect(
+      baseFileConfig.checkType(
+        inferMimeType('macros.xlsm', 'application/vnd.ms-excel.sheet.macroEnabled.12'),
+      ),
+    ).toBe(true);
+    /* freedesktop shared-mime-info (Chrome and Firefox on Linux) lowercases the subtype */
+    expect(inferMimeType('macros.xlsm', 'application/vnd.ms-excel.sheet.macroenabled.12')).toBe(
+      'application/vnd.ms-excel.sheet.macroEnabled.12',
+    );
+    expect(
+      baseFileConfig.checkType(
+        inferMimeType('macros.xlsm', 'application/vnd.ms-excel.sheet.macroenabled.12'),
+      ),
+    ).toBe(true);
+    expect(baseFileConfig.checkType('application/vnd.ms-excel.sheet.macroenabled.12')).toBe(true);
+    expect(baseFileConfig.checkType(inferMimeType('workbook.xlsb', ''))).toBe(true);
+  });
+
+  it.each(['records.jsonl', 'records.ndjson', 'RECORDS.JSONL', 'RECORDS.NDJSON'])(
+    'accepts JSON Lines, which browsers report with an empty type: %s',
+    (fileName) => {
+      const inferred = inferMimeType(fileName, '');
+      expect(inferred).toBe('text/plain');
+      expect(baseFileConfig.checkType(inferred)).toBe(true);
+      expect(baseFileConfig.checkType(inferred, codeInterpreterMimeTypes)).toBe(true);
+      expect(baseFileConfig.checkType(inferred, retrievalMimeTypes)).toBe(true);
+    },
+  );
+
+  it.each([
+    ['records.jsonl', 'application/jsonl'],
+    ['records.jsonl', 'application/jsonlines'],
+    ['records.jsonl', 'application/x-jsonlines'],
+    ['records.ndjson', 'application/ndjson'],
+    ['records.ndjson', 'application/x-ndjson'],
+  ])('normalizes JSON Lines MIME alias %s (%s) to text/plain', (fileName, browserType) => {
+    const normalized = inferMimeType(fileName, browserType);
+    expect(normalized).toBe('text/plain');
+    expect(baseFileConfig.checkType(normalized)).toBe(true);
+    expect(baseFileConfig.checkType(normalized, codeInterpreterMimeTypes)).toBe(true);
+    expect(baseFileConfig.checkType(normalized, retrievalMimeTypes)).toBe(true);
+  });
+
+  it.each([
+    ['records.jsonl', 'text/plain'],
+    ['records.ndjson', 'application/json'],
+  ])('passes through already-accepted browser MIME type for %s (%s)', (fileName, browserType) => {
+    expect(inferMimeType(fileName, browserType)).toBe(browserType);
+  });
+
+  it('normalizes the mixed-case IANA/Windows XLSB MIME type to canonical lowercase', () => {
+    const normalized = inferMimeType(
+      'workbook.xlsb',
+      'application/vnd.ms-excel.sheet.binary.macroEnabled.12',
+    );
+    expect(normalized).toBe('application/vnd.ms-excel.sheet.binary.macroenabled.12');
+    expect(baseFileConfig.checkType(normalized)).toBe(true);
   });
 });
 
@@ -226,6 +442,10 @@ describe('supportedMimeTypes', () => {
   it('message/rfc822 (.eml) flows through supportedMimeTypes', () => {
     expect(checkSupported('message/rfc822')).toBe(true);
   });
+
+  it('application/vnd.ms-outlook (.msg) is not in the default supportedMimeTypes', () => {
+    expect(checkSupported('application/vnd.ms-outlook')).toBe(false);
+  });
 });
 
 describe('documentParserMimeTypes', () => {
@@ -236,10 +456,14 @@ describe('documentParserMimeTypes', () => {
     'application/pdf',
     'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    'application/vnd.ms-excel.sheet.binary.macroenabled.12',
+    'application/vnd.ms-excel.sheet.binary.macroEnabled.12',
     'application/vnd.ms-excel',
     'application/msexcel',
     'application/x-msexcel',
     'application/x-ms-excel',
+    'application/vnd.ms-excel.sheet.macroEnabled.12',
+    'application/vnd.ms-excel.sheet.macroenabled.12',
     'application/vnd.oasis.opendocument.spreadsheet',
     'application/vnd.oasis.opendocument.text',
   ])('matches natively parseable type: %s', (mimeType) => {
@@ -251,6 +475,8 @@ describe('documentParserMimeTypes', () => {
     'application/vnd.oasis.opendocument.graphics',
     'text/plain',
     'image/png',
+    // .msg has no built-in extractor, so it is not routed to the document parser
+    'application/vnd.ms-outlook',
   ])('does not match OCR-only or unsupported type: %s', (mimeType) => {
     expect(check(mimeType)).toBe(false);
   });
@@ -821,76 +1047,6 @@ describe('getEndpointFileConfig', () => {
     });
   });
 
-  describe('assistants endpoint handling', () => {
-    it('should find assistants endpoint config', () => {
-      const fileConfig: FileConfig = {
-        ...baseFileConfig,
-        endpoints: {
-          ...baseFileConfig.endpoints,
-          [EModelEndpoint.assistants]: {
-            disabled: false,
-            fileLimit: 20,
-          },
-        },
-      };
-
-      const result = getEndpointFileConfig({
-        fileConfig,
-        endpoint: EModelEndpoint.assistants,
-      });
-
-      expect(result.disabled).toBe(false);
-      expect(result.fileLimit).toBe(20);
-    });
-
-    it('should find azureAssistants endpoint config', () => {
-      const fileConfig: FileConfig = {
-        ...baseFileConfig,
-        endpoints: {
-          ...baseFileConfig.endpoints,
-          [EModelEndpoint.azureAssistants]: {
-            disabled: true,
-            fileLimit: 15,
-          },
-        },
-      };
-
-      const result = getEndpointFileConfig({
-        fileConfig,
-        endpoint: EModelEndpoint.azureAssistants,
-      });
-
-      expect(result.disabled).toBe(true);
-      expect(result.fileLimit).toBe(15);
-    });
-
-    it('should not fallback to agents for assistants endpoints', () => {
-      const fileConfig: FileConfig = {
-        ...baseFileConfig,
-        endpoints: {
-          ...baseFileConfig.endpoints,
-          [EModelEndpoint.agents]: {
-            disabled: true,
-            fileLimit: 5,
-          },
-          default: {
-            disabled: false,
-            fileLimit: 10,
-          },
-        },
-      };
-
-      const result = getEndpointFileConfig({
-        fileConfig,
-        endpoint: 'unknownAssistants',
-        endpointType: EModelEndpoint.assistants,
-      });
-
-      /** Should use default, not agents */
-      expect(result.fileLimit).toBe(10);
-    });
-  });
-
   describe('agents endpoint handling', () => {
     it('should find agents endpoint config', () => {
       const fileConfig: FileConfig = {
@@ -998,6 +1154,68 @@ describe('getEndpointFileConfig', () => {
       const merged = mergeFileConfig(undefined);
 
       expect(merged.skills?.fileSizeLimit).toBe(50 * 1024 * 1024);
+    });
+
+    it('limits PDF page-count budgets and defaults partial configuration', () => {
+      expect(fileConfigSchema.parse({ pdfPageCount: { timeoutMs: 5_000 } }).pdfPageCount).toEqual({
+        timeoutMs: 5_000,
+        maxMemoryMiB: 256,
+      });
+      expect(fileConfigSchema.safeParse({ pdfPageCount: { timeoutMs: 10_001 } }).success).toBe(
+        false,
+      );
+      expect(fileConfigSchema.safeParse({ pdfPageCount: { maxMemoryMiB: 385 } }).success).toBe(
+        false,
+      );
+    });
+
+    it('defaults pptxMetafile conversion limits and preserves configured overrides', () => {
+      const defaults = mergeFileConfig(undefined).pptxMetafile;
+      expect(defaults).toEqual({
+        maxEntries: 64,
+        maxEntryBytes: 512 * 1024,
+        maxTotalBytes: 8 * 1024 * 1024,
+        maxRecords: 10_000,
+        maxCanvasDimension: 2048,
+        maxSvgBytes: 256 * 1024,
+        maxTotalSvgBytes: 384 * 1024,
+        maxConvertMs: 1000,
+        maxStartupMs: 10_000,
+        maxIdleWorkers: 1,
+        idleWorkerMs: 30_000,
+      });
+
+      const parsed = fileConfigSchema.parse({
+        pptxMetafile: {
+          maxEntries: 0,
+          maxConvertMs: 2500,
+          maxRecords: 20_000,
+          maxStartupMs: 15_000,
+          maxIdleWorkers: 0,
+          idleWorkerMs: 0,
+        },
+      });
+      const merged = mergeFileConfig(parsed);
+      expect(merged.pptxMetafile).toEqual({
+        ...defaults,
+        maxEntries: 0,
+        maxConvertMs: 2500,
+        maxRecords: 20_000,
+        maxStartupMs: 15_000,
+        maxIdleWorkers: 0,
+        idleWorkerMs: 0,
+      });
+
+      expect(fileConfigSchema.safeParse({ pptxMetafile: { maxEntries: -1 } }).success).toBe(false);
+      expect(fileConfigSchema.safeParse({ pptxMetafile: { maxConvertMs: 0 } }).success).toBe(false);
+      expect(fileConfigSchema.safeParse({ pptxMetafile: { maxRecords: 1.5 } }).success).toBe(false);
+      expect(fileConfigSchema.safeParse({ pptxMetafile: { maxStartupMs: 0 } }).success).toBe(false);
+      expect(fileConfigSchema.safeParse({ pptxMetafile: { maxIdleWorkers: -1 } }).success).toBe(
+        false,
+      );
+      expect(fileConfigSchema.safeParse({ pptxMetafile: { idleWorkerMs: -1 } }).success).toBe(
+        false,
+      );
     });
 
     it('should preserve disabled: false in merged config', () => {
@@ -1592,6 +1810,28 @@ describe('getConfiguredMimeAccept', () => {
     expect(accept).toEqual(new Set(['.potx', templateMime]));
   });
 
+  it('translates an XLSB allowlist to the xlsb extension and MIME', () => {
+    const xlsbMime = 'application/vnd.ms-excel.sheet.binary.macroenabled.12';
+    const accept = toSet(
+      getConfiguredMimeAccept(
+        convertStringsToRegex([
+          '^application/vnd\\.ms-excel\\.sheet\\.binary\\.macroenabled\\.12$',
+        ]),
+        IMAGE_DOC,
+      ),
+    );
+
+    expect(accept).toEqual(new Set(['.xlsb', xlsbMime]));
+  });
+
+  it('translates an opted-in Outlook allowlist to the .msg extension and MIME', () => {
+    const accept = toSet(
+      getConfiguredMimeAccept(convertStringsToRegex(['^application/vnd\\.ms-outlook$']), IMAGE_DOC),
+    );
+
+    expect(accept).toEqual(new Set(['.msg', 'application/vnd.ms-outlook']));
+  });
+
   it('emits image/* for an image-only allowlist', () => {
     const accept = toSet(getConfiguredMimeAccept([/^image\/(jpeg|png)$/], IMAGE_DOC));
     expect(accept.has('image/*')).toBe(true);
@@ -1698,11 +1938,16 @@ describe('getConfiguredMimeAccept', () => {
 
   it('translates a finite Excel allowlist that includes legacy MIME aliases', () => {
     const config = convertStringsToRegex([
-      '^application/(vnd\\.ms-excel|msexcel|x-msexcel|x-ms-excel|x-excel|x-dos_ms_excel|xls|x-xls|vnd\\.openxmlformats-officedocument\\.spreadsheetml\\.sheet)$',
+      '^application/(vnd\\.ms-excel|msexcel|x-msexcel|x-ms-excel|x-excel|x-dos_ms_excel|xls|x-xls|vnd\\.openxmlformats-officedocument\\.spreadsheetml\\.sheet|vnd\\.ms-excel\\.sheet\\.macro[Ee]nabled\\.12)$',
     ]);
     const accept = toSet(getConfiguredMimeAccept(config, IMAGE_DOC));
     expect(accept.has('.xls')).toBe(true);
     expect(accept.has('.xlsx')).toBe(true);
+    expect(accept.has('.xlsm')).toBe(true);
+    expect(accept.has('application/vnd.ms-excel.sheet.macroEnabled.12')).toBe(true);
+    const bedrockAccept = toSet(getConfiguredMimeAccept(config, BEDROCK));
+    expect(bedrockAccept.has('.xlsx')).toBe(true);
+    expect(bedrockAccept.has('.xlsm')).toBe(false);
   });
 
   it('translates finite epub and parquet document allowlists', () => {
@@ -2154,9 +2399,15 @@ describe('getDocumentFileExtension', () => {
     ['application/xls', '.xls'],
     ['application/x-xls', '.xls'],
     ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', '.xlsx'],
+    ['application/vnd.ms-excel.sheet.macroEnabled.12', '.xlsm'],
+    ['application/vnd.ms-excel.sheet.macroenabled.12', '.xlsm'],
+    [' application/vnd.ms-excel.sheet.macroEnabled.12; charset=binary', '.xlsm'],
+    ['application/vnd.ms-excel.sheet.binary.macroenabled.12', '.xlsb'],
+    ['application/vnd.ms-excel.sheet.binary.macroEnabled.12', '.xlsb'],
     ['application/vnd.oasis.opendocument.spreadsheet', '.ods'],
     ['application/vnd.openxmlformats-officedocument.presentationml.presentation', '.pptx'],
     ['application/vnd.openxmlformats-officedocument.presentationml.template', '.potx'],
+    ['application/vnd.ms-outlook', '.msg'],
     ['application/unknown', undefined],
     [undefined, undefined],
   ])('resolves %s', (mimeType, expected) => {

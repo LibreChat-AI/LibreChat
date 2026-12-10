@@ -55,15 +55,16 @@ import { createSSRFSafeUndiciConnect, isSSRFTarget, resolveHostnameSSRF } from '
 import { projectMCPAppRuntimeTarget, type MCPAppRuntimeTarget } from './apps/binding';
 import { assertToolApprovalTransportEpoch } from '~/tools/approval';
 import { reserveMCPToolsChangedRevision } from './toolsChanged';
+import { isOAuthServer, isToolAllowed } from './utils';
 import { runOutsideTracing } from '~/utils/tracing';
 import { MCPRequestQuiescedError } from './request';
 import { isOwnedAbortError } from '~/utils/errors';
 import { mediaTypeEssence } from '~/utils/headers';
+import { getTunnelOptions } from '~/utils/proxy';
 import { isAddressAllowed } from '~/auth/domain';
 import { awaitOboOperation } from './oauth/obo';
 import { withTimeout } from '~/utils/promise';
 import { RESOURCE_MIME_TYPE } from './apps';
-import { isOAuthServer } from './utils';
 import { mcpConfig } from './mcpConfig';
 
 type FetchLike = (url: string | URL, init?: RequestInit) => Promise<Response>;
@@ -969,6 +970,7 @@ function createMCPDispatcher(options: {
     return new ProxyAgent({
       uri: proxyUrl,
       ...baseOptions,
+      ...getTunnelOptions(baseOptions),
     });
   }
 
@@ -1339,6 +1341,11 @@ export class MCPConnection extends EventEmitter {
     );
 
     this.setupEventListeners();
+  }
+
+  /** Optional include/exclude tool filter configured for this server. */
+  public get toolFilter(): t.MCPOptions['toolFilter'] {
+    return this.options.toolFilter;
   }
 
   /** Helper to generate consistent log prefixes */
@@ -2927,6 +2934,9 @@ export class MCPConnection extends EventEmitter {
       }
 
       for (const tool of result.tools) {
+        if (!isToolAllowed(tool.name, this.options.toolFilter)) {
+          continue;
+        }
         if (allTools.length >= maxTools) {
           this.warnToolsListBudgetExceeded('tool count', allTools.length);
           return snapshot(true);

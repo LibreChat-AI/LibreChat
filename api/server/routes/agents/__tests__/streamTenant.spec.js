@@ -3,6 +3,8 @@ const request = require('supertest');
 
 const mockGenerationJobManager = {
   getJob: jest.fn(),
+  getTerminalOutcome: jest.fn(),
+  getJobTerminalOutcome: jest.fn(),
   subscribe: jest.fn(),
   subscribeWithResume: jest.fn(),
   getResumeState: jest.fn(),
@@ -45,6 +47,8 @@ jest.mock('~/models', () => ({
 
 let mockUserId = 'user-123';
 let mockTenantId;
+let mockInterfaceConfig;
+let mockOutputProtection;
 
 jest.mock('~/server/middleware', () => {
   const middleware = {
@@ -56,8 +60,16 @@ jest.mock('~/server/middleware', () => {
     },
     moderateText: (req, res, next) => next(),
     messageIpLimiter: (req, res, next) => next(),
-    configMiddleware: (req, res, next) => next(),
+    configMiddleware: (req, res, next) => {
+      req.config = {
+        interfaceConfig: mockInterfaceConfig,
+        config: { outputProtection: mockOutputProtection },
+      };
+      next();
+    },
     requireTermsAcceptance: (req, res, next) => next(),
+    loadReplayConfig: (req) =>
+      jest.requireActual('@librechat/api').createReplayConfigLoader(mockLoadPlainAppConfig)(req),
     loadStreamKeepaliveMs: (req) =>
       jest
         .requireActual('@librechat/api')
@@ -125,6 +137,8 @@ describe('SSE stream tenant isolation', () => {
     jest.clearAllMocks();
     mockUserId = 'user-123';
     mockTenantId = undefined;
+    mockInterfaceConfig = undefined;
+    mockOutputProtection = undefined;
     mockCaptureAgentCheckpointGeneration.mockResolvedValue({
       threadId: 'stream-123',
       checkpointIds: ['checkpoint-a'],
@@ -140,6 +154,25 @@ describe('SSE stream tenant isolation', () => {
       generationProtocolVersion: 1,
       steers: [],
     });
+  });
+
+  it('does not allow public chat controls to address a private schedule stream', async () => {
+    const streamId = 'fixed-schedule:internal';
+    const encoded = encodeURIComponent(streamId);
+    for (const target of [
+      request(app).get(`/agents/chat/stream/${encoded}?resume=true`),
+      request(app).get(`/agents/chat/status/${encoded}`),
+      request(app)
+        .post('/agents/chat/abort')
+        .send({ abortKey: `${streamId}:message` }),
+      request(app).post('/agents/chat/resume').send({ conversationId: streamId }),
+    ]) {
+      await target.expect(404, { error: 'Generation not found' });
+    }
+    expect(mockGenerationJobManager.getJob).not.toHaveBeenCalled();
+    expect(mockGenerationJobManager.getTerminalOutcome).not.toHaveBeenCalled();
+    expect(mockGenerationJobManager.subscribeWithResume).not.toHaveBeenCalled();
+    expect(mockGenerationJobManager.abortJob).not.toHaveBeenCalled();
   });
 
   describe('GET /chat/stream/:streamId', () => {
@@ -484,48 +517,164 @@ describe('SSE stream tenant isolation', () => {
       );
     });
 
-    it('keeps the default keepalive when the config read fails', async () => {
-      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
-      mockLoadPlainAppConfig.mockRejectedValueOnce(new Error('config store unavailable'));
-      try {
+    it('fails closed before attaching when replay policy cannot be resolved', async () => {
+      mockLoadPlainAppConfig.mockResolvedValueOnce(undefined);
+      mockGenerationJobManager.getJob.mockResolvedValue({
+        metadata: { userId: 'user-123' },
+        status: 'running',
+        createdAt: 1000,
+      });
+      const res = await request(app).get('/agents/chat/stream/stream-123');
+      expect(res.status).toBe(500);
+      expect(mockGenerationJobManager.subscribe).not.toHaveBeenCalled();
+      expect(mockGenerationJobManager.subscribeWithResume).not.toHaveBeenCalled();
+    });
+
+    it.each([false, true])(
+      'withholds unchecked legacy events before and after attaching (resume=%s)',
+      async (resume) => {
+        mockLoadPlainAppConfig.mockResolvedValueOnce({
+          config: {
+            outputProtection: {
+              version: 1,
+              assistantText: { timeoutMs: 1000, starterPatterns: ['sk_prefix'] },
+            },
+          },
+        });
         mockGenerationJobManager.getJob.mockResolvedValue({
+          streamId: 'stream-123',
           metadata: { userId: 'user-123' },
           status: 'running',
           createdAt: 1000,
         });
-        const { pending, attached } = openSilentStream();
-        const finish = await attached;
-        await jest.advanceTimersByTimeAsync(60_000);
-        finish({ final: true });
-        const res = await pending;
+        const buffered = {
+          event: 'on_run_step_delta',
+          data: { delta: { tool_calls: [{ args: 'synthetic buffered secret' }] } },
+        };
+        const live = {
+          event: 'on_run_step_completed',
+          data: { result: { output: 'synthetic live secret' } },
+        };
+        const finish = (write, done) => {
+          write(live);
+          write({ event: 'title', data: { title: 'synthetic title secret' } });
+          done({ final: true, responseMessage: { text: 'Approved complete reply' } });
+        };
+        mockGenerationJobManager.subscribe.mockImplementation((_id, write, done) => {
+          write(buffered);
+          process.nextTick(() => finish(write, done));
+          return { unsubscribe: jest.fn() };
+        });
+        mockGenerationJobManager.subscribeWithResume.mockImplementation((_id, write, done) => ({
+          subscription: { activate: () => finish(write, done), unsubscribe: jest.fn() },
+          resumeState: null,
+          pendingEvents: [buffered],
+        }));
+        const res = await request(app).get(`/agents/chat/stream/stream-123?resume=${resume}`);
+        expect(res.status).toBe(200);
+        expect(res.text).not.toContain('synthetic');
+        expect(res.text).not.toContain('on_run_step');
+        expect(res.text).toContain('Approved complete reply');
+        expect(res.text).toContain('"final":true');
+        expect(mockLoadPlainAppConfig).toHaveBeenCalledWith(
+          expect.objectContaining({ failClosed: true }),
+        );
+      },
+    );
 
-        expect(res.text.startsWith(':\n\n')).toBe(true);
-      } finally {
-        jest.useRealTimers();
-      }
-    });
-
-    it('subscribes and keeps the stream alive while the app config never loads', async () => {
-      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
-      mockLoadPlainAppConfig.mockReturnValueOnce(new Promise(() => undefined));
-      try {
+    it.each([false, true])(
+      'projects only the checked reply from legacy FINALs (protected=%s)',
+      async (enabled) => {
+        mockLoadPlainAppConfig.mockResolvedValueOnce(
+          enabled
+            ? {
+                config: {
+                  outputProtection: {
+                    version: 1,
+                    assistantText: { timeoutMs: 1000, starterPatterns: ['sk_prefix'] },
+                  },
+                },
+              }
+            : {},
+        );
         mockGenerationJobManager.getJob.mockResolvedValue({
+          streamId: 'stream-123',
           metadata: { userId: 'user-123' },
-          status: 'running',
+          status: 'complete',
           createdAt: 1000,
         });
-        const { pending, attached } = openSilentStream();
-        const finish = await attached;
-        await jest.advanceTimersByTimeAsync(60_000);
+        const secret = 'synthetic auxiliary payload';
+        mockGenerationJobManager.subscribeWithResume.mockImplementation((_id, _write, done) => ({
+          subscription: {
+            activate: () =>
+              done({
+                final: true,
+                conversation: { conversationId: 'stream-123', title: secret },
+                title: secret,
+                runMessages: [{ text: secret }],
+                responseMessage: {
+                  messageId: 'reply',
+                  content: [{ type: 'text', text: 'Approved reply', auxiliary: secret }],
+                  attachments: [{ text: secret }],
+                  metadata: { value: secret },
+                },
+              }),
+            unsubscribe: jest.fn(),
+          },
+          resumeState: null,
+          pendingEvents: [],
+        }));
+        const res = await request(app).get('/agents/chat/stream/stream-123?resume=true');
+        expect(res.status).toBe(200);
+        expect(res.text).toContain('Approved reply');
+        expect(res.text).toContain('"messageId":"reply"');
+        if (enabled) expect(res.text).not.toContain(secret);
+        else expect(res.text).toContain(secret);
+      },
+    );
 
-        expect(mockGenerationJobManager.subscribe).toHaveBeenCalled();
-        finish({ final: true });
-        const res = await pending;
-        expect(res.text.startsWith(':\n\n')).toBe(true);
-      } finally {
-        jest.useRealTimers();
-      }
-    });
+    it.each([false, true])(
+      'projects retained legacy errors when protection is enabled (%s)',
+      async (enabled) => {
+        const legacyError = 'synthetic retained provider secret';
+        mockLoadPlainAppConfig.mockResolvedValueOnce(
+          enabled
+            ? {
+                config: {
+                  outputProtection: {
+                    version: 1,
+                    assistantText: { timeoutMs: 1000, starterPatterns: ['sk_prefix'] },
+                  },
+                },
+              }
+            : {},
+        );
+        mockGenerationJobManager.getJob.mockResolvedValue({
+          streamId: 'stream-123',
+          metadata: { userId: 'user-123' },
+          status: 'error',
+          createdAt: 1000,
+        });
+        mockGenerationJobManager.subscribeWithResume.mockImplementation(
+          (_id, _write, _done, error) => ({
+            subscription: {
+              activate: () => error(legacyError, { title: legacyError }),
+              unsubscribe: jest.fn(),
+            },
+            resumeState: null,
+            pendingEvents: [],
+          }),
+        );
+        const res = await request(app).get('/agents/chat/stream/stream-123?resume=true');
+        expect(res.status).toBe(200);
+        if (enabled) {
+          expect(res.text).toContain('assistant_output_withheld');
+          expect(res.text).not.toContain(legacyError);
+        } else {
+          expect(res.text).toContain(legacyError);
+        }
+      },
+    );
 
     it('detaches a paused resume subscription when the response ends before activation', async () => {
       mockGenerationJobManager.getJob.mockResolvedValue({
@@ -570,6 +719,42 @@ describe('SSE stream tenant isolation', () => {
   });
 
   describe('GET /chat/status/:conversationId', () => {
+    it.each([false, true])(
+      'projects the top-level legacy approval under current policy (%s)',
+      async (enabled) => {
+        if (enabled)
+          mockOutputProtection = {
+            version: 1,
+            assistantText: { timeoutMs: 1000, starterPatterns: ['sk_prefix'] },
+          };
+        const pendingAction = {
+          actionId: 'approval',
+          payload: {
+            type: 'tool_approval',
+            action_requests: [{ arguments: 'synthetic legacy tool arguments' }],
+          },
+        };
+        mockGenerationJobManager.getJob.mockResolvedValue({
+          streamId: 'conv-123',
+          metadata: { userId: 'user-123', pendingAction },
+          status: 'requires_action',
+          createdAt: 1000,
+        });
+        mockGenerationJobManager.getResumeState.mockResolvedValueOnce({
+          runSteps: [],
+          pendingAction,
+        });
+        const res = await request(app).get('/agents/chat/status/conv-123');
+        expect(res.status).toBe(200);
+        if (enabled) {
+          expect(res.body).not.toHaveProperty('pendingAction');
+          expect(res.text).not.toContain('synthetic legacy tool arguments');
+        } else {
+          expect(res.body.pendingAction).toEqual(pendingAction);
+        }
+      },
+    );
+
     it('echoes v2 for a clean jobless status after the server rollout gate', async () => {
       mockGenerationJobManager.getJob.mockResolvedValue(null);
       mockGenerationJobManager.steering.claimDetailed.mockResolvedValue({
@@ -588,6 +773,24 @@ describe('SSE stream tenant isolation', () => {
         'conv-123',
         { userId: 'user-123', tenantId: undefined },
         2,
+      );
+    });
+
+    it('returns the terminal outcome for the authenticated owner after job cleanup', async () => {
+      const terminalOutcome = {
+        createdAt: 41,
+        status: 'aborted',
+        userMessageId: 'question',
+        responseMessageId: 'reply',
+      };
+      mockGenerationJobManager.getJob.mockResolvedValue(null);
+      mockGenerationJobManager.getTerminalOutcome.mockResolvedValueOnce(terminalOutcome);
+      const res = await request(app).get('/agents/chat/status/conv-123');
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ active: false, terminalOutcome });
+      expect(mockGenerationJobManager.getTerminalOutcome).toHaveBeenCalledWith(
+        'conv-123',
+        expect.objectContaining({ id: 'user-123' }),
       );
     });
 
@@ -659,6 +862,18 @@ describe('SSE stream tenant isolation', () => {
         expect(res.body.isTemporary).toBe(isTemporary);
       },
     );
+
+    it('reports forced retention for a job admitted before the policy', async () => {
+      mockInterfaceConfig = { retentionMode: 'ephemeral' };
+      mockGenerationJobManager.getJob.mockResolvedValue({
+        metadata: { userId: mockUserId, isTemporary: false },
+        status: 'running',
+        createdAt: Date.now(),
+      });
+      const res = await request(app).get('/agents/chat/status/conv-123');
+      expect(res.status).toBe(200);
+      expect(res.body.isTemporary).toBe(true);
+    });
 
     it('preserves the immutable v2 marker on an active status response', async () => {
       mockGenerationJobManager.getJob.mockResolvedValue({

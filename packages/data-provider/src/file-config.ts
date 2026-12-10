@@ -1,7 +1,13 @@
 import { z } from 'zod';
 import type { EndpointFileConfig, FileConfig, RegexLike } from './types/files';
 import type { ResponsesApiRouting } from './types';
-import { EModelEndpoint, isAgentsEndpoint, isDocumentSupportedProvider } from './schemas';
+import {
+  EModelEndpoint,
+  isAgentsEndpoint,
+  isRetiredEndpoint,
+  omitRetiredEndpointKeys,
+  isDocumentSupportedProvider,
+} from './schemas';
 import { gpt6Tier, gpt6Release, gptPointReleaseFamily } from './families';
 import { normalizeEndpointName } from './utils';
 
@@ -13,8 +19,6 @@ export const DEFAULT_SKILL_DELETION_CLEANUP_CONCURRENCY = 8;
 export const supportsFiles = {
   [EModelEndpoint.openAI]: true,
   [EModelEndpoint.google]: true,
-  [EModelEndpoint.assistants]: true,
-  [EModelEndpoint.azureAssistants]: true,
   [EModelEndpoint.agents]: true,
   [EModelEndpoint.azureOpenAI]: true,
   [EModelEndpoint.anthropic]: true,
@@ -32,6 +36,8 @@ export const excelFileTypes = [
   'application/xls',
   'application/x-xls',
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.ms-excel.sheet.macroEnabled.12',
+  'application/vnd.ms-excel.sheet.binary.macroenabled.12', // .xlsb - Excel Binary Workbook
 ];
 
 export const fullMimeTypesList = [
@@ -61,6 +67,8 @@ export const fullMimeTypesList = [
   'image/png',
   'image/heic',
   'image/heif',
+  'image/svg',
+  'image/svg+xml',
   'application/x-tar',
   'application/x-sh',
   'application/typescript',
@@ -128,6 +136,8 @@ export const codeInterpreterMimeTypesList = [
   'image/png',
   'image/heic',
   'image/heif',
+  'image/svg',
+  'image/svg+xml',
   'application/x-tar',
   'application/typescript',
   'application/xml',
@@ -319,7 +329,7 @@ export const isAnthropicDocumentType = (mimeType?: string): boolean =>
   mimeType === 'application/pdf' || isAnthropicTextDocumentType(mimeType);
 
 export const excelMimeTypes =
-  /^application\/(vnd\.ms-excel|msexcel|x-msexcel|x-ms-excel|x-excel|x-dos_ms_excel|xls|x-xls|vnd\.openxmlformats-officedocument\.spreadsheetml\.sheet)$/;
+  /^application\/(vnd\.ms-excel|msexcel|x-msexcel|x-ms-excel|x-excel|x-dos_ms_excel|xls|x-xls|vnd\.openxmlformats-officedocument\.spreadsheetml\.sheet|vnd\.ms-excel\.sheet\.macro[Ee]nabled\.12|vnd\.ms-excel\.sheet\.binary\.macro[Ee]nabled\.12)$/;
 
 export const textMimeTypes =
   /^(text\/(x-c|x-csharp|tab-separated-values|x-c\+\+|x-h|x-java|html|markdown|x-php|x-python|x-script\.python|x-ruby|x-tex|plain|css|vtt|javascript|csv|xml|calendar))$/;
@@ -328,6 +338,12 @@ export const applicationMimeTypes =
   /^(application\/(epub\+zip|csv|json|msword|pdf|x-tar|x-sh|x-zip-compressed|typescript|sql|yaml|x-parquet|vnd\.apache\.parquet|vnd\.coffeescript|vnd\.openxmlformats-officedocument\.(wordprocessingml\.document|presentationml\.(presentation|template)|spreadsheetml\.sheet)|vnd\.oasis\.opendocument\.(text|spreadsheet|presentation|graphics)|xml|zip))$/;
 
 export const imageMimeTypes = /^image\/(jpeg|gif|png|webp|heic|heif)$/;
+
+export const svgMimeTypes = /^image\/(svg|svg\+xml)$/;
+
+/** Whether a MIME type names an SVG image, ignoring parameters and casing. */
+export const isSvgMimeType = (mimeType?: string | null): boolean =>
+  mimeType != null && svgMimeTypes.test(mimeType.split(';', 1)[0].trim().toLowerCase());
 
 export const audioMimeTypes =
   /^audio\/(mp3|mpeg|mpeg3|wav|wave|x-wav|ogg|vorbis|mp4|m4a|x-m4a|flac|x-flac|webm|aac|wma|opus)$/;
@@ -354,7 +370,7 @@ export const documentParserMimeTypes = [
   /^application\/vnd\.oasis\.opendocument\.text$/,
 ];
 
-export const defaultTextMimeTypes = [/^[\w.-]+\/[\w.-]+$/];
+export const defaultTextMimeTypes = [/^[\w.-]+\/[\w.+-]+$/];
 
 export const defaultSTTMimeTypes = [audioMimeTypes];
 
@@ -366,9 +382,11 @@ export const supportedMimeTypes = [
   videoMimeTypes,
   audioMimeTypes,
   /** Supported by LC Code Interpreter API */
-  /^image\/(svg|svg\+xml)$/,
+  svgMimeTypes,
   /** .eml email files */
   /^message\/rfc822$/,
+  /* .msg (application/vnd.ms-outlook) is deliberately absent: it is an OLE2 binary with no
+   * built-in extractor, so it is inferable but only accepted where an operator opts in. */
 ];
 
 export const codeInterpreterMimeTypes = [
@@ -376,6 +394,7 @@ export const codeInterpreterMimeTypes = [
   excelMimeTypes,
   applicationMimeTypes,
   imageMimeTypes,
+  svgMimeTypes,
 ];
 
 export const codeTypeMapping: { [key: string]: string } = {
@@ -396,10 +415,13 @@ export const codeTypeMapping: { [key: string]: string } = {
   zip: 'application/zip', // .zip - ZIP archive
   txt: 'text/plain', // .txt - Plain text file
   log: 'text/plain', // .log - Log file
+  rst: 'text/plain', // .rst - reStructuredText document
   csv: 'text/csv', // .csv - Comma-separated values
   tsv: 'text/tab-separated-values', // .tsv - Tab-separated values
   parquet: 'application/x-parquet', // .parquet - Apache Parquet columnar storage
   json: 'application/json', // .json - JSON file
+  jsonl: 'text/plain', // .jsonl - JSON Lines
+  ndjson: 'text/plain', // .ndjson - Newline-delimited JSON
   xml: 'application/xml', // .xml - XML file
   html: 'text/html', // .html - HTML file
   htm: 'text/html', // .htm - HTML file
@@ -426,6 +448,7 @@ export const codeTypeMapping: { [key: string]: string } = {
   cljc: 'text/plain', // .cljc - Clojure common source
   elm: 'text/plain', // .elm - Elm source
   eml: 'message/rfc822', // .eml - Email message (RFC 822)
+  msg: 'application/vnd.ms-outlook', // .msg - Outlook email message
   erl: 'text/plain', // .erl - Erlang source
   hrl: 'text/plain', // .hrl - Erlang header
   ex: 'text/plain', // .ex - Elixir source
@@ -455,6 +478,7 @@ export const codeTypeMapping: { [key: string]: string } = {
   conf: 'text/plain', // .conf - Config file
   env: 'text/plain', // .env - Environment file
   properties: 'text/plain', // .properties - Java properties
+  csproj: 'text/plain', // .csproj - MSBuild project file
   graphql: 'text/plain', // .graphql - GraphQL schema/query
   gql: 'text/plain', // .gql - GraphQL schema/query
   proto: 'text/plain', // .proto - Protocol Buffers
@@ -470,6 +494,11 @@ export const codeTypeMapping: { [key: string]: string } = {
   psm1: 'text/plain', // .psm1 - PowerShell module
   bat: 'text/plain', // .bat - Batch script
   cmd: 'text/plain', // .cmd - Windows command script
+  reg: 'text/plain', // .reg - Windows Registry Editor file
+  ahk: 'text/plain', // .ahk - AutoHotkey script
+  vbs: 'text/plain', // .vbs - VBScript
+  vb: 'text/plain', // .vb - Visual Basic source
+  bas: 'text/plain', // .bas - BASIC source
   asm: 'text/plain', // .asm - Assembly source
   s: 'text/plain', // .s - Assembly source
   v: 'text/plain', // .v - V or Verilog source
@@ -479,6 +508,8 @@ export const codeTypeMapping: { [key: string]: string } = {
   d: 'text/plain', // .d - D source
   pas: 'text/plain', // .pas - Pascal source
   pp: 'text/plain', // .pp - Pascal/Puppet source
+  dpr: 'text/plain', // .dpr - Delphi project source
+  dfm: 'text/plain', // .dfm - Delphi form definition
   f90: 'text/plain', // .f90 - Fortran 90 source
   f95: 'text/plain', // .f95 - Fortran 95 source
   f03: 'text/plain', // .f03 - Fortran 2003 source
@@ -501,6 +532,8 @@ export const codeTypeMapping: { [key: string]: string } = {
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', // .docx - Word
   xls: 'application/vnd.ms-excel', // .xls - Excel (legacy)
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', // .xlsx - Excel
+  xlsm: 'application/vnd.ms-excel.sheet.macroEnabled.12', // .xlsm - Excel macro-enabled
+  xlsb: 'application/vnd.ms-excel.sheet.binary.macroenabled.12', // .xlsb - Excel Binary Workbook
   ppt: 'application/vnd.ms-powerpoint', // .ppt - PowerPoint (legacy)
   pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', // .pptx - PowerPoint
   potx: 'application/vnd.openxmlformats-officedocument.presentationml.template', // .potx - PowerPoint template
@@ -514,6 +547,7 @@ export const codeTypeMapping: { [key: string]: string } = {
 export const imageTypeMapping: { [key: string]: string } = {
   heic: 'image/heic',
   heif: 'image/heif',
+  svg: 'image/svg+xml',
 };
 
 /** Normalizes non-standard MIME types that browsers may report to their canonical forms */
@@ -525,22 +559,72 @@ export const mimeTypeAliases: Readonly<Record<string, string>> = {
   'application/x-shellscript': 'application/x-sh',
   /** libmagic, i.e. `file --mime-type` */
   'text/x-shellscript': 'application/x-sh',
+  /** freedesktop shared-mime-info and Windows registries for .vbs, .vb, .bas */
+  'text/vbscript': 'text/plain',
+  'text/vbs': 'text/plain',
+  'text/x-vbscript': 'text/plain',
+  'application/x-vbscript': 'text/plain',
+  'text/x-vb': 'text/plain',
+  'text/x-basic': 'text/plain',
+  /** freedesktop shared-mime-info and IANA MIME types for .rst */
+  'text/x-rst': 'text/plain',
+  'text/prs.fallenstein.rst': 'text/plain',
+  /** freedesktop shared-mime-info MIME type for .reg */
+  'text/x-ms-regedit': 'text/plain',
+  /** JSON Lines / NDJSON types reported by some OS registries and HTTP clients */
+  'application/jsonl': 'text/plain',
+  'application/jsonlines': 'text/plain',
+  'application/x-jsonlines': 'text/plain',
+  'application/ndjson': 'text/plain',
+  'application/x-ndjson': 'text/plain',
+  /** freedesktop shared-mime-info (Chrome and Firefox on Linux) and `file-type` */
+  'application/vnd.ms-excel.sheet.macroenabled.12':
+    'application/vnd.ms-excel.sheet.macroEnabled.12',
+  /** IANA and Windows Excel casing variant for .xlsb (looked up by lowercased base type) */
+  'application/vnd.ms-excel.sheet.binary.macroenabled.12':
+    'application/vnd.ms-excel.sheet.binary.macroenabled.12',
+  /** Some Windows clients with Outlook installed report .msg as x-msg */
+  'application/x-msg': 'application/vnd.ms-outlook',
 };
 
+const extensionlessCodeNames = new Set(['dockerfile', 'makefile']);
+
+function lookupOwn(map: Readonly<Record<string, string>>, key: string): string | undefined {
+  return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined;
+}
+
 /**
- * Infers the MIME type from a file's extension when the browser doesn't recognize it,
- * and normalizes known non-standard MIME type aliases to their canonical forms.
+ * Infers the MIME type from a file's extension when the browser reports no type or only the
+ * generic `application/octet-stream`, and normalizes known non-standard MIME type aliases to
+ * their canonical forms.
  * @param fileName - The file name including its extension
  * @param currentType - The MIME type reported by the browser (may be empty string)
  * @returns The normalized or inferred MIME type; empty string if unresolvable
  */
 export function inferMimeType(fileName: string, currentType: string): string {
-  if (currentType) {
-    return mimeTypeAliases[currentType] ?? currentType;
+  const raw = currentType ?? '';
+  const base = raw.split(';')[0].trim().toLowerCase();
+  const normalized = base ? (lookupOwn(mimeTypeAliases, base) ?? raw) : raw;
+
+  if (base && base !== 'application/octet-stream') {
+    return normalized;
   }
 
-  const extension = fileName.split('.').pop()?.toLowerCase() ?? '';
-  return codeTypeMapping[extension] || imageTypeMapping[extension] || currentType;
+  const name = (fileName ?? '').split(/[\\/]/).pop() ?? '';
+  const dot = name.lastIndexOf('.');
+  let key = '';
+  if (dot >= 0) {
+    key = name.slice(dot + 1).toLowerCase();
+  } else {
+    const lower = name.toLowerCase();
+    if (extensionlessCodeNames.has(lower)) {
+      key = lower;
+    }
+  }
+
+  return (
+    (key && (lookupOwn(codeTypeMapping, key) || lookupOwn(imageTypeMapping, key))) || normalized
+  );
 }
 
 export const retrievalMimeTypes = [
@@ -557,7 +641,7 @@ const defaultSkillImportSizeLimit = mbToBytes(50);
 const defaultTokenLimit = 100000;
 const defaultContextSizeLimit = mbToBytes(128);
 const defaultContextCharLimit = 1_000_000;
-const assistantsFileConfig = {
+const agentsFileConfig = {
   fileLimit: 10,
   fileSizeLimit: defaultSizeLimit,
   totalSizeLimit: defaultSizeLimit,
@@ -565,14 +649,27 @@ const assistantsFileConfig = {
   disabled: false,
 };
 
+/** Default limits for server-side PPTX EMF/WMF metafile SVG conversion. */
+export const DEFAULT_PPTX_METAFILE_LIMITS = {
+  maxEntries: 64,
+  maxEntryBytes: 512 * 1024,
+  maxTotalBytes: 8 * megabyte,
+  maxRecords: 10_000,
+  maxCanvasDimension: 2048,
+  maxSvgBytes: 256 * 1024,
+  maxTotalSvgBytes: 384 * 1024,
+  maxConvertMs: 1000,
+  maxStartupMs: 10_000,
+  maxIdleWorkers: 1,
+  idleWorkerMs: 30_000,
+} as const;
+
 export const fileConfig = {
   retainedFileCleanup: false,
   deletionRetryLimit: 5,
   vectorDeletionConcurrency: 4,
   endpoints: {
-    [EModelEndpoint.assistants]: assistantsFileConfig,
-    [EModelEndpoint.azureAssistants]: assistantsFileConfig,
-    [EModelEndpoint.agents]: assistantsFileConfig,
+    [EModelEndpoint.agents]: agentsFileConfig,
     [EModelEndpoint.anthropic]: {
       fileLimit: 10,
       fileSizeLimit: defaultSizeLimit,
@@ -592,6 +689,9 @@ export const fileConfig = {
     fileSizeLimit: defaultSkillImportSizeLimit,
     importCleanupConcurrency: DEFAULT_SKILL_IMPORT_CLEANUP_CONCURRENCY,
     deletionCleanupConcurrency: DEFAULT_SKILL_DELETION_CLEANUP_CONCURRENCY,
+  },
+  pptxMetafile: {
+    ...DEFAULT_PPTX_METAFILE_LIMITS,
   },
   serverFileSizeLimit: defaultSizeLimit,
   avatarSizeLimit: mbToBytes(2),
@@ -619,7 +719,7 @@ export const fileConfig = {
   },
 };
 
-const supportedMimeTypesSchema = z
+export const supportedMimeTypesSchema = z
   .array(
     z.string().superRefine((pattern, context) => {
       try {
@@ -661,6 +761,30 @@ const skillFileConfigSchema = z.object({
   deletionCleanupConcurrency: z.number().int().positive().optional(),
 });
 
+export const pptxMetafileConfigSchema = z.object({
+  maxEntries: z.number().int().min(0).optional(),
+  maxEntryBytes: z.number().int().positive().optional(),
+  maxTotalBytes: z.number().int().positive().optional(),
+  maxRecords: z.number().int().positive().optional(),
+  maxCanvasDimension: z.number().int().positive().optional(),
+  maxSvgBytes: z.number().int().positive().optional(),
+  maxTotalSvgBytes: z.number().int().positive().optional(),
+  maxConvertMs: z.number().int().positive().optional(),
+  maxStartupMs: z.number().int().positive().optional(),
+  maxIdleWorkers: z.number().int().min(0).optional(),
+  idleWorkerMs: z.number().int().min(0).optional(),
+});
+
+export type TPptxMetafileConfig = z.infer<typeof pptxMetafileConfigSchema>;
+
+export const pdfPageCountSchema = z.object({
+  timeoutMs: z.number().int().min(250).max(10_000).default(3_000),
+  maxMemoryMiB: z.number().int().min(128).max(384).default(256),
+});
+
+export type PdfPageCountConfig = z.input<typeof pdfPageCountSchema>;
+export type PdfPageCountLimits = z.output<typeof pdfPageCountSchema>;
+
 export const fileConfigSchema = z.object({
   /** Enable only after every replica and rollback target reads retained file destinations. */
   retainedFileCleanup: z.boolean().optional(),
@@ -669,8 +793,13 @@ export const fileConfigSchema = z.object({
   /** UTC cutoff chosen after all legacy writers and rollback targets are retired. */
   vectorOwnershipTrackingStart: z.string().datetime().optional(),
   vectorDeletionConcurrency: z.number().int().min(1).max(16).optional(),
-  endpoints: z.record(z.string(), endpointFileConfigSchema).optional(),
+  endpoints: z.preprocess(
+    omitRetiredEndpointKeys,
+    z.record(z.string(), endpointFileConfigSchema).optional(),
+  ),
   skills: skillFileConfigSchema.optional(),
+  pptxMetafile: pptxMetafileConfigSchema.optional(),
+  pdfPageCount: pdfPageCountSchema.optional(),
   serverFileSizeLimit: z.number().min(0).optional(),
   avatarSizeLimit: z.number().min(0).optional(),
   fileTokenLimit: z.number().min(0).optional(),
@@ -871,6 +1000,8 @@ const documentMimeExtensions: ReadonlyArray<readonly [string, readonly string[]]
   ['application/xls', ['.xls']],
   ['application/x-xls', ['.xls']],
   ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', ['.xlsx']],
+  ['application/vnd.ms-excel.sheet.macroEnabled.12', ['.xlsm']],
+  ['application/vnd.ms-excel.sheet.binary.macroenabled.12', ['.xlsb']],
   ['application/vnd.ms-powerpoint', ['.ppt']],
   ['application/vnd.openxmlformats-officedocument.presentationml.presentation', ['.pptx']],
   ['application/vnd.openxmlformats-officedocument.presentationml.template', ['.potx']],
@@ -895,13 +1026,14 @@ const documentMimeExtensions: ReadonlyArray<readonly [string, readonly string[]]
   ['text/html', ['.html', '.htm']],
   ['text/calendar', ['.ics']],
   ['message/rfc822', ['.eml']],
+  ['application/vnd.ms-outlook', ['.msg']],
 ];
 
 /** Preferred extension for a known document MIME type, including its leading dot. */
 export function getDocumentFileExtension(mimeType?: string): string | undefined {
   const normalized = mimeType?.split(';', 1)[0].trim().toLowerCase();
   const canonical = normalized === 'text/comma-separated-values' ? 'text/csv' : normalized;
-  return documentMimeExtensions.find(([type]) => type === canonical)?.[1][0];
+  return documentMimeExtensions.find(([type]) => type.toLowerCase() === canonical)?.[1][0];
 }
 
 const documentMimeSet = new Set(documentMimeExtensions.map(([mimeType]) => mimeType));
@@ -1142,6 +1274,9 @@ export function getEndpointFileConfig(params: {
   endpointType?: string | null;
 }): EndpointFileConfig {
   const { fileConfig: mergedFileConfig, endpoint, endpointType } = params;
+  if (isRetiredEndpoint(endpoint) || isRetiredEndpoint(endpointType)) {
+    return { disabled: true };
+  }
 
   if (!mergedFileConfig?.endpoints) {
     return fileConfig.endpoints.default;
@@ -1168,8 +1303,6 @@ export function getEndpointFileConfig(params: {
   const standardEndpoints = new Set([
     'default',
     EModelEndpoint.agents,
-    EModelEndpoint.assistants,
-    EModelEndpoint.azureAssistants,
     EModelEndpoint.openAI,
     EModelEndpoint.azureOpenAI,
     EModelEndpoint.anthropic,
@@ -1203,7 +1336,7 @@ export function getEndpointFileConfig(params: {
         endpoint,
       );
     }
-    /** 4. Fallback to 'agents' (all custom endpoints are non-assistants) */
+    /** 4. Fallback to 'agents' */
     if (mergedFileConfig.endpoints[EModelEndpoint.agents]) {
       return mergeWithDefault(
         mergedFileConfig.endpoints[EModelEndpoint.agents],
@@ -1268,6 +1401,9 @@ function buildMergedFileConfig(dynamic: DynamicFileConfig | undefined): FileConf
     },
     skills: {
       ...fileConfig.skills,
+    },
+    pptxMetafile: {
+      ...fileConfig.pptxMetafile,
     },
     ocr: {
       ...fileConfig.ocr,
@@ -1351,6 +1487,13 @@ function buildMergedFileConfig(dynamic: DynamicFileConfig | undefined): FileConf
     mergedConfig.skills = {
       ...mergedConfig.skills,
       fileSizeLimit: mbToBytes(dynamic.skills.fileSizeLimit),
+    };
+  }
+
+  if (dynamic.pptxMetafile !== undefined) {
+    mergedConfig.pptxMetafile = {
+      ...mergedConfig.pptxMetafile,
+      ...dynamic.pptxMetafile,
     };
   }
 

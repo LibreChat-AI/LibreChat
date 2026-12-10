@@ -8,6 +8,7 @@ import type {
   SubagentControlReceipt,
   SubagentControlRequest,
   SubagentUpdatePhase,
+  StoredContentPart,
   TMessageContentParts,
   TAttachment,
   SubagentUpdateEvent,
@@ -19,6 +20,7 @@ import type { SubagentCaller } from './author';
 import type { Family } from '../steer/family';
 import {
   reconcileSubagentMessagePhases,
+  subagentProgressKey,
   reconcileSubagentToolTimings,
   foldSubagentEvent,
   foldSubagentEventIntoTicker,
@@ -310,14 +312,22 @@ export type SubagentContentPreview = {
 /** One child invocation selected for the shared read-only activity panel. */
 export type ActiveSubagentPanel = {
   host: 'conversation' | 'share';
+  /** A foreground call opened from Session reads its part from the message cache. */
+  sessionPart?: { stepId?: string };
   subagentIdentity?: PartMetadata['subagentIdentity'];
   shareId?: string;
   parentConversationId: string;
   parentMessageId: string;
   toolCallId: string;
+  /** Position in the current message array, used for stored part and author lookups. */
   partIndex: number;
+  /** Occurrence in the parent stream, when compaction moved the stored part. */
+  progressPartIndex?: number;
   subagentType: string;
+  /** The brief as far as it has been written: while `briefing`, it is still streaming. */
   prompt?: string;
+  /** The parent is still writing the call, so the child has not been started. */
+  briefing?: boolean;
   legacyOutput?: string | null;
   persistedContent?: TMessageContentParts[];
   attachments?: TAttachment[];
@@ -493,7 +503,15 @@ export const subagentControlStateByTask: Family<SubagentControlUiState | null, C
   });
 
 /** Stable identity for one subagent invocation in the parent conversation. */
-export { subagentProgressKey } from '../../core';
+export { subagentProgressKey };
+
+export function subagentSelectionProgressKey(selection: ActiveSubagentPanel): string {
+  return subagentProgressKey(
+    selection.parentMessageId,
+    selection.event?.progressKey ?? selection.toolCallId,
+    selection.progressPartIndex ?? selection.partIndex,
+  );
+}
 
 type NestedToolCallFields = {
   id?: string;
@@ -507,7 +525,7 @@ type NestedToolCallFields = {
 
 /** The tool call of a content part, read with the fields nested runs carry. */
 export const nestedToolCallOf = (
-  part: TMessageContentParts | SubagentContentPart | undefined,
+  part: StoredContentPart | SubagentContentPart | undefined,
 ): NestedToolCallFields | undefined =>
   part?.type === ContentTypes.TOOL_CALL
     ? (part[ContentTypes.TOOL_CALL] as NestedToolCallFields | undefined)
@@ -522,14 +540,14 @@ export const nestedToolCallOf = (
  * `subagentAttachmentCalls`.
  */
 export function collectNestedCalls(
-  parts: ReadonlyArray<TMessageContentParts | SubagentContentPart | undefined> | undefined,
+  parts: ReadonlyArray<StoredContentPart | SubagentContentPart | undefined> | undefined,
   calls: Agents.SubagentAttachmentCall[] = [],
   ownerAgentId?: string,
 ): Agents.SubagentAttachmentCall[] {
   /** An explicit stack, in transcript order: stored chains can nest thousands deep. Each level
    *  carries the agent of the run it belongs to, for parts that do not stamp their own. */
   const stack: Array<
-    [ReadonlyArray<TMessageContentParts | SubagentContentPart | undefined>, number, string?]
+    [ReadonlyArray<StoredContentPart | SubagentContentPart | undefined>, number, string?]
   > = parts == null ? [] : [[parts, 0, ownerAgentId]];
   while (stack.length > 0) {
     const frame = stack[stack.length - 1];

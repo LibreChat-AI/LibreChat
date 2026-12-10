@@ -1,3 +1,4 @@
+import { RE2JS } from 're2js';
 import { logger } from '@librechat/data-schemas';
 import {
   Constants,
@@ -7,7 +8,12 @@ import {
   normalizeMCPToolKey,
   buildServerNameAliases,
 } from 'librechat-data-provider';
-import type { AgentToolOptions, MCPOptions } from 'librechat-data-provider';
+import type {
+  AgentToolOptions,
+  MCPOptions,
+  ToolFilter,
+  ToolFilterPattern,
+} from 'librechat-data-provider';
 import type { ParsedServerConfig } from '~/mcp/types';
 import type { RequestBody } from '~/types';
 import { capturePersistedToolOptions, retainToolOptionsLimits } from '~/agents/options';
@@ -575,14 +581,31 @@ export interface ChatSelectableLookup {
  */
 export async function filterChatSelectableMCPServers(
   selectedServers: string[] | null | undefined,
-  { userId, role, getAccessibleMCPServers }: ChatSelectableLookup,
+  lookup: ChatSelectableLookup,
 ): Promise<string[]> {
   if (!Array.isArray(selectedServers) || selectedServers.length === 0) {
     return [];
   }
   const uniqueServers = [...new Set(selectedServers)];
-  if (getAccessibleMCPServers == null) {
-    return uniqueServers;
+  const selectable = await classifyChatSelectableMCPServers(uniqueServers, lookup);
+  return selectable == null
+    ? uniqueServers
+    : uniqueServers.filter((serverName) => selectable.has(serverName));
+}
+
+/**
+ * The subset of `serverNames` the chat picker may offer, by the rules
+ * `filterChatSelectableMCPServers` documents. Returns null when the accessible
+ * catalog could not be resolved (no lookup, a failed lookup, or an empty
+ * catalog), so a caller can tell a classification apart from the fail-open
+ * fallback and choose its own conservative behavior.
+ */
+export async function classifyChatSelectableMCPServers(
+  serverNames: string[],
+  { userId, role, getAccessibleMCPServers }: ChatSelectableLookup,
+): Promise<Set<string> | null> {
+  if (serverNames.length === 0 || getAccessibleMCPServers == null) {
+    return null;
   }
 
   let accessible: Record<string, Pick<ParsedServerConfig, 'chatMenu' | 'consumeOnly'>>;
@@ -590,20 +613,22 @@ export async function filterChatSelectableMCPServers(
     accessible = await getAccessibleMCPServers(userId, role);
   } catch (error) {
     logger.warn('[MCP] Could not resolve accessible servers; keeping the chat selection', error);
-    return uniqueServers;
+    return null;
   }
 
   const accessibleNames = Object.keys(accessible ?? {});
   if (accessibleNames.length === 0) {
-    return uniqueServers;
+    return null;
   }
   const aliases = buildServerNameAliases(accessibleNames);
 
-  return uniqueServers.filter((serverName) => {
-    const resolved =
-      accessible[serverName] ?? accessible[aliases.get(normalizeServerName(serverName)) ?? ''];
-    return isChatSelectableMCPServer(resolved);
-  });
+  return new Set(
+    serverNames.filter((serverName) => {
+      const resolved =
+        accessible[serverName] ?? accessible[aliases.get(normalizeServerName(serverName)) ?? ''];
+      return isChatSelectableMCPServer(resolved);
+    }),
+  );
 }
 
 /**
@@ -657,7 +682,8 @@ export function canUseAppConnection(config: UserScopedConnectionConfig): boolean
 export function canDeferOAuthSignIn(config: ParsedServerConfig): boolean {
   return (
     config.oauthPrompt === 'on_use' &&
-    (config.oauthToolCatalog?.length ?? 0) > 0 &&
+    (config.oauthToolCatalog?.some((tool) => isToolAllowed(tool.name, config.toolFilter)) ??
+      false) &&
     !isUserSourced(config) &&
     config.obo == null &&
     !hasCustomUserVars(config) &&
@@ -967,6 +993,80 @@ export function generateServerNameFromTitle(title: string): string {
     .replace(/^-|-$/g, ''); // Trim leading/trailing hyphens
 
   return slug || 'mcp-server'; // Fallback if empty
+}
+
+const MAX_TOOL_FILTER_REGEX_CACHE_SIZE = 1000;
+
+/**
+ * Caches compiled tool-filter regexes so repeated checks (every tool against
+ * every pattern, on each `fetchTools`/`getToolCatalog` call) do not recompile.
+ * Patterns originate from admin config and the cache is capped to avoid unbounded
+ * growth across config reloads. A `null` entry marks a pattern that failed to
+ * compile; it is logged once and fails closed.
+ */
+const compiledToolFilterRegexes = new Map<string, RE2JS | null>();
+
+function getToolFilterRegex(pattern: string): RE2JS | null {
+  const cached = compiledToolFilterRegexes.get(pattern);
+  if (cached !== undefined) {
+    return cached;
+  }
+  let regex: RE2JS | null;
+  try {
+    regex = RE2JS.compile(pattern);
+  } catch {
+    regex = null;
+    logger.warn('[MCP] Invalid or unsupported toolFilter regex; failing closed for this pattern.');
+  }
+  if (compiledToolFilterRegexes.size >= MAX_TOOL_FILTER_REGEX_CACHE_SIZE) {
+    const oldestKey = compiledToolFilterRegexes.keys().next().value;
+    if (oldestKey !== undefined) {
+      compiledToolFilterRegexes.delete(oldestKey);
+    }
+  }
+  compiledToolFilterRegexes.set(pattern, regex);
+  return regex;
+}
+
+/** Tests a single tool name against one filter pattern (exact match or regex). */
+function matchesToolPattern(
+  toolName: string,
+  pattern: ToolFilterPattern,
+  matchOnInvalidRegex: boolean,
+): boolean {
+  if (typeof pattern === 'string') {
+    return toolName === pattern;
+  }
+  const regex = getToolFilterRegex(pattern.regex);
+  if (regex == null) {
+    return matchOnInvalidRegex;
+  }
+  return regex.test(toolName);
+}
+
+/**
+ * Determines whether a tool should be exposed given an optional `toolFilter`.
+ * `include` (allowlist) is applied first: when present and non-empty, the tool
+ * must match at least one entry. `exclude` (blocklist) is applied after: a tool
+ * matching any entry is rejected. An absent or empty filter allows every tool.
+ * Invalid regexes fail closed in both lists (never match `include`, always match `exclude`).
+ */
+export function isToolAllowed(toolName: string, filter?: ToolFilter): boolean {
+  if (!filter) {
+    return true;
+  }
+  const { include, exclude } = filter;
+  if (
+    include &&
+    include.length > 0 &&
+    !include.some((p) => matchesToolPattern(toolName, p, false))
+  ) {
+    return false;
+  }
+  if (exclude && exclude.length > 0 && exclude.some((p) => matchesToolPattern(toolName, p, true))) {
+    return false;
+  }
+  return true;
 }
 
 export {

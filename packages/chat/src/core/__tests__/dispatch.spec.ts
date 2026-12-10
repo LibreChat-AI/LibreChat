@@ -2,6 +2,7 @@ import { StepEvents, StepTypes, ContentTypes } from 'librechat-data-provider';
 import type {
   ChatEvent,
   TMessage,
+  Agents,
   TSubmission,
   ChatTransportOptions,
 } from 'librechat-data-provider';
@@ -83,6 +84,56 @@ describe('attachResumableStream', () => {
 });
 
 describe('handleFrame', () => {
+  const summaryStep: Agents.RunStep = {
+    id: 'compaction',
+    index: 0,
+    stepIndex: 0,
+    type: StepTypes.MESSAGE_CREATION,
+    stepDetails: { type: StepTypes.MESSAGE_CREATION, message_creation: { message_id: 'summary' } },
+    summary: { type: ContentTypes.SUMMARY, initiatedBy: 'user', inline: true },
+  };
+
+  it('restores queued compaction and hands it off only to a manual inline summary', async () => {
+    const { host, emit } = attach({ isResume: true });
+    const record = (host.pane.recordCompaction = jest.fn());
+    await emit({
+      type: 'sync',
+      data: { sync: true, resumeState: { runSteps: [], pendingCompaction: true } },
+    });
+    expect(record.mock.calls).toEqual([['c-1', 2000, 'queued']]);
+    await emit({
+      type: 'step',
+      data: {
+        event: StepEvents.ON_RUN_STEP,
+        data: { ...summaryStep, summary: { type: ContentTypes.SUMMARY } },
+      },
+    });
+    expect(record).toHaveBeenCalledTimes(1);
+    await emit({ type: 'step', data: { event: StepEvents.ON_RUN_STEP, data: summaryStep } });
+    expect(record).toHaveBeenLastCalledWith('c-1', 2000, 'started');
+  });
+
+  it.each(['snapshot', 'replay', 'gap'] as const)(
+    'restores a compaction that already started from the %s',
+    async (source) => {
+      const { host, emit } = attach({ isResume: true });
+      const record = (host.pane.recordCompaction = jest.fn());
+      const event = { event: StepEvents.ON_RUN_STEP as const, data: summaryStep };
+      await emit({
+        type: 'sync',
+        data: {
+          sync: true,
+          resumeState: {
+            pendingCompaction: true,
+            runSteps: source === 'snapshot' ? [summaryStep] : [],
+            replayEvents: source === 'replay' ? [event] : undefined,
+          },
+          pendingEvents: source === 'gap' ? [event] : undefined,
+        },
+      });
+      expect(record).toHaveBeenLastCalledWith('c-1', 2000, 'started');
+    },
+  );
   it('holds step events until created names the turn, then replays them', async () => {
     const { host, run, emit } = attach();
     const step = { event: StepEvents.ON_RUN_STEP, data: { id: 'step-1' } };
@@ -254,7 +305,6 @@ describe('handleSync', () => {
     const response = host.messages.get()?.find((message) => message.messageId === 'r-1');
     expect(response?.content).toEqual([{ type: 'text', text: 'partial' }]);
     expect(run.editPrefixCleared).toBe(true);
-    expect(host.events.resetContentHandler).toHaveBeenCalled();
     expect(host.steers.seed).toHaveBeenCalledWith('c-1', [], 2000, 1);
     expect(host.usage.seedLiveFromContent).toHaveBeenCalled();
     expect(host.pane.setIsSubmitting).toHaveBeenLastCalledWith(true);

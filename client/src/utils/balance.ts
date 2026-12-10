@@ -1,12 +1,5 @@
-import {
-  CREDITS_PER_USD,
-  parseRefillAnchor,
-  getNextRefillDate,
-  getGrantedAllotment,
-} from 'librechat-data-provider';
+import { parseRefillAnchor, getNextRefillDate, getGrantedAllotment } from 'librechat-data-provider';
 import type { BalanceDisplay, BalanceRefillMode, TBalanceResponse } from 'librechat-data-provider';
-import type { CurrencyConfig } from './tokens';
-import { formatCost } from './tokens';
 
 /** Share of the allotment spent at which the balance reads as running low. */
 export const BALANCE_WARNING_PERCENT = 90;
@@ -89,18 +82,44 @@ export function summarizeBalance(
   };
 }
 
-/** A credit amount in the configured display: money for `currency`, whole credits otherwise. */
-export function formatBalanceAmount(
-  credits: number,
-  display: BalanceDisplay,
+import { formatBalanceAmount } from '@librechat/chat';
+import type { CurrencyConfig } from './tokens';
+
+export { formatBalanceAmount };
+
+export type UsageUnit =
+  | 'com_ui_usage_used'
+  | 'com_ui_usage_credits_used'
+  | 'com_ui_usage_remaining';
+
+/**
+ * The balance's figure in the unit the deployment chose to show: what has been used, measured
+ * against the allowance. Without an allowance there is nothing to measure a percent against and
+ * an amount cannot be told from the whole, so an amount falls back to what remains; a percent
+ * has no such fallback and is null. Credits above the allowance (a grant or top-up) leave
+ * nothing to count as used, so an amount reads what remains there too rather than "0 used".
+ * `compact` shortens an amount too long for a tight spot.
+ */
+export function usageFigure(
+  summary: BalanceSummary,
   currency?: CurrencyConfig,
-): string {
-  if (display === 'currency') {
-    return formatCost(credits / CREDITS_PER_USD, currency);
+  compact = false,
+): { value: string; unit: UsageUnit } | null {
+  const { display, credits, allotment, usedPercent } = summary;
+  if (display === 'percent') {
+    return usedPercent == null ? null : { value: `${usedPercent}%`, unit: 'com_ui_usage_used' };
   }
-  /** Credits are fractional when pricing multipliers are; two places keep a shortfall like
-   *  100.4 against 100.3 visible, and whole amounts still print without decimals */
-  return new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(credits);
+  if (allotment == null || credits > allotment) {
+    return {
+      value: formatBalanceAmount(credits, display, currency, { compact }),
+      unit: 'com_ui_usage_remaining',
+    };
+  }
+  const used = Math.min(allotment - credits, allotment);
+  return {
+    value: formatBalanceAmount(used, display, currency, { compact }),
+    unit: display === 'credits' ? 'com_ui_usage_credits_used' : 'com_ui_usage_used',
+  };
 }
 
 const MINUTE_MS = 60_000;

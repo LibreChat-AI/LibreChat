@@ -21,6 +21,10 @@ const HANDLED_RESOURCE_TYPES = {
   [ResourceType.SKILL]: 'deleteUserSkills',
   [ResourceType.SHARED_LINK]: 'deleteAllSharedLinksWithCleanup',
   [ResourceType.CHAT_PROJECT]: 'deleteUserChatProjects',
+  // Event connections are tenant credentials others subscribe through, so deleting a user keeps
+  // them: the principal cleanup removes that user's grants, and a connection left without an
+  // owner stays usable by its other shares and managed by holders of manage:events.
+  [ResourceType.EVENT_CONNECTION]: 'deleteAclEntries',
 };
 
 /**

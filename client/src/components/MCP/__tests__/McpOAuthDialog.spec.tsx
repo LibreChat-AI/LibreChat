@@ -42,20 +42,24 @@ jest.mock('@librechat/client', () => {
       }),
     Button: ({
       children,
+      asChild,
       onClick,
       'aria-label': ariaLabel,
       'aria-expanded': ariaExpanded,
     }: {
       children?: ReactNode;
+      asChild?: boolean;
       onClick?: () => void;
       'aria-label'?: string;
       'aria-expanded'?: boolean;
     }) =>
-      React.createElement(
-        'button',
-        { type: 'button', onClick, 'aria-label': ariaLabel, 'aria-expanded': ariaExpanded },
-        children,
-      ),
+      asChild
+        ? React.createElement('span', null, children)
+        : React.createElement(
+            'button',
+            { type: 'button', onClick, 'aria-label': ariaLabel, 'aria-expanded': ariaExpanded },
+            children,
+          ),
   };
 });
 
@@ -77,27 +81,41 @@ describe('McpOAuthDialog', () => {
     expect(screen.queryByLabelText('com_ui_hide_qr')).not.toBeInTheDocument();
   });
 
-  test('toggling flips the QR label and aria-expanded', () => {
+  test('toggling flips the QR label, aria-expanded, and disclosure grid accessibility state', () => {
     render(<McpOAuthDialog {...baseProps} />);
+    const qrLabel = screen.getByText('com_ui_mcp_oauth_scan_qr');
+    const grid = qrLabel.closest('.grid') as HTMLElement;
+    expect(grid).toHaveAttribute('aria-hidden', 'true');
+    expect(grid).toHaveAttribute('inert');
+    expect(grid).toHaveClass('resize-rows', 'grid-rows-[0fr]', 'motion-reduce:transition-none');
+    expect(grid).not.toHaveClass('transition-all');
+
     fireEvent.click(screen.getByLabelText('com_ui_show_qr'));
     const toggle = screen.getByLabelText('com_ui_hide_qr');
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByText('com_ui_mcp_oauth_scan_qr')).toBeInTheDocument();
+    expect(grid).not.toHaveAttribute('aria-hidden');
+    expect(grid).not.toHaveAttribute('inert');
+    expect(grid).toHaveClass('grid-rows-[1fr]');
+
+    fireEvent.click(toggle);
+    expect(screen.getByLabelText('com_ui_show_qr')).toHaveAttribute('aria-expanded', 'false');
+    expect(grid).toHaveAttribute('aria-hidden', 'true');
+    expect(grid).toHaveAttribute('inert');
+    expect(grid).toHaveClass('grid-rows-[0fr]');
   });
 
-  test('Continue opens the OAuth URL in a new tab', () => {
-    const openSpy = jest.spyOn(window, 'open').mockImplementation(() => null);
+  test('Continue is a real link to the OAuth URL, not a scripted click', () => {
     const clickSpy = jest
       .spyOn(HTMLAnchorElement.prototype, 'click')
       .mockImplementation(() => undefined);
+    const openSpy = jest.spyOn(window, 'open').mockImplementation(() => null);
     render(<McpOAuthDialog {...baseProps} />);
-    fireEvent.click(screen.getByText('com_ui_continue_oauth'));
-    expect(clickSpy).toHaveBeenCalledTimes(1);
-    const link = clickSpy.mock.instances[0] as unknown as HTMLAnchorElement;
-    expect(link.href).toBe(baseProps.oauthUrl);
-    expect(link.target).toBe('_blank');
-    expect(link.rel).toBe('noopener noreferrer');
-    /** A features string makes WebKit request a popup window, which iOS web apps cannot open. */
+    const anchor = screen.getByText('com_ui_continue_oauth').closest('a');
+    expect(anchor).not.toBeNull();
+    expect(anchor).toHaveAttribute('href', baseProps.oauthUrl);
+    expect(anchor).toHaveAttribute('target', '_blank');
+    expect(anchor).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(clickSpy).not.toHaveBeenCalled();
     expect(openSpy).not.toHaveBeenCalled();
     clickSpy.mockRestore();
     openSpy.mockRestore();

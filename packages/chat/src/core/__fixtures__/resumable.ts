@@ -89,6 +89,7 @@ export const createHost = (
       removeConversationQueries: jest.fn(),
       queueTitleGeneration: jest.fn(),
       addOptimisticConversation: jest.fn((_conversationId, submission) => submission),
+      releaseNewConversation: jest.fn(),
     },
     queue: {
       clearSupersededMarkers: jest.fn(),
@@ -138,10 +139,8 @@ export const createHost = (
       createdHandler: jest.fn(),
       attachmentHandler: jest.fn(),
       titleHandler: jest.fn(),
-      contentHandler: jest.fn(),
       messageHandler: jest.fn(),
       prunePtcTraces: jest.fn(),
-      resetContentHandler: jest.fn(),
       syncStepMessage: jest.fn(),
       clearStepMaps: jest.fn(),
       flushPendingDeltas: jest.fn(),

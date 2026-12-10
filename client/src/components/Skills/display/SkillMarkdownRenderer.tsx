@@ -2,7 +2,7 @@ import { memo, useMemo } from 'react';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import supersub from 'remark-supersub';
-import { Link } from 'react-router-dom';
+import { useLocation } from 'react-router-dom';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import type { AnchorHTMLAttributes } from 'react';
 import type { PluggableList } from 'unified';
@@ -13,6 +13,9 @@ import {
   useRehypeModules,
 } from '~/components/Chat/Messages/Content/rehype';
 import { codeNoExecution } from '~/components/Chat/Messages/Content/MarkdownComponents';
+import { useWorkspace } from '~/components/Workspace/presentation';
+import GuardedLink from '~/components/Workspace/Page/GuardedLink';
+import { skillHref } from '~/components/Skills/utils/links';
 
 const REMARK_PLUGINS: PluggableList = [
   supersub,
@@ -67,8 +70,14 @@ function normalizeSkillPath(currentFilePath: string, targetPath: string): string
     .join('/');
 }
 
-function getSkillFileRoute(skillId: string, currentFilePath: string, href: string): string | null {
-  if (!isRelativeFileLink(href)) {
+function getSkillFileRoute(
+  workspace: boolean,
+  skillId: string,
+  currentFilePath: string,
+  href: string,
+  search = '',
+): string | null {
+  if (!skillId || !isRelativeFileLink(href)) {
     return null;
   }
 
@@ -81,7 +90,7 @@ function getSkillFileRoute(skillId: string, currentFilePath: string, href: strin
     return null;
   }
 
-  const route = `/skills/${encodeURIComponent(skillId)}?file=${encodeURIComponent(relativePath)}`;
+  const route = skillHref(workspace, skillId, relativePath, search);
   return suffix.startsWith('?') ? `${route}&${suffix.slice(1)}` : `${route}${suffix}`;
 }
 
@@ -93,7 +102,11 @@ function SkillMarkdownLink({
   children,
   ...props
 }: SkillMarkdownLinkProps) {
-  const fileRoute = href ? getSkillFileRoute(skillId, currentFilePath, href) : null;
+  const workspace = useWorkspace();
+  const { search } = useLocation();
+  const fileRoute = href
+    ? getSkillFileRoute(workspace, skillId, currentFilePath, href, search)
+    : null;
 
   if (!fileRoute) {
     return (
@@ -104,9 +117,9 @@ function SkillMarkdownLink({
   }
 
   return (
-    <Link to={fileRoute} {...props}>
+    <GuardedLink to={fileRoute} {...props}>
       {children}
-    </Link>
+    </GuardedLink>
   );
 }
 

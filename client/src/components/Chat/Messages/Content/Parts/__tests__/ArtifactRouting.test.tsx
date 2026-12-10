@@ -1034,7 +1034,7 @@ describe('AttachmentGroup routing', () => {
     expect(group).toContainElement(container.querySelector('[data-artifact-trigger]'));
     expect(group).toContainElement(screen.getByText('index.html'));
     expect(group).toContainElement(screen.getByText('data.xlsx'));
-    expect(group).not.toContainElement(screen.getByText('archive.zip'));
+    expect(group).not.toContainElement(screen.getByRole('button', { name: 'archive.zip' }));
   });
 
   it('keeps a pending placeholder in the row slot it arrived in', () => {

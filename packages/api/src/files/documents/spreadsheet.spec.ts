@@ -61,8 +61,9 @@ describe('spreadsheet parser regressions', () => {
     }
   });
 
-  it('rejects inflated XML dimensions before CSV traversal', async () => {
-    const archive = await JSZip.loadAsync(await readFile(path.join(__dirname, 'sample.xlsx')));
+  it('trims an inflated XML dimension to the populated cells before counting traversal', async () => {
+    const original = await readFile(path.join(__dirname, 'sample.xlsx'));
+    const archive = await JSZip.loadAsync(original);
     const entry = archive.file('xl/worksheets/sheet1.xml');
     if (!entry) throw new Error('Missing worksheet fixture');
     archive.file(
@@ -72,9 +73,11 @@ describe('spreadsheet parser regressions', () => {
         '<dimension ref="A1:XFD1048576"/><sheetData>',
       ),
     );
-    await expect(
-      parse(await archive.generateAsync({ type: 'nodebuffer' }), 'dimension.xlsx'),
-    ).rejects.toThrow('safe processing limits');
+    const inflated = await parse(
+      await archive.generateAsync({ type: 'nodebuffer' }),
+      'dimension.xlsx',
+    );
+    expect(inflated).toBe(await parse(original, 'original.xlsx'));
   });
 
   it.each(['A1048576', 'XFD104', 'XFD1048576'])(
@@ -116,6 +119,8 @@ describe('spreadsheet parser regressions', () => {
   it.each([
     ['xlsx', false, '1900-01-01'],
     ['xlsx', true, '1904-01-02'],
+    ['xlsb', false, '1900-01-01'],
+    ['xlsb', true, '1904-01-02'],
     ['xls', false, '1900-01-01'],
     ['xls', true, '1904-01-02'],
   ] as const)('preserves %s dates with date1904=%s', async (bookType, date1904, expected) => {
@@ -347,7 +352,11 @@ describe('spreadsheet process lifecycle', () => {
       const heapLimit = Number(await parser('heap'));
       expect(heapLimit).toBeGreaterThan(SPREADSHEET_LIMITS.heapMb);
       expect(heapLimit).toBeLessThan(200);
-      await expect(parser('allocate')).rejects.toThrow(/^Spreadsheet processing failed\.$/);
+      // The aborted child is reaped only after the host's core-dump handler returns, which can
+      // outlast the default deadline. Either rejection means the allocation did not complete.
+      await expect(parser('allocate')).rejects.toThrow(
+        /^Spreadsheet (processing failed|exceeds the safe processing limits)\.$/,
+      );
       await expect(parser('normal')).resolves.toBe('recovered');
     } finally {
       if (original === undefined) delete process.env.NODE_OPTIONS;

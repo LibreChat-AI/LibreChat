@@ -18,15 +18,6 @@ const ENDPOINTS = 'endpoints';
 const AZURE_GROUPS = [ENDPOINTS, EModelEndpoint.azureOpenAI, 'groups'];
 const AZURE_GROUPS_PATH = AZURE_GROUPS.join('.');
 const VERTEX = [ENDPOINTS, EModelEndpoint.anthropic, 'vertex'];
-/**
- * Where the overrides `CONFIG_REDERIVE_ENDPOINTS` applies sit, besides Azure `groups` and Vertex
- * AI (which it applies only where librechat.yaml configures Vertex AI).
- */
-const AZURE_ASSISTANTS_PATHS = [
-  [ENDPOINTS, EModelEndpoint.azureOpenAI, 'assistants'],
-  [ENDPOINTS, EModelEndpoint.azureAssistants],
-];
-
 /** A stored config document, as the startup report reads it. */
 export type ReportedConfig = ConfigOverrideLayer & {
   tenantId?: string | null;
@@ -40,8 +31,7 @@ export type ReportedConfig = ConfigOverrideLayer & {
 export interface EndpointOverrideReport {
   /**
    * Documents that write or tombstone Vertex AI (`endpoints.anthropic.vertex`, where librechat.yaml
-   * configures it) or the Azure Assistants switches (`endpoints.azureOpenAI.assistants`,
-   * `endpoints.azureAssistants`).
+   * configures it).
    */
   rederived: string[];
   /**
@@ -157,10 +147,7 @@ export function getEndpointOverrideReport(
     if (holdsVertex && !vertexConfigured) {
       report.ignoredVertex.push(description);
     }
-    if (
-      (holdsVertex && vertexConfigured) ||
-      AZURE_ASSISTANTS_PATHS.some((segments) => holds(config, tombstones, segments))
-    ) {
+    if (holdsVertex && vertexConfigured) {
       report.rederived.push(description);
     }
     const groups = getAtPath(config.overrides, AZURE_GROUPS);
@@ -180,7 +167,7 @@ export function getEndpointOverrideReport(
 
 /**
  * Logs, once at startup, the config documents whose endpoint overrides `CONFIG_REDERIVE_ENDPOINTS`
- * applies: with it, which Vertex AI, Azure Assistants and Azure `groups` overrides apply and
+ * applies: with it, which Vertex AI and Azure `groups` overrides apply and
  * which groups do not resolve and are left out; without it, which documents hold overrides that
  * are inert until it is set, and which of their groups would not resolve then either. Either way,
  * the documents whose Vertex AI overrides never apply, because librechat.yaml configures no Vertex
@@ -212,7 +199,7 @@ export async function reportEndpointOverrides(params: {
     const inert = [...new Set([...rederived, ...azureGroups, ...unresolvedAzureGroups])];
     if (inert.length > 0) {
       logger.warn(
-        `[config] These config documents hold Vertex AI, Azure Assistants or Azure groups overrides that are inert until CONFIG_REDERIVE_ENDPOINTS=true, which will become the default; review them before enabling it: ${inert.join(', ')}`,
+        `[config] These config documents hold Vertex AI or Azure groups overrides that are inert until CONFIG_REDERIVE_ENDPOINTS=true, which will become the default; review them before enabling it: ${inert.join(', ')}`,
       );
     }
     if (unresolvedAzureGroups.length > 0) {
@@ -224,7 +211,7 @@ export async function reportEndpointOverrides(params: {
   }
   if (rederived.length > 0) {
     logger.info(
-      `[config] Applying the Vertex AI and Azure Assistants overrides (CONFIG_REDERIVE_ENDPOINTS) of: ${rederived.join(', ')}`,
+      `[config] Applying the Vertex AI overrides (CONFIG_REDERIVE_ENDPOINTS) of: ${rederived.join(', ')}`,
     );
   }
   if (azureGroups.length > 0) {

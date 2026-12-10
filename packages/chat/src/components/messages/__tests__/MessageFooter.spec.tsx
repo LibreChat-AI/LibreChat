@@ -5,9 +5,11 @@ import { Provider, createStore } from 'jotai';
 import { render, screen, act } from '@testing-library/react';
 import type { RowReach } from '../../../react/messages/offscreen';
 import type { MessageFooterProps } from '../MessageFooter';
+import { PlaygroundEditingContext } from '../../../react/messages/host';
 import { RowReachProvider } from '../../../react/messages/offscreen';
 import { submissionStartFamily } from '../../../react/generation';
 import { initEnglish } from '../../../__fixtures__/i18n';
+import SiblingSwitch from '../SiblingSwitch';
 import MessageFooter from '../MessageFooter';
 
 beforeAll(initEnglish);
@@ -43,6 +45,20 @@ function renderFooter(
 }
 
 describe('MessageFooter', () => {
+  it('keeps the editor on its selected branch until editing ends', () => {
+    const control = <SiblingSwitch siblingIdx={1} siblingCount={3} setSiblingIdx={jest.fn()} />;
+    const { rerender } = render(
+      <PlaygroundEditingContext.Provider value={true}>{control}</PlaygroundEditingContext.Provider>,
+    );
+    for (const button of screen.getAllByRole('button')) expect(button).toBeDisabled();
+    rerender(
+      <PlaygroundEditingContext.Provider value={false}>
+        {control}
+      </PlaygroundEditingContext.Provider>,
+    );
+    for (const button of screen.getAllByRole('button')) expect(button).toBeEnabled();
+  });
+
   it('keeps a reply footer at the column start with its sibling controls before the toolbar', () => {
     const siblings = renderFooter();
 

@@ -4,17 +4,11 @@ import { QueryKeys } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import type { ChannelIdentityClient, ChannelLinkView } from 'librechat-data-provider';
-import Links from './Links';
 import Link from './Link';
 
 jest.mock('~/hooks', () => ({ useLocalize: () => (key: string) => key }));
-const mockAgentQuery = jest.fn((agentId: string) =>
-  agentId === 'missing-agent'
-    ? { data: undefined, isLoading: false }
-    : { data: { name: 'Support agent' } },
-);
 jest.mock('~/data-provider', () => ({
-  useGetAgentByIdQuery: (agentId: string) => mockAgentQuery(agentId),
+  useGetStartupConfig: () => ({ data: { appTitle: 'LibreChat' }, isError: false }),
 }));
 const pending: ChannelLinkView = {
   identity: {
@@ -105,21 +99,59 @@ test('missing ticket cannot issue any link API calls', () => {
   expect(api.accept).not.toHaveBeenCalled();
 });
 
-test('personal revocation requires confirmation and uses exact link revision', async () => {
-  const user = userEvent.setup();
-  renderPage(<Links api={api} principalKey="tenant:user-a" />);
-  await user.click(await screen.findByRole('button', { name: /com_ui_channel_link_revoke_for/ }));
-  expect(api.revoke).not.toHaveBeenCalled();
-  const confirmation = screen.getByRole('dialog', { name: 'com_ui_channel_link_revoke_title' });
-  api.list.mockResolvedValue([{ ...pending, state: 'revoked' }]);
-  await user.click(
-    within(confirmation).getByRole('button', { name: 'com_ui_channel_link_revoke' }),
+test('renders only the centered loading view while initial preview is pending and stays mounted on refetch', async () => {
+  let resolvePreview!: (value: Awaited<ReturnType<ChannelIdentityClient['preview']>>) => void;
+  api.preview.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolvePreview = resolve;
+      }),
   );
-  await waitFor(() => expect(api.revoke).toHaveBeenCalledWith('link', 'revision'));
-  expect(await screen.findByText('com_ui_channel_link_revoked')).toBeInTheDocument();
+  window.history.replaceState({}, '', '/channels/link#private-ticket');
+  const { client } = renderPage(
+    <Link api={api} accountLabel="Account A" principalKey="tenant:user-a" />,
+  );
+  expect(screen.getByRole('status')).toHaveTextContent('com_ui_channel_link_loading');
+  expect(screen.queryByRole('heading')).not.toBeInTheDocument();
+  expect(document.querySelectorAll('main')).toHaveLength(1);
+  await waitFor(() => expect(window.location.hash).toBe(''));
+
+  await act(async () => {
+    resolvePreview({ ok: true, value: pending });
+  });
   expect(
-    screen.queryByRole('button', { name: /com_ui_channel_link_revoke/ }),
-  ).not.toBeInTheDocument();
+    await screen.findByRole('button', { name: 'com_ui_channel_link_accept' }),
+  ).toBeInTheDocument();
+  expect(screen.queryByText('com_ui_channel_link_loading')).not.toBeInTheDocument();
+
+  api.preview.mockImplementationOnce(() => new Promise(() => {}));
+  act(() => {
+    void client.invalidateQueries([QueryKeys.channelLinkTicket]);
+  });
+  await waitFor(() => expect(api.preview).toHaveBeenCalledTimes(2));
+  expect(screen.getByRole('heading', { name: 'com_ui_channel_link_title' })).toBeInTheDocument();
+  expect(screen.queryByText('com_ui_channel_link_loading')).not.toBeInTheDocument();
+});
+
+test('does not stick on the loading view when preview is disabled or principalKey is empty', () => {
+  api.preview.mockImplementation(() => new Promise(() => {}));
+  const disabled = renderPage(
+    <Link
+      api={api}
+      accountLabel="Account A"
+      principalKey="tenant:user-a"
+      ticket="ticket"
+      enabled={false}
+    />,
+  );
+  expect(screen.getByRole('heading', { name: 'com_ui_channel_link_title' })).toBeInTheDocument();
+  expect(screen.queryByText('com_ui_channel_link_loading')).not.toBeInTheDocument();
+  disabled.unmount();
+
+  renderPage(<Link api={api} accountLabel="Account A" principalKey="" ticket="ticket" />);
+  expect(screen.getByRole('heading', { name: 'com_ui_channel_link_title' })).toBeInTheDocument();
+  expect(screen.queryByText('com_ui_channel_link_loading')).not.toBeInTheDocument();
+  expect(api.preview).not.toHaveBeenCalled();
 });
 
 test.each([
@@ -217,50 +249,6 @@ test('a pending link past its expiry says so instead of leaving a silent disable
   expect(
     screen.getByRole('heading', { name: 'com_ui_channel_link_unusable_title' }),
   ).toBeInTheDocument();
-});
-
-test('keeps a rejected revocation visible and refreshes its revision before retry', async () => {
-  const user = userEvent.setup();
-  api.revoke.mockResolvedValueOnce({ ok: false, error: { code: 'changed' } });
-  renderPage(<Links api={api} principalKey="tenant:user-a" />);
-  await user.click(await screen.findByRole('button', { name: /com_ui_channel_link_revoke_for/ }));
-  const dialog = screen.getByRole('dialog', { name: 'com_ui_channel_link_revoke_title' });
-  api.list.mockResolvedValue([{ ...pending, state: 'active', revision: 'fresh-revision' }]);
-  await user.click(within(dialog).getByRole('button', { name: 'com_ui_channel_link_revoke' }));
-  expect(await within(dialog).findByRole('alert')).toHaveTextContent('com_ui_channel_link_changed');
-  await waitFor(() => expect(api.list).toHaveBeenCalledTimes(2));
-  await waitFor(() =>
-    expect(
-      within(dialog).getByRole('button', { name: 'com_ui_channel_link_revoke' }),
-    ).toBeEnabled(),
-  );
-  api.list.mockResolvedValue([{ ...pending, state: 'revoked' }]);
-  await user.click(within(dialog).getByRole('button', { name: 'com_ui_channel_link_revoke' }));
-  await waitFor(() => expect(api.revoke).toHaveBeenLastCalledWith('link', 'fresh-revision'));
-  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-});
-
-test('an unavailable personal connection remains explicitly revocable', async () => {
-  const user = userEvent.setup();
-  api.list.mockResolvedValue([{ ...pending, state: 'unavailable' }]);
-  renderPage(<Links api={api} principalKey="tenant:user-a" />);
-  await waitFor(() =>
-    expect(screen.getByRole('status')).toHaveTextContent(
-      'com_ui_channels_workspace_unavailable_status',
-    ),
-  );
-  await user.click(screen.getByRole('button', { name: /com_ui_channel_link_revoke_for/ }));
-  api.list.mockResolvedValue([{ ...pending, state: 'revoked' }]);
-  await user.click(
-    within(screen.getByRole('dialog', { name: 'com_ui_channel_link_revoke_title' })).getByRole(
-      'button',
-      {
-        name: 'com_ui_channel_link_revoke',
-      },
-    ),
-  );
-  expect(api.revoke).toHaveBeenCalledWith('link', 'revision');
-  expect(await screen.findByText('com_ui_channel_link_revoked')).toBeInTheDocument();
 });
 
 test('a late acceptance failure after unmount does not refetch under a new session', async () => {
@@ -401,51 +389,11 @@ test('accepted consent clearly points back to the verified Slack workspace witho
   expect(screen.queryByText('com_ui_channel_link_active')).not.toBeInTheDocument();
 });
 
-test('each link is a row: the agent name, the Slack ids, a status and a hover-only revoke', async () => {
-  api.list.mockResolvedValue([{ ...pending, state: 'active' }]);
-  renderPage(<Links api={api} principalKey="tenant:user-a" />);
-  const row = (await screen.findByText('Support agent')).closest('li')!;
-  expect(within(row).getByText('com_ui_channel_link_slack_ids')).toBeInTheDocument();
-  expect(within(row).getByRole('status')).toHaveClass('sr-only');
-  expect(within(row).getByRole('status')).toHaveTextContent('com_ui_channel_link_active');
-  const revoke = within(row).getByRole('button', { name: /com_ui_channel_link_revoke_for/ });
-  expect(revoke.parentElement).toHaveClass('no-touch:opacity-0', 'group-hover:opacity-100');
-});
-
-test('a link whose agent cannot be read keeps its agent id, so two such rows stay apart', async () => {
-  api.list.mockResolvedValue([
-    {
-      ...pending,
-      state: 'unavailable',
-      identity: { ...pending.identity, agentId: 'missing-agent' },
-    },
-  ]);
-  renderPage(<Links api={api} principalKey="tenant:user-a" />);
-  expect(await screen.findByText('missing-agent')).toBeInTheDocument();
-  expect(screen.queryByText('com_ui_channel_link_agent_fallback')).not.toBeInTheDocument();
-});
-
-test('hides the linked-account section after a successful empty list', async () => {
-  api.list.mockResolvedValue([]);
-  const { container } = renderPage(<Links api={api} principalKey="tenant:user-a" />);
-  await waitFor(() => expect(container).toBeEmptyDOMElement());
-  expect(
-    screen.queryByRole('heading', { name: 'com_ui_channel_link_personal' }),
-  ).not.toBeInTheDocument();
-  expect(screen.queryByText('com_ui_channel_link_empty')).not.toBeInTheDocument();
-  expect(screen.queryByText('com_ui_channel_link_boundary')).not.toBeInTheDocument();
-});
-
-test('does not present a loading linked-account list as empty', () => {
-  api.list.mockImplementation(() => new Promise(() => {}));
-  renderPage(<Links api={api} principalKey="tenant:user-a" />);
-  expect(screen.queryByText('com_ui_channel_link_empty')).not.toBeInTheDocument();
-});
-
-test('shows a list error with retry instead of an empty linked-account state', async () => {
-  api.list.mockRejectedValue(new Error('synthetic list failure'));
-  renderPage(<Links api={api} principalKey="tenant:user-a" />);
-  await screen.findByRole('alert');
-  expect(screen.getByRole('button', { name: 'com_ui_retry' })).toBeInTheDocument();
-  expect(screen.queryByText('com_ui_channel_link_empty')).not.toBeInTheDocument();
+test('directs an invalid Discord ticket back to Discord', async () => {
+  api.preview.mockResolvedValue({ ok: false, error: { code: 'invalid_ticket' } });
+  renderPage(
+    <Link api={api} ticket={'discord.' + 'x'.repeat(43)} principalKey="user" accountLabel="User" />,
+  );
+  expect(await screen.findByText('com_ui_discord_consent_expired')).toBeVisible();
+  expect(screen.queryByText('com_ui_channel_link_invalid')).not.toBeInTheDocument();
 });

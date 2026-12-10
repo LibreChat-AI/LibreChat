@@ -1,8 +1,9 @@
 import { useEffect, useId, useRef } from 'react';
+import { Check, FolderInput, FolderX } from 'lucide-react';
 import { Spinner, useToastContext } from '@librechat/client';
-import { Check, Folder, FolderInput, FolderX } from 'lucide-react';
-import type * as t from '~/common';
+import type { MenuItemProps } from '@librechat/client';
 import { useAssignConversationToProjectMutation, useProjectsInfiniteQuery } from '~/data-provider';
+import { ProjectIcon } from '~/components/Projects/icon';
 import { NotificationSeverity } from '~/common';
 import { useLocalize } from '~/hooks';
 
@@ -26,7 +27,7 @@ export default function useProjectMenuItem({
   chatProjectId,
   enabled,
   onAssigned,
-}: ProjectMenuItemParams): t.MenuItemProps {
+}: ProjectMenuItemParams): MenuItemProps {
   const localize = useLocalize();
   const idPrefix = useId();
   const { showToast } = useToastContext();
@@ -87,9 +88,11 @@ export default function useProjectMenuItem({
     }
   };
 
-  const trigger: t.MenuItemProps = {
+  const trigger: MenuItemProps = {
     label: localize('com_ui_change_project'),
     icon: <FolderInput className={iconClass} aria-hidden="true" />,
+    // The trigger is inset by the parent menu's padding and border.
+    subMenuGutter: 11,
   };
   /** A disabled query still exposes cached data, and every row of the project page mounts this hook,
    *  so a closed menu builds nothing: the items exist only while their menu is open. */
@@ -98,12 +101,12 @@ export default function useProjectMenuItem({
   }
 
   const projects = data?.pages.flatMap((page) => page.projects) ?? [];
-  const subItems: t.MenuItemProps[] = [];
+  const subItems: MenuItemProps[] = [];
   if (projects.length > 0) {
     for (const project of projects) {
       const isCurrent = project._id === chatProjectId;
       const isPendingTarget = pending && pendingProjectId === project._id;
-      let icon = <Folder className={iconClass} aria-hidden="true" />;
+      let icon = <ProjectIcon className={iconClass} aria-hidden="true" />;
       if (isPendingTarget) {
         icon = <Spinner className="size-4" />;
       } else if (isCurrent) {

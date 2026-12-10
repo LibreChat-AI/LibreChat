@@ -1,5 +1,5 @@
+import mongoose from 'mongoose';
 import { v4 as uuidv4 } from 'uuid';
-import mongoose, { type FilterQuery } from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { EModelEndpoint, RetentionMode, UNSEEN_REPLY_WATERMARK } from 'librechat-data-provider';
 import type {
@@ -9,6 +9,7 @@ import type {
   UpdateFilter,
   UpdateResult,
 } from 'mongodb';
+import type { QueryFilter, UpdateQuery, QueryOptions } from 'mongoose';
 import type {
   IAgentEventActorReconciliation,
   IAgentEventActorSuspensionEvidence,
@@ -22,6 +23,7 @@ import { tenantStorage, runAsSystem } from '~/config/tenantContext';
 import { createChatProjectMethods } from './chatProject';
 import { MAX_EXCLUDED_FILES } from '~/types/convo';
 import { createResponseStorage } from './response';
+import { createMessageMethods } from './message';
 import { waitForPause } from './test-helpers';
 import { createModels } from '../models';
 
@@ -70,6 +72,9 @@ beforeAll(async () => {
   methods = createConversationMethods(mongoose, { getMessages, deleteMessages, searchMessages });
 
   await mongoose.connect(mongoUri);
+  /** Tests below record the exact commands sent to this collection; the background index
+   * build must finish first or its `createIndex` calls land inside a recording window. */
+  await Conversation.init();
 });
 
 afterAll(async () => {
@@ -1895,6 +1900,18 @@ describe('Conversation Operations', () => {
       const stored = (conversationId: string) =>
         methods.getConvoCodeEnvironmentDecision('user123', conversationId);
 
+      it('keeps the primary lane when attaching and detaching a secondary root', async () => {
+        const conversationId = await seedDecision({
+          codeEnvironmentMode: 'attached',
+          codeWorkspaces: [mac],
+          laneGit: lane,
+        });
+        await moveFromStored(conversationId, [{ ...mac, additionalWorkspaceIds: ['secondary'] }]);
+        await expect(methods.getConvoLaneGit('user123', conversationId)).resolves.toEqual(lane);
+        await moveFromStored(conversationId, [mac]);
+        await expect(methods.getConvoLaneGit('user123', conversationId)).resolves.toEqual(lane);
+      });
+
       it('is cleared when the chat moves to another workspace', async () => {
         const conversationId = await seedDecision({
           codeEnvironmentMode: 'attached',
@@ -1985,6 +2002,48 @@ describe('Conversation Operations', () => {
       const result = await moveFromStored(conversationId, [vm]);
 
       expect(result?.codeWorkspaces).toEqual([vm]);
+    });
+
+    it('reads a scheduled retry decision once without writing or crossing owner or tenant', async () => {
+      const conversationId = uuidv4();
+      const scope = { conversationId, user: 'user123', tenantId: 'tenant-a' };
+      await Conversation.collection.insertMany([
+        {
+          ...scope,
+          codeEnvironmentMode: 'attached',
+          codeWorkspaces: [mac],
+          codeAttachmentEpoch: 3,
+        },
+        { ...scope, tenantId: 'tenant-b', codeEnvironmentMode: 'without_attached' },
+        { ...scope, user: 'other', codeEnvironmentMode: 'without_attached' },
+      ]);
+      const calls: string[] = [];
+      mongoose.set('debug', (collection: string, method: string) => {
+        if (collection === Conversation.collection.name) calls.push(method);
+      });
+      try {
+        const decision = await methods.readScheduleRetryCodeEnvironmentDecision(scope);
+        expect(decision).toMatchObject({
+          conversationId,
+          codeEnvironmentMode: 'attached',
+          codeWorkspaces: [mac],
+          codeAttachmentEpoch: 3,
+        });
+        expect(calls).toEqual(['findOne']);
+        expect(
+          await methods.readScheduleRetryCodeEnvironmentDecision({ ...scope, tenantId: null }),
+        ).toBeNull();
+        expect(
+          await methods.readScheduleRetryCodeEnvironmentDecision({ ...scope, user: 'missing' }),
+        ).toBeNull();
+        expect(
+          await tenantStorage.run({ tenantId: 'tenant-b' }, () =>
+            methods.readScheduleRetryCodeEnvironmentDecision(scope),
+          ),
+        ).toBeNull();
+      } finally {
+        mongoose.set('debug', false);
+      }
     });
 
     it('advances the revision and returns the snapshot in one database round trip', async () => {
@@ -2198,6 +2257,66 @@ describe('Conversation Operations', () => {
       const stored = await Conversation.findOne({ conversationId }).lean<IConversation>();
       expect(stored?.codeWorkspaces).toEqual([mac]);
     });
+  });
+
+  describe('conversation message-reference projection', () => {
+    it.each([1_000, 10_000])(
+      'omits %i references from internal reads and save results only',
+      async (count) => {
+        const conversationId = uuidv4();
+        const ctx = { userId: 'projection-owner' };
+        const messages = Array.from({ length: count }, () => new mongoose.Types.ObjectId());
+        const filter = { user: ctx.userId, conversationId };
+        await Conversation.create({
+          ...filter,
+          messages,
+          title: 'New Chat',
+          endpoint: EModelEndpoint.agents,
+        });
+
+        const full = await getConvo(ctx.userId, conversationId);
+        const projected = await getConvo(ctx.userId, conversationId, { omitMessages: true });
+        expect(full?.messages).toEqual(messages);
+        expect(projected).not.toHaveProperty('messages');
+        expect({ ...projected, messages }).toEqual(full);
+        expect(await getConvo('another-user', conversationId, { omitMessages: true })).toBeNull();
+        expect((await methods.getConvoForDisplay(ctx.userId, conversationId))?.messages).toEqual(
+          messages,
+        );
+
+        const saved = await saveConvo(
+          ctx,
+          { conversationId, title: 'Generated' },
+          {
+            titleSource: 'generated',
+            appendMessageIds: [],
+            noUpsert: true,
+            preserveUpdatedAt: true,
+            omitMessages: true,
+          },
+        );
+        expect(saved).not.toHaveProperty('messages');
+        expect(saved).toMatchObject({ title: 'Generated', updatedAt: full?.updatedAt });
+        const stored = await getConvo(ctx.userId, conversationId);
+        expect(stored).toMatchObject({ ...saved, messages });
+        expect(
+          await saveConvo(
+            ctx,
+            { conversationId, title: 'Other title' },
+            {
+              titleSource: 'generated',
+              appendMessageIds: [],
+              noUpsert: true,
+              preserveUpdatedAt: true,
+              omitMessages: true,
+            },
+          ),
+        ).toBeNull();
+
+        const unprojected = await saveConvo(ctx, { conversationId }, { appendMessageIds: [] });
+        expect(unprojected?.messages).toEqual(messages);
+      },
+    );
   });
 
   describe('saveConvo appendMessageIds', () => {
@@ -2932,12 +3051,14 @@ describe('Conversation Operations', () => {
         updatedAt: new Date(),
       });
 
-      const oldNonTemporaryConvo = await Conversation.create({
-        conversationId: uuidv4(),
+      const oldNonTemporaryConvoId = uuidv4();
+      await Conversation.create({
+        conversationId: oldNonTemporaryConvoId,
         user: 'user123',
         title: 'Old Non-Temporary Conversation',
         endpoint: EModelEndpoint.openAI,
         isTemporary: undefined,
+        // @ts-expect-error Mongoose create types omit null on the legacy expiration field.
         expiredAt: null,
         updatedAt: new Date(),
       });
@@ -2994,7 +3115,7 @@ describe('Conversation Operations', () => {
       expect(result?.conversations).toHaveLength(3);
       const convoIds = result?.conversations.map((c) => c.conversationId);
       expect(convoIds).toContain(newNonTemporaryConvo.conversationId);
-      expect(convoIds).toContain(oldNonTemporaryConvo.conversationId);
+      expect(convoIds).toContain(oldNonTemporaryConvoId);
       expect(convoIds).toContain(legacyNullNonTemporaryConvoId);
       expect(convoIds).not.toContain(legacyTemporaryConvoId);
       expect(convoIds).not.toContain(expiredRetainedConvo.conversationId);
@@ -3011,12 +3132,14 @@ describe('Conversation Operations', () => {
         updatedAt: new Date(),
       });
 
-      const oldNonTemporaryConvo = await Conversation.create({
-        conversationId: uuidv4(),
+      const oldNonTemporaryConvoId = uuidv4();
+      await Conversation.create({
+        conversationId: oldNonTemporaryConvoId,
         user: 'user123',
         title: 'Old Non-Temporary Conversation',
         endpoint: EModelEndpoint.openAI,
         isTemporary: undefined,
+        // @ts-expect-error Mongoose create types omit null on the legacy expiration field.
         expiredAt: null,
         updatedAt: new Date(),
       });
@@ -3066,7 +3189,7 @@ describe('Conversation Operations', () => {
 
       const convoIds = [
         { conversationId: newNonTemporaryConvo.conversationId },
-        { conversationId: oldNonTemporaryConvo.conversationId },
+        { conversationId: oldNonTemporaryConvoId },
         { conversationId: legacyNullNonTemporaryConvoId },
         { conversationId: legacyTemporaryConvoId },
         { conversationId: expiredRetainedConvo.conversationId },
@@ -3080,10 +3203,10 @@ describe('Conversation Operations', () => {
 
       const resultIds = result?.conversations.map((c) => c.conversationId);
       expect(resultIds).toContain(newNonTemporaryConvo.conversationId);
-      expect(resultIds).toContain(oldNonTemporaryConvo.conversationId);
+      expect(resultIds).toContain(oldNonTemporaryConvoId);
       expect(resultIds).toContain(legacyNullNonTemporaryConvoId);
       expect(result?.convoMap[newNonTemporaryConvo.conversationId]).toBeDefined();
-      expect(result?.convoMap[oldNonTemporaryConvo.conversationId]).toBeDefined();
+      expect(result?.convoMap[oldNonTemporaryConvoId]).toBeDefined();
       expect(result?.convoMap[legacyNullNonTemporaryConvoId]).toBeDefined();
       expect(result?.convoMap[legacyTemporaryConvoId]).toBeUndefined();
       expect(result?.convoMap[expiredRetainedConvo.conversationId]).toBeUndefined();
@@ -3147,7 +3270,7 @@ describe('Conversation Operations', () => {
           parentMessageId: messageId,
           parentToolCallId: 'tool-1',
           subagentType: 'agent-child',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
       });
@@ -3277,7 +3400,7 @@ describe('Conversation Operations', () => {
           parentMessageId: 'parent-message',
           parentToolCallId: 'parent-tool-call',
           subagentType: 'child-agent',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
       });
@@ -3357,6 +3480,7 @@ describe('Conversation Operations', () => {
       await Conversation.create({
         conversationId: mockConversationData.conversationId,
         user: 'user123',
+        // @ts-expect-error Exercise a legacy null title that the model accepts at runtime.
         title: null,
         endpoint: EModelEndpoint.openAI,
       });
@@ -4350,7 +4474,7 @@ describe('Conversation Operations', () => {
                   parentMessageId: `message-${depth}`,
                   parentToolCallId: `call-${depth}`,
                   subagentType: 'agent-child',
-                  subagentKind: 'agent',
+                  subagentKind: 'agent' as const,
                   depth,
                 },
               }),
@@ -4448,7 +4572,7 @@ describe('Conversation Operations', () => {
         parentMessageId: `message-${depth}`,
         parentToolCallId: `tool-${depth}`,
         subagentType: 'agent-child',
-        subagentKind: 'agent',
+        subagentKind: 'agent' as const,
         depth,
       });
       await Conversation.create([
@@ -4520,13 +4644,15 @@ describe('Conversation Operations', () => {
             parentMessageId: 'message-1',
             parentToolCallId: 'tool-1',
             subagentType: 'agent-child',
-            subagentKind: 'agent',
+            subagentKind: 'agent' as const,
             depth: 1,
           },
         },
       ]);
       const realFind = Conversation.find.bind(Conversation);
-      const findSpy = jest.spyOn(Conversation, 'find').mockImplementation(((filter) => {
+      const findSpy = jest.spyOn(Conversation, 'find').mockImplementation(((
+        filter: QueryFilter<IConversation>,
+      ) => {
         if (
           filter != null &&
           Object.prototype.hasOwnProperty.call(filter, 'subagentThread.parentConversationId')
@@ -4535,7 +4661,7 @@ describe('Conversation Operations', () => {
             select: () => ({ lean: () => Promise.reject(new Error('stepdown')) }),
           };
         }
-        return realFind(filter as FilterQuery<IConversation>);
+        return realFind(filter);
       }) as typeof Conversation.find);
 
       await expect(deleteConvos('user123', { conversationId: parentId })).rejects.toThrow(
@@ -4583,7 +4709,7 @@ describe('Conversation Operations', () => {
             parentMessageId: 'message-1',
             parentToolCallId: 'tool-1',
             subagentType: 'agent-child',
-            subagentKind: 'agent',
+            subagentKind: 'agent' as const,
             depth: 1,
           },
         },
@@ -4821,7 +4947,7 @@ describe('Conversation Operations', () => {
             parentMessageId: 'parent-message',
             parentToolCallId: 'parent-tool-call',
             subagentType: 'agent-child',
-            subagentKind: 'agent',
+            subagentKind: 'agent' as const,
             depth: 1,
           },
         },
@@ -4877,11 +5003,13 @@ describe('Conversation Operations', () => {
       }));
       await Conversation.insertMany(conversations);
 
-      const distinct = Conversation.distinct.bind(Conversation);
+      const originalDistinct = Conversation.distinct.bind(Conversation);
+      const distinct = (field: string, filter?: QueryFilter<IConversation>) =>
+        originalDistinct(field, filter);
       const distinctFilters: ArchiveDistinctFilter[] = [];
       const distinctSpy = jest.spyOn(Conversation, 'distinct').mockImplementation(((
-        field,
-        filter,
+        field: string,
+        filter?: QueryFilter<IConversation>,
       ) => {
         distinctFilters.push((filter ?? {}) as ArchiveDistinctFilter);
         return distinct(field, filter);
@@ -4918,11 +5046,16 @@ describe('Conversation Operations', () => {
 
       /** The chats carry no project when the sweep captures them, so the destination is
        * reachable only through the marker: nothing in the loop ever saw it. */
-      const updateMany = Conversation.updateMany.bind(Conversation);
+      const originalUpdateMany = Conversation.updateMany.bind(Conversation);
+      const updateMany = (
+        filter: QueryFilter<IConversation>,
+        update: UpdateQuery<IConversation>,
+        options?: mongoose.MongooseUpdateQueryOptions<IConversation>,
+      ) => originalUpdateMany(filter, update, options);
       const updateManySpy = jest.spyOn(Conversation, 'updateMany').mockImplementationOnce((async (
-        filter,
-        update,
-        options,
+        filter: QueryFilter<IConversation>,
+        update: UpdateQuery<IConversation>,
+        options?: QueryOptions<IConversation>,
       ) => {
         const result = await updateMany(filter, update, options);
         await Conversation.updateMany(
@@ -4936,13 +5069,16 @@ describe('Conversation Operations', () => {
         });
         return result;
       }) as typeof Conversation.updateMany);
-      const distinct = Conversation.distinct.bind(Conversation);
+      const originalDistinct = Conversation.distinct.bind(Conversation);
+      const distinct = (field: string, filter?: QueryFilter<IConversation>) =>
+        originalDistinct(field, filter);
       const distinctSpy = jest
         .spyOn(Conversation, 'distinct')
         .mockRejectedValueOnce(new Error('project discovery failed'))
         .mockRejectedValueOnce(new Error('project discovery failed'))
         .mockRejectedValueOnce(new Error('project discovery failed'))
-        .mockImplementation(((...args) => distinct(...args)) as typeof Conversation.distinct);
+        .mockImplementation(((field: string, filter?: QueryFilter<IConversation>) =>
+          distinct(field, filter)) as typeof Conversation.distinct);
 
       try {
         await expect(archiveAllConvos('user123')).rejects.toThrow('project discovery failed');
@@ -5142,11 +5278,16 @@ describe('Conversation Operations', () => {
         endpoint: EModelEndpoint.openAI,
       });
 
-      const updateMany = Conversation.updateMany.bind(Conversation);
+      const originalUpdateMany = Conversation.updateMany.bind(Conversation);
+      const updateMany = (
+        filter: QueryFilter<IConversation>,
+        update: UpdateQuery<IConversation>,
+        options?: mongoose.MongooseUpdateQueryOptions<IConversation>,
+      ) => originalUpdateMany(filter, update, options);
       const updateManySpy = jest.spyOn(Conversation, 'updateMany').mockImplementationOnce((async (
-        filter,
-        update,
-        options,
+        filter: QueryFilter<IConversation>,
+        update: UpdateQuery<IConversation>,
+        options?: QueryOptions<IConversation>,
       ) => {
         await Conversation.create({
           conversationId: concurrentConversationId,
@@ -5192,11 +5333,16 @@ describe('Conversation Operations', () => {
         lastConversationId: conversationId,
       });
 
-      const updateMany = Conversation.updateMany.bind(Conversation);
+      const originalUpdateMany = Conversation.updateMany.bind(Conversation);
+      const updateMany = (
+        filter: QueryFilter<IConversation>,
+        update: UpdateQuery<IConversation>,
+        options?: mongoose.MongooseUpdateQueryOptions<IConversation>,
+      ) => originalUpdateMany(filter, update, options);
       const updateManySpy = jest.spyOn(Conversation, 'updateMany').mockImplementationOnce((async (
-        filter,
-        update,
-        options,
+        filter: QueryFilter<IConversation>,
+        update: UpdateQuery<IConversation>,
+        options?: QueryOptions<IConversation>,
       ) => {
         await Conversation.updateOne(
           { conversationId },
@@ -5212,11 +5358,14 @@ describe('Conversation Operations', () => {
         });
         return await updateMany(filter, update, options);
       }) as typeof Conversation.updateMany);
-      const distinct = Conversation.distinct.bind(Conversation);
+      const originalDistinct = Conversation.distinct.bind(Conversation);
+      const distinct = (field: string, filter?: QueryFilter<IConversation>) =>
+        originalDistinct(field, filter);
       const distinctSpy = jest
         .spyOn(Conversation, 'distinct')
         .mockRejectedValueOnce(new Error('transient project discovery failure'))
-        .mockImplementation(((...args) => distinct(...args)) as typeof Conversation.distinct);
+        .mockImplementation(((field: string, filter?: QueryFilter<IConversation>) =>
+          distinct(field, filter)) as typeof Conversation.distinct);
 
       try {
         const result = await archiveAllConvos('user123');
@@ -5246,11 +5395,16 @@ describe('Conversation Operations', () => {
         lastConversationId: conversationId,
       });
 
-      const updateMany = Conversation.updateMany.bind(Conversation);
+      const originalUpdateMany = Conversation.updateMany.bind(Conversation);
+      const updateMany = (
+        filter: QueryFilter<IConversation>,
+        update: UpdateQuery<IConversation>,
+        options?: mongoose.MongooseUpdateQueryOptions<IConversation>,
+      ) => originalUpdateMany(filter, update, options);
       const updateManySpy = jest.spyOn(Conversation, 'updateMany').mockImplementationOnce((async (
-        filter,
-        update,
-        options,
+        filter: QueryFilter<IConversation>,
+        update: UpdateQuery<IConversation>,
+        options?: QueryOptions<IConversation>,
       ) => {
         await Conversation.updateOne(
           { conversationId },
@@ -5266,13 +5420,16 @@ describe('Conversation Operations', () => {
         });
         return await updateMany(filter, update, options);
       }) as typeof Conversation.updateMany);
-      const distinct = Conversation.distinct.bind(Conversation);
+      const originalDistinct = Conversation.distinct.bind(Conversation);
+      const distinct = (field: string, filter?: QueryFilter<IConversation>) =>
+        originalDistinct(field, filter);
       const distinctSpy = jest
         .spyOn(Conversation, 'distinct')
         .mockRejectedValueOnce(new Error('project discovery failed'))
         .mockRejectedValueOnce(new Error('project discovery failed'))
         .mockRejectedValueOnce(new Error('project discovery failed'))
-        .mockImplementation(((...args) => distinct(...args)) as typeof Conversation.distinct);
+        .mockImplementation(((field: string, filter?: QueryFilter<IConversation>) =>
+          distinct(field, filter)) as typeof Conversation.distinct);
 
       try {
         await expect(archiveAllConvos('user123')).rejects.toThrow('project discovery failed');
@@ -5303,11 +5460,16 @@ describe('Conversation Operations', () => {
         lastConversationId: conversationId,
       });
 
-      const updateMany = Conversation.updateMany.bind(Conversation);
+      const originalUpdateMany = Conversation.updateMany.bind(Conversation);
+      const updateMany = (
+        filter: QueryFilter<IConversation>,
+        update: UpdateQuery<IConversation>,
+        options?: mongoose.MongooseUpdateQueryOptions<IConversation>,
+      ) => originalUpdateMany(filter, update, options);
       const updateManySpy = jest.spyOn(Conversation, 'updateMany').mockImplementationOnce((async (
-        filter,
-        update,
-        options,
+        filter: QueryFilter<IConversation>,
+        update: UpdateQuery<IConversation>,
+        options?: QueryOptions<IConversation>,
       ) => {
         await Conversation.updateOne(
           { conversationId },
@@ -5351,11 +5513,19 @@ describe('Conversation Operations', () => {
         lastConversationId: conversations[conversations.length - 1].conversationId,
       });
 
-      const updateMany = Conversation.updateMany.bind(Conversation);
+      const originalUpdateMany = Conversation.updateMany.bind(Conversation);
+      const updateMany = (
+        filter: QueryFilter<IConversation>,
+        update: UpdateQuery<IConversation>,
+        options?: mongoose.MongooseUpdateQueryOptions<IConversation>,
+      ) => originalUpdateMany(filter, update, options);
       const updateManySpy = jest
         .spyOn(Conversation, 'updateMany')
-        .mockImplementationOnce(((...args) =>
-          updateMany(...args)) as typeof Conversation.updateMany)
+        .mockImplementationOnce(((
+          filter: QueryFilter<IConversation>,
+          update: UpdateQuery<IConversation>,
+          options?: QueryOptions<IConversation>,
+        ) => updateMany(filter, update, options)) as typeof Conversation.updateMany)
         .mockImplementationOnce(() => {
           throw new Error('later batch update failed');
         });
@@ -5393,11 +5563,16 @@ describe('Conversation Operations', () => {
       /** The chat carries no project when the sweep captures it and the write never
        * reports a modified count, so the marker is the only thing left that knows the
        * archive happened at all. */
-      const updateMany = Conversation.updateMany.bind(Conversation);
+      const originalUpdateMany = Conversation.updateMany.bind(Conversation);
+      const updateMany = (
+        filter: QueryFilter<IConversation>,
+        update: UpdateQuery<IConversation>,
+        options?: mongoose.MongooseUpdateQueryOptions<IConversation>,
+      ) => originalUpdateMany(filter, update, options);
       const updateManySpy = jest.spyOn(Conversation, 'updateMany').mockImplementationOnce((async (
-        filter,
-        update,
-        options,
+        filter: QueryFilter<IConversation>,
+        update: UpdateQuery<IConversation>,
+        options?: QueryOptions<IConversation>,
         /** Annotated because a mock that only ever throws infers `Promise<never>`, which
          * the cast back to the real signature rejects. */
       ): Promise<UpdateResult> => {
@@ -5457,7 +5632,11 @@ describe('Conversation Operations', () => {
       const findOneAndUpdate = Conversation.findOneAndUpdate.bind(Conversation);
       const findOneAndUpdateSpy = jest
         .spyOn(Conversation, 'findOneAndUpdate')
-        .mockImplementationOnce((async (filter, update, options) => {
+        .mockImplementationOnce((async (
+          filter: QueryFilter<IConversation>,
+          update: UpdateQuery<IConversation>,
+          options?: QueryOptions<IConversation>,
+        ) => {
           const result = await findOneAndUpdate(filter, update, options);
           await archiveAllConvos('user123');
           return result;
@@ -5508,9 +5687,9 @@ describe('Conversation Operations', () => {
        * that write cannot cover. */
       const updateOne = ChatProject.updateOne.bind(ChatProject);
       const updateOneSpy = jest.spyOn(ChatProject, 'updateOne').mockImplementationOnce((async (
-        filter,
-        update,
-        options,
+        filter: QueryFilter<IChatProject>,
+        update: UpdateQuery<IChatProject>,
+        options?: mongoose.MongooseUpdateQueryOptions<IChatProject>,
       ) => {
         await archiveAllConvos('user123');
         return await updateOne(filter, update, options);
@@ -5537,6 +5716,325 @@ describe('Conversation Operations', () => {
     it('returns zero when the user has no conversations', async () => {
       const result = await archiveAllConvos('user123');
       expect(result.archivedCount).toBe(0);
+    });
+
+    /** Archiving one chat applies the request's retention mode (`createArchiveHandler`), so
+     * archiving every chat has to give each the same retention. */
+    describe('under a retention mode', () => {
+      const HOUR = 60 * 60 * 1000;
+      const lastActivity = new Date(Date.now() - 7 * 24 * HOUR);
+      const held = new Date(Date.now() + 2 * HOUR);
+      const ephemeral: AppConfig['interfaceConfig'] = {
+        retentionMode: RetentionMode.EPHEMERAL,
+        temporaryChatRetention: 24,
+      };
+      const allData: AppConfig['interfaceConfig'] = {
+        retentionMode: RetentionMode.ALL,
+        temporaryChatRetention: 1,
+        generalChatRetention: 2160,
+      };
+
+      beforeEach(async () => {
+        await runAsSystem(async () => {
+          await mongoose.models.StoredResponse.deleteMany({});
+          await mongoose.models.ResponseScope.deleteMany({});
+        });
+      });
+
+      /** Inserted raw, as a chat saved before the mode is stored: permanent, with no deadline. */
+      async function seedChat(fields: Record<string, unknown> = {}): Promise<string> {
+        const conversationId = uuidv4();
+        await Conversation.collection.insertOne({
+          conversationId,
+          user: 'user123',
+          endpoint: EModelEndpoint.openAI,
+          title: 'chat saved before the retention mode',
+          isArchived: false,
+          isTemporary: false,
+          tags: [],
+          createdAt: lastActivity,
+          updatedAt: lastActivity,
+          ...fields,
+        });
+        return conversationId;
+      }
+
+      async function seedResponse(conversationId: string): Promise<void> {
+        await runAsSystem(() =>
+          mongoose.models.StoredResponse.create({
+            userId: 'user123',
+            conversationId,
+            responseId: uuidv4(),
+            requestKey: uuidv4(),
+            fingerprint: 'request',
+            agentId: 'agent',
+            requestJSON: '{"input":"private"}',
+            responseJSON: '{"output":"private"}',
+            parentMessageId: 'root',
+            status: 'completed',
+          }),
+        );
+      }
+
+      const read = (conversationId: string) =>
+        Conversation.findOne({ conversationId }).lean<IConversation>();
+      const hoursUntil = (date?: Date | null) => ((date?.getTime() ?? 0) - Date.now()) / HOUR;
+
+      it.each([
+        ['temporary', { retentionMode: RetentionMode.TEMPORARY, temporaryChatRetention: 24 }, {}],
+        ['all', allData, {}],
+        ['all, legacy row', allData, { isTemporary: null }],
+        ['all, held deadline', allData, { expiredAt: held }],
+        ['ephemeral', ephemeral, {}],
+        ['ephemeral, legacy row', ephemeral, { isTemporary: null }],
+        ['ephemeral, held deadline', ephemeral, { expiredAt: held }],
+        ['ephemeral, bookmarked', ephemeral, { tags: ['work'] }],
+      ] as Array<[string, AppConfig['interfaceConfig'], Record<string, unknown>]>)(
+        'gives a chat the retention archiving it alone gives it (%s)',
+        async (_name, interfaceConfig, fields) => {
+          const alone = await seedChat({ ...fields, user: 'user-alone' });
+          const swept = await seedChat(fields);
+
+          /** What `createArchiveHandler` hands `saveConvo` for the same chat. */
+          const stored = await getConvoRetention('user-alone', alone);
+          await saveConvo(
+            {
+              userId: 'user-alone',
+              isTemporary: stored?.isTemporary,
+              expiredAt: stored?.expiredAt ?? undefined,
+              interfaceConfig,
+            },
+            { conversationId: alone, isArchived: true },
+            { preserveUpdatedAt: true, noUpsert: true, appendMessageIds: [] },
+          );
+          const result = await archiveAllConvos('user123', interfaceConfig);
+
+          expect(result.archivedCount).toBe(1);
+          const [single, bulk] = await Promise.all([read(alone), read(swept)]);
+          expect(bulk?.isArchived).toBe(true);
+          expect(bulk?.isTemporary).toBe(single?.isTemporary);
+          expect(bulk?.tags).toEqual(single?.tags);
+          expect(bulk?.updatedAt?.toISOString()).toBe(lastActivity.toISOString());
+          if (single?.expiredAt == null) {
+            expect(bulk?.expiredAt ?? null).toBeNull();
+          } else {
+            const drift = Math.abs((bulk?.expiredAt?.getTime() ?? 0) - single.expiredAt.getTime());
+            expect(drift).toBeLessThan(60 * 1000);
+          }
+        },
+      );
+
+      it('converts each chat it archives under ephemeral, so none stays listed', async () => {
+        const saved = await seedChat();
+        const legacy = uuidv4();
+        await Conversation.collection.insertOne({
+          conversationId: legacy,
+          user: 'user123',
+          endpoint: EModelEndpoint.openAI,
+          isArchived: false,
+          createdAt: lastActivity,
+          updatedAt: lastActivity,
+        });
+        const otherUser = await seedChat({ user: 'user456' });
+
+        const result = await archiveAllConvos('user123', ephemeral);
+
+        expect(result.archivedCount).toBe(2);
+        for (const conversationId of [saved, legacy]) {
+          const stored = await read(conversationId);
+          expect(stored?.isArchived).toBe(true);
+          expect(stored?.archivedAt).toBeInstanceOf(Date);
+          expect(stored?.isTemporary).toBe(true);
+          expect(hoursUntil(stored?.expiredAt)).toBeGreaterThan(23.9);
+          expect(hoursUntil(stored?.expiredAt)).toBeLessThanOrEqual(24);
+        }
+        const untouched = await read(otherUser);
+        expect(untouched?.isArchived).toBe(false);
+        expect(untouched?.isTemporary).toBe(false);
+        expect(untouched?.expiredAt ?? null).toBeNull();
+        const { conversations } = await getConvosByCursor('user123', { isArchived: true });
+        expect(conversations).toHaveLength(0);
+      });
+
+      it('stamps the general-chat deadline under all and keeps the chats listed as archived', async () => {
+        const stamped = await seedChat({ tags: ['work'] });
+        const holding = await seedChat({ expiredAt: held });
+        await ConversationTag.create({ user: 'user123', tag: 'work', count: 1, position: 1 });
+
+        const result = await archiveAllConvos('user123', allData);
+
+        expect(result.archivedCount).toBe(2);
+        const stampedChat = await read(stamped);
+        expect(stampedChat?.isTemporary).toBe(false);
+        expect(hoursUntil(stampedChat?.expiredAt)).toBeGreaterThan(2159.9);
+        expect(hoursUntil(stampedChat?.expiredAt)).toBeLessThanOrEqual(2160);
+        expect(stampedChat?.tags).toEqual(['work']);
+        expect((await read(holding))?.expiredAt?.toISOString()).toBe(held.toISOString());
+        const { conversations } = await getConvosByCursor('user123', { isArchived: true });
+        expect(conversations.map(({ conversationId }) => conversationId).sort()).toEqual(
+          [stamped, holding].sort(),
+        );
+        expect((await ConversationTag.findOne({ tag: 'work' }).lean())?.count).toBe(1);
+      });
+
+      it('falls back to the temporary-chat period under all without a general-chat one', async () => {
+        const conversationId = await seedChat();
+
+        await archiveAllConvos('user123', {
+          retentionMode: RetentionMode.ALL,
+          temporaryChatRetention: 6,
+        });
+
+        const stored = await read(conversationId);
+        expect(stored?.isTemporary).toBe(false);
+        expect(hoursUntil(stored?.expiredAt)).toBeGreaterThan(5.9);
+        expect(hoursUntil(stored?.expiredAt)).toBeLessThanOrEqual(6);
+      });
+
+      it('releases the bookmarks of a converted chat once, even with two sweeps racing', async () => {
+        const tagged = await seedChat({ tags: ['work', 'work', 'later'] });
+        const archived = await seedChat({ tags: ['work'], isArchived: true });
+        await ConversationTag.create([
+          { user: 'user123', tag: 'work', count: 2, position: 1 },
+          { user: 'user123', tag: 'later', count: 1, position: 2 },
+        ]);
+
+        const [first, second] = await Promise.all([
+          archiveAllConvos('user123', ephemeral),
+          archiveAllConvos('user123', ephemeral),
+        ]);
+
+        expect(first.archivedCount + second.archivedCount).toBe(1);
+        expect((await read(tagged))?.tags).toEqual([]);
+        expect((await read(archived))?.tags).toEqual(['work']);
+        const counts = await ConversationTag.find({ user: 'user123' }).lean();
+        expect(Object.fromEntries(counts.map(({ tag, count }) => [tag, count]))).toEqual({
+          work: 1,
+          later: 0,
+        });
+      });
+
+      it.each([
+        ['ephemeral', ephemeral],
+        ['all', allData],
+      ] as Array<[string, AppConfig['interfaceConfig']]>)(
+        'gives the stored responses of a chat it stamps the same deadline (%s)',
+        async (_name, interfaceConfig) => {
+          const conversationId = await seedChat();
+          await seedResponse(conversationId);
+
+          await archiveAllConvos('user123', interfaceConfig);
+
+          const stored = await read(conversationId);
+          const response = await runAsSystem(() =>
+            mongoose.models.StoredResponse.findOne({ conversationId }).lean<{
+              expiredAt?: Date;
+            }>(),
+          );
+          expect(stored?.expiredAt).toBeInstanceOf(Date);
+          expect(response?.expiredAt?.toISOString()).toBe(stored?.expiredAt?.toISOString());
+        },
+      );
+
+      it('archives no chat whose responses could not take its deadline, so a retry finds it', async () => {
+        const conversationId = await seedChat();
+        const updateMany = jest
+          .spyOn(mongoose.models.StoredResponse, 'updateMany')
+          .mockRejectedValueOnce(new Error('responses unavailable'));
+
+        try {
+          await expect(archiveAllConvos('user123', ephemeral)).rejects.toThrow(
+            'responses unavailable',
+          );
+        } finally {
+          updateMany.mockRestore();
+        }
+        expect((await read(conversationId))?.isArchived).toBe(false);
+
+        const retry = await archiveAllConvos('user123', ephemeral);
+
+        expect(retry.archivedCount).toBe(1);
+        const stored = await read(conversationId);
+        expect(stored?.isArchived).toBe(true);
+        expect(stored?.isTemporary).toBe(true);
+      });
+
+      it.each([
+        ['no config', undefined],
+        ['the default mode', { retentionMode: RetentionMode.TEMPORARY }],
+      ] as Array<[string, AppConfig['interfaceConfig']]>)(
+        'leaves retention and responses alone with %s',
+        async (_name, interfaceConfig) => {
+          const conversationId = await seedChat({ tags: ['work'] });
+          const updateMany = jest.spyOn(Conversation, 'updateMany');
+          const scopeWrites = jest.spyOn(mongoose.models.ResponseScope, 'findOneAndUpdate');
+
+          try {
+            await archiveAllConvos('user123', interfaceConfig);
+            expect(updateMany).toHaveBeenCalledTimes(1);
+            expect(scopeWrites).not.toHaveBeenCalled();
+          } finally {
+            updateMany.mockRestore();
+            scopeWrites.mockRestore();
+          }
+
+          const stored = await read(conversationId);
+          expect(stored?.isArchived).toBe(true);
+          expect(stored?.isTemporary).toBe(false);
+          expect(stored?.expiredAt ?? null).toBeNull();
+          expect(stored?.tags).toEqual(['work']);
+        },
+      );
+
+      it('converts chats across several concurrent slices of one batch', async () => {
+        const conversationIds = await Promise.all(Array.from({ length: 25 }, () => seedChat()));
+
+        const result = await archiveAllConvos('user123', ephemeral);
+
+        expect(result.archivedCount).toBe(conversationIds.length);
+        const converted = await Conversation.countDocuments({
+          conversationId: { $in: conversationIds },
+          isArchived: true,
+          isTemporary: true,
+          expiredAt: { $ne: null },
+          tags: { $size: 0 },
+        });
+        expect(converted).toBe(conversationIds.length);
+      });
+
+      /** The chat past the first 500 is the only one without a deadline, so the second batch is
+       * the one that must stamp it, and the held deadlines cost no response writes. */
+      it('stamps a chat in a later batch and writes nothing for deadlines already held', async () => {
+        await Conversation.collection.insertMany(
+          Array.from({ length: 500 }, (_, index) => ({
+            conversationId: `retention-held-${index}`,
+            user: 'user123',
+            endpoint: EModelEndpoint.openAI,
+            isArchived: false,
+            isTemporary: false,
+            expiredAt: held,
+          })),
+        );
+        const last = await seedChat();
+        const scopeWrites = jest.spyOn(mongoose.models.ResponseScope, 'findOneAndUpdate');
+
+        let result: { archivedCount: number };
+        try {
+          result = await archiveAllConvos('user123', allData);
+          expect(scopeWrites).toHaveBeenCalledTimes(1);
+        } finally {
+          scopeWrites.mockRestore();
+        }
+
+        expect(result.archivedCount).toBe(501);
+        expect(hoursUntil((await read(last))?.expiredAt)).toBeGreaterThan(2159.9);
+        const keptDeadline = await Conversation.countDocuments({
+          user: 'user123',
+          isArchived: true,
+          expiredAt: held,
+        });
+        expect(keptDeadline).toBe(500);
+      });
     });
   });
 
@@ -5967,6 +6465,135 @@ describe('Conversation Operations', () => {
       expect(result?.conversations).toHaveLength(25);
       expect(result?.nextCursor).toBeNull(); // No next page
     });
+
+    it('reads one page past a deep cursor instead of rescanning the rows before it', async () => {
+      /* A cursor was only an `$or` of boundary clauses, which gives the planner no index
+         bounds, so page N examined every row of the pages before it again. */
+      await Conversation.init();
+      const base = Date.parse('2026-01-01T00:00:00.000Z');
+      await Conversation.collection.insertMany(
+        Array.from({ length: 200 }, (_, i) => ({
+          conversationId: uuidv4(),
+          user: 'user123',
+          title: `Conversation ${String(i).padStart(3, '0')}`,
+          endpoint: EModelEndpoint.openAI,
+          expiredAt: null,
+          isArchived: i % 2 === 0,
+          ...(i % 2 === 0 ? { archivedAt: new Date(base + i * 1000) } : {}),
+          createdAt: new Date(base + i * 1000),
+          updatedAt: new Date(base + i * 1000),
+        })),
+      );
+      const db = mongoose.connection.db!;
+      const views = [
+        { sortBy: 'updatedAt' },
+        { sortBy: 'title', sortDirection: 'desc' },
+        { isArchived: true, sortBy: 'archivedAt' },
+      ];
+
+      for (const view of views) {
+        let cursor: string | null = null;
+        for (let page = 0; page < 8; page++) {
+          ({ nextCursor: cursor } = await getConvosByCursor('user123', {
+            ...view,
+            limit: 10,
+            cursor,
+          }));
+        }
+        await db.command({ profile: 2 });
+        await getConvosByCursor('user123', { ...view, limit: 10, cursor });
+        await db.command({ profile: 0 });
+        const [read] = await db
+          .collection('system.profile')
+          .find({ ns: `${db.databaseName}.conversations`, op: 'query' })
+          .toArray();
+        await db.collection('system.profile').drop();
+
+        expect(read.docsExamined).toBeLessThan(30);
+      }
+    });
+
+    it('reads only the tagged conversations when filtering by a rare tag', async () => {
+      /* A tag filter had no index that finds tagged rows, so it fetched the user's whole
+         list and sorted it in memory to return a handful. */
+      await Conversation.init();
+      const base = Date.parse('2026-01-01T00:00:00.000Z');
+      await Conversation.collection.insertMany(
+        Array.from({ length: 200 }, (_, i) => ({
+          conversationId: uuidv4(),
+          user: 'user123',
+          title: `Conversation ${i}`,
+          endpoint: EModelEndpoint.openAI,
+          expiredAt: null,
+          isArchived: false,
+          tags: i % 50 === 0 ? ['rare'] : [],
+          createdAt: new Date(base + i * 1000),
+          updatedAt: new Date(base + i * 1000),
+        })),
+      );
+      const db = mongoose.connection.db!;
+
+      await db.command({ profile: 2 });
+      const { conversations } = await getConvosByCursor('user123', { tags: ['rare'], limit: 10 });
+      await db.command({ profile: 0 });
+      const [read] = await db
+        .collection('system.profile')
+        .find({ ns: `${db.databaseName}.conversations`, op: 'query' })
+        .toArray();
+      await db.collection('system.profile').drop();
+
+      expect(conversations).toHaveLength(4);
+      expect(read.docsExamined).toBeLessThan(10);
+    });
+
+    it('pages a title-sorted list without repeating or skipping untitled legacy chats', async () => {
+      /* Legacy chats lacking both `title` and `isArchived` came back ahead of the other
+         untitled chats whatever their `updatedAt`, so title-sorted pages repeated rows in one
+         direction and skipped them in the other. */
+      await Conversation.init();
+      const base = Date.parse('2026-01-01T00:00:00.000Z');
+      await Conversation.collection.insertMany(
+        Array.from({ length: 40 }, (_, i) => ({
+          conversationId: uuidv4(),
+          user: 'user123',
+          endpoint: EModelEndpoint.openAI,
+          expiredAt: null,
+          ...(i % 2 === 0 ? {} : { isArchived: false }),
+          createdAt: new Date(base + i * 1000),
+          updatedAt: new Date(base + i * 1000),
+        })),
+      );
+      /* An explicit null was never listed as active, and still is not. */
+      const nullArchived = uuidv4();
+      await Conversation.collection.insertOne({
+        conversationId: nullArchived,
+        user: 'user123',
+        endpoint: EModelEndpoint.openAI,
+        expiredAt: null,
+        isArchived: null,
+        createdAt: new Date(base + 500),
+        updatedAt: new Date(base + 500),
+      });
+
+      for (const sortDirection of ['asc', 'desc']) {
+        const ids: string[] = [];
+        let cursor: string | null = null;
+        do {
+          const page = await getConvosByCursor('user123', {
+            sortBy: 'title',
+            sortDirection,
+            limit: 5,
+            cursor,
+          });
+          ids.push(...page.conversations.map((convo) => convo.conversationId));
+          cursor = page.nextCursor;
+        } while (cursor && ids.length <= 80);
+
+        expect(ids).toHaveLength(40);
+        expect(new Set(ids).size).toBe(40);
+        expect(ids).not.toContain(nullArchived);
+      }
+    });
   });
 
   describe('getConvosByCursor archivedAt sorting', () => {
@@ -6359,7 +6986,7 @@ describe('Conversation Operations', () => {
             parentMessageId: 'parent-message',
             parentToolCallId: 'parent-tool',
             subagentType: 'researcher',
-            subagentKind: 'agent',
+            subagentKind: 'agent' as const,
             depth: 1,
           },
           subagentThreadLease: {
@@ -6506,7 +7133,7 @@ describe('Conversation Operations', () => {
           parentMessageId: 'parent-message',
           parentToolCallId: 'parent-tool',
           subagentType: 'researcher',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
       });
@@ -6604,7 +7231,7 @@ describe('Conversation Operations', () => {
           parentToolCallId: 'event-binding',
           parentAgentId: 'agent-director',
           subagentType: 'agent-player',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
       });
@@ -6651,7 +7278,7 @@ describe('Conversation Operations', () => {
       );
     });
 
-    it.each(['owned', 'legacy'])(
+    it.each(['owned', 'legacy', 'delete-first', 'publish-first'])(
       'serializes %s suspension ownership through claim, re-pause, and resumed commit',
       async (storage) => {
         const conversationId = uuidv4();
@@ -6678,7 +7305,7 @@ describe('Conversation Operations', () => {
             parentToolCallId: 'event-binding',
             parentAgentId: 'agent-director',
             subagentType: 'agent-player',
-            subagentKind: 'agent',
+            subagentKind: 'agent' as const,
             depth: 1,
           },
         });
@@ -6730,6 +7357,46 @@ describe('Conversation Operations', () => {
           }),
         ).resolves.toBe(true);
         const first = suspension('first', 0);
+        if (storage === 'delete-first' || storage === 'publish-first') {
+          const messageId = uuidv4();
+          await mongoose.models.Message.create({ ...owner, messageId, text: 'event context' });
+          const remove = () =>
+            createMessageMethods(mongoose).deleteMessage({
+              user: owner.user,
+              conversationId,
+              messageId,
+            });
+          const publish = () =>
+            methods.storeAgentEventActorSuspension({
+              ...owner,
+              expectedEpoch: 0,
+              suspension: first,
+              actionId: 'action-first',
+              jobCreatedAt: 123,
+            });
+          if (storage === 'publish-first') {
+            await expect(publish()).resolves.toEqual({ status: 'stored' });
+            const visible = await methods.getConvoForDisplay(owner.user, conversationId);
+            expect(visible).toMatchObject({ messageDeletionLocked: true });
+            expect(visible).not.toHaveProperty('agentEventActorSuspension');
+            await expect(remove()).resolves.toBe('agent_history_locked');
+            expect(await mongoose.models.Message.exists({ messageId })).toBeTruthy();
+          } else {
+            await remove();
+            expect(await mongoose.models.Message.exists({ messageId })).toBeNull();
+            await expect(publish()).resolves.toEqual({ status: 'stale' });
+            const result = await methods.commitAgentEventActorState({
+              ...owner,
+              invocationId: 'event-pause',
+              expectedEpoch: 0,
+              action: { toolName: 'submit_move' },
+              checkpoint: checkpoint('fork'),
+            });
+            expect(result.status).toBe('stale');
+          }
+          return;
+        }
+
         await expect(
           methods.storeAgentEventActorSuspension({
             ...owner,
@@ -7009,7 +7676,7 @@ describe('Conversation Operations', () => {
           parentMessageId: 'parent-message',
           parentToolCallId: 'event-binding',
           subagentType: 'agent-player',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
         agentEventActor: baseState,
@@ -7105,7 +7772,7 @@ describe('Conversation Operations', () => {
           parentToolCallId: 'event-binding',
           parentAgentId: 'agent-director',
           subagentType: 'agent-player',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
       });
@@ -7446,7 +8113,7 @@ describe('Conversation Operations', () => {
           parentToolCallId: 'event-binding',
           parentAgentId: 'agent-director',
           subagentType: 'agent-player',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
       });
@@ -7639,7 +8306,7 @@ describe('Conversation Operations', () => {
           parentToolCallId: 'event-binding',
           parentAgentId: 'agent-director',
           subagentType: 'agent-player',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
       });
@@ -7951,7 +8618,7 @@ describe('Conversation Operations', () => {
           parentToolCallId: 'event-binding',
           parentAgentId: 'agent-director',
           subagentType: 'agent-player',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
       });
@@ -8062,7 +8729,7 @@ describe('Conversation Operations', () => {
           parentToolCallId: 'event-binding',
           parentAgentId: 'agent-director',
           subagentType: 'agent-player',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
         agentEventActorReconciliations: [successor],
@@ -8124,7 +8791,7 @@ describe('Conversation Operations', () => {
           parentToolCallId: 'event-binding',
           parentAgentId: 'agent-director',
           subagentType: 'agent-player',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
       });
@@ -8203,7 +8870,7 @@ describe('Conversation Operations', () => {
           parentToolCallId: 'event-binding',
           parentAgentId: 'agent-director',
           subagentType: 'agent-player',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
       });
@@ -8506,16 +9173,16 @@ describe('Conversation Operations', () => {
         awaitTerminalHandling: true,
       });
 
-      /** The first raw page contains no expired receipt. It must still keep
-       * discovery active, without querying delivery protection for an empty ID set.
-       * The second is protected, and only the third reaches removable work. */
+      /** The first raw page contains no expired receipt. It is not work, so it
+       * reports no activity and does not query delivery protection for an empty
+       * ID set. The second is protected, and only the third reaches removable work. */
       const activity = { found: false };
       const protection = jest.spyOn(Delivery, 'find');
       try {
         await expect(methods.expireLegacyAgentEventActorReceipts(now, 1, activity)).resolves.toBe(
           0,
         );
-        expect(activity.found).toBe(true);
+        expect(activity.found).toBe(false);
         expect(protection).not.toHaveBeenCalled();
       } finally {
         protection.mockRestore();
@@ -8536,6 +9203,54 @@ describe('Conversation Operations', () => {
           .select('+agentEventActorReconciliations')
           .lean(),
       ).resolves.toMatchObject({ agentEventActorReconciliations: [] });
+    });
+
+    it('reports no activity for full pages of live conversations across a whole sweep', async () => {
+      /** A full page with nothing to expire is not work. Reporting it held the
+       * caller's idle back-off at its base interval for as long as the collection
+       * spans more than one page, and the sweep restarts at the end, so an install
+       * with a few dozen conversations never went idle. */
+      const now = new Date();
+      await Conversation.create(
+        [0, 1, 2, 3, 4].map((index) => {
+          const conversationId = uuidv4();
+          return {
+            conversationId,
+            user: 'actor-live-pages-user',
+            endpoint: EModelEndpoint.agents,
+            ...(index === 4 && {
+              agentEventActorReconciliations: [
+                {
+                  invocationId: 'live-receipt',
+                  status: 'settled' as const,
+                  resolution: 'action_compensated' as const,
+                  checkpoint: {
+                    threadId: conversationId,
+                    checkpointNs: 'event-actor/live-receipt',
+                  },
+                  action: { toolName: 'submit_move' },
+                  observedAt: now,
+                },
+              ],
+            }),
+          };
+        }),
+      );
+
+      const activity = { found: false };
+      const protection = jest.spyOn(mongoose.models.AgentTriggerDelivery, 'find');
+      try {
+        /** Two full pages, one partial page, then the empty page that ends the sweep. */
+        for (let pass = 0; pass < 4; pass += 1) {
+          await expect(methods.expireLegacyAgentEventActorReceipts(now, 2, activity)).resolves.toBe(
+            0,
+          );
+          expect(activity.found).toBe(false);
+        }
+        expect(protection).not.toHaveBeenCalled();
+      } finally {
+        protection.mockRestore();
+      }
     });
 
     it('clears a compensated headless lifecycle without creating a partial actor head', async () => {
@@ -8561,7 +9276,7 @@ describe('Conversation Operations', () => {
           parentToolCallId: 'event-binding',
           parentAgentId: 'agent-director',
           subagentType: 'agent-player',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
         agentEventActorReconciliations: [
@@ -8619,7 +9334,7 @@ describe('Conversation Operations', () => {
           parentToolCallId: 'event-binding',
           parentAgentId: 'agent-director',
           subagentType: 'agent-player',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
         agentEventActor: { generation: 1, checkpoint },
@@ -8675,7 +9390,7 @@ describe('Conversation Operations', () => {
           parentToolCallId: 'event-binding',
           parentAgentId: 'agent-director',
           subagentType: 'agent-player',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
         agentEventActorReconciliations: [
@@ -8720,7 +9435,7 @@ describe('Conversation Operations', () => {
           parentToolCallId: 'event-binding',
           parentAgentId: 'agent-director',
           subagentType: 'agent-player',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
       });
@@ -8937,7 +9652,7 @@ describe('Conversation Operations', () => {
           parentToolCallId: 'event-binding',
           parentAgentId: 'agent-director',
           subagentType: 'agent-player',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
       });
@@ -8998,7 +9713,7 @@ describe('Conversation Operations', () => {
           parentToolCallId: 'event-binding',
           parentAgentId: 'agent-director',
           subagentType: 'agent-player',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
       });
@@ -9036,7 +9751,7 @@ describe('Conversation Operations', () => {
           parentToolCallId: 'event-binding',
           parentAgentId: 'agent-director',
           subagentType: 'agent-player',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
       });
@@ -9103,7 +9818,7 @@ describe('Conversation Operations', () => {
           parentToolCallId: 'parent-tool',
           parentAgentId: 'parent-agent',
           subagentType: 'researcher',
-          subagentKind: 'agent',
+          subagentKind: 'agent' as const,
           depth: 1,
         },
       });
@@ -9554,6 +10269,9 @@ describe('Conversation Operations', () => {
         conversationId: string;
         messageId: string;
         files: unknown[];
+        text?: string;
+        sender?: string;
+        isCreatedByUser?: boolean;
       }>;
       const messageFiles = await makeConvo({ title: 'message files' });
       await makeConvo({ title: 'neither' });
@@ -9580,6 +10298,9 @@ describe('Conversation Operations', () => {
         conversationId: string;
         messageId: string;
         content: unknown[];
+        text?: string;
+        sender?: string;
+        isCreatedByUser?: boolean;
       }>;
       const steered = await makeConvo({ title: 'steered' });
       const textOnly = await makeConvo({ title: 'text only' });
@@ -9620,6 +10341,9 @@ describe('Conversation Operations', () => {
         conversationId: string;
         messageId: string;
         content: unknown[];
+        text?: string;
+        sender?: string;
+        isCreatedByUser?: boolean;
       }>;
       const attached = await makeConvo({ title: 'attached' });
       await makeConvo({ title: 'text only' });
@@ -9643,6 +10367,9 @@ describe('Conversation Operations', () => {
         conversationId: string;
         messageId: string;
         attachments: unknown[];
+        text?: string;
+        sender?: string;
+        isCreatedByUser?: boolean;
       }>;
       const generated = await makeConvo({ title: 'generated file' });
       const downloadOnly = await makeConvo({ title: 'download-only file' });
@@ -9711,6 +10438,17 @@ describe('Conversation Operations', () => {
       expect(result.conversations.map((c) => c.conversationId)).toEqual([match.conversationId]);
     });
 
+    it('restarts title pagination when the cursor contains a non-string title', async () => {
+      await makeConvo({ title: 'First', files: ['file'] });
+      await makeConvo({ title: 'Second', files: ['file'] });
+      const options = { hasFiles: true, sortBy: 'title' as const, limit: 1 };
+      const first = await getConvosByCursor(user, options);
+      const cursor = Buffer.from(
+        JSON.stringify({ primary: { unexpected: 'title' }, secondary: new Date().toISOString() }),
+      ).toString('base64');
+      expect(await getConvosByCursor(user, { ...options, cursor })).toEqual(first);
+    });
+
     it('carries the facets across a paged cursor', async () => {
       const wanted = [] as string[];
       for (let index = 0; index < 3; index++) {
@@ -9774,6 +10512,57 @@ describe('Conversation Operations', () => {
       expect(result.conversations[0].isShared).toBe(true);
 
       await SharedLink.deleteMany({ user });
+    });
+
+    it('pages the intersection of live shares and attachments in the same tenant', async () => {
+      const rows = await Promise.all(['a', 'b', 'c', 'd'].map((title) => makeConvo({ title })));
+      // The second match lies beyond one candidate batch.
+      await Conversation.insertMany(
+        Array.from({ length: 102 }, (_, index) => ({
+          conversationId: uuidv4(),
+          user,
+          title: `c-${index}`,
+          endpoint: EModelEndpoint.openAI,
+        })),
+      );
+      const shares = mongoose.models.SharedLink.collection;
+      const messages = mongoose.models.Message.collection;
+      const docs = rows.map(({ conversationId }) => ({ conversationId, user }));
+      try {
+        await shares.insertMany(
+          docs.map((doc, index) => ({
+            ...doc,
+            shareId: uuidv4(),
+            ...(index === 1 && { tenantId: 'another-tenant' }),
+          })),
+        );
+        await messages.insertMany(
+          docs.map((doc, index) => ({
+            ...doc,
+            messageId: uuidv4(),
+            files: ['file'],
+            ...(index === 2 && { tenantId: 'another-tenant' }),
+          })),
+        );
+        const options = {
+          sharedOnly: true,
+          hasFiles: true,
+          limit: 1,
+          sortBy: 'title',
+          sortDirection: 'asc',
+        } as const;
+        const first = await getConvosByCursor(user, options);
+        expect(first.conversations.map((row) => row.title)).toEqual(['a']);
+        expect(first.nextCursor).toEqual(expect.any(String));
+        const second = await getConvosByCursor(user, {
+          ...options,
+          cursor: first.nextCursor ?? undefined,
+        });
+        expect(second.conversations.map((row) => row.title)).toEqual(['d']);
+        expect(second.nextCursor).toBeNull();
+      } finally {
+        await Promise.all([shares.deleteMany({ user }), messages.deleteMany({ user })]);
+      }
     });
 
     it('returns nothing when the user shares nothing', async () => {
@@ -10392,6 +11181,197 @@ describe('laneGit', () => {
   });
 });
 
+/** A temporary chat is in no bookmark-filtered list and TTL removes it without a decrement, so a
+ * save that turns a bookmarked chat temporary must give its bookmarks up, exactly once. */
+describe('saveConvo turning a bookmarked chat temporary', () => {
+  const ephemeral = { retentionMode: RetentionMode.EPHEMERAL, temporaryChatRetention: 24 };
+  const HOUR = 3600000;
+  let userId: string;
+  let conversationId: string;
+
+  /** Each bookmark is shared with another visible chat (count 2), so a second release shows up
+   * as a count of 0 instead of being hidden by the clamp at zero. */
+  const seedBookmarkedChat = async (fields: Record<string, unknown> = {}) => {
+    await Conversation.collection.insertOne({
+      conversationId,
+      user: userId,
+      title: 'Bookmarked before the mode',
+      endpoint: EModelEndpoint.openAI,
+      isArchived: false,
+      expiredAt: null,
+      tags: ['probe-tag'],
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      ...fields,
+    });
+  };
+  const tagCount = async (tag = 'probe-tag') =>
+    (await ConversationTag.findOne({ user: userId, tag }).lean())?.count;
+  const stored = () => Conversation.findOne({ conversationId }).lean<IConversation>();
+  const rename = (ctx: Partial<Parameters<ConversationMethods['saveConvo']>[0]> = {}) =>
+    saveConvo(
+      { userId, isTemporary: false, interfaceConfig: ephemeral, ...ctx },
+      { conversationId, title: 'Renamed' },
+      { context: 'rename', titleSource: 'manual', appendMessageIds: [], noUpsert: true },
+    );
+  const archive = (isArchived: boolean) =>
+    saveConvo(
+      { userId, interfaceConfig: ephemeral },
+      { conversationId, isArchived },
+      { preserveUpdatedAt: true, noUpsert: true, appendMessageIds: [] },
+    );
+  const turn = () =>
+    saveConvo(
+      { userId, interfaceConfig: ephemeral },
+      { conversationId, endpoint: EModelEndpoint.openAI, model: 'gpt-4o' },
+      { context: 'turn', appendMessageIds: [new mongoose.Types.ObjectId()] },
+    );
+  /** A converting save leaves a temporary chat without tags and its bookmark down by one. */
+  const released = { isTemporary: true, expiredAt: expect.any(Date), tags: [], count: 1 };
+  const readState = async () => {
+    const convo = await stored();
+    return {
+      isTemporary: convo?.isTemporary,
+      expiredAt: convo?.expiredAt,
+      tags: convo?.tags,
+      count: await tagCount(),
+    };
+  };
+
+  beforeEach(async () => {
+    userId = `bookmarks-${uuidv4()}`;
+    conversationId = uuidv4();
+    await ConversationTag.create({ user: userId, tag: 'probe-tag', count: 2, position: 0 });
+  });
+
+  it('releases the bookmark when a rename converts the chat', async () => {
+    await seedBookmarkedChat();
+
+    await rename();
+
+    expect((await stored())?.title).toBe('Renamed');
+    expect(await readState()).toEqual(released);
+  });
+
+  it.each([true, false])(
+    'releases the bookmark when setting isArchived to %s converts the chat',
+    async (isArchived) => {
+      await seedBookmarkedChat({ isArchived: !isArchived });
+
+      await archive(isArchived);
+
+      expect((await stored())?.isArchived).toBe(isArchived);
+      expect(await readState()).toEqual(released);
+    },
+  );
+
+  it('releases the bookmark when a turn converts the chat', async () => {
+    await seedBookmarkedChat();
+
+    await turn();
+
+    expect(await readState()).toEqual(released);
+  });
+
+  it('keeps the general-chat deadline the chat already holds while releasing', async () => {
+    const held = new Date(Date.now() + 2160 * HOUR);
+    await seedBookmarkedChat({ isTemporary: false, expiredAt: held });
+
+    await rename({ expiredAt: held });
+
+    expect(await readState()).toEqual(released);
+    expect((await stored())?.expiredAt).toEqual(held);
+  });
+
+  it.each([
+    ['the default mode', undefined],
+    [
+      'RetentionMode.ALL',
+      { retentionMode: RetentionMode.ALL, temporaryChatRetention: 1, generalChatRetention: 2160 },
+    ],
+  ] as Array<[string, AppConfig['interfaceConfig']]>)(
+    'releases the bookmark when the request marks a stored chat temporary under %s',
+    async (_name, interfaceConfig) => {
+      await seedBookmarkedChat();
+
+      await rename({ isTemporary: true, interfaceConfig });
+
+      expect(await readState()).toEqual(released);
+    },
+  );
+
+  it('releases the bookmark once across concurrent saves', async () => {
+    await seedBookmarkedChat();
+
+    await Promise.all([rename(), archive(true), turn(), turn()]);
+
+    expect(await readState()).toEqual(released);
+  });
+
+  it('releases each tag once when the chat lists it twice', async () => {
+    await ConversationTag.create({ user: userId, tag: 'second-tag', count: 2, position: 1 });
+    await seedBookmarkedChat({ tags: ['probe-tag', 'probe-tag', 'second-tag'] });
+
+    await rename();
+
+    expect(await readState()).toEqual(released);
+    expect(await tagCount('second-tag')).toBe(1);
+  });
+
+  it('does not release the bookmark again when the converted chat is deleted', async () => {
+    await seedBookmarkedChat();
+
+    await rename();
+    await deleteConvos(userId, { conversationId });
+
+    expect(await tagCount()).toBe(1);
+  });
+
+  it('converts a chat with no bookmarks without writing a count', async () => {
+    await seedBookmarkedChat({ tags: [] });
+
+    await rename();
+
+    expect((await stored())?.isTemporary).toBe(true);
+    expect(await tagCount()).toBe(2);
+  });
+
+  it.each([
+    ['the default mode', undefined],
+    [
+      'RetentionMode.ALL',
+      { retentionMode: RetentionMode.ALL, temporaryChatRetention: 1, generalChatRetention: 2160 },
+    ],
+  ] as Array<[string, AppConfig['interfaceConfig']]>)(
+    'keeps the bookmark of a chat that stays permanent under %s',
+    async (_name, interfaceConfig) => {
+      await seedBookmarkedChat();
+
+      await rename({ interfaceConfig });
+
+      const convo = await stored();
+      expect(convo?.isTemporary ?? false).toBe(false);
+      expect(convo?.tags).toEqual(['probe-tag']);
+      expect(await tagCount()).toBe(2);
+    },
+  );
+
+  it('releases nothing when the save is refused for replacing a persisted conversation id', async () => {
+    await seedBookmarkedChat();
+
+    const refused = await saveConvo(
+      { userId, interfaceConfig: ephemeral },
+      { conversationId, newConversationId: uuidv4() },
+    );
+
+    expect(refused).toEqual({ message: 'Conversation ID cannot be replaced after persistence.' });
+    const convo = await stored();
+    expect(convo?.isTemporary ?? false).toBe(false);
+    expect(convo?.tags).toEqual(['probe-tag']);
+    expect(await tagCount()).toBe(2);
+  });
+});
+
 describe('stampForcedRetention', () => {
   const ephemeral = { retentionMode: RetentionMode.EPHEMERAL, temporaryChatRetention: 1 };
   let userId: string;
@@ -10439,6 +11419,76 @@ describe('stampForcedRetention', () => {
     expect((await ConversationTag.findOne({ user: userId, tag: 'work' }).lean())?.count).toBe(0);
   });
 
+  it('aligns edited and untouched siblings across later saves and resumes @scenario:fixed-deadline', async () => {
+    const siblingId = uuidv4();
+    await MessageModel().create({
+      user: userId,
+      conversationId,
+      messageId: siblingId,
+      text: 'untouched',
+      isCreatedByUser: true,
+    });
+    const ctx = { userId, interfaceConfig: ephemeral };
+    const first = await methods.stampForcedRetention(ctx, {
+      conversationId,
+      messageIds: [messageId],
+    });
+    expect(first).toBeInstanceOf(Date);
+    const later = new Date(Date.now() + 10 * 3600000);
+    await saveConvo({ ...ctx, expiredAt: later }, { conversationId, title: 'later' });
+    const resumed = await methods.stampForcedRetention(ctx, {
+      conversationId,
+      messageIds: [siblingId, messageId],
+    });
+    expect(resumed).toEqual(first);
+    expect((await Conversation.findOne({ conversationId }).lean())?.expiredAt).toEqual(first);
+    expect(
+      await MessageModel().countDocuments({
+        user: userId,
+        conversationId,
+        isTemporary: true,
+        expiredAt: first,
+      }),
+    ).toBe(2);
+  });
+
+  it('retries child alignment before enabling parent TTL @scenario:retry-conversion', async () => {
+    const scope = { userId, interfaceConfig: ephemeral };
+    const failure = jest
+      .spyOn(MessageModel(), 'updateMany')
+      .mockRejectedValueOnce(new Error('storage unavailable'));
+    try {
+      await expect(methods.stampForcedRetention(scope, { conversationId })).rejects.toThrow(
+        'storage unavailable',
+      );
+    } finally {
+      failure.mockRestore();
+    }
+    expect((await Conversation.findOne({ conversationId }).lean())?.expiredAt ?? null).toBeNull();
+    const deadline = await methods.stampForcedRetention(scope, { conversationId });
+    expect((await MessageModel().findOne({ messageId }).lean())?.expiredAt).toEqual(deadline);
+  });
+
+  it('retries a failed bookmark debit exactly once', async () => {
+    const scope = { userId, interfaceConfig: ephemeral };
+    await ConversationTag.updateOne({ user: userId, tag: 'work' }, { count: 2 });
+    const failure = jest
+      .spyOn(ConversationTag, 'updateOne')
+      .mockRejectedValueOnce(new Error('tag unavailable'));
+    try {
+      await expect(methods.stampForcedRetention(scope, { conversationId })).rejects.toThrow(
+        'tag unavailable',
+      );
+    } finally {
+      failure.mockRestore();
+    }
+    await Promise.all([
+      methods.stampForcedRetention(scope, { conversationId }),
+      methods.stampForcedRetention(scope, { conversationId }),
+    ]);
+    expect((await ConversationTag.findOne({ user: userId, tag: 'work' }).lean())?.count).toBe(1);
+  });
+
   it('keeps the stored deadline instead of opening a new window', async () => {
     const deadline = new Date(Date.now() + 5 * 60 * 1000);
     await Conversation.updateOne({ conversationId }, { isTemporary: true, expiredAt: deadline });
@@ -10462,32 +11512,48 @@ describe('stampForcedRetention', () => {
     expect((await ConversationTag.findOne({ user: userId, tag: 'work' }).lean())?.count).toBe(0);
   });
 
-  it('gives a stamped message the deadline a concurrent stamp stored first', async () => {
-    const winningDeadline = new Date(Date.now() + 24 * 60 * 60 * 1000);
-    const originalUpdateOne = Conversation.updateOne.bind(Conversation);
-    const updateOne = jest
-      .spyOn(Conversation, 'updateOne')
-      .mockImplementationOnce(((filter, update, options) =>
-        originalUpdateOne(
-          { conversationId },
-          { $set: { isTemporary: true, expiredAt: winningDeadline, tags: [] } },
-          { timestamps: false },
-        ).then(() => originalUpdateOne(filter, update, options))) as typeof Conversation.updateOne);
+  it.each([true, false])(
+    'returns the winning deadline when stamping a message: %s',
+    async (stampMessage) => {
+      const winningDeadline = new Date(Date.now() + 24 * 60 * 60 * 1000);
+      const originalFindOneAndUpdate = Conversation.findOneAndUpdate.bind(Conversation);
+      const findOneAndUpdate = jest
+        .spyOn(Conversation, 'findOneAndUpdate')
+        .mockImplementationOnce(((
+          filter: QueryFilter<IConversation>,
+          update: UpdateQuery<IConversation>,
+          options?: QueryOptions<IConversation>,
+        ) => {
+          const query = originalFindOneAndUpdate(filter, update, options);
+          const exec = query.exec.bind(query);
+          /** The concurrent stamp converts the chat between this stamp's read and its write. */
+          query.exec = (async () => {
+            await Conversation.updateOne(
+              { conversationId },
+              { $set: { isTemporary: true, expiredAt: winningDeadline, tags: [] } },
+              { timestamps: false },
+            );
+            return exec();
+          }) as typeof query.exec;
+          return query;
+        }) as typeof Conversation.findOneAndUpdate);
 
-    try {
-      await methods.stampForcedRetention(
-        { userId, interfaceConfig: ephemeral },
-        { conversationId, messageIds: [messageId] },
-      );
-    } finally {
-      updateOne.mockRestore();
-    }
+      try {
+        const deadline = await methods.stampForcedRetention(
+          { userId, interfaceConfig: ephemeral },
+          { conversationId, messageIds: stampMessage ? [messageId] : [] },
+        );
+        expect(deadline).toEqual(winningDeadline);
+      } finally {
+        findOneAndUpdate.mockRestore();
+      }
 
-    const convo = await Conversation.findOne({ conversationId }).lean();
-    const message = await MessageModel().findOne({ messageId }).lean();
-    expect(convo?.expiredAt).toEqual(winningDeadline);
-    expect(message?.expiredAt).toEqual(winningDeadline);
-  });
+      const convo = await Conversation.findOne({ conversationId }).lean();
+      const message = await MessageModel().findOne({ messageId }).lean();
+      expect(convo?.expiredAt).toEqual(winningDeadline);
+      expect(message?.expiredAt ?? null).toEqual(winningDeadline);
+    },
+  );
 
   it('does not release the bookmark count again when the converted chat is deleted', async () => {
     await Conversation.create({

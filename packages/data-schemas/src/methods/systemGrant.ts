@@ -1,11 +1,16 @@
 import { PrincipalType, SystemRoles } from 'librechat-data-provider';
-import type { Types, Model, ClientSession, FilterQuery } from 'mongoose';
+import type { Types, Model, ClientSession, QueryFilter } from 'mongoose';
 import type { ISystemGrant, SystemGrantMove } from '~/types';
 import type { SystemCapability } from '~/types/admin';
-import { SystemCapabilities, CapabilityImplications } from '~/admin/capabilities';
+import {
+  SystemCapabilities,
+  CapabilityImplications,
+  isValidCapability,
+} from '~/admin/capabilities';
+import { normalizePrincipalId, principalClauses } from '~/utils/principal';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
-import { normalizePrincipalId } from '~/utils/principal';
 import { getSafeErrorFields } from '~/utils/errors';
+import { settleWrites } from '~/utils/writes';
 import logger from '~/config/winston';
 
 /**
@@ -20,7 +25,9 @@ for (const [broad, implied] of Object.entries(CapabilityImplications)) {
   }
 }
 
-const baseCapabilityValues = new Set<string>(Object.values(SystemCapabilities));
+const baseCapabilityValues = new Map<string, BaseSystemCapability>(
+  Object.values(SystemCapabilities).map((capability) => [capability, capability]),
+);
 
 /**
  * For a section/assignment capability like `manage:configs:endpoints` or
@@ -32,22 +39,24 @@ const baseCapabilityValues = new Set<string>(Object.values(SystemCapabilities));
  * same-section `manage:configs:<section>` grant (manage implies read at
  * the section level too, mirroring the broad-level implication).
  */
-function getParentCapabilities(capability: string): string[] {
+function getParentCapabilities(capability: string): SystemCapability[] {
   const lastColon = capability.lastIndexOf(':');
   if (lastColon === -1) {
     return [];
   }
   const parent = capability.slice(0, lastColon);
-  const parents: string[] = [];
-  if (baseCapabilityValues.has(parent)) {
-    parents.push(parent);
-    const implied = reverseImplications[parent as keyof typeof reverseImplications];
+  const parents: SystemCapability[] = [];
+  const base = baseCapabilityValues.get(parent);
+  if (base != null) {
+    parents.push(base);
+    const implied = reverseImplications[base];
     if (implied) {
       parents.push(...implied);
     }
   }
   if (parent === SystemCapabilities.READ_CONFIGS) {
-    parents.push(`manage:configs:${capability.slice(lastColon + 1)}`);
+    const manage = `manage:configs:${capability.slice(lastColon + 1)}`;
+    if (isValidCapability(manage)) parents.push(manage);
   }
   return parents;
 }
@@ -149,7 +158,7 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
     principalType: PrincipalType,
     fromPrincipalId: string | Types.ObjectId,
     toPrincipalId: string | Types.ObjectId,
-    options?: { tenantId?: string },
+    options?: { tenantId?: string; ids?: readonly string[] },
   ) => Promise<SystemGrantMove>;
   restoreMovedGrants: (
     principalType: PrincipalType,
@@ -159,11 +168,11 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
   ) => Promise<void>;
 } {
   /** The grants of exactly one scope: `tenantId`'s, or the platform-level ones without it. */
-  function grantScope(tenantId?: string): FilterQuery<ISystemGrant> {
+  function grantScope(tenantId?: string): QueryFilter<ISystemGrant> {
     return tenantId != null ? { tenantId } : { tenantId: { $exists: false } };
   }
 
-  function tenantCondition(tenantId?: string): FilterQuery<ISystemGrant> {
+  function tenantCondition(tenantId?: string): QueryFilter<ISystemGrant> {
     return tenantId != null
       ? { $and: [{ $or: [{ tenantId }, { tenantId: { $exists: false } }] }] }
       : { tenantId: { $exists: false } };
@@ -206,9 +215,9 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
       return false;
     }
 
-    const query: FilterQuery<ISystemGrant> = {
+    const query: QueryFilter<ISystemGrant> = {
       $and: [
-        { $or: principalsQuery },
+        { $or: principalClauses(principalsQuery) },
         { capability: CONFIG_READ_ACCESS_PATTERN },
         tenantCondition(tenantId),
       ],
@@ -256,8 +265,8 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
     const allMatches = [capability, ...impliedBy, ...parents];
     const capabilityQuery = allMatches.length > 1 ? { $in: allMatches } : capability;
 
-    const query: FilterQuery<ISystemGrant> = {
-      $or: principalsQuery,
+    const query: QueryFilter<ISystemGrant> = {
+      $or: principalClauses(principalsQuery),
       capability: capabilityQuery,
       ...tenantCondition(tenantId),
     };
@@ -287,14 +296,14 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
       )
       .map((p) => ({
         principalType: p.principalType,
-        principalId: normalizePrincipalId(p.principalId, p.principalType as PrincipalType),
+        principalId: normalizePrincipalId(p.principalId, p.principalType),
       }));
 
     if (!principalsQuery.length || !capabilities.length) {
       return new Set();
     }
 
-    const allCaps = new Set<string>([
+    const allCaps = new Set<SystemCapability>([
       ...capabilities,
       ...capabilities.flatMap(
         (cap) => reverseImplications[cap as keyof typeof reverseImplications] ?? [],
@@ -304,7 +313,7 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
 
     const docs = await SystemGrant.find(
       {
-        $or: principalsQuery,
+        $or: principalClauses(principalsQuery),
         capability: { $in: [...allCaps] },
         ...tenantCondition(tenantId),
       },
@@ -354,7 +363,7 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
 
     const normalizedPrincipalId = normalizePrincipalId(principalId, principalType);
 
-    const filter: FilterQuery<ISystemGrant> = {
+    const filter: QueryFilter<ISystemGrant> = {
       principalType,
       principalId: normalizedPrincipalId,
       capability,
@@ -424,7 +433,7 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
 
     const normalizedPrincipalId = normalizePrincipalId(principalId, principalType);
 
-    const filter: FilterQuery<ISystemGrant> = {
+    const filter: QueryFilter<ISystemGrant> = {
       principalType,
       principalId: normalizedPrincipalId,
       capability,
@@ -452,7 +461,7 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
   }): Promise<ISystemGrant[]> {
     const SystemGrant = mongoose.models.SystemGrant as Model<ISystemGrant>;
 
-    const filter: FilterQuery<ISystemGrant> = {
+    const filter: QueryFilter<ISystemGrant> = {
       principalType,
       principalId: normalizePrincipalId(principalId, principalType),
       ...tenantCondition(tenantId),
@@ -473,7 +482,7 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
     const SystemGrant = mongoose.models.SystemGrant as Model<ISystemGrant>;
     const limit = Math.min(GRANTS_MAX_LIMIT, Math.max(1, options?.limit ?? GRANTS_DEFAULT_LIMIT));
     const offset = options?.offset ?? 0;
-    const filter: FilterQuery<ISystemGrant> = {
+    const filter: QueryFilter<ISystemGrant> = {
       ...(options?.principalTypes?.length && { principalType: { $in: options.principalTypes } }),
       ...tenantCondition(options?.tenantId),
     };
@@ -490,7 +499,7 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
     principalTypes?: PrincipalType[];
   }): Promise<number> {
     const SystemGrant = mongoose.models.SystemGrant as Model<ISystemGrant>;
-    const filter: FilterQuery<ISystemGrant> = {
+    const filter: QueryFilter<ISystemGrant> = {
       ...(options?.principalTypes?.length && { principalType: { $in: options.principalTypes } }),
       ...tenantCondition(options?.tenantId),
     };
@@ -521,8 +530,8 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
       return [];
     }
 
-    const filter: FilterQuery<ISystemGrant> = {
-      $or: principalsQuery,
+    const filter: QueryFilter<ISystemGrant> = {
+      $or: principalClauses(principalsQuery),
       ...tenantCondition(tenantId),
     };
 
@@ -601,7 +610,7 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
     const SystemGrant = mongoose.models.SystemGrant as Model<ISystemGrant>;
     const normalizedPrincipalId = normalizePrincipalId(principalId, principalType);
 
-    const filter: FilterQuery<ISystemGrant> = {
+    const filter: QueryFilter<ISystemGrant> = {
       principalType,
       principalId: normalizedPrincipalId,
       ...grantScope(options?.tenantId),
@@ -645,6 +654,7 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
       principalId,
       capability: { $in: [...new Set(grants.map((grant) => grant.capability))] },
     })
+      .read('primary')
       .select('capability tenantId')
       .lean<Array<Pick<ISystemGrant, 'capability' | 'tenantId'>>>();
     return new Set(held.map(grantScopeKey));
@@ -668,15 +678,18 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
     principalType: PrincipalType,
     fromPrincipalId: string | Types.ObjectId,
     toPrincipalId: string | Types.ObjectId,
-    options?: { tenantId?: string },
+    options?: { tenantId?: string; ids?: readonly string[] },
   ): Promise<SystemGrantMove> {
     const SystemGrant = mongoose.models.SystemGrant as Model<ISystemGrant>;
     const source = normalizePrincipalId(fromPrincipalId, principalType);
     const grants = await SystemGrant.find({
       principalType,
       principalId: source,
+      ...(options?.ids && { _id: { $in: options.ids } }),
       ...grantScope(options?.tenantId),
-    }).lean<ISystemGrant[]>();
+    })
+      .read('primary')
+      .lean<ISystemGrant[]>();
     if (grants.length === 0) {
       return { moved: [], superseded: [] };
     }
@@ -766,7 +779,7 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
       return;
     }
     const heldKeys = await findHeldScopes(principalType, target, move.superseded);
-    await Promise.all(
+    await settleWrites(
       move.superseded
         .filter((grant) => heldKeys.has(grantScopeKey(grant)))
         .map((grant) =>

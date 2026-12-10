@@ -15,7 +15,6 @@ import { MessagePartsHostProvider } from '../../../react/host';
 import { ChatContext } from '../../../react/chat/context';
 import { initEnglish } from '../../../__fixtures__/i18n';
 import MessageContent from '../MessageContent';
-import MessageParts from '../MessageParts';
 import Message from '../Message';
 
 beforeAll(initEnglish);
@@ -29,11 +28,6 @@ jest.mock('../HoverButtons', () => ({
     mockHoverButtonsRenderCount += 1;
     return <div data-testid="hover-buttons" />;
   },
-}));
-
-jest.mock('@librechat/client', () => ({
-  ...jest.requireActual('@librechat/client'),
-  useLocalize: () => (key: string) => key,
 }));
 
 const StructuredMessage = MessageContent;
@@ -239,7 +233,7 @@ describe('streaming hover actions', () => {
   ])('fades retry navigation to hover-only on %s streaming row', (_label, structured) => {
     renderStreamingRow(structured);
 
-    expect(screen.getByRole('navigation', { name: 'com_ui_sibling_navigation' })).toHaveClass(
+    expect(screen.getByRole('navigation', { name: 'Sibling message navigation' })).toHaveClass(
       'no-touch:opacity-0',
     );
   });
@@ -279,34 +273,33 @@ describe('streaming hover actions', () => {
   it.each([
     ['a plain text', Message],
     ['a structured', StructuredMessage],
-    ['a flat-thread', MessageParts],
   ])('keeps the elapsed reading left-most in %s streaming footer', (_label, row) => {
     renderStreamingRow(false, true, 1, row);
 
     const timer = screen.getByTestId('stream-elapsed');
     const footer = screen.getByRole('navigation', {
-      name: 'com_ui_sibling_navigation',
+      name: 'Sibling message navigation',
     }).parentElement;
 
     expect(footer?.firstElementChild).toContainElement(timer);
   });
 
   /** An error content part renders without its message, so its row supplies the identity. */
-  it.each([
-    ['a structured', StructuredMessage],
-    ['a flat-thread', MessageParts],
-  ])("hands the error parts of %s row that row's model", (_label, row) => {
-    renderStreamingRow(true, true, 1, row, {
-      ...optimisticStructuredAssistantMessage,
-      endpoint: 'anthropic',
-      model: 'claude-sonnet-4-5',
-    });
+  it.each([['a structured', StructuredMessage]])(
+    "hands the error parts of %s row that row's model",
+    (_label, row) => {
+      renderStreamingRow(true, true, 1, row, {
+        ...optimisticStructuredAssistantMessage,
+        endpoint: 'anthropic',
+        model: 'claude-sonnet-4-5',
+      });
 
-    expect(screen.getByTestId('structured-message-content')).toHaveAttribute(
-      'data-error-source-model',
-      'claude-sonnet-4-5',
-    );
-  });
+      expect(screen.getByTestId('structured-message-content')).toHaveAttribute(
+        'data-error-source-model',
+        'claude-sonnet-4-5',
+      );
+    },
+  );
 
   it('renders no elapsed timer once the row is not submitting', () => {
     renderStreamingRow(false, false);

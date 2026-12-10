@@ -20,7 +20,12 @@ export const createEventServices = (overrides: Partial<EventServices> = {}): Eve
     getId: (runIndex, conversationId) => conversationId ?? `new-${runIndex}`,
     adopt: jest.fn(),
   },
-  navigation: { pathname: '/c/new', conversationId: 'new', navigate: jest.fn() },
+  navigation: {
+    pathname: '/c/new',
+    conversationId: 'new',
+    navigate: jest.fn(),
+    shows: jest.fn(() => true),
+  },
   focus: {
     announce: jest.fn(),
     showRegenerated: jest.fn(),
@@ -28,8 +33,7 @@ export const createEventServices = (overrides: Partial<EventServices> = {}): Eve
     scrollToEnd: jest.fn(),
   },
   templates: { apply: jest.fn(), reconcileFailedCode: jest.fn() },
-  files: { onAttachment: jest.fn(), onImageFile: jest.fn() },
-  transport: { abortRun: jest.fn(async () => new Response(null, { status: 204 })) },
+  files: { onAttachment: jest.fn() },
   logger: { log: jest.fn(), dir: jest.fn(), warn: jest.fn() },
   ...overrides,
 });

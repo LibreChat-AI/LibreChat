@@ -51,20 +51,6 @@ jest.mock('~/hooks', () => ({
   useHasAccess: ({ permission }: { permission: string }) => mockAccess[permission] === true,
 }));
 
-jest.mock('@librechat/chat/components', () => ({
-  ...jest.requireActual('@librechat/chat/components'),
-  /** Mirrors the real hook's contract — a grid style plus a ref — without pulling `useMediaQuery`
-   *  and its `matchMedia` dependency into a spec that asserts copy, not motion. */
-  useExpandCollapse: (isExpanded: boolean) => ({
-    style: {
-      display: 'grid',
-      gridTemplateRows: isExpanded ? '1fr' : '0fr',
-      opacity: isExpanded ? 1 : 0,
-    },
-    ref: { current: null },
-  }),
-}));
-
 let mockPresetTargets: AgentDisplay[] = [];
 jest.mock('~/data-provider/Agents/queries', () => ({
   useModelSpecHandoffsQuery: () => ({ data: mockPresetTargets }),
@@ -1058,6 +1044,20 @@ describe('Error: output budget exhausted', () => {
     renderError(text, { endpoint: EModelEndpoint.google, model: 'gemini-3-pro' } as TMessage);
 
     expect(screen.getByText(catalog.com_error_output_budget_exhausted)).toBeInTheDocument();
+  });
+});
+
+describe('Error: model stopped without an answer', () => {
+  it.each([
+    [ErrorTypes.MODEL_TOOL_CALL_FAILED, catalog.com_error_model_tool_call_failed],
+    [ErrorTypes.MODEL_NO_ANSWER, catalog.com_error_model_no_answer],
+  ])('renders the localized notice for %s', (type, copy) => {
+    renderError(JSON.stringify({ type }), {
+      endpoint: EModelEndpoint.google,
+      model: 'gemini-3-pro',
+    } as TMessage);
+
+    expect(screen.getByText(copy)).toBeInTheDocument();
   });
 });
 

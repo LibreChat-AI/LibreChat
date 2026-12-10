@@ -2,10 +2,11 @@ import React from 'react';
 import { getDefaultStore } from 'jotai';
 import { DndProvider } from 'react-dnd';
 import { BrowserRouter } from 'react-router-dom';
+import { QueryKeys } from 'librechat-data-provider';
 import { HTML5Backend } from 'react-dnd-html5-backend';
-import { render, act, screen, fireEvent } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { atom, RecoilRoot, useRecoilValue, useSetRecoilState } from 'recoil';
+import { render, act, screen, fireEvent, waitFor } from '@testing-library/react';
 import type { SetterOrUpdater } from 'recoil';
 import type { SearchState } from '~/store/search';
 
@@ -30,6 +31,8 @@ const mockConversationsRender = jest.fn();
 /** The projects the section reads to word an empty Chats list; none, loaded, by default. */
 type ProjectsResult = {
   data?: { pages: { projects: unknown[]; nextCursor: null }[]; pageParams: undefined[] };
+  isLoading?: boolean;
+  isFetching?: boolean;
   isSuccess: boolean;
   isError?: boolean;
 };
@@ -82,14 +85,15 @@ jest.mock('~/store', () => {
   };
 });
 
+const mockProjectsAccess = { current: { loaded: true, canUse: true, canCreate: true } };
 jest.mock('~/hooks', () => ({
+  useProjectsAccess: () => mockProjectsAccess.current,
   __esModule: true,
   useLocalize: () => (key: string) => key,
   useHasAccess: () => true,
   useAuthContext: () => ({ isAuthenticated: true }),
   useLocalStorage: () => [true, mockSetChatsExpanded],
   useNavScrolling: () => ({ moveToTop: mockMoveToTop }),
-  useScrollFade: () => ({ attach: jest.fn(), hasMore: false }),
   useFavorites: () => mockUseFavorites(),
   useShowMarketplace: () => false,
   useNewConvo: () => ({ newConversation: jest.fn() }),
@@ -112,9 +116,12 @@ jest.mock('~/data-provider', () => ({
   useGetConversationTags: () => mockUseGetConversationTags(),
 }));
 
+jest.mock('~/Providers/ChatTransportContext', () => ({
+  useSignedInTransport: () => null,
+}));
+
 jest.mock('~/Providers', () => ({
   __esModule: true,
-  useAssistantsMapContext: () => ({}),
   useAgentsMapContext: () => ({}),
 }));
 
@@ -245,7 +252,7 @@ const renderSection = (searchQuery = '') =>
   );
 
 describe('ConversationsSection section order', () => {
-  it('renders Pinned between Projects and Chats', async () => {
+  it('renders Pinned above Projects and Chats', async () => {
     const { getByTestId } = renderSection();
     await settleRenders();
 
@@ -254,9 +261,43 @@ describe('ConversationsSection section order', () => {
     const chats = getByTestId('conversations-stub');
 
     expect(
-      projects.compareDocumentPosition(pinned) & Node.DOCUMENT_POSITION_FOLLOWING,
+      pinned.compareDocumentPosition(projects) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    expect(pinned.compareDocumentPosition(chats) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(projects.compareDocumentPosition(chats) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+});
+
+describe('ConversationsSection without PROJECTS.USE', () => {
+  beforeEach(() => {
+    mockListParams.mockClear();
+    mockProjectsAccess.current = { loaded: true, canUse: false, canCreate: false };
+  });
+
+  afterEach(() => {
+    mockProjectsAccess.current = { loaded: true, canUse: true, canCreate: true };
+  });
+
+  it('renders no Projects section', async () => {
+    const { queryByTestId, getByTestId } = renderSection();
+    await settleRenders();
+
+    expect(queryByTestId('projects-stub')).not.toBeInTheDocument();
+    expect(getByTestId('conversations-stub')).toBeInTheDocument();
+  });
+
+  it('lists project chats under Chats, since no section holds them', async () => {
+    renderSection();
+    await settleRenders();
+
+    expect(mockListParams.mock.calls.at(-1)?.[0]).toMatchObject({ projectId: undefined });
+  });
+
+  it('keeps the default list query while the role is still loading', async () => {
+    mockProjectsAccess.current = { loaded: false, canUse: false, canCreate: false };
+    renderSection();
+    await settleRenders();
+
+    expect(mockListParams.mock.calls.at(-1)?.[0]).toMatchObject({ projectId: 'unassigned' });
   });
 });
 
@@ -610,5 +651,128 @@ describe('ConversationsSection shared scroll surface', () => {
     });
 
     expect(surface!.scrollTop).toBe(0);
+  });
+});
+
+describe('ConversationsSection desktop search and projects loading stability', () => {
+  it('holds the desktop scroll pane behind a loading status until searchEnabled settles, then mounts without shifting', async () => {
+    const queryClient = createQueryClient();
+    let resolveSearch!: (enabled: boolean) => void;
+    const searchPromise = queryClient.fetchQuery(
+      [QueryKeys.searchEnabled],
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveSearch = resolve;
+        }),
+    );
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RecoilRoot
+          initializeState={({ set }) => {
+            set(store.search, {
+              query: '',
+              debouncedQuery: '',
+              enabled: null,
+              isTyping: false,
+              isSearching: false,
+            });
+          }}
+        >
+          <BrowserRouter>
+            <DndProvider backend={HTML5Backend}>
+              <ConversationsSection />
+            </DndProvider>
+          </BrowserRouter>
+        </RecoilRoot>
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByTestId('convo-section-loading')).toHaveAttribute('aria-busy', 'true');
+    expect(screen.queryByTestId('searchbar-stub')).not.toBeInTheDocument();
+
+    resolveSearch(true);
+    await searchPromise;
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('convo-section-loading')).not.toBeInTheDocument();
+      expect(screen.getByTestId('searchbar-stub')).toBeInTheDocument();
+    });
+  });
+
+  it('omits SearchBar cleanly when searchEnabled resolves false', async () => {
+    const queryClient = createQueryClient();
+    queryClient.setQueryData([QueryKeys.searchEnabled], false);
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RecoilRoot
+          initializeState={({ set }) => {
+            set(store.search, {
+              query: '',
+              debouncedQuery: '',
+              enabled: null,
+              isTyping: false,
+              isSearching: false,
+            });
+          }}
+        >
+          <BrowserRouter>
+            <DndProvider backend={HTML5Backend}>
+              <ConversationsSection />
+            </DndProvider>
+          </BrowserRouter>
+        </RecoilRoot>
+      </QueryClientProvider>,
+    );
+
+    await settleRenders();
+    expect(screen.queryByTestId('convo-section-loading')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('searchbar-stub')).not.toBeInTheDocument();
+  });
+
+  it('forwards isProjectsPending while initial projects are loading', async () => {
+    mockConversationsRender.mockClear();
+    mockUseProjectsInfiniteQuery.mockReturnValue({
+      data: undefined,
+      isLoading: true,
+      isFetching: true,
+      isSuccess: false,
+    });
+
+    try {
+      renderSection();
+      await settleRenders();
+      const lastCall = mockConversationsRender.mock.calls.at(-1)?.[0] as
+        | { isProjectsPending?: boolean }
+        | undefined;
+      expect(lastCall?.isProjectsPending).toBe(true);
+    } finally {
+      mockUseProjectsInfiniteQuery.mockReset();
+    }
+  });
+
+  it('does not treat a disabled projects query as pending when role loading failed or permissions are absent', async () => {
+    mockConversationsRender.mockClear();
+    const prevAccess = mockProjectsAccess.current;
+    mockProjectsAccess.current = { loaded: false, canUse: false, canCreate: false };
+    mockUseProjectsInfiniteQuery.mockReturnValue({
+      data: undefined,
+      isLoading: true,
+      isFetching: false,
+      isSuccess: false,
+    });
+
+    try {
+      renderSection();
+      await settleRenders();
+      const lastCall = mockConversationsRender.mock.calls.at(-1)?.[0] as
+        | { isProjectsPending?: boolean }
+        | undefined;
+      expect(lastCall?.isProjectsPending).toBe(false);
+    } finally {
+      mockProjectsAccess.current = prevAccess;
+      mockUseProjectsInfiniteQuery.mockReset();
+    }
   });
 });

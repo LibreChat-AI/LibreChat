@@ -1,6 +1,8 @@
+import { performance } from 'node:perf_hooks';
 import { createChatExpirationDate, createFallbackRetentionDate } from '@librechat/data-schemas';
 import type {
   IUser,
+  AppConfig,
   ResponseOwner,
   ResponseStorage,
   StoredResponseRecord,
@@ -15,6 +17,7 @@ import type { BackgroundResponseTransportDependencies } from './transport';
 import type { BackgroundResponseWorkerDependencies } from './worker';
 import type { AgentTriggerService } from '../triggers/service';
 import type { BackgroundResponseResult } from './background';
+import type { GetAppConfigOptions } from '~/app/service';
 import type { BackgroundResponseQueue } from './queue';
 import type { ServerRequest } from '~/types/http';
 import type { BoundAddress } from '~/app/origin';
@@ -27,11 +30,13 @@ import { createBackgroundResponseWorkerAuth, getBackgroundResponseWorkerRecord }
 import { createBackgroundResponseTransport, createResponseResumeTransport } from './transport';
 import { resolveImportRetentionFields, isTemporaryRecord } from '~/conversations/retention';
 import { createBackgroundResponseQueue, createResponseResumeQueue } from './queue';
-import { createBackgroundResponseAuthority } from './authority';
+import { createBackgroundResponseAuthorityResolver } from './authority';
+import { storedToolContinuationReference } from './continuation';
 import { createBackgroundResponseService } from './background';
 import { createBackgroundResponseHttpHandlers } from './http';
 import { createResponseDecisionSubmission } from './decision';
 import { resolveResponseContinuation } from './persistence';
+import { unsupportedResponsesOutput } from './admission';
 import { cleanupResponseCheckpoint } from './checkpoint';
 import { createResponseRetirement } from './retirement';
 import { createResponseDispatchOutbox } from './outbox';
@@ -46,8 +51,17 @@ export interface BackgroundResponsesHostDependencies
   isQueueReady: AgentTriggerService['isReady'];
   jobs: Pick<
     GenerationJobManagerClass,
-    'getJob' | 'abortJob' | 'getResumeState' | 'finishProviderTerminalPersistence'
+    | 'getJob'
+    | 'getCleanupJob'
+    | 'isRedis'
+    | 'abortJob'
+    | 'getResumeState'
+    | 'finishProviderTerminalPersistence'
   >;
+  /** Read base operator policy, not a tenant or principal override. */
+  getDeploymentConfig?: (
+    options: Pick<GetAppConfigOptions, 'baseOnly' | 'failClosed'>,
+  ) => Promise<AppConfig>;
   publicBaseURL?: string;
   getMessage: Parameters<typeof resolveResponseContinuation>[2]['getMessage'];
   getConvoRetention: ConversationMethods['getConvoRetention'];
@@ -74,6 +88,7 @@ export interface BackgroundResponsesHost {
   cancelReview: RequestHandler;
   retireResponse: (owner: ResponseOwner, responseId: string) => Promise<'stopped' | 'pending'>;
   readResponse: (owner: ResponseOwner, responseId: string) => Promise<BackgroundResponseResult>;
+  /** Only the trusted channel projection may call this for a bound run with a member Stop. */
   cancelResponse: (owner: ResponseOwner, responseId: string) => Promise<BackgroundResponseResult>;
   sourceDispatchers: BackgroundResponseQueue['sourceDispatchers'];
   initialize: (address: BoundAddress | string | null) => void;
@@ -103,7 +118,9 @@ export function createBackgroundResponsesHost(
     throw new Error('Response decision transport must have one owner');
   let listener: BoundAddress | undefined;
   const isAdmissionReady = () => listener != null && deps.isQueueReady();
-  const authorize = createBackgroundResponseAuthority(deps);
+  const resolveAuthority = createBackgroundResponseAuthorityResolver(deps);
+  const authorize = async (...args: Parameters<typeof resolveAuthority>) =>
+    Boolean(await resolveAuthority(...args));
   const review = createResponseReview(deps);
   const completion = createResponseCompletion({
     storage: deps.storage,
@@ -171,6 +188,10 @@ export function createBackgroundResponsesHost(
     if (!decisions) return { ok: false, status: 409, code: 'response_decision_unavailable' };
     if (!isAdmissionReady())
       return { ok: false, status: 503, code: 'response_decision_unavailable' };
+    // Trusted transports have no HTTP config middleware; output protection is deployment-only.
+    const config = await deps.getDeploymentConfig?.({ baseOnly: true, failClosed: true });
+    const code = unsupportedResponsesOutput(config);
+    if (code) return { ok: false, status: 400, code };
     return createResponseDecisionSubmission({
       storage: deps.storage,
       jobs: deps.jobs,
@@ -181,7 +202,20 @@ export function createBackgroundResponsesHost(
     })(owner, responseId, input);
   };
 
-  function service(req?: Request) {
+  async function isRestartOrphan(record: StoredResponseRecord): Promise<boolean> {
+    // A live generation may lose its local store entry to eviction. Only a generation
+    // predating this process can have died in the asserted non-overlapping restart.
+    return (
+      record.generationCreatedAt != null &&
+      record.generationCreatedAt < performance.timeOrigin &&
+      !deps.jobs.isRedis &&
+      (await deps.getDeploymentConfig?.({ baseOnly: true, failClosed: true }))?.endpoints?.agents
+        ?.channels?.singleProcess === true &&
+      !(await deps.jobs.getCleanupJob(record.responseId))
+    );
+  }
+
+  function service(req?: Request, channelStop = false) {
     const user = (req as ServerRequest | undefined)?.user;
     return createBackgroundResponseService({
       storage: deps.storage,
@@ -190,9 +224,11 @@ export function createBackgroundResponsesHost(
       deliveryKey: queue.deliveryKey,
       authorize: (owner, agentId, keyId) => authorize(owner, agentId, keyId, user),
       resolveContinuation: async (owner, previous) => {
-        const continuation = await resolveResponseContinuation(previous, owner.userId, {
-          getMessage: deps.getMessage,
-        });
+        const continuation =
+          storedToolContinuationReference(req, owner, previous) ??
+          (await resolveResponseContinuation(previous, owner.userId, {
+            getMessage: deps.getMessage,
+          }));
         const stored = previous
           ? await deps.getConvoRetention(owner.userId, continuation.conversationId)
           : null;
@@ -223,7 +259,7 @@ export function createBackgroundResponsesHost(
       observe: review.observe,
       recoverTerminal: completion.finish,
       cancel: async (record) => {
-        await retire(record, record.responseId);
+        await retire(record, record.responseId, channelStop ? isRestartOrphan : undefined);
       },
     });
   }
@@ -270,6 +306,8 @@ export function createBackgroundResponsesHost(
       res.set('Referrer-Policy', 'no-referrer');
       const user = ownerReviewUser(req);
       if (!user?.id) return void res.status(401).json({ error: 'unauthorized' });
+      const code = unsupportedResponsesOutput((req as ServerRequest).config);
+      if (code) return void res.status(400).json({ error: code });
       if (!decisions || !isAdmissionReady())
         return void res.status(503).json({ error: 'response_decision_unavailable' });
       const submit = createResponseDecisionSubmission({
@@ -312,7 +350,7 @@ export function createBackgroundResponsesHost(
     },
     retireResponse: retire,
     readResponse: (owner, responseId) => service().retrieve(owner, responseId),
-    cancelResponse: (owner, responseId) => service().cancel(owner, responseId),
+    cancelResponse: (owner, responseId) => service(undefined, true).cancel(owner, responseId),
     sourceDispatchers: new Map([
       ...[...queue.sourceDispatchers].map(
         ([name, source]) => [name, { ...source, recoverPending: outbox.recoverPending }] as const,
@@ -331,7 +369,7 @@ export function createBackgroundResponsesHost(
           onError: deps.onError,
           admitResume: deps.interactive?.admitResume,
           authorize: (record: StoredResponseRecord, user: IUser) =>
-            authorize(record, record.agentId, record.sourceKeyId, user),
+            resolveAuthority(record, record.agentId, record.sourceKeyId, user),
         },
         ordinary,
       ),

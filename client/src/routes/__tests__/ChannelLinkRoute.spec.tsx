@@ -177,6 +177,32 @@ test('authenticated reload retains an unconsumed ticket and authoritative expiry
   expect(savedTicket().ticket).toBe(ticket);
 });
 
+test('a reload after approving a Discord code ticket shows the code again', async () => {
+  authenticated();
+  const discord = `discord.${ticket}`;
+  post.mockResolvedValue({
+    ok: true,
+    value: {
+      provider: 'discord',
+      state: 'accepted',
+      revision: 'revision',
+      expiresAtMs: Date.now() + 60_000,
+      accountLabel: 'Owner',
+      scopeType: 'channel',
+      authMode: 'modal_pin',
+      nextStep: 'modal_pin',
+      pin: 'K7QF2M',
+    },
+  });
+  window.history.replaceState({}, '', `/channels/link#${discord}`);
+  const first = renderRoute();
+  await screen.findByText('K7QF2M');
+  await waitFor(() => expect(savedTicket().ticket).toBe(discord));
+  first.unmount();
+  renderRoute();
+  expect(await screen.findByText('K7QF2M')).toBeInTheDocument();
+});
+
 test('transient preview 401 retains the ticket for sign-in and retry', async () => {
   authenticated();
   post.mockRejectedValueOnce({ response: { status: 401 } });
@@ -407,4 +433,81 @@ test('an old owner acknowledgement cannot replace the new owner preview or consu
   expect(screen.queryByText('com_ui_channel_link_confirm_slack')).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'com_ui_channel_link_accept' })).toBeEnabled();
   expect(savedTicket().ticket).toBe(ticket);
+});
+
+test('does not mount Link alongside Loading while startup policy is still pending', async () => {
+  authenticated();
+  window.history.replaceState({}, '', `/channels/link#${ticket}`);
+  let resolveConfig!: (value: never) => void;
+  jest.mocked(dataService.getStartupConfig).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolveConfig = resolve;
+      }),
+  );
+  renderRoute();
+  expect(await screen.findByRole('status')).toHaveTextContent('com_ui_channel_link_loading');
+  expect(screen.queryByRole('heading')).not.toBeInTheDocument();
+  expect(document.querySelectorAll('main')).toHaveLength(1);
+  expect(post).not.toHaveBeenCalled();
+
+  await act(async () => {
+    resolveConfig({ interface: {} } as never);
+  });
+  expect(await screen.findByText('U1')).toBeInTheDocument();
+  expect(screen.queryByText('com_ui_channel_link_loading')).not.toBeInTheDocument();
+  expect(document.querySelectorAll('main')).toHaveLength(1);
+});
+
+test('renders only the policy error state without mounting Link when config fails and ticket is absent', async () => {
+  authenticated();
+  jest
+    .mocked(dataService.getStartupConfig)
+    .mockRejectedValueOnce(new Error('private config error'));
+  renderRoute();
+  const alerts = await screen.findAllByRole('alert');
+  expect(alerts).toHaveLength(1);
+  expect(alerts[0]).toHaveTextContent('com_ui_channel_link_error');
+  expect(screen.queryByRole('heading')).not.toBeInTheDocument();
+  expect(document.querySelectorAll('main')).toHaveLength(1);
+});
+
+test('does not mount Loading or Link behind the terms modal while terms are unaccepted', async () => {
+  authenticated();
+  window.history.replaceState({}, '', `/channels/link#${ticket}`);
+  jest.mocked(dataService.getStartupConfig).mockResolvedValue({
+    interface: { termsOfService: { modalAcceptance: true, modalContent: 'Current terms' } },
+  } as never);
+  jest
+    .mocked(dataService.getUserTerms)
+    .mockResolvedValue({ termsAccepted: false, termsAcceptedAt: null });
+  renderRoute();
+  expect(await screen.findByRole('button', { name: 'com_ui_accept' })).toBeInTheDocument();
+  expect(screen.queryByText('com_ui_channel_link_loading')).not.toBeInTheDocument();
+  expect(screen.queryByText('com_ui_channel_link_title')).not.toBeInTheDocument();
+});
+
+test('keeps the centered loading view until the ticket preview resolves so the card mounts once', async () => {
+  authenticated();
+  window.history.replaceState({}, '', `/channels/link#${ticket}`);
+  let resolvePreview!: (value: { ok: true; value: ChannelLinkView }) => void;
+  post.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolvePreview = resolve;
+      }),
+  );
+  renderRoute();
+  await waitFor(() => expect(post).toHaveBeenCalledWith('/api/channels/links/preview', { ticket }));
+  expect(screen.getByRole('status')).toHaveTextContent('com_ui_channel_link_loading');
+  expect(screen.queryByRole('heading')).not.toBeInTheDocument();
+  expect(document.querySelectorAll('main')).toHaveLength(1);
+
+  await act(async () => {
+    resolvePreview({ ok: true, value: pending });
+  });
+  expect(
+    await screen.findByRole('button', { name: 'com_ui_channel_link_accept' }),
+  ).toBeInTheDocument();
+  expect(screen.queryByText('com_ui_channel_link_loading')).not.toBeInTheDocument();
 });

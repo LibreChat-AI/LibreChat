@@ -1,9 +1,9 @@
-import { memo, useId, useRef, useMemo, useState, useCallback } from 'react';
+import { memo, useId, useRef, useMemo, useState, useEffect, useCallback } from 'react';
 import { useAtomValue } from 'jotai';
 import { createPortal } from 'react-dom';
 import * as Ariakit from '@ariakit/react';
 import { useDrag, useDrop } from 'react-dnd';
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { isPromotedSteerRequestId } from 'librechat-data-provider';
 import {
   Button,
   IconButton,
@@ -22,12 +22,13 @@ import {
   TextQuote,
   CirclePlay,
   CirclePause,
+  ScrollText,
   GripVertical,
   TriangleAlert,
   MessageSquarePlus,
 } from 'lucide-react';
+import type { AnimationEvent, NamedExoticComponent, ReactNode, RefObject } from 'react';
 import type { MenuItemProps } from '@librechat/client';
-import type { NamedExoticComponent } from 'react';
 import type { SteeringControls } from '../../../react/steering/useSteering';
 import type { RestoreToComposer } from '../../../react/steer/restore';
 import type { QueuedMessage } from '../../../core/steer/types';
@@ -46,13 +47,62 @@ import { useQueuedTurnPortal } from './QueuedTurnPortal';
 import EscalateNowButton from '../EscalateNowButton';
 
 const DRAG_TYPE = 'queued-message';
+const EMPTY_QUEUE: QueuedMessage[] = [];
+const QUEUE_ENTER_ANIMATION = 'composer-queue-enter';
+const QUEUE_ROW_ENTER_ANIMATION = 'composer-queue-row-enter';
+/** Bounded cleanup fallback when CSS `animationend` cannot fire (e.g. hidden container or jsdom). */
+const ENTER_FALLBACK_MS = 220;
+/** Admission holds a successor of a run that ended abnormally, or whose
+ * response was never saved, for review instead of running it. */
+const INTERRUPTED_RUN_CODES = new Set([
+  'PARENT_NOT_FOUND',
+  'PREDECESSOR_ABORTED',
+  'PREDECESSOR_FAILED',
+]);
 
-/** One timing for a row entering or leaving the rail, so a message that sends reads as
- *  the rail closing up behind it rather than a row vanishing. */
-const ROW_TRANSITION = {
-  height: { duration: 0.26, ease: [0.4, 0, 0.2, 1] },
-  opacity: { duration: 0.16, ease: 'easeOut' },
-} as const;
+function useOneShotEnter(
+  ref: RefObject<HTMLDivElement | null>,
+  enabled: boolean,
+  animationName: string,
+  cancelNow = false,
+) {
+  const [entering, setEntering] = useState(() => enabled && !cancelNow);
+
+  if (entering && (!enabled || cancelNow)) {
+    setEntering(false);
+  }
+
+  useEffect(() => {
+    if (!entering) {
+      return;
+    }
+    const timer = setTimeout(() => setEntering(false), ENTER_FALLBACK_MS);
+    const element = ref.current;
+    const handleCancel = (event: Event) => {
+      const name = (event as { animationName?: string }).animationName;
+      if (event.target === element && (name == null || name === animationName)) {
+        setEntering(false);
+      }
+    };
+    element?.addEventListener('animationcancel', handleCancel);
+    return () => {
+      clearTimeout(timer);
+      element?.removeEventListener('animationcancel', handleCancel);
+    };
+  }, [animationName, entering, ref]);
+
+  const handleAnimationEnd = useCallback(
+    (event: AnimationEvent<HTMLDivElement>) => {
+      if (event.target !== event.currentTarget || event.animationName !== animationName) {
+        return;
+      }
+      setEntering(false);
+    },
+    [animationName],
+  );
+
+  return { entering, handleAnimationEnd };
+}
 
 interface DragItem {
   id: string;
@@ -66,6 +116,7 @@ interface DragItem {
 export interface QueueProps {
   steering: SteeringControls;
   conversationId: string;
+  compactionQueued?: boolean;
   onRestoreToComposer: RestoreToComposer;
   /** Whether the composer would take this conversation's words right now. */
   canRestoreToComposer: (conversationId: string) => boolean;
@@ -96,6 +147,8 @@ interface QueueRowProps {
   revealed?: boolean;
   /** The matching user turn owns this row's actions when its bubble is visible. */
   portalElement?: HTMLSpanElement;
+  /** Play the one-shot compositor fade only for rows appended while the rail is already open. */
+  animateEnter?: boolean;
   onAnnounce: (message: string) => void;
 }
 
@@ -139,6 +192,7 @@ function QueueRow({
   onAnnounce,
   revealed = false,
   portalElement,
+  animateEnter = false,
 }: QueueRowProps) {
   const localize = useLocalize();
   const { showToast } = useToastContext();
@@ -157,11 +211,33 @@ function QueueRow({
   let statusLabel:
     | 'com_ui_queued_turn_reconciliation_required'
     | 'com_ui_steer_delivery_unconfirmed'
+    | 'com_ui_promoted_steer_interrupted'
     | 'com_ui_queued_turn_failed' = 'com_ui_queued_turn_failed';
+  /** Why the row is in that state, for a status the label alone does not explain. */
+  let statusHint:
+    | 'com_ui_queued_turn_reconciliation_hint'
+    | 'com_ui_queued_turn_unconfirmed_hint'
+    | 'com_ui_promoted_steer_interrupted_hint'
+    | undefined;
   if (isIndeterminate) {
     statusLabel = 'com_ui_queued_turn_reconciliation_required';
+    statusHint = 'com_ui_queued_turn_reconciliation_hint';
   } else if (isUnconfirmed) {
     statusLabel = 'com_ui_steer_delivery_unconfirmed';
+  } else if (isRejected && message.server?.errorCode === 'ADMISSION_UNCONFIRMED') {
+    /* Gave up waiting to confirm an admission: the words may or may not have
+       reached the agent, so the owner checks the conversation before resending. */
+    statusLabel = 'com_ui_steer_delivery_unconfirmed';
+    statusHint = 'com_ui_queued_turn_unconfirmed_hint';
+  } else if (
+    isRejected &&
+    isPromotedSteerRequestId(message.clientRequestId) &&
+    INTERRUPTED_RUN_CODES.has(message.server?.errorCode ?? '')
+  ) {
+    /* A steer the run accepted but never applied, kept when a restart or crash
+       ended that run. Its words were never sent, so the owner decides. */
+    statusLabel = 'com_ui_promoted_steer_interrupted';
+    statusHint = 'com_ui_promoted_steer_interrupted_hint';
   }
   /* A server-owned row is a durable ordering boundary. Local rows may move
      only within their contiguous local segment; the client cannot persist a
@@ -402,12 +478,19 @@ function QueueRow({
 
   drop(rowRef);
   drag(gripRef);
-  const reduceMotion = useReducedMotion();
+  const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
+  const [initialIndex] = useState(index);
+  const { entering, handleAnimationEnd } = useOneShotEnter(
+    rowRef,
+    animateEnter && !reducedMotion && portalElement == null,
+    QUEUE_ROW_ENTER_ANIMATION,
+    isDragging || index !== initialIndex,
+  );
 
   const fileCount = message.files?.length ?? 0;
   const quoteCount = message.quotes?.length ?? 0;
   /** Any submission-owned non-steerable state (approval pause, answer mode,
-   *  Assistants still generating): `sendQueuedNow` has no immediate route and
+   *  while waiting for a run to settle): `sendQueuedNow` has no immediate route and
    *  would no-op. Prefer the flag the hook already exposes over re-deriving it. */
   /* A recovered item is consumed atomically only when it starts a normal
      generation. Escalating it would leave or duplicate the parked source. */
@@ -427,6 +510,12 @@ function QueueRow({
    *  exactly when cutting the reply short is wanted, and the epoch window is
    *  short enough that appearing and vanishing again just reads as a flicker. */
   const showEscalate = !isRecovered && (steering.pausedOnApproval || steering.duringRunActive);
+  let sendTitle: string | undefined;
+  if (steering.stopping) {
+    sendTitle = localize('com_ui_send_now_stopping');
+  } else if (!steering.canSendQueuedNow || reasoningRequiresNewGeneration) {
+    sendTitle = localize('com_ui_send_now_paused');
+  }
 
   /** The user's own hold keeps a row out of the run-end drain; a hold placed by a
    *  rejected steer belongs to its failure surface and is not released from here. */
@@ -563,16 +652,16 @@ function QueueRow({
   }
 
   return (
-    <motion.div
+    <div
       ref={rowRef}
       role="listitem"
       data-testid="queued-message-row"
-      layout="position"
-      initial={reduceMotion ? false : { height: 0, opacity: 0 }}
-      animate={{ height: 'auto', opacity: isDragging ? 0.4 : 1 }}
-      exit={reduceMotion ? { opacity: 0 } : { height: 0, opacity: 0 }}
-      transition={reduceMotion ? { duration: 0 } : ROW_TRANSITION}
-      className="border-border-light overflow-hidden border-b text-sm last:border-b-0"
+      data-queue-row-enter={entering ? 'true' : undefined}
+      onAnimationEnd={entering ? handleAnimationEnd : undefined}
+      className={cn(
+        'border-border-light min-w-0 border-b text-sm transition-opacity duration-150 ease-out last:border-b-0 motion-reduce:transition-none',
+        isDragging ? 'opacity-40' : 'opacity-100',
+      )}
     >
       <div className="flex min-h-11 items-center gap-1.5 px-2.5 py-1.5">
         <IconButton
@@ -616,7 +705,11 @@ function QueueRow({
         </IconButton>
         <QueuedIcon
           warning={isRejected || isUnconfirmed || isIndeterminate}
-          hint={steering.duringRunActive ? localize('com_ui_steer_queued_info') : undefined}
+          hint={
+            steering.duringRunActive && !steering.stopping
+              ? localize('com_ui_steer_queued_info')
+              : undefined
+          }
         />
         <span className="text-text-primary min-w-0 flex-1 truncate" title={message.text}>
           {message.text}
@@ -649,7 +742,13 @@ function QueueRow({
           </span>
         )}
         {(isRejected || isUnconfirmed || isIndeterminate) && (
-          <span className="text-status-warning shrink-0 text-xs">{localize(statusLabel)}</span>
+          <span
+            className="text-status-warning shrink-0 text-xs"
+            title={statusHint != null ? localize(statusHint) : undefined}
+          >
+            {localize(statusLabel)}
+            {statusHint != null && <span className="sr-only">{localize(statusHint)}</span>}
+          </span>
         )}
         {heldByUser && !revealed && (
           <span className="text-text-secondary shrink-0 text-xs">
@@ -669,11 +768,7 @@ function QueueRow({
               shape="theme"
               disabled={sendDisabled}
               aria-disabled={sendDisabled}
-              title={
-                !steering.canSendQueuedNow || reasoningRequiresNewGeneration
-                  ? localize('com_ui_send_now_paused')
-                  : undefined
-              }
+              title={sendTitle}
               onClick={() => steering.sendQueuedNow(message)}
               className="shrink-0 disabled:pointer-events-auto disabled:cursor-not-allowed"
             >
@@ -700,7 +795,98 @@ function QueueRow({
         {removeButton}
         {!revealed && optionsMenu}
       </div>
-    </motion.div>
+    </div>
+  );
+}
+
+interface QueueRailProps {
+  queued: QueuedMessage[];
+  portaledIndex: number;
+  compactionQueued: boolean;
+  compactionLabel: string;
+  showMessages: boolean;
+  reorderHintId: string;
+  announcement: string;
+  reducedMotion: boolean;
+  renderRow: (
+    message: QueuedMessage,
+    index: number,
+    portalElement?: HTMLSpanElement,
+    animateEnter?: boolean,
+  ) => ReactNode;
+}
+
+function QueueRail({
+  queued,
+  portaledIndex,
+  compactionQueued,
+  compactionLabel,
+  showMessages,
+  reorderHintId,
+  announcement,
+  reducedMotion,
+  renderRow,
+}: QueueRailProps) {
+  const localize = useLocalize();
+  const railRef = useRef<HTMLDivElement>(null);
+  const [initialIds] = useState<ReadonlySet<string>>(
+    () => new Set(queued.map((message) => message.id)),
+  );
+  const { entering, handleAnimationEnd } = useOneShotEnter(
+    railRef,
+    !reducedMotion,
+    QUEUE_ENTER_ANIMATION,
+  );
+
+  return (
+    /* Inset by the composer's corner radius (`mx-6`, 1.5rem) so the rail's sides land
+       on the straight part of the composer's top edge instead of running down into
+       its curved corners, and overlapping that edge by its 1px border so the two
+       surfaces meet in one clean joint. */
+    <div
+      ref={railRef}
+      data-queue-rail="true"
+      data-queue-enter={entering ? 'true' : undefined}
+      onAnimationEnd={entering ? handleAnimationEnd : undefined}
+      className="mx-6 -mb-px"
+    >
+      <div className="border-border-light bg-surface-secondary rounded-t-2xl border border-b-0">
+        {compactionQueued && (
+          <div
+            data-testid="queued-compaction-row"
+            aria-hidden="true"
+            className={cn(
+              'text-text-primary flex min-h-11 items-center gap-1.5 px-2.5 py-1.5 text-sm',
+              showMessages && 'border-border-light border-b',
+            )}
+          >
+            <ScrollText className="text-text-secondary size-4 shrink-0" />
+            <span>{compactionLabel}</span>
+          </div>
+        )}
+        <div
+          role="list"
+          aria-label={localize('com_ui_queued_messages')}
+          aria-hidden={!showMessages}
+          data-testid={showMessages ? 'composer-queue' : undefined}
+          className="flex flex-col"
+        >
+          {queued.map((message, index) =>
+            index === portaledIndex
+              ? null
+              : renderRow(message, index, undefined, !initialIds.has(message.id)),
+          )}
+        </div>
+        {queued.length > 1 && (
+          <span id={reorderHintId} className="sr-only">
+            {localize('com_ui_queue_reorder_hint')}
+          </span>
+        )}
+        <span role="status" aria-live="polite" className="sr-only">
+          {announcement}
+        </span>
+      </div>
+    </div>
   );
 }
 
@@ -727,6 +913,7 @@ function QueueRow({
 function Queue({
   steering,
   conversationId,
+  compactionQueued = false,
   onRestoreToComposer,
   canRestoreToComposer,
   onStartNewChat,
@@ -739,7 +926,8 @@ function Queue({
      shared constant id would duplicate the element and point every handle's
      `aria-describedby` at whichever copy the document happened to keep. */
   const reorderHintId = useId();
-  const queued = useAtomValue(queuedMessagesByConvoId(steering.queueKey));
+  const messages = useAtomValue(queuedMessagesByConvoId(steering.queueKey));
+  const queued = steering.enabled ? messages : EMPTY_QUEUE;
   const pendingSteers = useAtomValue(pendingSteersByConvoId(conversationId));
   const escalating = useAtomValue(escalatingSteerFamily(conversationId));
   /* Only one interrupt can be unresolved at a time: a second arm would seal the
@@ -777,10 +965,17 @@ function Queue({
       ? queued.findIndex((message) => message.clientRequestId === target.clientRequestId)
       : -1;
 
-  const reduceMotion = useReducedMotion();
-  const showRail = queued.length > (portaledIndex >= 0 ? 1 : 0);
+  const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
+  const showMessages = queued.length > (portaledIndex >= 0 ? 1 : 0);
+  const showRail = compactionQueued || showMessages;
+  const compactionLabel = compactionQueued ? localize('com_ui_context_compaction_queued') : '';
 
-  const renderRow = (message: QueuedMessage, index: number, portalElement?: HTMLSpanElement) => (
+  const renderRow = (
+    message: QueuedMessage,
+    index: number,
+    portalElement?: HTMLSpanElement,
+    animateEnter = false,
+  ) => (
     <QueueRow
       key={message.id}
       message={message}
@@ -801,51 +996,30 @@ function Queue({
         revealed.clientRequestId === message.clientRequestId
       }
       portalElement={portalElement}
+      animateEnter={animateEnter}
       onAnnounce={setAnnouncement}
     />
   );
 
   return (
     <>
-      <AnimatePresence initial={false}>
-        {showRail && (
-          /* Inset by the composer's corner radius (`mx-6`, 1.5rem) so the rail's sides land
-             on the straight part of the composer's top edge instead of running down into
-             its curved corners, and overlapping that edge by its 1px border so the two
-             surfaces meet in one clean joint. */
-          <motion.div
-            key="queue-rail"
-            initial={reduceMotion ? false : { height: 0, opacity: 0 }}
-            animate={{ height: 'auto', opacity: 1 }}
-            exit={reduceMotion ? { opacity: 0 } : { height: 0, opacity: 0 }}
-            transition={reduceMotion ? { duration: 0 } : ROW_TRANSITION}
-            className="mx-6 -mb-px overflow-hidden"
-          >
-            <div className="border-border-light bg-surface-secondary rounded-t-2xl border border-b-0">
-              <div
-                role="list"
-                aria-label={localize('com_ui_queued_messages')}
-                data-testid="composer-queue"
-                className="flex flex-col"
-              >
-                <AnimatePresence initial={false}>
-                  {queued.map((message, index) =>
-                    index === portaledIndex ? null : renderRow(message, index),
-                  )}
-                </AnimatePresence>
-              </div>
-              {queued.length > 1 && (
-                <span id={reorderHintId} className="sr-only">
-                  {localize('com_ui_queue_reorder_hint')}
-                </span>
-              )}
-              <span role="status" aria-live="polite" className="sr-only">
-                {announcement}
-              </span>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      <span aria-live="polite" aria-atomic="true" className="sr-only">
+        {compactionLabel}
+      </span>
+      {showRail && (
+        <QueueRail
+          key={steering.queueKey}
+          queued={queued}
+          portaledIndex={portaledIndex}
+          compactionQueued={compactionQueued}
+          compactionLabel={compactionLabel}
+          showMessages={showMessages}
+          reorderHintId={reorderHintId}
+          announcement={announcement}
+          reducedMotion={reducedMotion}
+          renderRow={renderRow}
+        />
+      )}
       {portaledIndex >= 0 &&
         target != null &&
         renderRow(queued[portaledIndex], portaledIndex, target.element)}

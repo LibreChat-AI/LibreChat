@@ -1,13 +1,19 @@
 /**
  * @jest-environment jsdom
  */
-import { render, screen } from '@testing-library/react';
-import { EModelEndpoint } from 'librechat-data-provider';
+import { useState } from 'react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { coveredByCompaction, EModelEndpoint } from 'librechat-data-provider';
 import type { TConversation, TMessage } from 'librechat-data-provider';
+import type { PropsWithChildren } from 'react';
 import type { MessageAudioProps, MessagesHost } from '../../../react/messages/host';
 import type { ChatContract } from '../../../react/chat/contract';
+import {
+  MessagesHostProvider,
+  PlaygroundEditingContext,
+  PlaygroundGapProvider,
+} from '../../../react/messages/host';
 import { createMessagesHost } from '../../../__fixtures__/messagesHost';
-import { MessagesHostProvider } from '../../../react/messages/host';
 import { ChatContext } from '../../../react/chat/context';
 import { initEnglish } from '../../../__fixtures__/i18n';
 import HoverButtons from '../HoverButtons';
@@ -42,6 +48,9 @@ function renderButtons(
   isSubmitting = false,
   readOnly = false,
   message = answer,
+  displayed: typeof conversation & { messageDeletionLocked?: boolean } = conversation,
+  wrapper?: React.ComponentType<PropsWithChildren>,
+  isLast = true,
 ) {
   const chat = { index: 0, isSubmitting, readOnly } as ChatContract;
   return render(
@@ -49,10 +58,10 @@ function renderButtons(
       <MessagesHostProvider host={createMessagesHost(overrides)}>
         <HoverButtons
           index={0}
-          isLast={true}
+          isLast={isLast}
           isEditing={false}
           message={message}
-          conversation={conversation}
+          conversation={displayed}
           enterEdit={jest.fn()}
           regenerate={jest.fn()}
           handleContinue={jest.fn()}
@@ -62,19 +71,268 @@ function renderButtons(
         />
       </MessagesHostProvider>
     </ChatContext.Provider>,
+    { wrapper },
   );
 }
 
+const openOptions = () => fireEvent.click(screen.getByRole('button', { name: 'More options' }));
+const deleteItem = () => {
+  openOptions();
+  return screen.getByRole('menuitem', { name: 'Delete message' });
+};
+
 describe('HoverButtons', () => {
+  it('protects the editor and refreshes generation controls after a parent role correction', () => {
+    let rows = [question, answer];
+    const getMessages = () => rows;
+    let toggle: (active: boolean) => void;
+    function Wrapper({ children }: PropsWithChildren) {
+      const [active, setActive] = useState(false);
+      toggle = setActive;
+      return (
+        <PlaygroundEditingContext.Provider value={active}>
+          <PlaygroundGapProvider value={active ? () => null : undefined}>
+            {children}
+          </PlaygroundGapProvider>
+        </PlaygroundEditingContext.Provider>
+      );
+    }
+    renderButtons(
+      { useGetMessages: () => getMessages, renderDeleteDialog: () => <div role="dialog" /> },
+      false,
+      false,
+      answer,
+      conversation,
+      Wrapper,
+    );
+    const regenerate = () => screen.queryByTestId('regenerate-generation-button');
+    expect(regenerate()).toBeEnabled();
+    fireEvent.click(deleteItem());
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    act(() => toggle(true));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    rows = [{ ...question, isCreatedByUser: false }, answer];
+    act(() => toggle(false));
+    expect(regenerate()).toBeNull();
+    act(() => toggle(true));
+    rows = [question, answer];
+    act(() => toggle(false));
+    expect(regenerate()).toBeEnabled();
+    expect(deleteItem()).toBeEnabled();
+  });
+
+  it('offers delete in the row, behind the same confirmation, while playground is open', () => {
+    const renderDeleteDialog = jest.fn(() => <div role="dialog" />);
+    function Playground({ children }: PropsWithChildren) {
+      return <PlaygroundGapProvider value={() => null}>{children}</PlaygroundGapProvider>;
+    }
+    renderButtons({ renderDeleteDialog }, false, false, answer, conversation, Playground);
+    expect(screen.queryByRole('button', { name: 'More options' })).toBeNull();
+    expect(renderDeleteDialog).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete message' }));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(renderDeleteDialog).toHaveBeenCalledWith(
+      expect.objectContaining({ messageId: answer.messageId, conversation }),
+    );
+  });
+
+  it('hides the row delete while a playground draft is open', () => {
+    function Editing({ children }: PropsWithChildren) {
+      return (
+        <PlaygroundEditingContext.Provider value={true}>
+          <PlaygroundGapProvider value={() => null}>{children}</PlaygroundGapProvider>
+        </PlaygroundEditingContext.Provider>
+      );
+    }
+    renderButtons(
+      { renderDeleteDialog: () => <div role="dialog" /> },
+      false,
+      false,
+      answer,
+      conversation,
+      Editing,
+    );
+    expect(screen.queryByRole('button', { name: 'Delete message' })).toBeNull();
+  });
+
+  it('keeps row actions visible on earlier turns in playground, while normal chat keeps hover reveal', () => {
+    function Playground({ children }: PropsWithChildren) {
+      return <PlaygroundGapProvider value={() => null}>{children}</PlaygroundGapProvider>;
+    }
+    const { unmount } = renderButtons(
+      { renderDeleteDialog: () => <div role="dialog" /> },
+      false,
+      false,
+      question,
+      conversation,
+      Playground,
+      false,
+    );
+    for (const name of ['Copy to clipboard', 'Edit', 'Delete message']) {
+      expect(screen.getByRole('button', { name })).not.toHaveClass('no-touch:opacity-0');
+    }
+    unmount();
+
+    renderButtons(
+      { renderDeleteDialog: () => <div role="dialog" /> },
+      false,
+      false,
+      question,
+      conversation,
+      undefined,
+      false,
+    );
+    for (const name of ['Copy to clipboard', 'Edit', 'More options']) {
+      expect(screen.getByRole('button', { name })).toHaveClass('no-touch:opacity-0');
+    }
+  });
+
+  it('disables a summarized ancestor but allows a later turn on the path', () => {
+    const checkpoint = { ...answer, summary: 'Saved context' };
+    const later = { ...question, parentMessageId: answer.messageId, messageId: 'later' };
+    const rows = [question, checkpoint, later];
+    const options = {
+      renderDeleteDialog: jest.fn(() => null),
+      useIsCompactionCovered: (_conversation: string | null | undefined, id: string) =>
+        coveredByCompaction(rows).has(id),
+    };
+    const { unmount } = renderButtons(options, false, false, question);
+    const locked = deleteItem();
+    expect(locked).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(locked);
+    expect(options.renderDeleteDialog).not.toHaveBeenCalled();
+    unmount();
+    renderButtons(options, false, false, later);
+    fireEvent.click(deleteItem());
+    expect(options.renderDeleteDialog).toHaveBeenCalled();
+  });
+
+  it('disables a mounted toolbar when a saved summary arrives', () => {
+    let update: (rows: TMessage[]) => void;
+    renderButtons(
+      {
+        renderDeleteDialog: () => <div role="dialog" />,
+        useIsCompactionCovered: (_conversation, id) => {
+          const [rows, setRows] = useState([question, answer]);
+          update = setRows;
+          return coveredByCompaction(rows).has(id);
+        },
+      },
+      false,
+      false,
+      question,
+    );
+    const action = deleteItem();
+    fireEvent.click(action);
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    const checkpoint = { ...answer, hasCheckpointSummary: true };
+    act(() => update([question, checkpoint]));
+    expect(deleteItem()).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('draws Delete message as a plain menu row in the destructive ink, without a tooltip', () => {
+    renderButtons({ renderDeleteDialog: () => null });
+    const remove = deleteItem();
+    expect(remove).toHaveClass('text-text-destructive');
+    expect(remove.className).not.toMatch(/bg-surface-destructive|destructive-soft/);
+    fireEvent.mouseEnter(remove);
+    fireEvent.focus(remove);
+    expect(screen.queryByRole('tooltip')).toBeNull();
+  });
+
+  it('opens the host confirmation only after an explicit click', () => {
+    const renderDeleteDialog = jest.fn(() => <div role="dialog" />);
+    renderButtons({ renderDeleteDialog });
+    expect(renderDeleteDialog).not.toHaveBeenCalled();
+    fireEvent.click(deleteItem());
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(renderDeleteDialog).toHaveBeenCalledWith(
+      expect.objectContaining({ messageId: answer.messageId, conversation }),
+    );
+  });
+
+  it.each<Pick<Partial<TConversation>, 'endpoint' | 'endpointType'>>([
+    { endpoint: 'assistants', endpointType: EModelEndpoint.openAI },
+    { endpointType: 'azureAssistants' },
+    {},
+  ])('withholds deletion for retired history: %j', (fields) => {
+    const renderDeleteDialog = jest.fn(() => null);
+    const message =
+      fields.endpoint || fields.endpointType ? answer : { ...answer, endpoint: 'assistants' };
+    renderButtons({ renderDeleteDialog }, false, false, message, { ...conversation, ...fields });
+    const options = screen.queryByRole('button', { name: 'More options' });
+    if (options) fireEvent.click(options);
+    expect(screen.queryByRole('menuitem', { name: 'Delete message' })).toBeNull();
+    expect(renderDeleteDialog).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Copy to clipboard' })).toBeInTheDocument();
+  });
+
+  it('exposes the server-provided durable-history lock without exposing private state', () => {
+    const renderDeleteDialog = jest.fn(() => null);
+    renderButtons({ renderDeleteDialog }, false, false, answer, {
+      ...conversation,
+      messageDeletionLocked: true,
+    });
+    const action = deleteItem();
+    expect(action).toHaveAttribute('aria-disabled', 'true');
+    expect(action).toHaveAttribute('aria-description');
+    fireEvent.click(action);
+    expect(renderDeleteDialog).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [true, false, false],
+    [false, true, false],
+    [false, false, true],
+  ])(
+    'withholds deletion while submitting=%s, readOnly=%s, queued=%s',
+    (sending, readOnly, queued) => {
+      renderButtons(
+        { renderDeleteDialog: () => null, useHasPendingTurn: () => queued },
+        sending,
+        readOnly,
+      );
+      const options = screen.queryByRole('button', { name: 'More options' });
+      if (options) fireEvent.click(options);
+      expect(screen.queryByRole('menuitem', { name: 'Delete message' })).toBeNull();
+    },
+  );
   it.each([false, true])('offers usage for a response, streaming=%s', (streaming) => {
-    const renderMessageUsage = jest.fn(() => <span>Usage details</span>);
+    const renderMessageUsage = jest.fn(
+      ({ children }: { children?: React.ReactNode }) => children ?? <span>Usage details</span>,
+    );
     renderButtons({ renderMessageUsage }, streaming);
+    openOptions();
     expect(renderMessageUsage).toHaveBeenCalledWith({
       message: answer,
       conversationId: 'convo-1',
       isLast: true,
     });
     expect(screen.getByText('Usage details')).toBeInTheDocument();
+  });
+
+  it('omits an empty menu when the host cannot fork and has no usage', () => {
+    renderButtons(
+      { useForkConversation: () => null, renderMessageUsage: () => null },
+      false,
+      false,
+      question,
+    );
+    expect(screen.queryByRole('button', { name: 'More options' })).toBeNull();
+  });
+
+  it('shows only usage when it is the sole action during streaming', () => {
+    renderButtons(
+      {
+        useForkConversation: () => null,
+        renderMessageUsage: ({ children }) => children ?? <span>Turn details</span>,
+      },
+      true,
+    );
+    openOptions();
+    expect(screen.getByText('Turn details')).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Delete message' })).toBeNull();
   });
 
   it('does not offer provider usage on a user message', () => {

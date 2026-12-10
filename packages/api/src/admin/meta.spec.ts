@@ -616,6 +616,23 @@ describe('meta rules equal the rules the server applies', () => {
     expect(writeConfigDocument).not.toHaveBeenCalled();
   });
 
+  it('keeps YAML PPTX conversion limits when stored settings attempt to replace or delete them', async () => {
+    const path = 'fileConfig.pptxMetafile.maxConvertMs';
+    const result = await patch([{ fieldPath: path, value: 60_000 }]);
+    expect(result.body?.skipped).toContainEqual({
+      path,
+      segments: path.split('.'),
+      reason: 'deployment_only_path',
+    });
+
+    const base = { config: {}, fileConfig: { pptxMetafile: { maxConvertMs: 1_000 } } } as AppConfig;
+    const merged = mergeConfigOverrides(base, [
+      storedConfig({ fileConfig: { pptxMetafile: { maxConvertMs: 60_000 } } }),
+      storedConfig({}, ['fileConfig.pptxMetafile']),
+    ]);
+    expect(merged.fileConfig?.pptxMetafile).toEqual({ maxConvertMs: 1_000 });
+  });
+
   it('requires the listed merge key on items of every merged array', () => {
     for (const [arrayPath, key] of Object.entries(meta.rules.arrayMergeKeys)) {
       const segments = arrayPath.split('.');
@@ -1209,8 +1226,10 @@ const FEATURE_PROBES: Record<AdminConfigFeatureFlag, () => Promise<boolean>> = {
         name === 'editor' ? ({ name } as IRole) : null,
       ),
       updateRoleByName: jest.fn(async (_name: string, updates: Partial<IRole>) => updates as IRole),
-      findUserIdsByRole: jest.fn().mockResolvedValue([]),
-      updateUsersByRole: jest.fn().mockResolvedValue(undefined),
+      reserveRoleRename: jest.fn().mockResolvedValue('migration'),
+      settleRoleRename: jest.fn().mockResolvedValue(undefined),
+      prepareRoleMembers: jest.fn().mockResolvedValue(undefined),
+      getMembershipGrants: jest.fn().mockResolvedValue([]),
       findConfigByPrincipal: (type, id) => store.read({ principalType: type, principalId: id }),
       renameConfigPrincipal: (_type, from, to) => operations.movePrincipal(role(from), role(to)),
       moveGrantsToPrincipal,

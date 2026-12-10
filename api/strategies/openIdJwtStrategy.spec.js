@@ -37,14 +37,15 @@ jest.mock('@librechat/api', () => ({
   isTokenRetired: jest.requireActual('@librechat/api').isTokenRetired,
   continueAfterBearerRetirement: jest.requireActual('@librechat/api').continueAfterBearerRetirement,
   findOpenIDUser: jest.fn(),
-  getOpenIdEmail: jest.requireActual('@librechat/api').getOpenIdEmail,
+  getOpenIdEmailEvidence: jest.requireActual('@librechat/api').getOpenIdEmailEvidence,
+  confirmOpenIdEmailBinding: jest.requireActual('@librechat/api').confirmOpenIdEmailBinding,
   getOpenIdIssuer: jest.fn(() => 'https://issuer.example.com'),
-  normalizeOpenIdIssuer: jest.requireActual('@librechat/api').normalizeOpenIdIssuer,
+  isOpenIdIssuerMatch: jest.requireActual('@librechat/api').isOpenIdIssuerMatch,
   buildAuthUserDocCacheKey: jest.fn(() => 'auth-user-doc-key'),
   getAuthUserDocCacheMode: jest.fn(() => 'off'),
   getCurrentCachedAuthUserDoc: jest.fn(),
-  isAuthUserAdmissible: (...args) =>
-    jest.requireActual('@librechat/api').isAuthUserAdmissible(...args),
+  isAuthUserDeletionFenced: jest.requireActual('@librechat/api').isAuthUserDeletionFenced,
+  withAuthUserDeletionFence: jest.requireActual('@librechat/api').withAuthUserDeletionFence,
   getValidOpenIdReuseUserId: jest.fn(),
   invalidateCachedAuthUserDoc: jest.fn(),
   setCachedAuthUserDoc: jest.fn(),
@@ -52,12 +53,12 @@ jest.mock('@librechat/api', () => ({
   getHttpsProxyAgent: jest.fn(() => undefined),
   isAccessTokenJwt: jest.requireActual('@librechat/api').isAccessTokenJwt,
   getOpenIDBearerAudiences: jest.requireActual('@librechat/api').getOpenIDBearerAudiences,
+  selectOpenIDSessionTokens: jest.requireActual('@librechat/api').selectOpenIDSessionTokens,
   math: jest.fn((val, fallback) => fallback),
 }));
 jest.mock('~/models', () => ({
   findUser: jest.fn(),
   updateUser: jest.fn(),
-  isAgentTriggerPrincipalActive: jest.fn(() => true),
 }));
 jest.mock('~/server/services/Files/strategies', () => ({
   getStrategyFunctions: jest.fn(() => ({
@@ -79,7 +80,10 @@ const {
   setCachedAuthUserDoc,
 } = require('@librechat/api');
 const openIdJwtLogin = require('./openIdJwtStrategy');
-const { findUser, updateUser, isAgentTriggerPrincipalActive } = require('~/models');
+const { findUser, updateUser } = require('~/models');
+
+/** Every user read the strategy makes also loads the account deletion fence. */
+const DELETION_FENCE_FIELD = '+agentTriggerDeletionStartedAt';
 
 function resetAuthUserDocCacheMocks() {
   mockGetTenantId.mockReturnValue(undefined);
@@ -98,7 +102,6 @@ function resetAuthUserDocCacheMocks() {
 beforeEach(() => {
   resetAuthUserDocCacheMocks();
   mockRunAsSystem.mockClear();
-  isAgentTriggerPrincipalActive.mockResolvedValue(true);
 });
 
 function withEnv(env, callback) {
@@ -362,13 +365,13 @@ describe('openIdJwtStrategy – token source handling', () => {
 
     expect(user.federatedTokens).toEqual({
       access_token: 'cookie-access',
-      id_token: 'cookie-id',
+      id_token: undefined,
       refresh_token: 'cookie-refresh',
       expires_at: undefined,
     });
   });
 
-  it('should fall back to cookie for idToken only when session lacks it', async () => {
+  it('should ignore cookie idToken when session lacks it', async () => {
     const req = {
       headers: {
         authorization: 'Bearer raw-bearer-token',
@@ -387,7 +390,7 @@ describe('openIdJwtStrategy – token source handling', () => {
 
     expect(user.federatedTokens).toEqual({
       access_token: 'session-access',
-      id_token: 'cookie-id',
+      id_token: undefined,
       refresh_token: 'session-refresh',
       expires_at: undefined,
     });
@@ -410,7 +413,7 @@ describe('openIdJwtStrategy – token source handling', () => {
     const { user } = await invokeVerify(req, payload);
 
     expect(user.federatedTokens.access_token).toBeUndefined();
-    expect(user.federatedTokens.id_token).toBe('cookie-id');
+    expect(user.federatedTokens.id_token).toBeUndefined();
     expect(user.federatedTokens.refresh_token).toBe('cookie-refresh');
     expect(user.federatedTokens.expires_at).toBeUndefined();
   });
@@ -556,7 +559,7 @@ describe('openIdJwtStrategy – token source handling', () => {
     expect(user.federatedTokens.refresh_token).toBe('cookie-refresh');
   });
 
-  it('should keep id_token and access_token as distinct values from cookies', async () => {
+  it('should never reuse id_token from cookies', async () => {
     const req = {
       headers: {
         authorization: 'Bearer raw-bearer-token',
@@ -568,8 +571,7 @@ describe('openIdJwtStrategy – token source handling', () => {
     const { user } = await invokeVerify(req, payload);
 
     expect(user.federatedTokens.access_token).toBe('the-access-token');
-    expect(user.federatedTokens.id_token).toBe('the-id-token');
-    expect(user.federatedTokens.access_token).not.toBe(user.federatedTokens.id_token);
+    expect(user.federatedTokens.id_token).toBeUndefined();
   });
 });
 
@@ -654,7 +656,7 @@ describe('openIdJwtStrategy – auth user document cache', () => {
     expect(user).toMatchObject({ id: 'user-abc' });
   });
 
-  it('serves a cache hit without a second deletion fence read', async () => {
+  it('serves a cache hit without reading the user again', async () => {
     mockGetTenantId.mockReturnValue('tenant-a');
     getAuthUserDocCacheMode.mockReturnValue('on');
     getCurrentCachedAuthUserDoc.mockResolvedValue({
@@ -668,16 +670,34 @@ describe('openIdJwtStrategy – auth user document cache', () => {
 
     expect(user).toMatchObject({ id: 'cached-user' });
     expect(findOpenIDUser).not.toHaveBeenCalled();
-    expect(isAgentTriggerPrincipalActive).not.toHaveBeenCalled();
+    expect(findUser).not.toHaveBeenCalled();
   });
 
-  it('rejects an OpenID user read from the database while account deletion is fenced', async () => {
+  it('looks the user up with the deletion fence projected on every read', async () => {
+    findOpenIDUser.mockImplementation(async ({ findUser: lookupUser }) => ({
+      user: await lookupUser({ openidId: payload.sub }),
+      error: null,
+      migration: false,
+    }));
+    findUser.mockResolvedValue({ ...baseUser });
+
+    const { user } = await invokeVerify(req, payload);
+
+    expect(user).toMatchObject({ id: 'user-abc' });
+    expect(findUser).toHaveBeenCalledTimes(1);
+    expect(findUser).toHaveBeenCalledWith({ openidId: payload.sub }, DELETION_FENCE_FIELD);
+  });
+
+  it('rejects a database-loaded OpenID user from the fence on that same document', async () => {
     mockGetTenantId.mockReturnValue('tenant-a');
     getAuthUserDocCacheMode.mockReturnValue('on');
     /** A fenced user fails the freshness check, so the hit falls back to the database. */
     getCurrentCachedAuthUserDoc.mockResolvedValue(undefined);
-    findOpenIDUser.mockResolvedValue({ user: { ...baseUser }, error: null, migration: false });
-    isAgentTriggerPrincipalActive.mockResolvedValue(false);
+    findOpenIDUser.mockResolvedValue({
+      user: { ...baseUser, agentTriggerDeletionStartedAt: new Date() },
+      error: null,
+      migration: false,
+    });
 
     const result = await invokeVerify(req, payload);
 
@@ -688,8 +708,8 @@ describe('openIdJwtStrategy – auth user document cache', () => {
         code: 'ACCOUNT_DELETION_IN_PROGRESS',
       },
     });
-    expect(mockRunAsSystem).toHaveBeenCalledWith(expect.any(Function));
-    expect(isAgentTriggerPrincipalActive).toHaveBeenCalledWith('user-abc');
+    expect(mockRunAsSystem).not.toHaveBeenCalled();
+    expect(updateUser).not.toHaveBeenCalled();
     expect(setCachedAuthUserDoc).not.toHaveBeenCalled();
   });
 
@@ -980,6 +1000,7 @@ describe('openIdJwtStrategy – OPENID_EMAIL_CLAIM', () => {
   const payload = {
     sub: 'oidc-123',
     email: 'test@example.com',
+    email_verified: true,
     preferred_username: 'testuser',
     upn: 'test@corp.example.com',
     iss: 'https://issuer.example.com',
@@ -1023,27 +1044,28 @@ describe('openIdJwtStrategy – OPENID_EMAIL_CLAIM', () => {
     const req = { headers: { authorization: 'Bearer tok' }, session: {} };
     await invokeVerify(req, payload);
 
-    expect(findUser).toHaveBeenCalledWith({
-      openidId: payload.sub,
-      openidIssuer: 'https://issuer.example.com',
-    });
+    expect(findUser).toHaveBeenCalledWith(
+      {
+        openidId: payload.sub,
+        openidIssuer: 'https://issuer.example.com',
+      },
+      DELETION_FENCE_FIELD,
+    );
   });
 
-  it('should use OPENID_EMAIL_CLAIM when set for email lookup', async () => {
+  it('does not transfer email verification to a custom claim', async () => {
     process.env.OPENID_EMAIL_CLAIM = 'upn';
-    findUser.mockResolvedValue(null);
-
     const req = { headers: { authorization: 'Bearer tok' }, session: {} };
     const { user } = await invokeVerify(req, payload);
 
-    expect(findUser).toHaveBeenCalledTimes(2);
-    expect(findUser.mock.calls[0][0]).toEqual({
-      openidId: payload.sub,
-      openidIssuer: 'https://issuer.example.com',
-    });
-    expect(findUser.mock.calls[1][0]).toEqual({
-      email: 'test@corp.example.com',
-    });
+    expect(findUser).toHaveBeenCalledTimes(1);
+    expect(findUser).toHaveBeenCalledWith(
+      {
+        openidId: payload.sub,
+        openidIssuer: 'https://issuer.example.com',
+      },
+      DELETION_FENCE_FIELD,
+    );
     expect(user).toBe(false);
   });
 
@@ -1054,7 +1076,7 @@ describe('openIdJwtStrategy – OPENID_EMAIL_CLAIM', () => {
     const req = { headers: { authorization: 'Bearer tok' }, session: {} };
     const { user } = await invokeVerify(req, payload);
 
-    expect(findUser).toHaveBeenCalledWith({ email: payload.email });
+    expect(findUser).toHaveBeenCalledWith({ email: payload.email }, DELETION_FENCE_FIELD);
     expect(user).toBe(false);
   });
 
@@ -1084,14 +1106,14 @@ describe('openIdJwtStrategy – OPENID_EMAIL_CLAIM', () => {
     expect(info).toEqual({ message: 'auth_failed' });
   });
 
-  it('should trim whitespace from OPENID_EMAIL_CLAIM', async () => {
+  it('trimmed custom claims still need address verification', async () => {
     process.env.OPENID_EMAIL_CLAIM = '  upn  ';
     findUser.mockResolvedValue(null);
 
     const req = { headers: { authorization: 'Bearer tok' }, session: {} };
     await invokeVerify(req, payload);
 
-    expect(findUser).toHaveBeenCalledWith({ email: 'test@corp.example.com' });
+    expect(findUser).toHaveBeenCalledTimes(1);
   });
 
   it('should ignore empty string OPENID_EMAIL_CLAIM and use default fallback', async () => {
@@ -1101,7 +1123,7 @@ describe('openIdJwtStrategy – OPENID_EMAIL_CLAIM', () => {
     const req = { headers: { authorization: 'Bearer tok' }, session: {} };
     await invokeVerify(req, payload);
 
-    expect(findUser).toHaveBeenCalledWith({ email: payload.email });
+    expect(findUser).toHaveBeenCalledWith({ email: payload.email }, DELETION_FENCE_FIELD);
   });
 
   it('should ignore whitespace-only OPENID_EMAIL_CLAIM and use default fallback', async () => {
@@ -1111,7 +1133,7 @@ describe('openIdJwtStrategy – OPENID_EMAIL_CLAIM', () => {
     const req = { headers: { authorization: 'Bearer tok' }, session: {} };
     await invokeVerify(req, payload);
 
-    expect(findUser).toHaveBeenCalledWith({ email: payload.email });
+    expect(findUser).toHaveBeenCalledWith({ email: payload.email }, DELETION_FENCE_FIELD);
   });
 
   it('should resolve undefined email when payload is null', async () => {
@@ -1121,45 +1143,12 @@ describe('openIdJwtStrategy – OPENID_EMAIL_CLAIM', () => {
     expect(user).toBe(false);
   });
 
-  it('should attempt email lookup via preferred_username fallback when email claim is absent', async () => {
-    const payloadNoEmail = {
-      sub: 'oidc-new-sub',
-      preferred_username: 'legacy@corp.com',
-      upn: 'legacy@corp.com',
-      iss: 'https://issuer.example.com',
-      exp: 9999999999,
-    };
-
-    const legacyUser = {
-      _id: 'legacy-db-id',
-      email: 'legacy@corp.com',
-      openidId: null,
-      role: SystemRoles.USER,
-    };
-
-    findUser.mockImplementation(async (query) => {
-      if (query.$or) {
-        return null;
-      }
-      if (query.email === 'legacy@corp.com') {
-        return legacyUser;
-      }
-      return null;
-    });
-
+  it('does not use preferred_username to bind a legacy account without verified email', async () => {
+    const payloadNoEmail = { ...payload, email: undefined };
     const req = { headers: { authorization: 'Bearer tok' }, session: {} };
     const { user } = await invokeVerify(req, payloadNoEmail);
-
-    expect(findUser).toHaveBeenCalledTimes(2);
-    expect(findUser.mock.calls[1][0]).toEqual({ email: 'legacy@corp.com' });
-    expect(user).toBeTruthy();
-    expect(updateUser).toHaveBeenCalledWith(
-      'legacy-db-id',
-      expect.objectContaining({
-        provider: 'openid',
-        openidId: payloadNoEmail.sub,
-        openidIssuer: 'https://issuer.example.com',
-      }),
-    );
+    expect(findUser).toHaveBeenCalledTimes(1);
+    expect(user).toBe(false);
+    expect(updateUser).not.toHaveBeenCalled();
   });
 });

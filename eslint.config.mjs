@@ -316,6 +316,7 @@ export default [
           allow: [
             // client/src/style.css and the library's component CSS
             'icon-*',
+            'avatar-stroke',
             'hover-button',
             'toast-root',
             'alert-root',
@@ -354,6 +355,7 @@ export default [
             // Markers a selector reads rather than Tailwind styling: each one is queried by a
             // stylesheet, a component, or an e2e spec, so it carries no CSS of its own.
             'popover',
+            'librechat', // Scope marker for the packaged standalone stylesheet.
             'user-turn',
             'agent-turn',
             'final-completion',

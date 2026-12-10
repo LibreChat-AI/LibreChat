@@ -6,6 +6,8 @@ export {
   type TerminalJobClaim,
   type GenerationSettledEvent,
   type GenerationSettledListener,
+  type InterruptedGeneration,
+  type InterruptedGenerationHandler,
   GENERATION_RECOVERY_FAILED_ERROR,
   TERMINAL_PUBLICATION_RECONNECT_ERROR,
 } from './GenerationJobManager';
@@ -66,12 +68,13 @@ export {
 } from './SteerRecovery';
 export type { RecoveredSteerPayload } from './SteerRecovery';
 
-export { logGenerationStartFailure } from './admission';
+export { logGenerationStartFailure, logGenerationResumeFailure } from './admission';
 export type { GenerationStartFailureContext } from './admission';
 
 export { createStreamServices } from './createStreamServices';
 export type { StreamServicesConfig, StreamServices } from './createStreamServices';
 export { filterPersistableAbortContent, hasPersistableAbortContent } from './abortContent';
+export { getJoblessStatus } from './jobless';
 export { getGenerationElapsedMs } from './elapsed';
 export {
   SSE_KEEPALIVE_FRAME,
@@ -109,4 +112,8 @@ export type { GenerationSettledSource, GenerationSettledWaitOptions } from './se
 
 export type { GenerationSettlementState } from './interfaces/IJobStore';
 
-export { buildGenerationStartedResponse } from './metadata';
+export { buildGenerationStartedResponse, partialAssistantFields } from './metadata';
+
+export { createChatFinalization } from './chatFinalization';
+
+export { activateReplay, createReplayWriter, projectAssistantPendingAction } from './replay';

@@ -61,7 +61,7 @@ const validateConvoAccess = async (req, res, next) => {
     /** One read serves the subagent guard, agent initialization, and the first save via
      *  `req.resolvedConversation`. `messages` is the only unbounded field and no consumer
      *  reads it, so it stays excluded — ownership is not yet known at this point. */
-    const conversation = await searchConversation(conversationId, '-messages');
+    const conversation = await searchConversation(conversationId, '-messages +sessionStarted');
 
     if (!conversation) {
       req.resolvedConversation = null;
@@ -77,7 +77,7 @@ const validateConvoAccess = async (req, res, next) => {
       if (cache) {
         await logViolation(req, res, type, errorMessage, score);
       }
-      return await denyRequest(req, res, errorMessage);
+      return await denyRequest(req, res, errorMessage, false);
     }
 
     if (cache) {

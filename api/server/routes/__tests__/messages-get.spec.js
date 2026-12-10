@@ -51,6 +51,9 @@ jest.mock('@librechat/api', () => {
   };
 
   return {
+    ...jest.requireActual('../__test-utils__/playground'),
+    handleArtifactEdit: jest.requireActual('../../../../packages/api/src/artifacts/edit')
+      .handleArtifactEdit,
     prepareToolCallPreviews: jest.fn(() => (messages) => Promise.resolve(messages)),
     createToolCallPartHandler: jest.fn(() => (_req, res) => res.status(404).end()),
     createSubagentAttachmentCallsHandler: jest.fn(() => (_req, res) => res.status(404).end()),
@@ -66,6 +69,10 @@ jest.mock('@librechat/api', () => {
       return Number.isFinite(parsed) && parsed > 0 ? Math.min(parsed, 1000) : 25;
     }),
     createPrivateTextView: jest.fn(() => (_req, _res, next) => next()),
+    sendMessageSearch: jest.requireActual('../../../../packages/api/src/search/route')
+      .sendMessageSearch,
+    searchCurrentMessages: jest.requireActual('../../../../packages/api/src/messages/search')
+      .searchCurrentMessages,
     stripPrivateMessageFields: jest.requireActual(
       '../../../../packages/api/src/protection/private/view',
     ).stripPrivateMessageFields,
@@ -131,15 +138,17 @@ jest.mock('@librechat/api', () => {
     mergeQuotedTextForCount: jest.fn((text) => text),
     sendFeedbackScore: jest.fn().mockResolvedValue(undefined),
     traceIdForMessage: jest.fn((messageId) => `trace-${messageId}`),
-    CHILD_THREAD_READ_ONLY_ERROR: 'Child thread is view-only.',
-    isSubagentThreadWriteBlocked: jest.fn().mockResolvedValue(false),
+    createConversationWriteGuard: jest.requireActual('../../../../packages/api/src/agents/guard')
+      .createConversationWriteGuard,
     requireFeedbackEnabled: (req, res, next) => next(),
   };
 });
 
 jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 
-jest.mock('~/server/services/Endpoints/agents/subagentThreadStore', () => ({}));
+jest.mock('~/server/services/Endpoints/agents/subagentThreadStore', () => ({
+  isThreadActiveForOwner: jest.fn().mockReturnValue(false),
+}));
 
 jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),
@@ -178,7 +187,10 @@ jest.mock('~/server/services/Artifacts/update', () => ({
 jest.mock('~/server/middleware/requireJwtAuth', () => (req, res, next) => next());
 
 jest.mock('~/server/middleware', () => {
-  const validateMessageReq = jest.fn((req, res, next) => next());
+  const validateMessageReq = jest.fn((req, res, next) => {
+    req.messageRequestValidation = { promise: Promise.resolve({ ok: true }) };
+    next();
+  });
   const canReadActiveJobConversation = jest.fn().mockResolvedValue(false);
   const prepareMessageRequestValidation = jest.fn((req, res, next) => {
     req.messageRequestValidation = {
@@ -277,6 +289,17 @@ describe('message route conversation ownership filters', () => {
     app.use('/api/messages', messagesRouter);
   });
 
+  it('returns a retryable conflict when the history read crosses repeated publications', async () => {
+    const { PlaygroundHistoryBusy } = jest.requireActual('@librechat/data-schemas');
+    getConvoOwnership.mockResolvedValue({ user: 'user-1' });
+    getMessages.mockRejectedValueOnce(new PlaygroundHistoryBusy());
+    const response = await request(app).get(
+      '/api/messages?conversationId=convo-1&messageId=message-1',
+    );
+    expect(response.status).toBe(409);
+    expect(response.body).toEqual({ code: 'conversation_busy' });
+  });
+
   beforeEach(() => {
     jest.clearAllMocks();
     canReadActiveJobConversation.mockResolvedValue(false);
@@ -370,12 +393,6 @@ describe('message route conversation ownership filters', () => {
     const expiredAt = new Date('2030-01-01T00:00:00.000Z');
     const db = require('~/models');
     db.getConvo.mockResolvedValue({ conversationId: 'convo-1', isTemporary: true, expiredAt });
-    require('@librechat/api').isSubagentThreadWriteBlocked.mockImplementationOnce(
-      async ({ getConvo }, { userId, conversationId }) => {
-        await getConvo(userId, conversationId);
-        return false;
-      },
-    );
     saveMessage.mockImplementation(async (_ctx, message) => message);
 
     const response = await request(app).post('/api/messages/convo-1').send({
@@ -399,9 +416,6 @@ describe('message route conversation ownership filters', () => {
     const db = require('~/models');
     const { saveMessage } = db;
     db.getConvo.mockResolvedValue({ conversationId: 'convo-1' });
-    require('@librechat/api').isSubagentThreadWriteBlocked.mockImplementationOnce(
-      async () => false,
-    );
     saveMessage.mockClear();
     saveMessage.mockImplementation(async (_ctx, message) => message);
 
@@ -533,6 +547,9 @@ describe('message route conversation ownership filters', () => {
     const bodyConversationId = '22222222-2222-4222-8222-222222222222';
     const savedMessage = {
       _id: 'message-object-id',
+      playgroundSequence: 4,
+      playgroundEdge: 'reserved-child',
+      playgroundTurn: 'private-turn',
       __v: 0,
       messageId: 'message-1',
       conversationId: urlConversationId,
@@ -579,6 +596,9 @@ describe('message route conversation ownership filters', () => {
       });
 
     expect(response.status).toBe(201);
+    for (const field of ['playgroundEdge', 'playgroundTurn', 'playgroundSequence']) {
+      expect(response.body).not.toHaveProperty(field);
+    }
     expect(saveMessage).toHaveBeenCalledWith(
       expect.objectContaining({ userId: authenticatedUserId }),
       expect.objectContaining({
@@ -623,6 +643,7 @@ describe('message route conversation ownership filters', () => {
     expect(getMessages).toHaveBeenCalledWith(
       { conversationId: 'convo-1', user: authenticatedUserId },
       CLIENT_MESSAGE_SELECT,
+      { ownership: expect.any(Promise) },
     );
   });
 
@@ -655,58 +676,115 @@ describe('message route conversation ownership filters', () => {
     'uses the $name page size for message search limits',
     async ({ query, searchLimit, conversationLimit }) => {
       searchMessages.mockResolvedValue({ hits: [] });
-      getConvosQueried.mockResolvedValue({ convoMap: {} });
+      getConvosQueried.mockResolvedValue({ conversations: [] });
       getMessages.mockResolvedValue([]);
 
       const response = await request(app).get(`/api/messages?${query}`);
 
       expect(response.status).toBe(200);
-      expect(searchMessages).toHaveBeenCalledWith(
-        'needle',
-        { filter: `user = "${authenticatedUserId}"`, limit: searchLimit },
-        true,
-      );
+      expect(searchMessages).toHaveBeenCalledWith('needle', {
+        filter: `user = "${authenticatedUserId}"`,
+        limit: searchLimit,
+        attributesToRetrieve: ['messageId', 'conversationId'],
+      });
       expect(getConvosQueried).toHaveBeenCalledWith(
         authenticatedUserId,
         [],
         null,
         conversationLimit,
       );
+      expect(response.body).toEqual({ messages: [], nextCursor: null });
+      expect(getMessages).not.toHaveBeenCalled();
     },
   );
 
-  it('strips server-private context meta from hydrated search hits', async () => {
+  it('returns current public Mongo messages in search rank order', async () => {
+    const conversationId = 'convo-1';
+    const hit = (messageId) => ({ messageId, conversationId, text: 'old text', content: [] });
     searchMessages.mockResolvedValue({
       hits: [
+        hit('structured'),
+        hit('gone'),
+        hit('plain'),
+        hit('empty'),
+        hit('moved'),
         {
-          messageId: 'hit-1',
-          conversationId: 'convo-1',
-          text: 'needle in a haystack',
-          privateText: 'v1:encrypted-original',
-          privacyRevision: 'public-revision',
-          contextMeta: {
-            calibrationRatio: 1.2,
-            encoding: 'claude',
-            fading: { v: 1, budgetTokens: 50_000, masked: true },
-          },
+          messageId: 'hidden-convo',
+          conversationId: 'convo-2',
         },
       ],
     });
     getConvosQueried.mockResolvedValue({
-      convoMap: { 'convo-1': { title: 'Found', model: 'gpt-4' } },
+      conversations: [{ conversationId, title: 'Found', model: 'gpt-4' }],
     });
+    const content = [
+      { type: 'text', text: 'current answer' },
+      { type: 'steer', steer: 'current steer' },
+    ];
     getMessages.mockResolvedValue([
-      { messageId: 'hit-1', isCreatedByUser: false, endpoint: 'agents', iconURL: null },
+      { messageId: 'plain', conversationId, text: 'current question', isCreatedByUser: true },
+      { messageId: 'empty', conversationId, text: '' },
+      { messageId: 'moved', conversationId: 'other-convo', text: 'other text' },
+      {
+        messageId: 'structured',
+        conversationId,
+        content,
+        isCreatedByUser: false,
+        endpoint: 'agents',
+        iconURL: 'current-icon',
+        privateText: 'encrypted-original',
+        contextMeta: {},
+        playgroundEdge: 'edge',
+        playgroundTurn: 'turn',
+        playgroundSequence: 4,
+        trigger: { kind: 'event' },
+        privacyRevision: 'current-revision',
+      },
     ]);
 
     const response = await request(app).get('/api/messages?search=needle');
 
     expect(response.status).toBe(200);
-    expect(response.body.messages).toHaveLength(1);
-    expect(response.body.messages[0]).toMatchObject({ messageId: 'hit-1', title: 'Found' });
-    expect(response.body.messages[0]).not.toHaveProperty('contextMeta');
-    expect(response.body.messages[0]).not.toHaveProperty('privateText');
-    expect(response.body.messages[0].privacyRevision).toBe('public-revision');
+    expect(getMessages).toHaveBeenCalledTimes(1);
+    expect(getMessages).toHaveBeenCalledWith(
+      {
+        user: authenticatedUserId,
+        messageId: { $in: ['structured', 'gone', 'plain', 'empty', 'moved'] },
+        $or: [
+          { isTemporary: false, expiredAt: null },
+          { isTemporary: false, expiredAt: { $gt: expect.any(Date) } },
+          { isTemporary: null, expiredAt: null },
+        ],
+        subagentTask: { $exists: false },
+      },
+      CLIENT_MESSAGE_SELECT,
+    );
+    expect(response.body).toEqual({
+      messages: [
+        {
+          messageId: 'structured',
+          conversationId,
+          content,
+          text: 'current answer current steer',
+          title: 'Found',
+          model: 'gpt-4',
+          isCreatedByUser: false,
+          endpoint: 'agents',
+          iconURL: 'current-icon',
+          privacyRevision: 'current-revision',
+        },
+        {
+          messageId: 'plain',
+          conversationId,
+          text: 'current question',
+          isCreatedByUser: true,
+          title: 'Found',
+          model: 'gpt-4',
+        },
+        { messageId: 'empty', conversationId, text: '', title: 'Found', model: 'gpt-4' },
+      ],
+      nextCursor: null,
+    });
   });
 
   it('returns indistinguishable not-found responses for child and missing query reads', async () => {
@@ -832,6 +910,7 @@ describe('message route conversation ownership filters', () => {
     expect(getMessages).toHaveBeenCalledWith(
       { conversationId: 'convo-1', messageId: 'message-1', user: authenticatedUserId },
       CLIENT_MESSAGE_SELECT,
+      { ownership: expect.any(Promise) },
     );
   });
 
@@ -877,6 +956,7 @@ describe('message route conversation ownership filters', () => {
     expect(getMessages).toHaveBeenCalledWith(
       { conversationId: 'convo-1', user: authenticatedUserId },
       CLIENT_MESSAGE_SELECT,
+      { ownership: expect.any(Promise) },
     );
 
     expect(response.status).toBe(200);
@@ -903,6 +983,7 @@ describe('message route conversation ownership filters', () => {
     expect(getMessages).toHaveBeenCalledWith(
       { conversationId: 'convo-1', user: authenticatedUserId },
       CLIENT_MESSAGE_SELECT,
+      { ownership: expect.any(Promise) },
     );
     expect(response.status).toBe(404);
     expect(response.body).toEqual({ error: 'Conversation not found' });
@@ -917,6 +998,7 @@ describe('message route conversation ownership filters', () => {
     expect(getMessages).toHaveBeenCalledWith(
       { conversationId: 'convo-1', messageId: 'message-1', user: authenticatedUserId },
       CLIENT_MESSAGE_SELECT,
+      { ownership: expect.any(Promise) },
     );
   });
 
@@ -1221,7 +1303,10 @@ describe('message route conversation ownership filters', () => {
         content: [{ type: 'text', text: 'updated artifact' }],
         userSubmittedPaths: ['/content/1/steer', '/content/0/text'],
       }),
-      { context: 'POST /api/messages/artifact/:messageId' },
+      {
+        context: 'POST /api/messages/artifact/:messageId',
+        artifactEdit: { index: 0, revision: 0, version: null },
+      },
     );
   });
 

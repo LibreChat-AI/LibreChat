@@ -113,6 +113,7 @@ const states: Array<[string, Partial<IScheduleRun>]> = [
       status: 'requires_action',
       conversationId: 'conversation-paused',
       deliveryKey: 'agent-trigger:paused',
+      configRevision: 7,
       chatProjectId: 'project-2',
       abortRequestedAt: new Date('2026-11-21T10:05:00.000Z'),
       abortSource: 'stop',
@@ -300,23 +301,31 @@ describe('a run found by its subject and delivery', () => {
   });
 
   it.each(['key', 'subscription'])(
-    'finds nothing for a %s, which records no run, and asks the database nothing',
+    'finds nothing for a %s whose delivery names no key, and asks the database nothing',
     async (kind) => {
       const at = new Date('2026-11-21T08:00:00.000Z');
       await ScheduleRun.collection.insertOne(row({ scheduledFor: at, conversationId: 'c' }));
       record();
 
       expect(await runs.get(ref('sched_a', at, kind), ['status'])).toBeNull();
-      expect(
-        await runs.byConversation(
-          { subject: { kind, id: 'sched_a' }, owner: owner.toString() },
-          'c',
-          ['status'],
-        ),
-      ).toBeNull();
       expect(queries).toEqual([]);
     },
   );
+
+  it('finds no run of a conversation for a key, which records none, and asks nothing', async () => {
+    const at = new Date('2026-11-21T08:00:00.000Z');
+    await ScheduleRun.collection.insertOne(row({ scheduledFor: at, conversationId: 'c' }));
+    record();
+
+    expect(
+      await runs.byConversation(
+        { subject: { kind: 'key', id: 'sched_a' }, owner: owner.toString() },
+        'c',
+        ['status'],
+      ),
+    ).toBeNull();
+    expect(queries).toEqual([]);
+  });
 
   it('surfaces a failed read as an error, not as an absent run', async () => {
     const failure = new Error('connection lost');
@@ -395,9 +404,9 @@ describe('a run found by the conversation it started', () => {
 async function plan(query: Query): Promise<{ picked?: string; usable: string[] }> {
   const [filter, options] = query.args as [
     Record<string, unknown>,
-    { sort?: Record<string, 1 | -1> } | undefined,
+    { sort?: Record<string, 1 | -1>; projection?: Record<string, 1> } | undefined,
   ];
-  const cursor = ScheduleRun.collection.find(filter, { sort: options?.sort }).limit(1);
+  const cursor = ScheduleRun.collection.find(filter, options).limit(1);
   const { winningPlan, rejectedPlans } = (await cursor.explain('queryPlanner')).queryPlanner;
   const names = (value: unknown) =>
     [...JSON.stringify(value).matchAll(/"indexName":"([^"]+)"/g)].map((match) => match[1]);
@@ -449,7 +458,7 @@ describe('what a schedule reader asks the database', () => {
       },
     ]);
     for (const query of queries) {
-      expect((await plan(query)).picked).toBe('scheduleId_1_scheduledFor_1');
+      expect((await plan(query)).picked).toBe('occurrence');
     }
   });
 
@@ -467,12 +476,13 @@ describe('what a schedule reader asks the database', () => {
       ),
     );
     record();
-    await schedules.getScheduleConversationMCP(
+    const origin = await schedules.getScheduleConversationOrigin(
       { scheduleId: 'sched_a', ownerId: owner.toString(), tenantId: null },
       'conversation-paused',
     );
     mongoose.set('debug', false);
 
+    expect(origin).toEqual({ mcp: [denied, { server: 'Mail', status: 'ready' }], revision: 7 });
     expect(queries).toEqual([
       {
         collection: 'scheduleruns',
@@ -484,7 +494,7 @@ describe('what a schedule reader asks the database', () => {
             conversationId: 'conversation-paused',
             scheduleId: 'sched_a',
           },
-          { sort: { firedAt: -1 }, projection: { mcp: 1 } },
+          { sort: { firedAt: -1 }, projection: { mcp: 1, configRevision: 1 } },
         ],
       },
     ]);

@@ -49,7 +49,7 @@ async function serveSubLabel(page: Page, subLabel: string): Promise<void> {
 async function openAddServerDialog(page: Page, width: number): Promise<Locator> {
   await page.setViewportSize({ width, height: 900 });
   await page.goto('/c/new');
-  await openPanel(page, 'mcp-builder', 'MCP Settings');
+  await openPanel(page, 'mcp-builder', 'MCP Servers');
   await page.getByRole('button', { name: 'Add MCP', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Add MCP Server' });
   await expect(dialog).toBeVisible();

@@ -2,9 +2,33 @@ import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import type { DeepPartial } from 'librechat-data-provider';
 import type { Document } from 'mongoose';
 
+/** Records the identities a role rename can move in its tenant partition. */
+export interface RoleRenameJournal {
+  profile: string | null;
+  description: string;
+  grants: string[];
+  capabilities: string[];
+  entries: string[];
+}
+
 export interface IRole extends Document {
   name: string;
   description?: string;
+  /** Internal name reservation while a member migration is in progress. */
+  names?: string[];
+  rename?: {
+    from: string;
+    to: string;
+    token: string;
+    expires: Date;
+    ttlMs?: number;
+    owner?: string;
+    pending?: boolean;
+    warned?: boolean;
+    profileConfirmed?: boolean;
+    updatedDescription?: string;
+    journal?: RoleRenameJournal;
+  };
   permissions: {
     [PermissionTypes.BOOKMARKS]?: {
       [Permissions.USE]?: boolean;
@@ -13,6 +37,7 @@ export interface IRole extends Document {
       [Permissions.USE]?: boolean;
       [Permissions.CREATE]?: boolean;
       [Permissions.SHARE]?: boolean;
+      [Permissions.SHARE_GROUPS]?: boolean;
       [Permissions.SHARE_PUBLIC]?: boolean;
     };
     [PermissionTypes.MEMORIES]?: {
@@ -25,6 +50,7 @@ export interface IRole extends Document {
       [Permissions.USE]?: boolean;
       [Permissions.CREATE]?: boolean;
       [Permissions.SHARE]?: boolean;
+      [Permissions.SHARE_GROUPS]?: boolean;
       [Permissions.SHARE_PUBLIC]?: boolean;
     };
     [PermissionTypes.MULTI_CONVO]?: {
@@ -57,18 +83,21 @@ export interface IRole extends Document {
       [Permissions.USE]?: boolean;
       [Permissions.CREATE]?: boolean;
       [Permissions.SHARE]?: boolean;
+      [Permissions.SHARE_GROUPS]?: boolean;
       [Permissions.SHARE_PUBLIC]?: boolean;
     };
     [PermissionTypes.REMOTE_AGENTS]?: {
       [Permissions.USE]?: boolean;
       [Permissions.CREATE]?: boolean;
       [Permissions.SHARE]?: boolean;
+      [Permissions.SHARE_GROUPS]?: boolean;
       [Permissions.SHARE_PUBLIC]?: boolean;
     };
     [PermissionTypes.SKILLS]?: {
       [Permissions.USE]?: boolean;
       [Permissions.CREATE]?: boolean;
       [Permissions.SHARE]?: boolean;
+      [Permissions.SHARE_GROUPS]?: boolean;
       [Permissions.SHARE_PUBLIC]?: boolean;
     };
     [PermissionTypes.SHARED_LINKS]?: {
@@ -76,15 +105,23 @@ export interface IRole extends Document {
       [Permissions.SHARE]?: boolean;
       [Permissions.SHARE_PUBLIC]?: boolean;
     };
-    [PermissionTypes.PROJECTS]?: {
-      [Permissions.SHARE]?: boolean;
-      [Permissions.SHARE_PUBLIC]?: boolean;
-    };
     [PermissionTypes.SCHEDULES]?: {
       [Permissions.USE]?: boolean;
       [Permissions.CREATE]?: boolean;
     };
+    [PermissionTypes.PROJECTS]?: {
+      [Permissions.USE]?: boolean;
+      [Permissions.CREATE]?: boolean;
+      [Permissions.SHARE]?: boolean;
+      [Permissions.SHARE_PUBLIC]?: boolean;
+    };
+    [PermissionTypes.AGENT_EVENTS]?: {
+      [Permissions.USE]?: boolean;
+      [Permissions.CREATE]?: boolean;
+    };
   };
+  /** One-time role migrations already applied, so a start never repeats one. */
+  migrations?: string[];
   tenantId?: string;
 }
 

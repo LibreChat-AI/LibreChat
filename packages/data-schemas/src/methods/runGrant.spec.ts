@@ -12,10 +12,9 @@ let storage: ScheduleMCPConsentStorage;
 let identity: ScheduledMCPIdentity;
 const owner = new mongoose.Types.ObjectId();
 
-function enrollment(
-  revision = 'grant-1',
-  overrides: Partial<ScheduledMCPEnrollment> = {},
-): ScheduledMCPEnrollment {
+type LegacyGrant = Extract<ScheduledMCPEnrollment, { version: 1 }>;
+
+function enrollment(revision = 'grant-1', overrides: Partial<LegacyGrant> = {}): LegacyGrant {
   return {
     version: 1,
     revision,
@@ -235,7 +234,7 @@ it('never overwrites revocation racing an activation edit or carries consent acr
 
 const confirm = (
   expectedRevision: string | null = null,
-  grant = enrollment(),
+  grant: ScheduledMCPEnrollment = enrollment(),
   basis?: ScheduledMCPEnrollment | null,
 ) =>
   storage.confirmRunGrant({
@@ -372,7 +371,7 @@ it('keeps the other tools the owner allowed on the grant, through revocation too
 
 it('holds a grant that allows other tools and no MCP server, with its own lifetime', async () => {
   const tools = [{ agentId: 'root', tools: ['web_search'] }];
-  const grant = (revision: string, lifetime: Partial<ScheduledMCPEnrollment> = {}) => ({
+  const grant = (revision: string, lifetime: Partial<LegacyGrant> = {}) => ({
     ...enrollment(revision, { tools, ...lifetime }),
     consents: [],
   });
@@ -391,6 +390,32 @@ it('holds a grant that allows other tools and no MCP server, with its own lifeti
   const revoked = (await storage.readRunGrant(identity))?.enrollment;
   expect(revoked?.revokedAtMs).toEqual(expect.any(Number));
   expect(revoked?.tools).toEqual(tools);
+});
+
+it('keeps the workspace grant version and digest through storage and revocation', async () => {
+  const roots = [
+    { environmentId: 'worker', workspaceId: 'root', additionalWorkspaceIds: ['other'] },
+  ];
+  await mongoose.models.Schedule.updateOne(
+    { id: identity.scheduleId },
+    { $set: { codeWorkspaces: roots } },
+  );
+  const scoped = { ...enrollment(), version: 2 as const, workspaceDigest: 'a'.repeat(64) };
+  expect(await confirm(null, scoped)).toBe(true);
+  expect(await storage.readRunGrant(identity)).toMatchObject({
+    compatible: true,
+    codeWorkspaces: roots,
+    enrollment: scoped,
+  });
+  expect(await admit()).toBe(true);
+  expect(await storage.revokeRunGrant(identity, scoped.revision)).toBe(true);
+  expect(await storage.readRunGrant(identity)).toMatchObject({
+    enrollment: {
+      version: 2,
+      workspaceDigest: scoped.workspaceDigest,
+      revokedAtMs: expect.any(Number),
+    },
+  });
 });
 
 it('uses only classic update operators for confirmation, revocation and admission', async () => {

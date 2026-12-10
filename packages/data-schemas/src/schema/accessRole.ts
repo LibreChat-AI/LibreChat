@@ -26,6 +26,7 @@ const accessRoleSchema: Schema<IAccessRole> = new Schema<IAccessRole>(
         'skill',
         'sharedLink',
         'chatProject',
+        'eventConnection',
       ],
       required: true,
       default: 'agent',

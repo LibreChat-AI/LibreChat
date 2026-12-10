@@ -49,7 +49,7 @@ import type {
   TMessage,
   ParentSubagentIndex,
   TConversation,
-  TMessageContentParts,
+  StoredContentPart,
 } from 'librechat-data-provider';
 import type { ChatState, ChatStream, ChatTransport } from '@librechat/chat';
 import type { PartRenderers } from '@librechat/chat/components';
@@ -244,7 +244,6 @@ const messagesHost: MessagesHost = {
   useScreenshotTarget: () => undefined,
   useAutoScroll: () => false,
   useConversationMessages: () => undefined,
-  useAssistant: () => undefined,
   useGetAddedConvo: () => () => null,
   useStreamedAttachments: () => undefined,
   useMessageFeedback: () => () => undefined,
@@ -258,6 +257,7 @@ const messagesHost: MessagesHost = {
   useMaximizeChatSpace: () => false,
   useFlatThread: () => true,
   useHideSelectedAuthor: () => false,
+  useSelectedSender: () => undefined,
   useAgentsMap: () => undefined,
   renderMessageBody: () => null,
   renderWakeup: () => null,
@@ -280,7 +280,7 @@ const renderers: PartRenderers = {
   defaultTool: () => null,
 };
 
-const partsOf = (message: TMessage): TMessageContentParts[] =>
+const partsOf = (message: TMessage): StoredContentPart[] =>
   message.content?.length
     ? message.content
     : [{ type: ContentTypes.TEXT, text: message.text ?? '' }];
@@ -512,7 +512,6 @@ describe('a consumer built on the public entries', () => {
             { type: 'preset', value: 'review', label: 'Review' },
           ]}
           isLoading={false}
-          assistantListMap={{}}
           onSelectMention={onSelectMention}
           onClose={jest.fn()}
         />
@@ -609,7 +608,6 @@ describe('a consumer rendering subagent activity', () => {
   };
   const streamHost: StreamHost = {
     useResumableServices: unused,
-    useLegacyServices: unused,
     useTransport: () => null,
     useQueuedTurnReceipts: unused,
     useActiveJobs: unused,

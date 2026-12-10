@@ -11,11 +11,16 @@ services:
       - rag_api
     image: registry.librechat.ai/librechat-ai/librechat-dev:latest
     restart: always
+    # Shutdown drains provider streams and finalizes runs for up to 60 s before force-exiting;
+    # keep this above that budget (the Compose default is 10 s, which kills runs mid-drain).
+    stop_grace_period: 75s
     user: "${UID}:${GID}"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
       - HOST=0.0.0.0
+      # The API port is published directly. Proxy-only deployments can override this.
+      - TRUST_PROXY=0
       - MONGO_URI=mongodb://mongodb:27017/LibreChat
       - MEILI_HOST=http://meilisearch:7700
       - LIBRECHAT_TEMP_CREDENTIALS_PATH=/app/data/.env.temp

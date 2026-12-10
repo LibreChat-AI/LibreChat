@@ -1,0 +1,249 @@
+import type { Request, RequestHandler, Response } from 'express';
+import type { ScheduleMethods } from '@librechat/data-schemas';
+import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
+import type { ResumeSubscription, ResumeState } from '~/types/stream';
+import type { ServerSentEvent } from '~/types/events';
+import type { FixedPauseTarget } from './reference';
+import type { ServerRequest } from '~/types/http';
+import { TERMINAL_PUBLICATION_RECONNECT_ERROR } from '~/stream/GenerationJobManager';
+import { FIXED_STOP_HEADER, isPrivateScheduleStream } from './private';
+import { bindProtectedTelemetry } from '~/protection/telemetry';
+import { createSseStreamTelemetry } from '~/telemetry/stream';
+import { createFixedPauseReferences } from './reference';
+import { startSseKeepalive } from '~/stream/keepalive';
+import { FIXED_APPROVAL_HEADER } from './resume';
+
+export const FIXED_STREAM_HEADER = 'x-librechat-fixed-stream-token' as const;
+
+function notFound(res: Response): void {
+  res.status(404).json({ code: 'FIXED_STREAM_NOT_FOUND' });
+}
+
+/** A private reference on the ordinary endpoint is a routing error, not a foreground attach. */
+export const rejectFixedStreamReference: RequestHandler = (req, res, next) => {
+  if (
+    req.headers[FIXED_STREAM_HEADER] != null ||
+    req.headers[FIXED_APPROVAL_HEADER] != null ||
+    req.headers[FIXED_STOP_HEADER] != null
+  )
+    return notFound(res);
+  next();
+};
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  if (value != null && typeof value === 'object' && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+}
+
+function textPart(value: unknown): { type: 'text'; text: string } | undefined {
+  const part = record(value);
+  if (part?.type === 'text' && typeof part.text === 'string') {
+    return { type: 'text', text: part.text };
+  }
+}
+
+function textParts(parts: readonly unknown[] | undefined): { type: 'text'; text: string }[] {
+  if (!Array.isArray(parts)) return [];
+  return parts.flatMap((part) => textPart(part) ?? []);
+}
+
+/** Only the user-visible assistant text crosses this boundary. Provider traces, tool data,
+ * prompts, attachments and approval/stream identifiers do not belong in the chat stream. */
+function projectDelta(event: ServerSentEvent): object | undefined {
+  if (!('event' in event) || event.event !== 'on_message_delta') return;
+  const input = record(record(event.data)?.delta)?.content;
+  const content = Array.isArray(input) ? textParts(input) : textPart(input);
+  if (content && (!Array.isArray(content) || content.length > 0)) {
+    return { event: event.event, data: { delta: { content } } };
+  }
+}
+
+function projectFinal(event: ServerSentEvent, conversationId: string): object {
+  const final = 'final' in event ? event : undefined;
+  const response = final?.responseMessage;
+  return {
+    final: true,
+    conversation: { conversationId },
+    ...(final?.reconcile === true && { reconcile: true }),
+    ...(final?.aborted === true && { aborted: true }),
+    ...(response && {
+      responseMessage: {
+        conversationId,
+        content: textParts(response.content),
+        ...(final?.aborted !== true &&
+          typeof response.text === 'string' && { text: response.text }),
+        ...(response.unfinished === true && { unfinished: true }),
+        isCreatedByUser: false,
+      },
+    }),
+  };
+}
+
+function projectSync(state: ResumeState | null, conversationId: string): object {
+  return {
+    conversationId,
+    runSteps: [],
+    aggregatedContent: textParts(state?.aggregatedContent),
+  };
+}
+
+export function createFixedStreamHandler(deps: {
+  getKey: () => string | undefined;
+  canAccess: (target: FixedPauseTarget) => Promise<boolean>;
+  registry: Pick<ScheduleMethods, 'getFixedScheduleJob'>;
+  jobs: Pick<GenerationJobManagerClass, 'getJobStore' | 'subscribeWithResume' | 'markSyncSent'>;
+  loadKeepalive: (req: ServerRequest) => number | Promise<number>;
+  getProtocol: (req: Request, job: { metadata: { generationProtocolVersion?: 1 | 2 } }) => number;
+}): RequestHandler {
+  return async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const request = req as ServerRequest;
+    const reference = req.headers[FIXED_STREAM_HEADER];
+    const { conversationId } = req.params;
+    const user = request.user;
+    const key = deps.getKey();
+    if (
+      typeof reference !== 'string' ||
+      typeof conversationId !== 'string' ||
+      !conversationId ||
+      isPrivateScheduleStream(conversationId) ||
+      !user?.id ||
+      !key
+    ) {
+      return notFound(res);
+    }
+
+    const abort = new AbortController();
+    let subscription: ResumeSubscription | null = null;
+    let active = false;
+    res.once(
+      'close',
+      bindProtectedTelemetry(() => {
+        abort.abort();
+        subscription?.unsubscribe();
+      }),
+    );
+    try {
+      const scope = { userId: user.id, tenantId: user.tenantId, conversationId };
+      const store = deps.jobs.getJobStore();
+      const refs = createFixedPauseReferences({ key, registry: deps.registry, store });
+      const resolved = await refs.resolve('stream', scope, reference);
+      if (abort.signal.aborted) return;
+      if (!resolved || !(await deps.canAccess(resolved.target))) return notFound(res);
+      if (abort.signal.aborted) return;
+
+      const { streamId, createdAt, actionId } = resolved.target.pause;
+      const protocol = deps.getProtocol(req, {
+        metadata: { generationProtocolVersion: resolved.target.generationProtocolVersion },
+      });
+      const sse = createSseStreamTelemetry({
+        req: request,
+        res,
+        streamId: conversationId,
+        isResume: true,
+        route: '/api/agents/chat/fixed/stream/:conversationId',
+      });
+      const write = (event: object, name = 'message', final = false) => {
+        if (!active || res.writableEnded || abort.signal.aborted) return;
+        const frame = `event: ${name}\ndata: ${JSON.stringify(event)}\n\n`;
+        res.write(frame);
+        sse.recordWrite(frame, { final });
+        if ('flush' in res && typeof res.flush === 'function') res.flush();
+      };
+      const sendError = (error: string) => {
+        if (!active || res.writableEnded || abort.signal.aborted) return;
+        sse.recordErrorEventEmitted();
+        if (error === TERMINAL_PUBLICATION_RECONNECT_ERROR) {
+          res.destroy();
+          return;
+        }
+        write(
+          { error: 'Fixed schedule stream ended', generationProtocolVersion: protocol },
+          'error',
+        );
+        res.end();
+      };
+      const attached = await deps.jobs.subscribeWithResume(
+        streamId,
+        (event) => {
+          if ('event' in event && event.event === 'on_pending_action') {
+            const next = record(event.data)?.actionId;
+            if (
+              typeof next === 'string' &&
+              next !== actionId &&
+              active &&
+              !res.writableEnded &&
+              !abort.signal.aborted
+            ) {
+              // A new pause needs its own reference. Do not forward the approval event.
+              sse.recordFinalEventEmitted();
+              write(
+                { final: true, reconcile: true, generationProtocolVersion: protocol },
+                'message',
+                true,
+              );
+              res.end();
+            }
+            return;
+          }
+          const delta = projectDelta(event);
+          if (delta) write(delta);
+        },
+        (event) => {
+          if (!active || res.writableEnded || abort.signal.aborted) return;
+          sse.recordFinalEventEmitted();
+          write(
+            { ...projectFinal(event, conversationId), generationProtocolVersion: protocol },
+            'message',
+            true,
+          );
+          res.end();
+        },
+        sendError,
+        { expectedCreatedAt: createdAt, signal: abort.signal },
+      );
+      subscription = attached.subscription;
+      if (abort.signal.aborted) return;
+      // Normal replay waits for activation. Revalidate the occurrence and pause after
+      // that asynchronous work, before emitting even the initial snapshot.
+      const allowed = subscription && (await deps.canAccess(resolved.target));
+      const current = allowed && (await refs.resolve('stream', scope, reference));
+      if (abort.signal.aborted) return;
+      if (!current) {
+        sse.recordSubscribeFailed();
+        return notFound(res);
+      }
+      res.set({
+        'Content-Encoding': 'identity',
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-store, no-transform',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
+        'x-librechat-generation-protocol': String(protocol),
+      });
+      active = true;
+      res.flushHeaders();
+      sse.recordHeadersFlushed();
+      startSseKeepalive(res, deps.loadKeepalive(request));
+      write({
+        sync: true,
+        resumeState: projectSync(attached.resumeState, conversationId),
+        pendingEvents: attached.pendingEvents.flatMap((event) => projectDelta(event) ?? []),
+      });
+      deps.jobs.markSyncSent(streamId, createdAt);
+      subscription?.activate();
+    } catch {
+      if (abort.signal.aborted || res.writableEnded) return;
+      if (res.headersSent) {
+        res.destroy();
+      } else {
+        res.status(503).json({ code: 'FIXED_STREAM_UNAVAILABLE' });
+      }
+    } finally {
+      if (!active || abort.signal.aborted || res.writableEnded || res.destroyed) {
+        subscription?.unsubscribe();
+      }
+    }
+  };
+}

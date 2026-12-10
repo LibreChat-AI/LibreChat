@@ -1,6 +1,11 @@
 import React, { useState, useMemo, useCallback, useContext, memo } from 'react';
-import { Copy, Check } from 'lucide';
-import { getSpeechText, findMessageById, isUserInitiatedCompaction } from 'librechat-data-provider';
+import { Copy, Check, Trash2 } from 'lucide';
+import {
+  getSpeechText,
+  findMessageById,
+  isUserInitiatedCompaction,
+  isRetiredEndpoint,
+} from 'librechat-data-provider';
 import {
   Button,
   EditIcon,
@@ -12,11 +17,21 @@ import {
 } from '@librechat/client';
 import type { TConversation, TMessage, TFeedback } from 'librechat-data-provider';
 import type { NamedExoticComponent, ReactNode } from 'react';
-import { MessageAudioSlot, MessageUsageSlot, useMessagesHost } from '../../react/messages/host';
+import type { MessageUsageProps } from '../../react/messages/host';
+import {
+  MessageAudioSlot,
+  MessageUsageSlot,
+  PlaygroundEditingContext,
+  useMessagesHost,
+  usePlaygroundGap,
+  isSameUsage,
+} from '../../react/messages/host';
 import useGenerationsByLatest from '../../react/messages/generations';
 import { hasEditablePart } from '../../core/parts/editableParts';
 import { ChatContext } from '../../react/chat/context';
+import ActionButton from './ActionButton';
 import Feedback from './Feedback';
+import Options from './Options';
 import Fork from './Fork';
 
 type THoverButtons = {
@@ -49,10 +64,15 @@ type HoverButtonProps = {
   reveal?: boolean;
   dataTestId?: string;
   disabled?: boolean;
+  disabledReason?: string;
   /** Kept in the row but out of sight and out of reach: no ink, no focus, no click. Where the
    *  toolbar is centered the control also gives up its box, so the rest stay centered. */
   concealed?: boolean;
+  /** The button element, for a dialog that returns focus to it. */
+  buttonRef?: React.Ref<HTMLButtonElement>;
 };
+
+const noCompaction = () => false;
 
 /**
  * Invisible rather than removed where the toolbar starts at the row's edge, so concealing the
@@ -83,21 +103,26 @@ const HoverButton = memo(
     reveal = !isLast,
     dataTestId,
     disabled = false,
+    disabledReason,
     concealed = false,
+    buttonRef,
   }: HoverButtonProps) => {
     return (
       <TooltipAnchor
-        description={title}
+        description={disabledReason ?? title}
         render={
           <Button
+            ref={buttonRef}
             variant={reveal ? 'message-hover-reveal' : 'message-hover'}
             id={id}
             data-testid={dataTestId}
             data-hover-active={isActive || undefined}
             aria-label={title}
+            aria-description={disabledReason}
             aria-hidden={concealed || undefined}
             data-concealed={concealed || undefined}
-            onClick={concealed ? undefined : onClick}
+            aria-disabled={disabledReason ? true : undefined}
+            onClick={concealed || disabledReason ? undefined : onClick}
             disabled={disabled}
             className={concealed ? CONCEALED : undefined}
           >
@@ -111,7 +136,10 @@ const HoverButton = memo(
 
 HoverButton.displayName = 'HoverButton';
 
-type ToolbarIcons = Record<'copy' | 'copied' | 'edit' | 'regenerate' | 'continue', ReactNode>;
+type ToolbarIcons = Record<
+  'copy' | 'copied' | 'edit' | 'regenerate' | 'continue' | 'delete',
+  ReactNode
+>;
 
 let toolbarIcons: ToolbarIcons | undefined;
 
@@ -124,6 +152,7 @@ let toolbarIcons: ToolbarIcons | undefined;
  */
 function getToolbarIcons(): ToolbarIcons {
   toolbarIcons ??= {
+    delete: <MorphIcon icon={Trash2} size="1.125rem" />,
     copy: <MorphIcon icon={Copy} size="1.1875rem" />,
     copied: <MorphIcon icon={Check} size="1.1875rem" />,
     edit: <EditIcon size="19" />,
@@ -135,6 +164,44 @@ function getToolbarIcons(): ToolbarIcons {
 
 /** What the toolbar takes from the pane's chat contract, beside what its row passes it. */
 type ToolbarProps = THoverButtons & { isSubmitting: boolean; readOnly: boolean };
+
+const UsageMenu = memo(function UsageMenu(props: MessageUsageProps) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Options isLast={props.isLast} menuOpen={open} setMenuOpen={setOpen}>
+      <MessageUsageSlot {...props} />
+    </Options>
+  );
+}, isSameUsage);
+
+const AvailableUsageMenu = memo(function AvailableUsageMenu(props: MessageUsageProps) {
+  const { renderMessageUsage } = useMessagesHost();
+  return renderMessageUsage?.({ ...props, children: <UsageMenu {...props} /> }) ?? null;
+}, isSameUsage);
+
+function ForkAvailable({ menu, fallback }: { menu: ReactNode; fallback: ReactNode }) {
+  const fork = useMessagesHost().useForkConversation();
+  return fork ? menu : fallback;
+}
+
+function OptionalMenu({
+  canFork,
+  forkMenu,
+  message,
+  conversationId,
+  isLast,
+}: {
+  canFork: boolean;
+  forkMenu: ReactNode;
+  message: TMessage;
+  conversationId?: string;
+  isLast: boolean;
+}) {
+  const usage = !message.isCreatedByUser && (
+    <AvailableUsageMenu message={message} conversationId={conversationId} isLast={isLast} />
+  );
+  return canFork ? <ForkAvailable menu={forkMenu} fallback={usage} /> : usage;
+}
 
 const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
   index,
@@ -155,9 +222,45 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
 }: ToolbarProps): ReactNode {
   const localize = useLocalize();
   const [isCopied, setIsCopied] = useState(false);
-  const { useGetMessages, useHasPendingTurn } = useMessagesHost();
+  const {
+    useGetMessages,
+    useIsCompactionCovered = noCompaction,
+    useHasPendingTurn,
+    renderDeleteDialog,
+  } = useMessagesHost();
+  const renderPlaygroundGap = usePlaygroundGap();
+  const editingPlayground = useContext(PlaygroundEditingContext);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const triggerRef = React.useRef<HTMLButtonElement | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
   const getMessages = useGetMessages();
   const hasPendingTurn = useHasPendingTurn(conversation?.conversationId ?? '');
+
+  const retired =
+    isRetiredEndpoint(conversation?.endpoint) ||
+    isRetiredEndpoint(conversation?.endpointType) ||
+    isRetiredEndpoint(message.endpoint);
+
+  const eligible =
+    renderDeleteDialog &&
+    !retired &&
+    !editingPlayground &&
+    !readOnly &&
+    !isSubmitting &&
+    !hasPendingTurn;
+  const covered = useIsCompactionCovered(
+    eligible ? conversation?.conversationId : undefined,
+    message.messageId,
+  );
+
+  React.useEffect(() => {
+    if (
+      confirmDelete &&
+      (editingPlayground || isSubmitting || hasPendingTurn || readOnly || retired || covered)
+    ) {
+      setConfirmDelete(false);
+    }
+  }, [confirmDelete, editingPlayground, isSubmitting, hasPendingTurn, readOnly, retired, covered]);
 
   const endpoint = useMemo(() => {
     if (!conversation) {
@@ -166,17 +269,11 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
     return conversation.endpointType ?? conversation.endpoint;
   }, [conversation]);
 
-  /** Which turn a rerun would replay, resolved for a model turn only. The lookup
-   *  goes through the messages array's memoized id index, so a conversation is
-   *  indexed once for all its rows rather than scanned once per row, and the memo
-   *  is keyed on the parent id: `getMessages` is a cache read, not a subscription,
-   *  and a parent's authorship never changes. Outside the messages view (a search
-   *  row) the thread is unavailable and the answer stays unknown; with the thread
-   *  in hand a parent that does not resolve is absent (an imported reply the
-   *  lineage left at the root) and there is no turn to replay, which `regenerate`
-   *  can only log about once the button is pressed. */
+  /** The cache reader is stable across role corrections. Skip the indexed lookup
+   *  while playground hides generation controls and read the corrected parent on exit.
+   *  Search results can lack a thread, and imported replies can lack a parent. */
   const parentIsUserMessage = useMemo(() => {
-    if (message.isCreatedByUser === true) {
+    if (renderPlaygroundGap || message.isCreatedByUser === true) {
       return undefined;
     }
     const messages = getMessages();
@@ -184,7 +281,7 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
       return undefined;
     }
     return findMessageById(messages, message.parentMessageId)?.isCreatedByUser === true;
-  }, [getMessages, message.isCreatedByUser, message.parentMessageId]);
+  }, [getMessages, message.isCreatedByUser, message.parentMessageId, renderPlaygroundGap]);
 
   /** Resolved only if the row has nothing to replay, because the artifact check
    *  inside parses markdown. */
@@ -242,13 +339,77 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
 
   const { isCreatedByUser, error } = message;
   const isSubagentThreadReadOnly = conversation.subagentThread != null;
+  let deleteReason: string | undefined;
+  if (isSubagentThreadReadOnly || conversation.messageDeletionLocked)
+    deleteReason = localize('com_ui_delete_message_agent_thread');
+  else if (covered) deleteReason = localize('com_ui_delete_message_compacted');
+  const threadReadOnly = isSubagentThreadReadOnly || readOnly || retired;
   const icons = getToolbarIcons();
+  const canFork =
+    !retired &&
+    !isActiveStreamingMessage &&
+    !error &&
+    forkingSupported &&
+    Boolean(conversation.conversationId);
+  const canRate = !isActiveStreamingMessage && !error && !isCreatedByUser && handleFeedback != null;
+  const canDelete =
+    renderDeleteDialog &&
+    !editingPlayground &&
+    conversation.conversationId &&
+    !message.searchResult &&
+    !retired &&
+    (!readOnly || isSubagentThreadReadOnly) &&
+    !isSubmitting &&
+    !hasPendingTurn;
+
+  const menu = (
+    <Options isLast={isLast} triggerRef={triggerRef} menuOpen={menuOpen} setMenuOpen={setMenuOpen}>
+      {canFork && (
+        <Fork
+          messageId={message.messageId}
+          conversationId={conversation.conversationId}
+          forkingSupported={forkingSupported}
+          getLatestMessageId={getLatestMessageId ?? (() => latestMessageId)}
+          isLast={isLast}
+        />
+      )}
+
+      {canRate && (
+        <Feedback handleFeedback={handleFeedback} feedback={message.feedback} isLast={isLast} />
+      )}
+
+      {!isCreatedByUser && (
+        <MessageUsageSlot
+          message={message}
+          conversationId={conversation.conversationId ?? undefined}
+          isLast={isLast}
+        />
+      )}
+      {canDelete && (
+        <ActionButton
+          aria-label={localize('com_ui_delete_message')}
+          aria-description={deleteReason}
+          aria-disabled={deleteReason ? true : undefined}
+          destructive
+          onClick={() => {
+            if (deleteReason) return;
+            setMenuOpen(false);
+            setConfirmDelete(true);
+          }}
+        >
+          {icons.delete}
+        </ActionButton>
+      )}
+    </Options>
+  );
   const speechText = getSpeechText(message);
+  const playground = Boolean(renderPlaygroundGap);
+  const revealOnHover = !isLast && !playground;
 
   return (
     <div className="group visible flex justify-center gap-0.5 self-end focus-within:outline-hidden lg:justify-start">
       {/* Text to Speech */}
-      {!error && !isActiveStreamingMessage && speechText.length > 0 && (
+      {!renderPlaygroundGap && !error && !isActiveStreamingMessage && speechText.length > 0 && (
         <MessageAudioSlot
           index={index}
           isLast={isLast}
@@ -277,38 +438,37 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
           icon={isCopied ? icons.copied : icons.copy}
           isLast={isLast}
           disabled={!canCopy}
-          reveal={!isLast || (isSubmitting && isCreatedByUser)}
+          reveal={playground ? false : !isLast || (isSubmitting && isCreatedByUser)}
           dataTestId={!isCreatedByUser ? 'copy-response-button' : undefined}
         />
       )}
 
       {/* Edit Button */}
-      {!isSubagentThreadReadOnly && isEditableEndpoint && !hideEditButton && (
+      {!threadReadOnly && isEditableEndpoint && !hideEditButton && (
         <HoverButton
           id={`edit-${message.messageId}`}
+          disabledReason={
+            editingPlayground && !isEditing ? localize('com_ui_unsaved_changes') : undefined
+          }
           onClick={onEdit}
           title={localize('com_ui_edit')}
           icon={icons.edit}
           isActive={isEditing}
           isLast={isLast}
+          reveal={revealOnHover}
         />
       )}
 
-      {/* Fork Button: withheld on a failed turn, whose copy would carry the provider's error as an
-          ordinary answer. The error card's "Branch without files" copies up to the turn before. */}
-      {!error && !isActiveStreamingMessage && (
-        <Fork
-          messageId={message.messageId}
-          conversationId={conversation.conversationId}
-          forkingSupported={forkingSupported}
-          getLatestMessageId={getLatestMessageId ?? (() => latestMessageId)}
+      {/* Playground has no overflow menu: the delete action sits in the row, behind the same confirmation. */}
+      {renderPlaygroundGap && canDelete && !deleteReason && (
+        <HoverButton
+          buttonRef={triggerRef}
+          onClick={() => setConfirmDelete(true)}
+          title={localize('com_ui_delete_message')}
+          icon={icons.delete}
           isLast={isLast}
+          reveal={false}
         />
-      )}
-
-      {/* Feedback Buttons */}
-      {!error && !isActiveStreamingMessage && !isCreatedByUser && handleFeedback != null && (
-        <Feedback handleFeedback={handleFeedback} feedback={message.feedback} isLast={isLast} />
       )}
 
       {/* Regenerate Button: mounted for as long as the row has a rerun to offer, and concealed
@@ -316,19 +476,22 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
           starts and ends; unmounting and remounting a button on each of them is a layout of the
           whole thread at exactly the two moments the reader is waiting on. The reply being
           written is the one row that offers nothing at all, so it mounts none. */}
-      {!isSubagentThreadReadOnly && regenerateOffered && !isActiveStreamingMessage && (
-        <HoverButton
-          onClick={regenerate}
-          title={localize('com_ui_regenerate')}
-          icon={icons.regenerate}
-          isLast={isLast}
-          concealed={!regenerateEnabled}
-          dataTestId={isLast ? 'regenerate-generation-button' : undefined}
-        />
-      )}
+      {!renderPlaygroundGap &&
+        !threadReadOnly &&
+        regenerateOffered &&
+        !isActiveStreamingMessage && (
+          <HoverButton
+            onClick={regenerate}
+            title={localize('com_ui_regenerate')}
+            icon={icons.regenerate}
+            isLast={isLast}
+            concealed={!regenerateEnabled}
+            dataTestId={isLast ? 'regenerate-generation-button' : undefined}
+          />
+        )}
 
       {/* Continue Button */}
-      {!isSubagentThreadReadOnly && continueSupported && (
+      {!renderPlaygroundGap && !threadReadOnly && continueSupported && (
         <HoverButton
           onClick={onContinue}
           title={localize('com_ui_continue')}
@@ -337,13 +500,27 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
           dataTestId={isLast ? 'continue-generation-button' : undefined}
         />
       )}
-      {!isCreatedByUser && (
-        <MessageUsageSlot
-          message={message}
-          conversationId={conversation.conversationId ?? undefined}
-          isLast={isLast}
-        />
-      )}
+      {!renderPlaygroundGap &&
+        (canRate || canDelete ? (
+          menu
+        ) : (
+          <OptionalMenu
+            canFork={canFork}
+            forkMenu={menu}
+            message={message}
+            conversationId={conversation.conversationId ?? undefined}
+            isLast={isLast}
+          />
+        ))}
+      {confirmDelete &&
+        canDelete &&
+        !deleteReason &&
+        renderDeleteDialog?.({
+          conversation,
+          messageId: message.messageId,
+          triggerRef,
+          onClose: () => setConfirmDelete(false),
+        })}
     </div>
   );
 });

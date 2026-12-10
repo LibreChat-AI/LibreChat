@@ -406,6 +406,107 @@ describe('Multer Configuration', () => {
       },
     );
 
+    it.each([
+      ['settings.reg', 'application/octet-stream'],
+      ['settings.reg', 'text/x-ms-regedit'],
+      ['settings.reg', ''],
+      ['script.ps1', 'application/octet-stream'],
+    ])('should normalize %s (%s) to text/plain and accept the upload', (originalname, mimetype) => {
+      const { mergeFileConfig } = require('librechat-data-provider');
+      const fileFilter = createFileFilter(mergeFileConfig());
+      const uploadedFile = {
+        ...mockFile,
+        originalname,
+        mimetype,
+      };
+
+      const cb = jest.fn();
+      fileFilter(mockReq, uploadedFile, cb);
+
+      expect(cb).toHaveBeenCalledWith(null, true);
+      expect(uploadedFile.mimetype).toBe('text/plain');
+    });
+
+    it('should reject an unknown extension with application/octet-stream with a 415', () => {
+      const { mergeFileConfig } = require('librechat-data-provider');
+      const fileFilter = createFileFilter(mergeFileConfig());
+      const binaryFile = {
+        ...mockFile,
+        originalname: 'unknown.xyz',
+        mimetype: 'application/octet-stream',
+      };
+
+      const cb = jest.fn();
+      fileFilter(mockReq, binaryFile, cb);
+
+      expect(cb).toHaveBeenCalledTimes(1);
+      const [error, result] = cb.mock.calls[0];
+      expect(result).toBe(false);
+      expect(error).toBeInstanceOf(Error);
+      expect(error.statusCode).toBe(415);
+      expect(binaryFile.mimetype).toBe('application/octet-stream');
+    });
+
+    it.each([
+      ['email.msg', ''],
+      ['email.msg', 'application/octet-stream'],
+      ['email.msg', 'application/x-msg'],
+      ['email.msg', 'application/vnd.ms-outlook'],
+    ])(
+      'should normalize %s (%s) to application/vnd.ms-outlook and reject with 415 by default',
+      (originalname, mimetype) => {
+        const { mergeFileConfig } = require('librechat-data-provider');
+        const fileFilter = createFileFilter(mergeFileConfig());
+        const uploadedFile = {
+          ...mockFile,
+          originalname,
+          mimetype,
+        };
+
+        const cb = jest.fn();
+        fileFilter(mockReq, uploadedFile, cb);
+
+        expect(cb).toHaveBeenCalledTimes(1);
+        const [error, result] = cb.mock.calls[0];
+        expect(result).toBe(false);
+        expect(error).toBeInstanceOf(Error);
+        expect(error.statusCode).toBe(415);
+        expect(uploadedFile.mimetype).toBe('application/vnd.ms-outlook');
+      },
+    );
+
+    it.each([
+      ['email.msg', ''],
+      ['email.msg', 'application/octet-stream'],
+      ['email.msg', 'application/x-msg'],
+      ['email.msg', 'application/vnd.ms-outlook'],
+    ])(
+      'should normalize %s (%s) to application/vnd.ms-outlook and accept when opted in',
+      (originalname, mimetype) => {
+        const { mergeFileConfig } = require('librechat-data-provider');
+        const fileFilter = createFileFilter(
+          mergeFileConfig({
+            endpoints: {
+              default: {
+                supportedMimeTypes: ['^application/vnd\\.ms-outlook$'],
+              },
+            },
+          }),
+        );
+        const uploadedFile = {
+          ...mockFile,
+          originalname,
+          mimetype,
+        };
+
+        const cb = jest.fn();
+        fileFilter(mockReq, uploadedFile, cb);
+
+        expect(cb).toHaveBeenCalledWith(null, true);
+        expect(uploadedFile.mimetype).toBe('application/vnd.ms-outlook');
+      },
+    );
+
     it('should reject an unsupported type with a 415 the client can surface', () => {
       const { mergeFileConfig } = require('librechat-data-provider');
       const fileFilter = createFileFilter(mergeFileConfig());

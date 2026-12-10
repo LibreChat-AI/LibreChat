@@ -50,6 +50,16 @@ function paint(draw: (c: CanvasRenderingContext2D) => void) {
   return rects;
 }
 
+type Rect = ReturnType<typeof paint>[number];
+
+/** The painted rectangles that do not stay inside a w x h box, by key; none means every one does. A
+ * single assertion over them stands in for one per rectangle, which took seconds. The bounds are
+ * written as they must hold, so a NaN coordinate fails them and is reported. */
+const escaping = (rects: Rect[], w: number, h: number, sideways = true) =>
+  rects
+    .filter((r) => !(r.y >= 0 && r.y + r.h <= h && (!sideways || (r.x >= 0 && r.x + r.w <= w))))
+    .map((r) => r.key);
+
 const signature = (face: string, extra: Partial<FaceState> = {}) =>
   paint((c) => drawFace(c, { ...BASE, face, ...extra }))
     .map((r) => r.key)
@@ -65,27 +75,25 @@ describe("Lia's pixel art", () => {
   });
 
   it('keeps every face inside the screen, even when looking around', () => {
+    const outside: string[] = [];
     for (const e of EXPRESSIONS) {
       for (const [dx, dy] of GAZES) {
-        for (const r of paint((c) => drawFace(c, { ...BASE, face: e.key, dx, dy }))) {
-          expect(r.x).toBeGreaterThanOrEqual(0);
-          expect(r.y).toBeGreaterThanOrEqual(0);
-          expect(r.x + r.w).toBeLessThanOrEqual(SCREEN_W);
-          expect(r.y + r.h).toBeLessThanOrEqual(SCREEN_H);
-        }
+        const rects = paint((c) => drawFace(c, { ...BASE, face: e.key, dx, dy }));
+        outside.push(...escaping(rects, SCREEN_W, SCREEN_H));
       }
     }
+    expect(outside).toEqual([]);
   });
 
   it('keeps every face inside the screen while its entrance plays', () => {
+    const outside: string[] = [];
     for (const e of EXPRESSIONS) {
       for (let elapsed = 0; elapsed <= 600; elapsed += 15) {
-        for (const r of paint((c) => drawFace(c, { ...BASE, face: e.key, elapsed }))) {
-          expect(r.y).toBeGreaterThanOrEqual(0);
-          expect(r.y + r.h).toBeLessThanOrEqual(SCREEN_H);
-        }
+        const rects = paint((c) => drawFace(c, { ...BASE, face: e.key, elapsed }));
+        outside.push(...escaping(rects, SCREEN_W, SCREEN_H, false));
       }
     }
+    expect(outside).toEqual([]);
   });
 
   it('closes open eyes when blinking and leaves closed ones alone', () => {
@@ -122,12 +130,7 @@ describe("Lia's pixel art", () => {
         }
       }
     });
-    for (const r of rects) {
-      expect(r.x).toBeGreaterThanOrEqual(0);
-      expect(r.y).toBeGreaterThanOrEqual(0);
-      expect(r.x + r.w).toBeLessThanOrEqual(GRID_W);
-      expect(r.y + r.h).toBeLessThanOrEqual(GRID_H);
-    }
+    expect(escaping(rects, GRID_W, GRID_H)).toEqual([]);
   });
 
   it('draws every built-in screen as its own picture, distinct from the face', () => {

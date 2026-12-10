@@ -6,12 +6,11 @@ import {
   PrincipalType,
   defaultAgentCapabilities,
 } from 'librechat-data-provider';
-
 import type { AppConfig, IConfig } from '@librechat/data-schemas';
 import type { AppConfigServiceDeps } from '~/app/service';
 import type { EndpointsConfigDeps } from './endpoints';
 import type { ServerRequest } from '~/types';
-
+import { resolveToolApprovalPolicy } from '~/agents/hitl/policy';
 import { createEndpointsConfigService } from './endpoints';
 import { createAppConfigService } from '~/app/service';
 
@@ -62,6 +61,80 @@ function fakeReq(overrides: TestRequestOverrides = {}): ServerRequest {
 }
 
 describe('createEndpointsConfigService', () => {
+  it('keeps scoped results identical to the catalog and reuses request config', async () => {
+    const enabled = process.env.ENDPOINTS;
+    process.env.ENDPOINTS = 'openAI,google,agents,azureOpenAI,custom';
+    try {
+      const defaults = { google: { userProvide: true }, openAI: { userProvide: false } };
+      const deps = createMockDeps({
+        loadCustomEndpointsConfig: undefined,
+        loadDefaultEndpointsConfig: async (_config, selected) =>
+          Object.fromEntries(
+            Object.entries(defaults).filter(([key]) => !selected || key === selected),
+          ),
+      });
+      const req = fakeReq({
+        config: appConfig({
+          endpoints: {
+            azureOpenAI: {
+              groupMap: { first: { models: { sample: { reasoningEfforts: ['low'] } } } },
+            },
+            anthropic: { vertexConfig: { enabled: true } },
+            custom: [
+              {
+                name: 'Ollama',
+                apiKey: 'user_provided',
+                baseURL: 'https://example.test',
+                models: { default: ['sample'] },
+              },
+              {
+                name: 'ollama',
+                apiKey: 'placeholder',
+                baseURL: 'user_provided',
+                models: { default: ['sample'] },
+                customParams: { defaultParamsEndpoint: 'google' },
+              },
+              { name: 'Ollama' },
+              {
+                name: 'vertexai',
+                apiKey: 'user_provided',
+                baseURL: 'https://example.test',
+                models: { fetch: true },
+                customParams: { defaultParamsEndpoint: 'google' },
+              },
+            ],
+          },
+        }),
+      });
+      const { getEndpointsConfig } = createEndpointsConfigService(deps);
+      const catalog = (await getEndpointsConfig(req)) ?? {};
+      for (const key of [
+        'openAI',
+        'google',
+        'vertexai',
+        'ollama',
+        'Ollama',
+        'azureOpenAI',
+        'anthropic',
+        'missing',
+      ]) {
+        expect(await getEndpointsConfig(req, key)).toEqual(
+          catalog[key] ? { [key]: catalog[key] } : {},
+        );
+      }
+      expect(catalog.ollama).toMatchObject({
+        userProvide: true,
+        userProvideURL: true,
+        customParams: { defaultParamsEndpoint: 'google' },
+      });
+      expect(catalog.azureOpenAI?.modelReasoningEfforts).toEqual({ sample: ['low'] });
+      expect(deps.getAppConfig).not.toHaveBeenCalled();
+    } finally {
+      if (enabled == null) delete process.env.ENDPOINTS;
+      else process.env.ENDPOINTS = enabled;
+    }
+  });
+
   describe('getEndpointsConfig', () => {
     it('merges default and custom endpoints', async () => {
       const deps = createMockDeps({
@@ -149,22 +222,6 @@ describe('createEndpointsConfigService', () => {
       expect(result?.[EModelEndpoint.azureOpenAI]).not.toHaveProperty('modelReasoningEfforts');
     });
 
-    it('adds azureAssistants when azure has assistants config', async () => {
-      const deps = createMockDeps({
-        getAppConfig: jest.fn().mockResolvedValue(
-          appConfig({
-            endpoints: { [EModelEndpoint.azureOpenAI]: { assistants: true } },
-          }),
-        ),
-      });
-      const { getEndpointsConfig } = createEndpointsConfigService(deps);
-      const result = await getEndpointsConfig(fakeReq());
-
-      expect(result?.[EModelEndpoint.azureAssistants]).toEqual(
-        expect.objectContaining({ userProvide: false }),
-      );
-    });
-
     it('enables anthropic when vertex AI is configured', async () => {
       const deps = createMockDeps({
         getAppConfig: jest.fn().mockResolvedValue(
@@ -179,32 +236,6 @@ describe('createEndpointsConfigService', () => {
       expect(result?.[EModelEndpoint.anthropic]).toEqual(
         expect.objectContaining({ userProvide: false }),
       );
-    });
-
-    it('merges assistants config with version coercion', async () => {
-      const deps = createMockDeps({
-        loadDefaultEndpointsConfig: jest.fn().mockResolvedValue({
-          [EModelEndpoint.assistants]: { userProvide: false, order: 0 },
-        }),
-        getAppConfig: jest.fn().mockResolvedValue(
-          appConfig({
-            endpoints: {
-              [EModelEndpoint.assistants]: {
-                disableBuilder: true,
-                capabilities: [AgentCapabilities.execute_code],
-                version: 2,
-              },
-            },
-          }),
-        ),
-      });
-      const { getEndpointsConfig } = createEndpointsConfigService(deps);
-      const result = await getEndpointsConfig(fakeReq());
-      const assistants = result?.[EModelEndpoint.assistants];
-
-      expect(assistants?.version).toBe('2');
-      expect(assistants?.disableBuilder).toBe(true);
-      expect(assistants?.capabilities).toEqual([AgentCapabilities.execute_code]);
     });
 
     it('merges agents config with allowedProviders', async () => {
@@ -276,6 +307,51 @@ describe('createEndpointsConfigService', () => {
         expect(JSON.stringify(result)).not.toContain('private-slack');
       },
     );
+
+    it('tells the client the server resolves prompt variables only with stableContext', async () => {
+      const getConfig = async (promptCache?: { stableContext: boolean }) => {
+        const deps = createMockDeps({
+          loadDefaultEndpointsConfig: jest.fn().mockResolvedValue({
+            [EModelEndpoint.agents]: { userProvide: false, order: 0 },
+          }),
+          getAppConfig: jest
+            .fn()
+            .mockResolvedValue(
+              appConfig({ endpoints: { [EModelEndpoint.agents]: { promptCache } } }),
+            ),
+        });
+        const result = await createEndpointsConfigService(deps).getEndpointsConfig(fakeReq());
+        return result?.[EModelEndpoint.agents];
+      };
+
+      expect((await getConfig({ stableContext: true }))?.stableContext).toBe(true);
+      expect(await getConfig({ stableContext: false })).not.toHaveProperty('stableContext');
+    });
+
+    it('projects only the enabled Discord switch for Settings', async () => {
+      const deps = createMockDeps({
+        loadDefaultEndpointsConfig: jest
+          .fn()
+          .mockResolvedValue({ [EModelEndpoint.agents]: { userProvide: false } }),
+        getAppConfig: jest.fn().mockResolvedValue(
+          appConfig({
+            endpoints: {
+              [EModelEndpoint.agents]: {
+                channels: {
+                  enabled: true,
+                  discord: { enabled: true, personalLookupConcurrency: 8 },
+                },
+              },
+            },
+          }),
+        ),
+      });
+      const result = await createEndpointsConfigService(deps).getEndpointsConfig(fakeReq());
+      expect(result?.[EModelEndpoint.agents]).toMatchObject({
+        channels: { enabled: true, discord: { enabled: true } },
+      });
+      expect(JSON.stringify(result)).not.toContain('personalLookupConcurrency');
+    });
 
     it.each([true, false])(
       'exposes file sharing policy to the agent builder when enabled=%s',
@@ -414,6 +490,63 @@ describe('createEndpointsConfigService', () => {
         ],
       });
     });
+
+    it.each([undefined, false, true])(
+      'public approval metadata preserves attached runtime wiring with endpoint enabled=%s',
+      async (enabled) => {
+        const toolApproval = enabled == null ? undefined : { enabled };
+        const deps = createMockDeps({
+          loadDefaultEndpointsConfig: jest.fn().mockResolvedValue({
+            [EModelEndpoint.agents]: { userProvide: false, order: 0 },
+          }),
+          getAppConfig: jest.fn().mockResolvedValue(
+            appConfig({
+              endpoints: {
+                [EModelEndpoint.agents]: {
+                  toolApproval,
+                  capabilities: [
+                    AgentCapabilities.execute_code,
+                    AgentCapabilities.stateful_code_sessions,
+                  ],
+                  statefulCodeSessions: {
+                    allowedEnvironments: ['user'],
+                    environments: [
+                      {
+                        id: 'attached',
+                        name: 'Machine',
+                        type: 'attached',
+                        default: true,
+                        owner: 'principal',
+                        baseURL: 'https://internal-code.example.com',
+                      },
+                    ],
+                  },
+                },
+              },
+            }),
+          ),
+        });
+        const result = await createEndpointsConfigService(deps).getEndpointsConfig(fakeReq());
+        const wire: typeof result = JSON.parse(JSON.stringify(result));
+        expect(wire?.[EModelEndpoint.agents]).toMatchObject({
+          toolApproval: { enabled: enabled === true },
+          statefulCodeSessions: {
+            approvalsEnabled: enabled !== false,
+            environments: [{ id: 'attached', type: 'attached', default: true }],
+          },
+        });
+        expect(
+          wire?.[EModelEndpoint.agents]?.statefulCodeSessions?.environments?.[0],
+        ).not.toHaveProperty('baseURL');
+        expect(
+          wire?.[EModelEndpoint.agents]?.statefulCodeSessions?.environments?.[0],
+        ).not.toHaveProperty('owner');
+        expect(result?.[EModelEndpoint.agents]?.statefulCodeSessions?.approvalsEnabled).toBe(
+          resolveToolApprovalPolicy({ endpoint: toolApproval, attachedCodeEnvironment: true })
+            ?.enabled,
+        );
+      },
+    );
 
     it('does not expose a pairing-only control plane as an execution environment', async () => {
       const deps = createMockDeps({

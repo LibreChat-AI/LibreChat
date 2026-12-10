@@ -1,4 +1,4 @@
-import { Constants, ContentTypes, ApprovalEvents } from 'librechat-data-provider';
+import { Constants, ApprovalEvents } from 'librechat-data-provider';
 import type {
   Agents,
   TPayload,
@@ -9,7 +9,6 @@ import type {
   ChatFinalFrame,
   ChatSyncFrame,
   ChatErrorData,
-  TMessageContentParts,
   UIMessageMetadata,
 } from 'librechat-data-provider';
 import type {
@@ -28,6 +27,7 @@ import type {
 } from './types';
 import { isRetryableNetworkError } from './resumable/start';
 import { SerialJobExecutor } from './executor';
+import { markApproval } from './pending';
 
 /**
  * Where a chat keeps its messages, status and error. AI SDK: `ChatState`. The app backs it with
@@ -355,7 +355,7 @@ const reportListenerError = (error: unknown): void => {
   console.error(error);
 };
 
-const streamingEvents = new Set<ChatEvent['type']>(['created', 'sync', 'step', 'content', 'text']);
+const streamingEvents = new Set<ChatEvent['type']>(['created', 'sync', 'step', 'text']);
 
 const getErrorMessage = (data: ChatErrorData | null | undefined): string | undefined => {
   if (typeof data === 'string') {
@@ -445,21 +445,8 @@ const getStopOutcome = (stop: {
 /** The answer for a stop the server says found no generation, as an already-settled run. */
 const goneStop: ChatStreamAbortResult = { success: false, settled: true, code: 'NO_ACTIVE_RUN' };
 
-const isStreamAbort = (result: ChatAbortResult): result is ChatStreamAbortResult =>
-  result != null && 'success' in result;
-
-/**
- * How a stop's answer says the run had already ended on its own: a settled stream, or an
- * Assistants answer of `null`, which finds no run left and leaves the host to reload what it kept.
- */
-const getSettledAs = (result: ChatAbortResult): ChatStreamAbortResult['terminalStatus'] => {
-  if (result === null) {
-    return 'complete';
-  }
-  return isStreamAbort(result) && result.settled
-    ? (result.terminalStatus ?? 'complete')
-    : undefined;
-};
+const getSettledAs = (result: ChatAbortResult): ChatStreamAbortResult['terminalStatus'] =>
+  result.settled ? (result.terminalStatus ?? 'complete') : undefined;
 
 /** The longest delay `setTimeout` honors; a longer one fires at once. */
 const MAX_TIMER_DELAY = 2_147_483_647;
@@ -488,11 +475,6 @@ const isExpired = (action: Agents.PendingAction): boolean =>
  * that settled first leaves them to its own terminal frame, and an unsaved one has none to trust.
  */
 const getStopResult = (result: ChatAbortResult, conversationId?: string): ChatStopResult => {
-  if (!isStreamAbort(result)) {
-    /** An Assistants run's answer carries the conversation, which a first turn's server created. */
-    const created = result?.conversation?.conversationId ?? undefined;
-    return { status: 'stopped', ...(created != null && { conversationId: created }) };
-  }
   const ended = !result.settled && !result.persistenceFailed;
   return {
     status: 'stopped',
@@ -545,8 +527,6 @@ const getFrameIdentity = (event: ChatEvent): FrameIdentity => {
       return { conversationId: event.data.conversationId };
     case 'title':
       return { conversationId: event.data.data?.conversationId };
-    case 'content':
-      return { conversationId: event.data.conversationId, responseMessageId: event.data.messageId };
     case 'text':
       return { responseMessageId: event.data.messageId };
     case 'attachment':
@@ -633,81 +613,6 @@ const createEventContext = (
   },
   write,
 });
-
-/** A tool call that may hold a subagent's own tool calls, where a paused tool can live. */
-type NestedToolCall = Agents.ToolCall & { subagent_content?: TMessageContentParts[] };
-
-/**
- * Writes `decision` onto the tool calls of `actionId` with the given id in `parts`, descending into
- * subagent calls the way the pause was tagged. Returns the new parts, or nothing when none matched.
- */
-const markApprovalIn = (
-  parts: TMessageContentParts[],
-  actionId: string,
-  toolCallId: string,
-  decision: Agents.ToolApprovalResolution,
-): TMessageContentParts[] | undefined => {
-  let next: TMessageContentParts[] | undefined;
-  parts.forEach((part, index) => {
-    if (part?.type !== ContentTypes.TOOL_CALL) {
-      return;
-    }
-    const toolCall = part.tool_call as NestedToolCall | undefined;
-    if (!toolCall) {
-      return;
-    }
-    let marked = toolCall;
-    const nested = Array.isArray(toolCall.subagent_content)
-      ? markApprovalIn(toolCall.subagent_content, actionId, toolCallId, decision)
-      : undefined;
-    if (nested) {
-      marked = { ...marked, subagent_content: nested };
-    }
-    if (
-      'approval' in toolCall &&
-      toolCall.id === toolCallId &&
-      toolCall.approval?.actionId === actionId
-    ) {
-      const approval = {
-        ...toolCall.approval,
-        decision: decision.decision,
-        reason: decision.reason,
-      };
-      if (decision.reason === undefined) {
-        /** A changed decision shows only its own reason. */
-        delete approval.reason;
-      }
-      marked = { ...marked, approval };
-    }
-    if (marked === toolCall) {
-      return;
-    }
-    next ??= [...parts];
-    next[index] = { ...part, tool_call: marked } as TMessageContentParts;
-  });
-  return next;
-};
-
-/** Writes `decision` onto every tool call of `actionId` with the given id. */
-const markApproval = (
-  messages: TMessage[],
-  actionId: string,
-  toolCallId: string,
-  decision: Agents.ToolApprovalResolution,
-): TMessage[] | undefined => {
-  let changed = false;
-  const next = messages.map((message) => {
-    const content = message.content
-      ? markApprovalIn(message.content, actionId, toolCallId, decision)
-      : undefined;
-    if (!content) {
-      return message;
-    }
-    changed = true;
-    return { ...message, content };
-  });
-  return changed ? next : undefined;
-};
 
 /**
  * Where a removed row goes back: after the nearest earlier row of `before` still listed, else
@@ -1254,7 +1159,6 @@ export class Chat {
         active.stream?.generationCreatedAt ??
         this.generationCreatedAt ??
         active.inheritedGeneration,
-      abortKey: streamId == null ? this.abortKey(generation) : undefined,
     };
     if (!this.isAddressable(target)) {
       return unaddressable;
@@ -1294,11 +1198,10 @@ export class Chat {
       }
       this.adoptStopAnswer(generation, result, since);
       generation.settledAs = getSettledAs(result);
-      if (!generation.settledAs && isStreamAbort(result) && result.persistenceFailed) {
+      if (!generation.settledAs && result.persistenceFailed) {
         generation.persistenceFailed = true;
       }
-      generation.stopFramed =
-        isStreamAbort(result) && !generation.settledAs && !generation.persistenceFailed;
+      generation.stopFramed = !generation.settledAs && !generation.persistenceFailed;
       return result;
     });
     generation.stopping = answer;
@@ -1323,26 +1226,12 @@ export class Chat {
       /** The request moved on to another generation while the stop was in flight; that one runs on. */
       return getStopResult(result, generation.stoppedConversationId);
     }
-    if (result && 'runMessages' in result) {
-      await this.mergeRunMessages(result.runMessages, () => this.active === active && owns());
-      if (!owns()) {
-        /** The reattachment opened another generation while the merge waited its turn. */
-        return getStopResult(result, generation.stoppedConversationId);
-      }
-      active.controller.abort();
-      active.stream?.close();
-    } else if (result === null || result === goneStop || generation.settledAs) {
-      /**
-       * No run was left to stop, or it had already ended on its own: the answer is the end, so the
-       * attachment closes rather than waiting on a terminal frame that may never arrive.
-       */
+    if (result === goneStop || generation.settledAs) {
+      /** A settled stop has no terminal frame left to deliver. */
       active.controller.abort();
       active.stream?.close();
     } else if (!active.stream && !generation.persistenceFailed) {
-      /**
-       * Still reattaching: nothing will report the end, so the stop ends the request here. An
-       * unsaved stop stays attached for the reconcile frame that reports it.
-       */
+      /** No stream is attached yet to report the end. */
       active.controller.abort();
     }
     await active.finished;
@@ -1402,7 +1291,6 @@ export class Chat {
       endpoint,
       streamId,
       generationCreatedAt,
-      abortKey: streamId == null ? this.abortKey(active.generation) : undefined,
     };
     if (!this.isAddressable(target)) {
       /** Nothing names it; the stop already reported it unaddressable to the caller. */
@@ -1437,17 +1325,10 @@ export class Chat {
     result: ChatAbortResult,
     since: ActiveRequest | undefined,
   ): void {
-    if (isStreamAbort(result)) {
-      generation.stoppedConversationId = this.stoppedConversationId(generation, result);
+    generation.stoppedConversationId = this.stoppedConversationId(generation, result);
+    if (!this.startsAfter(since)) {
+      this.learnConversation(generation.stoppedConversationId);
     }
-    if (this.startsAfter(since)) {
-      return;
-    }
-    this.learnConversation(
-      isStreamAbort(result)
-        ? generation.stoppedConversationId
-        : result?.conversation?.conversationId,
-    );
   }
 
   /** The newest start still lost, other than `except`, whose failure the chat keeps reporting. */
@@ -1517,21 +1398,6 @@ export class Chat {
   }
 
   /**
-   * An Assistants run's stream ends without a final frame; the stop's answer carries it as the
-   * conversation's stored messages, so they replace the list and rows the run deleted go with it.
-   * `owns` is checked when the write runs, so a turn that took over while it queued keeps its list.
-   */
-  private mergeRunMessages(runMessages: TMessage[], owns: () => boolean): Promise<void> {
-    return this.executor.run(() => {
-      if (!owns() || runMessages.length === 0) {
-        return;
-      }
-      const local = new Map(this.messages.map((message) => [message.messageId, message]));
-      this.write(runMessages.map((message) => ({ ...local.get(message.messageId), ...message })));
-    });
-  }
-
-  /**
    * The conversation a stop that named its stream ended. The answer names only the stream, so the
    * generation's known conversation wins; a first turn no frame named yet falls back to that
    * stream id, which a resumable server keys by the conversation it created. A run that settled
@@ -1549,23 +1415,9 @@ export class Chat {
     return known !== Constants.NEW_CONVO ? known : stream;
   }
 
-  /** `conversationId:responseMessageId` of a run with no resumable stream (Assistants). */
-  private abortKey(generation: Generation): string | undefined {
-    const conversationId = generation.conversationId ?? this.conversationId;
-    if (conversationId === Constants.NEW_CONVO) {
-      /** Before its sync frame, a turn under `new` has no id the server knows it by. */
-      return undefined;
-    }
-    return generation.responseId ? `${conversationId}:${generation.responseId}` : undefined;
-  }
-
-  /** Whether a stop can name the generation: by its stream, its run key, or a created chat. */
+  /** Whether a stop can name the generation. */
   private isAddressable(target: Omit<ChatAbortRequest, 'chatId'>): boolean {
-    return (
-      target.streamId != null ||
-      target.abortKey != null ||
-      this.conversationId !== Constants.NEW_CONVO
-    );
+    return target.streamId != null || this.conversationId !== Constants.NEW_CONVO;
   }
 
   /**
@@ -1588,7 +1440,7 @@ export class Chat {
         }),
       this.lifetime.signal,
     );
-    if (result && 'success' in result && !result.success && !result.settled) {
+    if (!result.success && !result.settled) {
       throw new Error(result.error ?? 'The server refused the stop');
     }
     return result;
@@ -1614,13 +1466,6 @@ export class Chat {
     if (!owns()) {
       return getStopResult(result, generation.stoppedConversationId);
     }
-    if (result && 'runMessages' in result) {
-      await this.mergeRunMessages(result.runMessages, owns);
-      if (!owns()) {
-        /** A newer generation took over while the merge waited its turn. */
-        return getStopResult(result, generation.stoppedConversationId);
-      }
-    }
     const failed = this.detached?.error ?? detached.error;
     this.detached = undefined;
     this.action = undefined;
@@ -1643,8 +1488,8 @@ export class Chat {
    */
   private publishUnframedStop(result: ChatAbortResult, generation: Generation): boolean {
     const settledAs = getSettledAs(result);
-    const persistenceFailed = isStreamAbort(result) && result.persistenceFailed;
-    const stopFramed = isStreamAbort(result) && !settledAs && !persistenceFailed;
+    const persistenceFailed = result.persistenceFailed;
+    const stopFramed = !settledAs && !persistenceFailed;
     if (!settledAs && !persistenceFailed && !stopFramed) {
       return false;
     }
@@ -1955,7 +1800,7 @@ export class Chat {
     };
     this.decisions.set(response.id, decision);
     await this.executor.run(() => {
-      const next = markApproval(this.messages, action.actionId, response.id, decision);
+      const next = markApproval(this.messages, action.actionId, [decision]);
       if (next) {
         this.write(next);
       }
@@ -1965,6 +1810,27 @@ export class Chat {
     }
     const decisions = ids.map((id) => this.decisions.get(id) as Agents.ToolApprovalResolution);
     await this.resume(action, { decisions });
+  }
+
+  /** Submits a complete approval batch without resolving its cards before acknowledgement. */
+  async submitToolApprovals(
+    actionId: string,
+    decisions: Agents.ToolApprovalResolution[],
+  ): Promise<void> {
+    const action = this.action;
+    if (action?.actionId !== actionId || action.payload.type !== 'tool_approval') {
+      throw new Error('Tool approval is no longer pending');
+    }
+    this.assertNotResuming(action);
+    const ids = new Set(action.payload.action_requests.map((request) => request.tool_call_id));
+    if (
+      decisions.length !== ids.size ||
+      decisions.some(({ tool_call_id }) => !ids.delete(tool_call_id))
+    ) {
+      throw new Error('Tool approval decisions do not match the pending action');
+    }
+    await this.resume(action, { decisions });
+    await this.setMessages((messages) => markApproval(messages, actionId, decisions) ?? messages);
   }
 
   /**
@@ -2145,9 +2011,8 @@ export class Chat {
         /** Only protocol v2 vouches for a settled start, which completes the turn without a stream. */
         throw new Error('The server answered with a settled start it did not negotiate');
       }
-      if (result.status !== 'stream') {
-        this.learnConversation(result.conversationId);
-      }
+      this.learnConversation(result.conversationId);
+      active.generation.conversationId ??= result.conversationId;
       /**
        * The server took the start, so it owns or superseded a generation whose stream dropped.
        * Until then that generation stays the stop target, in case the start fails.
@@ -2513,7 +2378,6 @@ export class Chat {
               active.stream?.generationCreatedAt ??
               this.generationCreatedAt ??
               active.inheritedGeneration,
-            abortKey: streamId == null ? this.abortKey(active.generation) : undefined,
           },
           generation: active.generation,
         };

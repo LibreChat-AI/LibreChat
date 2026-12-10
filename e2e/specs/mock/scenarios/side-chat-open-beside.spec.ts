@@ -224,8 +224,8 @@ test('an unread conversation opened beside the chat is caught up with @scenario:
   await expect(link).toHaveAccessibleName(/Unread/);
 
   /** Reading it beside the chat is reading it: the reply is acknowledged and the dot goes. */
-  await row.hover();
-  await row.getByRole('button', { name: 'Conversation Menu Options' }).click();
+  await row.click({ button: 'right' });
+  await expect(page.getByRole('menu')).toBeVisible();
   const [seen] = await Promise.all([
     page.waitForRequest((request) => isSeenReport(request, besideId), { timeout: 30_000 }),
     page.getByRole('menuitem', { name: 'Open beside chat' }).click(),

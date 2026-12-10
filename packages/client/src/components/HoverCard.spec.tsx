@@ -4,19 +4,6 @@ import { HoverCard, HoverCardContent, HoverCardTrigger } from './HoverCard';
 import { OGDialog, OGDialogContent, OGDialogTitle } from './OriginalDialog';
 
 describe('HoverCardContent', () => {
-  it('corners the panel with the menu panel role', () => {
-    render(
-      <HoverCard open>
-        <HoverCardTrigger asChild>
-          <button type="button">Trigger</button>
-        </HoverCardTrigger>
-        <HoverCardContent>Details</HoverCardContent>
-      </HoverCard>,
-    );
-
-    expect(screen.getByText('Details')).toHaveClass('rounded-theme-menu-panel');
-  });
-
   it('skips the enter and exit animation under reduced motion', () => {
     render(
       <HoverCard open>

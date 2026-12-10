@@ -1,20 +1,20 @@
-import type { ContentTypes, TMessageContentParts, TAttachment } from 'librechat-data-provider';
+import type { ContentTypes, StoredContentPart, TAttachment } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 
 /** A content part of one type. */
 export type ContentPart<T extends ContentTypes = ContentTypes> = Extract<
-  TMessageContentParts,
+  StoredContentPart,
   { type: T }
 >;
 
 type ToolCallPart = ContentPart<ContentTypes.TOOL_CALL>;
 type ToolCallValue = ToolCallPart[ContentTypes.TOOL_CALL];
 
-/** A tool call an agent made, as opposed to the Assistants code, retrieval and function shapes. */
+/** A tool call an agent made, as opposed to historical code, retrieval and function shapes. */
 export type AgentToolCall = Extract<ToolCallValue, { args?: unknown }>;
 
 /** What a part renderer receives. */
-export type PartRenderProps<P extends TMessageContentParts = TMessageContentParts> = {
+export type PartRenderProps<P extends StoredContentPart = StoredContentPart> = {
   part: P;
   /** The part's position in its message, from the message context. */
   partIndex: number | undefined;
@@ -28,7 +28,7 @@ export type PartRenderProps<P extends TMessageContentParts = TMessageContentPart
 };
 
 /** Draws one part; `null` draws nothing. */
-export type PartRenderer<P extends TMessageContentParts = TMessageContentParts> = (
+export type PartRenderer<P extends StoredContentPart = StoredContentPart> = (
   props: PartRenderProps<P>,
 ) => ReactNode;
 
@@ -50,7 +50,7 @@ export type ToolRenderer = (props: ToolRenderProps) => ReactNode;
 export type PartRenderers = {
   /** Claims a part before it is routed by type, or returns `undefined` to let it through. */
   claim?: PartRenderer;
-  /** Parts by content type. A tool call reaches its entry only in the Assistants shapes. */
+  /** Parts by content type. A tool call reaches its entry only in historical tool shapes. */
   parts: { [T in ContentTypes]?: PartRenderer<ContentPart<T>> };
   /** Agent tool calls by tool name. */
   tools: Record<string, ToolRenderer>;
@@ -63,7 +63,7 @@ export type PartRenderers = {
 };
 
 export type PartProps = Omit<PartRenderProps, 'part' | 'partIndex'> & {
-  part?: TMessageContentParts;
+  part?: StoredContentPart;
   /** How to draw each kind of part. Without it, the package's own cards: `partRenderers()`. */
   renderers?: PartRenderers;
 };

@@ -25,65 +25,15 @@ const {
   StepTypes,
   Constants,
   AuthTypeEnum,
-  actionDelimiter,
-  isImageVisionTool,
   actionDomainSeparator,
 } = require('librechat-data-provider');
-const {
-  findToken,
-  updateToken,
-  createToken,
-  getActions,
-  deleteActions,
-  deleteAssistant,
-} = require('~/models');
+const { findToken, updateToken, createToken, getActions } = require('~/models');
 const { getActionFlowStateManager } = require('~/config');
 const { getLogStores } = require('~/cache');
 
 const JWT_SECRET = process.env.JWT_SECRET;
-const toolNameRegex = /^[a-zA-Z0-9_-]+$/;
 const protocolRegex = /^https?:\/\//;
 const replaceSeparatorRegex = new RegExp(actionDomainSeparator, 'g');
-
-/**
- * Validates tool name against regex pattern and updates if necessary.
- * @param {object} params - The parameters for the function.
- * @param {object} params.req - Express Request.
- * @param {FunctionTool} params.tool - The tool object.
- * @param {string} params.assistant_id - The assistant ID
- * @returns {object|null} - Updated tool object or null if invalid and not an action.
- */
-const validateAndUpdateTool = async ({ req, tool, assistant_id }) => {
-  let actions;
-  if (isImageVisionTool(tool)) {
-    return null;
-  }
-  if (!toolNameRegex.test(tool.function.name)) {
-    const [functionName, domain] = tool.function.name.split(actionDelimiter);
-    actions = await getActions({ assistantId: assistant_id, user: req.user.id }, true);
-    const matchingActions = actions.filter((action) => {
-      const metadata = action.metadata;
-      if (!metadata) {
-        return false;
-      }
-      const strippedMetaDomain = stripProtocol(metadata.domain);
-      return strippedMetaDomain === domain || metadata.domain === domain;
-    });
-    const action = matchingActions[0];
-    if (!action) {
-      return null;
-    }
-
-    const parsedDomain = await domainParser(domain, true);
-
-    if (!parsedDomain) {
-      return null;
-    }
-
-    tool.function.name = `${functionName}${actionDelimiter}${parsedDomain}`;
-  }
-  return tool;
-};
 
 /** @param {string} domain */
 function stripProtocol(domain) {
@@ -184,6 +134,8 @@ async function loadActionSets(query) {
  * @param {boolean} [params.unattended] - Nobody can follow a sign-in prompt for this run; refuse to ask for one.
  * @param {boolean} [params.useSSRFProtection] - When true, uses SSRF-safe HTTP agents that validate resolved IPs at connect time.
  * @param {string[] | null} [params.allowedAddresses] - Optional admin exemption list of host:port pairs that bypass the SSRF private-IP block.
+ * @param {string[] | null} [params.allowedDomains] - `actions.allowedDomains`; the OAuth endpoints must match it when it is set.
+ * @param {number} [params.maxResponseBytes] - Maximum decoded Action response size.
  * @param {number} [params.timeoutMs] - Milliseconds before an action HTTP call is abandoned.
  * @returns { Promise<typeof tool | { _call: (toolInput: Object | string) => unknown}> } An object with `_call` method to execute the tool input.
  */
@@ -201,6 +153,8 @@ async function createActionTool({
   unattended,
   useSSRFProtection = false,
   allowedAddresses,
+  allowedDomains,
+  maxResponseBytes,
   timeoutMs,
 }) {
   const ssrfAgents = useSSRFProtection ? createSSRFSafeAgents(allowedAddresses) : undefined;
@@ -215,7 +169,7 @@ async function createActionTool({
       if (metadata.auth && metadata.auth.type !== AuthTypeEnum.None) {
         try {
           if (metadata.auth.type === AuthTypeEnum.OAuth && metadata.auth.authorization_url) {
-            await validateActionOAuthMetadata(metadata.auth, allowedAddresses);
+            await validateActionOAuthMetadata(metadata.auth, allowedAddresses, allowedDomains);
 
             const action_id = action.action_id;
             const identifier = `${userId}:${action.action_id}`;
@@ -294,6 +248,7 @@ async function createActionTool({
                     redirect_uri: redirectUri,
                     token_exchange_method: metadata.auth.token_exchange_method,
                     allowedAddresses,
+                    allowedDomains,
                     timeout: timeoutMs,
                     /** Encrypted values */
                     encrypted_oauth_client_id: encrypted.oauth_client_id,
@@ -366,6 +321,7 @@ async function createActionTool({
                       token_exchange_method: metadata.auth.token_exchange_method,
                       encrypted_oauth_client_secret: encrypted.oauth_client_secret,
                       allowedAddresses,
+                      allowedDomains,
                       timeout: timeoutMs,
                     },
                     {
@@ -425,6 +381,7 @@ async function createActionTool({
       }
 
       const response = await preparedExecutor.execute({
+        maxResponseBytes,
         ...ssrfAgents,
         timeout: timeoutMs,
         signal: config?.signal,
@@ -522,26 +479,7 @@ async function decryptMetadata(metadata) {
   return decryptedMetadata;
 }
 
-/**
- * Deletes an action and its corresponding assistant.
- * @param {Object} params - The parameters for the function.
- * @param {OpenAIClient} params.req - The Express Request object.
- * @param {string} params.assistant_id - The ID of the assistant.
- */
-const deleteAssistantActions = async ({ req, assistant_id }) => {
-  try {
-    await deleteActions({ assistantId: assistant_id, user: req.user.id });
-    await deleteAssistant({ assistantId: assistant_id, user: req.user.id });
-  } catch (error) {
-    const message = 'Trouble deleting Assistant Actions for Assistant ID: ' + assistant_id;
-    logger.error(message, error);
-    throw new Error(message);
-  }
-};
-
 module.exports = {
-  deleteAssistantActions,
-  validateAndUpdateTool,
   legacyDomainEncode,
   createActionTool,
   encryptMetadata,

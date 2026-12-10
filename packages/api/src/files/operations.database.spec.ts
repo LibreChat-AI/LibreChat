@@ -1,14 +1,17 @@
 import os from 'node:os';
 import path from 'node:path';
 import mongoose from 'mongoose';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { FileContext, FileSources } from 'librechat-data-provider';
 import { createMethods, createModels } from '@librechat/data-schemas';
+import { mkdtemp, writeFile, readFile, mkdir, rm } from 'node:fs/promises';
 import type { CodeFileCommitData, FileProvisionCommit, IMongoFile } from '@librechat/data-schemas';
 import type { AxiosInstance } from 'axios';
 import { createFileProvisionRecovery, withFileProvisioning, withFileDeletion } from './operations';
+import { createDeleteFileWithSecondaryStorage } from './storage';
+import { createLocalFileDeleter } from '~/storage/local';
 import { createVectorFileUploader } from './rag/upload';
+import { finalizeFileDeletion } from './finalize';
 
 let mongo: MongoMemoryServer;
 let directory: string;
@@ -252,6 +255,56 @@ it('never clears a newer deletion token or its pending intent when retrying rele
   const after = await File.findOne({ file_id: file.file_id }).lean();
   expect(after?.storageOperations?.deleting).toBe('foreign');
   expect(after?.storageOperations?.deletionPending).toBe(true);
+});
+
+it('retries archived file metadata without another provider delete after confirmed cleanup', async () => {
+  const filter = { file_id: file.file_id };
+  await File.updateOne(filter, { $set: { source: FileSources.openai } });
+  const removeProvider = jest
+    .fn()
+    .mockResolvedValueOnce(undefined)
+    .mockRejectedValue(new Error('Archived file storage is unavailable'));
+  const deleteFiles = jest
+    .fn(methods.deleteFiles)
+    .mockRejectedValueOnce(new Error('metadata unavailable'));
+  const logger = { warn: jest.fn(), error: jest.fn() };
+
+  async function remove() {
+    const snapshot = await File.findOne(filter).lean();
+    if (snapshot == null) throw new Error('Missing file snapshot');
+    const removeStorage = createDeleteFileWithSecondaryStorage<
+      { user: { id: string } },
+      NonNullable<typeof snapshot>,
+      never
+    >({
+      source: FileSources.openai,
+      deleteFile: removeProvider,
+      getDeleteFile: jest.fn(),
+      clearFileEmbeddings: methods.clearFileEmbeddings,
+      isFileStorageClean: methods.isFileStorageClean,
+      fileStorage: { ...methods, recovery: createFileProvisionRecovery() },
+      logger,
+    });
+    await removeStorage({ user: { id: scope.userId } }, snapshot);
+    return finalizeFileDeletion(
+      {
+        deletedFileIds: [file.file_id],
+        failedFileIds: [],
+        files: [snapshot],
+        userId: scope.userId,
+      },
+      { deleteFiles, removeAgentResourceFilesFromAllAgents: jest.fn(), logger },
+    );
+  }
+
+  await expect(remove()).rejects.toThrow('metadata unavailable');
+  expect((await File.findOne(filter).lean())?.storageOperations).toMatchObject({
+    deletionPending: true,
+    deletionComplete: true,
+  });
+  await expect(remove()).resolves.toEqual({ deletedFileIds: [file.file_id], failedFileIds: [] });
+  expect(removeProvider).toHaveBeenCalledTimes(1);
+  expect(await File.exists(filter)).toBeNull();
 });
 
 it('keeps regenerated output writes fenced until their complete record is committed', async () => {
@@ -532,3 +585,57 @@ it.each(['ETIMEDOUT', 'ECONNRESET', 'ERR_CANCELED'])(
     expect(post).toHaveBeenCalledTimes(1);
   },
 );
+
+it('preserves a shared legacy image when purging one cache-busted file record', async () => {
+  const userId = owner.toString();
+  const filepath = `/images/${userId}/chart.png`;
+  const stored = path.join(directory, filepath);
+  await mkdir(path.dirname(stored), { recursive: true });
+  await writeFile(stored, 'image bytes');
+  const data = {
+    user: owner,
+    filename: 'chart.png',
+    type: 'image/png',
+    bytes: 11,
+    source: 'local',
+  };
+  const first = { file_id: 'first', filepath: filepath + '?v=123#preview' };
+  const second = { file_id: 'second', filepath: filepath + '#latest' };
+  await File.create([
+    { ...data, ...first },
+    { ...data, ...second },
+  ]);
+  const now = new Date();
+  const target = { userId, fileId: first.file_id };
+  await methods.trashFile(target, now, new Date(now.getTime() + 60000));
+  await expect(methods.isTrashedImagePath(userId, [filepath])).resolves.toBe(true);
+  await expect(methods.isTrashedImagePath(userId, [filepath + '.bak'])).resolves.toBe(false);
+  await expect(
+    methods.isTrashedImagePath(new mongoose.Types.ObjectId().toString(), [filepath]),
+  ).resolves.toBe(false);
+  await expect(methods.isTrashedFilePath(userId, [filepath])).resolves.toBe(false);
+  for (const placeholder of ['document_parser', 'vectordb']) {
+    await File.create({ ...data, file_id: placeholder, filepath: placeholder, trashedAt: now });
+    await expect(methods.isTrashedImagePath(userId, [placeholder])).resolves.toBe(false);
+  }
+  await methods.claimTrashedFile(now, target);
+  const remove = createLocalFileDeleter({
+    hasOtherImageReference: methods.hasOtherImageReference,
+    deleteRagFile: jest.fn().mockResolvedValue(true),
+    logger: { warn: jest.fn(), error: jest.fn() },
+  });
+  const req = {
+    user: { id: userId },
+    config: { paths: { publicPath: directory, uploads: directory } },
+  };
+  await remove(req, first);
+  const snapshot = await File.findOne({ user: owner, file_id: first.file_id }).lean().orFail();
+  await expect(
+    methods.deleteFiles([first.file_id], undefined, { userId, files: [snapshot] }),
+  ).resolves.toMatchObject({ deletedFileIds: [first.file_id] });
+  await expect(methods.isTrashedImagePath(userId, [filepath])).resolves.toBe(false);
+  await expect(readFile(stored, 'utf8')).resolves.toBe('image bytes');
+  expect(await File.exists({ user: owner, file_id: second.file_id })).toBeTruthy();
+  await remove(req, second);
+  await expect(readFile(stored)).rejects.toMatchObject({ code: 'ENOENT' });
+});

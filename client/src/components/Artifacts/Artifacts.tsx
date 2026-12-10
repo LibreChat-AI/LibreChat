@@ -18,6 +18,13 @@ import {
 import type { SandpackPreviewRef } from '@codesandbox/sandpack-react';
 import type { CSSProperties } from 'react';
 import type { ProcessedMermaidSvg } from '~/utils/diagram/export';
+import useSheetGesture, {
+  CLOSE_DURATION_MS,
+  DEFAULT_SHEET_HEIGHT,
+  MAX_SHEET_HEIGHT,
+  MIN_SHEET_HEIGHT,
+  backdropOpacityForHeight,
+} from './useSheetGesture';
 import {
   TOOL_ARTIFACT_TYPES,
   isCodeOnlyArtifact,
@@ -38,9 +45,7 @@ import MermaidExport from './Mermaid/Export';
 import ArtifactTabs from './ArtifactTabs';
 import { cn, logger } from '~/utils';
 import store from '~/store';
-
-const MAX_BLUR_AMOUNT = 32;
-const MAX_BACKDROP_OPACITY = 0.3;
+import './sheet.css';
 
 export default function Artifacts() {
   const localize = useLocalize();
@@ -62,7 +67,16 @@ export default function Artifacts() {
   const artifactContainerRef = useRef<HTMLDivElement>(null);
   const [fullscreenPortal, setFullscreenPortal] = useState<HTMLDivElement | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  const backdropRef = useRef<HTMLDivElement>(null);
+  const handleRef = useRef<HTMLDivElement>(null);
+  const headerRef = useRef<HTMLDivElement>(null);
+  const contentInnerRef = useRef<HTMLDivElement>(null);
+  const footerRef = useRef<HTMLDivElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
+  const hasEnteredRef = useRef(false);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [isVisible, setIsVisible] = useState(false);
   const [isClosing, setIsClosing] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -71,16 +85,12 @@ export default function Artifacts() {
     typeof document === 'undefined' ? false : document.fullscreenEnabled,
   );
   const [isMounted, setIsMounted] = useState(false);
-  const [height, setHeight] = useState(90);
-  const [isDragging, setIsDragging] = useState(false);
-  const [blurAmount, setBlurAmount] = useState(0);
+  const [height, setHeight] = useState(DEFAULT_SHEET_HEIGHT);
   const [isCopied, setIsCopied] = useState(false);
   const [mermaidExportState, setMermaidExportState] = useState<{
     artifactId: string;
     data: ProcessedMermaidSvg | null;
   } | null>(null);
-  const dragStartY = useRef(0);
-  const dragStartHeight = useRef(90);
   const setArtifactsVisible = useSetRecoilState(store.artifactsVisibility);
   const resetCurrentArtifactId = useResetRecoilState(store.currentArtifactId);
   const { showToast } = useToastContext();
@@ -110,13 +120,39 @@ export default function Artifacts() {
       openerRef.current = activeElement;
     }
     setIsMounted(true);
-    const delay = isMobile ? 50 : 30;
-    const timer = setTimeout(() => setIsVisible(true), delay);
     return () => {
-      clearTimeout(timer);
       setIsMounted(false);
+      if (closeTimerRef.current != null) {
+        clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+      if (copyTimerRef.current != null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+      if (refreshTimerRef.current != null) {
+        clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = null;
+      }
     };
-  }, [isMobile]);
+  }, []);
+
+  useEffect(() => {
+    if (hasEnteredRef.current || isClosing) {
+      return;
+    }
+    if (prefersReducedMotion) {
+      hasEnteredRef.current = true;
+      setIsVisible(true);
+      return;
+    }
+    const delay = isMobile ? 50 : 30;
+    const timer = setTimeout(() => {
+      hasEnteredRef.current = true;
+      setIsVisible(true);
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [isClosing, isMobile, prefersReducedMotion]);
 
   /* Undocked, the pane lives in the popup's document: its fullscreen element
    * and its change events belong to that document, not the host's. The
@@ -133,25 +169,6 @@ export default function Artifacts() {
     return () => ownerDocument.removeEventListener('fullscreenchange', handleFullscreenChange);
   }, [isMounted]);
 
-  useEffect(() => {
-    if (!isMobile) {
-      setBlurAmount(0);
-      return;
-    }
-
-    const minHeightForBlur = 50;
-    const maxHeightForBlur = 100;
-
-    if (height <= minHeightForBlur) {
-      setBlurAmount(0);
-    } else if (height >= maxHeightForBlur) {
-      setBlurAmount(MAX_BLUR_AMOUNT);
-    } else {
-      const progress = (height - minHeightForBlur) / (maxHeightForBlur - minHeightForBlur);
-      setBlurAmount(Math.round(progress * MAX_BLUR_AMOUNT));
-    }
-  }, [height, isMobile]);
-
   const {
     activeTab,
     setActiveTab,
@@ -164,6 +181,9 @@ export default function Artifacts() {
   const restoreArtifactTriggerFocus = useCallback(() => {
     const opener = openerRef.current;
     const artifactId = currentArtifact?.id;
+    /* Intentionally not cancelled on unmount: closing clears artifactsVisibility
+     * and unmounts this component immediately in Presentation/ShareArtifacts,
+     * so the callback must survive unmount to restore focus to the opener. */
     requestAnimationFrame(() => {
       if (opener?.isConnected) {
         opener.focus();
@@ -194,34 +214,111 @@ export default function Artifacts() {
   const isMermaidArtifact =
     normalizeArtifactType(currentArtifact?.type ?? '') === TOOL_ARTIFACT_TYPES.MERMAID;
 
+  const finishClose = useCallback(() => {
+    if (closeTimerRef.current != null) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+    resetCurrentArtifactId();
+    setArtifactsVisible(false);
+    setIsClosing(false);
+    setHeight(DEFAULT_SHEET_HEIGHT);
+    restoreArtifactTriggerFocus();
+  }, [resetCurrentArtifactId, restoreArtifactTriggerFocus, setArtifactsVisible]);
+
+  const handleDismissStart = useCallback(() => {
+    if (closeTimerRef.current != null) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+    setIsClosing(true);
+    setIsVisible(false);
+  }, []);
+
+  const handleDismissCancel = useCallback(() => {
+    if (closeTimerRef.current != null) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+    setIsClosing(false);
+    setIsVisible(true);
+  }, []);
+
+  const {
+    handleHandlers,
+    headerHandlers,
+    panelHandlers,
+    cancelDragAndSettle,
+    releaseInlineStyles,
+  } = useSheetGesture({
+    enabled: isMobile && !isFullscreen,
+    isFullscreen,
+    height,
+    isClosing,
+    prefersReducedMotion,
+    panelRef,
+    backdropRef,
+    handleRef,
+    headerRef,
+    contentInnerRef,
+    footerRef,
+    onHeightCommit: setHeight,
+    onDismissStart: handleDismissStart,
+    onDismissComplete: finishClose,
+    onDismissCancel: handleDismissCancel,
+  });
+
+  /* Stop touchstart natively before it bubbles to Root's `paneRef`, where
+   * `useDrawerSwipe` listens natively; React's synthetic `onTouchStart` runs
+   * at `#root` above `paneRef` and cannot block that listener. */
+  useEffect(() => {
+    if (!isMobile || !isMounted) {
+      return;
+    }
+    const container = artifactContainerRef.current;
+    if (container == null) {
+      return;
+    }
+    const stopTouchStart = (event: TouchEvent) => {
+      event.stopPropagation();
+    };
+    container.addEventListener('touchstart', stopTouchStart, { passive: true });
+    return () => container.removeEventListener('touchstart', stopTouchStart);
+  }, [isMobile, isMounted]);
+
+  useEffect(() => {
+    if (!isMobile && closeTimerRef.current != null) {
+      finishClose();
+    }
+  }, [finishClose, isMobile]);
+
   const closeArtifacts = useCallback(() => {
+    if (isClosing) {
+      return;
+    }
+    cancelDragAndSettle();
     if (isMobile) {
+      releaseInlineStyles(isFullscreen ? '100%' : `${height}%`);
       setIsClosing(true);
       setIsVisible(false);
-      const finishClose = () => {
-        resetCurrentArtifactId();
-        setArtifactsVisible(false);
-        setIsClosing(false);
-        setHeight(90);
-        restoreArtifactTriggerFocus();
-      };
       if (prefersReducedMotion) {
         finishClose();
       } else {
-        setTimeout(finishClose, 250);
+        closeTimerRef.current = setTimeout(finishClose, CLOSE_DURATION_MS);
       }
       return;
     }
 
-    resetCurrentArtifactId();
-    setArtifactsVisible(false);
-    restoreArtifactTriggerFocus();
+    finishClose();
   }, [
+    cancelDragAndSettle,
+    finishClose,
+    height,
+    isClosing,
+    isFullscreen,
     isMobile,
     prefersReducedMotion,
-    resetCurrentArtifactId,
-    restoreArtifactTriggerFocus,
-    setArtifactsVisible,
+    releaseInlineStyles,
   ]);
 
   const toggleUndock = useCallback(() => {
@@ -350,64 +447,35 @@ export default function Artifacts() {
       return;
     }
     setIsCopied(true);
-    setTimeout(() => setIsCopied(false), 3000);
+    if (copyTimerRef.current != null) {
+      clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = setTimeout(() => {
+      copyTimerRef.current = null;
+      setIsCopied(false);
+    }, 3000);
   }, [currentArtifact?.content, isUndocked, localize, showToast]);
 
-  const handleDragStart = (e: React.PointerEvent) => {
-    setIsDragging(true);
-    dragStartY.current = e.clientY;
-    dragStartHeight.current = height;
-    (e.target as HTMLElement).setPointerCapture(e.pointerId);
-  };
-
-  const handleDragMove = (e: React.PointerEvent) => {
-    if (!isDragging) {
-      return;
-    }
-
-    const deltaY = dragStartY.current - e.clientY;
-    const viewportHeight = window.innerHeight;
-    const deltaPercentage = (deltaY / viewportHeight) * 100;
-    const newHeight = Math.max(10, Math.min(100, dragStartHeight.current + deltaPercentage));
-
-    setHeight(newHeight);
-  };
-
-  const handleDragEnd = (e: React.PointerEvent) => {
-    if (!isDragging) {
-      return;
-    }
-
-    setIsDragging(false);
-    (e.target as HTMLElement).releasePointerCapture(e.pointerId);
-
-    // Snap to positions based on final height
-    if (height < 30) {
-      closeArtifacts();
-    } else if (height > 95) {
-      setHeight(100);
-    } else if (height < 60) {
-      setHeight(50);
-    } else {
-      setHeight(90);
-    }
-  };
-
   const handleDragKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (isClosing) {
+      return;
+    }
     let nextHeight = height;
     if (e.key === 'ArrowUp') {
-      nextHeight = Math.min(100, height + 10);
+      nextHeight = Math.min(MAX_SHEET_HEIGHT, height + 10);
     } else if (e.key === 'ArrowDown') {
-      nextHeight = Math.max(10, height - 10);
+      nextHeight = Math.max(MIN_SHEET_HEIGHT, height - 10);
     } else if (e.key === 'Home') {
-      nextHeight = 10;
+      nextHeight = MIN_SHEET_HEIGHT;
     } else if (e.key === 'End') {
-      nextHeight = 100;
+      nextHeight = MAX_SHEET_HEIGHT;
     } else {
       return;
     }
 
     e.preventDefault();
+    cancelDragAndSettle();
+    releaseInlineStyles(`${nextHeight}%`);
     setHeight(nextHeight);
   };
 
@@ -421,7 +489,13 @@ export default function Artifacts() {
     if (client) {
       client.dispatch({ type: 'refresh' });
     }
-    setTimeout(() => setIsRefreshing(false), 750);
+    if (refreshTimerRef.current != null) {
+      clearTimeout(refreshTimerRef.current);
+    }
+    refreshTimerRef.current = setTimeout(() => {
+      refreshTimerRef.current = null;
+      setIsRefreshing(false);
+    }, 750);
   };
 
   const handleFullscreen = async () => {
@@ -445,97 +519,98 @@ export default function Artifacts() {
     }
   };
 
-  const backdropOpacity =
-    blurAmount > 0
-      ? (Math.min(blurAmount, MAX_BLUR_AMOUNT) / MAX_BLUR_AMOUNT) * MAX_BACKDROP_OPACITY
-      : 0;
+  const backdropOpacity = isMobile ? backdropOpacityForHeight(height) : 0;
 
   return (
     <Tabs.Root value={displayedTab} onValueChange={setActiveTab} asChild>
-      <div ref={artifactContainerRef} className="bg-surface-primary flex h-full w-full flex-col">
-        {/* Mobile backdrop with dynamic blur */}
+      <div
+        ref={artifactContainerRef}
+        className={cn(
+          'flex h-full w-full flex-col',
+          (!isMobile || isFullscreen) && 'bg-surface-primary',
+        )}
+      >
+        {/* Mobile backdrop with capped static blur and opacity-only fade */}
         {isMobile && (
           <div
+            ref={backdropRef}
+            data-artifact-backdrop=""
             className={cn(
-              'bg-surface-overlay fixed inset-0 z-[99] will-change-[opacity,backdrop-filter] motion-reduce:transition-none',
+              'bg-surface-overlay fixed inset-0 z-[99] backdrop-blur-xs motion-reduce:transition-none',
               isVisible && !isClosing
-                ? 'opacity-(--backdrop-opacity) backdrop-blur-(--backdrop-blur) transition-all duration-300'
-                : 'pointer-events-none opacity-0 backdrop-blur-none transition-opacity duration-150',
-              blurAmount < 8 && isVisible && !isClosing ? 'pointer-events-none' : '',
+                ? 'opacity-(--backdrop-opacity) duration-200'
+                : 'pointer-events-none opacity-0 duration-150',
             )}
             style={
               {
                 '--backdrop-opacity': backdropOpacity,
-                '--backdrop-blur': `${blurAmount}px`,
               } as CSSProperties
             }
-            onClick={blurAmount >= 8 ? closeArtifacts : undefined}
+            onClick={isVisible && !isClosing ? closeArtifacts : undefined}
             aria-hidden="true"
           />
         )}
         <div
           ref={panelRef}
           id="artifact-viewer"
+          data-artifact-sheet={isMobile ? '' : undefined}
+          data-artifact-panel={!isMobile ? '' : undefined}
           role={isMobile ? 'dialog' : 'region'}
           aria-modal={isMobile || undefined}
           aria-label={currentArtifact.title ?? localize('com_ui_artifacts')}
+          {...(isMobile && !isFullscreen ? panelHandlers : undefined)}
           className={cn(
             'bg-surface-primary text-text-primary flex w-full flex-col text-xl motion-reduce:transition-none',
             isMobile
               ? cn(
                   'fixed z-[100] shadow-[0_-10px_60px_rgba(0,0,0,0.35)]',
-                  isFullscreen ? 'inset-0 rounded-none' : 'inset-x-0 bottom-0 rounded-t-[20px]',
+                  isFullscreen
+                    ? 'inset-0 rounded-none'
+                    : 'inset-x-0 bottom-0 overflow-hidden rounded-t-[20px]',
                   isVisible && !isClosing
                     ? 'translate-y-0 opacity-100'
                     : 'translate-y-full opacity-0',
-                  !isDragging && 'transition-all',
-                  !isDragging && (isClosing ? 'duration-250' : 'duration-300'),
+                  isClosing ? 'duration-250' : 'duration-300',
                 )
               : cn(
                   'h-full overflow-hidden shadow-2xl',
                   isVisible && !isClosing
-                    ? 'translate-x-0 opacity-100 transition-all duration-350'
-                    : 'translate-x-5 opacity-0 transition-all duration-300 rtl:-translate-x-5',
+                    ? 'translate-x-0 opacity-100 duration-350'
+                    : 'translate-x-5 opacity-0 duration-300 rtl:-translate-x-5',
                 ),
           )}
-          style={isMobile ? { height: isFullscreen ? '100%' : `${height}vh` } : undefined}
+          style={isMobile ? { height: isFullscreen ? '100%' : `${height}%` } : undefined}
         >
           {isMobile && !isFullscreen && (
             <div
+              ref={handleRef}
               role="separator"
               tabIndex={0}
               aria-label={localize('com_ui_resize_artifact_panel')}
               aria-orientation="horizontal"
-              aria-valuemin={10}
-              aria-valuemax={100}
+              aria-valuemin={MIN_SHEET_HEIGHT}
+              aria-valuemax={MAX_SHEET_HEIGHT}
               aria-valuenow={Math.round(height)}
-              className="bg-surface-primary-alt focus-visible:ring-focus-subtle flex shrink-0 cursor-grab items-center justify-center pt-2.5 pb-1.5 focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset active:cursor-grabbing"
-              onPointerDown={handleDragStart}
-              onPointerMove={handleDragMove}
-              onPointerUp={handleDragEnd}
-              onPointerCancel={handleDragEnd}
+              className="bg-surface-primary-alt focus-visible:ring-focus-subtle flex shrink-0 cursor-grab touch-none items-center justify-center py-2.5 focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset active:cursor-grabbing"
+              {...handleHandlers}
               onKeyDown={handleDragKeyDown}
             >
-              <div className="bg-border-xheavy high-contrast:opacity-100 h-1 w-12 rounded-full opacity-40 transition-all duration-200 active:opacity-60 motion-reduce:transition-none" />
+              <div className="bg-border-xheavy high-contrast:opacity-100 h-1 w-12 rounded-full opacity-40 transition-opacity duration-150 active:opacity-60 motion-reduce:transition-none" />
             </div>
           )}
 
           {/* Header */}
           <div
+            ref={headerRef}
             className={cn(
-              'border-border-light bg-surface-primary-alt flex h-[3.25rem] shrink-0 items-center justify-between gap-2 border-b p-2 transition-all duration-300 motion-reduce:transition-none',
+              'border-border-light bg-surface-primary-alt flex h-[3.25rem] shrink-0 items-center justify-between gap-2 border-b p-2',
               isMobile ? 'justify-center' : 'overflow-hidden',
+              isMobile && !isFullscreen && 'touch-none',
             )}
+            {...(isMobile && !isFullscreen ? headerHandlers : undefined)}
           >
             {!isMobile && (
-              <div
-                className={cn(
-                  'flex items-center transition-all duration-500 motion-reduce:transition-none',
-                  isVisible && !isClosing
-                    ? 'translate-x-0 opacity-100'
-                    : '-translate-x-2 opacity-0 rtl:translate-x-2',
-                )}
-              >
+              <div className="flex items-center">
                 <Radio
                   options={tabOptions}
                   value={displayedTab}
@@ -546,13 +621,7 @@ export default function Artifacts() {
               </div>
             )}
 
-            <div
-              className={cn(
-                'flex items-center gap-2 transition-all duration-500 motion-reduce:transition-none',
-                isMobile ? 'min-w-max' : '',
-                isVisible && !isClosing ? 'translate-x-0 opacity-100' : 'translate-x-2 opacity-0',
-              )}
-            >
+            <div className={cn('flex items-center gap-2', isMobile ? 'min-w-max' : '')}>
               {/* Refresh drives the Sandpack preview client; the Mermaid
                   renderer has no such client and offers its own retry, so the
                   action would spin over an unchanged diagram. */}
@@ -593,7 +662,7 @@ export default function Artifacts() {
                 </Button>
               )}
               {displayedTab !== 'preview' && isMutating && (
-                <RefreshCw className="text-text-secondary size-4 animate-spin" />
+                <RefreshCw className="text-text-secondary size-4 animate-spin motion-reduce:animate-none" />
               )}
               {orderedArtifactIds.length > 1 && (
                 <ArtifactVersion
@@ -659,8 +728,13 @@ export default function Artifacts() {
             </div>
           </div>
 
-          <div className="bg-surface-primary relative flex min-h-0 flex-1 flex-col overflow-hidden">
-            <div className="absolute inset-0 flex flex-col">
+          <div
+            className={cn(
+              'bg-surface-primary relative flex min-h-0 flex-1 flex-col overflow-hidden',
+              isMobile && isClosing && 'pointer-events-none',
+            )}
+          >
+            <div ref={contentInnerRef} className="absolute inset-0 flex flex-col">
               <ArtifactTabs
                 artifact={currentArtifact}
                 previewRef={previewRef as React.MutableRefObject<SandpackPreviewRef>}
@@ -671,7 +745,7 @@ export default function Artifacts() {
 
             <div
               className={cn(
-                'bg-surface-media-overlay/70 text-text-on-media absolute inset-0 z-[60] flex items-center justify-center backdrop-blur-xs transition-opacity duration-300 ease-in-out',
+                'bg-surface-media-overlay/70 text-text-on-media absolute inset-0 z-[60] flex items-center justify-center backdrop-blur-xs transition-opacity duration-200 ease-out motion-reduce:transition-none',
                 isRefreshing ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0',
               )}
               aria-hidden={!isRefreshing}
@@ -679,17 +753,23 @@ export default function Artifacts() {
             >
               <div
                 className={cn(
-                  'transition-transform duration-300 ease-in-out',
+                  'transition-transform duration-200 ease-out motion-reduce:transition-none',
                   isRefreshing ? 'scale-100' : 'scale-95',
                 )}
               >
-                <Spinner className="m-auto size-6" />
+                {isRefreshing && <Spinner className="m-auto size-6" />}
               </div>
             </div>
           </div>
 
           {isMobile && (
-            <div className="border-border-light bg-surface-primary-alt shrink-0 border-t p-2">
+            <div
+              ref={footerRef}
+              className={cn(
+                'border-border-light bg-surface-primary-alt shrink-0 border-t p-2',
+                isClosing && 'pointer-events-none',
+              )}
+            >
               <Radio
                 fullWidth
                 options={tabOptions}

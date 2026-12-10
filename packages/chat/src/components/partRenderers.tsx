@@ -1,25 +1,46 @@
+import { useLocalize } from '@librechat/client';
 import {
   Tools,
   Constants,
   ContentTypes,
   ToolCallTypes,
+  WORKSPACE_INTERRUPTED_NOTICE,
+  WORKSPACE_QUARANTINED_NOTICE,
+  isActionTool,
   imageGenTools,
+  hasToolCallErrorPrefix,
+  stripToolCallErrorPrefix,
   isOpaqueReasoning,
   isImageVisionTool,
+  hasToolCallPreview,
+  getToolCallPreviewRevision,
+  getPendingToolApproval,
 } from 'librechat-data-provider';
-import type { PartMetadata } from 'librechat-data-provider';
+import type { PartMetadata, TMessageContentParts } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
-import type { ToolRenderer, AgentToolCall, PartRenderers, ToolRenderProps } from './partTypes';
+import type {
+  PartRenderer,
+  ToolRenderer,
+  AgentToolCall,
+  PartRenderers,
+  ToolRenderProps,
+} from './partTypes';
 import { getActivityLabelPart, getActivityLabelText } from '../core/parts/activityLabels';
+import { HostedQuestion, HostedToolApproval } from './approval/hosted';
 import { isBashProgrammaticToolCall } from '../core/parts/routing';
+import { getAskUserQuestionPart } from '../core/parts/questions';
 import Reasoning, { ReasoningMarker } from './parts/Reasoning';
 import BackgroundTaskCall from './parts/BackgroundTaskCall';
 import FileAuthoringCall from './parts/FileAuthoringCall';
 import { getCachedPreview } from '../core/previewCache';
 import { ToolPreparation } from './parts/preparation';
+import { AttachmentGroup } from './parts/Attachment';
 import AskUserQuestionCall from './parts/ask/Call';
 import { getPartKeyIndex } from '../core/content';
+import { WebSearchCall } from './parts/WebSearch';
+import ErrorMessage from './errors/ErrorMessage';
 import ReadFileCall from './parts/ReadFileCall';
+import SubagentCall from './parts/SubagentCall';
 import AgentHandoff from './parts/AgentHandoff';
 import { isError } from '../core/parts/output';
 import RetrievalCall from './parts/Retrieval';
@@ -181,6 +202,60 @@ const renderBashProgrammatic: ToolRenderer = ({
   />
 );
 
+const renderWebSearch: ToolRenderer = ({
+  toolCall,
+  attachments,
+  isSubmitting,
+  isLast,
+  hideAttachments,
+  onToolExpand,
+}) => (
+  <WebSearchCall
+    args={toolCall.args}
+    output={toolCall.output ?? ''}
+    initialProgress={toolCall.progress ?? 0.1}
+    isSubmitting={isSubmitting}
+    runStepStatus={toolCall.runStepStatus}
+    attachments={attachments}
+    hideAttachments={hideAttachments}
+    isLast={isLast}
+    onExpand={onToolExpand}
+  />
+);
+
+const renderSubagent: ToolRenderer = ({
+  part,
+  toolCall,
+  attachments,
+  isSubmitting,
+  hideAttachments,
+}) => (
+  <SubagentCall
+    toolCallId={toolCall.id ?? ''}
+    args={toolCall.args}
+    output={toolCall.output ?? ''}
+    initialProgress={toolCall.progress ?? 0.1}
+    isSubmitting={isSubmitting}
+    runStepStatus={toolCall.runStepStatus}
+    attachments={attachments}
+    /** The child's activity the server saved onto the call, so it survives a reload. Runs saved
+     *  before that existed have none, and the card falls back to the live progress or the raw
+     *  output. */
+    persistedContent={(toolCall as { subagent_content?: TMessageContentParts[] }).subagent_content}
+    contentPreview={
+      hasToolCallPreview(toolCall)
+        ? {
+            revision: getToolCallPreviewRevision(toolCall),
+            stepId: toolCall.stepId,
+            agentId: part.agentId,
+          }
+        : undefined
+    }
+    subagentIdentity={toolCall.subagentIdentity}
+    hideAttachments={hideAttachments}
+  />
+);
+
 const renderHandoff: ToolRenderer = ({ toolCall }) => (
   <AgentHandoff args={toolCall.args ?? ''} name={toolCall.name || ''} />
 );
@@ -231,6 +306,7 @@ const buildTools = (): Record<string, ToolRenderer> => ({
   skill: ({ toolCall, attachments, isSubmitting, hideAttachments, onToolExpand }) => (
     <SkillCall
       args={toolCall.args}
+      skillId={toolCall.skillId}
       output={toolCall.output ?? ''}
       initialProgress={toolCall.progress ?? 0.1}
       isSubmitting={isSubmitting}
@@ -293,6 +369,8 @@ const buildTools = (): Record<string, ToolRenderer> => ({
   ),
   file_search: renderRetrieval,
   retrieval: renderRetrieval,
+  [Tools.web_search]: renderWebSearch,
+  [Constants.SUBAGENT]: renderSubagent,
 });
 
 const renderDefaultTool: ToolRenderer = ({
@@ -309,7 +387,8 @@ const renderDefaultTool: ToolRenderer = ({
     args={toolCall.args ?? ''}
     name={toolCall.name || ''}
     toolCallId={toolCallId}
-    output={toolCall.output ?? ''}
+    output={toolCall.clientToolCall ? toolCall.output : (toolCall.output ?? '')}
+    clientToolCall={toolCall.clientToolCall}
     initialProgress={toolCall.progress ?? 0.1}
     isSubmitting={isSubmitting}
     attachments={attachments}
@@ -339,16 +418,84 @@ const matchTool = ({ name, args }: AgentToolCall): ToolRenderer | undefined => {
   return undefined;
 };
 
-/** Every agent tool call's card sits in its preparation frame, which shows what the tool is doing
- *  before it has anything to report. */
-const wrapTool = (card: ReactNode, { toolCall, isSubmitting }: ToolRenderProps): ReactNode => (
-  <ToolPreparation call={toolCall} isSubmitting={isSubmitting}>
-    {card}
-  </ToolPreparation>
-);
+/** A paused question is answered in its own card, before the part is routed by type. */
+const claim: PartRenderer = ({ part }) => {
+  const paused = getAskUserQuestionPart(part);
+  if (!paused) {
+    return undefined;
+  }
+  const { actionId, question, questions } = paused.ask_user_question;
+  return (
+    <HostedQuestion key={actionId} actionId={actionId} question={question} questions={questions} />
+  );
+};
 
-/** The Assistants tool call shapes: code interpreter, retrieval, and function calls. */
-const renderAssistantsToolCall: PartRenderers['parts'][ContentTypes.TOOL_CALL] = ({
+type NoticeLabel = 'com_ui_code_workspace_quarantined' | 'com_ui_code_workspace_interrupted';
+
+const WORKSPACE_NOTICES: ReadonlyMap<string, NoticeLabel> = new Map([
+  [WORKSPACE_QUARANTINED_NOTICE, 'com_ui_code_workspace_quarantined'],
+  [WORKSPACE_INTERRUPTED_NOTICE, 'com_ui_code_workspace_interrupted'],
+]);
+const FEEDBACK_SUFFIX = '\n Please fix your mistakes.';
+
+/**
+ * A host notice is the whole message of a failed host tool call, in either envelope the call can
+ * persist: the SDK's `Error: …` feedback, or `Error: [tool] tool call failed: …` from a background
+ * run. MCP, action and client tools never carry one, so their output cannot impersonate it.
+ */
+function workspaceNotice({ name, output, clientToolCall }: AgentToolCall): NoticeLabel | undefined {
+  if (clientToolCall || output == null || name == null) return undefined;
+  if (name.includes(Constants.mcp_delimiter) || isActionTool(name)) return undefined;
+  if (hasToolCallErrorPrefix(output))
+    return WORKSPACE_NOTICES.get(stripToolCallErrorPrefix(output));
+  if (!output.startsWith('Error: ') || !output.endsWith(FEEDBACK_SUFFIX)) return undefined;
+  return WORKSPACE_NOTICES.get(output.slice('Error: '.length, -FEEDBACK_SUFFIX.length));
+}
+
+function WorkspaceNotice({ label }: { label: NoticeLabel }) {
+  const localize = useLocalize();
+  return <p className="text-text-secondary text-sm">{localize(label)}</p>;
+}
+
+/**
+ * Every agent tool call's card sits in its preparation frame, which shows what the tool is doing
+ * before it has anything to report. A call paused for approval also gets the controls, whatever
+ * card draws it, while it has nothing to show yet.
+ */
+const wrapTool = (
+  card: ReactNode,
+  { toolCall, isSubmitting, attachments, hideAttachments }: ToolRenderProps,
+): ReactNode => {
+  const notice = toolCall.runStepStatus !== 'cancelled' ? workspaceNotice(toolCall) : undefined;
+  if (notice != null) {
+    card = (
+      <>
+        <WorkspaceNotice label={notice} />
+        {!hideAttachments && attachments && attachments.length > 0 && (
+          <AttachmentGroup attachments={attachments} />
+        )}
+      </>
+    );
+  }
+  const framed = (
+    <ToolPreparation call={toolCall} isSubmitting={isSubmitting}>
+      {card}
+    </ToolPreparation>
+  );
+  const approval = getPendingToolApproval(toolCall);
+  if (approval == null) {
+    return framed;
+  }
+  return (
+    <>
+      {framed}
+      <HostedToolApproval approval={approval} toolCallId={toolCall.id ?? ''} args={toolCall.args} />
+    </>
+  );
+};
+
+/** Historical tool call shapes: code interpreter, retrieval, and function calls. */
+const renderHistoricalToolCall: PartRenderers['parts'][ContentTypes.TOOL_CALL] = ({
   part,
   attachments,
   isSubmitting,
@@ -474,6 +621,18 @@ const build = (): PartRenderers => ({
         isSubmitting={isSubmitting}
       />
     ),
+    [ContentTypes.ERROR]: ({ part }) => (
+      <ErrorMessage
+        text={
+          part[ContentTypes.ERROR] ??
+          (typeof part[ContentTypes.TEXT] === 'string'
+            ? part[ContentTypes.TEXT]
+            : part.text?.value) ??
+          ''
+        }
+        className="my-2"
+      />
+    ),
     [ContentTypes.AGENT_UPDATE]: ({ part, isLast, showCursor }) => (
       <>
         <AgentUpdate currentAgentId={part[ContentTypes.AGENT_UPDATE]?.agentId} />
@@ -562,7 +721,7 @@ const build = (): PartRenderers => ({
         </div>
       );
     },
-    [ContentTypes.TOOL_CALL]: renderAssistantsToolCall,
+    [ContentTypes.TOOL_CALL]: renderHistoricalToolCall,
     [ContentTypes.IMAGE_FILE]: ({ part, isCreatedByUser }) => {
       const imageFile = part[ContentTypes.IMAGE_FILE];
       const cached = imageFile.file_id ? getCachedPreview(imageFile.file_id) : undefined;
@@ -580,6 +739,7 @@ const build = (): PartRenderers => ({
   tools: buildTools(),
   matchTool,
   defaultTool: renderDefaultTool,
+  claim,
   wrapTool,
 });
 
@@ -588,7 +748,7 @@ let built: PartRenderers | null = null;
 /**
  * How the package draws each kind of part with its own cards. `Part` uses these unless it is
  * given others, and a host extends them with `extendPartRenderers` for what only it can draw:
- * its error card, a tool of its own, approval controls around every tool call.
+ * its error card, or a tool of its own.
  *
  * Built on first use and kept. The table is keyed by `librechat-data-provider`'s tool and part
  * names, which a spec that replaces that package leaves undefined while this module loads.

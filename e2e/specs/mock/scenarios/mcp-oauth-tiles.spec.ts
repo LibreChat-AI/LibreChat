@@ -9,7 +9,7 @@ const FLOW_ID = 'e2e-user:e2e-memory';
  * role rather than a literal. The server logo tile needs a server icon, which the mock server
  * does not configure, so only the QR backdrop is asserted here.
  */
-/** Set up through the MCP Settings panel that opens the OAuth dialog, which the mobile layout keeps in its drawer; the mobile project runs it at desktop size. */
+/** Set up through the MCP Servers panel that opens the OAuth dialog, which the mobile layout keeps in its drawer; the mobile project runs it at desktop size. */
 test.use({ viewport: { width: 1280, height: 860 }, hasTouch: false, isMobile: false });
 
 test('the OAuth QR backdrop stays white in every mode @scenario:mcp-oauth-qr-tile-stays-white', async ({
@@ -58,11 +58,11 @@ test('the OAuth QR backdrop stays white in every mode @scenario:mcp-oauth-qr-til
   });
 
   await page.goto('/c/new', { timeout: 10000 });
-  const nav = page.getByRole('button', { name: 'MCP Settings' });
+  const nav = page.getByRole('button', { name: 'MCP Servers', exact: true });
   if ((await nav.getAttribute('aria-pressed')) !== 'true') {
     await nav.click();
   }
-  const card = page.getByLabel(new RegExp(`^${SERVER_TITLE} - `));
+  const card = page.getByRole('listitem').filter({ hasText: SERVER_TITLE });
   await card.hover();
   await card.getByRole('button', { name: 'Connect', exact: true }).click();
 

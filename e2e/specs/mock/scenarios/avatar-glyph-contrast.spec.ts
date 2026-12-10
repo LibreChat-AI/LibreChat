@@ -70,7 +70,7 @@ async function defaultAvatarPaint(page: Page, mode: Mode) {
     .poll(() => page.evaluate(() => document.documentElement.classList.contains('dark')))
     .toBe(mode === 'dark');
 
-  const avatar = page.getByTestId('nav-user').locator('div[aria-hidden="true"]').first();
+  const avatar = page.getByTestId('nav-user').locator('div[aria-hidden="true"]:has(> svg)');
   await expect(avatar).toBeVisible({ timeout: 20000 });
   const paint = await avatar.evaluate((node) => {
     const mark = node.querySelector('svg');

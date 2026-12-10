@@ -6,7 +6,7 @@ import type {
   ContentMetadata,
   EventSubmission,
   SummaryContentPart,
-  TMessageContentParts,
+  StoredContentPart,
 } from 'librechat-data-provider';
 import { isAskUserQuestionPart, isAnsweredAskUserQuestionPart } from '../ask';
 
@@ -45,7 +45,7 @@ type AllContentTypes =
 export const isOAuthToolCallName = (name?: string): boolean =>
   typeof name === 'string' && name.startsWith(`oauth${Constants.mcp_delimiter}`);
 
-const isOAuthToolCallContent = (part?: Partial<TMessageContentParts>) => {
+export const isOAuthToolCallContent = (part?: Partial<StoredContentPart>): boolean => {
   if (part?.type !== ContentTypes.TOOL_CALL || !('tool_call' in part)) {
     return false;
   }
@@ -69,7 +69,7 @@ const isOAuthToolCallContent = (part?: Partial<TMessageContentParts>) => {
  * post-sync the seeding path correctly falls back to the rendered content instead.
  */
 export function getEditPrefix(submission: EventSubmission): {
-  initialContent: TMessageContentParts[];
+  initialContent: StoredContentPart[];
   editPrefixOffset: number;
 } {
   if (submission?.editedContent == null || submission?.editPrefixCleared === true) {
@@ -91,7 +91,7 @@ export function calculateContentIndex(
   serverIndex: number,
   editPrefixOffset: number,
   incomingContentType: string,
-  existingContent?: TMessageContentParts[],
+  existingContent?: StoredContentPart[],
   incomingPhase?: TextPhase,
 ): number {
   /** Only apply -1 adjustment for TEXT or THINK types when they match existing content */
@@ -187,7 +187,7 @@ export function updateContent(
   let nativeLength = content.length;
   while (nativeLength > 0 && isOAuthToolCallContent(content[nativeLength - 1])) nativeLength--;
   const native = content.slice(0, nativeLength);
-  const auxiliary: TMessageContentParts[] = [];
+  const auxiliary: StoredContentPart[] = [];
   for (let position = 0; position < content.length; position++) {
     const part = content[position];
     if (!isOAuthToolCallContent(part)) continue;
@@ -198,7 +198,16 @@ export function updateContent(
   const position = auxiliary.findIndex((part) => {
     if (part.type !== ContentTypes.TOOL_CALL || !('tool_call' in part)) return false;
     const call = part.tool_call;
-    if (incoming?.id) return call?.id === incoming.id;
+    if (incoming?.id) {
+      return (
+        call?.id === incoming.id ||
+        (!finalUpdate &&
+          incoming.stepId != null &&
+          call != null &&
+          'stepId' in call &&
+          call.stepId === incoming.stepId)
+      );
+    }
     if (incoming?.stepId)
       return call != null && 'stepId' in call && call.stepId === incoming.stepId;
     return call != null && 'name' in call && call.name === incoming?.name;
@@ -220,8 +229,20 @@ export function updateContent(
     return { ...result, content: [...(result.content ?? []), ...active] };
   }
   if (finalUpdate) {
-    if (position >= 0) auxiliary.splice(position, 1);
+    if (position < 0) return message;
+    auxiliary.splice(position, 1);
     return { ...message, content: [...native, ...auxiliary] };
+  }
+  const existing = auxiliary[position];
+  if (
+    oauth &&
+    incoming?.id &&
+    existing?.type === ContentTypes.TOOL_CALL &&
+    'tool_call' in existing &&
+    existing.tool_call?.id !== incoming.id
+  ) {
+    // A new flow for the same step must not inherit the previous sign-in URL or args.
+    delete auxiliary[position];
   }
   const result = writeContent(
     { ...message, content: auxiliary },
@@ -254,7 +275,7 @@ function writeContent(
   }
 
   let updatedContent = [...(message.content || [])] as Array<
-    Partial<TMessageContentParts> | undefined
+    Partial<StoredContentPart> | undefined
   >;
 
   /**
@@ -386,8 +407,16 @@ function writeContent(
       args,
       stepId: getNonEmptyValue([contentPart.tool_call.stepId, existingToolCall?.stepId]),
       type: ToolCallTypes.TOOL_CALL,
-      auth: contentPart.tool_call.auth,
-      expires_at: contentPart.tool_call.expires_at,
+      ...(existingToolCall?.id === id &&
+        existingToolCall.approval && {
+          approval: existingToolCall.approval,
+        }),
+      auth: isOAuthToolCallName(name)
+        ? (contentPart.tool_call.auth ?? existingToolCall?.auth)
+        : contentPart.tool_call.auth,
+      expires_at: isOAuthToolCallName(name)
+        ? (contentPart.tool_call.expires_at ?? existingToolCall?.expires_at)
+        : contentPart.tool_call.expires_at,
       toolPreparationStartedAt:
         contentPart.tool_call.toolPreparationStartedAt ??
         existingToolCall?.toolPreparationStartedAt,
@@ -422,8 +451,8 @@ function writeContent(
       ...updatedContent[index],
       ...(metadata.agentId != null && { agentId: metadata.agentId }),
       ...(metadata.groupId != null && { groupId: metadata.groupId }),
-    } as Partial<TMessageContentParts>;
+    } as Partial<StoredContentPart>;
   }
 
-  return { ...message, content: updatedContent as TMessageContentParts[] };
+  return { ...message, content: updatedContent as StoredContentPart[] };
 }

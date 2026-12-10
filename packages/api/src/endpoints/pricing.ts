@@ -1,4 +1,5 @@
 import { EModelEndpoint } from 'librechat-data-provider';
+import { getEndpointTokenConfigEntry } from '@librechat/data-schemas';
 import type { TModelsConfig, TTokenConfigMap, TModelTokenomics } from 'librechat-data-provider';
 import type { TxMethods } from '@librechat/data-schemas';
 import type { EndpointTokenConfig } from '~/types';
@@ -50,7 +51,7 @@ export function buildTokenConfigMap(
       }
 
       if (includePricing) {
-        const overrideRates = override?.[model];
+        const overrideRates = getEndpointTokenConfigEntry(override, model);
         if (overrideRates?.prompt != null || overrideRates?.completion != null) {
           tokenomics.prompt = overrideRates.prompt;
           tokenomics.completion = overrideRates.completion;

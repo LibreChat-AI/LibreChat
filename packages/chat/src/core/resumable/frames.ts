@@ -19,6 +19,7 @@ import { isInitialNewConversation, buildCreatedInitialResponse } from './message
 import { isOAuthStepEvent, nameStepResponse } from './events';
 import { reconcileGenerationLifecycle } from './reconcile';
 import { ABORT_SWEEP_STATUSES } from '../steer/chips';
+import { recordCompactionStep } from './compaction';
 import { settleFinalSteers } from './steers';
 import { handleSync } from './sync';
 
@@ -239,6 +240,9 @@ export async function handleFrame(ctx: StreamContext, event: ChatEvent): Promise
 
     if (event.type === 'step') {
       const data = event.data as StepEvent;
+      if (data.event === StepEvents.ON_RUN_STEP) {
+        recordCompactionStep(ctx, data.data);
+      }
       if (
         data.event === StepEvents.ON_MESSAGE_DELTA ||
         data.event === StepEvents.ON_REASONING_DELTA
@@ -264,18 +268,6 @@ export async function handleFrame(ctx: StreamContext, event: ChatEvent): Promise
       return;
     }
 
-    if (event.type === 'content') {
-      const { data } = event;
-      const { index } = data;
-      const text = 'text' in data ? data.text : undefined;
-      if (text != null && index !== sub.textIndex) {
-        sub.textIndex = index;
-      }
-      host.usage.tapContent(text, sub.liveSubmission());
-      host.events.contentHandler({ data, submission: sub.submission as EventSubmission });
-      return;
-    }
-
     if (event.type === 'text') {
       const { data } = event;
       const text = data.text ?? data.response;
@@ -285,7 +277,7 @@ export async function handleFrame(ctx: StreamContext, event: ChatEvent): Promise
         messageId: data.messageId,
       } as TMessage;
       /** Legacy non-agent streams send cumulative text here; feed the
-       *  live estimate like the content path above */
+       *  live estimate as well */
       const textSubmission = {
         ...sub.submission,
         userMessage: sub.userMessage,

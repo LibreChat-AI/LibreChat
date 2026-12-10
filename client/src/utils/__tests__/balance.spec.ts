@@ -1,5 +1,5 @@
-import type { TBalanceResponse } from 'librechat-data-provider';
-import { summarizeBalance, formatBalanceAmount, formatTimeUntil } from '../balance';
+import type { BalanceDisplay, TBalanceResponse } from 'librechat-data-provider';
+import { summarizeBalance, formatTimeUntil, usageFigure } from '../balance';
 
 const refilling = (over: Partial<TBalanceResponse> = {}): TBalanceResponse => ({
   tokenCredits: 12_400,
@@ -101,17 +101,22 @@ describe('summarizeBalance', () => {
   });
 });
 
-describe('formatBalanceAmount', () => {
-  it('formats credits without hiding fractional differences', () => {
-    expect(formatBalanceAmount(3_100_000, 'credits')).toBe('3,100,000');
-    expect(formatBalanceAmount(100.4, 'credits')).toBe('100.4');
-    expect(formatBalanceAmount(100.3, 'credits')).toBe('100.3');
-    expect(formatBalanceAmount(12_480.656, 'credits')).toBe('12,480.66');
-  });
+describe('usageFigure', () => {
+  const figure = (tokenCredits: number, display: BalanceDisplay = 'credits', compact = false) =>
+    usageFigure(summarizeBalance(refilling({ tokenCredits }), { display }), undefined, compact);
 
-  it('converts credits to money at one million credits per dollar', () => {
-    expect(formatBalanceAmount(3_100_000, 'currency')).toBe('$3.10');
-    expect(formatBalanceAmount(5_000_000, 'currency', { code: 'EUR', rate: 0.5 })).toBe('€2.50');
+  it('reads what remains, not 0 used, once credits exceed the allowance', () => {
+    expect(figure(12_400)).toEqual({ value: '7,600', unit: 'com_ui_usage_credits_used' });
+    expect(figure(20_000)).toEqual({ value: '0', unit: 'com_ui_usage_credits_used' });
+    expect(figure(20_001)).toEqual({ value: '20,001', unit: 'com_ui_usage_remaining' });
+    expect(figure(98_137_433_291.42, 'credits', true)).toEqual({
+      value: '98.1B',
+      unit: 'com_ui_usage_remaining',
+    });
+    expect(figure(5_000_000, 'currency')).toEqual({
+      value: '$5.00',
+      unit: 'com_ui_usage_remaining',
+    });
   });
 });
 

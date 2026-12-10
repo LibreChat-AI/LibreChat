@@ -1,3 +1,4 @@
+import { SCHEDULE_APPROVAL_REASON, SUBSCRIPTION_APPROVAL_REASON } from 'librechat-data-provider';
 import type { Agents } from 'librechat-data-provider';
 
 const MAX_PREVIEW_CHARS = 16 * 1024;
@@ -12,6 +13,7 @@ export interface ApprovalPreview {
   toolName: string;
   description?: string;
   target?: string;
+  workspace?: string;
   body: string;
   truncated: boolean;
 }
@@ -20,6 +22,23 @@ export interface ApprovalPreview {
 const CONTROL_CHARACTERS =
   /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u206f]/g;
 /* eslint-enable no-control-regex */
+
+/** Explanations the server sends as a code, keyed to the copy that says each in the reader's
+ *  language. Any other description is the tool's own wording and is shown as sent. */
+const DESCRIPTION_KEYS = new Map<
+  string,
+  'com_ui_approval_schedule_owner' | 'com_ui_approval_subscription_owner'
+>([
+  [SCHEDULE_APPROVAL_REASON, 'com_ui_approval_schedule_owner'],
+  [SUBSCRIPTION_APPROVAL_REASON, 'com_ui_approval_subscription_owner'],
+]);
+
+/** The translation key for a coded approval description, or `undefined` for one shown as sent. */
+export function approvalDescriptionKey(
+  description: string | undefined,
+): 'com_ui_approval_schedule_owner' | 'com_ui_approval_subscription_owner' | undefined {
+  return description == null ? undefined : DESCRIPTION_KEYS.get(description);
+}
 
 function revealControlCharacters(value: string): string {
   return value.replace(CONTROL_CHARACTERS, (character) => {
@@ -135,11 +154,16 @@ export function buildApprovalPreview(
   }
 
   const totalBudget = Math.max(0, maxChars);
+  const workspace = request.source === 'librechat_code' ? stringField(parsed, 'workspace') : '';
   const boundedToolName = boundApprovalLabel(
     request.name,
     Math.min(MAX_TOOL_NAME_CHARS, totalBudget),
   );
   let remainingBudget = Math.max(0, totalBudget - boundedToolName.label.length);
+  const boundedWorkspace = workspace
+    ? boundApprovalLabel(workspace, Math.min(MAX_TARGET_CHARS, remainingBudget))
+    : undefined;
+  remainingBudget = Math.max(0, remainingBudget - (boundedWorkspace?.label.length ?? 0));
   const boundedDescription =
     request.description == null
       ? undefined
@@ -156,10 +180,12 @@ export function buildApprovalPreview(
     toolName: boundedToolName.label,
     description: boundedDescription?.label,
     target: boundedTarget?.label,
+    ...(boundedWorkspace?.label && { workspace: boundedWorkspace.label }),
     body: boundedBody.body,
     truncated:
       boundedBody.truncated ||
       boundedTarget?.truncated === true ||
+      boundedWorkspace?.truncated === true ||
       boundedDescription?.truncated === true ||
       boundedToolName.truncated,
   };
@@ -176,6 +202,7 @@ export function buildApprovalPreviews(requests: Agents.ToolApprovalRequest[]): A
         preview.body.length -
         preview.toolName.length -
         (preview.description?.length ?? 0) -
+        (preview.workspace?.length ?? 0) -
         (preview.target?.length ?? 0),
     );
     return preview;

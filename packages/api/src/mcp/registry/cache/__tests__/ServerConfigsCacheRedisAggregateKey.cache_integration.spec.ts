@@ -306,6 +306,21 @@ describe('ServerConfigsCacheRedisAggregateKey Integration Tests', () => {
       expect(await cache.get('empty-arrays')).toMatchObject({ args: [] });
     });
 
+    it('preserves marker-like text and a marker-like server name across writes', async () => {
+      const name = '__librechat_empty_array_0__';
+      const text =
+        '__librechat_empty_array_1__librechat_empty_array_2__' +
+        '__librechat_empty_array__' +
+        '_'.repeat(128_000);
+      await cache.add(name, { ...mockConfig1, args: [], description: text });
+      await cache.patch(name, { resolvedInstructions: '__librechat_empty_array_3__' });
+      expect(await cache.get(name)).toMatchObject({
+        args: [],
+        description: text,
+        resolvedInstructions: '__librechat_empty_array_3__',
+      });
+    });
+
     it('preserves empty arrays in an untouched entry when another entry is patched', async () => {
       const emptyArgsConfig: StdioServerConfig = { ...mockConfig1, args: [] };
       await cache.add('untouched-empty-arrays', emptyArgsConfig);

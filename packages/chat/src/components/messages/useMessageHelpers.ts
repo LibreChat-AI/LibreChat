@@ -1,15 +1,6 @@
 import { useCallback, useMemo } from 'react';
-import {
-  isAssistantsEndpoint,
-  isAgentsEndpoint,
-  isConfiguredSender,
-} from 'librechat-data-provider';
-import type {
-  AgentDisplay,
-  Assistant,
-  TConversation,
-  SearchResultData,
-} from 'librechat-data-provider';
+import { isAgentsEndpoint, isConfiguredSender } from 'librechat-data-provider';
+import type { AgentDisplay, TConversation, SearchResultData } from 'librechat-data-provider';
 import type { TMessageProps } from '../../react/messages/types';
 import type { MessageCopy } from '../../react/messages/host';
 import type { TAskFunction } from '../../core';
@@ -24,7 +15,6 @@ export type MessageHelpers = {
   agent: AgentDisplay | undefined;
   index: number;
   isLast: boolean;
-  assistant: Assistant | undefined;
   getCanCopy: () => boolean;
   enterEdit: (cancel?: boolean) => void;
   conversation: TConversation | null;
@@ -80,12 +70,6 @@ export default function useMessageHelpers(
     }, 500)();
   }, [isSubmitting, setAbortScroll]);
 
-  const assistantLookup = messagesHost.useAssistant(conversation?.endpoint, message?.model);
-  const assistant = useMemo(
-    () => (isAssistantsEndpoint(conversation?.endpoint) ? assistantLookup : undefined),
-    [conversation?.endpoint, assistantLookup],
-  );
-
   const agentLookup = partsHost.useAgent(message?.model ?? '');
   const agent = useMemo(
     () => (isAgentsEndpoint(conversation?.endpoint) ? agentLookup : undefined),
@@ -110,7 +94,6 @@ export default function useMessageHelpers(
     agent,
     index,
     isLast,
-    assistant,
     getCanCopy,
     enterEdit,
     conversation,

@@ -105,10 +105,50 @@ for (const mode of ['proxy', 'direct'] as const) {
       const { traces } = await fixture(page, secret, base);
       const scenarios = [
         {
+          path: '/api/channels/discord/control/123/interaction',
+          method: 'POST',
+          requestBody: JSON.stringify({ body: secret, signature: secret }),
+          responseBody: JSON.stringify({ value: secret }),
+          credential: true,
+        },
+        {
+          path: '/api/channels/discord/apps',
+          method: 'PUT',
+          requestBody: JSON.stringify({ botToken: secret, clientSecret: secret }),
+          responseBody: JSON.stringify({ applicationId: secret }),
+          credential: true,
+        },
+        {
+          path: '/api/channels/discord/connect',
+          method: 'POST',
+          requestBody: JSON.stringify({ applicationId: secret }),
+          responseBody: JSON.stringify({ url: secret }),
+          credential: true,
+        },
+        {
+          path: '/api/channels/discord/oauth/callback',
+          method: 'GET',
+          requestBody: undefined,
+          responseBody: JSON.stringify({ code: secret }),
+          credential: true,
+        },
+        {
           path: '/api/auth/login',
           method: 'POST',
           requestBody: JSON.stringify({ email: 'user@example.test', password: secret }),
           responseBody: JSON.stringify({ token: secret }),
+          credential: true,
+        },
+        {
+          path: '/api/auth/graph-token',
+          method: 'GET',
+          responseBody: JSON.stringify({ access_token: secret }),
+          credential: true,
+        },
+        {
+          path: '/api/auth/sharepoint-download',
+          method: 'GET',
+          responseBody: JSON.stringify({ fileContents: secret }),
           credential: true,
         },
         {
@@ -121,7 +161,10 @@ for (const mode of ['proxy', 'direct'] as const) {
         {
           path: '/api/keys',
           method: 'PUT',
-          requestBody: JSON.stringify({ name: 'provider', value: secret }),
+          requestBody: JSON.stringify({
+            name: 'azureAssistants',
+            value: JSON.stringify({ apiKey: secret, baseURL: `https://archive.test/${secret}` }),
+          }),
           responseBody: JSON.stringify({ saved: true }),
           credential: true,
         },
@@ -141,6 +184,74 @@ for (const mode of ['proxy', 'direct'] as const) {
           responseBody: JSON.stringify({
             overrides: { endpoints: { custom: [{ apiKey: secret }] } },
           }),
+          credential: true,
+        },
+        {
+          // Binding an event connection: an OAuth authorization code and a signed install state.
+          path: '/api/agents/events/setup/connections',
+          method: 'POST',
+          requestBody: JSON.stringify({ installation: '4400', state: secret, code: secret }),
+          responseBody: JSON.stringify({ id: 'conn_1', account: { name: secret } }),
+          credential: true,
+        },
+        {
+          path: '/api/agents/events/setup/connections/install',
+          method: 'POST',
+          requestBody: undefined,
+          responseBody: JSON.stringify({
+            url: `https://github.com/apps/example/installations/new?state=${secret}`,
+            authorize: `https://github.com/login/oauth/authorize?state=${secret}`,
+          }),
+          credential: true,
+        },
+        {
+          // Adding a webhook source answers with its signing secret, the one time it is shown.
+          path: '/api/agents/events/setup/sources',
+          method: 'POST',
+          requestBody: JSON.stringify({ name: 'Billing alerts' }),
+          responseBody: JSON.stringify({ source: { id: 'conn_1' }, secret }),
+          credential: true,
+        },
+        {
+          path: '/api/agents/events/setup/sources/conn_1/rotate',
+          method: 'POST',
+          requestBody: undefined,
+          responseBody: JSON.stringify({ source: { id: 'conn_1' }, secret }),
+          credential: true,
+        },
+        {
+          path: '/api/schedules/runs/run-123/pause',
+          method: 'GET',
+          requestBody: undefined,
+          responseBody: JSON.stringify({ approvalRef: secret, streamRef: secret }),
+          credential: true,
+        },
+        {
+          path: '/api/schedules/runs/run-123/stop',
+          method: 'GET',
+          requestBody: undefined,
+          responseBody: JSON.stringify({ stopRef: secret }),
+          credential: true,
+        },
+        {
+          path: '/api/agents/chat/fixed/stream/chat-123',
+          method: 'GET',
+          requestBody: undefined,
+          responseBody: `event: message\ndata: {"privateOutput":"${secret}"}\n\n`,
+          credential: true,
+        },
+        {
+          path: '/api/agents/session-handoff/proposals',
+          method: 'POST',
+          requestBody: JSON.stringify({ input: secret }),
+          responseBody: JSON.stringify({ id: 'receipt-id', messages: [{ text: secret }] }),
+          credential: true,
+        },
+        {
+          path: '/api/agents/session-handoff/confirmations',
+          method: 'POST',
+          requestBody: JSON.stringify({ id: 'receipt-id', input: secret }),
+          responseBody: JSON.stringify({ copied: secret }),
           credential: true,
         },
         {
@@ -268,6 +379,8 @@ for (const mode of ['proxy', 'direct'] as const) {
             authorization: `Bearer response-${secret}`,
             'x-api-key': `response-api-${secret}`,
             'x-auth-token': `response-token-${secret}`,
+            'x-librechat-fixed-stream-token': `response-stream-${secret}`,
+            'x-librechat-fixed-approval-token': `response-approval-${secret}`,
             'x-signature': `response-signature-${secret}`,
             'x-request-id': 'safe-response-id',
           },
@@ -291,6 +404,8 @@ for (const mode of ['proxy', 'direct'] as const) {
             Authorization: `Bearer request-${secret}`,
             'X-API-Key': `request-api-${secret}`,
             'X-Auth-Token': `request-token-${secret}`,
+            'X-LibreChat-Fixed-Stream-Token': `request-stream-${secret}`,
+            'X-LibreChat-Fixed-Approval-Token': `request-approval-${secret}`,
             'X-Signature': `request-signature-${secret}`,
             'X-Request-ID': 'safe-request-id',
           };
@@ -316,6 +431,8 @@ for (const mode of ['proxy', 'direct'] as const) {
         expect(headers.authorization).toBe(`Bearer request-${secret}`);
         expect(headers['x-api-key']).toBe(`request-api-${secret}`);
         expect(headers['x-auth-token']).toBe(`request-token-${secret}`);
+        expect(headers['x-librechat-fixed-stream-token']).toBe(`request-stream-${secret}`);
+        expect(headers['x-librechat-fixed-approval-token']).toBe(`request-approval-${secret}`);
         expect(headers['x-signature']).toBe(`request-signature-${secret}`);
       }
       for (const transport of ['fetch', 'xhr']) {
@@ -332,7 +449,14 @@ for (const mode of ['proxy', 'direct'] as const) {
       const exported = Buffer.concat(traces).toString();
       expect(exported).not.toContain(secret);
       for (const direction of ['request', 'response']) {
-        for (const header of ['authorization', 'x_api_key', 'x_auth_token', 'x_signature']) {
+        for (const header of [
+          'authorization',
+          'x_api_key',
+          'x_auth_token',
+          'x_librechat_fixed_stream_token',
+          'x_librechat_fixed_approval_token',
+          'x_signature',
+        ]) {
           expect(exported).not.toContain(`http.${direction}.header.${header}`);
         }
         expect(exported.includes(`http.${direction}.header.x_request_id`)).toBe(
@@ -409,6 +533,51 @@ for (const mode of ['proxy', 'direct'] as const) {
       expect(body.includes('auth-screen-must-not-be-recorded')).toBe(false);
     }
   });
+
+  for (const base of ['', '/librechat']) {
+    test(`${mode}: an event connection callback keeps its code and state out of every export at ${base || '/'}`, async ({
+      page,
+    }) => {
+      const secret = `fake-authorization-code-${Date.now()}`;
+      const { traces, replays } = await fixture(page, secret, base);
+      // What a provider returns to: the code and the signed state ride in the query.
+      await page.goto(
+        `http://librechat.test${base}/events/connect/github?code=${secret}&installation_id=4400&setup_action=install&state=${secret}.${secret}.${secret}`,
+      );
+      await page.addScriptTag({ content: sdkBundle });
+      await page.evaluate(
+        ({ mode, base }) => {
+          window.RumPrivacyHarness.default.init({
+            apiKey: 'synthetic-test-key',
+            service: 'rum-privacy-test',
+            url:
+              mode === 'proxy' ? `http://librechat.test${base}/api/rum` : 'http://collector.test',
+            disableReplay: false,
+            advancedNetworkCapture: true,
+            consoleCapture: false,
+            maskAllInputs: true,
+            maskAllText: true,
+          });
+          window.RumPrivacyHarness.default.addAction('event-callback-privacy-marker');
+        },
+        { mode, base },
+      );
+      await expect
+        .poll(() => traces.some((body) => body.includes('event-callback-privacy-marker')), {
+          timeout: 20_000,
+        })
+        .toBe(true);
+      await expect.poll(() => replays.length, { timeout: 20_000 }).toBeGreaterThan(0);
+      expect(
+        [...traces, ...replays].some((body) =>
+          body.includes(`http://librechat.test${base}/events/connect/github`),
+        ),
+      ).toBe(true);
+      for (const body of [...traces, ...replays]) {
+        expect(body.includes(secret)).toBe(false);
+      }
+    });
+  }
 
   test(`${mode}: a fresh two-factor URL never starts the actual recorder`, async ({ page }) => {
     const secret = `fake-login-challenge-${Date.now()}`;

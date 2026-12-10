@@ -130,6 +130,60 @@ it('keeps a fresh terminal writer and its DONE subscription when cleanup reaps a
   }
 });
 
+it.each([
+  [
+    'a job read',
+    (manager: GenerationJobManagerClass, streamId: string) => manager.getJob(streamId),
+  ],
+  [
+    'a subscription',
+    (manager: GenerationJobManagerClass, streamId: string) =>
+      manager.subscribe(streamId, () => undefined),
+  ],
+])('keeps a claimed generation running when %s arrives before finish', async (_label, read) => {
+  const manager = createManager();
+  try {
+    const job = await manager.createJob('claimed-reader', 'owner');
+    const claim = await manager.claimTerminalJob(
+      job.streamId,
+      'complete',
+      undefined,
+      job.createdAt,
+      { persistencePending: true },
+    );
+    expect(claim).not.toBeNull();
+    await read(manager, job.streamId);
+    expect(job.abortController.signal.aborted).toBe(false);
+    await manager.publishTerminalClaim(claim!, { final: true });
+    await manager.finishTerminalJob(claim!);
+    expect(job.abortController.signal.aborted).toBe(true);
+  } finally {
+    await manager.destroy();
+  }
+});
+
+it('leaves a claimed generation to its claimant when the cleanup sweep runs before finish', async () => {
+  const manager = createManager();
+  try {
+    const job = await manager.createJob('claimed-sweep', 'owner');
+    const claim = await manager.claimTerminalJob(
+      job.streamId,
+      'complete',
+      undefined,
+      job.createdAt,
+    );
+    expect(claim).not.toBeNull();
+    /** A sweep inspects runtimes it does not own as another replica's retained terminal. */
+    manager['ownedJobs'].delete(job.streamId);
+    await manager['cleanup']();
+    expect(job.abortController.signal.aborted).toBe(false);
+    await manager.finishTerminalJob(claim!);
+    expect(job.abortController.signal.aborted).toBe(true);
+  } finally {
+    await manager.destroy();
+  }
+});
+
 describe('GenerationJobManager startup telemetry', () => {
   it('returns sanitized initial metadata from the atomic job creation', async () => {
     const jobStore = new InMemoryJobStore({ ttlAfterComplete: 60_000 });
@@ -3263,6 +3317,44 @@ describe('GenerationJobManager startup telemetry', () => {
     expect(beforePublish).toHaveBeenCalledTimes(1);
     expect(order).toEqual(['persist', 'publish']);
     await manager.destroy();
+  });
+
+  it('passes event placement committed after the initial abort read to the persistence barrier', async () => {
+    const jobStore = new InMemoryJobStore({ ttlAfterComplete: 60_000 });
+    const manager = new GenerationJobManagerClass();
+    manager.configure({ jobStore, eventTransport: new InMemoryEventTransport(), isRedis: false });
+    manager.initialize();
+    const id = 'event-stop-placement';
+    const job = await manager.createJob(id, 'user-1', id, {
+      initialMetadata: { trigger: { subject: { kind: 'subscription', id: 'sub' } } },
+    });
+    const eventProject = { id: null, conversationId: id, revision: 4 };
+    const mcpRequestBody = {
+      conversationId: id,
+      messageId: 'reply',
+      codeEnvironmentMode: 'without_attached',
+    } as const;
+    const read = jobStore.getJob.bind(jobStore);
+    jest.spyOn(jobStore, 'getJob').mockImplementationOnce(async (streamId) => {
+      const original = await read(streamId);
+      await manager.updateMetadata(id, { eventProject, mcpRequestBody }, job.createdAt);
+      return original;
+    });
+    const beforePublish = jest.fn();
+    try {
+      const result = await manager.abortJob(id, {
+        expectedCreatedAt: job.createdAt,
+        beforePublish,
+      });
+      expect(result.success).toBe(true);
+      expect(beforePublish).toHaveBeenCalledWith(
+        expect.objectContaining({
+          jobData: expect.objectContaining({ eventProject, mcpRequestBody }),
+        }),
+      );
+    } finally {
+      await manager.destroy();
+    }
   });
 
   it('holds a late subscriber until abort persistence finishes', async () => {

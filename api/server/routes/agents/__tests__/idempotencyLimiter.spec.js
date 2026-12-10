@@ -16,6 +16,7 @@ const mockIngress = jest.fn((req, _res, next) => {
 });
 const mockCheckBan = jest.fn((_req, _res, next) => next());
 const mockConfigMiddleware = jest.fn((req, _res, next) => {
+  req.config = {};
   if (req.headers['x-test-private'] === 'yes') {
     req.config = { filters: { messages: { pii: { action: 'redact' } } } };
   }
@@ -23,6 +24,7 @@ const mockConfigMiddleware = jest.fn((req, _res, next) => {
 });
 
 jest.mock('@librechat/data-schemas', () => ({
+  ...jest.requireActual('@librechat/data-schemas'),
   logger: {
     debug: jest.fn(),
     warn: jest.fn(),
@@ -32,6 +34,13 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  createFixedPauseAccess: jest.requireActual('@librechat/api').createFixedPauseAccess,
+  createFixedStreamHandler: jest.requireActual('@librechat/api').createFixedStreamHandler,
+  authenticateFixedDispatch: jest.requireActual('@librechat/api').authenticateFixedDispatch,
+  rejectPrivateScheduleStream: jest.requireActual('@librechat/api').rejectPrivateScheduleStream,
+  rejectFixedStreamReference: jest.requireActual('@librechat/api').rejectFixedStreamReference,
+  rejectProtectedAssistantSteer: (...args) =>
+    jest.requireActual('@librechat/api').rejectProtectedAssistantSteer(...args),
   isEnabled: jest.fn(() => true),
   createBackgroundChildAbortGuard: jest.fn(() => (_req, _res, next) => next()),
   detectGenerationRetry: async (req, _res, next) => {
@@ -45,9 +54,10 @@ jest.mock('@librechat/api', () => ({
   generationRetryProbeLimiter: (...args) => mockRetryProbeLimiter(...args),
   generationRetryLimiter: (...args) => mockRetryLimiter(...args),
   isAgentTriggerRequest: jest.fn(() => false),
+  applyDiscordAskMemoryPolicy: jest.fn(),
   captureScheduleFireContext: jest.fn(),
   exemptAgentTriggerFromIpLimiter: (...args) => mockExemptAgentTrigger(...args),
-  exemptFromUserLimiter: (...args) => mockExemptSchedule(...args),
+  exemptTriggerFromUserLimiter: (...args) => mockExemptSchedule(...args),
   createMessageFilterPii: jest.fn(() => (_req, _res, next) => next()),
   createPrivateTextIngress: jest.fn(
     () =>
@@ -184,7 +194,12 @@ describe('start-generation idempotency before message limiters', () => {
     expect(mockConfigMiddleware).toHaveBeenCalledTimes(3);
   });
 
-  it.each(['/agents/chat/queued-turns', '/agents/chat/queued-turns/v2', '/agents/chat/steer'])(
+  it.each([
+    '/agents/chat/queued-turns',
+    '/agents/chat/queued-turns/v2',
+    '/agents/chat/queued-turns/v3',
+    '/agents/chat/steer',
+  ])(
     'loads policy once ahead of a banned text submission to %s without transforming it',
     async (path) => {
       mockCheckBan.mockImplementationOnce((req, res) => {

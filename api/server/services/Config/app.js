@@ -6,6 +6,7 @@ const {
   expandCustomEndpoint,
   createAppConfigService,
   applySlackWorkspaceEnvironment,
+  applyLogoEnvironment,
   applyLoadedConfig,
   clearMcpConfigCache,
   createCodeEnvironmentRegistry,
@@ -50,7 +51,7 @@ const loadBaseConfig = async (mode) => {
     directory: paths.structuredTools,
   });
   return AppService({
-    config: applySlackWorkspaceEnvironment(config, process.env),
+    config: applyLogoEnvironment(applySlackWorkspaceEnvironment(config, process.env), process.env),
     paths,
     systemTools,
     expandCustomEndpoint,
@@ -83,6 +84,7 @@ const appConfigService = createAppConfigService({
   },
 });
 const {
+  attachAuditPolicy,
   getAppConfig,
   resolveConfigLayers,
   clearAppConfigCache,
@@ -137,6 +139,7 @@ function reloadConfigCaches(tenantId) {
 }
 
 module.exports = {
+  attachAuditPolicy,
   getAppConfig,
   resolveConfigLayers,
   overrideCacheTtl,

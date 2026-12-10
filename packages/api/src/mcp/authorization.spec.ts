@@ -1,10 +1,45 @@
 import {
   completeMCPAuthorizationWithTokenWaiters,
+  createMCPOAuthCredentialsChanging,
   finalizeMCPAuthorizationMutation,
   persistMCPAuthorizationTransaction,
 } from './authorization';
 
 const scope = { userId: 'user-1', serverName: 'server-1' };
+
+describe('createMCPOAuthCredentialsChanging', () => {
+  it('prepares the durable intent before publication and clears it after a retried generation update', async () => {
+    const manager = { clearCatalogRecoveryState: jest.fn() };
+    const persistPublicationRetry = jest.fn().mockResolvedValue('intent-v1');
+    const clearPublicationRetry = jest.fn().mockResolvedValue(undefined);
+    const invalidateRecoveryGeneration = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('transient store failure'))
+      .mockResolvedValueOnce('generation-v2');
+    const changing = createMCPOAuthCredentialsChanging(manager, {
+      invalidateRecoveryGeneration,
+      persistPublicationRetry,
+      clearPublicationRetry,
+      retryDelaysMs: [0, 0],
+      attemptTimeoutMs: 1000,
+    });
+
+    const publish = await changing(scope);
+    expect(persistPublicationRetry).toHaveBeenCalledWith(scope);
+    expect(invalidateRecoveryGeneration).not.toHaveBeenCalled();
+    expect(clearPublicationRetry).not.toHaveBeenCalled();
+    expect(manager.clearCatalogRecoveryState).not.toHaveBeenCalled();
+
+    await expect(publish()).resolves.toBe('generation-v2');
+    expect(invalidateRecoveryGeneration.mock.calls).toEqual([[scope], [scope]]);
+    expect(persistPublicationRetry).toHaveBeenCalledTimes(1);
+    expect(clearPublicationRetry).toHaveBeenCalledWith(scope, 'intent-v1');
+    expect(manager.clearCatalogRecoveryState).toHaveBeenCalledWith(scope.userId, scope.serverName);
+    expect(invalidateRecoveryGeneration.mock.invocationCallOrder[1]).toBeLessThan(
+      clearPublicationRetry.mock.invocationCallOrder[0],
+    );
+  });
+});
 
 describe('completeMCPAuthorizationWithTokenWaiters', () => {
   it('removes stale results and wakes pending waiters only after guarded completion', async () => {

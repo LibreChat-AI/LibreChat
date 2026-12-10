@@ -10,6 +10,7 @@ import { useMessagePartsHost } from '../../react/host';
 import CollapsibleText from '../CollapsibleText';
 import MessageFiles from '../messages/Files';
 import MessageQuotes from './MessageQuotes';
+import { NAV_CLEARANCE } from './rows';
 
 export interface SteerPartProps {
   steer: string;
@@ -120,7 +121,7 @@ const SteerPart: NamedExoticComponent<SteerPartProps> = memo(function SteerPart(
         {(files?.length ?? 0) > 0 && (
           <div
             data-testid="message-attachments"
-            className="flex max-w-full flex-col items-end gap-3 pb-2"
+            className={cn('flex max-w-full flex-col items-end gap-3 pb-2', NAV_CLEARANCE.pad)}
           >
             <MessageFiles files={files} />
           </div>

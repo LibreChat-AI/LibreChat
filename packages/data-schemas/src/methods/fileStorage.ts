@@ -1,5 +1,5 @@
 import { FileContext } from 'librechat-data-provider';
-import type { FilterQuery, Model } from 'mongoose';
+import type { QueryFilter, Model } from 'mongoose';
 import type {
   FileStorageClaim,
   FileStorageDeleteClaim,
@@ -9,7 +9,7 @@ import type {
 
 import { fileContentUpdate } from './fileContent';
 
-function claimFilter(data: FileStorageClaim): FilterQuery<IMongoFile> {
+function claimFilter(data: FileStorageClaim): QueryFilter<IMongoFile> {
   if (
     typeof data.file_id !== 'string' ||
     data.file_id.trim().length === 0 ||
@@ -29,13 +29,16 @@ function claimFilter(data: FileStorageClaim): FilterQuery<IMongoFile> {
   };
 }
 
+type DeleteState = { resumed: boolean; complete?: true };
+type DeleteRelease = FileStorageClaim & { retainDeletion: boolean; complete?: true };
+
 /** Claims never expire: elapsed time cannot fence an external storage operation. */
 export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
   acquireFileProvision: (data: FileStorageClaim) => Promise<boolean>;
   releaseFileProvision: (data: FileStorageClaim) => Promise<boolean>;
   commitFileProvision: (data: FileProvisionCommit) => Promise<boolean>;
-  acquireFileDeletion: (data: FileStorageDeleteClaim) => Promise<{ resumed: boolean } | null>;
-  releaseFileDeletion: (data: FileStorageClaim & { retainDeletion: boolean }) => Promise<boolean>;
+  acquireFileDeletion: (data: FileStorageDeleteClaim) => Promise<DeleteState | null>;
+  releaseFileDeletion: (data: DeleteRelease) => Promise<boolean>;
 } {
   async function acquireFileProvision(data: FileStorageClaim): Promise<boolean> {
     const File = mongoose.models.File as Model<IMongoFile>;
@@ -55,7 +58,7 @@ export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
   async function releaseFileProvision(data: FileStorageClaim): Promise<boolean> {
     const File = mongoose.models.File as Model<IMongoFile>;
     const scope = claimFilter(data);
-    const disposable: FilterQuery<IMongoFile> = {
+    const disposable: QueryFilter<IMongoFile> = {
       context: FileContext.execute_code_snapshot,
       filepath: { $exists: false },
       bytes: { $exists: false },
@@ -142,14 +145,17 @@ export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
     return result.matchedCount === 1;
   }
 
-  async function acquireFileDeletion(
-    data: FileStorageDeleteClaim,
-  ): Promise<{ resumed: boolean } | null> {
+  async function acquireFileDeletion(data: FileStorageDeleteClaim): Promise<DeleteState | null> {
     const File = mongoose.models.File as Model<IMongoFile>;
     const previous = await File.findOneAndUpdate(
       {
         ...claimFilter(data),
         updatedAt: data.updatedAt ?? { $exists: false },
+        // An expiry-driven delete only goes ahead while the file is still dated as the deleter saw
+        // it and no holder has marked it since, so a hold that landed first keeps the file.
+        ...(data.expiredAt != null
+          ? { expiredAt: new Date(data.expiredAt), retentionHold: null }
+          : {}),
         'storageOperations.deleting': { $exists: false },
         'storageOperations.provisioning.0': { $exists: false },
       },
@@ -162,23 +168,31 @@ export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
       },
       { new: false, timestamps: false },
     )
-      .select({ 'storageOperations.deletionPending': 1 })
+      .select({ 'storageOperations.deletionPending': 1, 'storageOperations.deletionComplete': 1 })
       .lean();
-    return previous == null
-      ? null
-      : { resumed: previous.storageOperations?.deletionPending === true };
+    if (previous == null) return null;
+    const resumed = previous.storageOperations?.deletionPending === true;
+    return {
+      resumed,
+      ...(resumed && previous.storageOperations?.deletionComplete === true
+        ? { complete: true }
+        : {}),
+    };
   }
 
-  async function releaseFileDeletion(
-    data: FileStorageClaim & { retainDeletion: boolean },
-  ): Promise<boolean> {
+  async function releaseFileDeletion(data: DeleteRelease): Promise<boolean> {
     const File = mongoose.models.File as Model<IMongoFile>;
+    const complete = data.retainDeletion && data.complete === true;
     const result = await File.updateOne(
       { ...claimFilter(data), 'storageOperations.deleting': data.token },
       {
+        ...(complete && { $set: { 'storageOperations.deletionComplete': true } }),
         $unset: {
           'storageOperations.deleting': '',
-          ...(!data.retainDeletion ? { 'storageOperations.deletionPending': '' } : {}),
+          ...(!data.retainDeletion && {
+            'storageOperations.deletionPending': '',
+            'storageOperations.deletionComplete': '',
+          }),
         },
       },
       { timestamps: false },
@@ -189,6 +203,7 @@ export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
       (await File.exists({
         ...claimFilter(data),
         'storageOperations.deleting': { $exists: false },
+        ...(complete && { 'storageOperations.deletionComplete': true }),
       })) != null
     );
   }

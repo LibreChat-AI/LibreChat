@@ -37,10 +37,10 @@ const CLASSIFIED = {
   'api/server/controllers/agents/responses.js': 2,
   /** `codeEnvAvailable` for the memory-agent initializer. */
   'api/server/controllers/agents/client.js': 1,
-  /** Upload processing: two consumer-map entries, the role-gated consumer checks,
+  /** Upload processing: a consumer-map entry, the role-gated consumer checks,
    *  and the code-environment/file-search branches. All consumer selection shares
    *  the role grant resolved before routing. */
-  'api/server/services/Files/process.js': 5,
+  'api/server/services/Files/process.js': 4,
   /** Agent-management upload purposes. */
   'api/server/routes/agents/management.js': 2,
   /** Two gates, each paired when the embedder wires `getRoleByName`; one in a
@@ -57,13 +57,13 @@ const CLASSIFIED = {
   /** Historical-name prediction only: a marker entry and expansion controlled by
    *  `codeExecutionAvailable`. This helper neither loads nor executes tools. */
   'packages/api/src/agents/tools.ts': 2,
-  /** The upload-resource map entry, and one mention in a doc comment. */
-  'packages/api/src/tools/rolePermissions.ts': 2,
+  /** The upload-resource map entry. */
+  'packages/api/src/tools/rolePermissions.ts': 1,
   /** Default capability list shipped in config. */
   'packages/data-provider/src/config.ts': 2,
   /** Config normalization only: strips stale `tool_options` when the capability
    *  is off. Execution is gated by the loaders, so this needs no grant. */
-  'api/server/controllers/agents/v1.js': 1,
+  'packages/api/src/agents/creates.ts': 1,
 };
 
 /** @returns {string[]} repo-relative files under `dir`, excluding tests. */

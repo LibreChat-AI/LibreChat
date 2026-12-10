@@ -13,9 +13,61 @@
 /** Suppress winston Console transport output (survives jest.resetModules) */
 jest.spyOn(console, 'log').mockImplementation();
 
+/** Each test resets the module registry to load the code under test afresh, which also re-evaluated
+ * these packages every time. They hold no state, so one copy serves every load. The names are
+ * specific to this file: without an import it is a script to TypeScript, and top-level names
+ * would join the global scope shared by every spec. */
+const mockReapDataProvider = jest.requireActual('librechat-data-provider');
+const mockReapDataSchemas = jest.requireActual('@librechat/data-schemas');
+const mockReapAgents = jest.requireActual('@librechat/agents');
+jest.mock('librechat-data-provider', () => mockReapDataProvider);
+jest.mock('@librechat/data-schemas', () => mockReapDataSchemas);
+jest.mock('@librechat/agents', () => mockReapAgents);
+
 describe('InMemoryJobStore - stale running-job failsafe', () => {
   beforeEach(() => {
     jest.resetModules();
+  });
+
+  it('retires the stale compaction generation @scenario:live-reap', async () => {
+    const { InMemoryJobStore } = await import('../implementations/InMemoryJobStore');
+    const store = new InMemoryJobStore({ staleJobTimeout: 1000 });
+    const retire = jest.fn();
+    store.setCompactionRetirement(retire);
+    await store.createJob('stream', 'user', 'conversation', undefined, { compact: true });
+    const createdAt = Date.now() - 5000;
+    await store.updateJob('stream', { createdAt });
+    await store.cleanup();
+    expect(retire).toHaveBeenCalledWith(expect.objectContaining({ streamId: 'stream', createdAt }));
+    await store.destroy();
+  });
+
+  it('retains a reaped compaction until Mongo settlement succeeds', async () => {
+    const { InMemoryJobStore } = await import('../implementations/InMemoryJobStore');
+    const { GenerationJobManagerClass } = await import('../GenerationJobManager');
+    const { InMemoryEventTransport } = await import('../implementations/InMemoryEventTransport');
+    const store = new InMemoryJobStore({ staleJobTimeout: 1000, ttlAfterComplete: 0 });
+    const retireCompaction = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('Mongo unavailable'))
+      .mockResolvedValue(undefined);
+    const manager = new GenerationJobManagerClass();
+    manager.configure({
+      jobStore: store,
+      eventTransport: new InMemoryEventTransport(),
+      retireCompaction,
+    });
+    await store.createJob('stream', 'user', 'conversation', undefined, { compact: true });
+    const createdAt = Date.now() - 5000;
+    await store.updateJob('stream', { createdAt });
+    await store.cleanup().catch(() => undefined);
+    expect(await store.getTerminalHostActionJobs()).toEqual([
+      expect.objectContaining({ createdAt, compact: true }),
+    ]);
+    expect(await manager.retryTerminalHostAction('stream', createdAt)).toBe(true);
+    expect(retireCompaction).toHaveBeenCalledTimes(2);
+    expect(await store.getTerminalHostActionJobs()).toEqual([]);
+    await manager.destroy();
   });
 
   it('reaps a running job older than staleJobTimeout', async () => {

@@ -1,3 +1,4 @@
+import { PRODUCT_SESSION_HEADER, PRODUCT_SUBMISSION_HEADER } from 'librechat-data-provider';
 import type { RumRecorderConfig } from '@hyperdx/otel-web-session-recorder';
 import type { RumOtelWebExporterOptions } from '@hyperdx/otel-web';
 
@@ -19,23 +20,44 @@ const URL_ATTRIBUTE =
 const URL_SPAN_ATTRIBUTE = /url|uri|href|referr?er|^http\.target$|location/i;
 const HEADER_SPAN_ATTRIBUTE = /^http\.(?:request|response)\.header\.(.+)$/i;
 const CREDENTIAL_HEADER = /authorization|cookie|apikey|token|signature/i;
+/** The SDK lowercases header names and replaces hyphens with underscores. */
+const normalizeHeader = (name: string) => name.replace(/[-_]/g, '').toLowerCase();
+/** Product correlation IDs go only to the product sink, so RUM data cannot join product events. */
+const PRODUCT_HEADERS = new Set(
+  [PRODUCT_SESSION_HEADER, PRODUCT_SUBMISSION_HEADER].map(normalizeHeader),
+);
 const BODY_SPAN_ATTRIBUTE = /^http\.(?:request|response)\.body$/i;
 const CREDENTIAL_ROUTES = [
+  /\/api\/schedules\/runs\/[^/]+\/(?:pause|stop)\/?$/i,
+  // Private fixed-run replay carries owner-only text even with network body capture enabled.
+  /\/api\/agents\/chat\/fixed\/dispatch\/?$/i,
+  /\/api\/agents\/chat\/fixed\/stream\/[^/]+\/?$/i,
   /\/oauth\/(?:google|facebook|openid|github|discord|apple|saml)(?:\/callback)?\/?$/i,
   /\/api\/(?:auth|keys|api-keys)(?:\/|$)/i,
+  // The current user's profile: email, name, username and provider ids.
+  // Express also serves it with a doubled trailing slash, as /api/user//.
+  /\/api\/user\/{0,2}$/i,
   /\/api\/user\/(?:verify|email)(?:\/|$)/i,
   /\/api\/user\/(?:plugins|delete)\/?$/i,
   /\/api\/admin\/(?:login|oauth|config)(?:\/|$)/i,
   /\/api\/admin\/langfuse\/connection(?:\/|$)/i,
   /\/api\/admin\/skills\/sync\/credentials(?:\/|$)/i,
+  /\/api\/admin\/events\/connections(?:\/install)?\/?$/i,
+  /\/api\/agents\/events\/setup\/connections(?:\/install)?\/?$/i,
+  // Adding a webhook source and rotating its secret answer with the secret.
+  /\/api\/agents\/events\/setup\/sources(?:\/[^/]+\/rotate)?\/?$/i,
+  // Adding a GitHub token connection posts the token.
+  /\/api\/agents\/events\/setup\/tokens\/?$/i,
+  /\/api\/agents\/session-handoff(?:\/|$)/i,
   /\/api\/admin\/code-environments\/[^/]+\/pairings\/?$/i,
   /\/api\/mcp\/(?:oauth|servers)(?:\/|$)/i,
   /\/api\/mcp\/[^/]+\/oauth(?:\/|$)/i,
   /\/api\/actions\/[^/]+\/oauth(?:\/|$)/i,
-  /\/api\/(?:agents|assistants\/v[12])\/actions(?:\/|$)/i,
+  /\/api\/agents\/actions(?:\/|$)/i,
   /\/api\/pull-requests\/oauth(?:\/|$)/i,
   /\/api\/code-environments\/pairings\/?$/i,
   /\/api\/code-environments\/setup\/(?:start|poll|cancel|complete)\/?$/i,
+  /\/api\/channels\/discord\/(?:apps|connect|oauth\/callback|control\/\d+\/interaction)\/?$/i,
   /\/api\/channels\/workspaces\/(?:apps|oauth)(?:\/|$)/i,
   /\/api\/channels\/workspaces\/connect\/?$/i,
   /\/api\/channels\/links\/(?:preview|accept)\/?$/i,
@@ -191,7 +213,10 @@ export function createReplayPrivacyPlugin(getPathname: () => string): ReplayPlug
   };
 }
 
-/** Remove credential headers and protected bodies before export, including buffered spans. */
+/**
+ * Remove credential and product correlation headers and protected bodies before export,
+ * including buffered spans.
+ */
 export function sanitizeSpanAttributes(
   attributes: SpanAttributes,
   redactBody = false,
@@ -202,8 +227,9 @@ export function sanitizeSpanAttributes(
       .filter(([key]) => {
         if (removeBody && BODY_SPAN_ATTRIBUTE.test(key)) return false;
         const header = HEADER_SPAN_ATTRIBUTE.exec(key)?.[1];
-        // The SDK lowercases header names and replaces hyphens with underscores.
-        return !header || !CREDENTIAL_HEADER.test(header.replace(/[-_]/g, ''));
+        if (!header) return true;
+        const name = normalizeHeader(header);
+        return !CREDENTIAL_HEADER.test(name) && !PRODUCT_HEADERS.has(name);
       })
       .map(([key, value]) => {
         if (URL_SPAN_ATTRIBUTE.test(key)) {

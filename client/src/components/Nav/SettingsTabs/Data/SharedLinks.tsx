@@ -21,10 +21,11 @@ import {
 import type { SharedLinkItem, SharedLinksListParams } from 'librechat-data-provider';
 import type { SortingState, Updater } from '@tanstack/react-table';
 import type { TableColumn } from '@librechat/client';
+import { formatDate, showTooltipOnOverflow, suppressUnclippedFocusTooltip } from '~/utils';
 import { useDeleteSharedLinkMutation, useSharedLinksQuery } from '~/data-provider';
+import { withBasePath } from '~/utils/redirect';
 import { NotificationSeverity } from '~/common';
 import { useLocalize } from '~/hooks';
-import { formatDate } from '~/utils';
 import store from '~/store';
 
 const PAGE_SIZE = 25;
@@ -179,10 +180,10 @@ export default function SharedLinks() {
   }, [fetchNextPage, hasNextPage, isFetchingNextPage]);
 
   const confirmDelete = useCallback(async () => {
-    if (deleteRow) {
+    if (deleteRow && !deleteMutation.isLoading) {
       await handleDelete([deleteRow]);
     }
-  }, [deleteRow, handleDelete]);
+  }, [deleteRow, deleteMutation.isLoading, handleDelete]);
 
   const columns = useMemo<TableColumn<SharedLinkRow, unknown>[]>(
     () => [
@@ -191,14 +192,17 @@ export default function SharedLinks() {
         header: localize('com_ui_name'),
         cell: ({ row }) => {
           const { title, shareId } = row.original;
+          const displayTitle = title?.trim() || localize('com_ui_untitled');
           const link = (
             <Link
               to={`/share/${shareId}`}
               target="_blank"
               rel="noopener noreferrer"
-              className="group text-text-primary focus-visible:ring-text-primary flex items-center gap-1.5 truncate rounded-sm font-medium underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:outline-hidden"
+              className="group text-text-primary focus-visible:ring-text-primary flex min-w-0 items-center gap-1.5 rounded-sm font-medium underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:outline-hidden"
             >
-              <span className="truncate">{title}</span>
+              <span dir="auto" className="truncate">
+                {displayTitle}
+              </span>
               <ExternalLink
                 className="text-text-tertiary group-hover:text-text-secondary size-3.5 shrink-0 transition-colors"
                 aria-hidden="true"
@@ -206,8 +210,13 @@ export default function SharedLinks() {
             </Link>
           );
           return (
-            <div className="flex items-center gap-2">
-              {title ? <TooltipAnchor description={title} render={link} /> : link}
+            <div className="flex w-0 min-w-full items-center gap-2">
+              <TooltipAnchor
+                description={displayTitle}
+                showOnHover={showTooltipOnOverflow}
+                onFocusVisible={suppressUnclippedFocusTooltip}
+                render={link}
+              />
             </div>
           );
         },
@@ -227,52 +236,55 @@ export default function SharedLinks() {
       },
       {
         id: 'actions',
-        header: localize('com_assistants_actions'),
+        header: localize('com_ui_tools_kind_actions'),
         enableSorting: false,
         meta: {
           width: 20,
         },
-        cell: ({ row }) => (
-          <div className="flex items-center gap-2">
-            <TooltipAnchor
-              description={localize('com_ui_open_source_chat_new_tab')}
-              render={
-                <Button asChild variant="row-action" size="icon-sm">
-                  <a
-                    href={`/c/${row.original.conversationId}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    aria-label={localize('com_ui_open_source_chat_new_tab_title', {
-                      title: row.original.title || localize('com_ui_untitled'),
+        cell: ({ row }) => {
+          const displayTitle = row.original.title?.trim() || localize('com_ui_untitled');
+          return (
+            <div className="flex items-center gap-2">
+              <TooltipAnchor
+                description={localize('com_ui_open_source_chat_new_tab')}
+                render={
+                  <Button asChild variant="row-action" size="icon-sm">
+                    <a
+                      href={withBasePath(`/c/${row.original.conversationId}`)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-label={localize('com_ui_open_source_chat_new_tab_title', {
+                        title: displayTitle,
+                      })}
+                    >
+                      <MessageSquare className="size-4" aria-hidden="true" />
+                    </a>
+                  </Button>
+                }
+              />
+              <TooltipAnchor
+                description={localize('com_ui_delete_shared_link_heading')}
+                render={
+                  <Button
+                    variant="row-action"
+                    size="icon-sm"
+                    onClick={() => {
+                      setDeleteRow(row.original);
+                      setIsDeleteOpen(true);
+                    }}
+                    aria-label={localize('com_ui_delete_shared_link', {
+                      title: displayTitle,
                     })}
+                    aria-haspopup="dialog"
+                    aria-controls="delete-shared-link-dialog"
                   >
-                    <MessageSquare className="size-4" aria-hidden="true" />
-                  </a>
-                </Button>
-              }
-            />
-            <TooltipAnchor
-              description={localize('com_ui_delete_shared_link_heading')}
-              render={
-                <Button
-                  variant="row-action"
-                  size="icon-sm"
-                  onClick={() => {
-                    setDeleteRow(row.original);
-                    setIsDeleteOpen(true);
-                  }}
-                  aria-label={localize('com_ui_delete_shared_link', {
-                    title: row.original.title || localize('com_ui_untitled'),
-                  })}
-                  aria-haspopup="dialog"
-                  aria-controls="delete-shared-link-dialog"
-                >
-                  <TrashIcon className="size-4" aria-hidden="true" />
-                </Button>
-              }
-            />
-          </div>
-        ),
+                    <TrashIcon className="size-4" aria-hidden="true" />
+                  </Button>
+                }
+              />
+            </div>
+          );
+        },
       },
     ],
     [isSmallScreen, localize],
@@ -280,7 +292,9 @@ export default function SharedLinks() {
 
   return (
     <div className="flex items-center justify-between">
-      <Label id="shared-links-label">{localize('com_nav_shared_links')}</Label>
+      <Label variant="row" id="shared-links-label">
+        {localize('com_nav_shared_links')}
+      </Label>
 
       <OGDialog open={isOpen} onOpenChange={setIsOpen}>
         <OGDialogTrigger asChild onClick={() => setIsOpen(true)}>
@@ -336,21 +350,38 @@ export default function SharedLinks() {
                   <Label htmlFor="dialog-confirm-delete" className="text-start text-sm font-medium">
                     <Trans
                       i18nKey="com_ui_delete_confirm_strong"
-                      values={{ title: deleteRow?.title }}
-                      components={{ strong: <strong /> }}
+                      values={{ title: deleteRow?.title?.trim() || localize('com_ui_untitled') }}
+                      components={{ strong: <strong className="wrap-anywhere" /> }}
                     />
                   </Label>
                 </div>
               </div>
             </>
           }
-          selection={{
-            selectHandler: confirmDelete,
-            selectClasses: `bg-surface-destructive hover:bg-surface-destructive-hover text-text-on-status ${
-              deleteMutation.isLoading ? 'cursor-not-allowed opacity-80' : ''
-            }`,
-            selectText: deleteMutation.isLoading ? <Spinner /> : localize('com_ui_delete'),
-          }}
+          selection={
+            <Button
+              variant="destructive"
+              onClick={confirmDelete}
+              disabled={deleteMutation.isLoading}
+              aria-busy={deleteMutation.isLoading || undefined}
+              className="max-sm:order-first max-sm:w-full sm:order-none"
+            >
+              <span className="inline-grid place-items-center">
+                <span
+                  className={
+                    deleteMutation.isLoading
+                      ? 'col-start-1 row-start-1 opacity-0'
+                      : 'col-start-1 row-start-1'
+                  }
+                >
+                  {localize('com_ui_delete')}
+                </span>
+                {deleteMutation.isLoading && (
+                  <Spinner className="col-start-1 row-start-1 size-4" aria-hidden="true" />
+                )}
+              </span>
+            </Button>
+          }
         />
       </OGDialog>
     </div>

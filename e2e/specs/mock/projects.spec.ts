@@ -7,6 +7,10 @@ import {
   sendMessage,
 } from './helpers';
 import { expect, test } from './fixtures';
+import { deleteProjects } from './db';
+
+/** Projects this file created, deleted after each test so later specs start without them. */
+const created: string[] = [];
 
 /**
  * Creates a project from the all-projects page and returns its id.
@@ -23,12 +27,17 @@ async function createProject(page: Page, name: string): Promise<string> {
   await expect(page.getByRole('heading', { name: new RegExp(escapeRegExp(name)) })).toBeVisible();
   const projectId = new URL(page.url()).pathname.split('/projects/')[1];
   expect(projectId).toBeTruthy();
+  created.push(projectId);
   return projectId;
 }
 
 const uniqueName = (prefix: string) => `${prefix} ${Date.now()}-${Math.floor(Math.random() * 1e4)}`;
 
 test.describe('chat projects', () => {
+  test.afterEach(async () => {
+    await deleteProjects(created.splice(0));
+  });
+
   test('creates a project with full-width instructions when RAG is disabled', async ({ page }) => {
     test.setTimeout(60000);
     const name = uniqueName('E2E Project');
@@ -169,7 +178,9 @@ test.describe('chat projects', () => {
      *  crossing back from desktop without a reload leaves it on the desktop toggle path. */
     await page.reload();
     await page.getByRole('main').getByRole('button', { name: 'All projects', exact: true }).click();
-    await expect(page.locator('article').filter({ hasText: longName })).toBeVisible();
+    await expect(
+      page.locator('main [role="listitem"] > div').filter({ hasText: longName }),
+    ).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
       390,
     );
@@ -184,7 +195,7 @@ test.describe('chat projects', () => {
       .filter({ has: page.getByRole('button', { name: longName, exact: true }) })
       .getByRole('button', { name: 'More options', exact: true })
       .click();
-    await page.getByRole('menuitem', { name: 'Edit project', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
     await expect(nameInput).toBeFocused();
     await expect(nameInput).toHaveValue(longName);
   });

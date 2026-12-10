@@ -4,9 +4,9 @@ import { DndProvider } from 'react-dnd';
 import { useForm } from 'react-hook-form';
 import { HTML5Backend } from 'react-dnd-html5-backend';
 import { QueryKeys, EModelEndpoint } from 'librechat-data-provider';
-import { act, render, screen, fireEvent } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, useNavigate, useLocation } from 'react-router-dom';
+import { act, render, screen, within, fireEvent } from '@testing-library/react';
 import { filesFamily, isSubmittingFamily, resetSubmitting } from '@librechat/chat/react';
 import { Provider as JotaiProvider, createStore, getDefaultStore, useAtom } from 'jotai';
 import {
@@ -59,6 +59,7 @@ function Harness({
   conversation,
   routePending = false,
   targetReady = true,
+  failure,
   onAsk = ask,
   refusesWhileSubmitting = false,
   speechSettingsInitialized = false,
@@ -67,6 +68,8 @@ function Harness({
   conversation: TConversation;
   routePending?: boolean;
   targetReady?: boolean;
+  /** Why the target could not be resolved, when it could not. */
+  failure?: 'failed' | 'denied' | 'missing';
   onAsk?: typeof ask;
   /** Mirrors the real `ask`, which reads `isSubmitting` from the render it was created in. */
   refusesWhileSubmitting?: boolean;
@@ -121,7 +124,14 @@ function Harness({
     <ChatFormProvider {...methods}>
       <ChatContext.Provider value={chatHelpers}>
         <TargetContext.Provider
-          value={{ ready: targetReady, pending: !targetReady, failed: false, retry: () => {} }}
+          value={{
+            ready: targetReady,
+            pending: !targetReady && failure == null,
+            failed: failure != null,
+            denied: failure === 'denied',
+            missing: failure === 'missing',
+            retry: () => {},
+          }}
         >
           <ChatForm
             index={0}
@@ -139,6 +149,83 @@ function Harness({
   );
 }
 
+/**
+ * A recorder, an audio graph and a microphone, all fake. Every capture of the device is a
+ * stoppable track in `captures`, so a test can count how many were opened and how many
+ * were let go.
+ */
+function installMicrophone() {
+  const recorderDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'MediaRecorder');
+  const devicesDescriptor = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices');
+  const audioContextDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'AudioContext');
+  const captures: jest.Mock[] = [];
+  class TestRecorder extends EventTarget {
+    static isTypeSupported = () => true;
+
+    state: RecordingState = 'inactive';
+
+    start() {
+      this.state = 'recording';
+    }
+
+    stop() {
+      this.state = 'inactive';
+      this.dispatchEvent(new Event('stop'));
+    }
+  }
+  class TestAudioContext {
+    state: AudioContextState = 'running';
+
+    close() {
+      this.state = 'closed';
+      return Promise.resolve();
+    }
+
+    createMediaStreamSource() {
+      return { connect: () => undefined };
+    }
+
+    createAnalyser() {
+      return { fftSize: 1024, getByteTimeDomainData: (buffer: Uint8Array) => buffer.fill(128) };
+    }
+  }
+  Object.defineProperty(globalThis, 'MediaRecorder', { configurable: true, value: TestRecorder });
+  Object.defineProperty(globalThis, 'AudioContext', {
+    configurable: true,
+    value: TestAudioContext,
+  });
+  Object.defineProperty(navigator, 'mediaDevices', {
+    configurable: true,
+    value: {
+      getUserMedia: async () => {
+        const stop = jest.fn();
+        captures.push(stop);
+        return { getTracks: () => [{ stop }] };
+      },
+    },
+  });
+  return {
+    captures,
+    restore: () => {
+      if (recorderDescriptor) {
+        Object.defineProperty(globalThis, 'MediaRecorder', recorderDescriptor);
+      } else {
+        Reflect.deleteProperty(globalThis, 'MediaRecorder');
+      }
+      if (devicesDescriptor) {
+        Object.defineProperty(navigator, 'mediaDevices', devicesDescriptor);
+      } else {
+        Reflect.deleteProperty(navigator, 'mediaDevices');
+      }
+      if (audioContextDescriptor) {
+        Object.defineProperty(globalThis, 'AudioContext', audioContextDescriptor);
+      } else {
+        Reflect.deleteProperty(globalThis, 'AudioContext');
+      }
+    },
+  };
+}
+
 function mountComposer(
   conversation = initialConversation,
   {
@@ -146,8 +233,19 @@ function mountComposer(
     query = 'agent_id=agent_test&q=hi&submit=true',
     routePending = false,
     targetReady = true,
+    failure,
     speechSettingsInitialized = false,
     liveRun = false,
+    modularChat,
+  }: {
+    pathname?: string;
+    query?: string;
+    routePending?: boolean;
+    targetReady?: boolean;
+    failure?: 'failed' | 'denied' | 'missing';
+    speechSettingsInitialized?: boolean;
+    liveRun?: boolean;
+    modularChat?: boolean;
   } = {},
 ) {
   const queryClient = new QueryClient({
@@ -164,14 +262,9 @@ function mountComposer(
   queryClient.setQueryData([QueryKeys.customConfigSpeech], {});
   queryClient.setQueryData([QueryKeys.name, EModelEndpoint.openAI], { expiresAt: '' });
   queryClient.setQueryData([QueryKeys.name, EModelEndpoint.agents], { expiresAt: '' });
-  queryClient.setQueryData([QueryKeys.name, EModelEndpoint.assistants], { expiresAt: '' });
   queryClient.setQueryData([QueryKeys.messages, conversation.conversationId], []);
   queryClient.setQueryData([QueryKeys.messages, 'other-chat'], []);
   queryClient.setQueryData([QueryKeys.messages, 'chat-b'], []);
-  queryClient.setQueryData([QueryKeys.assistant, EModelEndpoint.assistants, 'asst_test'], {
-    id: 'asst_test',
-    model: 'gpt-4o',
-  });
   queryClient.setQueryData([QueryKeys.toolAuth, 'web_search'], { authenticated: false });
   queryClient.setQueryData([QueryKeys.toolFavorites], []);
   queryClient.setQueryData([QueryKeys.skillStates], {});
@@ -204,6 +297,9 @@ function mountComposer(
       <JotaiProvider store={jotaiStore}>
         <RecoilRoot
           initializeState={({ set }) => {
+            if (modularChat != null) {
+              set(store.modularChat, modularChat);
+            }
             if (liveRun) {
               jotaiStore.set(isSubmittingFamily(0), true);
             }
@@ -232,6 +328,7 @@ function mountComposer(
       conversation={conversation}
       routePending={routePending}
       targetReady={targetReady}
+      failure={failure}
       speechSettingsInitialized={speechSettingsInitialized}
     />,
     {
@@ -248,6 +345,20 @@ function mountComposer(
 
 afterEach(() => {
   resetSubmitting(getDefaultStore());
+});
+
+describe('ChatForm target failure', () => {
+  it.each([
+    ['denied', 'You do not have access to this agent.'],
+    ['missing', 'This agent is no longer available.'],
+    ['failed', 'Unable to load this chat’s model or agent.'],
+  ] as const)('states a %s agent in the composer alert beside Retry', (failure, copy) => {
+    mountComposer(agentConversation, { targetReady: false, failure, query: '' });
+
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent(copy);
+    expect(within(alert).getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+  });
 });
 
 describe('ChatForm URL submission', () => {
@@ -668,55 +779,7 @@ describe('ChatForm URL submission', () => {
   });
 
   it('disables recording send during URL preparation without disabling stop', async () => {
-    const recorderDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'MediaRecorder');
-    const devicesDescriptor = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices');
-    const audioContextDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'AudioContext');
-    const tracks: jest.Mock[] = [];
-    class TestRecorder extends EventTarget {
-      static isTypeSupported = () => true;
-
-      state: RecordingState = 'inactive';
-
-      start() {
-        this.state = 'recording';
-      }
-
-      stop() {
-        this.state = 'inactive';
-        this.dispatchEvent(new Event('stop'));
-      }
-    }
-    class TestAudioContext {
-      state: AudioContextState = 'running';
-
-      close() {
-        this.state = 'closed';
-        return Promise.resolve();
-      }
-
-      createMediaStreamSource() {
-        return { connect: () => undefined };
-      }
-
-      createAnalyser() {
-        return { fftSize: 1024, getByteTimeDomainData: (buffer: Uint8Array) => buffer.fill(128) };
-      }
-    }
-    Object.defineProperty(globalThis, 'MediaRecorder', { configurable: true, value: TestRecorder });
-    Object.defineProperty(globalThis, 'AudioContext', {
-      configurable: true,
-      value: TestAudioContext,
-    });
-    Object.defineProperty(navigator, 'mediaDevices', {
-      configurable: true,
-      value: {
-        getUserMedia: async () => {
-          const stop = jest.fn();
-          tracks.push(stop);
-          return { getTracks: () => [{ stop }] };
-        },
-      },
-    });
+    const microphone = installMicrophone();
     setDraft({ id: getNewConversationDraftId(), value: 'unsent draft' });
     const view = mountComposer(initialConversation, { speechSettingsInitialized: true });
     try {
@@ -729,18 +792,59 @@ describe('ChatForm URL submission', () => {
       expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled();
       expect(screen.getByRole('button', { name: 'Stop' })).not.toBeDisabled();
       await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Stop' })));
-      expect(tracks[0]).toHaveBeenCalledTimes(1);
+      expect(microphone.captures).toHaveLength(1);
+      expect(microphone.captures[0]).toHaveBeenCalledTimes(1);
       expect(ask).not.toHaveBeenCalled();
     } finally {
       view.unmount();
-      if (recorderDescriptor)
-        Object.defineProperty(globalThis, 'MediaRecorder', recorderDescriptor);
-      else Reflect.deleteProperty(globalThis, 'MediaRecorder');
-      if (devicesDescriptor) Object.defineProperty(navigator, 'mediaDevices', devicesDescriptor);
-      else Reflect.deleteProperty(navigator, 'mediaDevices');
-      if (audioContextDescriptor)
-        Object.defineProperty(globalThis, 'AudioContext', audioContextDescriptor);
-      else Reflect.deleteProperty(globalThis, 'AudioContext');
+      microphone.restore();
+    }
+  });
+
+  /* An empty draft draws the live waveform in place of the placeholder, and the trace
+     listens on a capture of its own beside the recorder's. However the take ends, both
+     have to be let go of together: a capture left running keeps the browser's recording
+     indicator on behind a composer that no longer offers a way to stop it. */
+  it.each([
+    ['stopped', async () => fireEvent.click(screen.getByRole('button', { name: 'Stop' }))],
+    ['cancelled', async () => fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))],
+  ])('lets go of the recorder and the waveform together when a take is %s', async (_how, end) => {
+    const microphone = installMicrophone();
+    const view = mountComposer(initialConversation, { speechSettingsInitialized: true });
+    try {
+      await act(async () =>
+        fireEvent.click(screen.getByRole('button', { name: 'Use microphone' })),
+      );
+      expect(view.container.querySelector('canvas')).not.toBeNull();
+      expect(microphone.captures.length).toBeGreaterThan(1);
+
+      await act(end);
+
+      for (const stopped of microphone.captures) {
+        expect(stopped).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      view.unmount();
+      microphone.restore();
+    }
+  });
+
+  it('lets go of the recorder and the waveform together when the composer is left mid-take', async () => {
+    const microphone = installMicrophone();
+    const view = mountComposer(initialConversation, { speechSettingsInitialized: true });
+    try {
+      await act(async () =>
+        fireEvent.click(screen.getByRole('button', { name: 'Use microphone' })),
+      );
+      expect(microphone.captures.length).toBeGreaterThan(1);
+
+      view.unmount();
+
+      for (const stopped of microphone.captures) {
+        expect(stopped).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      microphone.restore();
     }
   });
 
@@ -750,7 +854,7 @@ describe('ChatForm URL submission', () => {
     expect(screen.getByTestId('text-input')).toHaveValue('hi');
     expect(screen.getByTestId('text-input')).toBeDisabled();
     expect(screen.getByTestId('send-button')).toBeDisabled();
-    expect(screen.getByText('Sending...')).toHaveAttribute('role', 'status');
+    expect(screen.getByText('Sending...').closest('[role="status"]')).not.toBeNull();
     await act(async () => {
       fireEvent.submit(screen.getByTestId('text-input').closest('form') as HTMLFormElement);
     });
@@ -762,10 +866,9 @@ describe('ChatForm URL submission', () => {
     await act(async () => jest.advanceTimersByTime(100));
     await act(async () => jest.advanceTimersByTime(3000));
     expect(screen.getByTestId('text-input')).toHaveValue('hi');
-    expect(screen.getByText(/Chat settings could not be applied/)).toHaveAttribute(
-      'role',
-      'status',
-    );
+    expect(
+      screen.getByText(/Chat settings could not be applied/).closest('[role="status"]'),
+    ).not.toBeNull();
     expect(ask).not.toHaveBeenCalled();
     await act(async () => {
       fireEvent.submit(screen.getByTestId('text-input').closest('form') as HTMLFormElement);
@@ -774,16 +877,16 @@ describe('ChatForm URL submission', () => {
     expect(screen.queryByText(/Chat settings could not be applied/)).not.toBeInTheDocument();
   });
 
+  // With modular chat off, switching from a direct provider to an agent starts a new chat.
+  const separateChats = { modularChat: false };
+  const sourceConversation = { ...initialConversation, conversationId: 'existing-chat' };
+  const projectConversation = { ...sourceConversation, chatProjectId: 'project-one' };
+
   it.each(['', 'unrelated saved message'])(
     'preserves the URL prompt when the new conversation restores draft %p',
     async (savedText) => {
       setDraft({ id: getNewConversationDraftId(), value: savedText });
-      const view = mountComposer({
-        ...initialConversation,
-        conversationId: 'existing-assistants-chat',
-        endpoint: EModelEndpoint.assistants,
-        assistant_id: 'asst_test',
-      });
+      const view = mountComposer(sourceConversation, separateChats);
       await act(async () => jest.advanceTimersByTime(100));
       expect(screen.getByTestId('text-input')).toHaveValue('hi');
       view.rerender(
@@ -835,14 +938,8 @@ describe('ChatForm URL submission', () => {
   it.each(['', 'original unsent draft'])(
     'preserves the departing chat draft %p when a URL prompt starts another chat',
     async (sourceDraft) => {
-      const sourceConversation = {
-        ...initialConversation,
-        conversationId: 'existing-chat',
-        endpoint: EModelEndpoint.assistants,
-        assistant_id: 'asst_test',
-      };
       setDraft({ id: sourceConversation.conversationId, value: sourceDraft });
-      const view = mountComposer(sourceConversation);
+      const view = mountComposer(sourceConversation, separateChats);
       expect(screen.getByTestId('text-input')).toHaveValue(sourceDraft);
       await act(async () => jest.advanceTimersByTime(100));
       expect(screen.getByTestId('text-input')).toHaveValue('hi');
@@ -870,15 +967,9 @@ describe('ChatForm URL submission', () => {
   );
 
   it('preserves the source draft if the URL request is cancelled before its switch completes', async () => {
-    const sourceConversation = {
-      ...initialConversation,
-      conversationId: 'existing-chat',
-      endpoint: EModelEndpoint.assistants,
-      assistant_id: 'asst_test',
-    };
     setDraft({ id: sourceConversation.conversationId, value: 'original unsent draft' });
     setDraft({ id: 'other-chat', value: 'destination draft' });
-    const view = mountComposer(sourceConversation);
+    const view = mountComposer(sourceConversation, separateChats);
     await act(async () => jest.advanceTimersByTime(100));
     await act(async () => {
       view.navigate('/c/other-chat');
@@ -989,12 +1080,7 @@ describe('ChatForm URL submission', () => {
   });
 
   it('allows its own URL-preserving switch from an existing chat to a new one', async () => {
-    const view = mountComposer({
-      ...initialConversation,
-      conversationId: 'existing-chat',
-      endpoint: EModelEndpoint.assistants,
-      assistant_id: 'asst_test',
-    });
+    const view = mountComposer(sourceConversation, separateChats);
     await act(async () => jest.advanceTimersByTime(100));
     await act(async () => {
       view.navigate('/c/new?agent_id=agent_test&q=hi&submit=true');
@@ -1017,13 +1103,7 @@ describe('ChatForm URL submission', () => {
     'submits across the inherited project rewrite with destination draft %p',
     async (savedText) => {
       setDraft({ id: getNewConversationDraftId(), value: savedText });
-      const view = mountComposer({
-        ...initialConversation,
-        conversationId: 'existing-chat',
-        chatProjectId: 'project-one',
-        endpoint: EModelEndpoint.assistants,
-        assistant_id: 'asst_test',
-      });
+      const view = mountComposer(projectConversation, separateChats);
       await act(async () => jest.advanceTimersByTime(100));
       expect(newConversation).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -1054,13 +1134,7 @@ describe('ChatForm URL submission', () => {
   );
 
   it('preserves the inherited project during setup-timeout URL cleanup', async () => {
-    const view = mountComposer({
-      ...initialConversation,
-      conversationId: 'existing-chat',
-      chatProjectId: 'project-one',
-      endpoint: EModelEndpoint.assistants,
-      assistant_id: 'asst_test',
-    });
+    const view = mountComposer(projectConversation, separateChats);
     await act(async () => jest.advanceTimersByTime(100));
     await act(async () => {
       view.navigate('/c/new?agent_id=agent_test&q=hi&submit=true&projectId=project-one');
@@ -1077,13 +1151,7 @@ describe('ChatForm URL submission', () => {
   });
 
   it('rejects an unrelated project rewrite even when it retains the submission query', async () => {
-    const view = mountComposer({
-      ...initialConversation,
-      conversationId: 'existing-chat',
-      chatProjectId: 'project-one',
-      endpoint: EModelEndpoint.assistants,
-      assistant_id: 'asst_test',
-    });
+    const view = mountComposer(projectConversation, separateChats);
     await act(async () => jest.advanceTimersByTime(100));
     setDraft({ id: getNewConversationDraftId(), value: 'destination draft' });
     await act(async () => {

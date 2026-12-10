@@ -1,7 +1,14 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import { ErrorTypes } from 'librechat-data-provider';
+import type { APIRequestContext, Page } from '@playwright/test';
+import { getRuntimeEnvPath } from '../../setup/env';
 import { getAccessToken, requestJson, replyPrompt, replyText } from './helpers';
+import { loginAdmin, restoreRuntimeFilters, rewriteRuntimeConfig } from './content-filters.helpers';
 import { withMongo } from './db';
+import { openAutomations } from './automations.helpers';
 
 const uniqueName = (prefix: string) => `${prefix} ${Date.now()}-${Math.floor(Math.random() * 1e4)}`;
 
@@ -18,7 +25,7 @@ type Schedule = {
 type ScheduleList = { schedules: Schedule[] };
 type RunNowResult = { scheduleId: string; conversationId?: string; status?: string };
 
-async function ensureAgent(page: Page, token: string): Promise<AgentSummary> {
+async function ensureAgent(page: Page, token: string, tools: string[] = []): Promise<AgentSummary> {
   const agent = await requestJson<AgentSummary>(page, {
     path: '/api/agents',
     token,
@@ -27,7 +34,7 @@ async function ensureAgent(page: Page, token: string): Promise<AgentSummary> {
       name: uniqueName('Schedule E2E Agent'),
       provider: 'Mock Provider A',
       model: 'mock-model-a',
-      tools: [],
+      tools,
     },
   });
   expect(agent.id).toBeTruthy();
@@ -54,15 +61,45 @@ async function readSchedule(page: Page, token: string, id: string): Promise<Sche
   return list.schedules.find((s) => s.id === id);
 }
 
-async function openSchedulesPanel(page: Page) {
-  const navButton = page.getByRole('button', { name: 'Scheduled chats' });
-  await expect(navButton).toBeVisible();
-  if ((await navButton.getAttribute('aria-pressed')) !== 'true') {
-    await navButton.click();
-  }
-  const panel = page.getByRole('region', { name: 'Scheduled chats' });
-  await expect(panel).toBeVisible({ timeout: 15000 });
-  return panel;
+async function fireDueSchedule(request: APIRequestContext, scheduleId: string): Promise<string> {
+  const { scheduleTickPort } = JSON.parse(fs.readFileSync(getRuntimeEnvPath(), 'utf8')) as {
+    scheduleTickPort?: number;
+  };
+  if (!scheduleTickPort) throw new Error('Mock schedule tick listener did not start');
+  const due = new Date(Date.now() - 1_000);
+  return withMongo(async (db) => {
+    const changed = await db
+      .collection('schedules')
+      .updateOne({ id: scheduleId, enabled: true }, { $set: { nextRunAt: due } });
+    expect(changed.modifiedCount).toBe(1);
+    const tick = await request.post(`http://127.0.0.1:${scheduleTickPort}/tick`, {
+      timeout: 15_000,
+    });
+    expect(tick.status()).toBe(204);
+    await tick.dispose();
+
+    // The real timer can claim the same occurrence just before this pass starts.
+    let conversationId: string | undefined;
+    await expect
+      .poll(
+        async () => {
+          const delivery = await db.collection('agenttriggerdeliveries').findOne(
+            {
+              'envelope.event.type': 'schedule.occurrence',
+              'envelope.event.source.id': scheduleId,
+              'envelope.event.occurredAt': due.getTime(),
+              'envelope.run.metadata.manual': false,
+            },
+            { projection: { 'envelope.run.conversationId': 1 } },
+          );
+          conversationId = delivery?.envelope.run.conversationId;
+          return conversationId;
+        },
+        { timeout: 10_000 },
+      )
+      .toEqual(expect.any(String));
+    return conversationId!;
+  });
 }
 
 const scheduleBody = (agentId: string, over: Record<string, unknown> = {}) => ({
@@ -125,6 +162,154 @@ test.describe('scheduled chat execution', () => {
       timeout: 20000,
     });
   });
+
+  const policies = [
+    ['assistantText', ErrorTypes.ASSISTANT_OUTPUT_UNSUPPORTED],
+    ['toolText', ErrorTypes.TOOL_OUTPUT_UNSUPPORTED],
+  ] as const;
+  const modes = ['Run Now', 'Automatic tick'] as const;
+  for (const { mode, policy, code } of modes.flatMap((mode) =>
+    policies.map(([policy, code]) => ({ mode, policy, code })),
+  )) {
+    test(`${mode} fails closed when ${policy} is required`, async ({ page, request }) => {
+      test.setTimeout(120_000);
+      const admin = await loginAdmin(request);
+      await page.goto('/c/new');
+      const token = await getAccessToken(page);
+      const automatic = mode === 'Automatic tick';
+      const calculator = policy === 'toolText';
+      const marker = randomUUID();
+      const prompt = calculator
+        ? `E2E_CALCULATOR_RESULT:allow:${marker}`
+        : `E2E_ASSISTANT_OUTPUT: withhold ${marker}`;
+      const output = calculator
+        ? 'Calculation complete.'
+        : 'Do not send this private phrase example.';
+      const audit = path.resolve(
+        __dirname,
+        '../../.generated',
+        `${prompt.replaceAll(':', '-')}.calls`,
+      );
+      const provider = `http://127.0.0.1:${process.env.E2E_LABEL_PORT || '8889'}`;
+      const providerCalls = async () => {
+        const response = await request.get(`${provider}/__e2e/requests`);
+        expect(response.ok()).toBe(true);
+        const { requests } = (await response.json()) as { requests: { prompt: string }[] };
+        await response.dispose();
+        return requests.filter((call) => call.prompt.includes(marker)).length;
+      };
+      const agent = await ensureAgent(page, token, calculator ? ['calculator'] : []);
+      const schedule = await createSchedule(
+        page,
+        token,
+        scheduleBody(agent.id, {
+          prompt,
+          enabled: automatic,
+          ...(automatic && {
+            cadence: {
+              frequency: 'hourly',
+              hour: 0,
+              minute: (new Date().getUTCMinutes() + 30) % 60,
+            },
+            timezone: 'UTC',
+          }),
+        }),
+      );
+      const fire = async () => {
+        if (automatic) return fireDueSchedule(request, schedule.id);
+        const result = await requestJson<RunNowResult>(page, {
+          path: `/api/schedules/${schedule.id}/run`,
+          token,
+          method: 'POST',
+        });
+        expect(result.status).toBe('started');
+        expect(result.conversationId).toEqual(expect.any(String));
+        return result.conversationId!;
+      };
+
+      try {
+        // Prove the same saved schedule can reach the provider and publish with policy off.
+        const control = await fire();
+        await expect
+          .poll(() => readSchedule(page, token, schedule.id), { timeout: 60_000 })
+          .toMatchObject({ lastRun: { status: 'success', conversationId: control } });
+        const saved = await withMongo((db) =>
+          db.collection('messages').findOne({ conversationId: control, isCreatedByUser: false }),
+        );
+        expect(JSON.stringify(saved)).toContain(output);
+        const calls = calculator ? 2 : 1;
+        expect(await providerCalls()).toBe(calls);
+        if (calculator) expect(fs.readFileSync(audit, 'utf8')).toBe('call\n');
+
+        const rule = {
+          timeoutMs: 10_000,
+          starterPatterns: [],
+          customPatterns: [
+            {
+              id: 'fixture',
+              label: 'Synthetic output',
+              regex: calculator ? '62027' : 'private phrase example',
+            },
+          ],
+        };
+        await rewriteRuntimeConfig(request, admin, (config) => ({
+          ...config,
+          outputProtection: { version: 1, [policy]: rule },
+        }));
+        const conversationId = await fire();
+        expect(conversationId).not.toBe(control);
+        const delivery = () =>
+          withMongo((db) =>
+            db.collection('agenttriggerdeliveries').findOne(
+              {
+                'envelope.event.type': 'schedule.occurrence',
+                'envelope.event.source.id': schedule.id,
+                'envelope.run.conversationId': conversationId,
+              },
+              { projection: { status: 1, result: 1, lastError: 1 } },
+            ),
+          );
+        await expect.poll(delivery, { timeout: 60_000 }).toMatchObject({
+          status: 'dead',
+          lastError: { code, status: 400, certainty: 'definite', retryable: false },
+        });
+        const receipt = await delivery();
+        expect(receipt?.result).toBeUndefined();
+        expect(receipt?.lastError).toEqual({
+          code,
+          status: 400,
+          certainty: 'definite',
+          retryable: false,
+          attemptedAt: expect.any(Date),
+          message: 'Agent trigger fire was rejected (400): content_filter_block',
+        });
+        expect(await providerCalls()).toBe(calls);
+        if (calculator) expect(fs.readFileSync(audit, 'utf8')).toBe('call\n');
+        expect(
+          await withMongo((db) => db.collection('messages').countDocuments({ conversationId })),
+        ).toBe(0);
+        const stream = await request.get(`/api/agents/chat/stream/${conversationId}?resume=true`, {
+          headers: { Authorization: `Bearer ${token}` },
+          timeout: 5_000,
+        });
+        expect(stream.status()).toBe(404);
+        expect(await stream.json()).toMatchObject({ error: 'Stream not found' });
+        await stream.dispose();
+      } finally {
+        try {
+          if (automatic) {
+            await requestJson(page, {
+              path: `/api/schedules/${schedule.id}`,
+              token,
+              method: 'DELETE',
+            });
+          }
+        } finally {
+          await restoreRuntimeFilters(request, admin);
+        }
+      }
+    });
+  }
 
   /**
    * A failed model call does not fail the request: the turn ends with an error part and its
@@ -240,7 +425,7 @@ test.describe('scheduled chat execution', () => {
   });
 
   /**
-   * Edits through the real dialog and proves the change round-trips the backend.
+   * Edits through the schedule's page and proves the change round-trips the backend.
    *
    * Seeded over the API rather than created through the UI on purpose: creation
    * requires the agent picker, whose list comes from a React Query cache that an
@@ -262,24 +447,21 @@ test.describe('scheduled chat execution', () => {
       scheduleBody(agent.id, { name, cadence: { frequency: 'weekly', hour: 8, minute: 0 } }),
     );
 
-    await openSchedulesPanel(page);
-    const persisted = page.getByTestId('schedule-card').filter({ hasText: name });
+    const panel = await openAutomations(page);
+    const persisted = panel.getByTestId('automation-row').filter({ hasText: name });
     await expect(persisted).toContainText(/Runs weekly/i, { timeout: 15000 });
 
-    // EDIT through the dialog: rename and move the cadence to Custom. The dialog
-    // pre-populates the agent from the schedule, so no picker interaction is needed.
-    await persisted.getByRole('button', { name: 'Schedule options' }).click();
-    await page.getByRole('menuitem', { name: 'Edit' }).click();
-    const editDialog = page.getByRole('dialog');
+    // EDIT in the Automations side panel: rename and move the cadence to Custom.
+    await persisted.getByRole('button', { name: new RegExp(`^${name}`) }).click();
+    const editForm = page.getByRole('form', { name: 'Edit schedule' });
+    await expect(editForm).toBeVisible();
     const renamed = `${name} edited`;
-    await editDialog.locator('#schedule-name').fill(renamed);
-    await editDialog.getByRole('radio', { name: 'Custom' }).click();
-    await editDialog.getByTestId('schedule-cron-input').fill('0 9 * * *');
+    await editForm.locator('#schedule-panel-name').fill(renamed);
+    await editForm.getByRole('radio', { name: 'Custom' }).click();
+    await editForm.getByTestId('schedule-cron-input').fill('0 9 * * *');
 
-    // Custom adds a hint and validation message. On a 720px viewport, the dialog
-    // itself must scroll so the footer remains reachable.
-    const save = editDialog.getByRole('button', { name: 'Save' });
-    await save.scrollIntoViewIfNeeded();
+    // Sticky footer keeps Save reachable even on a 720px viewport.
+    const save = page.getByRole('button', { name: 'Save', exact: true }).first();
     await expect(save).toBeInViewport();
     /** The reload discards a request still in flight, so the save has to land before it. */
     const saved = page.waitForResponse(
@@ -290,8 +472,8 @@ test.describe('scheduled chat execution', () => {
     expect((await saved).ok()).toBeTruthy();
 
     await page.reload();
-    await openSchedulesPanel(page);
-    const edited = page.getByTestId('schedule-card').filter({ hasText: renamed });
+    const reloadedPanel = await openAutomations(page);
+    const edited = reloadedPanel.getByTestId('automation-row').filter({ hasText: renamed });
     await expect(edited).toBeVisible({ timeout: 15000 });
     await expect(edited).toContainText(/Runs on cron 0 9 \* \* \*/i);
   });

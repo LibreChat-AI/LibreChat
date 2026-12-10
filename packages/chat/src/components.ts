@@ -1,5 +1,18 @@
 /** Themed message and part components. Populated as the components move in. */
 export { Part } from './components/Part';
+export {
+  default as ErrorMessage,
+  ErrorBox,
+  ERROR_CONNECTION_TEXT,
+} from './components/errors/ErrorMessage';
+export { default as ErrorText } from './components/errors/ErrorText';
+export {
+  ErrorBody,
+  ErrorAction,
+  ErrorActions,
+  ErrorDetails,
+  ErrorWithDetail,
+} from './components/errors/parts';
 export { ContentParts } from './components/ContentParts';
 export { contentPartsRenderer } from './components/contentRenderer';
 export type {
@@ -10,21 +23,39 @@ export type {
 } from './components/contentTypes';
 export { partRenderers, extendPartRenderers } from './components/partRenderers';
 export { ParallelColumns, ParallelContentRenderer } from './components/Parallel';
+export { default as ColumnHeader } from './components/ColumnHeader';
 export {
   withFullToolCall,
   PreviewedToolCallPart,
   isPreviewedToolCallPart,
 } from './components/parts/hydration';
+export type { ParallelColumnsProps, ParallelContentRendererProps } from './components/Parallel';
 export type {
-  ParallelColumnsProps,
   ParallelColumnHeaderProps,
-  ParallelContentRendererProps,
-} from './components/Parallel';
+  ColumnBranchOutcome,
+  UseColumnBranch,
+  ColumnBranch,
+} from './components/ColumnHeader';
 export { default as Text } from './components/Text';
 export { default as Summary } from './components/Summary';
 export { default as EmptyText } from './components/EmptyText';
 export { default as AgentUpdate } from './components/AgentUpdate';
 export { default as CollapsibleText } from './components/CollapsibleText';
+export { default as MessageIcon, renderMessageIcon } from './components/icons/MessageIcon';
+export { default as AuthorIcon } from './components/icons/Icon';
+export { default as ConvoIconURL } from './components/icons/ConvoIconURL';
+export { default as MessageEndpointIcon } from './components/icons/MessageEndpointIcon';
+export { URLIcon } from './components/icons/URLIcon';
+export type { IconProps } from './components/icons/types';
+export type { URLIconProps } from './components/icons/URLIcon';
+export type { ConvoIconURLProps } from './components/icons/ConvoIconURL';
+export {
+  MessageBody,
+  DisplayMessage,
+  UnfinishedMessage,
+  renderMessageBody,
+} from './components/messages/MessageBody';
+export type { DisplayMessageProps } from './components/messages/MessageBody';
 export type {
   PartProps,
   ContentPart,
@@ -54,7 +85,10 @@ export { default as MentionItem } from './components/composer/MentionItem';
 export { default as MentionPopover } from './components/composer/popover/Mention';
 export { default as PromptsPopover } from './components/composer/popover/Prompts';
 export { default as SkillsPopover } from './components/composer/popover/Skills';
-export { default as ComposerField } from './components/composer/input/Field';
+export {
+  default as ComposerField,
+  ComposerFieldPlaceholder,
+} from './components/composer/input/Field';
 export { default as ComposerActions } from './components/composer/input/Actions';
 export {
   default as ComposerFrame,
@@ -65,6 +99,7 @@ export { default as ComposerPalette } from './components/composer/Palette';
 export type { ComposerPaletteProps } from './components/composer/Palette';
 export { default as CollapseChat } from './components/composer/CollapseChat';
 export { default as ComposerChip } from './components/composer/bar/Chip';
+export { default as ComposerTool } from './components/composer/bar/Tool';
 export { default as composerClearance } from './components/composer/clearance';
 export { default as SteerReceipt } from './components/composer/steering/Receipt';
 export { default as ComposerQueue } from './components/composer/steering/Queue';
@@ -92,6 +127,7 @@ export type {
   CommandDismissReason,
 } from './components/composer/popover/Command';
 export type { ChipProps as ComposerChipProps } from './components/composer/bar/Chip';
+export type { ToolProps as ComposerToolProps } from './components/composer/bar/Tool';
 export type { SteerReceiptState } from './components/composer/steering/Receipt';
 export { default as FileUpload } from './components/composer/files/FileUpload';
 export { default as RemoveFile } from './components/composer/files/RemoveFile';
@@ -130,6 +166,7 @@ export {
   isDocumentId,
   getHeaderModelName,
   getHeaderHoverLabel,
+  resolveHeaderHoverLabel,
 } from './components/messages/HeaderLabel';
 export { messageFooterClasses, revealOnRowHoverClasses } from './components/messages/styles';
 export { getRunStepDurationLabels, getElapsedDurationLabels } from './components/messages/duration';
@@ -137,6 +174,7 @@ export type { RunStepDurationLabels } from './components/messages/duration';
 export { default as MessageFiles } from './components/messages/Files';
 export { default as MessageRow } from './components/messages/MessageRow';
 export { default as WakeupRow } from './components/messages/WakeupRow';
+export { default as Wakeup, renderWakeup } from './components/messages/Wakeup';
 export { default as PendingTurn } from './components/messages/PendingTurn';
 export type { PendingTurnProps } from './components/messages/PendingTurn';
 export { default as PendingSteers } from './components/messages/PendingSteers';
@@ -146,6 +184,8 @@ export { getMessageRowWidthClass } from './components/messages/width';
 export { isValidTimestamp, getMessageTimestamp } from './components/messages/time';
 export type { MessageTimestamp as MessageTimestampParts } from './components/messages/time';
 export { default as Fork } from './components/messages/Fork';
+export { default as Flyout } from './components/messages/Flyout';
+export type { FlyoutProps } from './components/messages/Flyout';
 export { default as Feedback } from './components/messages/Feedback';
 export { default as MinimalHoverButtons } from './components/messages/MinimalHoverButtons';
 export { default as HoverButtons } from './components/messages/HoverButtons';
@@ -178,6 +218,7 @@ export {
   PROGRESS_TEXT_CONTENT,
   PROGRESS_TEXT_WRAPPER,
   ARTIFACT_ROW_NAV_SPACING,
+  NAV_CLEARANCE,
 } from './components/parts/rows';
 export { default as AskOptions } from './components/parts/AskOptions';
 export { default as AskPopover } from './components/composer/ask/Popover';
@@ -185,6 +226,8 @@ export type { LiveAsk, AskAnswerView, AskPopoverProps } from './components/compo
 export type { AskOption } from './components/parts/AskOptions';
 export { default as AutoHeight } from './components/parts/AutoHeight';
 export { default as AskUserQuestion } from './components/parts/ask/Question';
+export { default as PausedQuestion } from './components/parts/ask/Paused';
+export type { PausedQuestionProps } from './components/parts/ask/Paused';
 export { default as AskUserQuestions } from './components/parts/ask/Questions';
 export { default as AskUserQuestionCall } from './components/parts/ask/Call';
 export { default as AskUserQuestionProgress } from './components/parts/ask/Progress';
@@ -219,6 +262,7 @@ export { default as useDownloadCode } from './components/parts/useDownloadCode';
 export type { CodeBlockProps } from './components/parts/CodeBlock';
 export type { CodeBarProps, RunCodeProps } from './components/parts/CodeBar';
 export { markdownElements, markdownPreviewElements } from './components/markdown/elements';
+export { sandboxUrlTransform } from './components/markdown/url';
 export { default as MarkdownBlocks } from './components/markdown/Blocks';
 export { default as MarkdownLite } from './components/markdown/Lite';
 export { default as MarkdownErrorBoundary } from './components/markdown/Boundary';
@@ -242,7 +286,7 @@ export type { ToolCallProps } from './components/parts/ToolCall';
 export { default as ProgressText } from './components/parts/ProgressText';
 export type { ProgressTextProps } from './components/parts/ProgressText';
 export { default as SubagentCall } from './components/parts/SubagentCall';
-export type { SubagentCallProps, SubagentCallContext } from './components/parts/SubagentCall';
+export type { SubagentCallProps } from './components/parts/SubagentCall';
 export { default as ResumeAuthorHeader } from './components/parts/ResumeAuthorHeader';
 export { ToolAuthWarning, ToolAuthWarningContext } from './components/parts/auth';
 export { ToolPreparation, useToolPreparation } from './components/parts/preparation';
@@ -337,7 +381,6 @@ export { default as ThreadMessage } from './components/messages/thread/Message';
 export { default as MessageContent } from './components/messages/MessageContent';
 export { default as ContentRender } from './components/messages/ContentRender';
 export { default as MessageRender } from './components/messages/MessageRender';
-export { default as MessageParts } from './components/messages/MessageParts';
 export { default as Message } from './components/messages/Message';
 export { default as useMessageActions } from './components/messages/useMessageActions';
 export type { TMessageActions, MessageActions } from './components/messages/useMessageActions';
@@ -382,7 +425,7 @@ export type {
   ToolCallGroupExpansionState,
 } from './components/parts/ToolCallGroup';
 export type { StackedToolIconsProps } from './components/parts/StackedToolIcons';
-export { default as FaviconImage } from './components/parts/Favicon';
+export { default as FaviconImage, StackedFavicons } from './components/parts/Favicon';
 export { default as OutputRenderer } from './components/parts/OutputRenderer';
 export type { OutputRendererProps, OutputSegment } from './components/parts/OutputRenderer';
 export { default as ToolCallInfo } from './components/parts/ToolCallInfo';
@@ -438,6 +481,9 @@ export type {
   ResumeSubmitTransport,
   ToolApprovalDecisionDraft,
 } from './components/approval/context';
+export { default as ToolApproval } from './components/approval/ToolApproval';
+export { default as ApprovalCard } from './components/approval/Card';
+export type { ApprovalCardProps } from './components/approval/Card';
 export { PendingToolApprovalButton, PendingToolApprovalPanel } from './components/approval/Review';
 export type {
   ApprovalRequestRenderProps,
@@ -460,8 +506,13 @@ export {
   ReasoningMarker,
   StreamingThoughtPeek,
 } from './components/parts/Reasoning';
-export { default as WebSearch } from './components/parts/WebSearch';
-export type { WebSearchFailedCall, WebSearchStackProps } from './components/parts/WebSearch';
+export { default as WebSearch, WebSearchCall } from './components/parts/WebSearch';
+export type {
+  WebSearchProps,
+  WebSearchCallProps,
+  WebSearchFailedCall,
+  WebSearchStackProps,
+} from './components/parts/WebSearch';
 export {
   collectSources,
   getCleanDomain,
@@ -487,3 +538,6 @@ export type { LiveActivity } from './components/parts/phase/activity';
 export { recordFold, useFoldParts, foldHolds } from './components/parts/fold';
 export { HeaderActionSlotContext } from './components/parts/slot';
 export { default as SearchVerticals } from './components/parts/verticals';
+
+export { default as ResourceCarousel } from './components/parts/ResourceCarousel';
+export type { ResourceCarouselProps } from './components/parts/ResourceCarousel';

@@ -311,6 +311,10 @@ test.describe('form control outline', () => {
       const resting = await paint();
       await page.keyboard.press('Tab');
       await expect(field).toBeFocused();
+      /** The field eases its border and ring in, so the roles are read once that has settled. */
+      await field.evaluate((node) =>
+        Promise.all(node.getAnimations().map((animation) => animation.finished)),
+      );
       const focused = await paint();
 
       expect({

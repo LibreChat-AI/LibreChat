@@ -5,6 +5,7 @@ import type { UsageMetadata } from '../stream/interfaces/IJobStore';
 import type { BulkWriteDeps, PricingFns } from './transactions';
 import {
   getModelEndUsage,
+  createUsageCollector,
   computeUsageCostUSD,
   aggregateEmittedUsage,
   createDetachedSubagentUsageRecorder,
@@ -12,6 +13,8 @@ import {
   aggregateCollectedUsage,
   recordCollectedUsage,
   resolveAgentTokenConfig,
+  createAgentTokenConfigResolver,
+  resolveSummarizationEndpointTokenConfig,
   resolveRunUsageContext,
   hasRecordedProviderUsage,
   hasRecordedPrimaryUsage,
@@ -24,6 +27,7 @@ import {
   resolveRetainedToolTokens,
 } from './usage';
 import { runWithDetachedSubagentUsage } from './subagentTaskContext';
+import { getTokenConfigKey } from '~/endpoints/custom/initialize';
 import Tokenizer from '~/utils/tokenizer';
 
 describe('resolveRetainedToolTokens', () => {
@@ -658,6 +662,71 @@ describe('recordCollectedUsage', () => {
     });
   });
 
+  describe('cache fields the provider reports, zero included', () => {
+    it('records a zero-hit call as a structured row, and a call with no cache fields as a plain one', async () => {
+      await recordCollectedUsage(deps, {
+        ...baseParams,
+        collectedUsage: [
+          {
+            input_tokens: 900,
+            output_tokens: 40,
+            model: 'grok-4',
+            provider: 'xai',
+            input_token_details: { cache_read: 0 },
+          },
+          { input_tokens: 300, output_tokens: 10, model: 'deepseek-chat', provider: 'deepseek' },
+        ],
+      });
+
+      expect(mockSpendStructuredTokens).toHaveBeenCalledTimes(1);
+      expect(mockSpendStructuredTokens).toHaveBeenCalledWith(
+        expect.objectContaining({ model: 'grok-4' }),
+        { promptTokens: { input: 900, write: 0, read: 0 }, completionTokens: 40 },
+      );
+      expect(mockSpendTokens).toHaveBeenCalledTimes(1);
+      expect(mockSpendTokens).toHaveBeenCalledWith(
+        expect.objectContaining({ model: 'deepseek-chat' }),
+        { promptTokens: 300, completionTokens: 10 },
+      );
+    });
+
+    it('reads a missing Gemini cache count as a miss, since Gemini omits it', async () => {
+      await recordCollectedUsage(deps, {
+        ...baseParams,
+        collectedUsage: [
+          { input_tokens: 700, output_tokens: 20, model: 'gemini-4', provider: 'google' },
+        ],
+      });
+
+      expect(mockSpendTokens).not.toHaveBeenCalled();
+      expect(mockSpendStructuredTokens).toHaveBeenCalledWith(
+        expect.objectContaining({ model: 'gemini-4' }),
+        { promptTokens: { input: 700, write: 0, read: 0 }, completionTokens: 20 },
+      );
+    });
+
+    it('keeps a stopped call with no output as a structured row with its completion', async () => {
+      await recordCollectedUsage(deps, {
+        ...baseParams,
+        context: 'abort',
+        collectedUsage: [
+          {
+            input_tokens: 2052,
+            output_tokens: 0,
+            model: 'claude-sonnet-4-5',
+            provider: 'anthropic',
+            input_token_details: { cache_creation: 0, cache_read: 0 },
+          },
+        ],
+      });
+
+      expect(mockSpendStructuredTokens).toHaveBeenCalledWith(
+        expect.objectContaining({ context: 'abort' }),
+        { promptTokens: { input: 2052, write: 0, read: 0 }, completionTokens: 0 },
+      );
+    });
+  });
+
   describe('cache token handling - Anthropic format', () => {
     it('should use spendStructuredTokens for cache tokens (cache_*_input_tokens)', async () => {
       /** Cache-inclusive input_tokens (140 = 100 fresh + 25 write + 15 read). */
@@ -753,9 +822,9 @@ describe('recordCollectedUsage', () => {
         collectedUsage,
       });
 
-      expect(mockSpendTokens).toHaveBeenCalledWith(
+      expect(mockSpendStructuredTokens).toHaveBeenCalledWith(
         expect.objectContaining({ model: 'gemini-3-flash-preview' }),
-        { promptTokens: 80657, completionTokens: 2608 },
+        { promptTokens: { input: 80657, write: 0, read: 0 }, completionTokens: 2608 },
       );
       expect(result?.output_tokens).toBe(2608);
     });
@@ -776,9 +845,9 @@ describe('recordCollectedUsage', () => {
         collectedUsage,
       });
 
-      expect(mockSpendTokens).toHaveBeenCalledWith(
+      expect(mockSpendStructuredTokens).toHaveBeenCalledWith(
         expect.objectContaining({ model: 'gemini-3-flash-preview' }),
-        { promptTokens: 12, completionTokens: 297 },
+        { promptTokens: { input: 12, write: 0, read: 0 }, completionTokens: 297 },
       );
       expect(result?.output_tokens).toBe(297);
     });
@@ -2016,9 +2085,120 @@ describe('getModelEndUsage', () => {
     ).toBe(usage_metadata);
   });
 
+  it('bills DeepSeek cache hits read from the raw usage, and keeps a count the SDK reported', async () => {
+    const response_metadata = {
+      usage: { prompt_tokens: 100, prompt_cache_hit_tokens: 64, prompt_cache_miss_tokens: 36 },
+    };
+    const usage = getModelEndUsage({
+      usage_metadata: { input_tokens: 100, output_tokens: 5 },
+      response_metadata,
+    });
+    const reported = getModelEndUsage({
+      usage_metadata: {
+        input_tokens: 100,
+        output_tokens: 5,
+        input_token_details: { cache_read: 10 },
+      },
+      response_metadata,
+    });
+    const deps = {
+      spendTokens: jest.fn().mockResolvedValue(undefined),
+      spendStructuredTokens: jest.fn().mockResolvedValue(undefined),
+    };
+    await recordCollectedUsage(deps, {
+      user: 'user-123',
+      conversationId: 'convo-123',
+      collectedUsage: [{ ...usage, provider: 'deepseek' }],
+    });
+
+    expect(deps.spendStructuredTokens).toHaveBeenCalledWith(expect.anything(), {
+      promptTokens: { input: 36, write: 0, read: 64 },
+      completionTokens: 5,
+    });
+    expect(reported?.input_token_details?.cache_read).toBe(10);
+  });
+
   it('returns undefined when the call reported no usage', () => {
     expect(getModelEndUsage(undefined)).toBeUndefined();
     expect(getModelEndUsage({ response_metadata: null })).toBeUndefined();
+  });
+});
+
+describe('createUsageCollector', () => {
+  const output = (message: Record<string, unknown>) => ({ generations: [[{ message }]] });
+
+  it('keeps the cache counts of a title call and stamps the provider on them', () => {
+    const { collected, handleLLMEnd } = createUsageCollector('openAI');
+    handleLLMEnd(
+      output({
+        usage_metadata: {
+          input_tokens: 1200,
+          output_tokens: 8,
+          input_token_details: { cache_read: 1024 },
+        },
+        response_metadata: { tokenUsage: { promptTokens: 1200, completionTokens: 8 } },
+      }),
+    );
+
+    expect(collected).toEqual([
+      {
+        input_tokens: 1200,
+        output_tokens: 8,
+        input_token_details: { cache_read: 1024 },
+        provider: 'openAI',
+      },
+    ]);
+  });
+
+  it('falls back to the raw response metadata when the provider reports no usage_metadata', () => {
+    const { collected, handleLLMEnd } = createUsageCollector('openAI');
+    handleLLMEnd(
+      output({
+        response_metadata: {
+          usage: {
+            prompt_tokens: 50,
+            completion_tokens: 7,
+            prompt_tokens_details: { cached_tokens: 0 },
+          },
+        },
+      }),
+    );
+    handleLLMEnd({ generations: [] });
+
+    expect(collected).toEqual([
+      {
+        input_tokens: 50,
+        output_tokens: 7,
+        input_token_details: { cache_read: 0, cache_creation: undefined },
+        provider: 'openAI',
+      },
+    ]);
+  });
+
+  it('counts the cache inside the input total for a raw Anthropic fallback', async () => {
+    const { collected, handleLLMEnd } = createUsageCollector('anthropic');
+    handleLLMEnd(
+      output({
+        response_metadata: {
+          usage: { input_tokens: 100, output_tokens: 7, cache_read_input_tokens: 1000 },
+        },
+      }),
+    );
+    const deps = {
+      spendTokens: jest.fn().mockResolvedValue(undefined),
+      spendStructuredTokens: jest.fn().mockResolvedValue(undefined),
+    };
+    await recordCollectedUsage(deps, {
+      user: 'user-123',
+      conversationId: 'convo-123',
+      context: 'title',
+      collectedUsage: collected,
+    });
+
+    expect(deps.spendStructuredTokens).toHaveBeenCalledWith(
+      expect.objectContaining({ context: 'title' }),
+      { promptTokens: { input: 100, write: 0, read: 1000 }, completionTokens: 7 },
+    );
   });
 });
 
@@ -2652,6 +2832,329 @@ describe('resolveAgentTokenConfig', () => {
 
   it('returns the fallback when there is no per-agent map (single-endpoint graphs)', () => {
     expect(resolveAgentTokenConfig({ agentId: 'primary', fallback: primary })).toBe(primary);
+  });
+
+  it('uses built-in pricing when summarization runs on a different built-in provider than a free agent', () => {
+    const freePrimary = { '*': { prompt: 0, completion: 0 } };
+    const byAgentId = new Map([['primary', freePrimary]]);
+    const agentToolContexts = new Map([
+      [
+        'primary',
+        {
+          endpoint: 'LocalOllama',
+          endpointTokenConfig: freePrimary,
+          fileEncodingAgent: { provider: 'openAI' },
+        },
+      ],
+    ]);
+    const appConfig = {
+      summarization: { provider: 'anthropic', model: 'claude-haiku-4-5' },
+      endpoints: {
+        custom: [{ name: 'LocalOllama', freeOfCharge: true }],
+      },
+    } as unknown as Parameters<typeof resolveAgentTokenConfig>[0]['appConfig'];
+
+    expect(
+      resolveAgentTokenConfig({
+        agentId: 'primary',
+        byAgentId,
+        agentToolContexts,
+        fallback: freePrimary,
+        usageType: 'summarization',
+        appConfig,
+        primaryEndpoint: 'LocalOllama',
+      }),
+    ).toBeUndefined();
+
+    expect(
+      resolveAgentTokenConfig({
+        agentId: 'primary',
+        byAgentId,
+        agentToolContexts,
+        fallback: freePrimary,
+        usageType: 'message',
+        appConfig,
+        primaryEndpoint: 'LocalOllama',
+      }),
+    ).toBe(freePrimary);
+  });
+
+  it('keeps the free custom endpoint config when summarization.provider matches the custom agent SDK provider without a baseURL override', () => {
+    const freePrimary = { '*': { prompt: 0, completion: 0 } };
+    const byAgentId = new Map([['primary', freePrimary]]);
+    const agentToolContexts = new Map([
+      [
+        'primary',
+        {
+          endpoint: 'LocalOllama',
+          endpointTokenConfig: freePrimary,
+          fileEncodingAgent: { provider: 'openAI' },
+        },
+      ],
+    ]);
+    const reusedClientConfig = {
+      summarization: { provider: 'openAI', model: 'llama3-small' },
+      endpoints: {
+        custom: [{ name: 'LocalOllama', freeOfCharge: true }],
+      },
+    } as unknown as Parameters<typeof resolveAgentTokenConfig>[0]['appConfig'];
+
+    expect(
+      resolveAgentTokenConfig({
+        agentId: 'primary',
+        byAgentId,
+        agentToolContexts,
+        fallback: freePrimary,
+        usageType: 'summarization',
+        appConfig: reusedClientConfig,
+        primaryEndpoint: 'LocalOllama',
+      }),
+    ).toBe(freePrimary);
+
+    const redirectedClientConfig = {
+      summarization: {
+        provider: 'openAI',
+        model: 'gpt-4o-mini',
+        parameters: { baseURL: 'https://api.openai.com/v1' },
+      },
+      endpoints: {
+        custom: [{ name: 'LocalOllama', freeOfCharge: true }],
+      },
+    } as unknown as Parameters<typeof resolveAgentTokenConfig>[0]['appConfig'];
+
+    expect(
+      resolveAgentTokenConfig({
+        agentId: 'primary',
+        byAgentId,
+        agentToolContexts,
+        fallback: freePrimary,
+        usageType: 'summarization',
+        appConfig: redirectedClientConfig,
+        primaryEndpoint: 'LocalOllama',
+      }),
+    ).toBeUndefined();
+
+    const implicitRedirectConfig = {
+      summarization: {
+        model: 'gpt-4o-mini',
+        parameters: { baseURL: 'https://api.openai.com/v1' },
+      },
+      endpoints: {
+        custom: [{ name: 'LocalOllama', freeOfCharge: true }],
+      },
+    } as unknown as Parameters<typeof resolveAgentTokenConfig>[0]['appConfig'];
+
+    expect(
+      resolveAgentTokenConfig({
+        agentId: 'primary',
+        byAgentId,
+        agentToolContexts,
+        fallback: freePrimary,
+        usageType: 'summarization',
+        appConfig: implicitRedirectConfig,
+        primaryEndpoint: 'LocalOllama',
+      }),
+    ).toBeUndefined();
+
+    expect(
+      resolveAgentTokenConfig({
+        agentId: 'primary',
+        byAgentId: new Map<string, typeof freePrimary | undefined>([['primary', undefined]]),
+        agentToolContexts: new Map([
+          ['primary', { endpoint: 'openAI', endpointTokenConfig: undefined }],
+        ]),
+        fallback: undefined,
+        usageType: 'summarization',
+        appConfig: {
+          summarization: {
+            provider: 'LocalOllama',
+            model: 'gpt-4o-mini',
+            parameters: { baseURL: 'https://api.openai.com/v1' },
+          },
+          endpoints: {
+            custom: [{ name: 'LocalOllama', freeOfCharge: true }],
+          },
+        } as unknown as Parameters<typeof resolveAgentTokenConfig>[0]['appConfig'],
+        primaryEndpoint: 'openAI',
+      }),
+    ).toBeUndefined();
+
+    const nativeAnthropicContext = new Map([
+      [
+        'primary',
+        {
+          endpoint: 'Claude-Free',
+          endpointTokenConfig: freePrimary,
+          fileEncodingAgent: { provider: 'anthropic' },
+        },
+      ],
+    ]);
+    expect(
+      resolveAgentTokenConfig({
+        agentId: 'primary',
+        byAgentId,
+        agentToolContexts: nativeAnthropicContext,
+        fallback: freePrimary,
+        usageType: 'summarization',
+        appConfig: {
+          summarization: { provider: 'anthropic', model: 'claude-haiku-4-5' },
+          endpoints: {
+            custom: [{ name: 'Claude-Free', provider: 'anthropic', freeOfCharge: true }],
+          },
+        } as unknown as Parameters<typeof resolveAgentTokenConfig>[0]['appConfig'],
+        primaryEndpoint: 'Claude-Free',
+      }),
+    ).toBe(freePrimary);
+  });
+
+  it('keeps the agent config for self-summarization on the same free endpoint', () => {
+    const freePrimary = { '*': { prompt: 0, completion: 0 } };
+    const byAgentId = new Map([['primary', freePrimary]]);
+    const agentToolContexts = new Map([
+      ['primary', { endpoint: 'LocalOllama', endpointTokenConfig: freePrimary }],
+    ]);
+
+    expect(
+      resolveAgentTokenConfig({
+        agentId: 'primary',
+        byAgentId,
+        agentToolContexts,
+        fallback: freePrimary,
+        usageType: 'summarization',
+        appConfig: {
+          summarization: { provider: 'LocalOllama', model: 'llama3-small' },
+          endpoints: { custom: [{ name: 'LocalOllama', freeOfCharge: true }] },
+        } as unknown as Parameters<typeof resolveAgentTokenConfig>[0]['appConfig'],
+        primaryEndpoint: 'LocalOllama',
+      }),
+    ).toBe(freePrimary);
+
+    expect(
+      resolveAgentTokenConfig({
+        agentId: 'primary',
+        byAgentId,
+        agentToolContexts,
+        fallback: freePrimary,
+        usageType: 'summarization',
+        appConfig: {
+          summarization: { model: 'llama3-small' },
+          endpoints: { custom: [{ name: 'LocalOllama', freeOfCharge: true }] },
+        } as unknown as Parameters<typeof resolveAgentTokenConfig>[0]['appConfig'],
+        primaryEndpoint: 'LocalOllama',
+      }),
+    ).toBe(freePrimary);
+  });
+
+  it('resolves a free or custom summarization provider (including case-insensitive known aliases) for a paid primary agent', () => {
+    const byAgentId = new Map<string, typeof primary | undefined>([['primary', undefined]]);
+    const agentToolContexts = new Map([
+      ['primary', { endpoint: 'openAI', endpointTokenConfig: undefined }],
+    ]);
+
+    const freeSummaryConfig = resolveAgentTokenConfig({
+      agentId: 'primary',
+      byAgentId,
+      agentToolContexts,
+      fallback: undefined,
+      usageType: 'summarization',
+      appConfig: {
+        summarization: { provider: 'openrouter', model: 'openai/gpt-4o-mini' },
+        endpoints: { custom: [{ name: 'OpenRouter', freeOfCharge: true }] },
+      } as unknown as Parameters<typeof resolveAgentTokenConfig>[0]['appConfig'],
+      primaryEndpoint: 'openAI',
+    });
+    expect(freeSummaryConfig?.['*']).toMatchObject({ prompt: 0, completion: 0, write: 0, read: 0 });
+
+    const paidSummaryConfig = resolveAgentTokenConfig({
+      agentId: 'primary',
+      byAgentId,
+      agentToolContexts,
+      fallback: undefined,
+      usageType: 'summarization',
+      appConfig: {
+        summarization: { provider: 'PaidProxy', model: 'fast-model' },
+        endpoints: {
+          custom: [
+            {
+              name: 'PaidProxy',
+              tokenConfig: {
+                'fast-model': { prompt: 1, completion: 2, context: 32000, cacheRead: 0.2 },
+              },
+            },
+          ],
+        },
+      } as unknown as Parameters<typeof resolveAgentTokenConfig>[0]['appConfig'],
+      primaryEndpoint: 'openAI',
+    });
+    expect(paidSummaryConfig?.['fast-model']).toMatchObject({
+      prompt: 1,
+      completion: 2,
+      read: 0.2,
+    });
+  });
+
+  it('resolves cached fetched pricing for a paid custom summarization endpoint without static tokenConfig', async () => {
+    const openRouterEndpoint = {
+      name: 'OpenRouter',
+      apiKey: 'sk-test',
+      baseURL: 'https://openrouter.ai/api/v1',
+      models: { default: ['openai/gpt-4o-mini'], fetch: true },
+    };
+    const cachedPricing = {
+      'openai/gpt-4o-mini': { prompt: 0.15, completion: 0.6, context: 128000 },
+    };
+    const tokenKey = getTokenConfigKey(openRouterEndpoint, 'OpenRouter', 'user-1', 'tenant-1');
+    const store = new Map<string, unknown>([[tokenKey, cachedPricing]]);
+    const tokenConfigStore = { get: async (key: string) => store.get(key) };
+
+    const appConfig = {
+      summarization: { provider: 'openrouter', model: 'openai/gpt-4o-mini' },
+      endpoints: {
+        custom: [{ name: 'LocalOllama', freeOfCharge: true }, openRouterEndpoint],
+      },
+    } as unknown as Parameters<typeof resolveSummarizationEndpointTokenConfig>[0]['appConfig'];
+
+    const summarizationTokenConfig = await resolveSummarizationEndpointTokenConfig({
+      appConfig,
+      userId: 'user-1',
+      tenantId: 'tenant-1',
+      tokenConfigStore,
+    });
+    expect(summarizationTokenConfig).toEqual({
+      endpoint: 'OpenRouter',
+      sdkProvider: 'openrouter',
+      isCustom: true,
+      hasBaseURLOverride: false,
+      endpointTokenConfig: cachedPricing,
+    });
+
+    const freePrimary = { '*': { prompt: 0, completion: 0 } };
+    const agentToolContexts = new Map([
+      ['primary', { endpoint: 'LocalOllama', endpointTokenConfig: freePrimary }],
+    ]);
+    const { resolveEndpointTokenConfig } = await createAgentTokenConfigResolver({
+      agentToolContexts,
+      fallback: freePrimary,
+      appConfig,
+      primaryEndpoint: 'LocalOllama',
+      userId: 'user-1',
+      tenantId: 'tenant-1',
+      tokenConfigStore,
+    });
+    expect(resolveEndpointTokenConfig({ agentId: 'primary', usage_type: 'summarization' })).toEqual(
+      cachedPricing,
+    );
+    expect(resolveEndpointTokenConfig({ agentId: 'primary', usage_type: 'message' })).toBe(
+      freePrimary,
+    );
+    expect(
+      resolveAgentTokenConfig({
+        agentId: 'primary',
+        fallback: freePrimary,
+        resolver: resolveEndpointTokenConfig,
+        usage: { agentId: 'primary', usage_type: 'summarization' },
+      }),
+    ).toEqual(cachedPricing);
   });
 });
 
