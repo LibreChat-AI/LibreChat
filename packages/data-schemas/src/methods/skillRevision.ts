@@ -163,7 +163,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const CLAIM_LEASE_MS = 10 * 60 * 1000;
 
 /** Suggestions waiting for the author: queued, or claimed by an approval that never settled. */
-function openSuggestion(now: number = Date.now()) {
+function openSuggestion(now: number = Date.now()): QueryFilter<ISkillRevisionDocument> {
   return {
     $or: [
       { status: 'suggested' },
