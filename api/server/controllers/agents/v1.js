@@ -52,7 +52,7 @@ const {
   authorizeAgentRestore,
   applySdkAgentBindingWrite,
   recordAgentMCPGrant,
-  retainAgentMCPGrants,
+  prepareDuplicateMCP,
   getSdkAgentWriteErrorStatus,
 } = require('@librechat/api');
 const {
@@ -1012,48 +1012,13 @@ const duplicateAgentHandler = async (req, res) => {
     });
 
     if (newAgentData.tools?.length) {
-      const [availableTools, configServers] = await Promise.all([
-        getCachedTools().then((t) => t ?? {}),
-        resolveConfigServers(req),
-      ]);
-      const mcpPermissionContext = createMCPPermissionContext(req);
-      /** The duplicate carries the source agent's `mcpServerNames`; replace it with what
-       *  this user is actually authorized for, or the copy would grant the source's servers. */
-      const resolvedServerNames = new Set();
-      const resolvedServerGrants = new Map();
-      newAgentData.tools = await filterAuthorizedTools({
-        tools: newAgentData.tools,
-        userId,
-        role: req.user.role,
-        user: req.user,
-        mcpPermissionContext,
-        availableTools,
-        existingTools: newAgentData.tools,
-        configServers,
-        resolvedServerNames,
-        resolvedServerGrants,
-      });
-      /** When the registry is unavailable, `filterAuthorizedTools` grandfathers the
-       *  source's tools without resolving them, so carry forward the source names those
-       *  retained tools still point at rather than blanking the index. */
-      const sourceNames = agent.mcpServerNames ?? [];
-      if (sourceNames.length > 0) {
-        const sourceNameSet = new Set(sourceNames);
-        for (const tool of newAgentData.tools ?? []) {
-          if (typeof tool !== 'string' || !tool.includes(Constants.mcp_delimiter)) {
-            continue;
-          }
-          const [, retainedName] = splitMCPToolKey(tool, sourceNames);
-          if (retainedName && sourceNameSet.has(retainedName)) {
-            resolvedServerNames.add(retainedName);
-          }
-        }
-      }
-      newAgentData.mcpServerNames = Array.from(resolvedServerNames);
-      newAgentData.mcpServerGrants = retainAgentMCPGrants(
-        resolvedServerNames,
-        resolvedServerGrants,
-        agent.mcpServerGrants ?? [],
+      Object.assign(
+        newAgentData,
+        await prepareDuplicateMCP(
+          newAgentData,
+          agent,
+          getAgentToolFilterDeps(req, createMCPPermissionContext(req)),
+        ),
       );
     }
 

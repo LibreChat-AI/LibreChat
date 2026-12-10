@@ -184,6 +184,44 @@ export class ServerConfigsDB implements IServerConfigsRepositoryInterface {
     );
   }
 
+  /** Batch each author's current server permissions across the full getAll candidate set. */
+  private async eligibleServers(
+    agents: AgentGrantCandidate[],
+    servers: MCPServerDocument[],
+  ): Promise<MCPServerDocument[]> {
+    const byAuthor = new Map<string, Set<Types.ObjectId>>();
+    for (const agent of agents) {
+      const author = agent.author?.toString();
+      if (!author || !Types.ObjectId.isValid(author)) continue;
+      for (const server of servers) {
+        if (!hasMatchingGrant(agent, server)) continue;
+        const ids = byAuthor.get(author) ?? new Set<Types.ObjectId>();
+        ids.add(server._id);
+        byAuthor.set(author, ids);
+      }
+    }
+    const allowed = await Promise.all(
+      [...byAuthor].map(async ([author, ids]) => {
+        const principalsList = await this._aclService.getUserPrincipals({ userId: author });
+        const visible = await this._aclService.findAccessibleResourcesForPrincipals({
+          principalsList,
+          resourceType: ResourceType.MCPSERVER,
+          requiredPermissions: PermissionBits.VIEW,
+          resourceIds: [...ids],
+        });
+        return { author, ids: new Set(visible.map((id) => id.toString())) };
+      }),
+    );
+    const byAllowedAuthor = new Map(allowed.map(({ author, ids }) => [author, ids]));
+    return servers.filter((server) =>
+      agents.some(
+        (agent) =>
+          hasMatchingGrant(agent, server) &&
+          byAllowedAuthor.get(agent.author.toString())?.has(server._id.toString()),
+      ),
+    );
+  }
+
   private async hasAccessViaAgent(server: MCPServerDocument): Promise<boolean> {
     const agents = await this._dbMethods.getAgentsByMCPServerName(server.serverName);
     const eligible = await this.eligibleAgentIds(agents, server);
@@ -581,15 +619,7 @@ export class ServerConfigsDB implements IServerConfigsRepositoryInterface {
     ];
     if (names.length > 0) {
       const agentServers = await this._dbMethods.getListMCPServersByNames({ names });
-      const permitted = await Promise.all(
-        (agentServers.data ?? []).map(async (server) => ({
-          server,
-          eligible: await this.eligibleAgentIds(candidates, server),
-        })),
-      );
-      const valid = permitted
-        .filter(({ eligible }) => eligible.size > 0)
-        .map(({ server }) => server);
+      const valid = await this.eligibleServers(candidates, agentServers.data ?? []);
       const parsed = await Promise.all(
         valid.map((server) => this.mapDBServerToParsedConfig(server)),
       );

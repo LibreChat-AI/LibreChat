@@ -2181,6 +2181,52 @@ describe('ServerConfigsDB', () => {
         expect(result['agent-only-server'].consumeOnly).toBe(true);
       });
 
+      it('keeps author principal and ACL reads constant as agent servers grow', async () => {
+        const created = await Promise.all(
+          ['Batch One', 'Batch Two', 'Batch Three'].map((title) =>
+            serverConfigsDB.add('temp', createSSEConfig(title), userId),
+          ),
+        );
+        const agent = await mongoose.models.Agent.create({
+          id: 'batch-agent',
+          provider: 'openai',
+          model: 'gpt-4',
+          author: new mongoose.Types.ObjectId(userId),
+          mcpServerNames: created.map((server) => server.serverName),
+          mcpServerGrants: created.map((server) => ({
+            name: server.serverName,
+            source: 'user',
+            dbId: server.config.dbId,
+          })),
+        });
+        await mongoose.models.AclEntry.create({
+          principalType: PrincipalType.PUBLIC,
+          resourceType: ResourceType.AGENT,
+          resourceId: agent._id,
+          permBits: PermissionBits.VIEW,
+        });
+        const findSpy = jest.spyOn(mongoose.models.AclEntry, 'find');
+        const userSpy = jest.spyOn(mongoose.models.User, 'findById');
+        try {
+          const result = await serverConfigsDB.getAll(userId2, 'USER');
+          for (const server of created) {
+            expect(result[server.serverName]).toMatchObject({ consumeOnly: true });
+          }
+          const authorChecks = aclFindFilters(findSpy).filter(
+            (filter) => filter.resourceType === ResourceType.MCPSERVER,
+          );
+          expect(authorChecks).toHaveLength(2);
+          const bound = authorChecks[1]?.resourceId as { $in: mongoose.Types.ObjectId[] };
+          expect(bound.$in.map(String).sort()).toEqual(
+            created.map((server) => server.config.dbId!).sort(),
+          );
+          expect(userSpy).toHaveBeenCalledTimes(2);
+        } finally {
+          findSpy.mockRestore();
+          userSpy.mockRestore();
+        }
+      });
+
       it('should bound the agent ACL query to agents that reference MCP servers', async () => {
         const config = createSSEConfig('Bounded Server');
         const created = await serverConfigsDB.add('temp', config, userId);

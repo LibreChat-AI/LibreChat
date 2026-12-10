@@ -22,6 +22,7 @@ export * from './conversation';
 export * from './creates';
 export * from './deletion';
 export * from './discovery';
+export * from './duplicateMCP';
 export * from './edges';
 export * from './errors';
 export * from './eventRetention';
