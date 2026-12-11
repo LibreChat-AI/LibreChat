@@ -1,5 +1,6 @@
 import { FileSources } from 'librechat-data-provider';
 import type { TFile, TMessage } from 'librechat-data-provider';
+import { getAzureImageType, isPrivateAzureRead } from './azure-images';
 import { stripAzureAvatarURL, stripAzureBlobURL } from './azure-url';
 
 type File = Partial<Pick<TFile, 'source' | 'filepath'>>;
@@ -17,9 +18,29 @@ export function sanitizeAzureUser<T extends object>(user: T, endpoint: string | 
   return cleaned === avatar ? user : { ...user, avatar: cleaned };
 }
 
+/** Points a private container's image at the app's authorized `/images` route. */
+const toImagePath = (value: string, avatar: boolean): string | undefined => {
+  const endpoint = isPrivateAzureRead(process.env)
+    ? getAzureResponseEndpoint(process.env)
+    : undefined;
+  if (!endpoint || !isAzureURL(value, endpoint)) {
+    return undefined;
+  }
+  const name = new URL(value).pathname.slice(new URL(endpoint).pathname.length);
+  const [folder, owner = '', encoded = '', ...rest] = name.split('/');
+  const file = decodeURIComponent(encoded);
+  if (folder !== 'images' || rest.length > 0 || !getAzureImageType(owner, file)) {
+    return undefined;
+  }
+  const path = `/images/${owner}/${encodeURIComponent(file)}`;
+  return avatar ? `${path}${new URL(stripAzureAvatarURL(value)).search}` : path;
+};
+
 const strip = (value: string, avatar = false): string => {
   try {
-    return avatar ? stripAzureAvatarURL(value) : stripAzureBlobURL(value);
+    return (
+      toImagePath(value, avatar) ?? (avatar ? stripAzureAvatarURL(value) : stripAzureBlobURL(value))
+    );
   } catch {
     return value;
   }

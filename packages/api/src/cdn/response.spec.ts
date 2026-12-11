@@ -96,3 +96,61 @@ test('keeps null and primitive stored files and attachments without breaking Azu
     attachments: [null, 'text', 0],
   });
 });
+
+describe('private SAS container responses', () => {
+  const env = process.env;
+  const owner = '65cfb246f7ecadb8b1e8036c';
+  const blob = `${base}/images/${owner}`;
+  const sas = 'BlobEndpoint=https://account.blob.core.windows.net/;SharedAccessSignature=sv=1';
+  const endpoint = `${base}/`;
+  const respond = () => {
+    const file = { source: FileSources.azure_blob, filepath: `${blob}/f1__my%20photo.webp` };
+    return {
+      file: sanitizeAzureFile(file).filepath,
+      upload: sanitizeAzureFile({ ...file, filepath: `${base}/uploads/${owner}/f2__doc.pdf` })
+        .filepath,
+      user: sanitizeAzureUser({ avatar: `${blob}/avatar-1.png?manual=true` }, endpoint).avatar,
+      agent: sanitizeAzureAgent({
+        avatar: { source: FileSources.azure_blob, filepath: `${blob}/agent-a-avatar-1.png` },
+      }).avatar?.filepath,
+      message: sanitizeAzureMessages([{ files: [file] }], endpoint)[0].files?.[0].filepath,
+    };
+  };
+
+  afterEach(() => {
+    process.env = env;
+  });
+
+  test('points images and avatars at the authorized app route', () => {
+    process.env = {
+      ...env,
+      AZURE_STORAGE_CONNECTION_STRING: sas,
+      AZURE_STORAGE_PUBLIC_ACCESS: 'false',
+    };
+    expect(respond()).toEqual({
+      file: `/images/${owner}/f1__my%20photo.webp`,
+      upload: `${base}/uploads/${owner}/f2__doc.pdf`,
+      user: `/images/${owner}/avatar-1.png?manual=true`,
+      agent: `/images/${owner}/agent-a-avatar-1.png`,
+      message: `/images/${owner}/f1__my%20photo.webp`,
+    });
+  });
+
+  test.each([
+    ['AccountKey', 'AccountName=account;AccountKey=a2V5', 'false'],
+    ['public SAS', sas, 'true'],
+  ])('keeps the blob URL for a %s container', (_name, connection, access) => {
+    process.env = {
+      ...env,
+      AZURE_STORAGE_CONNECTION_STRING: connection,
+      AZURE_STORAGE_PUBLIC_ACCESS: access,
+    };
+    expect(respond()).toEqual({
+      file: `${blob}/f1__my%20photo.webp`,
+      upload: `${base}/uploads/${owner}/f2__doc.pdf`,
+      user: `${blob}/avatar-1.png?manual=true`,
+      agent: `${blob}/agent-a-avatar-1.png`,
+      message: `${blob}/f1__my%20photo.webp`,
+    });
+  });
+});
