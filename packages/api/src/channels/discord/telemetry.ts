@@ -15,6 +15,7 @@ export type DiscordIngressReason =
   | 'unsupported_interaction'
   | 'invalid_options'
   | 'capacity'
+  | 'rate_limited'
   | 'conflict'
   | 'unavailable'
   | 'error';

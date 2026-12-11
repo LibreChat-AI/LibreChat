@@ -1399,6 +1399,14 @@ export const discordChannelConfigSchema = z
         leaseMs: z.number().int().min(5000).max(120_000).default(30_000),
         scanLimit: z.number().int().min(1).max(100).default(20),
         clockRefreshMs: z.number().int().min(0).max(30_000).default(30_000),
+        /** Enable after older inbox writers drain. Each budget counts distinct admissions per minute. */
+        admissionsPerMinute: z
+          .strictObject({
+            application: z.number().int().min(1).max(100_000),
+            actor: z.number().int().min(1).max(100_000),
+            channel: z.number().int().min(1).max(100_000),
+          })
+          .optional(),
         maxPendingPerApplication: z.number().int().min(1).max(100_000).default(1000),
         maxPendingPerActor: z.number().int().min(1).max(1000).default(20),
         maxPendingPerChannel: z.number().int().min(1).max(100_000).default(100),

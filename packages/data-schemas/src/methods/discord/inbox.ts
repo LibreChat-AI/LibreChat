@@ -2,9 +2,12 @@ import { z } from 'zod';
 import { createHmac, randomInt } from 'node:crypto';
 import { channelSnowflakeSchema, discordChannelConfigSchema } from 'librechat-data-provider';
 import type { DiscordChannelConfig } from 'librechat-data-provider';
+import type { DiscordBucketStore } from './buckets';
 import { SYSTEM_TENANT_ID, tenantStorage } from '~/config/tenantContext';
 import { createDiscordInboxModel } from '~/models/discord/inbox';
 import { createChannelIndexGate } from '../channelIndexes';
+import { createDiscordReservations } from './reservation';
+import { createDiscordBuckets } from './buckets';
 import { digest } from '../channelProtocol';
 import { readServerTime } from './clock';
 import { tenant } from './authority';
@@ -47,7 +50,7 @@ type Outcome =
   | { ok: true; duplicate: boolean; publicReply?: true }
   | {
       ok: false;
-      code: 'capacity' | 'event_conflict' | 'expired' | 'busy';
+      code: 'capacity' | 'rate_limited' | 'event_conflict' | 'expired' | 'busy';
     };
 
 export const discordInboxRelease = {
@@ -84,6 +87,7 @@ export function createDiscordInboxStorage(
   /** The current routing key, then keys a rotation retired: duplicates match under any of them. */
   routing: Buffer | readonly Buffer[],
   readPolicy: () => Promise<Partial<DiscordChannelConfig['inbox']>> = async () => ({}),
+  rateStore?: DiscordBucketStore,
 ) {
   const keys = Array.isArray(routing) ? routing : [routing];
   if (!keys.length || keys.some((key) => key.length < 32))
@@ -93,6 +97,7 @@ export function createDiscordInboxStorage(
   const hash = (value: object) => sign(keys[0], value);
   const model = createDiscordInboxModel(db);
   const ready = createChannelIndexGate(() => [model]);
+  const reservations = createDiscordReservations(db, model, createDiscordBuckets(db), rateStore);
   return {
     async submit(input: DiscordInboxSubmission, now: Date): Promise<Outcome> {
       const parsed = admission.parse(input);
@@ -118,17 +123,23 @@ export function createDiscordInboxStorage(
       const readOwn = () =>
         model
           .findOne(key)
-          .select('+fingerprint expiresAt publicReply')
+          .select('+fingerprint expiresAt publicReply state')
           .readConcern('majority')
           .read('primary')
           .lean();
       const [initialRow, databaseNow] = await Promise.all([readOwn(), readServerTime(db)]);
       const evaluate = (
-        row: { fingerprint?: string; expiresAt: Date; publicReply?: boolean } | null,
+        row: {
+          fingerprint?: string;
+          expiresAt: Date;
+          publicReply?: boolean;
+          state?: string;
+        } | null,
       ): Outcome | null => {
         if (!row) return null;
         if (!row.fingerprint || !known.has(row.fingerprint))
           return { ok: false, code: 'event_conflict' };
+        if (row.state === 'admitting' || row.state === 'refused') return null;
         if (row.expiresAt <= databaseNow) return { ok: false, code: 'expired' };
         return {
           ok: true,
@@ -165,6 +176,71 @@ export function createDiscordInboxStorage(
       };
       const stored = evaluate(initialRow);
       if (stored) return stored;
+      const row = {
+        tenantId: partition ?? undefined,
+        applicationId: parsed.applicationId,
+        eventId: parsed.eventId,
+        fingerprint,
+        actorKey,
+        channelKey,
+        encryptedPayload: parsed.encryptedPayload,
+        ...(parsed.awaitFlush
+          ? { replyReadyAt: new Date(time + 3000), ackDeadline: new Date(time + 3000) }
+          : {}),
+        ...(parsed.publicReply ? { publicReply: true } : {}),
+        ...(parsed.confirmation ? { ackReadyAt: new Date(time + 3000) } : {}),
+        expiresAt: parsed.expiresAt,
+        purgeAt: new Date(time + limits.retentionMs),
+      };
+      if (limits.admissionsPerMinute) {
+        if (parsed.expiresAt <= databaseNow) return { ok: false, code: 'expired' };
+        if (initialRow?.state === 'admitting' || initialRow?.state === 'refused') {
+          await reservations.recover(scope, databaseNow);
+        }
+        // Existing slot writers must be drained before changing authority.
+        if (
+          await model.exists({
+            ...scope,
+            applicationSlot: { $exists: true },
+            expiresAt: { $gt: databaseNow },
+          })
+        ) {
+          return { ok: false, code: 'busy' };
+        }
+        try {
+          const outcome = await reservations.admit(
+            row,
+            limits,
+            limits.admissionsPerMinute,
+            databaseNow,
+          );
+          if (outcome !== 'accepted') return { ok: false, code: outcome };
+          return {
+            ok: true,
+            duplicate: false,
+            ...(parsed.publicReply && { publicReply: true as const }),
+          };
+        } catch (error) {
+          if (
+            error instanceof db.mongo.MongoServerError &&
+            error.code === 11000 &&
+            'eventId' in (error.keyPattern ?? {})
+          ) {
+            return resolveEventCollision();
+          }
+          throw error;
+        }
+      }
+      // Pause new work if the deployment is rolling back while bucket admissions are still live.
+      if (
+        await model.exists({
+          ...scope,
+          'reservation.attempt': { $exists: true },
+          state: { $in: ['admitting', 'queued', 'processing', 'reply'] },
+          expiresAt: { $gt: databaseNow },
+        })
+      )
+        return { ok: false, code: 'busy' };
       // Retry an index collision a bounded number of times before asking the ingress to retry.
       for (let attempt = 0; attempt < 8; attempt++) {
         const [applications, actors, channels] = await Promise.all([
@@ -207,26 +283,7 @@ export function createDiscordInboxStorage(
           return pending ? resolveEventCollision() : { ok: false, code: 'capacity' };
         }
         try {
-          await model.create({
-            tenantId: partition,
-            applicationId: parsed.applicationId,
-            eventId: parsed.eventId,
-            fingerprint,
-            actorKey,
-            channelKey,
-            applicationSlot,
-            actorSlot,
-            channelSlot,
-            encryptedPayload: parsed.encryptedPayload,
-            ...(parsed.awaitFlush
-              ? { replyReadyAt: new Date(time + 3000), ackDeadline: new Date(time + 3000) }
-              : {}),
-            ...(parsed.publicReply ? { publicReply: true } : {}),
-            ...(parsed.confirmation ? { ackReadyAt: new Date(time + 3000) } : {}),
-            expiresAt: parsed.expiresAt,
-            purgeAt: new Date(time + limits.retentionMs),
-            state: 'queued',
-          });
+          await model.create({ ...row, applicationSlot, actorSlot, channelSlot, state: 'queued' });
           return {
             ok: true,
             duplicate: false,

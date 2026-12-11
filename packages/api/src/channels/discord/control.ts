@@ -19,6 +19,7 @@ export type DiscordAdmission =
   | 'accepted'
   | 'duplicate'
   | 'capacity'
+  | 'rate_limited'
   | 'conflict'
   | 'unavailable'
   | { state: 'accepted' | 'duplicate'; publicReply: true };
@@ -216,7 +217,12 @@ export function createDiscordControl(deps: {
         );
         const state = typeof result === 'object' ? result.state : result;
         if (state !== 'accepted' && state !== 'duplicate') {
-          const statuses = { capacity: 429, conflict: 409, unavailable: 503 } as const;
+          const statuses = {
+            rate_limited: 429,
+            capacity: 429,
+            conflict: 409,
+            unavailable: 503,
+          } as const;
           return refuse(statuses[state], state);
         }
         if (state === 'accepted') res.set('X-Discord-Admission', value.eventId);
