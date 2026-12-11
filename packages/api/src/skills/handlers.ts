@@ -268,6 +268,7 @@ function serializeRevisionSummary(
     messageId: own ? row.messageId : undefined,
     agentId: row.agentId,
     reason: row.reason,
+    title: row.title,
     held: row.held,
     createdAt: row.createdAt.toISOString(),
   };
@@ -297,6 +298,7 @@ function serializeSuggestion(row: SkillSuggestionSummary): TSkillSuggestion {
     messageId: row.messageId,
     agentId: row.agentId,
     reason: row.reason,
+    title: row.title,
     held: row.held,
     createdAt: row.createdAt.toISOString(),
   };

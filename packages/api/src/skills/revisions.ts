@@ -58,6 +58,36 @@ export async function recoverSkillRevision(
   }
 }
 
+/** The longest title a revision keeps, the stored limit. */
+export const SKILL_EDIT_TITLE_MAX_LENGTH = 80;
+
+/**
+ * The agent's short name for a skill edit, read from its tool call. The model writes it, so it is
+ * untrusted text: anything but a string is dropped, line breaks, control and format characters
+ * (bidi overrides among them) become spaces, runs of whitespace collapse, and the result is cut
+ * to the stored limit without splitting a character. Nothing left means no title.
+ */
+export function skillEditTitle(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') {
+    return undefined;
+  }
+  const flat = raw
+    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (flat.length <= SKILL_EDIT_TITLE_MAX_LENGTH) {
+    return flat || undefined;
+  }
+  let cut = '';
+  for (const char of flat) {
+    if (cut.length + char.length > SKILL_EDIT_TITLE_MAX_LENGTH - 1) {
+      break;
+    }
+    cut += char;
+  }
+  return `${cut.trimEnd()}\u2026`;
+}
+
 /** The storage step that queues an edit for the author instead of writing it. */
 export type SkillSuggestionDeps = Pick<SkillRevisionMethods, 'createSkillSuggestion'>;
 
@@ -72,6 +102,8 @@ export interface SkillRevisionContext {
   messageId?: string;
   agentId?: string;
   reason?: string;
+  /** The agent's short name for the change, already checked by `skillEditTitle`. */
+  title?: string;
   /** Why an edit in `automatic` mode was held for review first. */
   held?: SkillLearningHoldReason;
   /** Whether an agent edit applied without review or after a person approved it. */
@@ -154,6 +186,7 @@ export async function withSkillRevision<R extends SkillWriteOutcome>(
     messageId: context.messageId,
     agentId: context.agentId,
     reason: context.reason,
+    title: context.title,
     held: context.held,
     verdict: context.verdict,
     expiresAt: new Date(Date.now() + revisions.retentionDays * DAY_MS),
@@ -263,6 +296,7 @@ export async function storeSkillSuggestion(
     messageId: context.messageId,
     agentId: context.agentId,
     reason: context.reason,
+    title: context.title,
     held: context.held,
     expiresAt: new Date(Date.now() + revisions.retentionDays * DAY_MS),
     maxPerSkill: revisions.maxPerSkill,

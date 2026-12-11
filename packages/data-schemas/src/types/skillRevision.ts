@@ -48,6 +48,8 @@ export interface ISkillRevision {
   /** The skill's learning mode when the write happened. */
   mode: SkillLearningMode;
   reason?: string;
+  /** The agent's short name for the change. */
+  title?: string;
   /** Why an edit in `automatic` mode was held for review; absent when it applied on its own. */
   held?: SkillLearningHoldReason;
   /** `automatic`: an agent edit applied without review. `review`: a person approved it. Rows
@@ -76,6 +78,8 @@ export interface SkillRevisionSummary {
   messageId?: string;
   agentId?: string;
   reason?: string;
+  /** The agent's short name for the change. */
+  title?: string;
   held?: SkillLearningHoldReason;
   createdAt: Date;
 }
@@ -95,6 +99,8 @@ export interface SkillSuggestionSummary {
   messageId?: string;
   agentId?: string;
   reason?: string;
+  /** The agent's short name for the change. */
+  title?: string;
   held?: SkillLearningHoldReason;
   createdAt: Date;
 }

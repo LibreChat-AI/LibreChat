@@ -179,12 +179,12 @@ import {
   INTENT_ARG,
 } from './intent';
 import { editConflictExcerptText, formatEditConflict, parseEditConflict } from '~/code/edits';
+import { skillEditTitle, withSkillRevision, storeSkillSuggestion } from '~/skills/revisions';
 import { runWithDetachedTelemetry, withDetachedTelemetry } from '~/protection/detached';
 import { buildSkillPrimeMessage, isSkillFilePath, SKILL_FILE_PREFIX } from './skills';
 import { CODE_FILE_CONTEXT_ROOTS, getCodeFileLocation } from '~/files/code/priming';
 import { resolveCallerCapabilityProjectionSnapshot } from './callerCapabilities';
 import { SteerToolInterrupt, interruptedToolResult } from './steering/tools';
-import { withSkillRevision, storeSkillSuggestion } from '~/skills/revisions';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from './invocation';
 import { bindCalculatorLoader } from '~/protection/calculator';
 import { mergeCodeFilesIntoContext } from './codeFilesSession';
@@ -3925,6 +3925,7 @@ async function writeSkillMd({
           userId,
           mode: reviewed.mode,
           held: suggested,
+          title: skillEditTitle((tc.args as { title?: unknown }).title),
           ...reviewed.origin,
         },
         revisions: reviewed.revisions,
@@ -4010,6 +4011,7 @@ async function writeSkillMd({
               actor: 'agent',
               userId,
               mode: reviewed.mode,
+              title: skillEditTitle((tc.args as { title?: unknown }).title),
               verdict: reviewed.automatic ? 'automatic' : 'review',
               ...(reviewed.held != null && { held: reviewed.held }),
               ...reviewed.origin,

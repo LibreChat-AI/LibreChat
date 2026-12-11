@@ -33,6 +33,9 @@ const CHUNK_DELAY_MS = Number(process.env.MOCK_LLM_CHUNK_DELAY_MS) || 10;
 const CREATE_SKILL_MARKER = 'E2E_CREATE_SKILL:';
 const EDIT_SKILL_MARKER = 'E2E_EDIT_SKILL:';
 const EDIT_SKILL_BODY_MARKER = 'E2E_EDIT_SKILL_BODY:';
+/** `E2E_EDIT_SKILL_TITLE:<text>` on a line of its own gives the body edit a `title`, the short
+ *  name an agent gives a change to a skill. */
+const EDIT_SKILL_TITLE_MARKER = 'E2E_EDIT_SKILL_TITLE:';
 const ASSERT_SKILLS_MARKER = 'E2E_ASSERT_SKILLS:';
 const ASSERT_MANUAL_SKILL_MARKER = 'E2E_ASSERT_MANUAL_SKILL:';
 const INVOKE_SKILL_MARKER = 'E2E_INVOKE_SKILL:';
@@ -339,6 +342,12 @@ function getLatestUserMessage(messages) {
     }
   }
   return null;
+}
+
+function getEditSkillTitle(text) {
+  const line = text.split('\n').find((entry) => entry.startsWith(EDIT_SKILL_TITLE_MARKER));
+  const title = line?.slice(EDIT_SKILL_TITLE_MARKER.length).trim();
+  return title ? { title } : {};
 }
 
 function getRequestedSkillName(text, marker) {
@@ -4579,7 +4588,10 @@ function resolveResponses({ graph, messages, text, toolNames }) {
         toolName: EDIT_FILE_TOOL_NAME,
         toolCallId: EDIT_SKILL_TOOL_CALL_ID,
         finalText: EDIT_FILE_AUTHORING_FINAL_TEXT,
-        args: buildEditSkillBodyArgs(editBodyName),
+        args: {
+          ...buildEditSkillBodyArgs(editBodyName),
+          ...getEditSkillTitle(text),
+        },
       },
       toolNames,
     );

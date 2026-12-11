@@ -9,6 +9,9 @@ import type { ISkillRevisionDocument } from '~/types/skillRevision';
 /** The longest `reason` a row keeps. */
 export const SKILL_REVISION_REASON_MAX_LENGTH = 500;
 
+/** The longest `title` a row keeps. */
+export const SKILL_REVISION_TITLE_MAX_LENGTH = 80;
+
 const preImageSchema = new Schema(
   {
     name: { type: String, required: true },
@@ -45,6 +48,8 @@ const skillRevisionSchema: Schema<ISkillRevisionDocument> = new Schema<ISkillRev
     agentId: { type: String },
     mode: { type: String, enum: skillLearningModes, required: true },
     reason: { type: String, maxlength: SKILL_REVISION_REASON_MAX_LENGTH },
+    /** The agent's short name for the change, shown in place of the date. */
+    title: { type: String, maxlength: SKILL_REVISION_TITLE_MAX_LENGTH },
     held: { type: String, enum: skillLearningHoldReasons },
     verdict: { type: String, enum: ['automatic', 'review'] },
     claimedAt: { type: Date },

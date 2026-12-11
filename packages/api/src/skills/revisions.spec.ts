@@ -9,7 +9,7 @@ import type { FiltersConfig } from 'librechat-data-provider';
 import type { SkillRevisionContext } from './revisions';
 import type { SkillsHandlersDeps } from './handlers';
 import type { ServerRequest } from '~/types';
-import { withSkillRevision, storeSkillSuggestion } from './revisions';
+import { skillEditTitle, withSkillRevision, storeSkillSuggestion } from './revisions';
 import { createSkillsHandlers } from './handlers';
 
 const tenantId = 'revisions-test';
@@ -120,6 +120,19 @@ type Row = {
 };
 const rows = (filter: Record<string, unknown> = {}) =>
   collection('skillrevisions').find(filter).toArray() as unknown as Promise<Row[]>;
+
+describe('skillEditTitle', () => {
+  it('keeps a model-written title as one plain line within the stored limit', () => {
+    expect(skillEditTitle('  Emoji only\non section\u202Etitles  ')).toBe(
+      'Emoji only on section titles',
+    );
+    const long = skillEditTitle('word '.repeat(40));
+    expect(long).toHaveLength(80);
+    expect(long?.endsWith('\u2026')).toBe(true);
+    expect(skillEditTitle('   ')).toBeUndefined();
+    expect(skillEditTitle({ title: 'x' })).toBeUndefined();
+  });
+});
 
 describe('withSkillRevision', () => {
   it('records the pre-image of an applied write under the version the write produced', async () => {

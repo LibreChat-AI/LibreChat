@@ -27,6 +27,7 @@ import diff, { FILE, text } from './diff';
 import { useLocalize } from '~/hooks';
 import { REASONS } from './Held';
 import { cn } from '~/utils';
+import Stamp from './Stamp';
 
 /** What the skill's author is yet to decide on: edits an agent proposed in automatic mode that
  *  the server held back. Each opens to its changes against the skill now, with Approve and
@@ -99,7 +100,7 @@ export default function Suggestions({ skill, hour12 }: { skill: TSkill; hour12: 
 
   return (
     <Disclosure title={localize('com_ui_skill_suggestions')} summary={String(suggestions.length)}>
-      <ul className="bg-surface-secondary rounded-theme-surface-lg flex flex-col gap-2 p-2">
+      <ul className="bg-surface-secondary rounded-theme-surface-lg flex flex-col p-2">
         {suggestions.map((suggestion) => (
           <Suggestion
             key={suggestion._id}
@@ -126,21 +127,21 @@ function Changes({ skillId, id, current }: { skillId: string; id: string; curren
   );
   if (changes == null) {
     return query.isError ? (
-      <div className="border-border-light border-y p-3">
+      <div className="border-border-medium border-y p-3">
         <ErrorCard
           message={localize('com_ui_skill_suggestion_load_error')}
           action={{ label: localize('com_ui_retry'), onClick: () => void query.refetch() }}
         />
       </div>
     ) : (
-      <div className="border-border-light border-y p-3">
+      <div className="border-border-medium border-y p-3">
         <Skeleton className="h-16 w-full rounded-lg" />
       </div>
     );
   }
   if (changes.additions + changes.deletions === 0) {
     return (
-      <p className="text-text-secondary border-border-light border-y p-3 text-xs">
+      <p className="text-text-secondary border-border-medium border-y p-3 text-xs">
         {localize('com_ui_skill_suggestion_unchanged')}
       </p>
     );
@@ -171,8 +172,8 @@ function Suggestion({
 
   return (
     <Collapsible asChild open={open} onOpenChange={setOpen}>
-      <li className="border-border-light bg-surface-primary-alt rounded-theme-surface overflow-hidden border">
-        <div className="group flex items-center gap-2 py-2 ps-1 pe-3">
+      <li className="border-border-medium overflow-hidden not-first:border-t">
+        <div className="flex items-center gap-2 py-2 ps-1 pe-3">
           <CollapsibleTrigger asChild>
             <Button type="button" variant="row-content" className="min-w-0 flex-1">
               <span
@@ -181,15 +182,12 @@ function Suggestion({
               >
                 <ToolIcon type="skill" />
               </span>
-              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <time
-                  dateTime={suggestion.createdAt}
-                  className="text-text-primary truncate text-sm font-medium"
-                >
-                  {when}
-                </time>
-                <span className="text-text-secondary truncate text-xs">{localize(reason)}</span>
-              </span>
+              <Stamp
+                title={suggestion.title}
+                when={when}
+                at={suggestion.createdAt}
+                detail={localize(reason)}
+              />
               <ChevronRight
                 className={cn(
                   'text-text-tertiary size-3.5 shrink-0 rtl:rotate-180',
@@ -204,11 +202,12 @@ function Suggestion({
               description={localize('com_ui_skill_revision_conversation')}
               side="top"
               render={
-                <Button asChild variant="row-action-reveal" size="icon-xs">
+                <Button asChild variant="row-action" size="icon-xs">
                   <Link
                     to={`/c/${encodeURIComponent(suggestion.conversationId)}`}
                     target="_blank"
                     rel="noopener noreferrer"
+                    className="text-text-primary"
                     aria-label={localize('com_ui_skill_revision_conversation_label', { 0: when })}
                   >
                     <MessageSquare className="size-3.5" aria-hidden="true" />
@@ -224,9 +223,8 @@ function Suggestion({
             <div className="flex items-center justify-end gap-1.5 p-3">
               <Button
                 type="button"
-                variant="outline"
+                variant="outline-tray"
                 size="compact"
-                shape="round"
                 disabled={busy}
                 onClick={() => onDismiss(suggestion)}
               >
@@ -236,7 +234,6 @@ function Suggestion({
                 type="button"
                 variant="submit"
                 size="compact"
-                shape="round"
                 disabled={busy}
                 onClick={() => onApprove(suggestion)}
               >

@@ -897,6 +897,11 @@ const SKILL_CREATE_FILE_PARAMETERS: LCTool['parameters'] = Object.freeze({
       description: 'Must be true to replace an existing file. Refuses otherwise.',
       default: false,
     },
+    title: {
+      type: 'string',
+      description:
+        'Optional, for skills/{skillName}/SKILL.md only: a short plain-text name for this change, under 60 characters, such as "Emoji only on section titles". The skill\'s author sees it in the skill\'s history.',
+    },
   },
   required: ['path', 'content'],
 }) as LCTool['parameters'];
@@ -957,6 +962,11 @@ const SKILL_EDIT_FILE_PARAMETERS: LCTool['parameters'] = Object.freeze({
         },
         required: ['old_text', 'new_text'],
       },
+    },
+    title: {
+      type: 'string',
+      description:
+        'Optional, for skills/{skillName}/SKILL.md only: a short plain-text name for this change, under 60 characters, such as "Emoji only on section titles". The skill\'s author sees it in the skill\'s history.',
     },
   },
   required: ['path'],
