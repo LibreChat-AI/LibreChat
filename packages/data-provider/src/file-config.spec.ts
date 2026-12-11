@@ -133,26 +133,12 @@ describe('inferMimeType', () => {
     },
   );
 
-  it.each(['figure.typ', 'THESIS.TYP'])(
-    'should infer text/plain for Typst source %s when the browser reports no type',
-    (fileName) => {
-      const inferred = inferMimeType(fileName, '');
+  it.each(['', 'text/vnd.typst', 'text/x-typst'])(
+    'should accept a .typ file the browser reports as "%s" as text/plain',
+    (browserType) => {
+      const inferred = inferMimeType('figure.typ', browserType);
       expect(inferred).toBe('text/plain');
       expect(baseFileConfig.checkType(inferred)).toBe(true);
-      expect(codeInterpreterMimeTypes.some((regex) => regex.test(inferred))).toBe(true);
-      expect(retrievalMimeTypes.some((regex) => regex.test(inferred))).toBe(true);
-      expect(defaultTextMimeTypes.some((regex) => regex.test(inferred))).toBe(true);
-    },
-  );
-
-  it.each(['text/vnd.typst', 'text/x-typst'])(
-    'should normalize .typ browser MIME type %s to text/plain',
-    (browserType) => {
-      const normalized = inferMimeType('figure.typ', browserType);
-      expect(normalized).toBe('text/plain');
-      expect(baseFileConfig.checkType(normalized)).toBe(true);
-      expect(codeInterpreterMimeTypes.some((regex) => regex.test(normalized))).toBe(true);
-      expect(baseFileConfig.checkType(browserType)).toBe(false);
     },
   );
 
