@@ -5,6 +5,7 @@ import { createDiscordInboxModel } from '~/models/discord/inbox';
 import { tenantStorage } from '~/config/tenantContext';
 import { createDiscordInboxStorage } from './inbox';
 import { readServerTime } from './clock';
+import logger from '~/config/winston';
 
 describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (topology) => {
   const db = new mongoose.Mongoose();
@@ -73,6 +74,50 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
       command.mockRestore();
     }
   });
+
+  if (topology === 'standalone') {
+    it('uses the legacy write only for an unauthorized shard clock read and warns once', async () => {
+      const database = db.connection.db!;
+      const command = jest.spyOn(database, 'command').mockResolvedValue({
+        msg: 'isdbgrid',
+        isWritablePrimary: true,
+        localTime: new Date(0),
+      });
+      const cursor = jest.spyOn(mongoose.mongo.AggregationCursor.prototype, 'next');
+      const warn = jest.spyOn(logger, 'warn');
+      const invalidate = () =>
+        db.connection.getClient().emit('topologyClosed', new mongoose.mongo.TopologyClosedEvent());
+      try {
+        invalidate();
+        cursor.mockRejectedValueOnce(
+          new mongoose.mongo.MongoServerError({ code: 91, errmsg: 'unavailable' }),
+        );
+        await expect(readServerTime(db)).rejects.toMatchObject({ code: 91 });
+        const clocks = database.collection<{ _id: string; now: Date }>('discordClocks');
+        expect(await clocks.findOne({ _id: 'clock' })).toBeNull();
+        for (let call = 0; call < 2; call++) {
+          invalidate();
+          cursor.mockRejectedValueOnce(
+            new mongoose.mongo.MongoServerError({ code: 13, errmsg: 'unauthorized' }),
+          );
+          const time = await readServerTime(db);
+          const stored = await clocks.findOne({ _id: 'clock' });
+          expect(stored?.now).toBeInstanceOf(Date);
+          expect(Math.abs(+time - Number(stored?.now))).toBeLessThan(1000);
+        }
+        expect(
+          warn.mock.calls.filter(([message]) =>
+            String(message).includes('collStats on discordClocks'),
+          ),
+        ).toHaveLength(1);
+      } finally {
+        cursor.mockRestore();
+        command.mockRestore();
+        warn.mockRestore();
+        invalidate();
+      }
+    });
+  }
 
   it('converges on one occurrence after concurrent delivery and a lost acknowledgement', async () => {
     const now = new Date();
