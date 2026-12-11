@@ -42,6 +42,7 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 import { createAgentRunEnvelope } from '../envelope';
 import { selfOriginFromAddress } from '~/app/origin';
 import { buildPendingAction } from '../hitl/policy';
+import { createAgentRunBalance } from '../balance';
 import { executeAgentRun } from '../remote/host';
 import { GenerationJobManager } from '~/stream';
 import { createResponseTurn } from './turn';
@@ -1718,4 +1719,42 @@ it('recovers a lost source acknowledgement after queue commit without another ex
   expect(await runAsSystem(() => mongoose.models.StoredResponse.countDocuments({}))).toBe(1);
   expect(await runAsSystem(() => mongoose.models.AgentTriggerDelivery.countDocuments({}))).toBe(1);
   expect(JSON.stringify(accepted.body)).not.toContain('private acknowledgement');
+});
+
+it('fails a background response whose worker finds the owner out of balance, with insufficient_quota', async () => {
+  const f = await fixture();
+  const balance = createAgentRunBalance({
+    getMultiplier: db.getMultiplier,
+    reserveBalance: db.reserveBalance,
+    renewBalanceReservation: db.renewBalanceReservation,
+    releaseBalanceReservation: db.releaseBalanceReservation,
+    logViolation: async () => undefined,
+  });
+  let modelCalled = false;
+  f.setGenerate(async () => {
+    await balance.admit({
+      req: {},
+      res: {},
+      user: String(user._id),
+      appConfig: { balance: { enabled: true } },
+      agent: { model: 'gpt-4o-mini' },
+      prompt: 'Spend credits I do not have',
+    });
+    modelCalled = true;
+    return '# Should not run';
+  });
+
+  const created = await f.client
+    .post('/api/agents/v1/responses')
+    .auth(f.credential.key, { type: 'bearer' })
+    .send({ model: 'agent', input: 'Spend credits I do not have', background: true, store: true })
+    .expect(202);
+  const failed = await f.readUntil(created.body.id, 'failed');
+
+  expect(failed.body.error).toEqual({
+    type: 'insufficient_quota',
+    code: 'insufficient_quota',
+    message: 'Insufficient token balance for this request.',
+  });
+  expect(modelCalled).toBe(false);
 });

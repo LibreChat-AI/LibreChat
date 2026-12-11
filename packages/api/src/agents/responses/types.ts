@@ -466,7 +466,13 @@ export interface IncompleteDetails {
 
 /** Error object */
 export interface ResponseError {
-  type: 'server_error' | 'invalid_request' | 'not_found' | 'model_error' | 'too_many_requests';
+  type:
+    | 'server_error'
+    | 'invalid_request'
+    | 'not_found'
+    | 'model_error'
+    | 'too_many_requests'
+    | 'insufficient_quota';
   code?: string;
   message: string;
   param?: string;
