@@ -104,6 +104,7 @@ export function createDiscordIngressRuntime(deps: {
     },
     submit: (event, security, bodyHash, publicCheckDeadline, direct) =>
       tenantStorage.run({ tenantId: security.tenantId }, async () => {
+        const started = performance.now();
         const now = new Date(clock());
         const expiresAt = new Date(
           Math.min(Number(BigInt(event.eventId) >> BigInt(22)) + 1420070400000, now.getTime()) +
@@ -288,7 +289,7 @@ export function createDiscordIngressRuntime(deps: {
               event.eventId,
               result.direct,
               seal(),
-              new Date(+now + 3000),
+              () => 3000 - (performance.now() - started),
               directAuthority,
             );
             if (!queued) return 'unavailable';

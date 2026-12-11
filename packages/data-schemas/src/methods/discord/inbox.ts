@@ -140,10 +140,12 @@ export function createDiscordInboxStorage(
       eventId: string,
       fingerprint: string,
       payload: string,
-      ack: Date,
+      remainingMs: () => number,
       authority?: string,
     ): Promise<Settlement> {
       const key = { tenantId: tenant() ?? null, applicationId, eventId, fingerprint };
+      const now = await readServerTime(db);
+      const ack = new Date(+now + Math.max(0, remainingMs()));
       const row = await model.updateOne(
         // A redelivery supplies a fresh sealed payload even if the original execution lease ended.
         // Recovery and deferral race on the same state and only one can release or queue its permit.
@@ -152,7 +154,7 @@ export function createDiscordInboxStorage(
           directAuthority: authority ?? { $exists: false },
           direct: true,
           state: 'direct',
-          expiresAt: { $gt: await readServerTime(db) },
+          expiresAt: { $gt: now },
         },
         {
           $set: {
