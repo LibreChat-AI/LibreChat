@@ -140,6 +140,9 @@ for (const mode of ['light', 'dark'] as const) {
     await confirm.click();
     await expect(row.getByText('Revoked', { exact: true })).toBeVisible();
     expect(revokes).toBe(1);
+    // The row reads Revoked once the page reread lands, but the dialog ignores Escape until the
+    // summary reread settles too; the title taking focus is the signal that both have.
+    await expect(manage.getByRole('heading', { name: 'Slack connections' })).toBeFocused();
     await page.keyboard.press('Escape');
     await expect(manage).not.toBeVisible();
     await expect(section.getByText('Inactive', { exact: true })).toBeVisible();
