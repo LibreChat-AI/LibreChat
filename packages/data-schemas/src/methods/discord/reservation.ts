@@ -84,9 +84,9 @@ export function createDiscordReservations(
         'reservation.attempt': { $exists: true },
       })
       .select('tenantId applicationId eventId state reservation')
-      .limit(100)
+      .limit(8)
       .lean();
-    for (const row of rows) await release(row);
+    await Promise.all(rows.map(release));
   }
 
   return {
@@ -165,9 +165,13 @@ export function createDiscordReservations(
         if (refused.matchedCount) await release({ ...row, state: 'refused', reservation });
         return (await readServerTime(db)) >= deadline ? 'busy' : result;
       }
-      const commitTime = await readServerTime(db);
       const accepted = await model.updateOne(
-        { ...owner, expiresAt: { $gt: commitTime }, 'reservation.deadline': { $gt: commitTime } },
+        {
+          ...owner,
+          $expr: {
+            $and: [{ $gt: ['$expiresAt', '$$NOW'] }, { $gt: ['$reservation.deadline', '$$NOW'] }],
+          },
+        },
         { $set: { state: 'queued' } },
       );
       if (accepted.matchedCount) return 'accepted';
