@@ -11,6 +11,7 @@ import type { DiscordChannelConfig } from 'librechat-data-provider';
 import type { RedisScriptClient } from '~/cache/redisScript';
 import type { DiscordKeyring } from './keys';
 import { evalScript } from '~/cache/redisScript';
+import { detachOnAbort } from '~/utils/promises';
 import { discordCredentialScope } from './keys';
 import { withKeyLock } from '~/utils/keylock';
 import { discordRateBody } from './webhook';
@@ -134,8 +135,9 @@ export function createDiscordPacer(deps: {
   const rates = rateStore(deps.redis, deps.mongo);
   const instance = randomUUID();
   return async (url: string, init: RequestInit = {}, applicationId?: string): Promise<Response> => {
+    init.signal?.throwIfAborted();
     const scope = route(url, init);
-    const { pacer } = await deps.policy();
+    const { pacer } = await detachOnAbort(deps.policy(), init.signal);
     const timeout = AbortSignal.timeout(pacer.timeoutMs);
     const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
     const deadline = performance.now() + pacer.timeoutMs;
@@ -212,6 +214,7 @@ export function createDiscordPacer(deps: {
         response = await deps.fetch(url, { ...init, signal });
         const now = await deps.mongo.now();
         const status = response.status;
+        let health: { token: string; invalid: boolean } | undefined;
         if (scope.bot) {
           const failures = status === 401 ? (before?.failures ?? 0) + 1 : 0;
           const inconclusive = status >= 500 || status === 429;
@@ -231,7 +234,7 @@ export function createDiscordPacer(deps: {
             const accepted = await change(deps.mongo, lease, (row) =>
               row.permit !== permit ? null : { ...row, ...update, healthPending: true },
             );
-            if (accepted) await deps.health(applicationId, scope.auth.slice(4), opens, observedAt);
+            if (accepted) health = { token: scope.auth.slice(4), invalid: opens };
           }
         }
         const headers = response.headers;
@@ -291,6 +294,8 @@ export function createDiscordPacer(deps: {
             'invalid/' + (applicationId ?? scope.credential) + '/' + Math.floor(now / 600_000);
           await change(rates, id, (row) => ({ ...row, [name]: (row[name] ?? 0) + 1 }), 1_200_000);
         }
+        if (health && applicationId)
+          await deps.health(applicationId, health.token, health.invalid, observedAt);
         await change(deps.mongo, lease, (row) =>
           row.permit !== permit
             ? null
