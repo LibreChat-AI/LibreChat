@@ -286,7 +286,9 @@ const slots = { renderers: extendPartRenderers({ toolInfo: { run_select_query: Q
 <ChatPanel baseUrl={url} headers={headers} sessionKey={account} slots={slots} />;
 ```
 
-A name is looked up as the table's own entry, so message data cannot reach an inherited member. A
+Each body mounts as a component of its own, so it may hold state such as the open tab; keep each
+entry the same component, or that state resets. A name is looked up as the table's own entry, so
+message data cannot reach an inherited member. A
 tool with an entry in `tools` draws that card and ignores its `toolInfo`. With no `toolInfo`, every
 card draws as before.
 

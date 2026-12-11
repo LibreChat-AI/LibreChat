@@ -4,16 +4,16 @@
 import { render, screen } from '@testing-library/react';
 import { ContentTypes, ToolCallTypes } from 'librechat-data-provider';
 import type { TMessageContentParts } from 'librechat-data-provider';
-import type { ToolInfoRenderer } from '../partTypes';
+import type { ToolInfo } from '../partTypes';
 import { extendPartRenderers, partRenderers } from '../partRenderers';
 import { Part } from '../Part';
 
 /** The body renderer the package's tool card was last handed. */
-let mockRenderInfo: unknown;
+let mockInfo: unknown;
 jest.mock('../parts/ToolCall', () => ({
   __esModule: true,
-  default: ({ name, renderInfo }: { name: string; renderInfo?: unknown }) => {
-    mockRenderInfo = renderInfo;
+  default: ({ name, info }: { name: string; info?: unknown }) => {
+    mockInfo = info;
     return <div data-testid="tool-call">{name}</div>;
   },
 }));
@@ -42,30 +42,30 @@ const draw = (name: string, renderers = partRenderers()) =>
     />,
   );
 
-const tabs: ToolInfoRenderer = () => <div>tabs</div>;
+const tabs: ToolInfo = () => <div>tabs</div>;
 
 beforeEach(() => {
-  mockRenderInfo = 'unset';
+  mockInfo = 'unset';
 });
 
 describe('host bodies for the tool card', () => {
   it('hands the body to the package card for the named tool only', () => {
     const renderers = extendPartRenderers({ toolInfo: { run_select_query: tabs } });
     draw('run_select_query', renderers);
-    expect(mockRenderInfo).toBe(tabs);
+    expect(mockInfo).toBe(tabs);
     draw('list_tables', renderers);
-    expect(mockRenderInfo).toBeUndefined();
+    expect(mockInfo).toBeUndefined();
   });
 
   it('ignores names every object inherits', () => {
     draw('constructor', extendPartRenderers({ toolInfo: { run_select_query: tabs } }));
     expect(screen.getByTestId('tool-call')).toHaveTextContent('constructor');
-    expect(mockRenderInfo).toBeUndefined();
+    expect(mockInfo).toBeUndefined();
   });
 
   it('gives the package card no body when the host names none', () => {
     draw('run_select_query');
-    expect(mockRenderInfo).toBeUndefined();
+    expect(mockInfo).toBeUndefined();
     expect(partRenderers().toolInfo).toBeUndefined();
   });
 
@@ -82,7 +82,7 @@ describe('host bodies for the tool card', () => {
   });
 
   it('merges bodies entry by entry when renderers are extended twice', () => {
-    const other: ToolInfoRenderer = () => null;
+    const other: ToolInfo = () => null;
     const first = extendPartRenderers({ toolInfo: { run_select_query: tabs } });
     const second = extendPartRenderers({ toolInfo: { list_tables: other } }, first);
     expect(second.toolInfo).toEqual({ run_select_query: tabs, list_tables: other });

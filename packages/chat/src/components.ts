@@ -66,7 +66,7 @@ export type {
   ToolInfoProps,
   PartRenderProps,
   ToolRenderProps,
-  ToolInfoRenderer,
+  ToolInfo,
 } from './components/partTypes';
 
 export {

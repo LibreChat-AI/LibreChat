@@ -381,13 +381,13 @@ const renderDefaultTool: ToolRenderer = ({
   isLast,
   hideAttachments,
   onToolExpand,
-  renderInfo,
+  info,
 }) => (
   <ToolCall
     stepId={toolCall.stepId}
     args={toolCall.args ?? ''}
     name={toolCall.name || ''}
-    renderInfo={renderInfo}
+    info={info}
     toolCallId={toolCallId}
     output={toolCall.clientToolCall ? toolCall.output : (toolCall.output ?? '')}
     clientToolCall={toolCall.clientToolCall}
