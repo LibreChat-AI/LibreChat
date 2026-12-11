@@ -203,12 +203,19 @@ export function createDiscordReservations(
         await refuse();
         return (await readServerTime(db)) >= deadline ? 'busy' : result;
       }
+      // Stamp the point where all counters are held on the database primary. A delayed
+      // request cannot publish an admission charged after its minute or lease ended.
+      const stamped = await model.updateOne(owner, {
+        $currentDate: { 'reservation.chargedAt': true },
+      });
+      if (!stamped.matchedCount) return 'busy';
+      const at = await readServerTime(db);
       const accepted = await model.updateOne(
         {
           ...owner,
-          $expr: {
-            $and: [{ $gt: ['$expiresAt', '$$NOW'] }, { $gt: ['$reservation.deadline', '$$NOW'] }],
-          },
+          expiresAt: { $gt: at },
+          'reservation.deadline': { $gt: at },
+          'reservation.chargedAt': { $lt: deadline },
         },
         { $set: { state: 'queued' } },
       );

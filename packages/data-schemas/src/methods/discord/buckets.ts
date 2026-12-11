@@ -3,6 +3,7 @@ import type { Model } from 'mongoose';
 import { applyTenantIsolation } from '~/models/plugins/tenantIsolation';
 import { createChannelIndexGate } from '../channelIndexes';
 import { runAsSystem } from '~/config/tenantContext';
+import { readServerTime } from './clock';
 import { tenant } from './authority';
 
 interface Bucket {
@@ -70,22 +71,18 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
     ) {
       await ready();
       const id = modeKey(applicationId);
+      const now = await readServerTime(db);
+      if (expires <= now) return false;
       const current = await model.updateOne(
         {
           _id: id,
           mode,
-          $expr: { $and: [{ $gt: ['$purgeAt', '$$NOW'] }, { $gt: [expires, '$$NOW'] }] },
+          purgeAt: { $gt: now },
         },
         { $max: { purgeAt: expires } },
       );
       if (current.matchedCount) return true;
       if (!(await compatible())) return false;
-      const available = {
-        $or: [
-          { $eq: ['$mode', mode] },
-          { $lte: [{ $ifNull: ['$purgeAt', new Date(0)] }, '$$NOW'] },
-        ],
-      };
       const partition = tenant() ?? null;
       await runAsSystem(() =>
         model
@@ -96,30 +93,33 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
           )
           .exec(),
       );
+      const at = await readServerTime(db);
+      if (expires <= at) return false;
       const claimed = await model.updateOne(
-        { _id: id, $expr: { $and: [available, { $gt: [expires, '$$NOW'] }] } },
+        { _id: id, $or: [{ mode }, { purgeAt: { $lte: at } }] },
         { $set: { mode }, $max: { purgeAt: expires } },
       );
       return claimed.matchedCount === 1;
     },
     async canRecover(applicationId: string) {
+      const now = await readServerTime(db);
       const row = await model.updateOne(
         {
           _id: modeKey(applicationId),
-          $expr: { $lte: [{ $ifNull: ['$recoveryAt', new Date(0)] }, '$$NOW'] },
+          $or: [{ recoveryAt: { $exists: false } }, { recoveryAt: { $lte: now } }],
         },
-        [{ $set: { recoveryAt: { $add: ['$$NOW', 1000] } } }],
-        { updatePipeline: true },
+        { $set: { recoveryAt: new Date(+now + 1000) } },
       );
       return row.modifiedCount === 1;
     },
     async reserve(bucket: DiscordQuota, attempt: string): Promise<boolean> {
       await ready();
       const member = 'members.' + attempt;
+      const now = await readServerTime(db);
+      if (bucket.deadline <= now) return false;
       const available = {
         _id: bucket.id,
         used: { $lt: bucket.limit },
-        $expr: { $lt: ['$$NOW', bucket.deadline] },
         [member]: { $exists: false },
       };
       const increment = {
@@ -134,7 +134,7 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
           _id: bucket.id,
           used: { $gte: bucket.limit },
           [member]: { $exists: false },
-          $expr: { $gt: ['$earliest', '$$NOW'] },
+          earliest: { $gt: now },
         })
         .read('primary');
       if (full) return false;
@@ -153,52 +153,41 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
       );
       // Expired members can outlive their occurrence when the retention TTL runs during downtime.
       // Only a saturated bucket with expired members pays for filtering its bounded member set.
-      if (!initialized.upsertedCount)
-        await runAsSystem(() =>
-          model
-            .updateOne(
-              {
-                _id: bucket.id,
-                tenantId: partition,
-                used: { $gte: bucket.limit },
-                $expr: { $lte: ['$earliest', '$$NOW'] },
-              },
-              [
-                {
-                  $set: {
-                    live: {
-                      $filter: {
-                        input: { $objectToArray: { $ifNull: ['$members', {}] } },
-                        as: 'm',
-                        cond: { $gt: ['$$m.v', '$$NOW'] },
-                      },
-                    },
-                  },
-                },
-                {
-                  $set: {
-                    members: { $arrayToObject: '$live' },
-                    used: { $size: '$live' },
-                    earliest: { $ifNull: [{ $min: '$live.v' }, '$$REMOVE'] },
-                  },
-                },
-                { $unset: 'live' },
-              ],
-              { updatePipeline: true },
-            )
-            .exec(),
-        );
-      if ((await model.updateOne(available, increment)).matchedCount) return true;
-      return Boolean(
-        await model
-          .exists({
+      if (!initialized.upsertedCount) {
+        const saturated = await model
+          .findOne({
             _id: bucket.id,
-            $expr: {
-              $and: [{ $gt: ['$' + member, '$$NOW'] }, { $gt: [bucket.deadline, '$$NOW'] }],
-            },
+            used: { $gte: bucket.limit },
+            earliest: { $lte: now },
           })
-          .read('primary'),
-      );
+          .select('members used')
+          .read('primary')
+          .lean();
+        if (saturated) {
+          const members = Object.entries(saturated.members ?? {});
+          const live = members.filter(([, end]) => end > now);
+          const earliest = live.reduce<Date | undefined>(
+            (min, [, end]) => (!min || end < min ? end : min),
+            undefined,
+          );
+          // Match the snapshot so a concurrent release or renewal wins. This scan runs only on saturation.
+          await model.updateOne(
+            { _id: bucket.id, used: saturated.used, members: saturated.members },
+            {
+              $set: {
+                used: live.length,
+                members: Object.fromEntries(live),
+                ...(earliest && { earliest }),
+              },
+              ...(!earliest && { $unset: { earliest: '' } }),
+            },
+          );
+        }
+      }
+      const at = await readServerTime(db);
+      if (bucket.deadline <= at) return false;
+      if ((await model.updateOne(available, increment)).matchedCount) return true;
+      return Boolean(await model.exists({ _id: bucket.id, [member]: { $gt: at } }).read('primary'));
     },
     async release(ids: string[], attempt: string): Promise<void> {
       if (!ids.length) return;

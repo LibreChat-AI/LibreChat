@@ -182,9 +182,9 @@ export function createDiscordInboxStorage(
         return { ok: false, code: 'busy' };
       };
       const stored = evaluate(initialRow);
-      if (initialRow?.state === 'refused' || (initialRow?.state === 'admitting' && !stored))
-        await reservations.recover(key, databaseNow);
       if (stored) return stored;
+      if (initialRow?.state === 'refused' || initialRow?.state === 'admitting')
+        await reservations.recover(key, databaseNow);
       const holdMode = (at: Date) => {
         const until = limits.admissionsPerMinute
           ? new Date(Math.max(+parsed.expiresAt, (Math.floor(+at / 60_000) + 1) * 60_000))
@@ -195,7 +195,7 @@ export function createDiscordInboxStorage(
           until,
           async () =>
             !(await model
-              .exists({ ...scope, ...mode, $expr: { $gt: ['$expiresAt', '$$NOW'] } })
+              .exists({ ...scope, ...mode, expiresAt: { $gt: await readServerTime(db) } })
               .read('primary')),
         );
       };
@@ -285,6 +285,7 @@ export function createDiscordInboxStorage(
               ]
             : []),
         ]);
+        if (parsed.expiresAt <= (await readServerTime(db))) return { ok: false, code: 'expired' };
         if (!modeReady) return { ok: false, code: 'busy' };
         const applicationSlot = free(applications, limits.maxPendingPerApplication);
         const actorSlot = free(actors, limits.maxPendingPerActor);
@@ -303,6 +304,13 @@ export function createDiscordInboxStorage(
         }
         try {
           await model.create({ ...row, applicationSlot, actorSlot, channelSlot, state: 'queued' });
+          if (parsed.expiresAt <= (await readServerTime(db))) {
+            await model.updateOne(
+              { ...key, fingerprint, state: 'queued' },
+              { $set: { state: 'expired' }, $unset: discordInboxRelease },
+            );
+            return { ok: false, code: 'expired' };
+          }
           return {
             ok: true,
             duplicate: false,
