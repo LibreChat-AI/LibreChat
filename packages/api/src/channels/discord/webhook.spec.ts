@@ -65,11 +65,16 @@ describe.each(['standalone', 'replica set'])('Discord private webhook limits on 
   it('reports a pacer cooldown as a local pause without counting another invalid request', async () => {
     const report = jest.fn();
     const local = () =>
-      suppressDiscordRequest(Response.json({ retry_after: 0.4 }, { status: 429 }));
+      suppressDiscordRequest(
+        Response.json({ retry_after: 0.4 }, { status: 429, headers: { 'Retry-After': '0.4' } }),
+      );
     request.mockImplementationOnce(async () => local()).mockImplementationOnce(async () => local());
     const client = worker();
     for (const token of ['local1', 'local2']) {
-      expect(await client({ ...call(token), report })).toMatchObject({ state: 'retry' });
+      expect(await client({ ...call(token), report })).toMatchObject({
+        state: 'retry',
+        at: new Date(clock + 400),
+      });
     }
     expect(rate).not.toHaveBeenCalled();
     expect(report.mock.calls.map(([r]) => [r.reason, r.httpStatus])).toEqual([
