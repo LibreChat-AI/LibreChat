@@ -14,6 +14,8 @@ const {
   createAgentPanelCreateHandler,
   getAgentReferenceErrorResponse,
   isCodeInterpreterCapabilityEnabled,
+  observeAgentSave,
+  trackAgentDeleted,
   agentSubagentsSchema,
   resolveAvatarRefresh,
   applyCachedAvatarUrl,
@@ -514,7 +516,8 @@ const createAgentForRequest = (req, input) =>
     config: req.config,
     request: req,
     deps: {
-      createAgent: (agentData) => db.createAgent(agentData).then(toCreatedAgent),
+      createAgent: (agentData) =>
+        observeAgentSave(req, () => db.createAgent(agentData)).then(toCreatedAgent),
       getFiles: (filter, sort, select) => db.getFiles(filter, sort, select),
       pruneToolResourceFileIds: pruneToolResourceFileIdsForAgent,
       replaceSubagentGraphAgentId: replaceAndValidateSubagentGraphAgentId,
@@ -685,7 +688,9 @@ const updateAgentForRequest = (req, authorized, input) => {
     request: req,
     deps: {
       updateAgent: (search, updateData, options) =>
-        db.updateAgent(search, updateData, options).then(toUpdatableAgent),
+        observeAgentSave(req, () => db.updateAgent(search, updateData, options)).then(
+          toUpdatableAgent,
+        ),
       getFiles: (filter, sort, select) => db.getFiles(filter, sort, select),
       pruneToolResourceFileIds: pruneToolResourceFileIdsForAgent,
       replaceSubagentGraphAgentId: replaceAndValidateSubagentGraphAgentId,
@@ -919,7 +924,7 @@ const duplicateAgentHandler = async (req, res) => {
 
     let newAgent;
     try {
-      newAgent = await db.createAgent(newAgentData);
+      newAgent = await observeAgentSave(req, () => db.createAgent(newAgentData));
     } catch (error) {
       await db.deleteActions({ agentId: newAgentId, user: userId }).catch((cleanupError) => {
         logger.error(
@@ -994,6 +999,7 @@ const deleteAgentHandler = async (req, res) => {
       return res.status(404).json({ error: 'Agent not found' });
     }
     await db.deleteAgent({ id });
+    trackAgentDeleted(req, id);
     return res.json({ message: 'Agent deleted' });
   } catch (error) {
     logger.error('[/Agents/:id] Error deleting Agent', error);
@@ -1451,7 +1457,9 @@ const revertAgentVersionHandler = async (req, res) => {
         }),
     });
 
-    let updatedAgent = await db.revertAgentVersion({ id }, version_index, revertOptions);
+    let updatedAgent = await observeAgentSave(req, () =>
+      db.revertAgentVersion({ id }, version_index, revertOptions),
+    );
     const revertUpdates = {};
     if (
       hasLegacyEdgeSource ||
