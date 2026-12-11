@@ -103,6 +103,24 @@ afterAll(async () => {
   await mongoose.disconnect();
   await mongo?.stop();
 });
+it('shares one repair-index build across concurrent workers and retries a busy collection', async () => {
+  const methods = createMethods(mongoose);
+  const pending = mongoose.connection.collection('chatpublicationrepairs');
+  const createIndex = jest
+    .spyOn(pending, 'createIndex')
+    .mockRejectedValueOnce(Object.assign(new Error('index build in progress'), { code: 40333 }));
+  try {
+    await Promise.all([methods.repairChatPublications(1), methods.repairChatPublications(1)]);
+    expect(createIndex.mock.calls).toEqual([[{ checkAfter: 1 }], [{ checkAfter: 1 }]]);
+    const index = (await pending.indexes()).find((index) => index.name === 'checkAfter_1');
+    expect(index?.key).toEqual({ checkAfter: 1 });
+    expect(index?.unique).toBeUndefined();
+    expect(index?.expireAfterSeconds).toBeUndefined();
+  } finally {
+    createIndex.mockRestore();
+  }
+}, 30_000);
+
 it('stores only canonical admitted content and keeps routing metadata outside ordinary reads', async () => {
   await scope(() => saveStoredChatCompletion(req, conversation, input, response, writer()));
   expect(

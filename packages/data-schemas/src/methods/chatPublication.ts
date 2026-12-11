@@ -2,6 +2,7 @@ import type { Types } from 'mongoose';
 import { getTenantId, tenantStorage } from '~/config/tenantContext';
 import { GENERATION_PLACEHOLDER_TTL_MS } from './generationFence';
 import { startStorageRepair } from '~/utils/storageRepair';
+import { buildIndexWithRetry } from '~/utils/retry';
 import logger from '~/config/winston';
 
 export interface ChatPublication {
@@ -56,12 +57,13 @@ export function createChatPublicationMethods(
   const pending = () => mongoose.connection.collection<PendingChat>('chatpublicationrepairs');
   let ready: Promise<unknown> | undefined;
   function ensureIndex() {
-    ready ??= pending()
-      .createIndex({ checkAfter: 1 })
-      .catch((error) => {
-        ready = undefined;
-        throw error;
-      });
+    ready ??= buildIndexWithRetry(
+      () => pending().createIndex({ checkAfter: 1 }),
+      'chatpublicationrepairs.checkAfter',
+    ).catch((error) => {
+      ready = undefined;
+      throw error;
+    });
     return ready;
   }
   async function revoke(

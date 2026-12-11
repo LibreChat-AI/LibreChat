@@ -24,12 +24,14 @@ jest.mock('@librechat/api', () => ({
     resolve: mockResolveBinding,
   }),
   createAgentTriggerIngressHandlers: mockCreateAgentTriggerIngressHandlers,
+  createStoredChatReader: jest.requireActual('@librechat/api').createStoredChatReader,
   createMessageFilterPii: () => (_req, _res, next) => next(),
 }));
 
 jest.mock('~/models', () => ({
   getAgent: jest.fn(),
   getConvo: jest.fn(),
+  getMessages: jest.fn(),
   getAgentEventBinding: jest.fn(),
   reserveSubagentThread: jest.fn(),
 }));
