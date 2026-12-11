@@ -3,13 +3,15 @@ import { getTenantId, logger, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
 import type { AppConfig, IMessage } from '@librechat/data-schemas';
 import type { AppConfigUserLike, GetAppConfigOptions } from '~/app/service';
 import type { LangfuseScoreDestination } from './destinations';
+import type { TraceMask } from './mask';
 import { isLangfuseMetricsOnlyPrivacy, isLangfuseTraceAllowed } from './policy';
-import { allowsProtectedTrace } from '~/protection/telemetry';
+import { protectsChatTelemetry } from '~/protection/telemetry';
 import { resolveStrictAppConfig } from '~/app/service';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getScoreDestinations } from './destinations';
 import { mergeHeaders } from '~/utils/headers';
 import { traceIdForMessage } from './trace';
+import { getTraceMask } from './mask';
 
 export type LangfuseFeedback = {
   rating?: 'thumbsUp' | 'thumbsDown';
@@ -154,15 +156,25 @@ function buildScorePayload({
   };
 }
 
-function allowsFeedbackScore(
-  appConfig: AppConfig | undefined,
-  isTemporary: boolean | null | undefined,
-  traceId: string,
-): boolean {
-  return (
-    isLangfuseTraceAllowed(appConfig, isTemporary) &&
-    (appConfig?.filters?.feedback?.pii == null || allowsProtectedTrace(undefined, traceId))
-  );
+/**
+ * A protected chat's score carries what its trace does: the rating and ids as
+ * they are, the comment and tag after the mask has read them, and no sender.
+ * Text the mask cannot read is replaced.
+ */
+async function maskScore(
+  payload: LangfuseScorePayload,
+  mask: TraceMask,
+): Promise<LangfuseScorePayload> {
+  const read = (text: string): Promise<string> => mask.text(text).catch(() => mask.redaction);
+  const { sender: _sender, tag, ...metadata } = payload.metadata;
+  return {
+    ...payload,
+    ...(payload.comment == null ? {} : { comment: await read(payload.comment) }),
+    metadata: {
+      ...metadata,
+      ...(typeof tag === 'string' ? { tag: await read(tag) } : {}),
+    },
+  };
 }
 
 export async function sendFeedbackScore({
@@ -182,11 +194,11 @@ export async function sendFeedbackScore({
 }: SendFeedbackScoreParams): Promise<void> {
   assertActive?.();
   signal?.throwIfAborted();
-  if (
-    !traceId ||
-    destinationIds?.length === 0 ||
-    !allowsFeedbackScore(appConfig, isTemporary, traceId)
-  ) {
+  if (!traceId || destinationIds?.length === 0 || !isLangfuseTraceAllowed(appConfig, isTemporary)) {
+    return;
+  }
+  const mask = protectsChatTelemetry(appConfig) ? getTraceMask(appConfig) : undefined;
+  if (protectsChatTelemetry(appConfig) && mask == null) {
     return;
   }
 
@@ -201,7 +213,7 @@ export async function sendFeedbackScore({
   }
 
   const scoreId = requestedScoreId ?? `feedback-${traceId}`;
-  const payload = feedback?.rating
+  const score = feedback?.rating
     ? buildScorePayload({
         scoreId,
         scoreTimestamp,
@@ -212,6 +224,9 @@ export async function sendFeedbackScore({
         metricsOnly: isLangfuseMetricsOnlyPrivacy(appConfig),
       })
     : undefined;
+  const payload = score != null && mask != null ? await maskScore(score, mask) : score;
+  assertActive?.();
+  signal?.throwIfAborted();
 
   const operation = payload ? 'create' : 'delete';
   const method = payload ? 'POST' : 'DELETE';
@@ -310,7 +325,7 @@ export async function exportBrowserFeedback(
     if (feedback?.success === false) return;
     const traceId = traceIdForMessage(message.langfuseRunId ?? message.messageId);
     const temporary = isTemporary || retentionDeadline != null;
-    if (!allowsFeedbackScore(req.config, temporary, traceId)) return;
+    if (!isLangfuseTraceAllowed(req.config, temporary)) return;
     // The ordinary config middleware can fall back; only a strict read can permit export.
     const appConfig = await resolveStrictAppConfig(
       (options) => read({ ...options, skipRuntimeAugmentation: true }),

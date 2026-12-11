@@ -123,30 +123,120 @@ describe('Langfuse feedback scores', () => {
     jest.clearAllMocks();
   });
 
-  it('does not dispatch audit-only feedback to central or tenant sinks, and a later unprotected write succeeds', async () => {
-    enableTenantFanout();
-    const { sendFeedbackScore } = await loadFeedback();
-    const tenant = appConfigWithLangfuse({
-      publicKey: 'tenant-public-key',
-      secretKey: encryptedTenantSecret(),
-      destination: 'us',
+  describe('on a PII-protected deployment', () => {
+    const KEY = 'sk-live-0123456789abcdefghij';
+    const pii = { action: 'audit' } as const;
+    const protect = (langfuse: AppConfig['langfuse'] = {}, feedback: object = pii): AppConfig => ({
+      ...appConfigWithLangfuse({
+        publicKey: 'tenant-public-key',
+        secretKey: encryptedTenantSecret(),
+        destination: 'us',
+        ...langfuse,
+      }),
+      filters: { feedback: { pii: feedback } },
     });
     const input = {
       traceId: 'trace-id',
       sampled: true,
-      feedback: { rating: 'thumbsUp' as const, text: 'protected-feedback-canary' },
+      feedback: { rating: 'thumbsUp' as const, tag: `tag ${KEY}`, text: `comment ${KEY} end` },
+      metadata: { sender: 'Casey', messageId: 'message-id' },
     };
-    await sendFeedbackScore({
-      ...input,
-      appConfig: { ...tenant, filters: { feedback: { pii: { action: 'audit' } } } },
-    });
-    expect(getFetchMock()).not.toHaveBeenCalled();
+    const bodies = () =>
+      getFetchMock().mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
 
-    await sendFeedbackScore({ ...input, appConfig: tenant });
-    expect(getFetchMock()).toHaveBeenCalledTimes(2);
-    for (const [, init] of getFetchMock().mock.calls) {
-      expect(init?.body).toEqual(expect.stringContaining('protected-feedback-canary'));
-    }
+    beforeEach(enableTenantFanout);
+
+    it('sends the score to every sink with the comment and tag masked and no sender', async () => {
+      const { sendFeedbackScore } = await loadFeedback();
+
+      await sendFeedbackScore({ ...input, appConfig: protect() });
+
+      expect(getFetchMock().mock.calls.map(([url]) => url)).toEqual([
+        'https://cloud.langfuse.com/api/public/scores',
+        'https://us.cloud.langfuse.com/api/public/scores',
+      ]);
+      for (const body of bodies()) {
+        expect(body).toMatchObject({
+          traceId: 'trace-id',
+          value: 1,
+          comment: 'tag [CREDENTIAL]: comment [CREDENTIAL] end',
+        });
+        expect(body.metadata).toEqual({
+          rating: 'thumbsUp',
+          tag: 'tag [CREDENTIAL]',
+          messageId: 'message-id',
+        });
+      }
+    });
+
+    it('leaves an unprotected deployment sending the comment and sender as written', async () => {
+      const { sendFeedbackScore } = await loadFeedback();
+
+      await sendFeedbackScore({ ...input, appConfig: { ...protect(), filters: undefined } });
+
+      expect(getFetchMock()).toHaveBeenCalledTimes(2);
+      for (const body of bodies()) {
+        expect(body.comment).toBe(`tag ${KEY}: comment ${KEY} end`);
+        expect(body.metadata).toMatchObject({ sender: 'Casey', tag: `tag ${KEY}` });
+      }
+    });
+
+    it('replaces a comment the mask cannot read', async () => {
+      const { sendFeedbackScore } = await loadFeedback();
+      const appConfig = protect({ protectedTraces: { maxCharacters: 1_000 } });
+
+      await sendFeedbackScore({
+        ...input,
+        appConfig,
+        feedback: { rating: 'thumbsDown', text: `${KEY} `.repeat(40) },
+      });
+      await sendFeedbackScore({
+        ...input,
+        appConfig,
+        // More matches than one value may hold: the detector refuses the text.
+        feedback: { rating: 'thumbsDown', text: 'sk-a '.repeat(5_000) },
+      });
+
+      expect(bodies().map(({ comment }) => comment)).toEqual(
+        Array.from({ length: 4 }, () => '[CONTENT REDACTED]'),
+      );
+    });
+
+    it('sends the score only to the tenant sink in tenant mode', async () => {
+      const { sendFeedbackScore } = await loadFeedback();
+      const { getLangfuseTraceMessageFields } = await import('./destinations');
+      const appConfig = protect({ protectedTraces: { mode: 'tenant' } });
+
+      await sendFeedbackScore({ ...input, appConfig });
+
+      expect(getFetchMock().mock.calls.map(([url]) => url)).toEqual([
+        'https://us.cloud.langfuse.com/api/public/scores',
+      ]);
+      await expect(getLangfuseTraceMessageFields(appConfig, 'message-id')).resolves.toMatchObject({
+        langfuseCentralTraceExportEnabled: false,
+        langfuseSampled: true,
+        langfuseDestinationIds: [expect.any(String)],
+      });
+      await expect(
+        getLangfuseTraceMessageFields({ ...appConfig, filters: undefined }, 'message-id'),
+      ).resolves.toMatchObject({ langfuseCentralTraceExportEnabled: true });
+    });
+
+    it.each([
+      ['protected traces are off', protect({ protectedTraces: { mode: 'off' } })],
+      ['privacy is metricsOnly', protect({ privacy: { mode: 'metricsOnly' } })],
+      ['no PII pattern is active', protect({}, { ...pii, starterPatterns: [] })],
+    ])('sends nothing and records the turn as untraced when %s', async (_name, appConfig) => {
+      const { sendFeedbackScore } = await loadFeedback();
+      const { getLangfuseTraceMessageFields } = await import('./destinations');
+
+      await sendFeedbackScore({ ...input, appConfig });
+
+      expect(getFetchMock()).not.toHaveBeenCalled();
+      await expect(getLangfuseTraceMessageFields(appConfig, 'message-id')).resolves.toMatchObject({
+        langfuseSampled: false,
+      });
+    });
   });
 
   it('posts feedback scores when Langfuse tracing is enabled by default', async () => {

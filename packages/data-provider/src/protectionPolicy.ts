@@ -1,7 +1,12 @@
 export const destinationPolicyVersion = 1;
 
 type Source = 'user_message' | 'assistant_reply' | 'tool_result' | 'system_metadata';
-type Payload = 'canonical_text' | 'approved_prefix' | 'safe_metadata' | 'owner_original';
+type Payload =
+  | 'canonical_text'
+  | 'approved_prefix'
+  | 'safe_metadata'
+  | 'owner_original'
+  | 'masked_text';
 type Proof = 'clean' | 'redacted' | 'prefix_checked' | 'allowlisted' | 'sealed';
 type Scope = 'owner' | 'run' | 'tenant' | 'central';
 type Retention = 'delivery_only' | 'attempt' | 'destination_policy' | 'source_lifetime';
@@ -41,6 +46,17 @@ const original = {
   scope: 'owner',
 } as const;
 
+/**
+ * A trace is an operator's copy of a run, not the conversation. Its content leaves only as text
+ * the exporter's mask rewrote, and whatever the mask cannot read is replaced before export.
+ */
+const maskedTrace = (['user_message', 'assistant_reply', 'tool_result'] as const).flatMap(
+  (source) =>
+    (['tenant', 'central'] as const).map(
+      (scope) => ({ source, payload: 'masked_text', proof: 'redacted', scope }) as const,
+    ),
+);
+
 /** Closed release matrix. Redact only replaceable user text; never rewrite provider/tool protocols or routing identifiers. */
 const destinations = {
   interactive_output: {
@@ -49,10 +65,7 @@ const destinations = {
   },
   trace_export: {
     retention: 'destination_policy',
-    rules: [
-      { ...metadata, scope: 'tenant' },
-      { ...metadata, scope: 'central' },
-    ],
+    rules: [{ ...metadata, scope: 'tenant' }, { ...metadata, scope: 'central' }, ...maskedTrace],
   },
   logs: {
     retention: 'destination_policy',

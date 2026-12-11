@@ -4129,23 +4129,20 @@ export async function createRun({
     // feedback can be scored against the trace without a lookup (see the
     // feedback route in api/server/routes/messages.js). No-op unless Langfuse
     // tracing is enabled. Requires @librechat/agents >= 3.2.21.
-    langfuse:
-      protection != null || toolProtection != null
-        ? { enabled: false }
-        : buildLangfuseConfig({
-            appConfig,
-            runId: resolvedRunId,
-            tenantId: tenantId ?? user?.tenantId,
-            centralTraceExportEnabled,
-            isTemporary,
-            user,
-            traceContext: resolveRunTraceContext({
-              agents,
-              conversationId,
-              requestBody,
-              traceContext,
-            }),
-          }),
+    langfuse: buildLangfuseConfig({
+      appConfig,
+      runId: resolvedRunId,
+      tenantId: tenantId ?? user?.tenantId,
+      centralTraceExportEnabled,
+      isTemporary,
+      user,
+      traceContext: resolveRunTraceContext({
+        agents,
+        conversationId,
+        requestBody,
+        traceContext,
+      }),
+    }),
     ...(enableToolOutputReferences && {
       toolOutputReferences: { enabled: true },
     }),
