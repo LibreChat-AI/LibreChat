@@ -190,6 +190,10 @@ describe('durable agent trigger service', () => {
     const service = createAgentTriggerService({ methods, fetch, mintToken: () => 'test' });
     service.bindDispatch({ address: '127.0.0.1', port: 4123 });
     await expect(service.dispatch(envelope())).resolves.toMatchObject({ status: 'started' });
+    expect(fetch).toHaveBeenCalledWith(
+      'http://127.0.0.1:4123/api/agents/chat/agents',
+      expect.anything(),
+    );
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(service.isReady()).toBe(false);
     expect(methods.ensureAgentTriggerDeliveryIndexes).not.toHaveBeenCalled();
