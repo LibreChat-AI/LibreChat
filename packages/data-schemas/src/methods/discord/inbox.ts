@@ -143,10 +143,12 @@ export function createDiscordInboxStorage(
       remainingMs: () => number,
       authority?: string,
     ): Promise<Settlement> {
-      const limits = discordChannelConfigSchema.shape.inbox.parse(await readPolicy());
+      const [policy, arrived] = await Promise.all([
+        readPolicy(),
+        readServerTime(db).then((now) => +now - Math.max(0, 3000 - remainingMs())),
+      ]);
+      const limits = discordChannelConfigSchema.shape.inbox.parse(policy);
       const key = { tenantId: tenant() ?? null, applicationId, eventId, fingerprint };
-      const now = await readServerTime(db);
-      const arrived = +now - Math.max(0, 3000 - remainingMs());
       const row = await model.updateOne(
         // A redelivery supplies a fresh sealed payload even if the original execution lease ended.
         // Recovery and deferral race on the same state and only one can release or queue its permit.
@@ -155,7 +157,7 @@ export function createDiscordInboxStorage(
           directAuthority: authority ?? { $exists: false },
           direct: true,
           state: 'direct',
-          expiresAt: { $gt: now },
+          expiresAt: { $gt: await readServerTime(db) },
         },
         {
           $set: {
@@ -228,8 +230,13 @@ export function createDiscordInboxStorage(
           .readConcern('majority')
           .read('primary')
           .lean();
-      const [initialRow, databaseNow] = await Promise.all([readOwn(), readServerTime(db)]);
-      const arrived = +databaseNow + (time - Date.now());
+      const [initialRow, { databaseNow, arrived }] = await Promise.all([
+        readOwn(),
+        readServerTime(db).then((databaseNow) => ({
+          databaseNow,
+          arrived: +databaseNow + (time - Date.now()),
+        })),
+      ]);
       const evaluate = (
         row: {
           fingerprint?: string;
