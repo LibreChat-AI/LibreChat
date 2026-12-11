@@ -327,6 +327,33 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
       expect(revision).not.toHaveProperty('conversationId');
     });
 
+    it('keeps an approver erased mid-approval out of the commit', async () => {
+      const skillId = newSkillId();
+      const { id } = await suggest(skillId, { conversationId: 'convo-1' });
+      const claimed = await methods.claimSkillSuggestion({
+        skillId,
+        suggestionId: id,
+        approverId: author,
+      });
+
+      await methods.scrubSkillRevisionUser(author);
+      expect(
+        await methods.commitSkillSuggestion({
+          skillId,
+          suggestionId: id,
+          claim: claimed!.claim,
+          toVersion: 2,
+          userId: author,
+          expiresAt: new Date(Date.now() + 86_400_000),
+        }),
+      ).toBe(true);
+
+      const [revision] = await methods.listSkillRevisions({ skillId });
+      expect(revision).toMatchObject({ id, toVersion: 2 });
+      expect(revision).not.toHaveProperty('userId');
+      expect(revision).not.toHaveProperty('conversationId');
+    });
+
     it('refuses a suggestion beyond the cap and keeps the queued ones', async () => {
       const skillId = newSkillId();
       const ids: string[] = [];
