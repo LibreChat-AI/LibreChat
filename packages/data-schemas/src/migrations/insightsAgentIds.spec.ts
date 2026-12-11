@@ -49,6 +49,7 @@ it('builds the reporting indexes a deployment without automatic indexing is miss
   await createInsightsIndexes(mongoose);
   expect(await Message.collection.indexExists('insights_root_period')).toBe(true);
   expect(await Transaction.collection.indexExists('insights_root_period')).toBe(true);
+  expect(await Transaction.collection.indexExists('insights_reply_usage')).toBe(true);
   const installed = await exclusions.collection.indexes();
   expect(installed.find(({ name }) => name === 'insights_exclusion')?.unique).toBe(true);
   expect(await exclusions.collection.indexExists('insights_exclusion_period')).toBe(true);
@@ -453,6 +454,17 @@ describe('warnOnUnbackfilledInsights', () => {
     expect(warn).not.toHaveBeenCalled();
 
     await message({ insightsAgentId: 'agent-a' });
+    await warnOnUnbackfilledInsights(mongoose);
+    expect(warn).toHaveBeenCalledWith(warning);
+  });
+
+  it('warns about usage that nothing indexes by reply', async () => {
+    await mongoose.models.Transaction.collection.dropIndex('insights_reply_usage');
+
+    await warnOnUnbackfilledInsights(mongoose);
+    expect(warn).not.toHaveBeenCalled();
+
+    await charge({ insightsAgentId: 'agent-a' });
     await warnOnUnbackfilledInsights(mongoose);
     expect(warn).toHaveBeenCalledWith(warning);
   });

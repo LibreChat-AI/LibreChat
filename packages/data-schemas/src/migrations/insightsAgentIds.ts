@@ -192,6 +192,9 @@ async function needsBackfill(
   name: 'messages' | 'transactions',
 ): Promise<boolean | null> {
   if (await lacksIndex(mongoose, name, 'insights_root_period')) return true;
+  if (name === 'transactions' && (await lacksIndex(mongoose, name, 'insights_reply_usage'))) {
+    return true;
+  }
   const collection = mongoose.connection.db!.collection(name);
   const bounded = { maxTimeMS: STARTUP_PROBE_MAX_TIME_MS };
   const tenants: unknown[] = await collection.distinct('tenantId', {}, bounded);

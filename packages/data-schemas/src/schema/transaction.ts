@@ -81,6 +81,7 @@ transactionSchema.index(
   { tenantId: 1, insightsAgentId: 1, createdAt: 1 },
   { name: 'insights_root_period' },
 );
+transactionSchema.index({ messageId: 1, conversationId: 1 }, { name: 'insights_reply_usage' });
 
 // Bounded candidate pages for owner-scoped session inspection.
 transactionSchema.index({ user: 1, tenantId: 1, conversationId: 1, _id: -1 });
