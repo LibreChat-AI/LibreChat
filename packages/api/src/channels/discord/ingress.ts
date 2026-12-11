@@ -242,7 +242,11 @@ export function createDiscordIngressRuntime(deps: {
               clearTimeout(timer);
             }
             if (reply && clock() < publicCheckDeadline) {
-              const sealed = deps.keys.seal('inbox', JSON.stringify(reply), aad);
+              const sealed = deps.keys.seal(
+                'inbox',
+                JSON.stringify(discordPrivateReply.parse(reply)),
+                aad,
+              );
               const finished = await inbox.finishDirect(
                 event.applicationId,
                 event.eventId,
