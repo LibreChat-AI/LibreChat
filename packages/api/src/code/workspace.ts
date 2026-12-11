@@ -555,6 +555,49 @@ function getWorkspaceAdmissionRejection(
   }
 }
 
+/**
+ * `ToolExecuteResult.errorKind` in `@librechat/agents` (added after 4.2.28). Declared locally so
+ * this package typechecks against older SDKs, which ignore the field.
+ */
+export type ToolErrorKind = 'environment';
+
+/** Codes that report a failure of the code environment, never of the call that met it. */
+const ENVIRONMENT_FAILURE_CODES: ReadonlySet<string> = new Set([
+  'WORKSPACE_QUEUE_TIMEOUT',
+  'WORKSPACE_QUARANTINED',
+  'WORKSPACE_INTERRUPTED',
+  'ASSIGNMENT_EXPIRED',
+  'RESULT_INVALID',
+]);
+
+/**
+ * `environment` when a workspace call failed because of its environment (no capacity, a worker
+ * that is offline, busy or quarantined, an unavailable service, an interrupted or expired run, a
+ * transport failure), so the model is not told the call was its mistake. A refusal of the call
+ * itself, such as `INVALID_REQUEST` or `EDIT_CONFLICT`, has no kind.
+ */
+export function workspaceErrorKind(error: unknown): ToolErrorKind | undefined {
+  if (!(error instanceof WorkspaceToolHttpError)) return undefined;
+  if (error.reason !== 'rejected') return 'environment';
+  if (
+    getWorkspaceAdmissionRejection(
+      error.upstreamStatus,
+      error.upstreamBody,
+      error.upstreamBodyTruncated,
+    )
+  )
+    return 'environment';
+  const code = error.upstreamCode;
+  if (code == null) {
+    return error.upstreamStatus != null && error.upstreamStatus >= 500 ? 'environment' : undefined;
+  }
+  return ENVIRONMENT_FAILURE_CODES.has(code) ||
+    code.startsWith('WORKER_') ||
+    code.endsWith('_UNAVAILABLE')
+    ? 'environment'
+    : undefined;
+}
+
 function waitForWorkspaceAdmission(delayMs: number, signal?: AbortSignal): Promise<void> {
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
