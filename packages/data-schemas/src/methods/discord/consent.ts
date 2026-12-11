@@ -4,6 +4,7 @@ import { channelSnowflakeSchema } from 'librechat-data-provider';
 import type { ConsentRecord } from '~/models/discord/consent';
 import { consentCleared as cleared, createConsentModel } from '~/models/discord/consent';
 import { createApplicationModel } from '~/models/discord/application';
+import { createDiscordInboxModel } from '~/models/discord/inbox';
 import { createChannelIndexGate } from '../channelIndexes';
 import { finishDiscordConfirmation } from './confirmation';
 import { active, tenant } from './authority';
@@ -47,6 +48,11 @@ type PersonalConsent = Pick<
   | 'bindingRevision'
   | 'actorHandle'
 >;
+export interface DiscordDirectAdmission {
+  eventId: string;
+  fingerprint: string;
+  deadline: Date;
+}
 interface Worker {
   eventId: string;
   leaseUntil: Date;
@@ -197,7 +203,7 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
     },
     async issue(
       value: DiscordConsentDestination,
-      fence: Worker,
+      fence: Worker | DiscordDirectAdmission,
       input: {
         ticketHash: string;
         linkId: string;
@@ -210,7 +216,22 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
     ): Promise<ConsentRecord | null> {
       const current = locate(value);
       const { bindingRevision, registrationGeneration, ...key } = current;
-      const worker = parseWorker(fence);
+      const eventId = channelSnowflakeSchema.parse(fence.eventId);
+      const deadline = z.date().parse('deadline' in fence ? fence.deadline : fence.leaseUntil);
+      if ('fingerprint' in fence) {
+        const admitted = await createDiscordInboxModel(db)
+          .exists({
+            ...scope(),
+            applicationId: value.applicationId,
+            eventId,
+            fingerprint: digest.parse(fence.fingerprint),
+            direct: true,
+            state: { $in: ['direct', 'completed'] },
+            expiresAt: { $gt: await readServerTime(db) },
+          })
+          .read('primary');
+        if (!admitted) return null;
+      }
       const ticketHash = digest.parse(input.ticketHash);
       const linkId = z.uuid().parse(input.linkId);
       const expiresAt = z.date().parse(input.expiresAt);
@@ -228,7 +249,7 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
               state: 'empty',
               ticketHash,
               revision: randomUUID(),
-              issuedBy: worker.eventId,
+              issuedBy: eventId,
               expiresAt,
             },
           },
@@ -241,12 +262,8 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
         model.findOne(key).read('primary').lean(),
         readServerTime(db),
       ]);
-      if (!row || BigInt(row.issuedBy) > BigInt(worker.eventId)) return null;
-      if (
-        row.issuedBy === worker.eventId &&
-        !(row.expiresAt > readNow && worker.leaseUntil > readNow)
-      )
-        return null;
+      if (!row || BigInt(row.issuedBy) > BigInt(eventId)) return null;
+      if (row.issuedBy === eventId && !(row.expiresAt > readNow && deadline > readNow)) return null;
       const [applicationOwner, installationOwner, publishNow] = await Promise.all([
         active(db, value.applicationOwner, tenant()),
         value.applicationOwner === value.installationOwner
@@ -262,13 +279,13 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
           );
         return null;
       }
-      if (row.issuedBy === worker.eventId && row.state !== 'empty')
+      if (row.issuedBy === eventId && row.state !== 'empty')
         return row.bindingRevision === bindingRevision &&
           row.registrationGeneration === registrationGeneration &&
           row.state !== 'revoked'
           ? row
           : null;
-      if (!(worker.leaseUntil > publishNow && expiresAt > publishNow)) return null;
+      if (!(deadline > publishNow && expiresAt > publishNow)) return null;
       return model
         .findOneAndUpdate(
           {
@@ -288,7 +305,7 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
               bindingRevision,
               registrationGeneration,
               ticketHash,
-              issuedBy: worker.eventId,
+              issuedBy: eventId,
               expiresAt,
               revision: randomUUID(),
               ...(actorHandle && { actorHandle }),

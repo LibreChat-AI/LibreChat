@@ -3,6 +3,7 @@ import type {
   createDiscordConsentStorage,
   DiscordConsentDestination,
   DiscordEffectClaim,
+  DiscordDirectAdmission,
 } from '@librechat/data-schemas';
 import type { DiscordComponents } from './component';
 import type { DiscordPrivateReply } from './webhook';
@@ -71,13 +72,14 @@ export function createDiscordCommandService(deps: {
   }>;
   components: DiscordComponents;
   key: Buffer;
+  directTokens?: (event: AdmittedInteraction) => string[];
   webBase: string;
   now?: () => number;
 }) {
   const now = deps.now ?? Date.now;
   return async (
     event: AdmittedInteraction,
-    fence: DiscordEffectClaim,
+    fence: DiscordEffectClaim | DiscordDirectAdmission,
   ): Promise<DiscordPrivateReply> => {
     const { command } = event;
     if (command === 'ask') {
@@ -102,6 +104,7 @@ export function createDiscordCommandService(deps: {
       actorId: event.actorId,
     };
     if (command === 'confirm') {
+      if ('fingerprint' in fence) return { content: copy.expired };
       // Only the member the modal was opened for, in modal mode, on a ticket a browser accepted.
       const signed = deps.components.verify(event.reference, scope, now())?.kind === 'pinm';
       // A retry of the interaction that already activated the link reports that outcome, even
@@ -156,20 +159,21 @@ export function createDiscordCommandService(deps: {
       };
     const url = discordWebOrigin(deps.webBase);
     if (!url) return { content: copy.unconfigured };
-    const token = discordConsentReference(
-      deps.key,
-      'browser',
-      event.applicationId + '/' + event.eventId,
-    );
+    const tokens =
+      'fingerprint' in fence && deps.directTokens
+        ? deps.directTokens(event)
+        : [discordConsentReference(deps.key, 'browser', event.applicationId + '/' + event.eventId)];
     // A newer /link replaces a ticket the browser accepted but never proved.
     const ticket = await deps.consent.issue(destination, fence, {
       linkId: randomUUID(),
-      ticketHash: digest(token),
+      ticketHash: digest(tokens[0]),
       expiresAt: new Date(now() + settings.ticketLifetimeMs),
       actorHandle: event.actorHandle,
       replace: !modal,
     });
     if (!ticket || ticket.state !== 'pending') return { content: copy.expired };
+    const token = tokens.find((candidate) => digest(candidate) === ticket.ticketHash);
+    if (!token) return { content: copy.expired };
     const target = new URL('channels/link', url.href.endsWith('/') ? url : url.href + '/');
     target.hash = 'discord.' + token;
     const open = (label: string) => ({

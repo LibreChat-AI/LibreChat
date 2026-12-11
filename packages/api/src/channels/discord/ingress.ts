@@ -1,6 +1,9 @@
+import { createPrivateKey, sign } from 'node:crypto';
 import { tenantStorage } from '@librechat/data-schemas';
+import { discordKeyManifest } from 'librechat-data-provider';
 import type {
   DiscordBucketStore,
+  DiscordDirectAdmission,
   createDiscordAdmissionLookup,
   createDiscordApplicationLookup,
   createDiscordInboxStorage,
@@ -8,6 +11,7 @@ import type {
 import type { DiscordChannelConfig } from 'librechat-data-provider';
 import type { AdmittedInteraction, DiscordConsentAuthority } from './commands';
 import type { DiscordMetricsSink } from './telemetry';
+import type { DiscordPrivateReply } from './webhook';
 import type { DiscordChannels } from './normalize';
 import type { DiscordKeyring } from './keys';
 import { createDiscordComponents } from './component';
@@ -24,6 +28,8 @@ export function createDiscordIngressRuntime(deps: {
   slackToken: () => string | undefined;
   security: ReturnType<typeof createDiscordApplicationLookup>;
   admission: ReturnType<typeof createDiscordAdmissionLookup>;
+  signingKey?: () => string | undefined;
+  publicKeys?: (limit: number) => Promise<Array<{ id: string; key: string }>>;
   rateStore?: DiscordBucketStore<'redis'>;
   inbox: (
     routing: readonly Buffer[],
@@ -32,6 +38,10 @@ export function createDiscordIngressRuntime(deps: {
   ) => ReturnType<typeof createDiscordInboxStorage>;
   markFlushed: (applicationId: string, eventId: string) => Promise<void>;
   keys: Pick<DiscordKeyring, 'seal' | 'routes' | 'mac' | 'macs' | 'verify'>;
+  fast?: (
+    event: AdmittedInteraction,
+    fence: DiscordDirectAdmission,
+  ) => Promise<DiscordPrivateReply>;
   sender?: (
     event: AdmittedInteraction,
     admitted: DiscordConsentAuthority | null,
@@ -43,6 +53,32 @@ export function createDiscordIngressRuntime(deps: {
   const clock = deps.now ?? Date.now;
   let inbox: ReturnType<typeof createDiscordInboxStorage> | undefined;
   return createDiscordControl({
+    manifest: async () => {
+      const policy = await deps.readSettings();
+      const encoded = deps.signingKey?.();
+      if (!policy.enabled || !encoded || !deps.publicKeys)
+        throw new Error('Discord key manifest unavailable');
+      const key = createPrivateKey({
+        key: Buffer.from(encoded, 'base64'),
+        format: 'der',
+        type: 'pkcs8',
+      });
+      if (key.asymmetricKeyType !== 'ed25519')
+        throw new Error('Invalid Discord manifest signing key');
+      const issuedAt = clock();
+      const applications = await deps.publicKeys(policy.edge.maxApplications);
+      const payload = JSON.stringify(
+        discordKeyManifest.parse({
+          version: 1,
+          issuedAt,
+          expiresAt: issuedAt + policy.edge.manifestLifetimeMs,
+          applications,
+          maxBodyBytes: policy.ingress.maxBodyBytes,
+          signatureToleranceSeconds: policy.ingress.signatureToleranceSeconds,
+        }),
+      );
+      return { payload, signature: sign(null, Buffer.from(payload), key).toString('base64url') };
+    },
     channels: deps.channels,
     now: deps.now,
     // A code button opens the modal only while the deployment links in modal_pin mode.
@@ -62,7 +98,7 @@ export function createDiscordIngressRuntime(deps: {
       const config = await deps.readSettings();
       return config.enabled ? config.ingress : null;
     },
-    submit: (event, security, bodyHash, publicCheckDeadline) =>
+    submit: (event, security, bodyHash, publicCheckDeadline, direct) =>
       tenantStorage.run({ tenantId: security.tenantId }, async () => {
         const now = new Date(clock());
         const expiresAt = new Date(
@@ -121,6 +157,9 @@ export function createDiscordIngressRuntime(deps: {
             clearTimeout(timer);
           }
         }
+        const fast = Boolean(
+          direct && deps.fast && (event.command === 'status' || event.command === 'link'),
+        );
         const result = await inbox.submit(
           {
             applicationId: event.applicationId,
@@ -130,23 +169,38 @@ export function createDiscordIngressRuntime(deps: {
             eventId: event.eventId,
             bodyHash,
             confirmation: event.command === 'confirm' || event.command === 'ask',
-            awaitFlush: true,
+            awaitFlush: !fast,
             publicReply: Boolean(sender && event.ask?.public),
             expiresAt,
-            encryptedPayload: deps.keys.seal(
-              'inbox',
-              JSON.stringify({
-                ...captured,
-                ...(event.ask && { ask: { ...event.ask, public: Boolean(sender) } }),
-                // Stored under the name every release reads; see the worker's payload schema.
-                ...(sender ? { askOwner: sender } : {}),
-              }),
-              discordInboxScope(security.tenantId, event.applicationId, event.eventId),
-            ),
+            ...(fast
+              ? { direct: true as const }
+              : {
+                  encryptedPayload: deps.keys.seal(
+                    'inbox',
+                    JSON.stringify({
+                      ...captured,
+                      ...(event.ask && { ask: { ...event.ask, public: Boolean(sender) } }),
+                      // Stored under the name every release reads; see the worker's payload schema.
+                      ...(sender ? { askOwner: sender } : {}),
+                    }),
+                    discordInboxScope(security.tenantId, event.applicationId, event.eventId),
+                  ),
+                }),
           },
           now,
         );
         if (result.ok) {
+          if (result.direct) {
+            if (!fast || !deps.fast || clock() >= publicCheckDeadline) return 'unavailable';
+            const reply = await deps.fast(captured, {
+              eventId: event.eventId,
+              fingerprint: result.direct,
+              deadline: new Date(publicCheckDeadline),
+            });
+            await inbox.finishDirect(event.applicationId, event.eventId, result.direct);
+            if (clock() >= publicCheckDeadline) return 'unavailable';
+            return { state: 'direct' as const, reply };
+          }
           const state = result.duplicate ? 'duplicate' : 'accepted';
           return result.publicReply ? ({ state, publicReply: true } as const) : state;
         }

@@ -1394,6 +1394,12 @@ export const discordChannelConfigSchema = z
       })
       .strict()
       .prefault({}),
+    edge: z
+      .strictObject({
+        manifestLifetimeMs: z.number().int().min(1000).max(60_000).default(30_000),
+        maxApplications: z.number().int().min(1).max(4096).default(1024),
+      })
+      .prefault({}),
     inbox: z
       .object({
         leaseMs: z.number().int().min(5000).max(120_000).default(30_000),

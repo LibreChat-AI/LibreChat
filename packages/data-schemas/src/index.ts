@@ -46,6 +46,7 @@ export { createDiscordGuildStorage } from './methods/discord/guild';
 export {
   createDiscordApplicationStorage,
   createDiscordApplicationLookup,
+  createDiscordPublicKeys,
 } from './methods/discord/application';
 export { createSlackWorkspaceStorage } from './methods/slackWorkspace';
 export { createSlackRouteStorage } from './methods/slackRoute';
@@ -404,3 +405,5 @@ export type { DiscordConsentDestination } from './methods/discord/consent';
 export { configureDiscordClock } from './methods/discord/clock';
 export { createDiscordAckMarker } from './methods/discord/inbox';
 export { createDiscordWebhookPause } from './methods/discord/pause';
+
+export type { DiscordDirectAdmission } from './methods/discord/consent';

@@ -22,7 +22,8 @@ export interface DiscordInboxSubmission {
   confirmation?: boolean;
   awaitFlush?: boolean;
   publicReply?: boolean;
-  encryptedPayload: string;
+  encryptedPayload?: string;
+  direct?: true;
   expiresAt: Date;
 }
 
@@ -31,23 +32,28 @@ export const discordInboxCiphertext: z.ZodType<string> = z
   .string()
   .max(65536)
   .regex(/^(?:v3:[a-f0-9]{32}:(?:[a-f0-9]{2})+|v4:[\w-]{11}:[\w-]{16}:[\w-]{22}:[\w-]+)$/);
-const admission: z.ZodType<DiscordInboxSubmission> = z.strictObject({
-  applicationId: channelSnowflakeSchema,
-  eventId: channelSnowflakeSchema,
-  guildId: channelSnowflakeSchema,
-  channelId: channelSnowflakeSchema,
-  actorId: channelSnowflakeSchema,
-  /** Digest of the authenticated Discord request body, independent of encryption randomness. */
-  confirmation: z.boolean().optional(),
-  awaitFlush: z.boolean().optional(),
-  publicReply: z.boolean().optional(),
-  bodyHash: z.string().regex(/^[a-f0-9]{64}$/),
-  encryptedPayload: discordInboxCiphertext,
-  expiresAt: z.date(),
-});
+const admission: z.ZodType<DiscordInboxSubmission> = z
+  .strictObject({
+    applicationId: channelSnowflakeSchema,
+    eventId: channelSnowflakeSchema,
+    guildId: channelSnowflakeSchema,
+    channelId: channelSnowflakeSchema,
+    actorId: channelSnowflakeSchema,
+    /** Digest of the authenticated Discord request body, independent of encryption randomness. */
+    confirmation: z.boolean().optional(),
+    awaitFlush: z.boolean().optional(),
+    publicReply: z.boolean().optional(),
+    bodyHash: z.string().regex(/^[a-f0-9]{64}$/),
+    encryptedPayload: discordInboxCiphertext.optional(),
+    direct: z.literal(true).optional(),
+    expiresAt: z.date(),
+  })
+  .refine((value) =>
+    value.direct ? value.encryptedPayload === undefined : value.encryptedPayload !== undefined,
+  );
 
 type Outcome =
-  | { ok: true; duplicate: boolean; publicReply?: true }
+  | { ok: true; duplicate: boolean; publicReply?: true; direct?: string }
   | {
       ok: false;
       code: 'capacity' | 'rate_limited' | 'event_conflict' | 'expired' | 'busy';
@@ -100,6 +106,26 @@ export function createDiscordInboxStorage(
   const buckets = createDiscordBuckets(db);
   const reservations = createDiscordReservations(db, model, buckets, rateStore);
   return {
+    async finishDirect(applicationId: string, eventId: string, fingerprint: string): Promise<void> {
+      const row = await model
+        .findOneAndUpdate(
+          {
+            tenantId: tenant() ?? null,
+            applicationId,
+            eventId,
+            fingerprint,
+            state: 'direct',
+            direct: true,
+          },
+          { $set: { state: 'completed' }, $unset: discordInboxRelease },
+          {
+            returnDocument: 'after',
+            projection: { tenantId: 1, applicationId: 1, eventId: 1, state: 1, reservation: 1 },
+          },
+        )
+        .lean();
+      if (row?.reservation) await reservations.release(row);
+    },
     async submit(input: DiscordInboxSubmission, now: Date): Promise<Outcome> {
       const parsed = admission.parse(input);
       const time = z.date().parse(now).getTime();
@@ -122,7 +148,7 @@ export function createDiscordInboxStorage(
       const readOwn = () =>
         model
           .findOne(key)
-          .select('+fingerprint expiresAt publicReply state')
+          .select('+fingerprint expiresAt publicReply direct state')
           .readConcern('majority')
           .read('primary')
           .lean();
@@ -133,6 +159,7 @@ export function createDiscordInboxStorage(
           expiresAt: Date;
           publicReply?: boolean;
           state?: string;
+          direct?: boolean;
         } | null,
       ): Outcome | null => {
         if (!row) return null;
@@ -143,6 +170,7 @@ export function createDiscordInboxStorage(
         return {
           ok: true,
           duplicate: true,
+          ...(row.direct && { direct: row.fingerprint }),
           ...(row.publicReply ? { publicReply: true as const } : {}),
         };
       };
@@ -190,7 +218,7 @@ export function createDiscordInboxStorage(
             !(await model
               .exists({
                 ...scope,
-                state: { $in: ['admitting', 'queued', 'processing', 'reply'] },
+                state: { $in: ['admitting', 'direct', 'queued', 'processing', 'reply'] },
                 expiresAt: { $gt: await readServerTime(db) },
               })
               .read('primary')),
@@ -224,7 +252,7 @@ export function createDiscordInboxStorage(
                 model.updateMany(
                   {
                     ...scope,
-                    state: { $in: ['queued', 'processing', 'reply'] },
+                    state: { $in: ['direct', 'queued', 'processing', 'reply'] },
                     expiresAt: { $lte: databaseNow },
                     applicationSlot: { $exists: true },
                   },
@@ -255,7 +283,9 @@ export function createDiscordInboxStorage(
         fingerprint,
         actorKey,
         channelKey,
-        encryptedPayload: parsed.encryptedPayload,
+        ...(parsed.direct
+          ? { direct: true as const }
+          : { encryptedPayload: parsed.encryptedPayload }),
         ...(parsed.awaitFlush
           ? { replyReadyAt: new Date(time + 3000), ackDeadline: new Date(time + 3000) }
           : {}),
@@ -285,6 +315,7 @@ export function createDiscordInboxStorage(
           return {
             ok: true,
             duplicate: false,
+            ...(parsed.direct && { direct: fingerprint }),
             ...(parsed.publicReply && { publicReply: true as const }),
           };
         } catch (error) {
@@ -321,10 +352,16 @@ export function createDiscordInboxStorage(
           return pending ? resolveEventCollision() : { ok: false, code: 'capacity' };
         }
         try {
-          await model.create({ ...row, applicationSlot, actorSlot, channelSlot, state: 'queued' });
+          await model.create({
+            ...row,
+            applicationSlot,
+            actorSlot,
+            channelSlot,
+            state: parsed.direct ? 'direct' : 'queued',
+          });
           if (parsed.expiresAt <= (await readServerTime(db))) {
             await model.updateOne(
-              { ...key, fingerprint, state: 'queued' },
+              { ...key, fingerprint, state: parsed.direct ? 'direct' : 'queued' },
               { $set: { state: 'expired' }, $unset: discordInboxRelease },
             );
             return { ok: false, code: 'expired' };
@@ -332,6 +369,7 @@ export function createDiscordInboxStorage(
           return {
             ok: true,
             duplicate: false,
+            ...(parsed.direct && { direct: fingerprint }),
             ...(parsed.publicReply ? { publicReply: true as const } : {}),
           };
         } catch (error) {
@@ -355,7 +393,7 @@ export function createDiscordAckMarker(db: typeof import('mongoose')) {
         tenantId: tenant() ?? null,
         applicationId: channelSnowflakeSchema.parse(applicationId),
         eventId: channelSnowflakeSchema.parse(eventId),
-        state: { $in: ['queued', 'processing', 'reply'] },
+        state: { $in: ['direct', 'queued', 'processing', 'reply'] },
         $or: [{ ackReadyAt: { $exists: true } }, { replyReadyAt: { $exists: true } }],
       },
       { $unset: { ackReadyAt: '', replyReadyAt: '' } },

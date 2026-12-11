@@ -8,6 +8,7 @@ export interface DiscordOccurrence {
   eventId: string;
   fingerprint: string;
   publicReply?: boolean;
+  direct?: true;
   encryptedPayload?: string;
   actorKey?: string;
   channelKey?: string;
@@ -22,7 +23,15 @@ export interface DiscordOccurrence {
     deadline: Date;
     chargedAt?: Date;
   };
-  state: 'admitting' | 'refused' | 'queued' | 'processing' | 'reply' | 'completed' | 'expired';
+  state:
+    | 'admitting'
+    | 'refused'
+    | 'direct'
+    | 'queued'
+    | 'processing'
+    | 'reply'
+    | 'completed'
+    | 'expired';
   createdAt: Date;
   leaseId?: string;
   leaseUntil?: Date;
@@ -45,6 +54,7 @@ export function createDiscordInboxModel(db: typeof import('mongoose')): Model<Di
       applicationId: { type: String, required: true, immutable: true },
       eventId: { type: String, required: true, immutable: true },
       fingerprint: { type: String, required: true, immutable: true, select: false },
+      direct: { type: Boolean, immutable: true },
       publicReply: { type: Boolean, immutable: true },
       encryptedPayload: { type: String, select: false },
       actorKey: String,
@@ -75,7 +85,16 @@ export function createDiscordInboxModel(db: typeof import('mongoose')): Model<Di
       encryptedReply: { type: String, select: false },
       state: {
         type: String,
-        enum: ['admitting', 'refused', 'queued', 'processing', 'reply', 'completed', 'expired'],
+        enum: [
+          'admitting',
+          'refused',
+          'direct',
+          'queued',
+          'processing',
+          'reply',
+          'completed',
+          'expired',
+        ],
         required: true,
       },
       expiresAt: { type: Date, required: true, immutable: true },

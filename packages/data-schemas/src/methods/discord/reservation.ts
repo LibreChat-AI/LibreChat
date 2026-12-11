@@ -80,7 +80,7 @@ export function createDiscordReservations(
         }),
         $or: [
           { state: 'admitting', 'reservation.deadline': { $lte: now } },
-          { state: { $in: ['queued', 'processing', 'reply'] }, expiresAt: { $lte: now } },
+          { state: { $in: ['direct', 'queued', 'processing', 'reply'] }, expiresAt: { $lte: now } },
           { state: { $in: ['refused', 'completed', 'expired'] } },
         ],
       })
@@ -255,7 +255,7 @@ export function createDiscordReservations(
           'reservation.deadline': { $gt: at },
           'reservation.chargedAt': { $lt: deadline },
         },
-        { $set: { state: 'queued' } },
+        { $set: { state: row.direct ? 'direct' : 'queued' } },
       );
       if (accepted.matchedCount) {
         const published = await readServerTime(db);

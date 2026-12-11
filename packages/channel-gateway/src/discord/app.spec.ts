@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { generateKeyPairSync, sign } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { DiscordGatewayApp } from './app';
 import { loadBootstrap } from '../config';
@@ -233,6 +234,63 @@ it('passes the private notice and the code modal through unchanged and refuses o
     }
   } finally {
     server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+it('answers an authenticated PING from a signed public key manifest without a relay', async () => {
+  const appKeys = generateKeyPairSync('ed25519');
+  const signer = generateKeyPairSync('ed25519');
+  const pin = signer.publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+  const config = loadBootstrap({ ...env, DISCORD_EDGE_VERIFY_KEY: pin });
+  if (config.mode !== 'discord') throw new Error('Expected Discord');
+  const now = Date.now();
+  const payload = JSON.stringify({
+    version: 1,
+    issuedAt: now,
+    expiresAt: now + 30_000,
+    maxBodyBytes: 1024,
+    signatureToleranceSeconds: 30,
+    applications: [
+      {
+        id: '123',
+        key: appKeys.publicKey
+          .export({ type: 'spki', format: 'der' })
+          .subarray(-32)
+          .toString('hex'),
+      },
+    ],
+  });
+  const signature = sign(null, Buffer.from(payload), signer.privateKey).toString('base64url');
+  const transport = jest
+    .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
+    .mockResolvedValueOnce(Response.json(policy))
+    .mockResolvedValueOnce(Response.json({ payload, signature }));
+  const gateway = await DiscordGatewayApp.start(
+    config.config,
+    log,
+    new AbortController().signal,
+    transport,
+  );
+  gateway.ready = true;
+  const server = createServer((req, res) => void gateway.http(req, res));
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const url =
+    'http://127.0.0.1:' + (server.address() as AddressInfo).port + '/discord/123/interactions';
+  const timestamp = String(Math.floor(now / 1000));
+  const body = JSON.stringify({ type: 1, application_id: '123' });
+  const headers = {
+    'content-type': 'application/json',
+    'x-signature-timestamp': timestamp,
+    'x-signature-ed25519': sign(null, Buffer.from(timestamp + body), appKeys.privateKey).toString(
+      'hex',
+    ),
+  };
+  try {
+    expect(await (await fetch(url, { method: 'POST', headers, body })).json()).toEqual({ type: 1 });
+    expect((await fetch(url, { method: 'POST', headers, body: body + ' ' })).status).toBe(401);
+    expect(transport).toHaveBeenCalledTimes(2);
+  } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
