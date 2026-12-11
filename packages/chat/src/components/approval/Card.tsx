@@ -3,8 +3,8 @@ import type { ReactNode, ReactElement, ComponentType } from 'react';
 import type { Agents } from 'librechat-data-provider';
 import type { ApprovalPreview } from '../../core/parts/approval';
 import { approvalDescriptionKey } from '../../core/parts/approval';
-import ToolIcon, { getToolIconType } from '../parts/ToolIcon';
 import DiffView, { parseUnifiedDiff } from '../parts/DiffView';
+import ToolIcon, { getToolIconType } from '../parts/ToolIcon';
 import { useApprovalContext } from './context';
 import { classes } from '../parts/classes';
 
