@@ -1,6 +1,11 @@
 import { ListingErrorCodes } from 'librechat-data-provider';
 import { Bot, Server, Sparkles, MessageSquareText } from 'lucide-react';
-import type { ListingKind, ListingCapability, ListingReportReason } from 'librechat-data-provider';
+import type {
+  ListingKind,
+  ListingState,
+  ListingCapability,
+  ListingReportReason,
+} from 'librechat-data-provider';
 import type { LucideIcon } from 'lucide-react';
 import type { TranslationKeys } from '~/hooks';
 
@@ -13,6 +18,18 @@ export const REASON_LABELS: Record<ListingReportReason, TranslationKeys> = {
   inappropriate: 'com_marketplace_reason_inappropriate',
   other: 'com_marketplace_reason_other_issue',
 };
+
+/** The label of each state a listing is shown in besides published. */
+export const STATES: Partial<Record<ListingState, TranslationKeys>> = {
+  pending: 'com_marketplace_state_pending',
+  rejected: 'com_marketplace_state_rejected',
+  unlisted: 'com_marketplace_state_unlisted',
+  removed: 'com_marketplace_state_removed',
+  draft: 'com_marketplace_state_draft',
+};
+
+/** Where a listing page was opened from, so Back returns to the same search. */
+export type Origin = { from?: string };
 
 export const KINDS: Record<
   ListingKind,

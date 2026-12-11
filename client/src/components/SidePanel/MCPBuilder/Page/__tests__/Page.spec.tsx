@@ -14,6 +14,10 @@ jest.mock('@librechat/client', () => ({
   useToastContext: () => ({ showToast: jest.fn() }),
 }));
 
+jest.mock('~/components/Marketplace/Publish', () => ({
+  usePublishEntry: () => ({ item: null, dialog: null }),
+}));
+
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string>) =>
     values ? `${key}:${Object.values(values).join(',')}` : key,

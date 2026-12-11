@@ -61,9 +61,15 @@ describe('Moderation screens', () => {
       listing: { id: 'l1', kind: 'skill', slug: 'shell', state: 'published' },
     });
     service.getReviewVersionFile.mockResolvedValue({ path: 'scripts/run.sh', content: 'echo hi' });
-    renderWithClient(<Item item={item} />);
+    renderWithClient(
+      <table>
+        <tbody>
+          <Item item={item} now={Date.now()} />
+        </tbody>
+      </table>,
+    );
 
-    await userEvent.click(screen.getByRole('button', { name: 'com_marketplace_content_view' }));
+    await userEvent.click(screen.getByRole('button', { name: 'com_marketplace_review_item' }));
     expect(await screen.findByText('Run rm -rf carefully')).toBeInTheDocument();
     expect(service.getReviewVersionFile).not.toHaveBeenCalled();
 
@@ -93,7 +99,7 @@ describe('Moderation screens', () => {
 
     expect(await screen.findByText('Shell helper')).toBeInTheDocument();
     expect(service.getListingReports).not.toHaveBeenCalled();
-    await userEvent.click(screen.getByRole('button', { name: 'com_marketplace_reports_show' }));
+    await userEvent.click(screen.getByRole('button', { name: 'com_marketplace_review_item' }));
     expect(await screen.findByText('It deletes files')).toBeInTheDocument();
     expect(screen.getByText('com_marketplace_reason_malicious')).toBeInTheDocument();
   });
