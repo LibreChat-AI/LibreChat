@@ -1120,6 +1120,30 @@ test.describe('gallery', () => {
       const frame = await page.getByTestId('gallery-frame').boundingBox();
       const field = await page.getByRole('textbox', { name: 'Message input' }).boundingBox();
       expect(field!.y + field!.height).toBeLessThanOrEqual(frame!.y + frame!.height);
+      /* Scrolled part-way, every row still on screen starts below the header's bottom edge:
+         the header is an opaque band of its own, not an overlay. */
+      const layout = await page.evaluate(() => {
+        const header = document.querySelector('[data-chat-panel-header]')!;
+        const rows = [...document.querySelectorAll('[data-chat-panel] .message-render')];
+        let scroller = rows[0].parentElement!;
+        while (getComputedStyle(scroller).overflowY !== 'auto') scroller = scroller.parentElement!;
+        scroller.scrollTop = 40;
+        const edge = header.getBoundingClientRect().bottom;
+        const view = scroller.getBoundingClientRect();
+        const visible = rows
+          .map((row) => row.getBoundingClientRect())
+          .filter((box) => box.bottom > view.top && box.top < view.bottom);
+        return {
+          background: getComputedStyle(header).backgroundColor,
+          scrolled: scroller.scrollTop,
+          gap: view.top - edge,
+          under: visible.filter((box) => Math.max(box.top, view.top) < edge - 0.5).length,
+        };
+      });
+      expect(layout.background).toBe(painted.canvas);
+      expect(layout.scrolled).toBeGreaterThan(0);
+      expect(layout.gap).toBeGreaterThanOrEqual(0);
+      expect(layout.under).toBe(0);
       if (shots) {
         await page.mouse.move(0, 0);
         await page.getByTestId('gallery-frame').screenshot({ path: `${shots}/${name}.png` });

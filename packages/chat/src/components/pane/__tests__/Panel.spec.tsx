@@ -183,6 +183,36 @@ describe('ChatPanel', () => {
     expect(screen.getAllByRole('button', { name: /brief\.txt/ })).toHaveLength(1);
   });
 
+  it("resolves a text-only reply's images against its attachments", async () => {
+    const [prompt, reply] = gallery.messages;
+    serve({
+      [`/api/messages/${gallery.conversationId}`]: {
+        body: [
+          prompt,
+          {
+            ...reply,
+            content: undefined,
+            text: 'Here is the chart: ![Chart](chart.png)',
+            attachments: [
+              {
+                file_id: 'chart',
+                filename: 'chart.png',
+                filepath: '/images/owner/chart.png',
+                type: 'image/png',
+                messageId: reply.messageId,
+                toolCallId: 'call',
+              },
+            ],
+          },
+        ],
+      },
+    });
+    mount();
+    fireEvent.click(await screen.findByRole('button', { name: gallery.title }));
+    const image = await screen.findByRole('img', { name: 'Chart' });
+    expect(image).toHaveAttribute('src', 'https://chat.example/images/owner/chart.png');
+  });
+
   it('says the agent list is empty', async () => {
     serve({ '/api/agents': { body: { data: [], has_more: false } } });
     mount();

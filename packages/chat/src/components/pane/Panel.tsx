@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Constants, QueryKeys } from 'librechat-data-provider';
+import { Constants, QueryKeys, ContentTypes } from 'librechat-data-provider';
 import { Button, NewChatIcon, TooltipAnchor, useLocalize } from '@librechat/client';
-import type { TMessage } from 'librechat-data-provider';
+import type { StoredContentPart, TMessage } from 'librechat-data-provider';
 import type { ReactElement, ReactNode } from 'react';
 import type { ChatBackend, ChatBackendOptions } from '../../core/transport/backend';
 import type { ContentPartsSlots } from '../contentTypes';
@@ -115,7 +115,11 @@ function Panel({
     [parent, slots],
   );
   const header = (
-    <div className="from-surface-canvas via-surface-canvas/70 text-text-primary absolute top-0 z-20 flex h-[3.25rem] w-full items-center gap-2 bg-gradient-to-b to-transparent p-2 font-semibold">
+    /* A band of its own above the messages, not an overlay: scrolled rows never sit under it. */
+    <header
+      data-chat-panel-header=""
+      className="bg-surface-canvas text-text-primary z-20 flex h-[3.25rem] w-full shrink-0 items-center gap-2 p-2 font-semibold"
+    >
       <TooltipAnchor
         description={localize('com_ui_new_chat')}
         render={
@@ -135,7 +139,7 @@ function Panel({
         }
       />
       <AgentPicker backend={backend} sessionKey={sessionKey} value={agent} onChange={select} />
-    </div>
+    </header>
   );
   return (
     <div className="bg-surface-canvas text-text-primary flex h-full min-h-0 w-full flex-col">
@@ -155,51 +159,56 @@ function Panel({
         <MessagePartsHostProvider host={parts}>
           <MessagesHostProvider host={messagesHost}>
             {header}
-            <ChatTranscript
-              key={revision}
-              backend={backend}
-              sessionKey={sessionKey}
-              conversationId={id}
-              agentId={agent}
-            >
-              {({ messages, recovering, send, stop }) => {
-                const rows = branch(messages);
-                const view = getChatPaneView({
-                  conversationId: id,
-                  isLoading: false,
-                  empty: true,
-                  hasMessages: rows.length > 0,
-                });
-                return (
-                  <ChatPane
-                    view={view}
-                    heading={localize('com_ui_new_chat')}
-                    messages={<Messages messages={messages} rows={rows} recovering={recovering} />}
-                    composer={
-                      <div className="mx-auto w-full px-3 pb-4 sm:max-w-[min(48rem,100cqw_-_2rem)] sm:px-2 xl:max-w-[min(56rem,100cqw_-_2rem)]">
-                        <ChatComposer
-                          enterToSend={enterToSend}
-                          ready={!!send && !!agent && !recovering}
-                          onStop={recovering ? stop : undefined}
-                          onSend={async (text) => {
-                            if (!send) return false;
-                            const accepted = await send(
-                              text,
-                              rows[rows.length - 1]?.messageId ?? Constants.NO_PARENT,
-                            );
-                            if (accepted)
-                              void client.invalidateQueries({
-                                queryKey: [QueryKeys.allConversations, scope, sessionKey],
-                              });
-                            return accepted;
-                          }}
-                        />
-                      </div>
-                    }
-                  />
-                );
-              }}
-            </ChatTranscript>
+            {/* The rest of the panel's height, so the pane's full-height column ends at the bottom. */}
+            <div className="relative flex min-h-0 flex-1 flex-col">
+              <ChatTranscript
+                key={revision}
+                backend={backend}
+                sessionKey={sessionKey}
+                conversationId={id}
+                agentId={agent}
+              >
+                {({ messages, recovering, send, stop }) => {
+                  const rows = branch(messages);
+                  const view = getChatPaneView({
+                    conversationId: id,
+                    isLoading: false,
+                    empty: true,
+                    hasMessages: rows.length > 0,
+                  });
+                  return (
+                    <ChatPane
+                      view={view}
+                      heading={localize('com_ui_new_chat')}
+                      messages={
+                        <Messages messages={messages} rows={rows} recovering={recovering} />
+                      }
+                      composer={
+                        <div className="mx-auto w-full px-3 pb-4 sm:max-w-[min(48rem,100cqw_-_2rem)] sm:px-2 xl:max-w-[min(56rem,100cqw_-_2rem)]">
+                          <ChatComposer
+                            enterToSend={enterToSend}
+                            ready={!!send && !!agent && !recovering}
+                            onStop={recovering ? stop : undefined}
+                            onSend={async (text) => {
+                              if (!send) return false;
+                              const accepted = await send(
+                                text,
+                                rows[rows.length - 1]?.messageId ?? Constants.NO_PARENT,
+                              );
+                              if (accepted)
+                                void client.invalidateQueries({
+                                  queryKey: [QueryKeys.allConversations, scope, sessionKey],
+                                });
+                              return accepted;
+                            }}
+                          />
+                        </div>
+                      }
+                    />
+                  );
+                }}
+              </ChatTranscript>
+            </div>
           </MessagesHostProvider>
         </MessagePartsHostProvider>
       </main>
@@ -272,7 +281,7 @@ function Messages({
             node.scrollHeight - node.scrollTop - node.clientHeight <= FOLLOW_SLACK;
         }}
       >
-        <div ref={content} className="flex flex-col pt-14 pb-9">
+        <div ref={content} className="flex flex-col pt-4 pb-9">
           {rows.length === 0 ? (
             <div className="text-text-secondary flex w-full items-center justify-center p-3 text-base">
               {localize('com_ui_nothing_found')}
@@ -321,12 +330,21 @@ function Row({
     }),
     [message.endpoint, message.model, message.iconURL, message.isCreatedByUser],
   );
+  /* A saved reply with text alone draws as one text part, so its markdown resolves images
+     against the reply's attachments the way the parts renderer does. */
+  const shown = useMemo((): TMessage => {
+    if (message.isCreatedByUser || message.content != null || message.error === true) {
+      return message;
+    }
+    const text: StoredContentPart = { type: ContentTypes.TEXT, text: message.text ?? '' };
+    return { ...message, content: [text] };
+  }, [message]);
   const label = message.isCreatedByUser
     ? localize('com_user_message')
     : message.sender || localize('com_ui_agent');
   return (
     <ContentRow
-      message={message}
+      message={shown}
       conversation={null}
       index={0}
       label={label}
@@ -339,7 +357,7 @@ function Row({
       enterEdit={noEdit}
       attachments={attachments}
       searchResults={searchResults}
-      hasParallelContent={hasParallelLanes(message.content)}
+      hasParallelContent={hasParallelLanes(shown.content)}
       fullWidth={false}
       toolbar={null}
       notice={
