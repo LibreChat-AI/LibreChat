@@ -164,13 +164,25 @@ export async function pacing(uri, socket) {
         return write(...args);
       },
     });
-    let status = 401;
+    let status = 200;
+    let cancelProbe;
     let upstream = 0;
     let advanced = 0;
     const probePeers = databases.map((db) => {
       const storage = createDiscordPaceStore(db);
       return createDiscordPacer({
-        mongo: { ...storage, now: async () => (await storage.now()) + advanced },
+        mongo: {
+          ...storage,
+          now: async () => (await storage.now()) + advanced,
+          async write(...args) {
+            const written = await storage.write(...args);
+            if (written && args[2].permit && cancelProbe) {
+              cancelProbe.abort();
+              cancelProbe = undefined;
+            }
+            return written;
+          },
+        },
         redis: null,
         health,
         policy: async () => ({
@@ -188,23 +200,29 @@ export async function pacing(uri, socket) {
         },
       });
     });
-    const testProbe = (i) =>
+    const testProbe = (i, application = app, signal = AbortSignal.timeout(12_000)) =>
       probePeers[i % 2](
         'https://discord.com/api/v10/applications/@me',
-        { headers: { authorization: 'Bot ' + token }, signal: AbortSignal.timeout(12_000) },
-        app,
+        { headers: { authorization: 'Bot ' + token }, signal },
+        application,
       );
-    for (let i = 0; i < 3; i++) await testProbe(i);
+    await testProbe(0);
+    status = 401;
+    for (let i = 0; i < 3; i++) await testProbe(i, '');
+    assert.equal((await testProbe(1)).status, 401);
     assert.equal((await applications.read(app)).healthStatus, 'token_invalid');
-    advanced += 2100;
-    await Promise.all([testProbe(0), testProbe(1)]);
     assert.equal(upstream, 4);
+    advanced += 2100;
+    cancelProbe = new AbortController();
+    await assert.rejects(testProbe(0, app, cancelProbe.signal), { name: 'AbortError' });
+    await Promise.all([testProbe(0), testProbe(1)]);
+    assert.equal(upstream, 5);
     advanced += 4100;
     status = 0;
     await assert.rejects(testProbe(0), /test network interruption/);
     advanced += 2100;
     assert.equal((await testProbe(1)).status, 401);
-    assert.equal(upstream, 5);
+    assert.equal(upstream, 6);
     advanced += 6100;
     status = 200;
     assert.equal((await testProbe(0)).status, 200);

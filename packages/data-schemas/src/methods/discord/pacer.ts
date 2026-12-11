@@ -65,20 +65,30 @@ export function createDiscordPaceStore(db: typeof import('mongoose')): DiscordPa
     },
     async write(key, version, next, ttl) {
       await ready();
-      const expires = new Date(+(await readServerTime(db)) + ttl);
-      if (!version) {
-        const created = await model.updateOne(
-          { _id: key },
-          { $setOnInsert: { state: next, expires } },
-          { upsert: true },
-        );
-        if (created.upsertedCount) return true;
-      }
+      const updated = {
+        $mergeObjects: [
+          '$$ROOT',
+          {
+            state: { $literal: next },
+            expires: { $max: ['$expires', { $add: ['$$NOW', ttl] }] },
+          },
+        ],
+      };
+      // An unversioned contender matches by id, so losing initialization is a no-op.
       const result = await model.updateOne(
-        { _id: key, 'state.version': version ?? { $exists: false } },
-        { $set: { state: next }, $max: { expires } },
+        version ? { _id: key, 'state.version': version } : { _id: key },
+        [
+          {
+            $replaceWith: version
+              ? updated
+              : {
+                  $cond: [{ $eq: [{ $type: '$state.version' }, 'missing'] }, updated, '$$ROOT'],
+                },
+          },
+        ],
+        { upsert: !version, updatePipeline: true },
       );
-      return result.modifiedCount === 1;
+      return result.modifiedCount === 1 || result.upsertedCount === 1;
     },
   };
 }

@@ -267,6 +267,7 @@ export function createDiscordPacer(deps: {
         }
       }
 
+      let attempted = false;
       let completed = false;
       let update: Partial<DiscordPaceState> = {};
       try {
@@ -275,6 +276,7 @@ export function createDiscordPacer(deps: {
         const expire = () => connecting.abort(timeout.reason);
         timeout.addEventListener('abort', expire, { once: true });
         try {
+          attempted = true;
           response = await deps.fetch(url, {
             ...init,
             signal: init.signal
@@ -320,7 +322,7 @@ export function createDiscordPacer(deps: {
             failures,
             openings,
             pausedUntil: now + pauseMs,
-            ...(!applicationId && before?.openings && !opens && { healthPending: true }),
+            ...(!applicationId && (opens || before?.openings) && { healthPending: true }),
           };
           const persist = report || status === 401 || Boolean(before?.failures || before?.openings);
           const accepted =
@@ -436,10 +438,11 @@ export function createDiscordPacer(deps: {
                     ...row,
                     permit: undefined,
                     leasedUntil: 0,
-                    ...(row.openings && {
-                      openings: row.openings + 1,
-                      pausedUntil: now + backoff(row.openings + 1),
-                    }),
+                    ...(attempted &&
+                      row.openings && {
+                        openings: row.openings + 1,
+                        pausedUntil: now + backoff(row.openings + 1),
+                      }),
                   },
             );
           } catch {
