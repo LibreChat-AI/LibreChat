@@ -56,7 +56,12 @@ export function createDiscordPaceStore(db: typeof import('mongoose')): DiscordPa
       await ready();
       const expires = new Date(+(await readServerTime(db)) + ttl);
       if (!version) {
-        await model.updateOne({ _id: key }, { $setOnInsert: { expires } }, { upsert: true });
+        const created = await model.updateOne(
+          { _id: key },
+          { $setOnInsert: { state: next, expires } },
+          { upsert: true },
+        );
+        if (created.upsertedCount) return true;
       }
       const result = await model.updateOne(
         { _id: key, 'state.version': version ?? { $exists: false } },

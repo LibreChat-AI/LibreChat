@@ -1,7 +1,9 @@
 import mongoose from 'mongoose';
-import { createDiscordWebhookPause } from '@librechat/data-schemas';
+import { discordChannelConfigSchema } from 'librechat-data-provider';
 import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
-import { createDiscordWebhookClient, suppressDiscordRequest } from './webhook';
+import { createDiscordWebhookPause, createDiscordPaceStore } from '@librechat/data-schemas';
+import { createDiscordWebhookClient } from './webhook';
+import { createDiscordPacer } from './pacer';
 
 describe.each(['standalone', 'replica set'])('Discord private webhook limits on %s', (topology) => {
   const db = new mongoose.Mongoose();
@@ -64,21 +66,44 @@ describe.each(['standalone', 'replica set'])('Discord private webhook limits on 
   });
   it('reports a pacer cooldown as a local pause without counting another invalid request', async () => {
     const report = jest.fn();
-    const local = () =>
-      suppressDiscordRequest(
-        Response.json({ retry_after: 0.4 }, { status: 429, headers: { 'Retry-After': '0.4' } }),
-      );
-    request.mockImplementationOnce(async () => local()).mockImplementationOnce(async () => local());
-    const client = worker();
-    for (const token of ['local1', 'local2']) {
-      expect(await client({ ...call(token), report })).toMatchObject({
-        state: 'retry',
-        at: new Date(clock + 400),
-      });
-    }
-    expect(rate).not.toHaveBeenCalled();
+    const pacer = createDiscordPacer({
+      mongo: createDiscordPaceStore(db),
+      redis: null,
+      policy: async () => ({ pacer: discordChannelConfigSchema.shape.pacer.parse({}) }),
+      fetch: request,
+      health: async () => {},
+    });
+    request.mockResolvedValueOnce(
+      Response.json(
+        { retry_after: 2 },
+        {
+          status: 429,
+          headers: { 'Retry-After': '2', 'X-RateLimit-Scope': 'user' },
+        },
+      ),
+    );
+    const client = createDiscordWebhookClient({
+      fetch: pacer,
+      rate,
+      pause: createDiscordWebhookPause(db),
+      now: () => clock,
+    });
+    expect(await client({ ...call('cooldown'), report })).toMatchObject({ state: 'retry' });
+    // Another token can learn the bucket while the original route cooldown still applies.
+    request.mockResolvedValueOnce(
+      Response.json(
+        { id: '55' },
+        {
+          headers: { 'X-RateLimit-Bucket': 'learned' },
+        },
+      ),
+    );
+    expect(await client(call('independent'))).toMatchObject({ state: 'ok' });
+    expect(await client({ ...call('cooldown'), report })).toMatchObject({ state: 'retry' });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(rate.mock.calls).toEqual([['GET @original', 'user']]);
     expect(report.mock.calls.map(([r]) => [r.reason, r.httpStatus])).toEqual([
-      ['paused', 0],
+      ['rate_limited', 429],
       ['paused', 0],
     ]);
   });
