@@ -196,16 +196,53 @@ export function createDiscordInboxStorage(
               .read('primary')),
         );
       };
-      const route = await holdMode(databaseNow);
-      if (!route) return { ok: false, code: 'busy' };
-      const generation = routes.indexOf(route);
-      const laneKey = keys[generation];
-      const fingerprint = fingerprints[generation];
       const lane = (key: Buffer) => ({
         actor: sign(key, { ...scope, actor: parsed.actorId }),
         channel: sign(key, { ...scope, channel: parsed.channelId, guild: parsed.guildId }),
       });
-      const identityKeys = lane(laneKey);
+      const slots = (identity: ReturnType<typeof lane>, clean: boolean) =>
+        Promise.all([
+          model
+            .distinct('applicationSlot', { ...scope, applicationSlot: { $exists: true } })
+            .read('primary'),
+          model
+            .distinct('actorSlot', {
+              ...scope,
+              actorKey: identity.actor,
+              actorSlot: { $exists: true },
+            })
+            .read('primary'),
+          model
+            .distinct('channelSlot', {
+              ...scope,
+              channelKey: identity.channel,
+              channelSlot: { $exists: true },
+            })
+            .read('primary'),
+          ...(clean
+            ? [
+                model.updateMany(
+                  {
+                    ...scope,
+                    state: { $in: ['queued', 'processing', 'reply'] },
+                    expiresAt: { $lte: databaseNow },
+                    applicationSlot: { $exists: true },
+                  },
+                  { $set: { state: 'expired' }, $unset: discordInboxRelease },
+                ),
+              ]
+            : []),
+        ]);
+      const primary = lane(keys[0]);
+      const [route, firstSlots] = await Promise.all([
+        holdMode(databaseNow),
+        !limits.admissionsPerMinute && keys.length === 1 ? slots(primary, true) : undefined,
+      ]);
+      if (!route) return { ok: false, code: 'busy' };
+      const generation = routes.indexOf(route);
+      const laneKey = keys[generation];
+      const fingerprint = fingerprints[generation];
+      const identityKeys = generation === 0 ? primary : lane(laneKey);
       const { actor: actorKey, channel: channelKey } = identityKeys;
       const row = {
         tenantId: partition ?? undefined,
@@ -259,30 +296,8 @@ export function createDiscordInboxStorage(
       }
       // Retry an index collision a bounded number of times before asking the ingress to retry.
       for (let attempt = 0; attempt < 8; attempt++) {
-        const [applications, actors, channels] = await Promise.all([
-          model
-            .distinct('applicationSlot', { ...scope, applicationSlot: { $exists: true } })
-            .read('primary'),
-          model
-            .distinct('actorSlot', { ...scope, actorKey, actorSlot: { $exists: true } })
-            .read('primary'),
-          model
-            .distinct('channelSlot', { ...scope, channelKey, channelSlot: { $exists: true } })
-            .read('primary'),
-          ...(attempt === 0
-            ? [
-                model.updateMany(
-                  {
-                    ...scope,
-                    state: { $in: ['queued', 'processing', 'reply'] },
-                    expiresAt: { $lte: databaseNow },
-                    applicationSlot: { $exists: true },
-                  },
-                  { $set: { state: 'expired' }, $unset: discordInboxRelease },
-                ),
-              ]
-            : []),
-        ]);
+        const [applications, actors, channels] =
+          attempt === 0 && firstSlots ? firstSlots : await slots(identityKeys, attempt === 0);
         if (parsed.expiresAt <= (await readServerTime(db))) return { ok: false, code: 'expired' };
         const applicationSlot = free(applications, limits.maxPendingPerApplication);
         const actorSlot = free(actors, limits.maxPendingPerActor);
