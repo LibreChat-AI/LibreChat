@@ -1,4 +1,5 @@
 import { Schema } from 'mongoose';
+import { randomUUID } from 'node:crypto';
 import type { Model } from 'mongoose';
 import { applyTenantIsolation } from '~/models/plugins/tenantIsolation';
 import { createChannelIndexGate } from '../channelIndexes';
@@ -11,6 +12,7 @@ interface Bucket {
   tenantId?: string | null;
   used: number;
   revision?: number;
+  incarnation?: string;
   members: Record<string, Date>;
   purgeAt: Date;
   earliest?: Date;
@@ -51,6 +53,7 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
       tenantId: String,
       used: Number,
       revision: Number,
+      incarnation: String,
       members: { type: Map, of: Date },
       purgeAt: Date,
       earliest: Date,
@@ -93,7 +96,7 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
         // A rotating writer may share the retiring lane until its existing pin ends.
         // Only a writer still using that generation as primary can extend the drain.
         return model
-          .findOne({ ...filter, routing: { $in: routes.slice(1) } })
+          .findOne({ ...filter, routing: { $in: routes.slice(1) }, purgeAt: { $gte: expires } })
           .select('routing')
           .read('primary')
           .lean();
@@ -165,7 +168,14 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
         model
           .updateOne(
             { _id: bucket.id },
-            { $setOnInsert: { tenantId: partition, used: 0, purgeAt: bucket.expires } },
+            {
+              $setOnInsert: {
+                tenantId: partition,
+                used: 0,
+                incarnation: randomUUID(),
+                purgeAt: bucket.expires,
+              },
+            },
             { upsert: true },
           )
           .exec(),
@@ -176,21 +186,30 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
         const [snapshot] = await model
           .aggregate<{
             revision?: number;
+            incarnation?: string;
             expired: string[];
             earliest?: Date;
           }>([
             { $match: { _id: bucket.id, used: { $gte: bucket.limit }, earliest: { $lte: now } } },
-            { $project: { revision: 1, members: { $objectToArray: '$members' } } },
+            { $project: { revision: 1, incarnation: 1, members: { $objectToArray: '$members' } } },
             {
               $project: {
                 revision: 1,
+                incarnation: 1,
                 expired: {
                   $filter: { input: '$members', as: 'm', cond: { $lte: ['$$m.v', now] } },
                 },
                 live: { $filter: { input: '$members', as: 'm', cond: { $gt: ['$$m.v', now] } } },
               },
             },
-            { $project: { revision: 1, expired: '$expired.k', earliest: { $min: '$live.v' } } },
+            {
+              $project: {
+                revision: 1,
+                incarnation: 1,
+                expired: '$expired.k',
+                earliest: { $min: '$live.v' },
+              },
+            },
           ])
           .read('primary');
         if (snapshot) {
@@ -199,7 +218,11 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
           const unset = Object.fromEntries(snapshot.expired.map((key) => ['members.' + key, '']));
           if (!snapshot.earliest) unset.earliest = '';
           await model.updateOne(
-            { _id: bucket.id, revision: snapshot.revision ?? { $exists: false } },
+            {
+              _id: bucket.id,
+              revision: snapshot.revision ?? { $exists: false },
+              incarnation: snapshot.incarnation ?? { $exists: false },
+            },
             {
               $inc: { revision: 1, used: -snapshot.expired.length },
               ...(snapshot.earliest && { $set: { earliest: snapshot.earliest } }),
