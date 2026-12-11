@@ -148,7 +148,19 @@ export interface FileCitationAnnotation {
 }
 
 /** Union of annotation types */
-export type Annotation = UrlCitationAnnotation | FileCitationAnnotation;
+export type Annotation =
+  | UrlCitationAnnotation
+  | FileCitationAnnotation
+  | { type: 'file_citation'; file_id: string; filename: string; index: number }
+  | {
+      type: 'container_file_citation';
+      file_id: string;
+      container_id: string;
+      filename: string;
+      start_index: number;
+      end_index: number;
+    }
+  | { type: 'file_path'; file_id: string; index: number };
 
 /* =============================================================================
  * REASONING CONTENT
@@ -352,6 +364,8 @@ export type Metadata = Record<string, string>;
 
 /** Open Responses API Request */
 export interface ResponseRequest {
+  /** Additional protocol fields requested by the caller. */
+  include?: string[];
   /** Immutable attached-environment choice (LibreChat extension). */
   code_environment_mode?: import('librechat-data-provider').CodeEnvironmentMode;
   /** Explicit registered workspaces for attached agents (LibreChat extension). */
@@ -798,6 +812,14 @@ export type ResponseEvent =
   | ContentPartDoneEvent
   | OutputTextDeltaEvent
   | OutputTextDoneEvent
+  | (BaseEvent & {
+      type: 'response.output_text.annotation.added';
+      item_id: string;
+      output_index: number;
+      content_index: number;
+      annotation_index: number;
+      annotation: Annotation;
+    })
   | RefusalDeltaEvent
   | RefusalDoneEvent
   | FunctionCallArgumentsDeltaEvent

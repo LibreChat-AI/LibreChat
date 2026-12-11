@@ -295,6 +295,15 @@ endpoints:
         fetch: false
       titleConvo: false
       modelDisplayLabel: 'Mock Run Files'
+    - name: 'Mock Responses Transport'
+      apiKey: 'e2e-native-fixture'
+      baseURL: 'http://127.0.0.1:8889/v1'
+      models:
+        default: ['mock-native']
+        fetch: false
+      titleConvo: false
+      addParams:
+        useResponsesApi: true
     - name: 'Mock Provider A'
       apiKey: 'e2e-mock-key-a'
       baseURL: 'http://127.0.0.1:8889/v1'
@@ -343,6 +352,8 @@ endpoints:
         fetch: false
       titleConvo: false
       modelDisplayLabel: 'Mock Provider B'
+      customParams:
+        includeReasoningHistory: true
 
     # No model spec mirrors this endpoint's label, so it stays unambiguous in the
     # selector and gives e2e tests a real ephemeral endpoint → model option.
