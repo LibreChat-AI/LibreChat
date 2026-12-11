@@ -10,6 +10,7 @@ import { AgentTriggerExecutionError } from '~/agents/triggers/host';
 import { DiscordKeyError, discordInboxScope } from './keys';
 import { discordSnowflakeTime } from './telemetry';
 import { discordAskReceipt } from './generation';
+import { discordPrivateReply } from './webhook';
 import { discordWebOrigin } from './commands';
 import { discordHandle } from './normalize';
 import copy from './locales/en.json';
@@ -44,29 +45,6 @@ const captured: z.ZodType<AdmittedInteraction> = z.object({
   applicationRevision: z.uuid(),
   bindingRevision: z.uuid().nullable(),
   registrationGeneration: z.uuid().nullable(),
-});
-const reply: z.ZodType<DiscordPrivateReply> = z.object({
-  content: z.string().min(1).max(2000),
-  attachment: z.string().optional(),
-  components: z
-    .array(
-      z.object({
-        type: z.literal(1),
-        components: z
-          .array(
-            z.object({
-              type: z.literal(2),
-              style: z.union([z.literal(1), z.literal(5)]),
-              label: z.string().max(80),
-              url: z.string().max(2048).optional(),
-              custom_id: z.string().max(100).optional(),
-            }),
-          )
-          .max(2),
-      }),
-    )
-    .max(1)
-    .optional(),
 });
 export function createDiscordCommandWorker(deps: {
   effects: ReturnType<typeof createDiscordEffectStorage>;
@@ -157,7 +135,7 @@ export function createDiscordCommandWorker(deps: {
           if (event.command === 'ask' && saved.generation)
             receipt = discordAskReceipt.parse(saved.generation);
           else {
-            prepared = reply.parse(saved);
+            prepared = discordPrivateReply.parse(saved);
             revokePublic = event.command === 'ask' && saved.revokePublic === true;
           }
         }
@@ -306,7 +284,7 @@ export function createDiscordCommandWorker(deps: {
           }
         }
         const value = await deps.execute(event, job);
-        const checked = reply.safeParse(value);
+        const checked = discordPrivateReply.safeParse(value);
         if (!checked.success) {
           decide('discarded', 'invalid_reply');
           await discard();

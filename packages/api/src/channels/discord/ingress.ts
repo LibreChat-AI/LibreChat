@@ -18,6 +18,7 @@ import type { DiscordKeyring } from './keys';
 import { createDiscordComponents } from './component';
 import { createDiscordTelemetry } from './telemetry';
 import { createDiscordControl } from './control';
+import { discordPrivateReply } from './webhook';
 import { manifestVersion } from './manifest';
 import { discordInboxScope } from './keys';
 
@@ -38,7 +39,7 @@ export function createDiscordIngressRuntime(deps: {
     rateStore?: DiscordBucketStore<'redis'>,
   ) => ReturnType<typeof createDiscordInboxStorage>;
   markFlushed: (applicationId: string, eventId: string) => Promise<void>;
-  keys: Pick<DiscordKeyring, 'seal' | 'routes' | 'mac' | 'macs' | 'verify'>;
+  keys: Pick<DiscordKeyring, 'seal' | 'open' | 'routes' | 'mac' | 'macs' | 'verify'>;
   fast?: (
     event: AdmittedInteraction,
     fence: DiscordDirectAdmission,
@@ -198,6 +199,16 @@ export function createDiscordIngressRuntime(deps: {
         );
         if (result.ok) {
           if (result.direct) {
+            const aad = discordInboxScope(security.tenantId, event.applicationId, event.eventId);
+            const replay = async (value: string) => {
+              if (!direct) return 'duplicate' as const;
+              const saved = await deps.keys.open('inbox', value, aad);
+              return {
+                state: 'direct' as const,
+                reply: discordPrivateReply.parse(JSON.parse(saved)),
+              };
+            };
+            if (result.reply) return replay(result.reply);
             let timer: ReturnType<typeof setTimeout> | undefined;
             let reply: DiscordPrivateReply | undefined;
             try {
@@ -213,7 +224,7 @@ export function createDiscordIngressRuntime(deps: {
                     security,
                   ),
                   new Promise<undefined>((resolve) => {
-                    timer = setTimeout(resolve, publicCheckDeadline - clock());
+                    timer = setTimeout(() => resolve(undefined), publicCheckDeadline - clock());
                   }),
                 ]);
               }
@@ -223,13 +234,17 @@ export function createDiscordIngressRuntime(deps: {
               clearTimeout(timer);
             }
             if (reply && clock() < publicCheckDeadline) {
+              const sealed = deps.keys.seal('inbox', JSON.stringify(reply), aad);
               const finished = await inbox.finishDirect(
                 event.applicationId,
                 event.eventId,
                 result.direct,
+                sealed,
               );
-              if (finished) return { state: 'direct' as const, reply };
-              return 'duplicate';
+              if (!finished) return 'unavailable';
+              if (finished.state === 'queued') return 'duplicate';
+              if (finished.reply === sealed) return { state: 'direct' as const, reply };
+              return replay(finished.reply);
             }
             const queued = await inbox.deferDirect(
               event.applicationId,
@@ -238,7 +253,8 @@ export function createDiscordIngressRuntime(deps: {
               seal(),
               new Date(+now + 3000),
             );
-            return queued ? 'accepted' : 'unavailable';
+            if (!queued) return 'unavailable';
+            return queued.state === 'direct' ? replay(queued.reply) : 'accepted';
           }
           const state = result.duplicate ? 'duplicate' : 'accepted';
           return result.publicReply ? ({ state, publicReply: true } as const) : state;
