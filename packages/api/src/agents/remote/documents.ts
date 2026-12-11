@@ -41,6 +41,8 @@ export interface FileInputHost {
   signal?: AbortSignal;
   getFileCipher?: ResponseFileCipherFactory;
   documentDigests?: Map<object, string>;
+  /** File parts decoded from authenticated response history for this execution. */
+  replayedParts?: ReadonlySet<object>;
   principal: { userId: string; tenantId?: string | null };
   primaryConfig: DocumentRecipient;
   recipients: DocumentRecipient[];
@@ -180,12 +182,30 @@ export async function resolveRemoteInputFiles(
   // Reject a long list of references before it can turn into a database query.
   // Repeated references occupy separate positions in the request.
   const submitted = [...parts.values()];
+  const replayedParts = host.replayedParts;
+  const currentPositions = replayedParts?.size
+    ? [...parts.keys()].flatMap((part, index) => (replayedParts.has(part) ? [] : [index]))
+    : undefined;
+  function checkAttachmentLimits(sizes: Array<{ bytes: number; type?: string }>) {
+    const current = currentPositions?.map((index) => sizes[index]);
+    for (const policy of policies) {
+      if (current?.length) {
+        assertAgentAttachmentLimits({ attachments: current, req, ...policy });
+      }
+      // All replayed bytes consume context, but only the current turn consumes its count allowance.
+      assertAgentAttachmentLimits({
+        attachments: sizes,
+        req,
+        ...policy,
+        enforceAttachmentCount: current == null,
+      });
+    }
+  }
   if (ids.size || urls.size) {
     const knownSizes = submitted.map((value) => ({
       bytes: typeof value === 'string' ? 0 : value.bytes,
     }));
-    for (const policy of policies)
-      assertAgentAttachmentLimits({ attachments: knownSizes, req, ...policy });
+    checkAttachmentLimits(knownSizes);
   }
   let stored: Awaited<ReturnType<FileMethods['getFiles']>> = [];
   if (ids.size) {
@@ -275,8 +295,8 @@ export async function resolveRemoteInputFiles(
   assertModelBoundContent({ filters: req.config?.filters, files });
   // Count each occurrence in the submitted messages, including the same stored file used twice.
   const occurrences = files.map(({ bytes, type }) => ({ bytes, type }));
+  checkAttachmentLimits(occurrences);
   for (const { endpoint, endpointType } of policies) {
-    assertAgentAttachmentLimits({ attachments: occurrences, req, endpoint, endpointType });
     if (
       filterFilesByEndpointRuntimeConfig(req.config, { files, endpoint, endpointType }).length !==
       files.length
