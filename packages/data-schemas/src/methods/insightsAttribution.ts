@@ -1,5 +1,6 @@
 import { MongoServerError } from 'mongodb';
 import type { ClientSession, Model, QueryFilter } from 'mongoose';
+import type { InsightsExclusion } from '~/models/insightsExclusion';
 import type { TenantContext } from '~/config/tenantContext';
 import type { IConversation } from '~/types/convo';
 import type { IMessage } from '~/types/message';
@@ -298,6 +299,7 @@ export async function syncInsightsAttribution(
 
 type ExcludedChat = { conversationId: string; user: string; tenantId?: string };
 export type ExcludedPair = Pick<ExcludedChat, 'conversationId' | 'user'>;
+type ExclusionMarker = ExcludedPair & Pick<InsightsExclusion, 'unfinished'>;
 
 const exclusionOf = ({ conversationId, user, tenantId }: ExcludedChat) => ({
   conversationId,
@@ -315,7 +317,7 @@ export async function excludeFromInsights(
   try {
     const { upsertedCount } = await Exclusion.updateOne(
       exclusionOf(chat),
-      { ...hold, $setOnInsert: { createdAt: new Date() } },
+      { ...hold, $setOnInsert: { createdAt: new Date(), unfinished: true } },
       { upsert: true, session },
     );
     return upsertedCount > 0;
@@ -323,6 +325,20 @@ export async function excludeFromInsights(
     if (!(error instanceof MongoServerError) || error.code !== 11000) throw error;
     await Exclusion.updateOne(exclusionOf(chat), hold, { session });
     return false;
+  }
+}
+
+export async function confirmExclusion(
+  mongoose: typeof import('mongoose'),
+  chat: ExcludedChat,
+  session?: ClientSession,
+): Promise<void> {
+  const Exclusion = createInsightsExclusionModel(mongoose);
+  try {
+    await Exclusion.updateOne(exclusionOf(chat), { $unset: { unfinished: 1 } }, { session });
+  } catch (error) {
+    if (session) throw error;
+    logger.error('[confirmExclusion] Failed to confirm the exclusion of a temporary chat', error);
   }
 }
 
@@ -428,26 +444,38 @@ export async function clearExcludedRecords(
   reported: Partial<Record<'Message' | 'Transaction', QueryFilter<IMessage>>>,
 ): Promise<ExcludedPair[]> {
   const Exclusion = createInsightsExclusionModel(mongoose);
-  const fields = { _id: 0, conversationId: 1, user: 1 };
+  const fields = { _id: 0, conversationId: 1, user: 1, unfinished: 1 };
   const marked = await Exclusion.find(tenant, fields)
     .limit(exclusionBatchSize + 1)
-    .lean<ExcludedPair[]>();
+    .lean<ExclusionMarker[]>();
   const pending = new Map<string, ExcludedPair>();
-  const clear = async (pairs: ExcludedPair[]) => {
-    if (pairs.length === 0) return;
+  const clear = async (markers: ExclusionMarker[]) => {
+    if (markers.length === 0) return;
+    const pairs = markers.map(({ conversationId, user }) => ({ conversationId, user }));
     const live = await (mongoose.models.Conversation as Model<IConversation>)
       .find({ ...tenant, $or: pairs }, { _id: 0, conversationId: 1, user: 1, isTemporary: 1 })
       .lean<Array<Pick<IConversation, 'conversationId' | 'user' | 'isTemporary'>>>();
-    const converting = new Set(
-      live
-        .filter(({ isTemporary }) => isTemporary !== true)
-        .map(({ conversationId, user }) => JSON.stringify([conversationId, user])),
+    const temporary = new Map(
+      live.map(({ conversationId, user, isTemporary }) => [
+        JSON.stringify([conversationId, user]),
+        isTemporary === true,
+      ]),
     );
     const excluded: ExcludedPair[] = [];
-    for (const pair of pairs) {
+    const unconfirmed: ExcludedPair[] = [];
+    markers.forEach(({ unfinished }, index) => {
+      const pair = pairs[index];
       const key = JSON.stringify([pair.conversationId, pair.user]);
-      if (converting.has(key)) pending.set(key, pair);
-      else excluded.push(pair);
+      const converted = temporary.get(key);
+      if (converted === false) {
+        pending.set(key, pair);
+        return;
+      }
+      if (converted || !unfinished) excluded.push(pair);
+      if (converted && unfinished) unconfirmed.push(pair);
+    });
+    if (unconfirmed.length > 0) {
+      await Exclusion.updateMany({ ...tenant, $or: unconfirmed }, { $unset: { unfinished: 1 } });
     }
     if (excluded.length === 0) return;
     const owned = excluded.filter(({ user }) => mongoose.isValidObjectId(user));
@@ -478,7 +506,7 @@ export async function clearExcludedRecords(
   const check = async (conversationIds: string[]) => {
     if (conversationIds.length === 0) return;
     const inReport = { ...tenant, conversationId: { $in: conversationIds } };
-    await clear(await Exclusion.find(inReport, fields).lean<ExcludedPair[]>());
+    await clear(await Exclusion.find(inReport, fields).lean<ExclusionMarker[]>());
   };
   for (const [name, match] of Object.entries(reported)) {
     let batch: string[] = [];

@@ -1083,6 +1083,36 @@ describe('within a turn', () => {
     expect(await storedHints('Transaction')).toEqual(['agent-a']);
   });
 
+  it('keeps the spend of a deleted chat whose conversion was interrupted after its marker', async () => {
+    await runTurn(async () => {
+      await reply('reply');
+      await bill('reply');
+    });
+    await excludeFromInsights(mongoose, { conversationId, user: userId });
+    await conversations.deleteConvos(userId, { conversationId });
+    expect((await report()).counted).toBe(true);
+    expect(await storedHints('Transaction')).toEqual(['agent-a']);
+  });
+
+  it('excludes a converted chat after its deletion even when confirming its marker failed', async () => {
+    await runTurn(async () => {
+      await reply('reply');
+      await bill('before');
+      const updateOne = exclusions().updateOne.bind(exclusions());
+      const confirmation = jest
+        .spyOn(exclusions(), 'updateOne')
+        .mockImplementationOnce(updateOne as never)
+        .mockRejectedValueOnce(new Error('unavailable'));
+      await runTurn(convert);
+      confirmation.mockRestore();
+      expect(await temporary()).toBe(true);
+      await report();
+      await expire();
+      await bill('late');
+    });
+    expect(await totals()).toEqual({ messages: 0, spend: null });
+  });
+
   it('rewrites no messages when their deletion succeeds', async () => {
     await runTurn(async () => {
       await reply('reply');

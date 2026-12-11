@@ -4,6 +4,7 @@ import type { SchemaWithMeiliMethods } from '~/models/plugins/mongoMeili';
 import type { AppConfig, IConversation, IMessage } from '~/types';
 import type { FixedScheduleWrites } from './fixedSchedule';
 import {
+  confirmExclusion,
   includeInInsights,
   excludeFromInsights,
   syncInsightsAttribution,
@@ -91,6 +92,7 @@ export function createConversationRetention(
       await restore();
       return false;
     }
+    await confirmExclusion(mongoose, identity, session);
     const tags = [...new Set(replaced.tags ?? [])];
     if (recoverable) {
       await Conversation.updateOne(
