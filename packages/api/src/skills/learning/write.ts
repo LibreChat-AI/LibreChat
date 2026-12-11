@@ -188,7 +188,8 @@ export async function checkAutomaticWrite({
 /**
  * Whether two frontmatter blocks say the same thing. Byte equality first; otherwise both are
  * parsed and compared as data, so a body edit to a skill whose stored YAML is formatted
- * differently from the writer's output (quoting, spacing) is not mistaken for a field change.
+ * differently from the writer's output (quoting, spacing, key case, which the parser ignores)
+ * is not mistaken for a field change.
  */
 function sameFrontmatter(before: string | null, after: string | null): boolean {
   if (before === after) {
@@ -198,10 +199,29 @@ function sameFrontmatter(before: string | null, after: string | null): boolean {
     return false;
   }
   try {
-    return isDeepStrictEqual(yaml.load(before), yaml.load(after));
+    const a = foldKeys(yaml.load(before));
+    const b = foldKeys(yaml.load(after));
+    return a !== undefined && b !== undefined && isDeepStrictEqual(a, b);
   } catch {
     return false;
   }
+}
+
+/** A mapping's top-level keys in lower case, as the skill parser reads them; `undefined` when two
+ *  keys fold to the same one, which is then treated as a change. */
+function foldKeys(value: unknown): unknown {
+  if (value == null || typeof value !== 'object' || Array.isArray(value)) {
+    return value;
+  }
+  const folded: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    const lower = key.toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(folded, lower)) {
+      return undefined;
+    }
+    folded[lower] = entry;
+  }
+  return folded;
 }
 
 /** The structured audit line of an applied learning write. Carries no content. */

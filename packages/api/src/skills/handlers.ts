@@ -1056,6 +1056,12 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
           return res;
         }
         const stale = async () => {
+          /** An approval whose claim expired may have written this suggestion meanwhile; its row
+           *  is then recorded rather than discarded with the write's history. */
+          const fresh = await getSkillById(id);
+          if (fresh != null) {
+            await recoverSkillRevision(deps, fresh, true);
+          }
           await release(true);
           const response: TSkillSuggestionStaleResponse = {
             error: 'The skill changed since this suggestion was made',
@@ -1141,9 +1147,13 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
   async function dismissSuggestionHandler(req: ServerRequest, res: Response) {
     try {
       const { id, suggestionId } = req.params as { id: string; suggestionId: string };
-      if ((await authoredSkill(req, res, id)) == null) {
+      const authored = await authoredSkill(req, res, id);
+      if (authored == null) {
         return res;
       }
+      /** An approval that wrote the skill but never committed is recorded first, so a dismissal
+       *  after its lease expired cannot delete the history of a live edit. */
+      await recoverSkillRevision(deps, authored.skill, true);
       if (!(await deleteSkillSuggestion({ skillId: id, suggestionId }))) {
         return res.status(404).json({ error: 'Suggestion not found' });
       }
