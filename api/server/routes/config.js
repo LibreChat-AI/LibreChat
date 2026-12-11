@@ -29,6 +29,7 @@ const {
   getClientLimits,
   resolvePullRequestCapabilities,
   eventsCapabilities,
+  resolveMarketplaceStartup,
   resolveAutomationsAvailability,
   resolvePreLoginAppConfig,
   withSafePolicyLinks,
@@ -40,7 +41,6 @@ const {
   EModelEndpoint,
   defaultSocialLogins,
   nameChangeEnabled,
-  isMarketplaceEnabled,
   resolveMCPAppsPolicy,
 } = require('librechat-data-provider');
 const { logger, SystemCapabilities, configCapability } = require('@librechat/data-schemas');
@@ -280,6 +280,12 @@ router.get('/', async function (req, res) {
       }),
       loadConversationListLimits(getAppConfig),
     ]);
+    /** Started now so it overlaps the Langfuse capability reads below. */
+    const marketplaceStartup = resolveMarketplaceStartup({
+      config: appConfig?.config?.marketplace,
+      user: req.user,
+      hasCapability,
+    });
     const codeEnvironmentDecisionVersion = resolveCodeEnvironmentDecisionVersion(
       process.env.CODE_ENVIRONMENT_DECISION_VERSION,
     );
@@ -355,11 +361,11 @@ router.get('/', async function (req, res) {
       ...getLangfuseSettingsAccess(canManageLangfuse),
       langfusePromptManageAccess,
       insightsEnabled: isEnabled(process.env.ENABLE_INSIGHTS),
-      marketplaceV2: isMarketplaceEnabled(appConfig?.config),
       /** Lets the client skip the pull request lookup entirely when the feature is off. */
       ...resolvePullRequestCapabilities(appConfig, process.env),
       /** Lets the client skip asking who may set agent events up when they are off. */
       ...eventsCapabilities(appConfig?.endpoints?.[EModelEndpoint.agents]?.events),
+      ...(await marketplaceStartup),
       ...automations,
       ...resolveCompactionCapabilities(appConfig),
       ...(codeEnvironmentDecisionVersion != null ? { codeEnvironmentDecisionVersion } : {}),

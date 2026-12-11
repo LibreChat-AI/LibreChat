@@ -174,6 +174,7 @@ export default function AgentFooter({
           {agent_id && !permissionsLoading && (
             <Menu
               agentId={agent_id}
+              agent={agent}
               canDuplicate={isOwner || canEditThisAgent}
               canDelete={isOwner || canDeleteThisAgent}
               apiAccess={

@@ -14,6 +14,7 @@ import type {
   TMarketplaceConfig,
   TListingCard,
   TListingScanFinding,
+  TPublishPreview,
   TPublishListingResponse,
   TPublishListingRequest,
   TPublishVersionRequest,
@@ -22,7 +23,7 @@ import type { FiltersConfig } from 'librechat-data-provider';
 import type { KindRegistry, MarketplaceKind, Projection } from '../kinds';
 import type { BeforeApprove } from '../approval';
 import type { ServerRequest } from '~/types';
-import { scanListingContent, payloadHash, sha256, SCANNER_VERSION } from '../scan';
+import { scanListingContent, canonicalJson, payloadHash, sha256, SCANNER_VERSION } from '../scan';
 import { extractPromptContent } from '~/protection/adapters/submissions';
 import { runApprovalCommit, runBeforeApprove } from '../approval';
 import { inspectContent } from '~/protection/runtime';
@@ -143,6 +144,8 @@ export type PublishResult =
 /** A stored version, with the listing it landed on for the audit entry. */
 export type PublishOutcome =
   | { ok: true; value: TPublishListingResponse; listing: { id: string; name: string } }
+  /** A dry run: nothing was stored, so there is no listing to audit. */
+  | { ok: true; preview: TPublishPreview }
   | { ok: false; error: PublishFailure };
 
 export interface PublishContext {
@@ -158,6 +161,49 @@ const APPROVE_ATTEMPTS = 3;
 
 const fail = (code: ListingErrorCode, extra: Omit<PublishFailure, 'code'> = {}) =>
   ({ ok: false, error: { code, ...extra } }) as const;
+
+/** What the author reviews: the stored bytes, the card, the changelog and the findings acknowledged. */
+const digestOf = (
+  prepared: { hash: string; card: TListingCard; scan: { warnings: TListingScanFinding[] } },
+  changelog?: string,
+): string =>
+  sha256(
+    canonicalJson({
+      hash: prepared.hash,
+      card: prepared.card,
+      changelog: changelog ?? '',
+      warnings: prepared.scan.warnings.map(({ path, rule }) => `${path}:${rule}`).sort(),
+    }),
+  );
+
+/** A publish must carry the digest of the preview it reviewed, and always does when it acknowledges warnings. */
+const changed = (
+  prepared: Parameters<typeof digestOf>[0],
+  request: { previewDigest?: string; acknowledgeWarnings?: boolean; changelog?: string },
+): boolean =>
+  request.previewDigest != null
+    ? request.previewDigest !== digestOf(prepared, request.changelog)
+    : request.acknowledgeWarnings === true;
+
+const previewOf = (
+  prepared: {
+    hash: string;
+    card: TListingCard;
+    projection: { payload: Record<string, unknown> };
+    capabilities: ListingCapability[];
+    files: Array<{ path: string; size: number }>;
+    scan: { warnings: TListingScanFinding[] };
+  },
+  changelog?: string,
+): TPublishPreview => ({
+  dryRun: true,
+  digest: digestOf(prepared, changelog),
+  card: prepared.card,
+  payload: prepared.projection.payload,
+  capabilities: prepared.capabilities,
+  files: prepared.files.map(({ path, size }) => ({ path, size })),
+  warnings: prepared.scan.warnings,
+});
 
 const isObjectId = (value: string) => /^[a-f0-9]{24}$/i.test(value);
 
@@ -191,6 +237,7 @@ export function createPublishService(deps: PublishDeps): PublishService {
     sourceId: string,
     request: Pick<TPublishVersionRequest, 'card' | 'changelog' | 'acknowledgeWarnings'>,
     base?: TListingCard,
+    preview = false,
   ): Promise<{ ok: true; value: Prepared } | { ok: false; error: PublishFailure }> {
     const loaded = await kind.load(
       {
@@ -235,7 +282,7 @@ export function createPublishService(deps: PublishDeps): PublishService {
     if (scanned.blocked.length > 0) {
       return fail(ListingErrorCodes.SECRET_DETECTED, { findings: scanned.blocked });
     }
-    if (scanned.warnings.length > 0 && request.acknowledgeWarnings !== true) {
+    if (scanned.warnings.length > 0 && request.acknowledgeWarnings !== true && !preview) {
       return fail(ListingErrorCodes.WARNINGS_UNACKNOWLEDGED, { findings: scanned.warnings });
     }
     const blobs = projection.files.map((file) => ({
@@ -433,17 +480,23 @@ export function createPublishService(deps: PublishDeps): PublishService {
     if (existing && !resume) {
       return fail(ListingErrorCodes.ALREADY_LISTED, { listingId: existing._id.toString() });
     }
-    /** A resumed draft already counts as a listing; the daily version cap still applies. */
-    const owned = resume ? 0 : await db.countOwnerListings(context.user.id);
-    if (
-      owned >= context.config.publish.maxListingsPerUser ||
-      (await overVersionCap(context, context.user.id))
-    ) {
-      return fail(ListingErrorCodes.LIMIT_REACHED);
+    const dryRun = request.dryRun === true;
+    if (!dryRun) {
+      /** A resumed draft already counts as a listing; the daily version cap still applies. */
+      const owned = resume ? 0 : await db.countOwnerListings(context.user.id);
+      if (
+        owned >= context.config.publish.maxListingsPerUser ||
+        (await overVersionCap(context, context.user.id))
+      ) {
+        return fail(ListingErrorCodes.LIMIT_REACHED);
+      }
     }
-    const prepared = await prepare(context, kind, sourceId, request);
+    const prepared = await prepare(context, kind, sourceId, request, undefined, dryRun);
     if (!prepared.ok) {
       return prepared;
+    }
+    if (!dryRun && changed(prepared.value, request)) {
+      return fail(ListingErrorCodes.PREVIEW_CHANGED);
     }
     const { card } = prepared.value;
     let listing = resume;
@@ -451,6 +504,9 @@ export function createPublishService(deps: PublishDeps): PublishService {
       const slug = slugify(card.name, kind.kind);
       if (isReservedSlug(slug)) {
         return fail(ListingErrorCodes.NAME_RESERVED);
+      }
+      if (dryRun) {
+        return { ok: true, preview: previewOf(prepared.value, request.changelog) };
       }
       const created = await db.createListing({
         kind: kind.kind,
@@ -465,6 +521,8 @@ export function createPublishService(deps: PublishDeps): PublishService {
         });
       }
       listing = created.listing;
+    } else if (dryRun) {
+      return { ok: true, preview: previewOf(prepared.value, request.changelog) };
     }
     await deps.grantPermission({
       principalType: PrincipalType.USER,
@@ -527,12 +585,19 @@ export function createPublishService(deps: PublishDeps): PublishService {
     if (!shareable) {
       return fail(ListingErrorCodes.FORBIDDEN);
     }
-    if (await overVersionCap(context, context.user.id)) {
+    const dryRun = request.dryRun === true;
+    if (!dryRun && (await overVersionCap(context, context.user.id))) {
       return fail(ListingErrorCodes.LIMIT_REACHED);
     }
-    const prepared = await prepare(context, kind, sourceId, request, listing.card);
+    const prepared = await prepare(context, kind, sourceId, request, listing.card, dryRun);
     if (!prepared.ok) {
       return prepared;
+    }
+    if (dryRun) {
+      return { ok: true, preview: previewOf(prepared.value, request.changelog) };
+    }
+    if (changed(prepared.value, request)) {
+      return fail(ListingErrorCodes.PREVIEW_CHANGED);
     }
     const result = await cut(context, kind, listing, prepared.value, request);
     return result.ok
