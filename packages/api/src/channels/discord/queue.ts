@@ -26,6 +26,7 @@ export function createDiscordQueue(deps: {
   const name = 'inbox';
   let policy = discordChannelConfigSchema.shape.worker.parse({});
   let settingsKnown = false;
+  let initial: Promise<Settings> | undefined;
   let enabled = false;
   let reader: RedisClient | undefined;
   let initialized = false;
@@ -85,10 +86,7 @@ export function createDiscordQueue(deps: {
       return await Promise.race([
         pending,
         new Promise<never>((_, reject) => {
-          timer = setTimeout(
-            () => reject(new Error('Discord worker stream timed out')),
-            wait + 1000,
-          );
+          timer = setTimeout(() => reject(new Error('Discord worker stream timed out')), wait);
         }),
       ]);
     } finally {
@@ -110,11 +108,12 @@ export function createDiscordQueue(deps: {
   let running: Promise<void> | undefined;
   return {
     wake(application: string, event: string) {
-      if (writes >= policy.maxPendingSignals) return;
-      writes++;
       void (async () => {
         if (!settingsKnown) {
-          const settings = await deps.policy();
+          initial ??= deps.policy().finally(() => {
+            initial = undefined;
+          });
+          const settings = await initial;
           policy = settings.worker;
           enabled = settings.enabled;
           settingsKnown = true;
@@ -122,7 +121,9 @@ export function createDiscordQueue(deps: {
         if (!enabled || policy.placement === 'legacy') return;
         generation++;
         awaken?.();
-        if (deps.redis?.status === 'ready') {
+        if (deps.redis?.status !== 'ready' || writes >= policy.maxPendingSignals) return;
+        writes++;
+        try {
           await deps.redis.xadd(
             stream,
             'MAXLEN',
@@ -134,12 +135,10 @@ export function createDiscordQueue(deps: {
             'event',
             event,
           );
-        }
-      })()
-        .catch(failed)
-        .finally(() => {
+        } finally {
           writes--;
-        });
+        }
+      })().catch(failed);
     },
     start(work: () => Promise<boolean>, role?: string) {
       if (running) return;
@@ -183,9 +182,10 @@ export function createDiscordQueue(deps: {
               continue;
             }
             backoff = Math.min(wait, Math.max(policy.minPollMs, backoff * 2));
+            const nextSweep = performance.now() + backoff;
             if (deps.redis) {
               try {
-                batch = await bounded(read(policy, backoff), backoff);
+                batch = await bounded(read(policy, Math.max(1, Math.floor(backoff / 2))), backoff);
                 warning = false;
                 continue;
               } catch {
@@ -193,7 +193,9 @@ export function createDiscordQueue(deps: {
                 release();
               }
             }
-            if (generation === before && !signal.aborted) await rest(backoff, signal);
+            const remaining = nextSweep - performance.now();
+            if (remaining > 0 && generation === before && !signal.aborted)
+              await rest(remaining, signal);
           } catch {
             if (!signal.aborted) {
               deps.warn('discord_worker_step_unavailable');

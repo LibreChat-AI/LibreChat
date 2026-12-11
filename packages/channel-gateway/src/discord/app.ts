@@ -241,15 +241,22 @@ export class DiscordGatewayApp {
         while (!signal.aborted) {
           try {
             if (performance.now() >= refreshAt) {
+              try {
+                const response = await request(base + '/bootstrap', {
+                  headers,
+                  redirect: 'error',
+                  signal: AbortSignal.any([
+                    signal,
+                    AbortSignal.timeout(config.API_CALL_TIMEOUT_MS),
+                  ]),
+                });
+                await response.body?.cancel();
+                if (response.ok) inApi = response.headers.get('x-discord-workers') === '1';
+                else if (!signal.aborted) log.warn('discord_worker_policy_unavailable');
+              } catch {
+                if (!signal.aborted) log.warn('discord_worker_policy_unavailable');
+              }
               refreshAt = performance.now() + refreshMs;
-              const response = await request(base + '/bootstrap', {
-                headers,
-                redirect: 'error',
-                signal: AbortSignal.any([signal, AbortSignal.timeout(config.API_CALL_TIMEOUT_MS)]),
-              });
-              await response.body?.cancel();
-              if (!response.ok) throw new Error('Discord worker policy unavailable');
-              inApi = response.headers.get('x-discord-workers') === '1';
             }
             if (inApi) {
               await delay(refreshMs, undefined, { signal });
