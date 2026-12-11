@@ -72,7 +72,6 @@ const {
   checkDiscordWorkerStreams,
   startDiscordApiWorker,
   createAgentEventTerminalHandler,
-  createCompactionRetirement,
   startCodeEnvironmentLifecycleReconciler,
   startMeiliRetention,
   mountProtectedSearch,
@@ -146,6 +145,7 @@ const optionalJwtAuth = require('./middleware/optionalJwtAuth');
 const requireJwtAuth = require('./middleware/requireJwtAuth');
 const noIndex = require('./middleware/noIndex');
 const agentEventMethods = require('~/models');
+const configureGenerationStorage = require('./services/GenerationStorage');
 
 /** Route admin file-config MIME patterns through a linear-time engine (ReDoS-safe) on upload. */
 configureFileConfigRegexEngine();
@@ -424,7 +424,7 @@ if (cluster.isMaster) {
   // The clustered entrypoint deliberately does not arm the v1 schedule engine,
   // but an already-fired scheduled generation can still reach HITL here. Settle
   // its durable run when the generic approval runtime expires it.
-  GenerationJobManager.setCompactionRetirement(createCompactionRetirement(agentEventMethods));
+  configureGenerationStorage();
   GenerationJobManager.setApprovalExpiredHandler(recordExpiredScheduleApproval);
   GenerationJobManager.setAdmissionGuard(agentEventMethods.isAgentTriggerPrincipalActive);
   GenerationJobManager.setTerminalHostActionHandler(

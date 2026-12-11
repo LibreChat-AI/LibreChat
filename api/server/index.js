@@ -20,7 +20,6 @@ const {
   createSearchOwnerReader,
   createSearchTitleReader,
   createPostgresDatabase,
-  createGenerationFenceStorage,
 } = require('@librechat/data-schemas');
 const { CacheKeys } = require('librechat-data-provider');
 const getLogStores = require('~/cache/getLogStores');
@@ -44,12 +43,7 @@ const {
   GenerationJobManager,
   checkDiscordWorkerStreams,
   startDiscordApiWorker,
-  createFixedDrainRecorder,
-  createConversationClaims,
-  conversationClaimsEnabled,
   QUERY_DEVTOOLS_HEADER,
-  createStreamServices,
-  createCompactionRetirement,
   agentStartupIngressMiddleware,
   initializeFileStorage,
   initializeDeploymentSkills,
@@ -165,6 +159,7 @@ const {
 const staticCache = require('./utils/staticCache');
 const noIndex = require('./middleware/noIndex');
 const agentEventMethods = require('~/models');
+const configureGenerationStorage = require('./services/GenerationStorage');
 
 /** Route admin file-config MIME patterns through a linear-time engine (ReDoS-safe) on upload. */
 configureFileConfigRegexEngine();
@@ -194,26 +189,7 @@ const rejectScheduleWritesUntilReady = createScheduleWriteGate({
 });
 
 const configureGenerationStreams = () => {
-  const streamServices = createStreamServices();
-  GenerationJobManager.configure({
-    ...streamServices,
-    generationFence: createGenerationFenceStorage(mongoose),
-    conversationClaims: {
-      enabled: () => getAppConfig({ baseOnly: true }).then(conversationClaimsEnabled),
-      acquire: createConversationClaims({
-        acquireResourceLock: agentEventMethods.acquireResourceLock,
-        renewResourceLock: agentEventMethods.renewResourceLock,
-        releaseResourceLock: agentEventMethods.releaseResourceLock,
-        ...agentEventMethods.fixedScheduleWrites,
-      }),
-    },
-    retireCompaction: createCompactionRetirement(agentEventMethods),
-    recordFixedDrain: createFixedDrainRecorder(agentEventMethods.recordFixedScheduleDrain, {
-      getJob: (streamId) => streamServices.jobStore.getJob(streamId),
-      recordPause: agentEventMethods.recordFixedSchedulePause,
-    }),
-    cleanupOnComplete: !isEnabled(process.env.STREAM_KEEP_COMPLETED_JOBS),
-  });
+  configureGenerationStorage();
   GenerationJobManager.setApprovalExpiredHandler(recordExpiredScheduleApproval);
   GenerationJobManager.setAdmissionGuard(agentEventMethods.isAgentTriggerPrincipalActive);
   GenerationJobManager.setTerminalHostActionHandler(
