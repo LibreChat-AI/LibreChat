@@ -221,6 +221,47 @@ it('reattaches a running occurrence on reload and reconnects without submitting 
   }
 });
 
+it('clears the running status and Stop after an attached private run finishes', async () => {
+  const conversationId = 'target-conversation';
+  const query = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  jest.mocked(dataService.getFixedSchedulePause).mockRejectedValue({ response: { status: 404 } });
+  const target = jest.mocked(dataService.getFixedScheduleStop).mockResolvedValue({
+    conversationId,
+    paused: false,
+    stopRef: 'stop-only',
+    expiresAt: Date.now() + 60_000,
+  });
+  const follow = jest.mocked(followFixedRun);
+  const view = render(
+    <QueryClientProvider client={query}>
+      <MemoryRouter initialEntries={[`/?${FIXED_RUN_PARAM}=exact-run`]}>
+        <FixedRunReview conversationId={conversationId} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  try {
+    expect(await screen.findByRole('button', { name: 'com_ui_stop' })).toBeInTheDocument();
+    expect(screen.getByText('com_ui_fixed_run_running')).toBeInTheDocument();
+    await waitFor(() => expect(follow).toHaveBeenCalledTimes(1));
+    target.mockRejectedValue({ response: { status: 404 } });
+    act(() => {
+      const { onText, onEnd } = follow.mock.calls[0][0];
+      onText('Final private reply');
+      onEnd('complete');
+    });
+    await waitFor(() => {
+      expect(screen.queryByText('com_ui_fixed_run_running')).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'com_ui_stop' })).not.toBeInTheDocument();
+    });
+    expect(screen.getByText('com_ui_fixed_run_finished')).toBeInTheDocument();
+    expect(screen.getByText('Final private reply')).toBeInTheDocument();
+    expect(target).toHaveBeenCalledTimes(2);
+  } finally {
+    view.unmount();
+    query.clear();
+  }
+});
+
 it('reattaches after a consumed pause refetch returns 404 with cached approval data', async () => {
   const conversationId = 'target-conversation';
   const query = new QueryClient({ defaultOptions: { queries: { retry: false } } });

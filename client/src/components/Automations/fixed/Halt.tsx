@@ -1,3 +1,4 @@
+import { useCallback } from 'react';
 import { Alert, Button, StopGeneratingIcon } from '@librechat/client';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
@@ -50,16 +51,18 @@ export default function Halt({
       void client.invalidateQueries([QueryKeys.schedules]);
     },
   });
-  const target = query.data;
+  const target = query.isError ? undefined : query.data;
   const expired = useDeadline(target?.expiresAt);
-  const refresh = () => void query.refetch();
+  const { refetch } = query;
+  const refresh = useCallback(() => void refetch(), [refetch]);
   if (mutation.isSuccess) return <p role="status">{localize('com_ui_fixed_run_stop_done')}</p>;
-  const running = target?.paused === false;
+  // Keep the attached transcript mounted when a refetch rejects the cached target.
+  const running = query.data?.paused === false;
   return (
     <>
-      {running && <p role="status">{localize('com_ui_fixed_run_running')}</p>}
+      {target?.paused === false && <p role="status">{localize('com_ui_fixed_run_running')}</p>}
       {children({ refresh, running })}
-      {target && !query.isFetching && !query.isError && !expired && !mutation.isError && (
+      {target && !query.isFetching && !expired && !mutation.isError && (
         <Button
           type="button"
           variant="outline"
