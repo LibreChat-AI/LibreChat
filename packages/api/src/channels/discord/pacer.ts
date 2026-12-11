@@ -94,6 +94,16 @@ function route(url: string, init: RequestInit) {
   };
 }
 
+function cooldown(until: number, now: number, scope: 'user' | 'shared' | 'global') {
+  const seconds = (until - now) / 1000;
+  return suppressDiscordRequest(
+    Response.json(
+      { retry_after: seconds, global: scope === 'global' },
+      { status: 429, headers: { 'Retry-After': String(seconds), 'X-RateLimit-Scope': scope } },
+    ),
+  );
+}
+
 async function change(
   store: CounterStore,
   key: string,
@@ -232,6 +242,8 @@ export function createDiscordPacer(deps: {
           }
           return suppressDiscordRequest(new Response(null, { status: 401 }));
         }
+        if (all?.pausedUntil && all.pausedUntil > now)
+          return cooldown(all.pausedUntil, now, 'global');
         const leasedUntil = guard?.leasedUntil ?? 0;
         if (leasedUntil > now) {
           await sleep(Math.min(contention, leasedUntil - now), undefined, { signal });
@@ -251,7 +263,6 @@ export function createDiscordPacer(deps: {
         const previousShared = alias !== scope.alias ? floors[3] : undefined;
         const commonUntil = hinted ? (floors[floors.length - 1]?.pausedUntil ?? 0) : 0;
         const until = Math.max(
-          all?.pausedUntil ?? 0,
           local?.pausedUntil ?? 0,
           resource?.pausedUntil ?? 0,
           previous?.pausedUntil ?? 0,
@@ -259,24 +270,11 @@ export function createDiscordPacer(deps: {
           commonUntil,
         );
         if (until > now) {
-          const pause = until - now;
-          let limit = 'user';
-          if (until === all?.pausedUntil) limit = 'global';
-          else if (
+          const acrossCredentials =
             until === resource?.pausedUntil ||
             until === previousShared?.pausedUntil ||
-            until === commonUntil
-          )
-            limit = 'shared';
-          const limited = () =>
-            Response.json(
-              { retry_after: pause / 1000, global: limit === 'global' },
-              {
-                status: 429,
-                headers: { 'Retry-After': String(pause / 1000), 'X-RateLimit-Scope': limit },
-              },
-            );
-          return suppressDiscordRequest(limited());
+            until === commonUntil;
+          return cooldown(until, now, acrossCredentials ? 'shared' : 'user');
         }
         observedAt = Math.max(now, (guard?.observedAt ?? 0) + 1);
         const next = {
