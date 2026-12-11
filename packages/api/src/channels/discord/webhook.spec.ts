@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import { createDiscordWebhookPause } from '@librechat/data-schemas';
 import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
-import { createDiscordWebhookClient } from './webhook';
+import { createDiscordWebhookClient, suppressDiscordRequest } from './webhook';
 
 describe.each(['standalone', 'replica set'])('Discord private webhook limits on %s', (topology) => {
   const db = new mongoose.Mongoose();
@@ -61,6 +61,21 @@ describe.each(['standalone', 'replica set'])('Discord private webhook limits on 
       content: 'This answer could not be delivered because access changed.',
       allowed_mentions: { parse: [] },
     });
+  });
+  it('reports a pacer cooldown as a local pause without counting another invalid request', async () => {
+    const report = jest.fn();
+    const local = () =>
+      suppressDiscordRequest(Response.json({ retry_after: 0.4 }, { status: 429 }));
+    request.mockImplementationOnce(async () => local()).mockImplementationOnce(async () => local());
+    const client = worker();
+    for (const token of ['local1', 'local2']) {
+      expect(await client({ ...call(token), report })).toMatchObject({ state: 'retry' });
+    }
+    expect(rate).not.toHaveBeenCalled();
+    expect(report.mock.calls.map(([r]) => [r.reason, r.httpStatus])).toEqual([
+      ['paused', 0],
+      ['paused', 0],
+    ]);
   });
   it('skips the followup after an unconfirmed deletion or token expiry', async () => {
     request.mockResolvedValueOnce(new Response(null, { status: 403 }));

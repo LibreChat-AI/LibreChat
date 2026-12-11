@@ -11,11 +11,11 @@ import type { DiscordPaceStore, DiscordPaceState } from '@librechat/data-schemas
 import type { DiscordChannelConfig } from 'librechat-data-provider';
 import type { RedisScriptClient } from '~/cache/redisScript';
 import type { DiscordKeyring } from './keys';
+import { discordRateBody, suppressDiscordRequest } from './webhook';
 import { evalScript } from '~/cache/redisScript';
 import { detachOnAbort } from '~/utils/promises';
 import { discordCredentialScope } from './keys';
 import { withKeyLock } from '~/utils/keylock';
-import { discordRateBody } from './webhook';
 
 type Policy = DiscordChannelConfig['pacer'];
 const retention = 24 * 60 * 60_000;
@@ -106,7 +106,7 @@ async function change(
   }
 }
 
-/** Rate buckets may live in Redis. The Mongo credential lease survives a Redis restart or failover. */
+/** Reconcile a breaker result only against the credential currently stored for the application. */
 export function createDiscordCredentialHealth(deps: {
   applications: Pick<ReturnType<typeof createDiscordApplicationStorage>, 'credentials'>;
   write: ReturnType<typeof createDiscordHealthWriter>;
@@ -141,7 +141,8 @@ export function createDiscordPacer(deps: {
   ) => Promise<boolean | void>;
   warn?: (event: string) => void;
 }) {
-  const rates = rateStore(deps.redis, deps.mongo);
+  const rates = deps.mongo;
+  const metrics = rateStore(deps.redis, deps.mongo);
   const instance = randomUUID();
   let policyTimeout = discordChannelConfigSchema.shape.pacer.parse({}).timeoutMs;
   return async (url: string, init: RequestInit = {}, applicationId?: string): Promise<Response> => {
@@ -154,6 +155,8 @@ export function createDiscordPacer(deps: {
       : settingsTimeout;
     const { pacer } = await detachOnAbort(deps.policy(), settingsSignal);
     policyTimeout = pacer.timeoutMs;
+    const backoff = (openings: number) =>
+      Math.min(pacer.maxProbeDelayMs, pacer.probeDelayMs * 2 ** Math.min(20, openings - 1));
     const deadline = started + pacer.timeoutMs;
     const remaining = Math.ceil(deadline - performance.now());
     if (remaining <= 0) throw new DOMException('Discord request timed out', 'TimeoutError');
@@ -179,7 +182,12 @@ export function createDiscordPacer(deps: {
         signal.throwIfAborted();
         const [now, guard] = await Promise.all([deps.mongo.now(), deps.mongo.read(lease)]);
         if (guard?.openings && (guard.pausedUntil ?? 0) > now) {
-          if (target && applicationId && scope.auth && guard.healthTarget !== target) {
+          if (
+            target &&
+            applicationId &&
+            scope.auth &&
+            (guard.healthPending || guard.healthTarget !== target)
+          ) {
             try {
               const recorded = await deps.health(
                 applicationId,
@@ -190,14 +198,14 @@ export function createDiscordPacer(deps: {
               if (recorded !== false)
                 await change(deps.mongo, lease, (row) =>
                   row.openings && row.observedAt === guard.observedAt
-                    ? { ...row, healthTarget: target, healthKnown: true }
+                    ? { ...row, healthTarget: target, healthKnown: true, healthPending: undefined }
                     : null,
                 );
             } catch {
               deps.warn?.('discord_pacer_accounting_unavailable');
             }
           }
-          return new Response(null, { status: 401 });
+          return suppressDiscordRequest(new Response(null, { status: 401 }));
         }
         const leasedUntil = guard?.leasedUntil ?? 0;
         if (leasedUntil > now) {
@@ -229,7 +237,8 @@ export function createDiscordPacer(deps: {
                 headers: { 'Retry-After': String(pause / 1000), 'X-RateLimit-Scope': limit },
               },
             );
-          if (pause >= deadline - performance.now() || init.signal) return limited();
+          if (pause >= deadline - performance.now() || init.signal)
+            return suppressDiscordRequest(limited());
           await sleep(pause, undefined, { signal });
           continue;
         }
@@ -279,9 +288,7 @@ export function createDiscordPacer(deps: {
             failures >= pacer.invalidThreshold ||
             (!!before?.openings && (status === 401 || inconclusive));
           const openings = opens ? (before?.openings ?? 0) + 1 : 0;
-          const pauseMs = opens
-            ? Math.min(pacer.maxProbeDelayMs, pacer.probeDelayMs * 2 ** Math.min(20, openings - 1))
-            : 0;
+          const pauseMs = opens ? backoff(openings) : 0;
           const report = Boolean(
             applicationId &&
               (opens ||
@@ -292,12 +299,13 @@ export function createDiscordPacer(deps: {
                   response.ok)),
           );
           update = { failures, openings, pausedUntil: now + pauseMs };
-          if (report && scope.auth && applicationId) {
-            const accepted = await change(deps.mongo, lease, (row) =>
-              row.permit !== permit ? null : { ...row, ...update, healthPending: true },
-            );
-            if (accepted) health = { token: scope.auth.slice(4), invalid: opens };
-          }
+          const accepted = await change(deps.mongo, lease, (row) =>
+            row.permit !== permit
+              ? null
+              : { ...row, ...update, ...(report && { healthPending: true }) },
+          );
+          if (accepted && report && scope.auth)
+            health = { token: scope.auth.slice(4), invalid: opens };
         }
         const headers = response.headers;
         const learned = headers.get('x-ratelimit-bucket');
@@ -333,7 +341,7 @@ export function createDiscordPacer(deps: {
             Math.max(retention, pause + 1000),
           );
         }
-        if (pause || Number.isFinite(remaining)) {
+        if (pause) {
           let id = bucket(alias);
           if (whole) id = global;
           else if (limited && raw === 'shared') id = shared(alias);
@@ -342,7 +350,6 @@ export function createDiscordPacer(deps: {
             id,
             (row) => ({
               ...row,
-              ...(Number.isFinite(remaining) && { remaining }),
               pausedUntil: Math.max(row.pausedUntil ?? 0, now + pause),
             }),
             Math.max(retention, pause + 1000),
@@ -354,7 +361,12 @@ export function createDiscordPacer(deps: {
           ];
           const id =
             'invalid/' + (applicationId ?? scope.credential) + '/' + Math.floor(now / 600_000);
-          await change(rates, id, (row) => ({ ...row, [name]: (row[name] ?? 0) + 1 }), 1_200_000);
+          await change(
+            metrics,
+            id,
+            (row) => ({ ...row, [name]: (row[name] ?? 0) + 1 }),
+            1_200_000,
+          ).catch(() => deps.warn?.('discord_pacer_accounting_unavailable'));
         }
         const reported =
           health && applicationId
@@ -368,7 +380,7 @@ export function createDiscordPacer(deps: {
                 ...update,
                 permit: undefined,
                 leasedUntil: 0,
-                healthPending: health ? undefined : row.healthPending,
+                healthPending: reported ? undefined : row.healthPending,
                 ...(reported && { healthKnown: true, healthTarget: target }),
               },
         );
@@ -391,7 +403,10 @@ export function createDiscordPacer(deps: {
                     ...row,
                     permit: undefined,
                     leasedUntil: 0,
-                    ...(row.openings && { pausedUntil: now + pacer.probeDelayMs }),
+                    ...(row.openings && {
+                      openings: row.openings + 1,
+                      pausedUntil: now + backoff(row.openings + 1),
+                    }),
                   },
             );
           }
