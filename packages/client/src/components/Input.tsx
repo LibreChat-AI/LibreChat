@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { fieldControl, fieldEmbedded, fieldFlush, fieldInvalid, fieldTrayEdge } from './Field';
+import { fieldControl, fieldEmbedded, fieldFlush, fieldInvalid } from './Field';
 import { floatingField } from './floating';
 import { cn } from '~/utils';
 import './Field.css';
@@ -31,7 +31,9 @@ export const INPUT_VARIANTS: Record<
   flush: fieldFlush,
   embedded: fieldEmbedded,
   seated: 'pe-10 max-md:pe-12',
-  tray: fieldTrayEdge,
+  /* The stock dark palette draws `border-control` in the tray's own secondary fill; `border-medium`
+   * stays visible there, and high contrast palettes hold it to 3:1 on that fill too. */
+  tray: 'border-border-medium',
 };
 
 export type InputProps = React.InputHTMLAttributes<HTMLInputElement> & {

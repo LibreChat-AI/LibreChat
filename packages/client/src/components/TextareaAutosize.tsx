@@ -8,14 +8,7 @@ import {
 import ReactTextareaAutosize from 'react-textarea-autosize';
 import type { TextareaAutosizeProps } from 'react-textarea-autosize';
 import type { FocusOutline } from './Focus';
-import {
-  fieldBase,
-  fieldFlush,
-  fieldInvalid,
-  fieldTrayEdge,
-  fieldEmbedded,
-  FIELD_OWN_FOCUS,
-} from './Field';
+import { fieldBase, fieldFlush, fieldInvalid, fieldEmbedded, FIELD_OWN_FOCUS } from './Field';
 import { focusOutlineVariants } from './Focus';
 import { cn } from '~/utils';
 import './Field.css';
@@ -58,7 +51,9 @@ const AUTOSIZE_VARIANTS: Record<
   default: '',
   field: fieldBase,
   'field-filled': fieldFilled,
-  'field-tray': `${fieldBase} ${fieldTrayEdge}`,
+  /* The stock dark palette draws `border-control` in the tray's own secondary fill; `border-medium`
+   * stays visible there, and high contrast palettes hold it to 3:1 on that fill too. */
+  'field-tray': `${fieldBase} border-border-medium`,
   framed,
   filled,
   flush: `${FIELD_OWN_FOCUS} ${fieldFlush}`,
