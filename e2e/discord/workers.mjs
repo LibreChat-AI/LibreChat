@@ -68,12 +68,24 @@ export async function workers(socket) {
       assert.ok((await client.xlen('discord:{inbox}:wake')) > 0);
       const payload = await client.xrange('discord:{inbox}:wake', '-', '+');
       assert.deepEqual(payload[0][1], ['app', '101', 'event', '1']);
+      const ended = once(client, 'end');
+      client.disconnect();
+      await ended;
+      waiting.add('4');
+      writer.wake('101', '4');
+      await until(() => completed.length === 4);
+      await client.connect();
+      waiting.add('5');
+      writer.wake('101', '5');
+      await until(() => completed.length === 5);
+      assert.deepEqual(completed, ['1', '2', '3', '4', '5']);
     }
     return {
       transport: client ? 'redis-stream' : 'mongo-poll',
       completed: completed.length,
       sweeps,
       streamWakeMs,
+      redisReconnects: socket ? 1 : 0,
     };
   } finally {
     await reader.stop();
