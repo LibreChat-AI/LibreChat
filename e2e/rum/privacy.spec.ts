@@ -262,6 +262,20 @@ for (const mode of ['proxy', 'direct'] as const) {
           credential: true,
         },
         {
+          path: '/api/messages//',
+          query: `?%73earch=${secret}`,
+          method: 'GET',
+          responseBody: JSON.stringify({ messages: [{ text: secret }] }),
+          credential: true,
+        },
+        {
+          path: '/api/convos',
+          query: `?search=${secret}`,
+          method: 'GET',
+          responseBody: JSON.stringify({ conversations: [{ title: secret }] }),
+          credential: true,
+        },
+        {
           path: '/api/agents/chat',
           method: 'POST',
           requestBody: JSON.stringify({ text: 'normal-chat-request' }),
@@ -303,7 +317,7 @@ for (const mode of ['proxy', 'direct'] as const) {
           });
           const received: string[] = [];
           for (const scenario of scenarios) {
-            const url = `${base}${scenario.path}`;
+            const url = `${base}${scenario.path}${scenario.query ?? ''}`;
             const response = await fetch(url, {
               method: scenario.method,
               headers: { 'Content-Type': 'application/json' },

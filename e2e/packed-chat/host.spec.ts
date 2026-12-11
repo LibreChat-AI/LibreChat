@@ -804,6 +804,31 @@ test('runs the whole packed panel without host-owned chat orchestration', async 
   expect(finish.ok()).toBe(true);
   await expect(page.getByText('Reloaded final reply')).toBeVisible();
   await expect(page.getByRole('region', { name: 'Host card' })).toHaveText('Summary resource');
+  /* The host's body for lookup_records opens inside the stock card; the other call keeps the
+     package's parameters and output. */
+  await page
+    .getByRole('button', { name: /lookup_records/ })
+    .first()
+    .click();
+  await expect(page.getByRole('region', { name: 'Host tool body' })).toHaveText(
+    'Query {} · Results Records found',
+  );
+  await expect(page.getByRole('region', { name: 'Host tool body' })).toHaveCount(1);
+  if (process.env.TOOL_INFO_SCREENSHOT) {
+    /* The stock card's header and the host's body inside it. */
+    await page.waitForTimeout(600); // the card's expand transition
+    const head = await page
+      .getByRole('button', { name: /lookup_records/ })
+      .first()
+      .boundingBox();
+    const body = await page.getByRole('region', { name: 'Host tool body' }).boundingBox();
+    const top = Math.min(head!.y, body!.y) - 12;
+    const bottom = Math.max(head!.y + head!.height, body!.y + body!.height) + 12;
+    await page.screenshot({
+      path: process.env.TOOL_INFO_SCREENSHOT,
+      clip: { x: 0, y: Math.max(0, top), width: page.viewportSize()!.width, height: bottom - top },
+    });
+  }
   await expect(field).toHaveValue('');
   await page.getByRole('button', { name: 'Afficher 2 fichiers' }).click();
   const download = page.waitForEvent('download');
@@ -903,11 +928,12 @@ for (const pause of ['ask', 'approval']) {
   });
 }
 
-test('renders a deployment-prefixed Markdown image from the panel backend origin', async ({
-  page,
-}) => {
+test('renders protected local images and code charts with headers only', async ({ page }) => {
   const backend = 'https://backend.example/deployment';
   const image = `/deployment/api/files/code/download/${'s'.repeat(21)}/${'f'.repeat(21)}`;
+  const local = `/deployment/images/${'a'.repeat(24)}`;
+  const chart = `${local}/local%20chart.png`;
+  const attachment = `${local}/attachment.png`;
   await page.route(`${backend}/**`, (route) => {
     const path = new URL(route.request().url()).pathname;
     const headers = {
@@ -915,8 +941,15 @@ test('renders a deployment-prefixed Markdown image from the panel backend origin
       'access-control-allow-headers': 'authorization,x-tenant,x-librechat-generation-protocol',
     };
     if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
-    if (path === image) {
-      expect(route.request().headers().authorization).toBe('Bearer fixture-token');
+    if (path === image || path === chart || path === attachment) {
+      const request = route.request().headers();
+      if (
+        request.authorization !== 'Bearer fixture-token' ||
+        request['x-tenant'] !== 'fixture-tenant'
+      ) {
+        return route.fulfill({ status: 401, headers });
+      }
+      expect(request.cookie).toBeUndefined();
       return route.fulfill({
         headers,
         contentType: 'image/svg+xml',
@@ -940,7 +973,17 @@ test('renders a deployment-prefixed Markdown image from the panel backend origin
             conversationId: 'media-chat',
             messageId: 'media-reply',
             isCreatedByUser: false,
-            content: [{ type: 'text', text: `![Backend chart](${image})` }],
+            content: [
+              { type: 'text', text: `![Code chart](${image})\n\n![Local chart](${chart})` },
+            ],
+            files: [
+              {
+                file_id: 'local-image',
+                filename: 'attachment.png',
+                type: 'image/png',
+                filepath: attachment,
+              },
+            ],
           },
         ],
       });
@@ -953,7 +996,11 @@ test('renders a deployment-prefixed Markdown image from the panel backend origin
   await page.goto('/?theme=panel&crossOrigin');
   await page.getByRole('button', { name: 'Mount chat' }).click();
   await page.getByRole('button', { name: 'Media chat' }).click();
-  await expect(page.getByRole('img', { name: 'Backend chart' })).toHaveAttribute('src', /^blob:/);
+  for (const name of ['Code chart', 'Local chart', 'attachment.png']) {
+    const img = page.getByRole('img', { name, exact: true });
+    await expect(img).toHaveAttribute('src', /^blob:/);
+    await expect(img).toHaveJSProperty('naturalWidth', 20);
+  }
 });
 
 test('opens and retries an authenticated file preview without a host renderer', async ({

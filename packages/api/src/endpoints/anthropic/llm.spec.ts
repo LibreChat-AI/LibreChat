@@ -20,6 +20,13 @@ describe('getLLMConfig', () => {
     jest.clearAllMocks();
   });
 
+  it('keeps a structured-looking string as a literal API key', () => {
+    const key = JSON.stringify({ [AuthKeys.GOOGLE_SERVICE_KEY]: { project_id: 'project' } });
+    const result = getLLMConfig(key, { modelOptions: {} });
+    expect(result.llmConfig.apiKey).toBe(key);
+    expect(result.llmConfig.createClient).toBeUndefined();
+  });
+
   it('should create a basic configuration with default values', () => {
     const result = getLLMConfig('test-api-key', { modelOptions: {} });
 

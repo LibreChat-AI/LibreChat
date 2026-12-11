@@ -3,7 +3,7 @@ import { StrictMode, useState } from 'react';
 import { atom, createStore, Provider, useAtomValue } from 'jotai';
 import { createRoot } from 'react-dom/client';
 import { styled } from 'styled-components';
-import { ContentParts } from '@librechat/chat/components';
+import { ContentParts, extendPartRenderers } from '@librechat/chat/components';
 import { Markdown, LazyImportProvider } from '@librechat/chat/markdown';
 import en from '@librechat/chat/locales/en.json';
 import fr from '@librechat/chat/locales/fr.json';
@@ -19,8 +19,9 @@ import {
   useTheme,
 } from '@librechat/chat/host';
 
-import type { ThemeDefinition } from '@librechat/chat/host';
+import type { ChatPanelProps, ThemeDefinition } from '@librechat/chat/host';
 import type { MarkdownProps, LazyImport } from '@librechat/chat/markdown';
+import type { ReactElement } from 'react';
 import { Parity } from './parity';
 import { cycle } from './transport';
 import '@librechat/chat/standalone.css';
@@ -112,6 +113,18 @@ const backend = scenario
       headers: () => ({ Authorization: 'Bearer fixture-token', 'X-Tenant': 'fixture-tenant' }),
     })
   : undefined;
+/** The panel's slots: an App card, and a body of the host's own inside one tool's stock card. */
+const panelSlots: ChatPanelProps['slots'] = {
+  renderApp: ({ resource }) => <section aria-label="Host card">{resource.name}</section>,
+  renderers: extendPartRenderers({
+    toolInfo: {
+      lookup_records: ({ args, output }) => (
+        <section aria-label="Host tool body">{`Query ${args} · Results ${output ?? ''}`}</section>
+      ),
+    },
+  }),
+};
+
 const override: ThemeDefinition | undefined =
   scenario === 'override'
     ? {
@@ -143,6 +156,32 @@ function SessionHistory() {
       </button>
       <ChatHistory backend={backend} sessionKey={session} onSelect={() => undefined} />
     </>
+  );
+}
+
+/** What a `ChatRoot` scenario draws inside the scope. */
+function Scenario(): ReactElement {
+  if (scenario === 'session') return <SessionHistory />;
+  if (scenario === 'parity' && backend) return <Parity backend={backend} />;
+  if (scenario !== 'transcript' || !backend) return <Controls />;
+  return (
+    <ChatTranscript backend={backend} sessionKey="fixture-session" conversationId="fixture-parity">
+      {({ messages }) =>
+        messages.map((message, index) => (
+          <ContentParts
+            key={message.messageId}
+            messageId={message.messageId}
+            conversationId={message.conversationId}
+            content={message.content}
+            attachments={message.attachments}
+            isCreatedByUser={message.isCreatedByUser}
+            showThinking={false}
+            isLast={index === messages.length - 1}
+            isSubmitting={false}
+          />
+        ))
+      }
+    </ChatTranscript>
   );
 }
 
@@ -178,9 +217,7 @@ function App() {
             fixtureHoldTool: true,
             fixturePause: new URLSearchParams(location.search).get('pause'),
           })}
-          slots={{
-            renderApp: ({ resource }) => <section aria-label="Host card">{resource.name}</section>,
-          }}
+          slots={panelSlots}
         />
       )}
       {mounted && scenario !== 'panel' && (
@@ -190,35 +227,7 @@ function App() {
           sessionKey="fixture-session"
         >
           <LazyImportProvider value={lazy}>
-            {scenario === 'session' ? (
-              <SessionHistory />
-            ) : scenario === 'transcript' && backend ? (
-              <ChatTranscript
-                backend={backend}
-                sessionKey="fixture-session"
-                conversationId="fixture-parity"
-              >
-                {({ messages }) =>
-                  messages.map((message, index) => (
-                    <ContentParts
-                      key={message.messageId}
-                      messageId={message.messageId}
-                      conversationId={message.conversationId}
-                      content={message.content}
-                      attachments={message.attachments}
-                      isCreatedByUser={message.isCreatedByUser}
-                      showThinking={false}
-                      isLast={index === messages.length - 1}
-                      isSubmitting={false}
-                    />
-                  ))
-                }
-              </ChatTranscript>
-            ) : scenario === 'parity' && backend ? (
-              <Parity backend={backend} />
-            ) : (
-              <Controls />
-            )}
+            <Scenario />
           </LazyImportProvider>
         </ChatRoot>
       )}

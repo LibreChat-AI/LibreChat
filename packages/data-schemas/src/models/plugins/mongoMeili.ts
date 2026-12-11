@@ -1,7 +1,7 @@
 import _ from 'lodash';
 import { randomUUID } from 'crypto';
+import { parseTextParts } from 'librechat-data-provider';
 import { MeiliSearch, MeiliSearchTimeOutError } from 'meilisearch';
-import { Constants, decideDestinationWrite, parseTextParts } from 'librechat-data-provider';
 import type {
   CallbackWithoutResultAndOptionalError,
   QueryFilter,
@@ -14,6 +14,7 @@ import type {
 import type { SearchResponse, SearchParams, Index, MeiliSearchErrorInfo } from 'meilisearch';
 import type { IConversation, IMessage } from '~/types';
 import { buildRetentionVisibilityFilter, legacyPermanentExpirationFilter } from '~/utils/retention';
+import { allowsLegacyProjection, legacySearchWithheldFilter } from '~/common/legacySearch';
 import { runAfterTransaction } from '~/utils/postCommit';
 import { tenantStorage } from '~/config/tenantContext';
 import logger from '~/config/meiliLogger';
@@ -247,25 +248,6 @@ export const buildExcludedIndexedQuery = (
     ],
   };
 };
-
-const blockedReplies = [
-  Constants.ASSISTANT_OUTPUT_BLOCKED_FINISH_REASON,
-  Constants.ASSISTANT_OUTPUT_FAILED_FINISH_REASON,
-];
-
-function allowsLegacyProjection(row: Record<string, unknown>): boolean {
-  const prefix = blockedReplies.some((reason) => reason === row.finish_reason);
-  if (!prefix && row.privacyRevision == null) return true;
-  // Legacy search has no evidence for this destination. Display or persistence approval
-  // does not authorize indexing a prefix or a private text revision.
-  return decideDestinationWrite({
-    destination: 'search_index',
-    scope: 'owner',
-    source: prefix ? 'assistant_reply' : 'user_message',
-    payload: prefix ? 'approved_prefix' : 'canonical_text',
-    binding: { tenantId: '', scopeId: '', writeId: '' },
-  }).ok;
-}
 
 const isExcludedFromIndex = (doc: DocumentWithMeiliIndex, excludeFromIndexPath?: string): boolean =>
   excludeFromIndexPath != null && !_.isNil(_.get(doc, excludeFromIndexPath));
@@ -664,7 +646,13 @@ const createMeiliMongooseModel = ({
         const allowed: typeof documents = [];
         const withheld: string[] = [];
         for (const doc of documents) {
-          if (allowsLegacyProjection(doc)) allowed.push(doc);
+          if (
+            allowsLegacyProjection({
+              privacyRevision: doc.privacyRevision,
+              finish_reason: doc.finish_reason,
+            })
+          )
+            allowed.push(doc);
           else withheld.push(String(doc[primaryKey]));
         }
         if (withheld.length) {
@@ -1390,9 +1378,7 @@ export default function mongoMeili(schema: Schema, options: MongoMeiliOptions): 
   }
 
   const protectMessages = indexName === 'messages';
-  const withheldQuery = {
-    $or: [{ privacyRevision: { $ne: null } }, { finish_reason: { $in: blockedReplies } }],
-  };
+  const withheldQuery = legacySearchWithheldFilter();
   const indexable = () => {
     const query = buildIndexableQuery(schema, options.excludeFromIndexPath);
     return protectMessages ? { $and: [query, { $nor: [withheldQuery] }] } : query;

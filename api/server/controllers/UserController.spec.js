@@ -436,6 +436,33 @@ describe('getUserController', () => {
     jest.clearAllMocks();
   });
 
+  it('removes stored Azure avatar credentials only at the configured endpoint', async () => {
+    const previous = process.env.AZURE_STORAGE_ACCOUNT_NAME;
+    process.env.AZURE_STORAGE_ACCOUNT_NAME = 'example';
+    try {
+      const avatar = 'https://example.blob.core.windows.net/files/avatar.png?sv=secret&manual=true';
+      const user = { id: 'user-id', avatar };
+      await getUserController({ config: {}, user }, mockRes);
+      expect(mockRes.send).toHaveBeenCalledWith({
+        id: 'user-id',
+        avatar: 'https://example.blob.core.windows.net/files/avatar.png?manual=true',
+      });
+      expect(user.avatar).toBe(avatar);
+      mockRes.send.mockClear();
+      await getUserController(
+        { config: {}, user: { ...user, avatar: 'https://other.example/avatar.png?sv=keep' } },
+        mockRes,
+      );
+      expect(mockRes.send).toHaveBeenCalledWith({
+        id: 'user-id',
+        avatar: 'https://other.example/avatar.png?sv=keep',
+      });
+    } finally {
+      if (previous === undefined) delete process.env.AZURE_STORAGE_ACCOUNT_NAME;
+      else process.env.AZURE_STORAGE_ACCOUNT_NAME = previous;
+    }
+  });
+
   it('should only expose public user response fields from the request user', async () => {
     const createdAt = new Date('2026-01-01T00:00:00.000Z');
     const updatedAt = new Date('2026-01-02T00:00:00.000Z');

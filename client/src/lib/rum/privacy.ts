@@ -64,22 +64,45 @@ const CREDENTIAL_ROUTES = [
   /\/api\/agents\/[^/]+\/channels\/[^/]+\/?$/i,
 ];
 
+const SEARCH_BODY_ROUTE = /\/api\/(?:messages|convos)\/{0,2}$/i;
+
+function requestUrl(attributes: SpanAttributes): URL | undefined {
+  const value = attributes['http.url'];
+  if (typeof value !== 'string') return;
+  try {
+    return new URL(value, 'https://librechat.invalid');
+  } catch {
+    return;
+  }
+}
+
+function decodedPath(url: URL): string {
+  try {
+    return decodeURIComponent(url.pathname);
+  } catch {
+    return url.pathname;
+  }
+}
+
 /** Match the request URL, not the current page, so buffered auth calls stay protected. */
 export function isCredentialRequest(attributes: SpanAttributes): boolean {
-  const requestUrl = attributes['http.url'];
-  if (typeof requestUrl !== 'string') return false;
-  try {
-    let pathname = new URL(requestUrl, 'https://librechat.invalid').pathname;
-    try {
-      pathname = decodeURIComponent(pathname);
-    } catch {
-      // A malformed parameter must not hide an otherwise recognizable credential route.
-    }
-    // A deployment can mount LibreChat below a base path before these route segments.
-    return CREDENTIAL_ROUTES.some((route) => route.test(pathname));
-  } catch {
-    return false;
+  const url = requestUrl(attributes);
+  if (!url) return false;
+  const path = decodedPath(url);
+  return CREDENTIAL_ROUTES.some((route) => route.test(path));
+}
+
+/** Classify before URL sanitization removes the search key. */
+export function withholdNetworkBody(attributes: SpanAttributes): boolean {
+  const url = requestUrl(attributes);
+  if (!url) return false;
+  const path = decodedPath(url);
+  if (CREDENTIAL_ROUTES.some((route) => route.test(path))) return true;
+  if (!SEARCH_BODY_ROUTE.test(path)) return false;
+  for (const key of url.searchParams.keys()) {
+    if (key === 'search' || key.startsWith('search[')) return true;
   }
+  return false;
 }
 
 export function isReplayRouteAllowed(pathname: string): boolean {
@@ -221,7 +244,7 @@ export function sanitizeSpanAttributes(
   attributes: SpanAttributes,
   redactBody = false,
 ): SpanAttributes {
-  const removeBody = redactBody || isCredentialRequest(attributes);
+  const removeBody = redactBody || withholdNetworkBody(attributes);
   return Object.fromEntries(
     Object.entries(attributes)
       .filter(([key]) => {

@@ -133,6 +133,15 @@ describe('inferMimeType', () => {
     },
   );
 
+  it.each(['', 'text/vnd.typst', 'text/x-typst'])(
+    'should accept a .typ file the browser reports as "%s" as text/plain',
+    (browserType) => {
+      const inferred = inferMimeType('figure.typ', browserType);
+      expect(inferred).toBe('text/plain');
+      expect(baseFileConfig.checkType(inferred)).toBe(true);
+    },
+  );
+
   it('should return empty string for unknown extension with no browser type', () => {
     expect(inferMimeType('file.xyz', '')).toBe('');
   });

@@ -71,6 +71,30 @@ it('downloads only validated backend-relative code output routes with current he
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 
+it('requests owner-scoped images with host headers but does not follow redirects', async () => {
+  const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('image'));
+  const backend = createChatBackend({
+    baseUrl: 'https://example.test/deployment/',
+    headers: () => ({ Authorization: 'Bearer fixture', 'X-Tenant': 'fixture' }),
+  });
+  const owner = `/images/${'a'.repeat(24)}`;
+  const signal = new AbortController().signal;
+  await expect(backend.downloadImage?.(`${owner}/chart%20one.png`, signal)).resolves.toBeInstanceOf(
+    Blob,
+  );
+  expect(fetch).toHaveBeenCalledWith(
+    `https://example.test/deployment${owner}/chart%20one.png`,
+    expect.objectContaining({ signal, redirect: 'error' }),
+  );
+  const headers = new Headers(fetch.mock.calls[0][1]?.headers);
+  expect(headers.get('authorization')).toBe('Bearer fixture');
+  expect(headers.get('x-tenant')).toBe('fixture');
+  for (const path of [`//other.test${owner}/chart.png`, `${owner}/%2e%2e`, `${owner}/a%2Fb`]) {
+    await expect(backend.downloadImage?.(path)).rejects.toThrow('Invalid');
+  }
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
 it('retries a dropped start acknowledgement with one request identity per send', async () => {
   jest.useFakeTimers();
   try {

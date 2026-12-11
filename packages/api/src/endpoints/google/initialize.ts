@@ -14,6 +14,7 @@ import {
   mergeHeaders,
   resolveHeaders,
 } from '~/utils';
+import { resolveUserGoogleCredentials } from './auth';
 import { resolveEndpointRuntime } from '~/types';
 import { getGoogleTokenConfig } from './pricing';
 import { getGoogleConfig } from './llm';
@@ -68,7 +69,7 @@ export async function initializeGoogle(
   }
 
   const credentials: GoogleCredentials = useUserProvidedGoogleKey
-    ? (userKey as GoogleCredentials)
+    ? resolveUserGoogleCredentials(userKey)
     : {
         [AuthKeys.GOOGLE_SERVICE_KEY]: serviceKey,
         ...(!isVertexEndpoint && { [AuthKeys.GOOGLE_API_KEY]: GOOGLE_KEY }),

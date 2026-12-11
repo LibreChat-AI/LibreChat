@@ -3,6 +3,7 @@ import {
   CacheKeys,
   Constants,
   EToolResources,
+  isAgentToolResourceKey,
   PermissionBits,
   PrincipalType,
   ResourceType,
@@ -1324,11 +1325,13 @@ export function createAgentMethods(
     tool_resource,
     file_id,
     updatingUserId,
+    authorizedAgentObjectId,
   }: {
     agent_id: string;
     tool_resource: string;
     file_id: string;
     updatingUserId?: string;
+    authorizedAgentObjectId?: string;
   }) => Promise<IAgent>;
   getListAgentsByAccess: ({
     accessibleIds,
@@ -1834,11 +1837,11 @@ export function createAgentMethods(
         const grants =
           !options.preserveMCPAccess && suppliedGrants !== undefined
             ? suppliedGrants
-            : (currentAgent.mcpServerGrants ?? []).filter((grant) =>
-                mcpServerNames.includes(grant.name),
-              );
-        directUpdates.mcpServerGrants = grants;
-        updateData.mcpServerGrants = grants;
+            : currentAgent.mcpServerGrants?.filter((grant) => mcpServerNames.includes(grant.name));
+        if (grants !== undefined) {
+          directUpdates.mcpServerGrants = grants;
+          updateData.mcpServerGrants = grants;
+        }
       }
 
       let actionsHash: string | null = null;
@@ -2072,46 +2075,34 @@ export function createAgentMethods(
     tool_resource,
     file_id,
     updatingUserId,
+    authorizedAgentObjectId,
   }: {
     agent_id: string;
     tool_resource: string;
     file_id: string;
     updatingUserId?: string;
+    authorizedAgentObjectId?: string;
   }): Promise<IAgent> {
-    const Agent = mongoose.models.Agent as Model<IAgent>;
-    const searchParameter = { id: agent_id };
-    const agent = await getAgent(searchParameter);
-    if (!agent) {
+    if (typeof agent_id !== 'string' || !agent_id || !isAgentToolResourceKey(tool_resource)) {
+      throw new Error('Invalid agent resource link');
+    }
+    const current = await getAgent({ id: agent_id });
+    if (
+      !current ||
+      (authorizedAgentObjectId && current._id.toString() !== authorizedAgentObjectId)
+    ) {
       throw new Error('Agent not found for adding resource file');
     }
     const fileIdsPath = `tool_resources.${tool_resource}.file_ids`;
-    await Agent.updateOne(
-      {
-        id: agent_id,
-        [`${fileIdsPath}`]: { $exists: false },
-      },
-      {
-        $set: {
-          [`${fileIdsPath}`]: [],
-        },
-      },
+    const agent = await updateAgent(
+      { id: agent_id, _id: current._id },
+      { $addToSet: { tools: tool_resource, [fileIdsPath]: file_id } },
+      { updatingUserId },
     );
-
-    const updateDataObj: Record<string, unknown> = {
-      $addToSet: {
-        tools: tool_resource,
-        [fileIdsPath]: file_id,
-      },
-    };
-
-    const updatedAgent = await updateAgent(searchParameter, updateDataObj, {
-      updatingUserId,
-    });
-    if (updatedAgent) {
-      return updatedAgent;
-    } else {
+    if (!agent) {
       throw new Error('Agent not found for adding resource file');
     }
+    return agent;
   }
 
   /**
@@ -3373,11 +3364,16 @@ export function createAgentMethods(
           ? (revertToVersion.mcpServerNames as string[])
           : (agent.mcpServerNames ?? []),
       );
-    revertToVersion.mcpServerGrants =
+    const grants =
       options.mcpServerGrants ??
-      (agent.mcpServerGrants ?? []).filter((grant) =>
+      agent.mcpServerGrants?.filter((grant) =>
         (revertToVersion.mcpServerNames as string[]).includes(grant.name),
       );
+    if (grants === undefined) {
+      delete revertToVersion.mcpServerGrants;
+    } else {
+      revertToVersion.mcpServerGrants = grants;
+    }
 
     const unsetOnRestore: Record<string, 1> = {};
     for (const field of [

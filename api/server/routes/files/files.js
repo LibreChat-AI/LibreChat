@@ -13,6 +13,7 @@ const {
   checkTrashedCodeOutput,
   sendFileList,
   sendFileCatalog,
+  sanitizeAzureFiles,
   refreshS3FileUrls,
   handleFilesUsageRequest,
   buildDeleteFilesResponse,
@@ -38,7 +39,7 @@ const {
   FileSources,
   ResourceType,
   EModelEndpoint,
-  EToolResources,
+  isAgentToolResourceKey,
   PermissionBits,
   hasActivePiiPatterns,
   mergeFileConfig,
@@ -80,17 +81,6 @@ router.post('/trash', trash.trash);
 router.post('/trash/actions/restore', trash.restore);
 router.post('/trash/:fileId', trash.trash);
 router.post('/trash/:fileId/restore', trash.restore);
-const AGENT_TOOL_RESOURCE_KEYS = new Set([
-  EToolResources.execute_code,
-  EToolResources.file_search,
-  EToolResources.image_edit,
-  EToolResources.context,
-  EToolResources.ocr,
-]);
-
-const isAgentToolResourceKey = (toolResource) =>
-  typeof toolResource === 'string' && AGENT_TOOL_RESOURCE_KEYS.has(toolResource);
-
 /** Register the list endpoint as a thin adapter around the shared file-list policy. */
 router.get('/', (req, res) =>
   sendFileList(req, res, {
@@ -154,7 +144,7 @@ router.get('/agent/:agent_id', async (req, res) => {
       text: 0,
     });
 
-    res.status(200).json(files);
+    res.status(200).json(sanitizeAzureFiles(files));
   } catch (error) {
     logger.error('[/files/agent/:agent_id] Error fetching agent files:', error);
     res.status(500).json({ error: 'Failed to fetch agent files' });

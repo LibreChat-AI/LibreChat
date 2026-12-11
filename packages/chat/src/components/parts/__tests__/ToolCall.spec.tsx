@@ -6,6 +6,7 @@ import { useLocalize } from '@librechat/client';
 import { Tools, Constants } from 'librechat-data-provider';
 import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
 import type { ToolCallChrome } from '../../../react/host';
+import type { ToolInfoProps } from '../../partTypes';
 import {
   LoneGroupContext,
   SoleToolContext,
@@ -1002,5 +1003,75 @@ describe('generated single-tool label', () => {
       </Host>,
     );
     expect(screen.getByTestId('tool-call-info')).toBeInTheDocument();
+  });
+});
+
+describe('a host body for the expanded card', () => {
+  it('draws the host body in place of the parameters and output, with the same call', () => {
+    const info = ({ name, args, output }: ToolInfoProps) => (
+      <div data-testid="host-body">{`${name}|${args}|${output}`}</div>
+    );
+    render(
+      <Host autoExpand>
+        <ToolCall
+          name="run_select_query"
+          args={{ query: 'SELECT 1' }}
+          output="[1]"
+          initialProgress={1}
+          isSubmitting={false}
+          info={info}
+        />
+      </Host>,
+    );
+    expect(screen.getByTestId('host-body')).toHaveTextContent(
+      'run_select_query|{ "query": "SELECT 1" }|[1]',
+    );
+    expect(screen.queryByTestId('tool-call-info')).not.toBeInTheDocument();
+    expect(screen.getByTestId('progress-text')).toHaveTextContent('Ran run_select_query');
+  });
+
+  it('mounts a stateful host body on its own, so opening and closing the card keeps working', () => {
+    function Tabs({ output }: ToolInfoProps) {
+      const [tab, setTab] = React.useState('query');
+      return (
+        <button type="button" onClick={() => setTab('results')}>
+          {tab === 'query' ? 'Query tab' : `Results ${output}`}
+        </button>
+      );
+    }
+    render(
+      <Host>
+        <ToolCall
+          name="run_select_query"
+          args='{"query":"SELECT 1"}'
+          output="[1]"
+          initialProgress={1}
+          isSubmitting={false}
+          info={Tabs}
+        />
+      </Host>,
+    );
+    expect(screen.queryByText('Query tab')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('progress-text'));
+    fireEvent.click(screen.getByRole('button', { name: 'Query tab' }));
+    expect(screen.getByRole('button', { name: 'Results [1]' })).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('progress-text'));
+    fireEvent.click(screen.getByTestId('progress-text'));
+    expect(screen.getByRole('button', { name: /Query tab|Results \[1\]/ })).toBeInTheDocument();
+  });
+
+  it('keeps the package body when the host gives none', () => {
+    render(
+      <Host autoExpand>
+        <ToolCall
+          name="run_select_query"
+          args='{"query":"SELECT 1"}'
+          output="[1]"
+          initialProgress={1}
+          isSubmitting={false}
+        />
+      </Host>,
+    );
+    expect(screen.getByTestId('tool-call-info')).toHaveTextContent('SELECT 1');
   });
 });
