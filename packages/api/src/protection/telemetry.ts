@@ -52,7 +52,8 @@ function requestPath(url?: string): string {
 /** Express accepts decoded search keys; classify before authentication or query inspection. */
 export function isSearchTelemetryCandidate(method?: string, url?: string): boolean {
   if ((method !== 'GET' && method !== 'HEAD') || url == null) return false;
-  if (!/^\/api\/(?:messages|convos)\/?$/i.test(requestPath(url))) return false;
+  // The mount consumes one slash; the root route accepts one optional trailing slash.
+  if (!/^\/api\/(?:messages|convos)\/{0,2}$/i.test(requestPath(url))) return false;
   const query = url.indexOf('?');
   if (query < 0) return false;
   for (const key of new URLSearchParams(url.slice(query + 1)).keys()) {

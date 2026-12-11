@@ -280,6 +280,8 @@ describe('telemetry SDK lifecycle', () => {
     ['GET', '/api/agents/chat/status/id', true],
     ['GET', '/api/agents/chat/active', false],
     ['GET', '/api/messages?search=test', true],
+    ['GET', '/api/messages//?search=test', true],
+    ['HEAD', '/api/convos//?%73earch=test', true],
     ['HEAD', 'http://example.test/API/CONVOS/?%73earch=test', true],
     ['GET', '/api/messages?search%5B0%5D=test', true],
     ['GET', '/api/messages?conversationId=ordinary', false],
