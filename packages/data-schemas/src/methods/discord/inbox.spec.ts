@@ -9,6 +9,7 @@ import { tenantStorage } from '~/config/tenantContext';
 import { createDiscordEffectStorage } from './effects';
 import { createDiscordInboxStorage } from './inbox';
 import logger from '~/config/winston';
+import * as clock from './clock';
 
 describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (topology) => {
   const db = new mongoose.Mongoose();
@@ -218,23 +219,53 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
   });
 
   it('releases pending capacity on settlement while keeping the minute charge', async () => {
+    const now = new Date((Math.floor(Date.now() / 60_000) + 1) * 60_000);
+    const sample = jest.spyOn(clock, 'readServerTime').mockResolvedValue(now);
+    try {
+      const item = { ...make(now), applicationId: '6071' };
+      const limits = {
+        maxPendingPerActor: 1,
+        admissionsPerMinute: { application: 2, actor: 2, channel: 2 },
+      };
+      const store = createDiscordInboxStorage(db, routingKey, async () => limits);
+      const submit = (eventId: string) => scope(() => store.submit({ ...item, eventId }, now));
+      await expect(submit('11')).resolves.toEqual({ ok: true, duplicate: false });
+      await expect(submit('11')).resolves.toEqual({ ok: true, duplicate: true });
+      const rotated = createDiscordInboxStorage(
+        db,
+        [randomBytes(32), routingKey],
+        async () => limits,
+      );
+      await expect(scope(() => rotated.submit({ ...item, eventId: '12' }, now))).resolves.toEqual({
+        ok: false,
+        code: 'capacity',
+      });
+      await expect(submit('12')).resolves.toEqual({ ok: false, code: 'capacity' });
+      const effects = createDiscordEffectStorage(db);
+      const claim = await scope(() => effects.claim(item.applicationId));
+      expect(claim).toBeTruthy();
+      await scope(() => effects.discard(claim!));
+      await expect(submit('12')).resolves.toEqual({ ok: true, duplicate: false });
+      await expect(submit('13')).resolves.toEqual({ ok: false, code: 'rate_limited' });
+    } finally {
+      sample.mockRestore();
+    }
+  });
+
+  it('allows only one quota mode to admit simultaneous writers', async () => {
     const now = new Date();
-    const item = { ...make(now), applicationId: '6071' };
-    const limits = {
-      maxPendingPerActor: 1,
+    const item = { ...make(now), applicationId: '6072' };
+    const limits = { maxPendingPerApplication: 1 };
+    const slots = createDiscordInboxStorage(db, routingKey, async () => limits);
+    const buckets = createDiscordInboxStorage(db, routingKey, async () => ({
+      ...limits,
       admissionsPerMinute: { application: 2, actor: 2, channel: 2 },
-    };
-    const store = createDiscordInboxStorage(db, routingKey, async () => limits);
-    const submit = (eventId: string) => scope(() => store.submit({ ...item, eventId }, now));
-    await expect(submit('11')).resolves.toEqual({ ok: true, duplicate: false });
-    await expect(submit('11')).resolves.toEqual({ ok: true, duplicate: true });
-    await expect(submit('12')).resolves.toEqual({ ok: false, code: 'capacity' });
-    const effects = createDiscordEffectStorage(db);
-    const claim = await scope(() => effects.claim(item.applicationId));
-    expect(claim).toBeTruthy();
-    await scope(() => effects.discard(claim!));
-    await expect(submit('12')).resolves.toEqual({ ok: true, duplicate: false });
-    await expect(submit('13')).resolves.toEqual({ ok: false, code: 'rate_limited' });
+    }));
+    const outcomes = await scope(() =>
+      Promise.all([slots.submit(item, now), buckets.submit({ ...item, eventId: '22' }, now)]),
+    );
+    expect(outcomes).toContainEqual({ ok: true, duplicate: false });
+    expect(outcomes).toContainEqual({ ok: false, code: 'busy' });
   });
 
   it('isolates actor and channel limits and respects a live capacity reduction', async () => {

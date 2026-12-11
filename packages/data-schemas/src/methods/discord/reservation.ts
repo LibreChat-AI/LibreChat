@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DiscordChannelConfig } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
-import type { DiscordBucketStore, DiscordQuota } from './buckets';
+import type { createDiscordBuckets, DiscordBucketStore, DiscordQuota } from './buckets';
 import type { DiscordOccurrence } from '~/models/discord/inbox';
 import { readServerTime } from './clock';
 
@@ -19,6 +19,7 @@ interface Reservations {
     policy: Policy,
     perMinute: NonNullable<Policy['admissionsPerMinute']>,
     now: Date,
+    identities: { actor: string; channel: string }[],
   ) => Promise<Result>;
 }
 type Row = Pick<
@@ -30,7 +31,7 @@ type Policy = DiscordChannelConfig['inbox'];
 export function createDiscordReservations(
   db: typeof import('mongoose'),
   model: Model<DiscordOccurrence>,
-  counters: DiscordBucketStore,
+  counters: ReturnType<typeof createDiscordBuckets>,
   rateStore: DiscordBucketStore = counters,
 ): Reservations {
   async function release(row: Row) {
@@ -99,29 +100,30 @@ export function createDiscordReservations(
       policy: Policy,
       perMinute: NonNullable<Policy['admissionsPerMinute']>,
       now: Date,
+      identities: { actor: string; channel: string }[],
     ): Promise<'accepted' | 'capacity' | 'rate_limited' | 'busy'> {
       const partition = { tenantId: row.tenantId ?? null, applicationId: row.applicationId };
       const key = JSON.stringify([partition.tenantId, partition.applicationId]);
       const minute = Math.floor(+now / 60_000);
       const reset = new Date((minute + 1) * 60_000);
       const attempt = randomUUID();
-      const names = [key, key + '/actor/' + row.actorKey, key + '/channel/' + row.channelKey];
-      const limits = [
-        policy.maxPendingPerApplication,
-        policy.maxPendingPerActor,
-        policy.maxPendingPerChannel,
-      ];
-      const budgets = [perMinute.application, perMinute.actor, perMinute.channel];
+      const scopes = new Map<string, [number, number]>([
+        [key, [policy.maxPendingPerApplication, perMinute.application]],
+      ]);
+      for (const { actor, channel } of identities) {
+        scopes.set(key + '/actor/' + actor, [policy.maxPendingPerActor, perMinute.actor]);
+        scopes.set(key + '/channel/' + channel, [policy.maxPendingPerChannel, perMinute.channel]);
+      }
       const deadline = new Date(Math.min(+row.expiresAt, +now + policy.leaseMs, +reset));
-      const pending = names.map((id, i) => ({
+      const pending = Array.from(scopes, ([id, [limit]]) => ({
         id,
-        limit: limits[i],
+        limit,
         expires: row.expiresAt,
         deadline,
       }));
-      const rates = names.map((id, i) => ({
+      const rates = Array.from(scopes, ([id, [, limit]]) => ({
         id: id + '/minute/' + minute,
-        limit: budgets[i],
+        limit,
         expires: reset,
         deadline,
       }));
@@ -144,6 +146,7 @@ export function createDiscordReservations(
           if (await store.reserve(bucket, attempt)) continue;
           if (!recovered) {
             recovered = true;
+            if (!(await counters.canRecover(partition.applicationId, now))) return false;
             await recover(partition, await readServerTime(db));
             if (await store.reserve(bucket, attempt)) continue;
           }
