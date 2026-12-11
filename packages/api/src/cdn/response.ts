@@ -6,6 +6,9 @@ type File = Partial<Pick<TFile, 'source' | 'filepath'>>;
 type Agent = { avatar?: { source?: string; filepath?: string } | null };
 type User = { avatar?: unknown };
 
+const isFile = (value: unknown): value is File =>
+  value !== null && typeof value === 'object' && !Array.isArray(value);
+
 export function sanitizeAzureUser<T extends object>(user: T, endpoint: string | undefined): T {
   if (!('avatar' in user)) return user;
   const avatar = user.avatar;
@@ -92,18 +95,22 @@ export function sanitizeAzureMessages<
         part.files.some((file) => typeof file?.filepath === 'string'),
     );
     if (
-      !message.files?.some((file) => 'source' in file && file.source === FileSources.azure_blob) &&
+      !message.files?.some((file) => isFile(file) && file.source === FileSources.azure_blob) &&
       !message.attachments?.some(
-        (file) => 'source' in file && file.source === FileSources.azure_blob,
+        (file) => isFile(file) && file.source === FileSources.azure_blob,
       ) &&
       !embedded
     )
       return message;
     return {
       ...message,
-      ...(message.files && { files: message.files.map((file) => sanitizeAzureFile(file)) }),
+      ...(message.files && {
+        files: message.files.map((file) => (isFile(file) ? sanitizeAzureFile(file) : file)),
+      }),
       ...(message.attachments && {
-        attachments: message.attachments.map((file) => sanitizeAzureFile(file)),
+        attachments: message.attachments.map((file) =>
+          isFile(file) ? sanitizeAzureFile(file) : file,
+        ),
       }),
       ...(parts && {
         content: parts.map((part) => {
@@ -117,7 +124,7 @@ export function sanitizeAzureMessages<
           return {
             ...part,
             files: part.files.map((file) => {
-              if (!file || typeof file.filepath !== 'string') return file;
+              if (!isFile(file) || typeof file.filepath !== 'string') return file;
               return sanitizeAzureFile(file, endpoint);
             }),
           };

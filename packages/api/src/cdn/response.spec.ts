@@ -59,3 +59,21 @@ test('cleans only Azure-sourced files, agents and message attachments', () => {
     `${base}/images/owner/avatar.png`,
   );
 });
+
+test('keeps null and primitive stored files and attachments without breaking Azure filtering', () => {
+  const clean = `${base}/images/owner/avatar.png`;
+  const entry = { source: FileSources.azure_blob, filepath: signed };
+  const history = [{ files: [null, 'text', 0, entry], attachments: [null, 'text', 0, entry] }];
+  const [message] = sanitizeAzureMessages(history as never);
+  expect(message.files).toEqual([null, 'text', 0, { ...entry, filepath: clean }]);
+  expect(message.attachments).toEqual([null, 'text', 0, { ...entry, filepath: clean }]);
+  expect(history[0].files[3]).toBe(entry);
+  expect(
+    sanitizeAzureMessages([
+      { files: [null, 'text', 0], attachments: [null, 'text', 0] },
+    ] as never)[0],
+  ).toEqual({
+    files: [null, 'text', 0],
+    attachments: [null, 'text', 0],
+  });
+});
