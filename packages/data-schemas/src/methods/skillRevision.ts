@@ -101,16 +101,10 @@ export interface SkillRevisionMethods {
   claimSkillSuggestion: (params: {
     skillId: string;
     suggestionId: string;
-    /** Who approves it, stored with the claim so a commit that recovery makes credits them. */
-    approverId: string;
-    /**
-     * Retention of the revision the approval would record, set with the claim, so a row that
-     * recovery commits before the approval's own commit keeps it too.
-     */
-    expiresAt?: Date;
   }) => Promise<(SkillSuggestionRecord & { claim: Date }) | null>;
   /**
-   * Ends a claim that did not commit: back to the queue, or deleted when `discard` is set. Only
+   * Ends a claim: back to the queue, or deleted when `discard` is set (an approval that wrote the
+   * skill deletes it, since its revision is recorded on its own row). Only
    * the holder of `claim` can end it, so an approval that outlived its lease cannot touch a
    * later one's claim.
    */
@@ -120,21 +114,6 @@ export interface SkillRevisionMethods {
     claim: Date;
     discard: boolean;
   }) => Promise<void>;
-  /**
-   * Turns a claimed suggestion into the committed record of the version its write produced,
-   * credited to the approver. `false` when the claim is gone or the version already has a
-   * committed row.
-   */
-  commitSkillSuggestion: (params: {
-    skillId: string;
-    suggestionId: string;
-    /** The claim this approval holds. */
-    claim: Date;
-    toVersion: number;
-    userId: string;
-    /** Retention of the revision the approval records, counted from now. */
-    expiresAt: Date;
-  }) => Promise<boolean>;
   /** Dismisses a suggestion. `false` when there is none. */
   deleteSkillSuggestion: (params: { skillId: string; suggestionId: string }) => Promise<boolean>;
   /** Inserts the pre-image of a write about to run. Pending rows are invisible to every read. */
@@ -154,8 +133,8 @@ export interface SkillRevisionMethods {
   /**
    * Commits the row of a write that landed but whose commit never ran (a crash, or a failed
    * commit). `attemptId` must come from the skill's `revisionAttempt`, which the write itself set,
-   * so the row's write is known to have produced `fromVersion + 1`. A pending row or a claimed
-   * suggestion is committed; anything else is left alone. `true` when a row was recovered.
+   * so the row's write is known to have produced `fromVersion + 1`. Only a pending row is committed;
+   * anything else is left alone. `true` when a row was recovered.
    */
   recoverSkillRevision: (params: { skillId: string; attemptId: string }) => Promise<boolean>;
   /** Drops a pending row whose write did not happen. A committed row is never touched. */
@@ -389,15 +368,8 @@ export function createSkillRevisionMethods(
   async function claimSkillSuggestion(params: {
     skillId: string;
     suggestionId: string;
-    /** Who approves it, so a recovered commit credits them too. */
-    approverId: string;
-    expiresAt?: Date;
   }): Promise<(SkillSuggestionRecord & { claim: Date }) | null> {
-    if (
-      !isValidObjectIdString(params.skillId) ||
-      !isValidObjectIdString(params.suggestionId) ||
-      !isValidObjectIdString(params.approverId)
-    ) {
+    if (!isValidObjectIdString(params.skillId) || !isValidObjectIdString(params.suggestionId)) {
       return null;
     }
     const claim = new Date();
@@ -412,8 +384,6 @@ export function createSkillRevisionMethods(
           $set: {
             status: 'applying',
             claimedAt: claim,
-            approvedBy: new ObjectId(params.approverId),
-            ...(params.expiresAt != null && { expiresAt: params.expiresAt }),
           },
         },
         { returnDocument: 'after' },
@@ -442,80 +412,7 @@ export function createSkillRevisionMethods(
       await model().deleteOne(filter);
       return;
     }
-    await model().updateOne(filter, { $set: { status: 'suggested' }, $unset: { approvedBy: '' } });
-  }
-
-  async function commitSkillSuggestion(params: {
-    skillId: string;
-    suggestionId: string;
-    claim: Date;
-    toVersion: number;
-    userId: string;
-    expiresAt: Date;
-  }): Promise<boolean> {
-    if (!isValidObjectIdString(params.skillId) || !isValidObjectIdString(params.suggestionId)) {
-      return false;
-    }
-    const approver = new ObjectId(params.userId);
-    const claimed: QueryFilter<ISkillRevisionDocument> = {
-      _id: new ObjectId(params.suggestionId),
-      skillId: new ObjectId(params.skillId),
-      status: 'applying',
-      claimedAt: params.claim,
-    };
-    const set: Partial<ISkillRevision> = {
-      status: 'committed',
-      toVersion: params.toVersion,
-      userId: approver,
-      expiresAt: params.expiresAt,
-    };
-    try {
-      /** The edit came from its editor's conversation. Once someone else approves it, the row is
-       *  credited to them, so the editor's conversation ids go, or History would show them as the
-       *  approver's own. Each step matches the approver the claim stored, so an erasure that
-       *  cleared it in between is kept: the row then commits credited to no one. */
-      const same = await model().updateOne(
-        { ...claimed, approvedBy: approver, userId: approver },
-        { $set: set, $unset: { proposed: '', claimedAt: '', approvedBy: '' } },
-      );
-      if (same.modifiedCount === 1) {
-        return true;
-      }
-      const other = await model().updateOne(
-        { ...claimed, approvedBy: approver },
-        {
-          $set: set,
-          $unset: {
-            proposed: '',
-            claimedAt: '',
-            approvedBy: '',
-            conversationId: '',
-            messageId: '',
-          },
-        },
-      );
-      if (other.modifiedCount === 1) {
-        return true;
-      }
-      const { userId: _erased, ...anonymous } = set;
-      const erased = await model().updateOne(
-        { ...claimed, approvedBy: null },
-        {
-          $set: anonymous,
-          $unset: {
-            proposed: '',
-            claimedAt: '',
-            userId: '',
-            conversationId: '',
-            messageId: '',
-          },
-        },
-      );
-      return erased.modifiedCount === 1;
-    } catch (error) {
-      if (isDuplicateKeyError(error)) return false;
-      throw error;
-    }
+    await model().updateOne(filter, { $set: { status: 'suggested' } });
   }
 
   async function deleteSkillSuggestion(params: {
@@ -562,43 +459,17 @@ export function createSkillRevisionMethods(
       .findOne({
         skillId,
         attemptId: params.attemptId,
-        status: { $in: ['pending', 'applying'] },
+        status: 'pending',
       })
-      .select('_id status fromVersion claimedAt userId approvedBy')
+      .select('_id fromVersion')
       .lean();
     if (row == null) {
       return false;
     }
-    /** A claimed suggestion is credited to its approver, as its commit would have done, and
-     *  loses the editor's conversation when that is someone else. */
-    const approver = row.approvedBy;
-    const other = approver != null && row.userId?.toString() !== approver.toString();
     try {
-      /** Matched on the claim, approver and editor as read, so an erasure, release or new claim
-       *  in between leaves the row for the next recovery instead of committing stale identities. */
       const result = await model().updateOne(
-        {
-          _id: row._id,
-          skillId,
-          status: row.status,
-          fromVersion: row.fromVersion,
-          claimedAt: row.claimedAt ?? null,
-          approvedBy: row.approvedBy ?? null,
-          userId: row.userId ?? null,
-        },
-        {
-          $set: {
-            status: 'committed',
-            toVersion: row.fromVersion + 1,
-            ...(approver != null && { userId: approver }),
-          },
-          $unset: {
-            proposed: '',
-            claimedAt: '',
-            approvedBy: '',
-            ...(other && { conversationId: '', messageId: '' }),
-          },
-        },
+        { _id: row._id, skillId, status: 'pending', fromVersion: row.fromVersion },
+        { $set: { status: 'committed', toVersion: row.fromVersion + 1 } },
       );
       return result.modifiedCount === 1;
     } catch (error) {
@@ -719,16 +590,11 @@ export function createSkillRevisionMethods(
 
   async function scrubSkillRevisionUser(userId: string): Promise<number> {
     if (!isValidObjectIdString(userId)) return 0;
-    const id = new ObjectId(userId);
-    /** An approval in flight names its approver too. Its row loses every identity in one update,
-     *  first, so a commit racing this sees no approver and credits no one rather than restoring the
-     *  approver or falling back to the editor and their conversation. */
-    const approving = await model().updateMany(
-      { approvedBy: id },
-      { $unset: { approvedBy: '', userId: '', conversationId: '', messageId: '' } },
+    const result = await model().updateMany(
+      { userId: new ObjectId(userId) },
+      { $unset: { userId: '' } },
     );
-    const own = await model().updateMany({ userId: id }, { $unset: { userId: '' } });
-    return own.modifiedCount + approving.modifiedCount;
+    return result.modifiedCount;
   }
 
   return {
@@ -737,7 +603,6 @@ export function createSkillRevisionMethods(
     getSkillSuggestion,
     claimSkillSuggestion,
     releaseSkillSuggestion,
-    commitSkillSuggestion,
     deleteSkillSuggestion,
     createPendingSkillRevision,
     commitSkillRevision,

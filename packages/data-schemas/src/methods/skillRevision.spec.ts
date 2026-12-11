@@ -264,7 +264,7 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
       });
     });
 
-    it("keeps the agent's title through the approval that commits it, and none for a row without", async () => {
+    it("keeps the agent's title cut to the stored limit, and none for a row without", async () => {
       const skillId = newSkillId();
       const titled = await suggest(skillId, {
         title: `Emoji only on section titles${'!'.repeat(100)}`,
@@ -276,86 +276,6 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
       expect(title?.startsWith('Emoji only on section titles')).toBe(true);
       expect(title).toHaveLength(80);
       expect(list.find((row) => row.id === plain.id)).not.toHaveProperty('title');
-
-      const claimed = await methods.claimSkillSuggestion({
-        skillId,
-        suggestionId: titled.id,
-        approverId: author,
-      });
-      await methods.commitSkillSuggestion({
-        skillId,
-        suggestionId: titled.id,
-        claim: claimed!.claim,
-        toVersion: 2,
-        userId: author,
-        expiresAt: new Date(Date.now() + 86_400_000),
-      });
-      expect((await methods.listSkillRevisions({ skillId }))[0]).toMatchObject({ title });
-    });
-
-    it("credits the approver and drops a collaborator's conversation when recovery commits the claim", async () => {
-      const skillId = newSkillId();
-      const { id } = await suggest(skillId, { conversationId: 'convo-1', messageId: 'msg-1' });
-      const claimed = await methods.claimSkillSuggestion({
-        skillId,
-        suggestionId: id,
-        approverId: author,
-      });
-      const row = await db.connection
-        .collection('skillrevisions')
-        .findOne({ _id: new Types.ObjectId(id) });
-
-      /** The skill write landed, then the approval died before its commit ran. */
-      expect(claimed).not.toBeNull();
-      expect(await methods.recoverSkillRevision({ skillId, attemptId: row!.attemptId })).toBe(true);
-
-      const [revision] = await methods.listSkillRevisions({ skillId });
-      expect(revision).toMatchObject({ id, userId: author });
-      expect(revision).not.toHaveProperty('conversationId');
-      expect(revision).not.toHaveProperty('messageId');
-    });
-
-    it('forgets an erased approver held on a claim, so recovery cannot restore them', async () => {
-      const skillId = newSkillId();
-      const { id } = await suggest(skillId, { conversationId: 'convo-1' });
-      await methods.claimSkillSuggestion({ skillId, suggestionId: id, approverId: author });
-      const row = await db.connection
-        .collection('skillrevisions')
-        .findOne({ _id: new Types.ObjectId(id) });
-
-      await methods.scrubSkillRevisionUser(author);
-      await methods.recoverSkillRevision({ skillId, attemptId: row!.attemptId });
-
-      const [revision] = await methods.listSkillRevisions({ skillId });
-      expect(revision).not.toHaveProperty('userId');
-      expect(revision).not.toHaveProperty('conversationId');
-    });
-
-    it('keeps an approver erased mid-approval out of the commit', async () => {
-      const skillId = newSkillId();
-      const { id } = await suggest(skillId, { conversationId: 'convo-1' });
-      const claimed = await methods.claimSkillSuggestion({
-        skillId,
-        suggestionId: id,
-        approverId: author,
-      });
-
-      await methods.scrubSkillRevisionUser(author);
-      expect(
-        await methods.commitSkillSuggestion({
-          skillId,
-          suggestionId: id,
-          claim: claimed!.claim,
-          toVersion: 2,
-          userId: author,
-          expiresAt: new Date(Date.now() + 86_400_000),
-        }),
-      ).toBe(true);
-
-      const [revision] = await methods.listSkillRevisions({ skillId });
-      expect(revision).toMatchObject({ id, toVersion: 2 });
-      expect(revision).not.toHaveProperty('userId');
-      expect(revision).not.toHaveProperty('conversationId');
     });
 
     it('refuses a suggestion beyond the cap and keeps the queued ones', async () => {
@@ -396,12 +316,12 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
     it('counts an abandoned claim toward the cap and keeps a live one', async () => {
       const skillId = newSkillId();
       const [a, b, c] = [await suggest(skillId), await suggest(skillId), await suggest(skillId)];
-      await methods.claimSkillSuggestion({ skillId, suggestionId: a.id, approverId: author });
+      await methods.claimSkillSuggestion({ skillId, suggestionId: a.id });
       await db.models.SkillRevision.updateOne(
         { _id: new Types.ObjectId(a.id) },
         { $set: { claimedAt: new Date(Date.now() - 11 * 60 * 1000) } },
       );
-      await methods.claimSkillSuggestion({ skillId, suggestionId: b.id, approverId: author });
+      await methods.claimSkillSuggestion({ skillId, suggestionId: b.id });
       /** The abandoned claim and the queued one fill a cap of two; the live claim does not count. */
       expect(await store(skillId, { maxPerSkill: 2 })).toEqual({ full: true });
 
@@ -413,11 +333,7 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
     it('reopens a claim an approval left behind once its lease passes', async () => {
       const skillId = newSkillId();
       const a = await suggest(skillId);
-      const first = await methods.claimSkillSuggestion({
-        skillId,
-        suggestionId: a.id,
-        approverId: author,
-      });
+      const first = await methods.claimSkillSuggestion({ skillId, suggestionId: a.id });
       expect(first).not.toBeNull();
       expect(await methods.listSkillSuggestions({ skillId })).toEqual([]);
 
@@ -427,11 +343,7 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
       );
 
       expect(await methods.listSkillSuggestions({ skillId })).toHaveLength(1);
-      const second = await methods.claimSkillSuggestion({
-        skillId,
-        suggestionId: a.id,
-        approverId: author,
-      });
+      const second = await methods.claimSkillSuggestion({ skillId, suggestionId: a.id });
       expect(second).not.toBeNull();
 
       /* The first approval, still running past its lease, cannot end the second one's claim. */
@@ -444,71 +356,37 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
       expect(await count({ _id: new Types.ObjectId(a.id), status: 'applying' })).toBe(1);
     });
 
-    it('commits a claimed suggestion once, credited to the approver, and dismisses others', async () => {
+    it('lets one approval claim a suggestion, and dismisses the others', async () => {
       const skillId = newSkillId();
       const a = await suggest(skillId);
       const b = await suggest(skillId);
 
-      const claimA = await methods.claimSkillSuggestion({
+      const claimA = await methods.claimSkillSuggestion({ skillId, suggestionId: a.id });
+      expect(claimA).not.toBeNull();
+      expect(await methods.claimSkillSuggestion({ skillId, suggestionId: a.id })).toBeNull();
+      expect(await methods.deleteSkillSuggestion({ skillId, suggestionId: a.id })).toBe(false);
+      const claimB = await methods.claimSkillSuggestion({ skillId, suggestionId: b.id });
+      expect(claimB).not.toBeNull();
+
+      /** An approval that wrote the skill drops its suggestion; one that did not hands it back. */
+      await methods.releaseSkillSuggestion({
         skillId,
         suggestionId: a.id,
-        approverId: author,
+        claim: claimA!.claim,
+        discard: true,
       });
-      expect(claimA).not.toBeNull();
-      expect(
-        await methods.claimSkillSuggestion({ skillId, suggestionId: a.id, approverId: author }),
-      ).toBeNull();
-      expect(await methods.deleteSkillSuggestion({ skillId, suggestionId: a.id })).toBe(false);
-      const claimB = await methods.claimSkillSuggestion({
-        skillId,
-        suggestionId: b.id,
-        approverId: author,
-      });
-      expect(claimB).not.toBeNull();
-      const claim = (id: string) => (id === a.id ? claimA! : claimB!).claim;
-      expect(
-        await methods.commitSkillSuggestion({
-          skillId,
-          suggestionId: a.id,
-          claim: claim(a.id),
-          toVersion: 2,
-          userId: author,
-          expiresAt: new Date(Date.now() + 86_400_000),
-        }),
-      ).toBe(true);
-      expect(
-        await methods.commitSkillSuggestion({
-          skillId,
-          suggestionId: a.id,
-          claim: claim(a.id),
-          toVersion: 2,
-          userId: author,
-          expiresAt: new Date(Date.now() + 86_400_000),
-        }),
-      ).toBe(false);
-      expect(
-        await methods.commitSkillSuggestion({
-          skillId,
-          suggestionId: b.id,
-          claim: claim(b.id),
-          toVersion: 2,
-          userId: author,
-          expiresAt: new Date(Date.now() + 86_400_000),
-        }),
-      ).toBe(false);
       await methods.releaseSkillSuggestion({
         skillId,
         suggestionId: b.id,
-        claim: claim(b.id),
+        claim: claimB!.claim,
         discard: false,
       });
+      expect((await methods.listSkillSuggestions({ skillId })).map((row) => row.id)).toEqual([
+        b.id,
+      ]);
       expect(await methods.deleteSkillSuggestion({ skillId, suggestionId: b.id })).toBe(true);
       expect(await methods.deleteSkillSuggestion({ skillId, suggestionId: b.id })).toBe(false);
-
-      const list = await methods.listSkillRevisions({ skillId });
-      expect(list).toHaveLength(1);
-      expect(list[0]).toMatchObject({ id: a.id, toVersion: 2, userId: author, held: 'tainted' });
-      expect(await methods.listSkillSuggestions({ skillId })).toEqual([]);
+      expect(await methods.listSkillRevisions({ skillId })).toEqual([]);
     });
 
     it('goes with the skill and scrubs an erased user like other rows', async () => {

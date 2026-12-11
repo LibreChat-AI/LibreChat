@@ -401,7 +401,7 @@ describe('skill revision endpoints', () => {
     const suggestionId = stored.id;
     const failing = createSkillsHandlers({
       ...db,
-      commitSkillSuggestion: jest.fn().mockRejectedValue(new Error('db down')),
+      commitSkillRevision: jest.fn().mockRejectedValue(new Error('db down')),
       hasPublicPermission: async () => false,
       isValidObjectIdString: (value: unknown) =>
         typeof value === 'string' && /^[a-f\d]{24}$/i.test(value),
@@ -486,50 +486,6 @@ describe('skill revision endpoints', () => {
       .get(`/skills/${id}/revisions/${list.body.revisions[0]._id}`)
       .expect(200);
     expect(revision.body.preImage.body).toBe(skill.body);
-  });
-
-  it('records a landed approval instead of deleting it when the suggestion is dismissed', async () => {
-    const skill = await createSkill('dismissed-landed');
-    const id = skill._id.toString();
-    const suggestionId = await suggest(id, author.toString());
-    await request(
-      approvingWith({ commitSkillSuggestion: jest.fn().mockRejectedValue(new Error('db down')) }),
-    )
-      .post(`/skills/${id}/suggestions/${suggestionId}/approve`)
-      .expect(200);
-    /** The claim's lease runs out, so the row reads as open again. */
-    await collection('skillrevisions').updateOne(
-      { _id: new Types.ObjectId(suggestionId) },
-      { $set: { claimedAt: new Date(Date.now() - 86_400_000) } },
-    );
-
-    await request(app).delete(`/skills/${id}/suggestions/${suggestionId}`);
-
-    const list = await request(app).get(`/skills/${id}/revisions`).expect(200);
-    expect(list.body.revisions).toMatchObject([
-      { _id: suggestionId, fromVersion: 1, toVersion: 2 },
-    ]);
-  });
-
-  it('records the edit an expired claim holder landed before discarding a conflicted approval', async () => {
-    const skill = await createSkill('reclaimed');
-    const id = skill._id.toString();
-    const suggestionId = await suggest(id, author.toString());
-    /** The first approval's write lands while this one runs, so this one meets a conflict. */
-    const racing = approvingWith({
-      updateSkill: async (params: Parameters<AllMethods['updateSkill']>[0]) => {
-        await db.updateSkill(params);
-        return db.updateSkill(params);
-      },
-    });
-
-    await request(racing).post(`/skills/${id}/suggestions/${suggestionId}/approve`).expect(409);
-
-    expect((await loadSkill(id)).body).toBe('Proposed body');
-    const list = await request(app).get(`/skills/${id}/revisions`).expect(200);
-    expect(list.body.revisions).toMatchObject([
-      { _id: suggestionId, fromVersion: 1, toVersion: 2 },
-    ]);
   });
 
   it('answers a stale version with the current skill and records nothing', async () => {

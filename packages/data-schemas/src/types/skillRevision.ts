@@ -57,8 +57,6 @@ export interface ISkillRevision {
   verdict?: 'automatic' | 'review';
   /** When an approval claimed the suggestion; a claim older than the lease is open again. */
   claimedAt?: Date;
-  /** Who claimed the suggestion to approve it. */
-  approvedBy?: Types.ObjectId;
   /** The TTL index removes the row once this passes. */
   expiresAt: Date;
   createdAt?: Date;
@@ -109,7 +107,6 @@ export interface SkillSuggestionSummary {
 
 /** A suggestion with the skill as it stood and the fields approving it would write. */
 export interface SkillSuggestionRecord extends SkillSuggestionSummary {
-  /** Written with the approval's skill update, so a commit that failed can be recovered. */
   attemptId: string;
   author: string;
   tenantId?: string;
