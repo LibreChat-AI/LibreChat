@@ -1,14 +1,14 @@
 import { Router } from 'express';
 import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import type { Router as ExpressRouter, RequestHandler } from 'express';
+import type { MarketplacePublishRouterDeps } from './publish';
 import type { ListingReadDeps } from './read';
 import { requireMarketplaceEnabled, safeRoleLookup } from './http';
+import { createMarketplacePublishRouter } from './publish';
 import { generateCheckAccess } from '~/middleware/access';
 import { createListingReadHandlers } from './read';
 
-export interface MarketplaceDeps extends ListingReadDeps {
-  getRoleByName: Parameters<typeof generateCheckAccess>[0]['getRoleByName'];
-}
+export interface MarketplaceDeps extends ListingReadDeps, MarketplacePublishRouterDeps {}
 
 /**
  * The marketplace API. Mount it after authentication and the app config middleware. Later
@@ -28,5 +28,6 @@ export function createMarketplaceRouter(deps: MarketplaceDeps): ExpressRouter {
   router.get('/listings', read.list);
   router.get('/listings/:slug', read.detail);
   router.get('/promoted', read.promoted);
+  router.use(createMarketplacePublishRouter(deps));
   return router;
 }

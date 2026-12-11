@@ -98,6 +98,8 @@ export const ListingErrorCodes = {
   VERSION_TOO_LARGE: 'LISTING_VERSION_TOO_LARGE',
   WARNINGS_UNACKNOWLEDGED: 'LISTING_WARNINGS_UNACKNOWLEDGED',
   LIMIT_REACHED: 'LISTING_LIMIT_REACHED',
+  /** The listing names a latest version whose row is missing, so the baseline is unknown. */
+  BASELINE_MISSING: 'LISTING_BASELINE_MISSING',
 } as const;
 export type ListingErrorCode = (typeof ListingErrorCodes)[keyof typeof ListingErrorCodes];
 
@@ -138,6 +140,8 @@ export const marketplaceConfigSchema = z
         autoApprove: z.array(z.enum(LISTING_KINDS)).default(['prompt']),
         /** Lets a moderator approve their own listing; recorded as its own audit action. */
         allowSelfApproval: z.boolean().default(true),
+        /** An approval still moving its listing after this long is treated as interrupted and offered again. */
+        landingGraceMs: z.number().int().min(1_000).max(3_600_000).default(60_000),
       })
       .strict()
       .prefault({}),
@@ -147,6 +151,8 @@ export const marketplaceConfigSchema = z
         maxListingsPerUser: z.number().int().min(1).max(10_000).default(50),
         /** Versions one user may submit per rolling day, counted in the database. */
         maxVersionsPerDay: z.number().int().min(1).max(10_000).default(20),
+        /** Publish requests one user may send per minute, across all listings. */
+        maxPerMinute: z.number().int().min(1).max(1_000).default(10),
       })
       .strict()
       .prefault({}),
@@ -230,8 +236,64 @@ export interface TListingCard {
   tags: string[];
 }
 
+/** Fields an author may set on a card; anything left out is derived from the source. */
+const cardInputSchema = z
+  .object({
+    name: z.string().trim().min(1).max(128).optional(),
+    summary: z.string().trim().max(512).optional(),
+    category: z.string().trim().max(64).optional(),
+    tags: z.array(z.string().trim().min(1).max(32)).max(10).optional(),
+  })
+  .strict();
+
+const changelogSchema = z.string().max(4000).optional();
+
+/** `POST /api/marketplace/listings`: the first publish of a source. */
+export const publishListingRequestSchema = z
+  .object({
+    source: z.object({ type: z.string().min(1).max(64), id: z.string().min(1).max(64) }).strict(),
+    card: cardInputSchema.optional(),
+    changelog: changelogSchema,
+    /** Confirms the scan warnings the previous attempt listed. */
+    acknowledgeWarnings: z.boolean().optional(),
+  })
+  .strict();
+
+/** `POST /api/marketplace/listings/:id/versions`: the next version of a published source. */
+export const publishVersionRequestSchema = z
+  .object({
+    card: cardInputSchema.optional(),
+    changelog: changelogSchema,
+    acknowledgeWarnings: z.boolean().optional(),
+  })
+  .strict();
+
+export type TPublishListingRequest = z.infer<typeof publishListingRequestSchema>;
+export type TPublishVersionRequest = z.infer<typeof publishVersionRequestSchema>;
+
 /** A scan finding: where it is and which rule matched, never the matched value. */
 export interface TListingScanFinding {
   path: string;
   rule: string;
+}
+
+export interface TPublishListingResponse {
+  listingId: string;
+  slug: string;
+  versionId: string;
+  version: number;
+  /** `published` when the version was approved at once, `pending` when it awaits review. */
+  reviewState: ListingReviewState;
+  listingState: ListingState;
+  capabilities: ListingCapability[];
+  warnings: TListingScanFinding[];
+}
+
+/** The body of a failed marketplace request. */
+export interface TMarketplaceError {
+  code: ListingErrorCode;
+  /** Scan findings behind `LISTING_SECRET_DETECTED` or `LISTING_WARNINGS_UNACKNOWLEDGED`. */
+  findings?: TListingScanFinding[];
+  /** The listing a duplicate publish collided with. */
+  listingId?: string;
 }

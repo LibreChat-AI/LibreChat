@@ -184,3 +184,87 @@ describe('listing blobs', () => {
     });
   });
 });
+
+describe('approveListingVersion', () => {
+  it('never moves the latest version backwards when an older version is approved last', async () => {
+    await inTenant('t1', async () => {
+      const card = { name: 'Release notes writer', summary: '', category: '', tags: [] };
+      const created = await listings.createListing({
+        kind: 'prompt',
+        slug: 'release-notes',
+        ownerId: OWNER,
+        source: { type: ResourceType.PROMPTGROUP, id: new Types.ObjectId() },
+        card,
+      });
+      if (!created.ok) {
+        throw new Error('listing not created');
+      }
+      const listingId = created.listing._id;
+      const cut = (changelog: string) =>
+        listings.createListingVersion({
+          listingId,
+          kind: 'prompt',
+          payload: { changelog },
+          payloadHash: changelog,
+          requires: [],
+          capabilities: [],
+          changelog,
+          card: { ...card, summary: changelog },
+          scan: { blocked: false, warnings: [], scannerVersion: 1 },
+        });
+      const first = await cut('v1');
+      const second = await cut('v2');
+
+      expect((await listings.approveListingVersion({ listingId, versionId: second._id })).ok).toBe(
+        true,
+      );
+      await listings.approveListingVersion({ listingId, versionId: first._id });
+
+      const stored = await Listing.findById(listingId).lean();
+      expect(stored?.latestVersion).toBe(second.version);
+      expect(stored?.card.summary).toBe('v2');
+    });
+  });
+
+  it('finishes an approval whose listing never moved to the approved version', async () => {
+    await inTenant('t1', async () => {
+      const card = { name: 'Standup notes', summary: '', category: '', tags: [] };
+      const created = await listings.createListing({
+        kind: 'prompt',
+        slug: 'standup-notes',
+        ownerId: OWNER,
+        source: { type: ResourceType.PROMPTGROUP, id: new Types.ObjectId() },
+        card,
+      });
+      if (!created.ok) {
+        throw new Error('listing not created');
+      }
+      const listingId = created.listing._id;
+      const version = await listings.createListingVersion({
+        listingId,
+        kind: 'prompt',
+        payload: { name: 'standup' },
+        payloadHash: 'h',
+        requires: [],
+        capabilities: [],
+        card,
+        scan: { blocked: false, warnings: [], scannerVersion: 1 },
+      });
+      /** The request died after the version write. */
+      await mongoose.models.ListingVersion.updateOne(
+        { _id: version._id },
+        {
+          $set: {
+            'review.state': 'approved',
+            'review.at': new Date(Date.now() - 5 * 60_000),
+            'review.landing': true,
+          },
+        },
+      );
+
+      const retried = await listings.approveListingVersion({ listingId, versionId: version._id });
+      expect(retried.ok && retried.listing.latestVersion).toBe(version.version);
+      expect(retried.ok && retried.listing.state).toBe('published');
+    });
+  });
+});
