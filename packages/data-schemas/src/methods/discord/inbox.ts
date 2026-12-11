@@ -238,7 +238,11 @@ export function createDiscordInboxStorage(
         holdMode(databaseNow),
         !limits.admissionsPerMinute && keys.length === 1 ? slots(primary, true) : undefined,
       ]);
-      if (!route) return { ok: false, code: 'busy' };
+      if (!route)
+        return {
+          ok: false,
+          code: parsed.expiresAt <= (await readServerTime(db)) ? 'expired' : 'busy',
+        };
       const generation = routes.indexOf(route);
       const laneKey = keys[generation];
       const fingerprint = fingerprints[generation];
