@@ -17,7 +17,6 @@ const {
   getSkillSuggestion,
   claimSkillSuggestion,
   releaseSkillSuggestion,
-  commitSkillSuggestion,
   deleteSkillSuggestion,
 } = require('~/models');
 const {
@@ -56,7 +55,6 @@ function getSkillsHandlers() {
     getSkillSuggestion,
     claimSkillSuggestion,
     releaseSkillSuggestion,
-    commitSkillSuggestion,
     deleteSkillSuggestion,
     getSkillFileByPath: skillDbMethods.getSkillFileByPath,
     updateSkillFileContent: skillDbMethods.updateSkillFileContent,

@@ -95,7 +95,6 @@ export interface SkillsHandlersDeps
       | 'getSkillSuggestion'
       | 'claimSkillSuggestion'
       | 'releaseSkillSuggestion'
-      | 'commitSkillSuggestion'
       | 'deleteSkillSuggestion'
     > {
   /** Skill CRUD — from `@librechat/data-schemas` `createMethods` output. */
@@ -482,9 +481,7 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
     getSkillSuggestion,
     claimSkillSuggestion,
     releaseSkillSuggestion,
-    commitSkillSuggestion,
     deleteSkillSuggestion,
-    trimSkillRevisions,
   } = deps;
 
   /** O(1) public check for a single skill (avoids fetching all public IDs). */
@@ -1005,8 +1002,11 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
   /**
    * Applies a suggestion through the compare-and-swap PATCH uses, against the version the
    * suggestion was written for. A skill that moved on since discards the suggestion instead, so
-   * an edit the author never saw against the current text cannot go live. The row becomes the
-   * committed record of the edit, credited to the approver, so it can be undone like any other.
+   * an edit the author never saw against the current text cannot go live. The write records its
+   * own revision the way every reviewed write does (the pre-image row and the attempt id stamped
+   * in the same write, recovered on the next write or listing), so an applied edit always has a
+   * revision and Undo, even when its suggestion expired or was dismissed meanwhile. The claim only
+   * keeps a second approval or a dismissal from taking the suggestion while this one runs.
    */
   async function approveSuggestionHandler(req: ServerRequest, res: Response) {
     try {
@@ -1019,20 +1019,10 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
       if ((skill.source ?? 'inline') !== 'inline') {
         return res.status(403).json({ error: 'Externally managed skills are read-only' });
       }
-      /** The approval replaces the skill's attempt id, so the previous one is recovered first. */
-      await recoverSkillRevision(deps, skill, true);
       const { revisions } = resolveSkillLearningConfig(
         req.config?.endpoints?.[EModelEndpoint.agents]?.skills?.learning,
       );
-      /** The approved edit is kept as long as any other: retention counts from now. */
-      const expiresAt = new Date(Date.now() + revisions.retentionDays * 24 * 60 * 60 * 1000);
-      /** Claimed first, so a second approval or a dismissal cannot take it while this one runs. */
-      const suggestion = await claimSkillSuggestion({
-        skillId: id,
-        suggestionId,
-        approverId: userId,
-        expiresAt,
-      });
+      const suggestion = await claimSkillSuggestion({ skillId: id, suggestionId });
       if (suggestion == null) {
         return res.status(404).json({ error: 'Suggestion not found' });
       }
@@ -1056,12 +1046,6 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
           return res;
         }
         const stale = async () => {
-          /** An approval whose claim expired may have written this suggestion meanwhile; its row
-           *  is then recorded rather than discarded with the write's history. */
-          const fresh = await getSkillById(id);
-          if (fresh != null) {
-            await recoverSkillRevision(deps, fresh, true);
-          }
           await release(true);
           const response: TSkillSuggestionStaleResponse = {
             error: 'The skill changed since this suggestion was made',
@@ -1072,16 +1056,54 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
         if (skill.version !== fromVersion) {
           return await stale();
         }
+        /** The edit came from its editor's conversation, which goes with it only when the
+         *  approver is that editor; the revision is credited to the approver. */
+        const own = suggestion.userId === userId;
         const update: UpdateSkillInput = {
-          /** Stored with the write, so a commit that never runs is recovered later. */
-          revisionAttempt: suggestion.attemptId,
           description: proposed.description,
           body: proposed.body,
           ...(proposed.frontmatter !== undefined ? { frontmatter: proposed.frontmatter } : {}),
           ...(proposed.alwaysApply !== undefined ? { alwaysApply: proposed.alwaysApply } : {}),
         };
         try {
-          result = await updateSkill({ id, expectedVersion: fromVersion, update });
+          result = await withSkillRevision(
+            deps,
+            {
+              skill: {
+                _id: skill._id.toString(),
+                author: skill.author.toString(),
+                tenantId: skill.tenantId,
+                version: skill.version,
+                name: skill.name,
+                description: skill.description,
+                body: skill.body,
+                frontmatter: skill.frontmatter,
+                alwaysApply: skill.alwaysApply,
+                revisionAttempt: skill.revisionAttempt,
+              },
+              context: {
+                actor: 'agent',
+                userId,
+                mode: 'automatic',
+                verdict: 'review',
+                agentId: suggestion.agentId,
+                reason: suggestion.reason,
+                title: suggestion.title,
+                held: suggestion.held,
+                ...(own && {
+                  conversationId: suggestion.conversationId,
+                  messageId: suggestion.messageId,
+                }),
+              },
+              revisions,
+            },
+            (revisionAttempt) =>
+              updateSkill({
+                id,
+                expectedVersion: fromVersion,
+                update: { ...update, revisionAttempt },
+              }),
+          );
         } catch (error) {
           if (isValidationError(error)) {
             await release(false);
@@ -1100,32 +1122,8 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
         if (result.status === 'conflict') {
           return await stale();
         }
-        if (result.status === 'not_found') {
-          await release(true);
-        }
-        if (result.status === 'updated') {
-          settled = true;
-          try {
-            const committed = await commitSkillSuggestion({
-              skillId: id,
-              suggestionId,
-              claim,
-              toVersion: result.skill.version,
-              userId,
-              expiresAt,
-            });
-            if (!committed) {
-              await releaseSkillSuggestion({ skillId: id, suggestionId, claim, discard: true });
-            } else {
-              await trimSkillRevisions({ skillId: id, keep: revisions.maxPerSkill });
-            }
-          } catch (error) {
-            logger.warn(
-              '[POST /skills/:id/suggestions/:suggestionId/approve] Failed to record the edit',
-              getSafeErrorMetadata(error),
-            );
-          }
-        }
+        /** Written or gone either way: the suggestion leaves the queue. */
+        await release(true);
       } finally {
         /** An unexpected failure before the write leaves the suggestion in the queue. */
         if (!settled) {
@@ -1147,13 +1145,9 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
   async function dismissSuggestionHandler(req: ServerRequest, res: Response) {
     try {
       const { id, suggestionId } = req.params as { id: string; suggestionId: string };
-      const authored = await authoredSkill(req, res, id);
-      if (authored == null) {
+      if ((await authoredSkill(req, res, id)) == null) {
         return res;
       }
-      /** An approval that wrote the skill but never committed is recorded first, so a dismissal
-       *  after its lease expired cannot delete the history of a live edit. */
-      await recoverSkillRevision(deps, authored.skill, true);
       if (!(await deleteSkillSuggestion({ skillId: id, suggestionId }))) {
         return res.status(404).json({ error: 'Suggestion not found' });
       }
