@@ -30,7 +30,7 @@ test('dry-run, batched updates and rerun cover file metadata and stored copies',
     versions: [{ avatar: { filepath: signed, source: 'azure_blob' } }, { name: 'other' }],
   });
   await db
-    .collection('shares')
+    .collection('sharedlinks')
     .insertOne({ fileSnapshots: [{ filepath: signed, source: 'azure_blob' }] });
   await db.collection('messages').insertOne({
     files: [{ filepath: signed, source: 'azure_blob' }],
@@ -61,7 +61,7 @@ test('dry-run, batched updates and rerun cover file metadata and stored copies',
     'users',
     'groups',
     'agents',
-    'shares',
+    'sharedlinks',
     'messages',
     'agentqueuedturns',
   ]) {
@@ -86,7 +86,7 @@ test('dry-run, batched updates and rerun cover file metadata and stored copies',
   expect((await db.collection('messages').findOne())?.content).toMatchObject([
     { files: [{ filepath: plain }] },
   ]);
-  expect((await db.collection('shares').findOne())?.fileSnapshots).toMatchObject([
+  expect((await db.collection('sharedlinks').findOne())?.fileSnapshots).toMatchObject([
     { filepath: plain },
   ]);
   expect((await db.collection('agentqueuedturns').findOne())?.files).toMatchObject([

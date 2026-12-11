@@ -11,7 +11,7 @@ const fields: Record<string, string[]> = {
   users: ['avatar'],
   groups: ['avatar'],
   agents: ['avatar.filepath', 'versions[].avatar.filepath'],
-  shares: ['fileSnapshots[].filepath'],
+  sharedlinks: ['fileSnapshots[].filepath'],
   messages: ['files[].filepath', 'attachments[].filepath', 'content[].files[].filepath'],
   agentqueuedturns: ['files[].filepath'],
 };

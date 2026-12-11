@@ -55,6 +55,25 @@ test('cleans only Azure-sourced files, agents and message attachments', () => {
     'text',
     0,
   ]);
+  const sourceLess = { filepath: signed };
+  const attachment = {
+    ...sourceLess,
+    filename: 'avatar.png',
+    conversationId: 'conversation',
+    expiresAt: 0,
+    messageId: 'message',
+    toolCallId: 'tool',
+  };
+  expect(
+    sanitizeAzureMessages([{ files: [sourceLess], attachments: [attachment] }], base)[0],
+  ).toEqual({
+    files: [{ filepath: `${base}/images/owner/avatar.png` }],
+    attachments: [{ ...attachment, filepath: `${base}/images/owner/avatar.png` }],
+  });
+  expect(sanitizeAzureMessages([{ files: [sourceLess], attachments: [attachment] }])[0]).toEqual({
+    files: [sourceLess],
+    attachments: [attachment],
+  });
   expect(sanitizeAzureMessages([{ files: [file] }])[0].files?.[0].filepath).toBe(
     `${base}/images/owner/avatar.png`,
   );

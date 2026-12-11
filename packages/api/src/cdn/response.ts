@@ -85,6 +85,15 @@ export function sanitizeAzureMessages<
   T extends Partial<Pick<TMessage, 'files' | 'attachments' | 'content'>>,
 >(messages: T[], endpoint?: string): T[] {
   return messages.map((message) => {
+    const file = (entry: File): boolean =>
+      isFile(entry) &&
+      (entry.source === FileSources.azure_blob ||
+        (entry.source == null &&
+          endpoint != null &&
+          typeof entry.filepath === 'string' &&
+          isAzureURL(entry.filepath, endpoint)));
+    const cleanFile = (entry: File): File =>
+      isFile(entry) ? sanitizeAzureFile(entry, endpoint) : entry;
     const parts = Array.isArray(message.content) ? message.content : undefined;
     const embedded = parts?.some(
       (part) =>
@@ -94,24 +103,11 @@ export function sanitizeAzureMessages<
         Array.isArray(part.files) &&
         part.files.some((file) => typeof file?.filepath === 'string'),
     );
-    if (
-      !message.files?.some((file) => isFile(file) && file.source === FileSources.azure_blob) &&
-      !message.attachments?.some(
-        (file) => isFile(file) && file.source === FileSources.azure_blob,
-      ) &&
-      !embedded
-    )
-      return message;
+    if (!message.files?.some(file) && !message.attachments?.some(file) && !embedded) return message;
     return {
       ...message,
-      ...(message.files && {
-        files: message.files.map((file) => (isFile(file) ? sanitizeAzureFile(file) : file)),
-      }),
-      ...(message.attachments && {
-        attachments: message.attachments.map((file) =>
-          isFile(file) ? sanitizeAzureFile(file) : file,
-        ),
-      }),
+      ...(message.files && { files: message.files.map(cleanFile) }),
+      ...(message.attachments && { attachments: message.attachments.map(cleanFile) }),
       ...(parts && {
         content: parts.map((part) => {
           if (

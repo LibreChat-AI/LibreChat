@@ -705,7 +705,10 @@ const updateAgentForRequest = (req, authorized, input) => {
  * Updates an Agent. `canAccessAgentResource` has authorized and loaded it for EDIT.
  * @route PATCH /Agents/:id
  */
-const updateAgentHandler = createAgentUpdateHandler({ updateAgent: updateAgentForRequest });
+const updateAgentHandler = createAgentUpdateHandler({
+  updateAgent: updateAgentForRequest,
+  sanitizeAgent: sanitizeAzureAgent,
+});
 
 /**
  * Duplicates an Agent based on the provided ID.
@@ -963,7 +966,7 @@ const duplicateAgentHandler = async (req, res) => {
     });
 
     return res.status(201).json({
-      agent: presentedAgent,
+      agent: sanitizeAzureAgent(presentedAgent),
       actions: newActionsList,
     });
   } catch (error) {
@@ -1268,7 +1271,7 @@ const uploadAgentAvatarHandler = async (req, res) => {
       agent: updatedAgent,
     });
 
-    res.status(201).json(presentedAgent);
+    res.status(201).json(sanitizeAzureAgent(presentedAgent));
   } catch (error) {
     const message = 'An error occurred while updating the Agent Avatar';
     logger.error(
@@ -1505,7 +1508,7 @@ const revertAgentVersionHandler = async (req, res) => {
       agent: updatedAgent,
     });
 
-    return res.json(presentedAgent);
+    return res.json(sanitizeAzureAgent(presentedAgent));
   } catch (error) {
     logger.error('[/agents/:id/revert] Error reverting Agent version', error);
     if (error?.statusCode === 409) {
