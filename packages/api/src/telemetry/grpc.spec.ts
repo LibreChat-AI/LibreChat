@@ -11,6 +11,7 @@ import {
   bindProtectedTelemetry,
   protectChatReplayTelemetry,
   protectChatTelemetry,
+  protectSearchTelemetry,
 } from '../protection/telemetry';
 import { protectDetachedDispatchTelemetry, runWithDetachedTelemetry } from '../protection/detached';
 import { initializeTelemetry, resetTelemetryForTests, shutdownTelemetry } from './sdk';
@@ -412,6 +413,20 @@ describe('OTLP/gRPC export', () => {
           _isAgentTrigger: true,
         }),
       ]);
+      await Promise.all([
+        tenantStorage.run({ tenantId: 'tenant-a' }, async () => {
+          const req = { method: 'GET', originalUrl: '/api/messages?%73earch=protected-search' };
+          await new Promise<void>((resolve) => {
+            protectSearchTelemetry(req as Request, {} as Response, () => {
+              void Promise.resolve().then(() => {
+                emitCanary('protected-search');
+                resolve();
+              });
+            });
+          });
+        }),
+        chat('tenant-b', ordinary, async () => emitCanary('ordinary-search-neighbor')),
+      ]);
       await chat('tenant-a', ordinary, async () => emitCanary('recovered-a'));
     } finally {
       logger.uncork();
@@ -489,6 +504,7 @@ describe('OTLP/gRPC export', () => {
       'detached-private-user',
       'detached-private-tenant',
       'protected-audit',
+      'protected-search',
       'protected-missing-config',
       'protected-config-failure',
       'protected-error-handler',
@@ -509,7 +525,12 @@ describe('OTLP/gRPC export', () => {
     expect(logs.includes('[agent-triggers] Protected worker diagnostic')).toBe(true);
     expect(logs.includes('[dispatch] Protected worker diagnostic')).toBe(true);
     expect(logs.includes('ordinary-redis-gap')).toBe(true);
-    for (const canary of ['ordinary-b', 'ordinary-concurrent', 'recovered-a']) {
+    for (const canary of [
+      'ordinary-b',
+      'ordinary-concurrent',
+      'ordinary-search-neighbor',
+      'recovered-a',
+    ]) {
       expect(logs.includes(`${canary}-log`)).toBe(true);
       expect(spans.includes(`${canary}-span`)).toBe(true);
     }

@@ -30,6 +30,7 @@ const {
   apiNotFound,
   createMetrics,
   createProductTrackingMiddleware,
+  protectSearchTelemetry,
   applyCspNonce,
   createCspPolicy,
   shellCacheHeaders,
@@ -508,6 +509,7 @@ const startServer = async () => {
   );
 
   /* Middleware */
+  app.use(protectSearchTelemetry);
   app.use(createProductTrackingMiddleware(appConfig.config?.telemetry));
   app.use(requestContextMiddleware);
   app.use('/api/agents/chat', agentStartupIngressMiddleware);

@@ -85,6 +85,7 @@ const {
   keyvRedisClient,
   ioredisClient,
   createProductTrackingMiddleware,
+  protectSearchTelemetry,
   getAgentCheckpointer,
   parseTrustedProxyHops,
 } = require('@librechat/api');
@@ -710,6 +711,7 @@ if (cluster.isMaster) {
     app.use('/api', readiness.gate);
 
     /** Middleware */
+    app.use(protectSearchTelemetry);
     app.use(createProductTrackingMiddleware(appConfig.config?.telemetry));
     app.use(requestContextMiddleware);
     app.use(noIndex);
