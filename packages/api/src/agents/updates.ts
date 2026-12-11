@@ -65,6 +65,7 @@ import { validateHandoffReferences } from './specs';
 import { applyAgentInferenceInput } from './input';
 import { applySdkAgentBindingWrite } from './sdk';
 import { agentUpdateSchema } from './validation';
+import { retainAgentMCPGrants } from './grants';
 import { checkAgentContent } from './content';
 import { replaceEdgeSourceId } from './edges';
 
@@ -240,7 +241,6 @@ async function applyMCPToolAccess(
       updateData.tools = nextTools;
       /** Retained strings alone cannot authorize a previously unindexed server. */
       updateData.mcpServerNames = existingAgent.mcpServerNames ?? [];
-      updateData.mcpServerGrants = existingAgent.mcpServerGrants ?? [];
     }
     return;
   }
@@ -281,6 +281,7 @@ async function applyMCPToolAccess(
    *  forward only while some retained tool still resolves to it, so detaching every
    *  tool for a server revokes agent-scoped access to it. The agent's own persisted
    *  names are the candidate set, which needs neither a registry query nor a guess. */
+  const prior = existingAgent.mcpServerGrants;
   const priorNames = existingAgent.mcpServerNames ?? [];
   if (priorNames.length > 0) {
     const priorNameSet = new Set(priorNames);
@@ -291,17 +292,22 @@ async function applyMCPToolAccess(
       const [, retainedName] = splitMCPToolKey(tool, priorNames);
       if (retainedName && priorNameSet.has(retainedName)) {
         resolvedServerNames.add(retainedName);
+        if (
+          prior == null &&
+          existingToolSet.has(tool) &&
+          resolvedServerGrants.get(retainedName)?.source === 'user'
+        ) {
+          resolvedServerGrants.delete(retainedName);
+        }
       }
     }
   }
   updateData.mcpServerNames = Array.from(resolvedServerNames);
-  const priorGrants = new Map(
-    (existingAgent.mcpServerGrants ?? []).map((grant) => [grant.name, grant]),
-  );
-  updateData.mcpServerGrants = Array.from(
-    resolvedServerNames,
-    (name) => resolvedServerGrants.get(name) ?? priorGrants.get(name),
-  ).filter((grant): grant is AgentMCPGrant => grant != null);
+  const grants = retainAgentMCPGrants(resolvedServerNames, resolvedServerGrants, prior ?? []);
+  /** Keep unresolved legacy names indexed without granting access to them. */
+  if (prior != null || grants.length > 0 || resolvedServerNames.size === 0) {
+    updateData.mcpServerGrants = grants;
+  }
 }
 
 /**
