@@ -360,7 +360,7 @@ const getMCPServersList = async (req, res) => {
 
     const serverConfigs = await resolveAllMcpConfigs(userId, req.user);
     const response = await listMCPServers(serverConfigs, {
-      enabled: req.config?.interfaceConfig?.mcpServerContact === true,
+      enabled: req.config?.interfaceConfig?.mcpServers?.contacts === true,
       computeCanEdit: (configs) =>
         computeCanEditByServer(req, configs, { skipCapabilityWithoutDbIds: true }),
       getFirstOwnerIdsByResource: db.getFirstOwnerIdsByResource,

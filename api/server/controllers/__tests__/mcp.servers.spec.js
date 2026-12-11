@@ -319,7 +319,7 @@ describe('getMCPServersList', () => {
     expect(payload.dbServer.url).toBeUndefined();
   });
 
-  const contactConfig = { interfaceConfig: { mcpServerContact: true } };
+  const contactConfig = { interfaceConfig: { mcpServers: { contacts: true } } };
 
   it('skips the owner lookup when MCP server contacts are disabled', async () => {
     const reqUser = await createUser();

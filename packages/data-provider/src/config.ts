@@ -4049,6 +4049,9 @@ const mcpServersSchema = z
     toolsRefreshInterval: z.number().int().nonnegative().max(2_147_483_647).optional(),
     statusRefreshInterval: z.number().int().nonnegative().max(2_147_483_647).optional(),
     placeholder: z.string().optional(),
+    /** Shows each server's support contact, or its owner's name as a fallback, on MCP cards
+     *  and detail views, and the contact fields in the server editor. Off when unset. */
+    contacts: z.boolean().optional(),
     use: z.boolean().optional(),
     create: z.boolean().optional(),
     share: z.boolean().optional(),
@@ -4276,8 +4279,6 @@ export const interfaceSchema = z
      *  page (`true`), directly under the composer (`composer`), or not at all (`false`). A
      *  configured `customFooter` still renders when this is false. */
     landingFooter: z.union([z.boolean(), z.literal('composer')]).optional(),
-    /** Shows support and owner contacts for MCP servers in the client. */
-    mcpServerContact: z.boolean().default(false),
     /** Who a response names above its content: every author (`always`), or only an author other
      *  than the agent, model spec or model the header's model selector already shows
      *  (`whenDifferent`), which drops the avatar and name row from that author's responses. */
@@ -4625,7 +4626,6 @@ export const interfaceSchema = z
   .prefault({
     playground: true,
     modelSelect: true,
-    mcpServerContact: false,
     runningChatRename: true,
     codeHighlightThrottleMs: DEFAULT_CODE_HIGHLIGHT_THROTTLE_MS,
     agentSelectorLimit: DEFAULT_AGENT_SELECTOR_LIMIT,

@@ -18,7 +18,7 @@ export type MCPOwnerContactUser = AgentOwnerContactSource & { _id?: IdLike };
  * the app's connection and of Mongoose itself.
  */
 export interface MCPOwnerContactDeps {
-  /** `interface.mcpServerContact`: when off, no lookup runs and no owner contact is returned. */
+  /** `interface.mcpServers.contacts`: when off, no lookup runs and no owner contact is returned. */
   enabled: boolean;
   /** Earliest owner principal per resource id, keyed by stringified resource id. */
   getFirstOwnerIdsByResource: (

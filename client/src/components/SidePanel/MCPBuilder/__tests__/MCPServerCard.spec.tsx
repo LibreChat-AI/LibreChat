@@ -6,7 +6,7 @@ let mockMcpServerContactEnabled = true;
 
 jest.mock('~/data-provider', () => ({
   useGetStartupConfig: () => ({
-    data: { interface: { mcpServerContact: mockMcpServerContactEnabled } },
+    data: { interface: { mcpServers: { contacts: mockMcpServerContactEnabled } } },
   }),
 }));
 

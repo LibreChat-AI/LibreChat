@@ -31,7 +31,7 @@ const mockLocalize = jest.fn((key: string, values?: Record<number, string>) =>
 const mockMCPRefresh = jest.fn();
 
 jest.mock('~/data-provider', () => ({
-  useGetStartupConfig: () => ({ data: { interface: { mcpServerContact: true } } }),
+  useGetStartupConfig: () => ({ data: { interface: { mcpServers: { contacts: true } } } }),
 }));
 
 jest.mock('~/hooks/MCP/useMCPRefresh', () => ({
