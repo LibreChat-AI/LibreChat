@@ -1,7 +1,7 @@
 import { initializeModel, Providers } from '@librechat/agents';
 import type { ChatMessage } from './types';
+import { extractMessageContent, snapshotExternalMessages } from '~/protection/adapters/messages';
 import { convertMessages, mergeLeadingSystemMessages, validateRequest } from './service';
-import { extractMessageContent } from '~/protection/adapters/messages';
 import { prepareOpenAIRunPrompt } from '../remote/prompt';
 
 const typed = [
@@ -146,5 +146,31 @@ it('accepts plain and typed developer instructions and null or omitted content o
         ],
       }),
     ).toMatchObject({ valid: true });
+  }
+});
+
+it('protects each direct refusal exactly once while scanning other submitted text', () => {
+  const messages = [
+    {
+      role: 'assistant',
+      content: [
+        {
+          type: 'refusal',
+          refusal: 'Unique refusal',
+          additional: { description: 'Adjacent text' },
+        },
+        { type: 'unknown', refusal: 'Unrecognized content' },
+      ],
+    },
+  ];
+  for (const input of [messages, snapshotExternalMessages(messages)]) {
+    const parts = [...extractMessageContent(input)];
+    expect(
+      parts.filter((part) => part.path === '/0/content/0/refusal').map((part) => part.text),
+    ).toEqual(['Unique refusal']);
+    expect(parts.some((part) => part.text === 'Adjacent text')).toBe(true);
+    expect(parts.some((part) => part.text === 'Unrecognized content')).toBe(true);
+    const assembled = parts.find((part) => part.source === 'assembled_context');
+    expect(assembled?.text.match(/Unique refusal/g)).toHaveLength(1);
   }
 });

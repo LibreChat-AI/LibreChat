@@ -83,8 +83,8 @@ const {
   emitResponseCreated,
   createResponseContext,
   createResponseTracker,
-  createResponseReasoning,
-  ResponseReasoningError,
+  prepareResponseReasoningPrompt,
+  handleResponseReasoningFailure,
   setupStreamingResponse,
   emitResponseInProgress,
   convertInputToMessages,
@@ -498,10 +498,11 @@ const executeResponse = async (envelope, { req, res }) => {
       }
       turn.beforeSettle(execution, error);
     },
-    handleExecutionError: (error, signal) => {
-      terminalRunError.log(error, signal);
-      return handleExecutionError({ error, res, appConfig });
-    },
+    handleExecutionError: (error, signal) =>
+      handleResponseReasoningFailure(error, sendResponsesErrorResponse.bind(null, res), () => {
+        terminalRunError.log(error, signal);
+        return handleExecutionError({ error, res, appConfig });
+      }),
     execute: async (execution) => {
       const agentPromise = db.getAgent({ id: agentId });
       // Validation may return before this promise is awaited; preserve the original
@@ -981,69 +982,45 @@ const executeResponse = async (envelope, { req, res }) => {
       primaryConfig.toolDefinitions = clientTools.toolDefinitions;
       context.tools = clientTools.appliedTools;
 
-      let { formattedMessages, initialSummary, indexTokenCountMap, modelBoundFiles } =
-        prepareResponseRunPrompt(
-          {
-            primaryConfig,
-            handoffAgents: handoffAgentConfigs.values(),
-            modelBoundAgents,
-            previousMessages,
-            submitted,
-            inputMessages,
-            appConfig,
-            logger,
-          },
-          {
-            buildRunToolSet,
-            formatResponseMessages,
-            stripActivityLabelParts,
-            stripUnusableSummaryParts,
-            injectSkillPrimes,
-            collectModelBoundAgentFiles,
-            assertModelBoundContent,
-            reportLocatorTraversalFailure,
-          },
-        );
-
-      const reasonState = createResponseReasoning(
-        principal,
-        primaryConfig,
-        // Detached subagents start from their own task or persisted child transcript.
-        // Ordinary handoffs share the prompt and therefore participate in the replay gate.
-        runAgents,
-        process.env.CREDS_KEY,
+      const prompt = prepareResponseRunPrompt(
         {
-          includeEncrypted: request.include?.includes('reasoning.encrypted_content') === true,
-          summarization: primaryConfig.summarization ?? summarizationConfig,
-          store: request.store === true || request.background === true,
-          protectedInput: hasModelBoundContentProtection(
-            appConfig?.filters,
-            appConfig?.messageFilter?.pii,
-          ),
+          primaryConfig,
+          handoffAgents: handoffAgentConfigs.values(),
+          modelBoundAgents,
+          previousMessages,
+          submitted,
+          inputMessages,
+          appConfig,
+          logger,
+        },
+        {
+          buildRunToolSet,
+          formatResponseMessages,
+          stripActivityLabelParts,
+          stripUnusableSummaryParts,
+          injectSkillPrimes,
+          collectModelBoundAgentFiles,
+          assertModelBoundContent,
+          reportLocatorTraversalFailure,
         },
       );
-      try {
-        const messages = reasonState.prepareProviderPrompt(
-          formattedMessages,
-          previousMessages,
-          request.input,
-          request.previous_response_id,
-          !initialSummary &&
-            !primaryConfig.manualSkillPrimes?.length &&
-            !primaryConfig.alwaysApplySkillPrimes?.length,
-        );
-        if (messages !== formattedMessages) indexTokenCountMap = undefined;
-        formattedMessages = messages;
-      } catch (error) {
-        if (!(error instanceof ResponseReasoningError)) throw error;
-        return sendResponsesErrorResponse(
-          res,
-          error.status,
-          error.message,
-          'invalid_request',
-          error.code,
-        );
-      }
+
+      const {
+        formattedMessages,
+        initialSummary,
+        indexTokenCountMap,
+        modelBoundFiles,
+        reasonState,
+      } = prepareResponseReasoningPrompt(prompt, {
+        principal,
+        primaryConfig,
+        runAgents,
+        key: process.env.CREDS_KEY,
+        request,
+        previousMessages,
+        appConfig,
+        summarizationConfig,
+      });
 
       /* Stable for the turn: the primary prime list is fixed once
        `initializeAgent` resolves and is used as the fallback when a
@@ -1168,9 +1145,7 @@ const executeResponse = async (envelope, { req, res }) => {
         // Combine handlers
         const handlers = {
           on_message_delta: responsesHandlers.on_message_delta,
-          on_reasoning_delta: reasonState.hideSignedDeltas
-            ? { handle: () => {} }
-            : responsesHandlers.on_reasoning_delta,
+          on_reasoning_delta: reasonState.selectDeltaHandler(responsesHandlers.on_reasoning_delta),
           on_run_step: clientTools.wrapRunStep(responsesHandlers.on_run_step),
           on_run_step_delta: clientTools.wrapRunStepDelta(responsesHandlers.on_run_step_delta),
           on_chat_model_end: {
@@ -1422,9 +1397,7 @@ const executeResponse = async (envelope, { req, res }) => {
 
         const handlers = {
           on_message_delta: aggregatorHandlers.on_message_delta,
-          on_reasoning_delta: reasonState.hideSignedDeltas
-            ? { handle: () => {} }
-            : aggregatorHandlers.on_reasoning_delta,
+          on_reasoning_delta: reasonState.selectDeltaHandler(aggregatorHandlers.on_reasoning_delta),
           on_run_step: clientTools.wrapRunStep(aggregatorHandlers.on_run_step),
           on_run_step_delta: clientTools.wrapRunStepDelta(aggregatorHandlers.on_run_step_delta),
           on_chat_model_end: {

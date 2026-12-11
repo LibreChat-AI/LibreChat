@@ -35,6 +35,7 @@ import {
   writeDone,
   writeEvent,
   buildResponse,
+  generateItemId,
   emitResponseCompleted,
   emitError,
   emitMessageItemAdded,
@@ -61,6 +62,7 @@ import { extractFileContent } from '~/protection/adapters/submissions';
 import { createMcpServerNameResolver } from '../mcpIdentity';
 import { ResponseTextBlocks } from './annotations';
 import { aggregateCollectedUsage } from '../usage';
+import { responseToolRound } from './types';
 
 interface ResponseUsageAccumulator {
   inputTokens: number;
@@ -744,6 +746,17 @@ function completedToolCallArguments(data: unknown): Array<{ id: string; args: st
   return resolved;
 }
 
+function completedToolRound(
+  calls: ReadonlyArray<{ id: string }>,
+  read: (id: string) => string | undefined,
+): string | undefined {
+  for (const call of calls) {
+    const round = read(call.id);
+    if (round) return round;
+  }
+  return calls[0]?.id;
+}
+
 /**
  * Whether streamed argument text is a whole JSON value. A provider's own fragments are kept when
  * they are; text that is not was cut short, because its continuation chunks never reached a call
@@ -1127,6 +1140,7 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
       handle: (_event: string, data: unknown, metadata?: unknown): void => {
         const stepData = data as {
           id?: string;
+          roundId?: string;
           stepDetails?: { type: string; tool_calls?: Array<{ id?: string; name?: string }> };
         };
         const stepDetails = stepData?.stepDetails;
@@ -1146,6 +1160,8 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
 
             stepCallIds.push(callId);
             announceToolCall(callId, tc.name ?? '', agentId);
+            const call = config.tracker.functionCalls.get(callId);
+            if (call && stepData.roundId) call[responseToolRound] = stepData.roundId;
           }
           chunkResolver.registerStep(stepData?.id ?? '', stepCallIds);
         }
@@ -1224,7 +1240,14 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
           accumulateResponseUsage(config.tracker.usage, usage);
         }
 
-        for (const { id, args } of completedToolCallArguments(data)) {
+        const completed = completedToolCallArguments(data);
+        const round = completedToolRound(
+          completed,
+          (id) => config.tracker.functionCalls.get(id)?.[responseToolRound],
+        );
+        for (const { id, args } of completed) {
+          const call = config.tracker.functionCalls.get(id);
+          if (call) call[responseToolRound] = round;
           if (!state.activeToolCalls.has(id) || state.completedToolCalls.has(id)) {
             continue;
           }
@@ -1312,6 +1335,8 @@ export interface ResponseAggregator {
       id: string;
       name: string;
       arguments: string;
+      textEnd?: number;
+      roundId?: string;
     }
   >;
   toolOutputs: Map<string, string>;
@@ -1381,42 +1406,44 @@ export function buildAggregatedResponse(
     });
   }
 
-  // Add function calls and outputs
+  const text = aggregator.textParts ? undefined : aggregator.getText();
+  const parts =
+    aggregator.textParts ??
+    (text ? [{ type: 'output_text' as const, text, annotations: [], logprobs: [] }] : []);
+  let offset = 0;
+  const emitText = (end: number): void => {
+    output.push({
+      type: 'message',
+      id: generateItemId('msg'),
+      role: 'assistant',
+      status: 'completed',
+      content: parts.slice(offset, end),
+    });
+    offset = end;
+  };
+
   for (const [callId, tc] of aggregator.toolCalls) {
+    if (tc.textEnd != null && tc.textEnd > offset) emitText(tc.textEnd);
     output.push({
       type: 'function_call',
-      id: `fc_${Date.now().toString(36)}${Math.random().toString(36).substring(2, 6)}`,
+      id: generateItemId('fc'),
       call_id: callId,
       name: tc.name,
       arguments: tc.arguments,
       status: 'completed',
+      ...(tc.roundId && { [responseToolRound]: tc.roundId }),
     });
-
-    const toolOutput = aggregator.toolOutputs.get(callId);
     if (aggregator.toolOutputs.has(callId)) {
       output.push({
         type: 'function_call_output',
-        id: `fco_${Date.now().toString(36)}${Math.random().toString(36).substring(2, 6)}`,
+        id: generateItemId('fco'),
         call_id: callId,
-        output: toolOutput ?? '',
+        output: aggregator.toolOutputs.get(callId) ?? '',
         status: 'completed',
       });
     }
   }
-
-  // Add message item if there's text (or always add one if no other output)
-  const text = aggregator.textParts ? undefined : aggregator.getText();
-  if (aggregator.textParts?.length || text || output.length === 0) {
-    output.push({
-      type: 'message',
-      id: `msg_${Date.now().toString(36)}`,
-      role: 'assistant',
-      status: 'completed',
-      content:
-        aggregator.textParts ??
-        (text ? [{ type: 'output_text', text, annotations: [], logprobs: [] }] : []),
-    });
-  }
+  if (offset < parts.length || output.length === 0) emitText(parts.length);
 
   return {
     // Required fields per Open Responses spec
@@ -1528,6 +1555,7 @@ export function createAggregatorEventHandlers(
     name: string,
     agentId: string | undefined,
     args?: unknown,
+    roundId?: string,
   ): void => {
     if (resolveMcpServerName && options?.clientToolNames?.has(name) !== true && name) {
       const serverName = resolveMcpServerName(name, agentId);
@@ -1540,7 +1568,13 @@ export function createAggregatorEventHandlers(
       activeToolCalls.add(callId);
       // A provider that does not stream its arguments delivers them here instead.
       const seeded = typeof args === 'string' ? args : '';
-      aggregator.toolCalls.set(callId, { id: callId, name, arguments: seeded });
+      aggregator.toolCalls.set(callId, {
+        id: callId,
+        name,
+        arguments: seeded,
+        textEnd: aggregator.textParts?.length,
+        roundId,
+      });
     }
   };
 
@@ -1586,6 +1620,7 @@ export function createAggregatorEventHandlers(
       handle: (_event: string, data: unknown, metadata?: unknown): void => {
         const stepData = data as {
           id?: string;
+          roundId?: string;
           stepDetails?: {
             type: string;
             tool_calls?: Array<{ id?: string; name?: string; args?: unknown }>;
@@ -1604,7 +1639,7 @@ export function createAggregatorEventHandlers(
             }
 
             stepCallIds.push(callId);
-            announceToolCall(callId, tc.name ?? '', agentId, tc.args);
+            announceToolCall(callId, tc.name ?? '', agentId, tc.args, stepData.roundId);
           }
           chunkResolver.registerStep(stepData?.id ?? '', stepCallIds);
         }
@@ -1681,8 +1716,15 @@ export function createAggregatorEventHandlers(
           accumulateResponseUsage(aggregator.usage, usage);
         }
 
-        for (const { id, args } of completedToolCallArguments(data)) {
+        const completed = completedToolCallArguments(data);
+        const round = completedToolRound(completed, (id) => aggregator.toolCalls.get(id)?.roundId);
+        textBlocks.finishModelTurn();
+        for (const { id, args } of completed) {
           const existing = aggregator.toolCalls.get(id);
+          if (existing) {
+            existing.textEnd = aggregator.textParts?.length;
+            existing.roundId = round;
+          }
           /* Continuation chunks can be lost when a mark moves them onto a new step, so the
              completed message supplies what the stream did not. */
           if (existing && !isCompleteJson(existing.arguments)) {

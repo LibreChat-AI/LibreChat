@@ -9,9 +9,9 @@ import {
   createResponseAggregator,
   sendResponsesErrorResponse,
 } from './service';
-import { citationReceipt, responseTextHash } from './annotations';
 import { createResponseAccountingCollector } from './accounting';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { restoreTextCitations } from './annotations';
 import { selectStoredResponse } from './persistence';
 
 const count = z.number().int().nonnegative().safe();
@@ -282,22 +282,7 @@ function restoreOutputIdentity(
       textIndex += count;
       for (const message of messages) consumed.add(message.id);
       const content = messages.flatMap((message) => message.content);
-      // A generated receipt can have at most one citation list for each canonical text part.
-      // Check that shape before parsing untrusted lists or hashing the same text repeatedly.
-      if (Array.isArray(entry.citations) && entry.citations.length <= content.length) {
-        const seen = new Set<number>();
-        for (const raw of entry.citations) {
-          const index = raw?.part;
-          if (!Number.isSafeInteger(index) || index < 0 || seen.has(index)) continue;
-          const part = content[index];
-          if (part?.type !== 'output_text') continue;
-          seen.add(index);
-          if (typeof raw.textHash !== 'string' || raw.textHash !== responseTextHash(part.text))
-            continue;
-          const parsed = citationReceipt.safeParse(raw);
-          if (parsed.success) part.annotations = parsed.data.annotations;
-        }
-      }
+      restoreTextCitations(content, entry.citations);
       if (messages.length > 0 || count === 0)
         output.push({
           type: 'message',

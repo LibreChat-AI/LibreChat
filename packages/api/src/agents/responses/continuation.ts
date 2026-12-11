@@ -24,6 +24,7 @@ function joinClientToolRounds(payload: InternalMessage[]): InternalMessage[] {
   for (const message of payload) {
     const previous = history[history.length - 1];
     if (
+      message.role === 'assistant' &&
       message.clientToolOrigin &&
       previous?.role === 'assistant' &&
       previous.messageId === message.clientToolOrigin.responseId &&

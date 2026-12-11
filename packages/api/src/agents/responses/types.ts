@@ -272,8 +272,13 @@ export interface MessageItem {
   content: ModelContent[];
 }
 
+/** Internal round metadata stays off the Responses wire. */
+export const responseToolRound: unique symbol = Symbol('responseToolRound');
+
 /** Function call output item */
 export interface FunctionCallItem {
+  /** Internal SDK round identity used by the canonical message formatter. */
+  [responseToolRound]?: string;
   type: 'function_call';
   id: string;
   call_id: string;

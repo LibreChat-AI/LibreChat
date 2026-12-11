@@ -10,6 +10,8 @@ import { createPrivateTextCipher } from '~/protection/private/crypto';
 import { writeEvent } from './handlers';
 
 const LIMIT = 512_000;
+const replayItems = 256;
+const replayBytes = 4 * LIMIT;
 const ttlSeconds = 28 * 24 * 60 * 60;
 const string = z.string().max(LIMIT);
 const nonempty = string.min(1);
@@ -52,9 +54,9 @@ interface MessageView {
 }
 interface AgentView {
   id: string;
-  provider?: string;
-  endpoint?: string;
-  model?: string;
+  provider?: string | null;
+  endpoint?: string | null;
+  model?: string | null;
   model_parameters?: Record<string, unknown>;
 }
 interface Owner {
@@ -195,17 +197,15 @@ function visibleAnchor(message: MessageView): string | undefined {
   }
   if (text) return digest(text);
 }
-function nativeReasoning(output: MessageView, provider: string): NativeState[] {
+function nativeReasoning(output: MessageView, provider: string): NativeState[] | undefined {
   const metadata = object(output.response_metadata);
   if (typeof metadata.__openai_responses_origin__ === 'string' && Array.isArray(metadata.output)) {
-    return metadata.output.flatMap((raw) => {
+    const states: NativeState[] = [];
+    for (const raw of metadata.output) {
       const item = object(raw);
-      if (
-        item.type !== 'reasoning' ||
-        typeof item.id !== 'string' ||
-        (!item.encrypted_content && metadata.store !== true)
-      )
-        return [];
+      if (item.type !== 'reasoning' || (!item.encrypted_content && metadata.store !== true))
+        continue;
+      if (states.length >= 64) return;
       const state = nativeState.safeParse({
         kind: 'openai',
         id: item.id,
@@ -213,23 +213,28 @@ function nativeReasoning(output: MessageView, provider: string): NativeState[] {
         responseId: metadata.id,
         stored: metadata.store === true,
       });
-      return state.success ? [state.data] : [];
-    });
+      if (!state.success) return;
+      states.push(state.data);
+    }
+    return states;
   }
-  if (!Array.isArray(output.content)) return [];
-  if (provider === 'anthropic') {
-    const blocks = output.content
-      .map((part) => anthropic.safeParse(part))
-      .flatMap((v) => (v.success ? [v.data] : []));
-    return blocks.length && blocks.length <= 256 ? [{ kind: 'anthropic', blocks }] : [];
+  if (!Array.isArray(output.content) || (provider !== 'anthropic' && provider !== 'bedrock'))
+    return [];
+  const blocks: unknown[] = [];
+  for (const part of output.content) {
+    const { type } = object(part);
+    if (
+      provider === 'anthropic'
+        ? type !== 'thinking' && type !== 'redacted_thinking'
+        : type !== 'reasoning' && type !== 'reasoning_content'
+    )
+      continue;
+    if (blocks.length >= 256) return;
+    blocks.push(part);
   }
-  if (provider === 'bedrock') {
-    const blocks = output.content
-      .map((part) => bedrock.safeParse(part))
-      .flatMap((v) => (v.success ? [v.data] : []));
-    return blocks.length && blocks.length <= 256 ? [{ kind: 'bedrock', blocks }] : [];
-  }
-  return [];
+  if (!blocks.length) return [];
+  const state = nativeState.safeParse({ kind: provider, blocks });
+  return state.success ? [state.data] : undefined;
 }
 
 export class ResponseReasoningError extends Error {
@@ -256,6 +261,7 @@ export function createResponseReasoning(
   },
 ): {
   hideSignedDeltas: boolean;
+  selectDeltaHandler<T>(handler: T): T | { handle: () => void };
   capture(output: unknown, metadata: unknown): void;
   prepareProviderPrompt(
     messages: BaseMessage[],
@@ -306,12 +312,21 @@ export function createResponseReasoning(
     allowed && target && key && /^[a-f\d]{64}$/i.test(key)
       ? createPrivateTextCipher(key)
       : undefined;
-  const issued: ReasoningItem[] = [];
+  let issued: ReasoningItem[] | undefined = [];
   let bytes = 0;
   return {
     hideSignedDeltas: ['anthropic', 'bedrock'].includes(provider),
+    selectDeltaHandler(handler) {
+      return this.hideSignedDeltas ? { handle: () => {} } : handler;
+    },
     capture(raw, metadata) {
-      if ((!policy.includeEncrypted && !policy.store) || !cipher || !raw || typeof raw !== 'object')
+      if (
+        !issued ||
+        (!policy.includeEncrypted && !policy.store) ||
+        !cipher ||
+        !raw ||
+        typeof raw !== 'object'
+      )
         return;
       const { langgraph_node: node, ls_model_name: servedModel } = object(metadata);
       if (
@@ -322,15 +337,23 @@ export function createResponseReasoning(
       const output = raw as MessageView;
       const anchor = visibleAnchor(output);
       if (!anchor) return;
-      for (const state of nativeReasoning(output, provider)) {
+      const states = nativeReasoning(output, provider);
+      // Provider metadata is optional. A partial set cannot reproduce the original generation.
+      if (!states) {
+        issued = undefined;
+        return;
+      }
+      for (const state of states) {
         const body = JSON.stringify({
           anchor,
           expires: Math.floor(Date.now() / 1000) + ttlSeconds,
           state,
         });
         bytes += Buffer.byteLength(body);
-        if (bytes > LIMIT || issued.length >= 64)
-          throw new Error('Response reasoning state exceeds the supported size.');
+        if (bytes > LIMIT || issued.length >= 64) {
+          issued = undefined;
+          return;
+        }
         const id = `rs_${randomUUID().replaceAll('-', '')}`;
         issued.push({
           type: 'reasoning',
@@ -367,23 +390,34 @@ export function createResponseReasoning(
       return messages.slice(prior.startIndex);
     },
     restore(messages, history, input, previousResponseId) {
-      const submitted = Array.isArray(input)
-        ? input.flatMap((item) =>
-            item.type === 'reasoning' && item.encrypted_content != null
-              ? [{ id: item.id, encrypted_content: item.encrypted_content }]
-              : [],
-          )
-        : [];
+      const submitted: Array<ResponseReasoningReceipt & { source?: string }> = [];
+      let submittedBytes = 0;
+      if (Array.isArray(input)) {
+        for (const item of input) {
+          if (item.type !== 'reasoning' || item.encrypted_content == null) continue;
+          if (typeof item.id !== 'string') throw new ResponseReasoningError();
+          submittedBytes += item.encrypted_content.length;
+          if (submitted.length >= replayItems || submittedBytes > replayBytes)
+            throw new ResponseReasoningError();
+          submitted.push({ id: item.id, encrypted_content: item.encrypted_content });
+        }
+      }
       const submittedIds = new Set(submitted.map((receipt) => receipt.id));
-      const receipts = [
-        ...history.flatMap((message) =>
-          (message.responseReasoning ?? []).map((receipt) => ({
-            ...receipt,
-            source: message.messageId,
-          })),
-        ),
-        ...submitted.map((receipt) => ({ ...receipt, source: undefined })),
-      ];
+      // Keep a bounded suffix of server-issued state. Older turns can still use their visible history.
+      const receipts: typeof submitted = [];
+      let storedBytes = 0;
+      stored: for (let index = history.length - 1; index >= 0; index--) {
+        const message = history[index];
+        const issued = message.responseReasoning;
+        if (!issued) continue;
+        for (let cursor = issued.length - 1; cursor >= 0; cursor--) {
+          const receipt = issued[cursor];
+          storedBytes += receipt.encrypted_content.length;
+          if (receipts.length >= replayItems || storedBytes > replayBytes) break stored;
+          receipts.push({ ...receipt, source: message.messageId });
+        }
+      }
+      receipts.reverse().push(...submitted);
       if (!receipts.length) return;
       const assistants = messages.filter((message) => message.getType() === 'ai');
       const anchors = new Map<string, BaseMessage[]>();
@@ -397,7 +431,6 @@ export function createResponseReasoning(
       }
       const seen = new Map<string, string>();
       let previous: { previousResponseId: string; anchor: BaseMessage } | undefined;
-      let inputBytes = 0;
       for (const receipt of receipts) {
         const { id, encrypted_content: token } = receipt;
         if (
@@ -414,9 +447,7 @@ export function createResponseReasoning(
           continue;
         }
         seen.set(id, token);
-        inputBytes += token.length;
-        if (seen.size > 256 || inputBytes > 4 * LIMIT || token.length > 2 * LIMIT)
-          throw new ResponseReasoningError();
+        if (token.length > 2 * LIMIT) throw new ResponseReasoningError();
         let decoded: z.infer<typeof record>;
         try {
           decoded = record.parse(JSON.parse(cipher.open(token.slice(marker.length), binding(id))));
@@ -480,6 +511,7 @@ export function createResponseReasoning(
         };
     },
     append(response, stream) {
+      if (!issued) return;
       if (!policy.includeEncrypted) {
         if (policy.store && issued.length)
           privateReceipts.set(

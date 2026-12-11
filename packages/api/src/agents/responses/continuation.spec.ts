@@ -468,3 +468,24 @@ it('still rejects a read-only subagent conversation at project admission', () =>
     expect(response.body.error).toBe('read_only');
     expect(getConvo).toHaveBeenCalledTimes(1);
   }));
+
+it('preserves the role of a non-assistant row carrying handoff metadata', () => {
+  const formatted = formatResponseMessages(
+    [
+      {
+        messageId: responseId,
+        role: 'assistant',
+        content: [{ type: 'text', text: 'Prior answer' }],
+      },
+      {
+        role: 'user',
+        clientToolOrigin: { responseId, callIds: ['call_a'] },
+        content: [{ type: 'text', text: 'New question' }],
+      },
+    ],
+    new Set(),
+  );
+  expect(formatted.messages.map((message) => message.getType())).toEqual(['ai', 'human']);
+  expect(JSON.stringify(formatted.messages[0].content)).toContain('Prior answer');
+  expect(JSON.stringify(formatted.messages[1].content)).toContain('New question');
+});

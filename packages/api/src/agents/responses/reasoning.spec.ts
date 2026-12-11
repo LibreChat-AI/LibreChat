@@ -1,9 +1,22 @@
 import { Providers, initializeModel } from '@librechat/agents';
 import { BedrockRuntimeClient } from '@aws-sdk/client-bedrock-runtime';
 import { AIMessage, HumanMessage, ToolMessage } from '@librechat/agents/langchain/messages';
+import type { Response as ServerResponse } from 'express';
 import type { Response as ResponsesBody } from './types';
+import {
+  buildAggregatedResponse,
+  createAggregatorEventHandlers,
+  createResponseAggregator,
+} from './service';
+import {
+  createResponseReasoning,
+  getPrivateResponseReasoning,
+  ResponseReasoningError,
+} from './reasoning';
+import { loadForegroundResponseHistory, projectStoredResponseMessage } from './foreground';
 import { rememberOpenAITransport } from '~/endpoints/openai/transportIdentity';
-import { createResponseReasoning, ResponseReasoningError } from './reasoning';
+import { formatResponseMessages } from './continuation';
+import { createResponseTracker } from './handlers';
 
 const owner = { userId: 'owner', tenantId: 'tenant' };
 const key = '6a'.repeat(32);
@@ -538,3 +551,165 @@ it('accepts a host-built fixed transport only while its actual functions and dis
     ResponseReasoningError,
   );
 });
+
+it('preserves signed model turns across JSON server tool execution and stored replay', async () => {
+  const agent = { ...config, provider: 'anthropic', model: 'claude', endpoint: 'anthropic' };
+  const state = createResponseReasoning(owner, agent, [agent], key, {
+    includeEncrypted: false,
+    store: true,
+  });
+  const agg = createResponseAggregator();
+  const events = createAggregatorEventHandlers(agg);
+  const tool = { id: 'call_weather', name: 'weather', args: { town: 'Oslo' } };
+  const block = { type: 'thinking', thinking: 'trusted reasoning', signature: 'signed-test-block' };
+  const source = { langgraph_node: 'agent=agent' };
+  const text = (id: string, value: string) =>
+    events.on_message_delta.handle('', { id, delta: { content: [{ type: 'text', text: value }] } });
+  text('step1', 'Checking the weather.');
+  events.on_run_step.handle('', {
+    id: 'step1',
+    roundId: 'model-round-1',
+    stepDetails: { type: 'tool_calls', tool_calls: [tool] },
+  });
+  const before = {
+    content: [block, { type: 'text', text: 'Checking the weather.' }],
+    tool_calls: [tool],
+  };
+  state.capture(before, source);
+  events.on_chat_model_end.handle('', { output: before });
+  events.on_tool_end.handle('', { tool_call_id: tool.id, output: 'sunny' });
+  const calendar = { id: 'call_calendar', name: 'calendar', args: { day: 'today' } };
+  events.on_run_step.handle('', {
+    id: 'step2',
+    roundId: 'model-round-2',
+    stepDetails: { type: 'tool_calls', tool_calls: [calendar] },
+  });
+  events.on_chat_model_end.handle('', { output: { content: '', tool_calls: [calendar] } });
+  events.on_tool_end.handle('', { tool_call_id: calendar.id, output: 'free' });
+  text('step3', 'It is sunny.');
+  events.on_chat_model_end.handle('', { output: { content: 'It is sunny.' } });
+  const response = buildAggregatedResponse(
+    { responseId: 'resp_saved', model: agent.id, createdAt: 1 },
+    agg,
+  );
+  state.append(response);
+  const saved = projectStoredResponseMessage(response, 'root');
+  const history = await loadForegroundResponseHistory(
+    { conversationId: 'conversation', userId: owner.userId },
+    {
+      getMessages: async () => [
+        {
+          ...saved,
+          messageId: response.id,
+          conversationId: 'conversation',
+          isCreatedByUser: false,
+        },
+      ],
+    },
+  );
+  const { messages } = formatResponseMessages(history, new Set([tool.name, calendar.name]));
+  state.restore(messages, history, []);
+  expect(messages.map((m) => m.getType())).toEqual(['ai', 'tool', 'ai', 'tool', 'ai']);
+  expect(messages[0].content).toEqual([block, { type: 'text', text: 'Checking the weather.' }]);
+  expect((messages[0] as AIMessage).tool_calls).toEqual([expect.objectContaining(tool)]);
+  expect((messages[2] as AIMessage).tool_calls).toEqual([expect.objectContaining(calendar)]);
+  expect(messages[4].content).toEqual([{ type: 'text', text: 'It is sunny.' }]);
+});
+
+it.each([
+  [258, 12],
+  [10, 200_000],
+])(
+  'continues stored native history beyond the submitted budget (%i turns of %i bytes)',
+  (count, size) => {
+    const messages: AIMessage[] = [];
+    const history = Array.from({ length: count }, (_, i) => {
+      const messageId = 'resp_' + i;
+      const content = 'answer ' + i;
+      messages.push(new AIMessage({ content, additional_kwargs: { sourceMessageId: messageId } }));
+      const state = context();
+      state.capture(
+        {
+          content,
+          response_metadata: {
+            ...openaiOutput,
+            __openai_responses_origin__: 'native',
+            output: [
+              { type: 'reasoning', id: 'rs_native_' + i, encrypted_content: 'x'.repeat(size) },
+            ],
+          },
+        },
+        { langgraph_node: 'agent=agent' },
+      );
+      const response = empty();
+      state.append(response);
+      const [item] = response.output;
+      if (item.type !== 'reasoning' || !item.encrypted_content)
+        throw Error('Expected a sealed item');
+      return {
+        messageId,
+        responseReasoning: [{ id: item.id, encrypted_content: item.encrypted_content }],
+      };
+    });
+    const submitted = history.map((row) => ({
+      type: 'reasoning' as const,
+      ...row.responseReasoning[0],
+    }));
+    expect(() => context().restore(messages, [], submitted)).toThrow(ResponseReasoningError);
+    context().restore(messages, history, []);
+    expect(messages[0].additional_kwargs.reasoning).toBeUndefined();
+    expect(messages[count - 1].additional_kwargs.reasoning).toMatchObject({
+      id: 'rs_native_' + (count - 1),
+    });
+  },
+);
+
+it.each([
+  ['one oversized field', 1, 512_001],
+  ['cumulative bytes', 2, 270_000],
+  ['too many items', 65, 1],
+] as const)(
+  'retains visible output and drops all optional carriers after %s',
+  (_kind, count, size) => {
+    for (const includeEncrypted of [false, true]) {
+      const session = createResponseReasoning(owner, config, [config], key, {
+        includeEncrypted,
+        store: true,
+      });
+      const capture = (size: number) =>
+        session.capture(
+          {
+            content: 'Visible answer',
+            response_metadata: {
+              ...openaiOutput,
+              __openai_responses_origin__: 'native',
+              output: [{ type: 'reasoning', id: 'rs_native', encrypted_content: 'x'.repeat(size) }],
+            },
+          },
+          { langgraph_node: 'agent=agent' },
+        );
+      capture(10);
+      for (let i = 0; i < count; i++) capture(size);
+      capture(10);
+      const aggregator = createResponseAggregator();
+      aggregator.addText('Visible answer');
+      const json = buildAggregatedResponse(
+        { responseId: 'resp_test', model: 'agent', createdAt: 0 },
+        aggregator,
+      );
+      const baseline = structuredClone(json.output);
+      expect(JSON.stringify(baseline)).toContain('Visible answer');
+      session.append(json);
+      expect(json.output).toEqual(baseline);
+      expect(getPrivateResponseReasoning(json)).toEqual([]);
+      const write = jest.fn();
+      session.append(json, {
+        context: { responseId: 'resp_test', model: 'agent', createdAt: 0 },
+        tracker: createResponseTracker(),
+        res: { write } as unknown as ServerResponse,
+      });
+      expect(write).not.toHaveBeenCalled();
+      expect(json.output).toEqual(baseline);
+    }
+  },
+);

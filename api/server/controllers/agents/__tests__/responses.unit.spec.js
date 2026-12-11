@@ -452,9 +452,10 @@ jest.mock('@librechat/api', () => ({
   }),
   emitResponseCreated: jest.fn(),
   createResponseContext: jest.fn().mockReturnValue({ responseId: 'resp_123' }),
-  createResponseReasoning: (...args) =>
-    jest.requireActual('@librechat/api').createResponseReasoning(...args),
-  ResponseReasoningError: jest.requireActual('@librechat/api').ResponseReasoningError,
+  prepareResponseReasoningPrompt: (...args) =>
+    jest.requireActual('@librechat/api').prepareResponseReasoningPrompt(...args),
+  handleResponseReasoningFailure: (...args) =>
+    jest.requireActual('@librechat/api').handleResponseReasoningFailure(...args),
   createResponseTracker: jest.fn().mockReturnValue({
     usage: { inputTokens: 100, outputTokens: 50, reasoningTokens: 0, cachedTokens: 0 },
   }),
