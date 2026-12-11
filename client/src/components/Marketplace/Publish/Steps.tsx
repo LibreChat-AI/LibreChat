@@ -1,19 +1,22 @@
 import { useId } from 'react';
-import { Lock, Users, Building2 } from 'lucide-react';
 import {
   Alert,
   Input,
   Label,
+  Radio,
+  Chip,
   Skeleton,
+  Separator,
+  FieldMessage,
+  labelVariants,
   Checkbox,
   Textarea,
-  ChoiceCards,
   InfoHoverCard,
 } from '@librechat/client';
-import type { ListingCapability, TPublishPreview } from 'librechat-data-provider';
-import type { ChoiceCardOption } from '@librechat/client';
+import type { ListingKind, ListingCapability, TPublishPreview } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
-import type { Finding, Visibility } from './model';
+import type { Visibility } from './model';
+import { Payload, FindingsList } from '../Review/Content';
 import Capabilities from '../Capabilities';
 import { Collapse } from '~/components/ui';
 import { formatFileSize } from '~/utils';
@@ -26,10 +29,36 @@ export interface CardDraft {
   tags: string;
 }
 
-function Field({ id, label, children }: { id: string; label: string; children: ReactNode }) {
+function Field({
+  id,
+  label,
+  info,
+  required = false,
+  children,
+}: {
+  id: string;
+  label: string;
+  /** Rules and meaning that do not need a line of their own, shown in a hover card. */
+  info?: string;
+  required?: boolean;
+  children: ReactNode;
+}) {
   return (
     <div className="flex flex-col gap-1.5">
-      <Label htmlFor={id}>{label}</Label>
+      <div className="flex items-center gap-1.5">
+        <Label htmlFor={id} className="w-fit">
+          {label}
+          {required && (
+            <>
+              {' '}
+              <span className="text-text-destructive" aria-hidden="true">
+                *
+              </span>
+            </>
+          )}
+        </Label>
+        {info && <InfoHoverCard icon="info" text={info} />}
+      </div>
       {children}
     </div>
   );
@@ -48,11 +77,17 @@ export function DetailsStep({
   const id = useId();
   return (
     <div className="flex flex-col gap-4">
-      <Field id={`${id}-name`} label={localize('com_ui_name')}>
+      <Field
+        id={`${id}-name`}
+        label={localize('com_ui_name')}
+        info={localize('com_marketplace_publish_info')}
+        required
+      >
         <Input
           id={`${id}-name`}
           value={draft.name}
           maxLength={128}
+          aria-required="true"
           onChange={(e) => onChange({ ...draft, name: e.target.value })}
         />
       </Field>
@@ -74,42 +109,32 @@ export function DetailsStep({
             onChange={(e) => onChange({ ...draft, category: e.target.value })}
           />
         </Field>
-        <Field id={`${id}-tags`} label={localize('com_marketplace_tags')}>
+        <Field
+          id={`${id}-tags`}
+          label={localize('com_marketplace_tags')}
+          info={localize('com_marketplace_tags_hint')}
+        >
           <Input
             id={`${id}-tags`}
             value={draft.tags}
             aria-invalid={tagsInvalid}
-            aria-describedby={`${id}-tags-hint`}
+            aria-describedby={tagsInvalid ? `${id}-tags-error` : undefined}
             placeholder={localize('com_marketplace_tags_placeholder')}
             onChange={(e) => onChange({ ...draft, tags: e.target.value })}
           />
-          <span
-            id={`${id}-tags-hint`}
-            className={
-              tagsInvalid ? 'text-text-destructive text-xs' : 'text-text-secondary text-xs'
-            }
-          >
-            {localize('com_marketplace_tags_hint')}
-          </span>
+          {/* Holds its line, so an error appearing does not push the form down. */}
+          <FieldMessage
+            id={`${id}-tags-error`}
+            message={tagsInvalid ? localize('com_marketplace_tags_invalid') : null}
+          />
         </Field>
       </div>
     </div>
   );
 }
 
-export function FindingsList({ findings }: { findings: Finding[] }) {
-  return (
-    <ul className="mt-2 flex flex-col gap-1 text-xs">
-      {findings.map((finding) => (
-        <li key={`${finding.path}:${finding.rule}`} className="font-mono break-all">
-          {finding.path} ({finding.rule})
-        </li>
-      ))}
-    </ul>
-  );
-}
-
 export function ReviewStep({
+  kind,
   draft,
   tags,
   preview,
@@ -121,6 +146,7 @@ export function ReviewStep({
   acknowledged,
   onAcknowledge,
 }: {
+  kind: ListingKind;
   draft: CardDraft;
   tags: string[];
   /** The dry run's answer; absent while it loads or after it failed. */
@@ -141,24 +167,28 @@ export function ReviewStep({
   const card = preview?.card ?? { ...draft, tags };
   return (
     <div className="flex flex-col gap-4">
+      {/* The card as browse will show it, read on the dialog itself rather than in a box. */}
       <section
         aria-label={localize('com_marketplace_card_preview')}
-        className="border-border-light bg-surface-secondary flex flex-col gap-1 rounded-xl border p-4"
+        className="flex flex-col gap-1"
       >
         <p className="text-text-primary text-sm font-semibold break-words">{card.name}</p>
         {card.summary && <p className="text-text-secondary text-sm break-words">{card.summary}</p>}
-        <div className="text-text-secondary mt-1 flex flex-wrap gap-1.5 text-xs">
-          {card.category && <span>{card.category}</span>}
-          {card.tags.map((tag) => (
-            <span key={tag} className="bg-surface-tertiary rounded-full px-2 py-0.5">
-              {tag}
-            </span>
-          ))}
-        </div>
+        {(card.category || card.tags.length > 0) && (
+          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+            {card.category && <span className="text-text-secondary text-xs">{card.category}</span>}
+            {card.tags.map((tag) => (
+              <Chip key={tag} tone="surface">
+                {tag}
+              </Chip>
+            ))}
+          </div>
+        )}
       </section>
+      <Separator />
       {versionMode && <Alert variant="info">{localize('com_marketplace_already_listed')}</Alert>}
       {versionMode && (
-        <Field id={`${id}-changelog`} label={localize('com_marketplace_changelog')}>
+        <Field id={`${id}-changelog`} label={localize('com_marketplace_changelog_optional')}>
           <Textarea
             id={`${id}-changelog`}
             value={changelog}
@@ -169,50 +199,53 @@ export function ReviewStep({
         </Field>
       )}
       {failure}
-      {loading && (
-        <div className="flex flex-col gap-2" aria-busy="true">
-          <span className="sr-only" role="status">
-            {localize('com_ui_loading')}
-          </span>
-          <Skeleton className="h-24 w-full rounded-xl" />
-          <Skeleton className="h-8 w-2/3 rounded-xl" />
-        </div>
-      )}
-      {preview && (
-        <>
-          <CapabilityList capabilities={preview.capabilities} />
-          <section aria-label={localize('com_marketplace_payload_preview')}>
-            <div className="mb-1 flex items-center gap-2">
-              <p className="text-text-primary text-sm font-medium">
-                {localize('com_marketplace_payload_preview')}
-              </p>
-              <InfoHoverCard text={localize('com_marketplace_review_hint')} />
-            </div>
-            <pre className="border-border-light bg-surface-secondary text-text-secondary max-h-48 overflow-auto rounded-xl border p-3 text-xs break-words whitespace-pre-wrap">
-              {JSON.stringify(preview.payload, null, 2)}
-            </pre>
-          </section>
-          {preview.files.length > 0 && (
+      <div className="flex flex-col gap-4" aria-busy={loading}>
+        {loading && (
+          <>
+            <span className="sr-only" role="status">
+              {localize('com_ui_loading')}
+            </span>
+            <Skeleton className="h-24 w-full" />
+            <Skeleton className="h-8 w-2/3" />
+          </>
+        )}
+        {preview && (
+          <>
+            <CapabilityList capabilities={preview.capabilities} />
             <section
-              aria-label={localize('com_marketplace_files_preview', {
-                0: String(preview.files.length),
-              })}
+              aria-label={localize('com_marketplace_payload_preview')}
+              className="flex flex-col gap-3"
             >
-              <p className="text-text-primary mb-1 text-sm font-medium">
-                {localize('com_marketplace_files_preview', { 0: String(preview.files.length) })}
-              </p>
-              <ul className="border-border-light bg-surface-secondary text-text-secondary max-h-32 overflow-auto rounded-xl border p-3 text-xs">
-                {preview.files.map((file) => (
-                  <li key={file.path} className="flex justify-between gap-3">
-                    <span className="min-w-0 break-all">{file.path}</span>
-                    <span className="shrink-0 tabular-nums">{formatFileSize(file.size)}</span>
-                  </li>
-                ))}
-              </ul>
+              <div className="flex items-center gap-1.5">
+                <h3 className={labelVariants({ variant: 'section' })}>
+                  {localize('com_marketplace_payload_preview')}
+                </h3>
+                <InfoHoverCard icon="info" text={localize('com_marketplace_review_hint')} />
+              </div>
+              <Payload kind={kind} payload={preview.payload} summary={card.summary} nested />
             </section>
-          )}
-        </>
-      )}
+            {preview.files.length > 0 && (
+              <section
+                aria-label={localize('com_marketplace_files_preview', {
+                  0: String(preview.files.length),
+                })}
+              >
+                <h3 className={labelVariants({ variant: 'section' })}>
+                  {localize('com_marketplace_files_preview', { 0: String(preview.files.length) })}
+                </h3>
+                <ul className="text-text-secondary mt-1.5 flex flex-col gap-1 text-xs">
+                  {preview.files.map((file) => (
+                    <li key={file.path} className="flex justify-between gap-3">
+                      <span className="min-w-0 break-all">{file.path}</span>
+                      <span className="shrink-0 tabular-nums">{formatFileSize(file.size)}</span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+          </>
+        )}
+      </div>
       <Collapse open={warnings.length > 0}>
         <div className="flex flex-col gap-3">
           <Alert variant="warning" role="alert">
@@ -239,6 +272,12 @@ export function ReviewStep({
   );
 }
 
+const DESCRIPTIONS = {
+  private: 'com_marketplace_visibility_private_desc',
+  shared: 'com_marketplace_visibility_shared_desc',
+  tenant: 'com_marketplace_visibility_tenant_desc',
+} as const;
+
 export function VisibilityStep({
   value,
   onChange,
@@ -252,42 +291,36 @@ export function VisibilityStep({
 }) {
   const localize = useLocalize();
   const labelId = useId();
-  const options: ChoiceCardOption[] = [
-    {
-      value: 'private',
-      label: localize('com_marketplace_visibility_private'),
-      description: localize('com_marketplace_visibility_private_desc'),
-      icon: <Lock className="size-4" aria-hidden="true" />,
-    },
-  ];
+  const options = [{ value: 'private', label: localize('com_marketplace_visibility_private') }];
   if (canShare) {
-    options.push({
-      value: 'shared',
-      label: localize('com_marketplace_visibility_shared'),
-      description: localize('com_marketplace_visibility_shared_desc'),
-      icon: <Users className="size-4" aria-hidden="true" />,
-    });
+    options.push({ value: 'shared', label: localize('com_marketplace_visibility_shared') });
   }
   if (canShareEveryone) {
-    options.push({
-      value: 'tenant',
-      label: localize('com_marketplace_visibility_tenant'),
-      description: localize('com_marketplace_visibility_tenant_desc'),
-      icon: <Building2 className="size-4" aria-hidden="true" />,
-    });
+    options.push({ value: 'tenant', label: localize('com_marketplace_visibility_tenant') });
   }
+  const single = options.length === 1;
   return (
     <div className="flex flex-col gap-3">
-      <p id={labelId} className="text-text-secondary text-sm">
-        {localize('com_marketplace_visibility_label')}
+      <div className="flex items-center gap-1.5">
+        <p id={labelId} className="text-text-primary text-sm font-medium">
+          {localize('com_marketplace_visibility_label')}
+        </p>
+        <InfoHoverCard icon="info" text={localize('com_marketplace_audience_timing')} />
+      </div>
+      {single ? (
+        <p className="text-text-primary text-sm">{options[0].label}</p>
+      ) : (
+        <Radio
+          aria-labelledby={labelId}
+          options={options}
+          value={value}
+          onChange={(next) => onChange(next as Visibility)}
+          wrap
+        />
+      )}
+      <p className="text-text-secondary text-sm">
+        {localize(DESCRIPTIONS[single ? 'private' : value])}
       </p>
-      <ChoiceCards
-        aria-labelledby={labelId}
-        options={options}
-        value={value}
-        onChange={(next) => onChange(next as Visibility)}
-        className="grid-flow-row sm:grid-flow-col"
-      />
     </div>
   );
 }
@@ -296,7 +329,7 @@ export function CapabilityList({ capabilities }: { capabilities: ListingCapabili
   const localize = useLocalize();
   return (
     <section aria-label={localize('com_marketplace_capabilities')}>
-      <h3 className="text-text-primary mb-1 text-sm font-medium">
+      <h3 className={`${labelVariants({ variant: 'section' })} mb-1.5`}>
         {localize('com_marketplace_capabilities')}
       </h3>
       <Capabilities capabilities={capabilities} />

@@ -1,0 +1,93 @@
+import React from 'react';
+import '@testing-library/jest-dom';
+import { MemoryRouter } from 'react-router-dom';
+import userEvent from '@testing-library/user-event';
+import { dataService } from 'librechat-data-provider';
+import { render, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { TListingSummary } from 'librechat-data-provider';
+import en from '~/locales/en/translation.json';
+import InstallDialog from '../InstallDialog';
+
+jest.mock('librechat-data-provider', () => {
+  const actual = jest.requireActual('librechat-data-provider');
+  return {
+    ...actual,
+    dataService: { ...actual.dataService, installListing: jest.fn(), getListingInstall: jest.fn() },
+  };
+});
+
+jest.mock('~/hooks', () => ({
+  useAuthContext: () => ({ user: { id: 'me' } }),
+  useLocalize: () => {
+    const english: Record<string, string> = jest.requireActual('~/locales/en/translation.json');
+    return (key: string, params: Record<string, string> = {}) =>
+      Object.entries(params).reduce(
+        (text, [name, value]) => text.replace(`{{${name}}}`, value),
+        english[key] ?? key,
+      );
+  },
+}));
+jest.mock('../Connect', () => ({ __esModule: true, default: () => null }));
+
+const service = dataService as unknown as Record<'installListing' | 'getListingInstall', jest.Mock>;
+
+const listing: TListingSummary = {
+  id: 'l1',
+  kind: 'prompt',
+  slug: 'l1',
+  state: 'published',
+  visibility: 'tenant',
+  card: { name: 'Listing l1', summary: 'A summary', category: 'code', tags: [] },
+  author: { id: 'a', name: 'Ada' },
+  installs: 1,
+  version: 2,
+  promoted: false,
+  mine: false,
+};
+
+describe('InstallDialog recovery', () => {
+  beforeEach(() => {
+    service.installListing.mockReset();
+    service.getListingInstall.mockReset();
+  });
+
+  it('offers Check status, not a second install, when a pending install cannot be read', async () => {
+    service.installListing.mockResolvedValue({
+      installed: false,
+      state: 'pending',
+      updateAvailable: false,
+    });
+    service.getListingInstall.mockResolvedValueOnce({ installed: false, updateAvailable: false });
+    service.getListingInstall.mockRejectedValue(new Error('offline'));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <InstallDialog
+            listing={listing}
+            detail={{
+              listing,
+              version: { id: 'v2id', version: 2, payload: {}, capabilities: [], requires: [] },
+              versions: [{ version: 2 }],
+            }}
+            intent="install"
+            open
+            onOpenChange={jest.fn()}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await userEvent.click(await screen.findByRole('button', { name: 'Install' }));
+
+    const check = await screen.findByRole('button', { name: en.com_marketplace_check_status });
+    expect(screen.queryByRole('button', { name: en.com_ui_loading })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Install' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: en.com_marketplace_retry_install })).toBeNull();
+
+    const reads = service.getListingInstall.mock.calls.length;
+    await userEvent.click(check);
+    await waitFor(() => expect(service.getListingInstall.mock.calls.length).toBeGreaterThan(reads));
+    expect(service.installListing).toHaveBeenCalledTimes(1);
+  });
+});

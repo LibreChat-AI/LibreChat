@@ -1,4 +1,4 @@
-import { KeyRound } from 'lucide-react';
+import { KeyRound, Store } from 'lucide-react';
 import { useWatch, useFormContext } from 'react-hook-form';
 import { Button, Spinner, TooltipAnchor, useMediaQuery } from '@librechat/client';
 import { SystemRoles, ResourceType, PermissionBits } from 'librechat-data-provider';
@@ -7,15 +7,16 @@ import type { SaveState } from './Page/Status';
 import { useLocalize, useAuthContext, useShareScopes, useResourcePermissions } from '~/hooks';
 import { WorkspaceActions, useWorkspace } from '~/components/Workspace/presentation';
 import { SaveButton, SaveBar } from '~/components/Workspace/Page/Save';
+import { usePublishEntry } from '~/components/Marketplace/Publish';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
 import { useUpdateAgentMutation } from '~/data-provider';
 import AdvancedButton from './Advanced/AdvancedButton';
 import { FormStatus, StartLabel } from './Page/Status';
 import VersionButton from './Version/VersionButton';
+import { Panel, isEphemeralAgent } from '~/common';
 import DuplicateAgent from './DuplicateAgent';
 import AdminSettings from './AdminSettings';
 import DeleteButton from './DeleteButton';
-import { Panel } from '~/common';
 import Menu from './Page/Menu';
 
 export default function AgentFooter({
@@ -53,7 +54,7 @@ export default function AgentFooter({
 
   const methods = useFormContext<AgentForm>();
 
-  const { control } = methods;
+  const { control, formState } = methods;
   const agent = useWatch({ control, name: 'agent' });
   const agent_id = useWatch({ control, name: 'id' });
   const name = useWatch({ control, name: 'name' });
@@ -69,6 +70,17 @@ export default function AgentFooter({
   );
   const { hasPermission: hasRemoteAgentPermission, isLoading: remotePermissionsLoading } =
     useResourcePermissions(ResourceType.REMOTE_AGENT, agent?._id || '');
+
+  const publish = usePublishEntry({
+    kind: 'agent',
+    sourceId: agent_id && !isEphemeralAgent(agent_id) ? agent?._id : undefined,
+    name: agent?.name ?? '',
+    summary: agent?.description ?? undefined,
+  });
+  /** A listing is published from the stored agent, so unsaved edits are not in it. */
+  const publishLabel = formState.isDirty
+    ? localize('com_marketplace_publish_saved')
+    : localize('com_marketplace_publish');
 
   const canShareThisAgent = hasPermission(PermissionBits.SHARE);
   const canEditThisAgent = hasPermission(PermissionBits.EDIT);
@@ -115,6 +127,25 @@ export default function AgentFooter({
             resourceType={ResourceType.AGENT}
           />
         )}
+      {publish.item && (
+        <TooltipAnchor
+          description={publishLabel}
+          side="top"
+          render={
+            <Button
+              ref={publish.item.ref}
+              variant="outline"
+              size="icon-theme"
+              type="button"
+              aria-label={publishLabel}
+              onClick={publish.item.onClick as React.MouseEventHandler<HTMLButtonElement>}
+            >
+              <Store className="h-4 w-4" aria-hidden="true" />
+            </Button>
+          }
+        />
+      )}
+      {publish.dialog}
       {(agent?.author === user?.id || user?.role === SystemRoles.ADMIN || canShareRemoteAgent) &&
         hasAccessToShareRemoteAgents &&
         !remotePermissionsLoading &&

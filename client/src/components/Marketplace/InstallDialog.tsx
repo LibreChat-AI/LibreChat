@@ -1,33 +1,42 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { QueryKeys, ListingErrorCodes } from 'librechat-data-provider';
 import {
   Alert,
   Button,
   Checkbox,
+  InfoHoverCard,
   Label,
   OGDialog,
   Spinner,
-  OGDialogTemplate,
 } from '@librechat/client';
 import type { TListingDetail, TListingInstall, TListingSummary } from 'librechat-data-provider';
+import type { TranslationKeys } from '~/hooks';
 import {
   useListingInstallQuery,
   useInstallListingMutation,
   useUninstallListingMutation,
   useUpdateListingInstallMutation,
 } from '~/data-provider';
+import { Payload, Section, Disclosure } from './Review/Content';
 import { errorCode, errorKey } from './meta';
 import Dependencies from './Dependencies';
 import Capabilities from './Capabilities';
 import { useLocalize } from '~/hooks';
 import Connect from './Connect';
+import Dialog from './Dialog';
 import TurnOn from './TurnOn';
 
 const LABELS = {
   install: 'com_marketplace_install',
   update: 'com_marketplace_update',
   uninstall: 'com_marketplace_uninstall',
+} as const;
+
+const RETRY = {
+  install: 'com_marketplace_retry_install',
+  update: 'com_marketplace_retry_update',
+  uninstall: 'com_marketplace_retry_uninstall',
 } as const;
 
 /** How often a pending install is asked about, and how long before the dialog stops waiting. */
@@ -39,7 +48,9 @@ export type Intent = 'install' | 'update' | 'uninstall';
 interface Props {
   listing: TListingSummary;
   detail: TListingDetail;
+  /** Keep it set after the dialog closes: the content stays through the close animation. */
   intent: Intent;
+  /** Whether the dialog is showing; flipping it to false keeps the last content mounted. */
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }
@@ -60,6 +71,8 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
   const [failure, setFailure] = useState<string | undefined>();
   const [removed, setRemoved] = useState(false);
   const [deleteCopy, setDeleteCopy] = useState(false);
+  const [wasOpen, setWasOpen] = useState(open);
+  const copyId = useId();
   const install = useInstallListingMutation();
   const update = useUpdateListingInstallMutation();
   const uninstall = useUninstallListingMutation();
@@ -100,10 +113,30 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
   const done =
     removed ||
     (result != null && result.state !== 'failed' && !unavailable && !waiting && !missing);
-  /** A status request that failed while waiting stops the wait, so the user can retry. */
+  /** A status read that failed while waiting: the install may still run, so only a re-read is offered. */
   const stalled = waiting && status.isError;
-  const failed = failure != null || result?.state === 'failed' || missing || stalled || gone;
+  /** An attempt known to have failed, the only case that offers to run it again. */
+  const failed = failure != null || result?.state === 'failed' || missing || gone;
+  /** A requirement the server confirmed as unavailable; a failed status read confirms nothing. */
+  const blocked =
+    intent !== 'uninstall' &&
+    !status.isError &&
+    (status.data?.requirements ?? []).some((item) => item.state === 'unavailable');
   const copyKind = listing.kind !== 'mcpServer';
+
+  /* A reopened dialog starts clean, unless an attempt is still running. The state is kept through
+     the close animation so the content does not change while it fades. */
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open && !waiting) {
+      setStarted(null);
+      setSlow(false);
+      setSeen(false);
+      setFailure(undefined);
+      setRemoved(false);
+      setDeleteCopy(false);
+    }
+  }
 
   useEffect(() => {
     if (!waiting) {
@@ -150,29 +183,46 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
     }
   };
 
-  const close = (next: boolean) => {
-    if (!next) {
-      setStarted(null);
-      setSlow(false);
-      setSeen(false);
-      setFailure(undefined);
-      setRemoved(false);
-      setDeleteCopy(false);
-    }
-    onOpenChange(next);
-  };
+  const close = () => onOpenChange(false);
 
-  const label = localize(LABELS[intent]);
-  let action = failed ? localize('com_ui_retry') : label;
-  if (busy || waiting) {
-    action = localize('com_ui_loading');
+  const name = listing.card.name;
+  const target = version?.version;
+  const from = started == null && !done ? status.data?.version : undefined;
+  let title = `${localize(LABELS[intent])}: ${name}`;
+  if (intent === 'uninstall') {
+    title = localize('com_marketplace_title_uninstall', { 0: name });
+  } else if (target != null && intent === 'install') {
+    title = localize('com_marketplace_title_install', { 0: name, 1: String(target) });
+  } else if (target != null && from != null) {
+    title = localize('com_marketplace_title_update', {
+      0: name,
+      1: String(from),
+      2: String(target),
+    });
+  } else if (target != null) {
+    title = localize('com_marketplace_title_update_to', { 0: name, 1: String(target) });
+  }
+  const changelog = detail.versions?.find((item) => item.version === target)?.changelog;
+
+  let label = localize(LABELS[intent]);
+  if (intent === 'uninstall' && copyKind) {
+    label = localize(
+      deleteCopy ? 'com_marketplace_uninstall_delete' : 'com_marketplace_uninstall_keep',
+    );
+  }
+  const action = failed ? localize(RETRY[intent]) : label;
+  const working = !stalled && (waiting || (busy && intent !== 'uninstall'));
+
+  let doneKey: TranslationKeys = 'com_marketplace_done';
+  if (removed) {
+    doneKey = 'com_marketplace_uninstalled';
+  } else if (listing.kind === 'skill') {
+    doneKey = 'com_marketplace_skill_installed';
   }
 
   const content = done ? (
     <div className="flex flex-col gap-3" aria-live="polite">
-      <Alert variant="success">
-        {localize(removed ? 'com_marketplace_uninstalled' : 'com_marketplace_done')}
-      </Alert>
+      <Alert variant="success">{localize(doneKey)}</Alert>
       {result?.state === 'needs_auth' && listing.kind === 'mcpServer' && (
         <Connect
           serverName={result.serverName ?? polled?.serverName}
@@ -186,7 +236,7 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
       {listing.kind === 'skill' && result?.targetId != null && <TurnOn skillId={result.targetId} />}
     </div>
   ) : (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-5">
       {failed && (
         <Alert variant="error">{localize(errorKey(failure || result?.error?.code))}</Alert>
       )}
@@ -203,46 +253,77 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
           {copyKind && (
             <div className="flex items-center gap-2">
               <Checkbox
-                aria-labelledby="marketplace-delete-copy"
+                id={copyId}
+                aria-labelledby={`${copyId}-label`}
                 checked={deleteCopy}
                 onCheckedChange={(value) => setDeleteCopy(value === true)}
               />
-              <Label id="marketplace-delete-copy">{localize('com_marketplace_delete_copy')}</Label>
+              <Label id={`${copyId}-label`} htmlFor={copyId}>
+                {localize('com_marketplace_delete_copy')}
+              </Label>
             </div>
           )}
         </>
       ) : (
         <>
-          <section aria-labelledby="marketplace-install-caps">
-            <h3
-              id="marketplace-install-caps"
-              className="text-text-primary mb-2 text-sm font-semibold"
-            >
-              {localize('com_marketplace_capabilities')}
-            </h3>
+          <div className="text-text-secondary flex items-center gap-1.5 text-xs">
+            <span>{localize('com_marketplace_third_party_label')}</span>
+            <InfoHoverCard icon="info" text={localize('com_marketplace_third_party')} />
+          </div>
+          {intent === 'update' && changelog && (
+            <Section title={localize('com_marketplace_changelog')}>
+              <p className="text-text-primary text-sm break-words">{changelog}</p>
+            </Section>
+          )}
+          <Section title={localize('com_marketplace_capabilities')}>
             <Capabilities capabilities={version?.capabilities ?? []} />
-          </section>
+          </Section>
           {(version?.requires.length ?? 0) > 0 && (
-            <section aria-labelledby="marketplace-install-deps">
-              <h3
-                id="marketplace-install-deps"
-                className="text-text-primary mb-2 text-sm font-semibold"
-              >
-                {localize('com_marketplace_requires')}
-              </h3>
-              <Dependencies
-                requires={version?.requires ?? []}
-                requirements={status.data?.requirements}
-              />
-            </section>
+            <Section title={localize('com_marketplace_requires')}>
+              <div className="flex flex-col gap-3">
+                <Dependencies
+                  requires={version?.requires ?? []}
+                  requirements={status.data?.requirements}
+                />
+                {blocked && (
+                  <Alert variant="warning">
+                    <div className="flex w-full flex-wrap items-center justify-between gap-2">
+                      <span>{localize('com_marketplace_blocked')}</span>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={status.isFetching}
+                        onClick={() => void status.refetch()}
+                      >
+                        {localize('com_marketplace_check_status')}
+                      </Button>
+                    </div>
+                  </Alert>
+                )}
+              </div>
+            </Section>
+          )}
+          {version != null && (
+            <Disclosure title={localize('com_marketplace_install_content')}>
+              <div className="flex flex-col gap-4">
+                <Payload
+                  kind={listing.kind}
+                  payload={version.payload}
+                  tools={version.approvedTools}
+                  summary={listing.card.summary}
+                  nested
+                />
+              </div>
+            </Disclosure>
           )}
         </>
       )}
     </div>
   );
 
-  const wait = (
+  const progress = (
     <Alert
+      role="status"
       variant={slow ? 'warning' : 'info'}
       icon={slow ? undefined : <Spinner className="size-4" />}
     >
@@ -250,32 +331,51 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
     </Alert>
   );
 
-  /** A failure while waiting (the status request failed) shows its error, not the spinner. */
-  const body = waiting && !failed ? wait : content;
+  const unread = <Alert variant="warning">{localize('com_marketplace_status_unread')}</Alert>;
+
+  let body = content;
+  if (stalled) {
+    body = unread;
+  } else if (working) {
+    body = progress;
+  }
+
+  const closer = (
+    <Button variant="outline" onClick={close}>
+      {localize('com_ui_close')}
+    </Button>
+  );
+  /** This dialog is the uninstall confirmation, so its action is the solid destructive one. */
+  const variant: 'submit' | 'destructive' = intent === 'uninstall' ? 'destructive' : 'submit';
+  let selection = (
+    <Button
+      variant={variant}
+      disabled={busy || blocked || (intent !== 'uninstall' && version == null)}
+      onClick={run}
+    >
+      {action}
+    </Button>
+  );
+  if (done) {
+    selection = <Button onClick={close}>{localize('com_ui_done')}</Button>;
+  } else if (stalled) {
+    selection = (
+      <Button disabled={status.isFetching} onClick={() => void status.refetch()}>
+        {localize('com_marketplace_check_status')}
+      </Button>
+    );
+  } else if (working) {
+    selection = closer;
+  }
 
   return (
-    <OGDialog open={open} onOpenChange={close}>
-      <OGDialogTemplate
-        className="max-w-lg"
-        title={`${label}: ${listing.card.name}`}
-        showCancelButton={!done && !(waiting && slow)}
-        cancelDisabled={busy || (waiting && !stalled)}
+    <OGDialog open={open} onOpenChange={onOpenChange}>
+      <Dialog
+        title={title}
+        showCancelButton={!done && !stalled && !working}
+        buttons={stalled ? closer : undefined}
         main={body}
-        selection={
-          done || (waiting && slow) ? (
-            <Button onClick={() => close(false)}>{localize('com_ui_done')}</Button>
-          ) : (
-            <Button
-              variant={intent === 'uninstall' ? 'destructive' : 'submit'}
-              disabled={
-                busy || (waiting && !stalled) || (intent !== 'uninstall' && version == null)
-              }
-              onClick={run}
-            >
-              {action}
-            </Button>
-          )
-        }
+        selection={selection}
       />
     </OGDialog>
   );

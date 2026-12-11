@@ -1,3 +1,4 @@
+import { Chip } from '@librechat/client';
 import type { ListingCapability } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import type { CapabilityRow } from './meta';
@@ -31,15 +32,14 @@ export default function Capabilities({
         const group = rows.filter((row) => row.group === id);
         return group.length === 0 ? null : (
           <div key={id}>
-            <h4 className="text-text-secondary mb-1 text-xs font-medium">{localize(title)}</h4>
+            <h4 className="text-text-secondary mb-1 text-xs">{localize(title)}</h4>
             <ul className="text-text-primary flex flex-col gap-1 text-sm">
               {group.map((row) => (
-                <li key={row.id} className="break-words">
-                  {localize(row.key, { 0: row.value ?? '' })}
+                /* The New mark follows the text and wraps with it, never indented under it. */
+                <li key={row.id} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span className="wrap-anywhere">{localize(row.key, { 0: row.value ?? '' })}</span>
                   {added.includes(row.id as ListingCapability) && (
-                    <span className="bg-surface-tertiary text-text-primary ms-2 rounded-full px-2 py-0.5 text-xs">
-                      {localize('com_marketplace_cap_new')}
-                    </span>
+                    <Chip tone="info">{localize('com_marketplace_cap_new')}</Chip>
                   )}
                 </li>
               ))}

@@ -25,7 +25,7 @@ import { withBasePath } from '~/utils/redirect';
 import Logo from '~/components/Brand/Logo';
 import { useLocalize } from '~/hooks';
 import './navigation.css';
-import { INSIGHTS_PATH, isPagePath } from '~/components/Workspace/paths';
+import { INSIGHTS_PATH, MARKETPLACE_PATH, isPagePath } from '~/components/Workspace/paths';
 import { workspacePanel } from '~/components/Workspace/presentation';
 
 const AccountSettings = lazyWithRecovery(() => import('~/components/Nav/AccountSettings'));
@@ -197,6 +197,8 @@ function ExpandedPanel({
   const { active, setActive } = useActivePanel();
   const effectiveActive = resolveActivePanel(active, links);
   const isInsightsRoute = isPagePath(location.pathname, INSIGHTS_PATH);
+  /** The marketplace entry marks itself there, so no panel entry is current alongside it. */
+  const isMarketplaceRoute = isPagePath(location.pathname, MARKETPLACE_PATH);
   const hasAgentsLink = links.some((link) => link.id === EModelEndpoint.agents);
   const hasParametersLink = links.some((link) => link.id === 'parameters');
   const hasMcpLink = links.some((link) => link.id === 'mcp-builder');
@@ -306,9 +308,13 @@ function ExpandedPanel({
               <NavIconButton
                 key={link.id}
                 link={link}
-                /* On the Insights page its row is the active one; elsewhere the open panel's
-                   row is, the Insights panel included. */
-                isActive={isInsightsRoute ? link.id === 'insights' : link.id === selectedPanel}
+                /* On the Insights page its row is the active one, and on a marketplace page none
+                   is; elsewhere the open panel's row is, the Insights panel included. */
+                isActive={
+                  isInsightsRoute
+                    ? link.id === 'insights'
+                    : !isMarketplaceRoute && link.id === selectedPanel
+                }
                 expanded={expanded ?? true}
                 setActive={setActive}
                 onExpand={onExpand}
