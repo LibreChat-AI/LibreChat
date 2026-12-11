@@ -94,7 +94,7 @@ interface LocalRefreshDependencies {
 export function sanitizeUserForAuthResponse<T extends object>(
   user: T | null | undefined,
   endpoint?: string,
-) {
+): Partial<AuthResponseSource> {
   const hydrated = user as (T & { toObject?: () => AuthResponseSource }) | null | undefined;
   const source = (typeof hydrated?.toObject === 'function' ? hydrated.toObject() : hydrated) ?? {};
   const {
