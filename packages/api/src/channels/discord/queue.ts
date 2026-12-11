@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { discordChannelConfigSchema } from 'librechat-data-provider';
 import type { DiscordChannelConfig } from 'librechat-data-provider';
@@ -15,7 +14,7 @@ const messages = z.array(z.tuple([z.string(), entries])).nullable();
 
 interface DiscordQueue {
   wake(application: string, event: string): void;
-  start(work: () => Promise<boolean>, standalone: boolean): void;
+  start(work: () => Promise<boolean>, role?: string): void;
   stop(): Promise<void>;
 }
 export function createDiscordQueue(deps: {
@@ -23,8 +22,11 @@ export function createDiscordQueue(deps: {
   policy: () => Promise<Settings>;
   warn: (event: string) => void;
 }): DiscordQueue {
-  const name = randomUUID();
+  // The consumer group distributes wakeups. Mongo leases identify individual job owners.
+  const name = 'inbox';
   let policy = discordChannelConfigSchema.shape.worker.parse({});
+  let settingsKnown = false;
+  let enabled = false;
   let reader: RedisClient | undefined;
   let initialized = false;
   let cursor = '0-0';
@@ -108,19 +110,38 @@ export function createDiscordQueue(deps: {
   let running: Promise<void> | undefined;
   return {
     wake(application: string, event: string) {
-      generation++;
-      awaken?.();
-      if (!deps.redis || deps.redis.status !== 'ready' || writes >= policy.maxPendingSignals)
-        return;
+      if (writes >= policy.maxPendingSignals) return;
       writes++;
-      void deps.redis
-        .xadd(stream, 'MAXLEN', '~', policy.streamLength, '*', 'app', application, 'event', event)
+      void (async () => {
+        if (!settingsKnown) {
+          const settings = await deps.policy();
+          policy = settings.worker;
+          enabled = settings.enabled;
+          settingsKnown = true;
+        }
+        if (!enabled || policy.placement === 'legacy') return;
+        generation++;
+        awaken?.();
+        if (deps.redis?.status === 'ready') {
+          await deps.redis.xadd(
+            stream,
+            'MAXLEN',
+            '~',
+            policy.streamLength,
+            '*',
+            'app',
+            application,
+            'event',
+            event,
+          );
+        }
+      })()
         .catch(failed)
         .finally(() => {
           writes--;
         });
     },
-    start(work: () => Promise<boolean>, standalone: boolean) {
+    start(work: () => Promise<boolean>, role?: string) {
       if (running) return;
       controller = new AbortController();
       const signal = controller.signal;
@@ -133,9 +154,14 @@ export function createDiscordQueue(deps: {
           try {
             const settings = await deps.policy();
             policy = settings.worker;
+            enabled = settings.enabled;
+            settingsKnown = true;
             if (signal.aborted) break;
             wait = policy.maxPollMs;
-            if (!settings.enabled || policy.placement !== (standalone ? 'external' : 'api')) {
+            if (
+              !settings.enabled ||
+              policy.placement !== (role === 'worker' ? 'external' : 'api')
+            ) {
               if (reader) release();
               await rest(wait, signal);
               continue;

@@ -39,14 +39,14 @@ export async function workers(socket) {
   };
   try {
     if (client) await client.ping();
-    reader.start(work, true);
+    reader.start(work, 'worker');
     await until(() => sweeps > 0);
     waiting.add('1');
     writer.wake('101', '1');
     await until(() => completed.length === 1);
     await reader.stop();
     waiting.add('2');
-    reader.start(work, true);
+    reader.start(work, 'worker');
     await until(() => completed.length === 2);
     waiting.add('3');
     await until(() => completed.length === 3);
