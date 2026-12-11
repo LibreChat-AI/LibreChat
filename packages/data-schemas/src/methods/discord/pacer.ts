@@ -1,4 +1,5 @@
 import { Schema } from 'mongoose';
+import { randomUUID } from 'node:crypto';
 import type { Model } from 'mongoose';
 import { createChannelIndexGate } from '../channelIndexes';
 import { readServerTime } from './clock';
@@ -24,6 +25,7 @@ export interface DiscordPaceState {
 export interface DiscordPaceStore {
   now(): Promise<number>;
   read(key: string): Promise<DiscordPaceState | null>;
+  observeBucket(key: string, bucket: string, observedAt: number, ttl: number): Promise<void>;
   readMany(keys: string[]): Promise<(DiscordPaceState | undefined)[]>;
   write(
     key: string,
@@ -37,6 +39,18 @@ interface Document {
   state?: DiscordPaceState;
   expires: Date;
 }
+function replace(next: DiscordPaceState, ttl: number) {
+  return {
+    $mergeObjects: [
+      '$$ROOT',
+      {
+        state: { $literal: next },
+        expires: { $max: ['$expires', { $add: ['$$NOW', ttl] }] },
+      },
+    ],
+  };
+}
+
 export function createDiscordPaceStore(db: typeof import('mongoose')): DiscordPaceStore {
   const schema = new Schema<Document>(
     { _id: String, state: Schema.Types.Mixed, expires: Date },
@@ -63,17 +77,29 @@ export function createDiscordPaceStore(db: typeof import('mongoose')): DiscordPa
       const byId = new Map(rows.map((row) => [row._id, row.state]));
       return keys.map((key) => byId.get(key));
     },
-    async write(key, version, next, ttl) {
+    async observeBucket(key, bucket, observedAt, ttl) {
       await ready();
-      const updated = {
-        $mergeObjects: [
-          '$$ROOT',
+      const next = replace({ version: randomUUID(), bucket, observedAt }, ttl);
+      // One id-only update orders confirmations across credentials without a client retry loop.
+      await model.updateOne(
+        { _id: key },
+        [
           {
-            state: { $literal: next },
-            expires: { $max: ['$expires', { $add: ['$$NOW', ttl] }] },
+            $replaceWith: {
+              $cond: [
+                { $lte: [{ $ifNull: ['$state.observedAt', -1] }, observedAt] },
+                next,
+                '$$ROOT',
+              ],
+            },
           },
         ],
-      };
+        { upsert: true, updatePipeline: true },
+      );
+    },
+    async write(key, version, next, ttl) {
+      await ready();
+      const updated = replace(next, ttl);
       // An unversioned contender matches by id, so losing initialization is a no-op.
       const result = await model.updateOne(
         version ? { _id: key, 'state.version': version } : { _id: key },
