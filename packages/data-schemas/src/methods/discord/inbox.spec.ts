@@ -69,6 +69,8 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
       msg: 'isdbgrid',
       localTime: new Date(0),
     });
+    // Exercise the unmodified shard stats stage on a real MongoDB server first.
+    expect(+(await readServerTime(db))).toBeGreaterThan(Date.now() - 10_000);
     const shards = database.collection('clockTestShards');
     const original = mongoose.mongo.Collection.prototype.aggregate;
     const aggregate = jest.spyOn(mongoose.mongo.Collection.prototype, 'aggregate');
