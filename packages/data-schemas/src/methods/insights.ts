@@ -393,26 +393,32 @@ const emptyReplies = (): TInsightsReplies => ({
 
 const modelName = (model: unknown): string => (typeof model === 'string' ? model : '');
 
-const sorted = (list?: unknown[]) => list && [...list].sort();
+const unorderedSettings = ['capabilities', 'skills', 'tools'];
+const presentationSettings = ['avatar', 'category', 'support_contact'];
 
-const runtimeSettings = ['model', 'provider', 'model_parameters'];
+const comparable = (field: string, value: unknown) => {
+  const empty = (Array.isArray(value) || _.isPlainObject(value)) && _.isEmpty(value);
+  if (value == null || empty) return null;
+  return unorderedSettings.includes(field) ? _.sortBy(value as unknown[]) : value;
+};
 
-const matchesCurrentSettings = (version: VersionSettings, current: VersionSettings) =>
-  runtimeSettings.every((field) => _.isEqual(version[field] ?? null, current[field] ?? null)) &&
-  version.name === current.name &&
-  version.description === current.description &&
-  version.instructions === current.instructions &&
-  version.artifacts === current.artifacts &&
-  _.isEqual(version.instructionsPrompt ?? null, current.instructionsPrompt ?? null) &&
-  _.isEqual(version.edges ?? [], current.edges ?? []) &&
-  _.isEqual(sorted(version.tools), sorted(current.tools)) &&
-  _.isEqual(sorted(version.capabilities), sorted(current.capabilities));
+const matchesCurrentSettings = (
+  settings: string[],
+  version: VersionSettings,
+  current: VersionSettings,
+) =>
+  _.difference(settings, presentationSettings).every((field) =>
+    _.isEqual(comparable(field, version[field]), comparable(field, current[field])),
+  );
 
 const unversioned = [
   'id',
   'author',
   'authorName',
+  'favoriteCount',
+  'favoriteRaisedAt',
   'is_promoted',
+  'mcpServerGrants',
   'mcpServerNames',
   'tenantId',
   'versions',
@@ -446,7 +452,7 @@ async function getSavedVersions(
   if (!agent) return [];
   const versions = agent.versions ?? [];
   const candidates = _.rangeRight(versions.length).filter((index) =>
-    matchesCurrentSettings(versions[index], agent),
+    matchesCurrentSettings(settings, versions[index], agent),
   );
   const activeIndex = _.minBy(candidates, (index) => restoredDifferences(versions[index], agent));
   return versions.map((snapshot, index) => {

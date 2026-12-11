@@ -211,6 +211,7 @@ describe('Insights methods', () => {
     ],
     ['skills', { skills_enabled: true }, { skills_enabled: false }],
     ['subagents', { subagents: { enabled: true } }, { subagents: { enabled: false } }],
+    ['the avatar', { avatar: { filepath: 'old' } }, { avatar: { filepath: 'new' } }],
   ])('marks the restored version when versions only differ in %s', async (_, older, newer) => {
     const agents = createAgentMethods(mongoose, {
       removeAllPermissions: async () => {},
@@ -268,6 +269,39 @@ describe('Insights methods', () => {
       details: false,
     });
     expect(agentVersions?.filter(({ active }) => active)).toEqual([]);
+  });
+
+  it('marks no version active when a deleted skill left settings no version saved', async () => {
+    const agents = createAgentMethods(mongoose, {
+      removeAllPermissions: async () => {},
+      getActions: async () => [],
+      getSoleOwnedResourceIds: async () => [],
+      getUserPrincipals: async () => [],
+      findAccessibleResources: async () => [],
+    });
+    await agents.createAgent({
+      id: 'agent-a',
+      name: 'Root',
+      provider: 'openAI',
+      model: 'model',
+      skills_enabled: false,
+      recursion_limit: 25,
+      author: new mongoose.Types.ObjectId(),
+    });
+    await agents.updateAgent({ id: 'agent-a' }, { skills_enabled: true, recursion_limit: 50 });
+    await mongoose.models.Agent.updateOne(
+      { id: 'agent-a' },
+      { $set: { skills: [], skills_enabled: false } },
+      { timestamps: false },
+    );
+    const { agentVersions } = await createInsightsMethods(mongoose).getInsights({
+      agentIds: ['agent-a'],
+      details: false,
+    });
+    expect(agentVersions?.map(({ version, active }) => [version, active])).toEqual([
+      [1, false],
+      [2, false],
+    ]);
   });
 
   it('marks no version active when the running model differs from every saved one', async () => {

@@ -545,7 +545,7 @@ describe('within a turn', () => {
     await runTurn(async () => {
       await reply('reply');
     });
-    const reads = jest.spyOn(mongoose.models.Conversation, 'find').mockImplementationOnce(() => {
+    const reads = jest.spyOn(mongoose.models.Conversation, 'find').mockImplementation(() => {
       throw new Error('unavailable');
     });
     await runTurn(async () => {
@@ -567,6 +567,58 @@ describe('within a turn', () => {
     });
     expect((await charge())?.insightsAgentId).toBe('agent-a');
     expect(await repairMark()).toBeUndefined();
+  });
+
+  it.each([
+    [
+      'bulk charge',
+      () => bill('early'),
+      (create: () => Promise<unknown>) => {
+        const { Transaction } = mongoose.models;
+        const insertMany = Transaction.insertMany.bind(Transaction);
+        return jest.spyOn(Transaction, 'insertMany').mockImplementationOnce((async (
+          ...args: Parameters<typeof insertMany>
+        ) => {
+          await create();
+          return insertMany(...args);
+        }) as never);
+      },
+    ],
+    [
+      'single charge',
+      () =>
+        transactions.createTransaction({
+          user: userId,
+          conversationId,
+          tokenType: 'completion',
+          rawAmount: -1,
+          context: 'message',
+        }),
+      (create: () => Promise<unknown>) => {
+        const { prototype } = mongoose.models.Transaction;
+        const save = prototype.save;
+        return jest.spyOn(prototype, 'save').mockImplementationOnce(async function (this: unknown) {
+          await create();
+          return save.call(this);
+        } as never);
+      },
+    ],
+  ])('counts a %s that is saved right after its new chat', async (_kind, charge, before) => {
+    await mongoose.models.Conversation.deleteMany({});
+    const late = before(() =>
+      conversations.saveConvo(
+        { userId },
+        { conversationId, endpoint: 'agents', agent_id: 'agent-a' },
+        { initialAgentId: 'agent-a' },
+      ),
+    );
+    await runTurn(async () => {
+      await charge();
+    });
+    late.mockRestore();
+    expect(await mongoose.models.Transaction.collection.distinct('insightsAgentId')).toEqual([
+      'agent-a',
+    ]);
   });
 
   it('records one exclusion per converted chat and nothing more in its later turns', async () => {

@@ -350,18 +350,28 @@ export async function includeInInsights(
   await Exclusion.deleteOne({ ...exclusionOf(chat), holders: { $lte: 0 } }, { session });
 }
 
-export async function clearTemporaryRecords(
-  mongoose: typeof import('mongoose'),
-  records: readonly (InsightsRecordIdentity & { insightsAgentId?: unknown })[],
-  session?: ClientSession,
-): Promise<void> {
+type WrittenRecord = InsightsRecordIdentity & { insightsAgentId?: unknown };
+
+function chatsOf(records: readonly WrittenRecord[]): Map<string, ExcludedChat> {
   const chats = new Map<string, ExcludedChat>();
-  for (const { conversationId, user, tenantId, insightsAgentId } of records) {
-    if (typeof insightsAgentId !== 'string' || insightsAgentId === '') continue;
+  for (const { conversationId, user, tenantId } of records) {
     if (!conversationId || user == null) continue;
     const chat = { conversationId, user: user.toString(), ...(tenantId != null && { tenantId }) };
     chats.set(insightsIdentityKey(chat), chat);
   }
+  return chats;
+}
+
+export async function clearTemporaryRecords(
+  mongoose: typeof import('mongoose'),
+  records: readonly WrittenRecord[],
+  session?: ClientSession,
+): Promise<void> {
+  const chats = chatsOf(
+    records.filter(
+      ({ insightsAgentId }) => typeof insightsAgentId === 'string' && insightsAgentId !== '',
+    ),
+  );
   if (chats.size === 0) return;
   const fields = { _id: 0, conversationId: 1, user: 1, tenantId: 1 };
   await runAfterTransaction(session, async () => {
@@ -382,6 +392,29 @@ export async function clearTemporaryRecords(
       logger.error('[clearTemporaryRecords] Failed to clear a temporary chat', error);
     }
   });
+}
+
+export async function settleCharges(
+  mongoose: typeof import('mongoose'),
+  charges: readonly WrittenRecord[],
+): Promise<void> {
+  const settled = charges.filter(({ insightsAgentId }) => typeof insightsAgentId === 'string');
+  const early = chatsOf(charges.filter((charge) => !settled.includes(charge)));
+  if (early.size > 0) {
+    const { hints } = await lookupInsightsAttributions(mongoose, [...early.values()]);
+    for (const [key, chat] of early) {
+      const insightsAgentId = hints.get(key);
+      if (!insightsAgentId) continue;
+      try {
+        await storeAttribution(mongoose, chat, insightsAgentId, { created: true });
+        settled.push({ ...chat, insightsAgentId });
+      } catch (error) {
+        logger.error('[settleCharges] Failed to attribute a charge', error);
+        await markForRepair(mongoose, [chat]);
+      }
+    }
+  }
+  await clearTemporaryRecords(mongoose, settled);
 }
 
 const exclusionBatchSize = 1000;
