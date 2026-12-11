@@ -2225,6 +2225,7 @@ describe('agent background task config', () => {
       completionResultMaxChars: 24 * 1024,
       ordinaryToolCancellation: false,
       shutdownInterruptGraceMs: 5_000,
+      maxWaitMs: 300_000,
     });
   });
 
@@ -2246,6 +2247,7 @@ describe('agent background task config', () => {
       completionResultMaxChars: 24 * 1024,
       ordinaryToolCancellation: false,
       shutdownInterruptGraceMs: 5_000,
+      maxWaitMs: 300_000,
     });
   });
 
@@ -2267,6 +2269,7 @@ describe('agent background task config', () => {
       completionResultMaxChars: 24 * 1024,
       ordinaryToolCancellation: true,
       shutdownInterruptGraceMs: 5_000,
+      maxWaitMs: 300_000,
     });
   });
 
@@ -2287,6 +2290,28 @@ describe('agent background task config', () => {
       configSchema.safeParse({
         version: '1.0',
         endpoints: { agents: { backgroundTasks: { shutdownInterruptGraceMs: graceMs } } },
+      }).success,
+    ).toBe(false);
+  });
+
+  it('accepts a bounded background wait, including zero to disable it', () => {
+    for (const maxWaitMs of [0, 120_000, 300_000]) {
+      const result = configSchema.safeParse({
+        version: '1.0',
+        endpoints: { agents: { backgroundTasks: { maxWaitMs } } },
+      });
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.data.endpoints?.agents?.backgroundTasks?.maxWaitMs).toBe(maxWaitMs);
+      }
+    }
+  });
+
+  it.each([-1, 300_001, 1.5])('rejects an unsafe background wait: %s', (maxWaitMs) => {
+    expect(
+      configSchema.safeParse({
+        version: '1.0',
+        endpoints: { agents: { backgroundTasks: { maxWaitMs } } },
       }).success,
     ).toBe(false);
   });
