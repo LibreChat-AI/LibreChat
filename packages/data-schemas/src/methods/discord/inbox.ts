@@ -127,7 +127,19 @@ export function createDiscordInboxStorage(
           .readConcern('majority')
           .read('primary')
           .lean();
-      const [initialRow, databaseNow] = await Promise.all([readOwn(), readServerTime(db)]);
+      const mode = limits.admissionsPerMinute
+        ? { applicationSlot: { $exists: true } }
+        : {
+            'reservation.attempt': { $exists: true },
+            state: { $in: ['admitting', 'queued', 'processing', 'reply'] },
+          };
+      const [initialRow, databaseNow, switching] = await Promise.all([
+        readOwn(),
+        readServerTime(db),
+        model
+          .exists({ ...scope, ...mode, $expr: { $gt: ['$expiresAt', '$$NOW'] } })
+          .read('primary'),
+      ]);
       const evaluate = (
         row: {
           fingerprint?: string;
@@ -176,6 +188,7 @@ export function createDiscordInboxStorage(
       };
       const stored = evaluate(initialRow);
       if (stored) return stored;
+      if (switching) return { ok: false, code: 'busy' };
       const row = {
         tenantId: partition ?? undefined,
         applicationId: parsed.applicationId,
@@ -196,16 +209,6 @@ export function createDiscordInboxStorage(
         if (parsed.expiresAt <= databaseNow) return { ok: false, code: 'expired' };
         if (initialRow?.state === 'admitting' || initialRow?.state === 'refused') {
           await reservations.recover(scope, databaseNow);
-        }
-        // Existing slot writers must be drained before changing authority.
-        if (
-          await model.exists({
-            ...scope,
-            applicationSlot: { $exists: true },
-            expiresAt: { $gt: databaseNow },
-          })
-        ) {
-          return { ok: false, code: 'busy' };
         }
         try {
           const outcome = await reservations.admit(
@@ -231,16 +234,6 @@ export function createDiscordInboxStorage(
           throw error;
         }
       }
-      // Pause new work if the deployment is rolling back while bucket admissions are still live.
-      if (
-        await model.exists({
-          ...scope,
-          'reservation.attempt': { $exists: true },
-          state: { $in: ['admitting', 'queued', 'processing', 'reply'] },
-          expiresAt: { $gt: databaseNow },
-        })
-      )
-        return { ok: false, code: 'busy' };
       // Retry an index collision a bounded number of times before asking the ingress to retry.
       for (let attempt = 0; attempt < 8; attempt++) {
         const [applications, actors, channels] = await Promise.all([
