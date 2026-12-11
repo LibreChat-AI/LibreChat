@@ -61,6 +61,8 @@ export const AGENT_BACKGROUND_COMPLETION_RECEIPT_BATCHING_DEFAULT: boolean = tru
 export const AGENT_COMPLETION_SETTLE_MS_DEFAULT = 10_000;
 export const AGENT_COMPLETION_SETTLE_MS_MAX = 30_000;
 export const AGENT_BACKGROUND_SHUTDOWN_INTERRUPT_GRACE_MS_DEFAULT = 5_000;
+/** Longest `check_background_task` `wait_s` hold; the model-facing schema advertises the same bound. */
+export const AGENT_BACKGROUND_MAX_WAIT_MS_DEFAULT = 300_000;
 export const DEFAULT_SKILL_DELETION_BATCH_SIZE = 100;
 import {
   DEFAULT_MCP_APP_CSP_LIMITS,
@@ -1232,6 +1234,13 @@ const remoteApiSchema = z.object({
       acknowledgementTimeoutMs: z.number().int().min(100).max(60_000).default(10_000),
     })
     .optional(),
+  /** The record kept of each run an API key starts: who, when, how it ended, tokens used. */
+  runRecords: z
+    .object({
+      /** Days a run's record is kept after it was last written. */
+      retentionDays: z.number().int().min(1).max(3650).default(90),
+    })
+    .optional(),
 });
 
 const managementClientBindingSchema = z
@@ -1860,8 +1869,29 @@ export const CODE_ENVIRONMENT_READ_FILE_HARD_MAX_LINES = 500;
 export const CODE_ENVIRONMENT_QUEUE_WAIT_DEFAULT_MS = 5 * 60_000;
 /** Code API's per-request admission ceiling, independent of the retry horizon. */
 export const CODE_ENVIRONMENT_ADMISSION_MAX_MS = 5 * 60_000;
-/** Minimum command admission time reserved inside an opted-in HTTP budget. */
+/** Smallest command admission time an omitted minCommandAdmissionMs reserves inside a budget. */
 export const CODE_ENVIRONMENT_COMMAND_ADMISSION_DEFAULT_MS = 10_000;
+/** Largest command admission time an omitted minCommandAdmissionMs reserves inside a budget. */
+export const CODE_ENVIRONMENT_COMMAND_ADMISSION_TARGET_MS = 60_000;
+/** Share of a budget an omitted minCommandAdmissionMs reserves for admission. */
+const CODE_ENVIRONMENT_COMMAND_ADMISSION_SHARE = 0.25;
+
+/**
+ * Admission time a Bash command keeps inside a total budget. An explicit allowance wins; omission
+ * reserves a quarter of the budget, between 10 seconds and one minute, so a command ceiling near
+ * the budget cannot leave a busy worker only seconds to accept the call.
+ */
+export function resolveCommandAdmissionMs(budgetMs: number, configuredMs?: number): number {
+  if (configuredMs != null) return configuredMs;
+  if (!Number.isFinite(budgetMs)) return CODE_ENVIRONMENT_COMMAND_ADMISSION_DEFAULT_MS;
+  return Math.max(
+    CODE_ENVIRONMENT_COMMAND_ADMISSION_DEFAULT_MS,
+    Math.min(
+      CODE_ENVIRONMENT_COMMAND_ADMISSION_TARGET_MS,
+      Math.floor(budgetMs * CODE_ENVIRONMENT_COMMAND_ADMISSION_SHARE),
+    ),
+  );
+}
 /** Five seconds each for command settlement and transport delivery. */
 const CODE_ENVIRONMENT_COMMAND_BUDGET_GRACE_MS = 10_000;
 /** Maximum opt-in HTTP budget: five minutes of admission and execution plus settlement and delivery. */
@@ -1929,8 +1959,10 @@ export const codeEnvironmentUserConfigSchema = z
           .min(1)
           .max(CODE_ENVIRONMENT_READ_FILE_HARD_MAX_LINES)
           .optional(),
-        /** Maximum timeout a Bash invocation may request. Omission preserves
-         * the historical 30-second command budget. */
+        /** Maximum timeout a Bash invocation may request, and the default for a background call.
+         * Omission preserves the historical 30-second command budget. Under maxRunTimeoutMs (or
+         * a synchronous maxRequestTimeoutMs) the effective ceiling is lowered to leave
+         * minCommandAdmissionMs plus 10 seconds of settlement and delivery inside that budget. */
         maxCommandTimeoutMs: z
           .number()
           .int()
@@ -1957,7 +1989,9 @@ export const codeEnvironmentUserConfigSchema = z
           .max(CODE_ENVIRONMENT_REQUEST_TIMEOUT_HARD_MAX_MS)
           .optional(),
         /** Separate overall call deadline across credentials, backoff, and HTTP attempts.
-         * Omission preserves maxRequestTimeoutMs as the total budget. */
+         * Omission preserves maxRequestTimeoutMs as the total budget. A command's queue wait
+         * is what this budget leaves after its timeout and reserves, so the command ceiling
+         * is lowered to keep at least minCommandAdmissionMs for admission. */
         maxRunTimeoutMs: z
           .number()
           .int()
@@ -1965,7 +1999,8 @@ export const codeEnvironmentUserConfigSchema = z
           .max(CODE_ENVIRONMENT_REQUEST_TIMEOUT_HARD_MAX_MS)
           .optional(),
         /** Admission allowance before local dispatch overhead for a Bash command inside
-         * the transport/run budgets. Omission reserves ten seconds. */
+         * the transport/run budgets. Omission reserves a quarter of that budget, between
+         * 10 and 60 seconds; set 10000 to keep the former fixed ten-second reserve. */
         minCommandAdmissionMs: z
           .number()
           .int()
@@ -1981,7 +2016,7 @@ export const codeEnvironmentUserConfigSchema = z
         );
         if (
           budgetMs >
-          (limits.minCommandAdmissionMs ?? CODE_ENVIRONMENT_COMMAND_ADMISSION_DEFAULT_MS) +
+          resolveCommandAdmissionMs(budgetMs, limits.minCommandAdmissionMs) +
             CODE_ENVIRONMENT_COMMAND_BUDGET_GRACE_MS
         ) {
           return;
@@ -3283,6 +3318,15 @@ export const agentsEndpointSchema = baseEndpointSchema
             .max(60_000)
             .optional()
             .default(AGENT_BACKGROUND_SHUTDOWN_INTERRUPT_GRACE_MS_DEFAULT),
+          /** Longest a `check_background_task` call with `wait_s` holds before returning the
+           * current status. Zero disables waiting, so every check is an instant poll. */
+          maxWaitMs: z
+            .number()
+            .int()
+            .min(0)
+            .max(AGENT_BACKGROUND_MAX_WAIT_MS_DEFAULT)
+            .optional()
+            .default(AGENT_BACKGROUND_MAX_WAIT_MS_DEFAULT),
         })
         .optional(),
       skills: z
@@ -3940,6 +3984,21 @@ export const rateLimitSchema = z.object({
     .object({
       userMax: z.number().int().positive().optional(),
       userWindowInMinutes: z.number().positive().optional(),
+    })
+    .optional(),
+  /** Runs started through the agents API (`/api/agents/v1/chat/completions` and `/responses`). */
+  agentRuns: z
+    .object({
+      /** Runs one user may start per window, across all of their keys; default 40. */
+      userMax: z.number().int().positive().optional(),
+      userWindowInMinutes: z.number().positive().optional(),
+      /** Runs one API key may start per window; default 40. */
+      keyMax: z.number().int().positive().optional(),
+      keyWindowInMinutes: z.number().positive().optional(),
+      /** Runs one user may have in flight at once, across replicas; default 10. */
+      concurrentMax: z.number().int().positive().optional(),
+      /** Seconds an in-flight slot survives without renewal, bounding a crashed replica's hold; default 300. */
+      concurrentLeaseInSeconds: z.number().int().min(30).optional(),
     })
     .optional(),
   /** Limits GET /prompts/groups/:groupId/resolve; keyed by the authenticated user. */

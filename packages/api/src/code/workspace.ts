@@ -10,7 +10,7 @@ import {
   CODE_ENVIRONMENT_COMMAND_TIMEOUT_DEFAULT_MS,
   CODE_ENVIRONMENT_READ_FILE_DEFAULT_LINES,
   CODE_ENVIRONMENT_READ_FILE_HARD_MAX_LINES,
-  CODE_ENVIRONMENT_COMMAND_ADMISSION_DEFAULT_MS,
+  resolveCommandAdmissionMs,
   CODE_ENVIRONMENT_QUEUE_WAIT_DEFAULT_MS,
   CODE_ENVIRONMENT_REQUEST_TIMEOUT_HARD_MAX_MS,
 } from 'librechat-data-provider';
@@ -54,17 +54,18 @@ const WORKSPACE_COMMAND_SETTLEMENT_GRACE_MS = 5_000;
  * Longest command timeout a total HTTP budget can carry: the budget minus settlement and delivery
  * grace and a minimum admission allowance. A command whose reserve reaches the budget is refused
  * before dispatch, so a larger ceiling would only advertise timeouts that can never start.
+ * Omitting the allowance reserves the budget-derived default from resolveCommandAdmissionMs.
  */
 export function fitWorkspaceCommandTimeoutToBudget(
   maxRequestTimeoutMs: number,
-  minCommandAdmissionMs: number = CODE_ENVIRONMENT_COMMAND_ADMISSION_DEFAULT_MS,
+  minCommandAdmissionMs?: number,
 ): number {
   return Math.max(
     1,
     maxRequestTimeoutMs -
       WORKSPACE_COMMAND_SETTLEMENT_GRACE_MS -
       WORKSPACE_COMMAND_TRANSPORT_GRACE_MS -
-      minCommandAdmissionMs,
+      resolveCommandAdmissionMs(maxRequestTimeoutMs, minCommandAdmissionMs),
   );
 }
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
@@ -391,6 +392,84 @@ function workspaceNotice(status?: number, code?: string): string | undefined {
   return undefined;
 }
 
+/**
+ * Worker reasons LibreChat recognizes, each with the sentence the model sees in its place. A worker
+ * is outside LibreChat's trust boundary, so its text is never relayed: a reason is matched exactly,
+ * and anything unrecognized is dropped. An empty sentence keeps the reason for classification only
+ * (see `paths.ts`).
+ */
+const WORKER_REASONS: Readonly<Record<string, string>> = {
+  'Workspace path does not exist': '',
+  'Invalid workspace path': '',
+  'Unknown workspace':
+    'The code environment does not know this workspace. Pass the ID of an attached workspace as `workspace`.',
+  'Workspace does not allow linked worktree lanes':
+    'This workspace does not open `.worktrees/<name>` paths as linked worktrees.',
+  'Workspace file is not UTF-8 text':
+    'The file is not UTF-8 text, so it cannot be handled as text.',
+  'Invalid workspace search': 'The search query or its options are invalid.',
+  'Detached commands are unavailable in this command sandbox':
+    'This workspace cannot run commands in the background. Run the command in the foreground.',
+  'Worktree lifecycle is unavailable for this workspace':
+    'This workspace cannot create or remove linked worktrees.',
+  'Worktree or checkout is busy; retry removal when it is idle':
+    'The worktree or its checkout is busy. Retry once its other work has finished.',
+  'Worktree or checkout is busy; retry the lifecycle operation after it settles':
+    'The worktree or its checkout is busy. Retry once its other work has finished.',
+  'Worktree has changes or untracked files, including ignored files':
+    'The worktree has changes or untracked files, including ignored files, so it was not removed.',
+  'Worktree HEAD is not reachable from a shared branch or tag':
+    "The worktree's HEAD is not on a shared branch or tag, so removing it would lose commits. It was not removed.",
+  'Worktree has an in-progress Git operation':
+    'The worktree has a Git operation in progress, such as a merge or rebase, so it was not removed.',
+};
+
+const MISSING_LANE = [
+  /^No linked worktree named ([^\s/]+) in \.worktrees$/,
+  /^\.worktrees\/([^\s/]+) is not a linked worktree of this project$/,
+];
+
+/** The linked worktree a worker reports missing, when its reason says so in a known form. */
+function missingLane(reason?: string): string | undefined {
+  if (reason == null) return undefined;
+  for (const pattern of MISSING_LANE) {
+    const name = reason.match(pattern)?.[1];
+    if (isLinkedWorktreeName(name)) return name;
+  }
+  return undefined;
+}
+
+/** The worker's reason if LibreChat recognizes it; nothing else of its text is ever kept. */
+function knownWorkerReason(reason?: string): string | undefined {
+  if (reason == null) return undefined;
+  return Object.prototype.hasOwnProperty.call(WORKER_REASONS, reason) || missingLane(reason)
+    ? reason
+    : undefined;
+}
+
+const REFUSED_REQUEST =
+  'The code environment refused this request. Check its arguments, such as `workspace`, the path and `cwd`, before retrying: an unchanged call is likely to be refused again.';
+
+/**
+ * What the model is told about a refused request, in LibreChat's words. A missing lane is
+ * described by the caller, which knows which lane and workspace the request targeted.
+ */
+function describeRefusal(code?: string, reason?: string): string | undefined {
+  if (reason != null && Object.prototype.hasOwnProperty.call(WORKER_REASONS, reason)) {
+    return WORKER_REASONS[reason] || undefined;
+  }
+  if (code !== 'INVALID_REQUEST' || missingLane(reason) != null) return undefined;
+  return REFUSED_REQUEST;
+}
+
+/**
+ * A request for `.worktrees/<name>` that reached a workspace without that worktree, which is what
+ * a lane path sent without `workspace` does when the worktree belongs to another workspace.
+ */
+function describeMissingLane(worktree: string, workspaceId: string): string {
+  return `".worktrees/${worktree}" is not a linked worktree of workspace "${workspaceId}". A call without \`workspace\` runs in the default workspace: pass the \`workspace\` that owns this worktree (or create the worktree first) instead of repeating this call.`;
+}
+
 export class WorkspaceToolHttpError extends Error {
   /**
    * The worker's own explanation of a rejected edit (`EDIT_CONFLICT`), which current workers
@@ -399,6 +478,8 @@ export class WorkspaceToolHttpError extends Error {
   public readonly editConflict?: string;
   /** The `code` of a complete JSON error body, such as `EDIT_CONFLICT` or `WORKSPACE_QUARANTINED`. */
   public readonly upstreamCode?: string;
+  /** The worker's reason, kept only when it is one LibreChat recognizes (`WORKER_REASONS`). */
+  public readonly workerReason?: string;
 
   constructor(
     public readonly reason:
@@ -435,15 +516,19 @@ export class WorkspaceToolHttpError extends Error {
     }
     const notice =
       reason === 'rejected' ? workspaceNotice(upstreamStatus, parsed?.code) : undefined;
+    const workerReason = reason === 'rejected' ? knownWorkerReason(parsed?.error) : undefined;
+    const refusal = reason === 'rejected' ? describeRefusal(parsed?.code, workerReason) : undefined;
     super(
       notice ??
         message +
           (upstreamStatus == null ? '' : ` (upstreamStatus: ${upstreamStatus})`) +
-          (parsed?.code == null ? '' : ` (upstreamCode: ${parsed.code})`),
+          (parsed?.code == null ? '' : ` (upstreamCode: ${parsed.code})`) +
+          (refusal == null ? '' : `. ${refusal}`),
     );
     if (notice != null) this.upstreamBody = JSON.stringify({ code: parsed?.code });
     this.name = 'WorkspaceToolHttpError';
     this.upstreamCode = parsed?.code;
+    this.workerReason = notice == null ? workerReason : undefined;
     this.editConflict =
       reason === 'rejected' && upstreamStatus === 409 && parsed?.code === 'EDIT_CONFLICT'
         ? parsed.error
@@ -489,15 +574,17 @@ const DURABLE_ERROR_STATUS: Readonly<Record<string, number>> = {
   WORKSPACE_TOOL_REJECTED: 422,
 };
 
-function durableWorkspaceFailure(code?: string): WorkspaceToolHttpError {
+/** Rebuilds a durable failure from its code, keeping the worker's reason only if it is known. */
+function durableWorkspaceFailure(code?: string, message?: string): WorkspaceToolHttpError {
   const approved =
     code !== undefined && Object.prototype.hasOwnProperty.call(DURABLE_ERROR_STATUS, code)
       ? code
       : 'WORKSPACE_TOOL_REJECTED';
+  const reason = approved === code ? knownWorkerReason(message) : undefined;
   return new WorkspaceToolHttpError(
     'rejected',
     DURABLE_ERROR_STATUS[approved] ?? 422,
-    JSON.stringify({ code: approved }),
+    JSON.stringify(reason == null ? { code: approved } : { code: approved, error: reason }),
   );
 }
 
@@ -553,6 +640,49 @@ function getWorkspaceAdmissionRejection(
   } catch {
     return undefined;
   }
+}
+
+/**
+ * `ToolExecuteResult.errorKind` in `@librechat/agents` (added after 4.2.28). Declared locally so
+ * this package typechecks against older SDKs, which ignore the field.
+ */
+export type ToolErrorKind = 'environment';
+
+/** Codes that report a failure of the code environment, never of the call that met it. */
+const ENVIRONMENT_FAILURE_CODES: ReadonlySet<string> = new Set([
+  'WORKSPACE_QUEUE_TIMEOUT',
+  'WORKSPACE_QUARANTINED',
+  'WORKSPACE_INTERRUPTED',
+  'ASSIGNMENT_EXPIRED',
+  'RESULT_INVALID',
+]);
+
+/**
+ * `environment` when a workspace call failed because of its environment (no capacity, a worker
+ * that is offline, busy or quarantined, an unavailable service, an interrupted or expired run, a
+ * transport failure), so the model is not told the call was its mistake. A refusal of the call
+ * itself, such as `INVALID_REQUEST` or `EDIT_CONFLICT`, has no kind.
+ */
+export function workspaceErrorKind(error: unknown): ToolErrorKind | undefined {
+  if (!(error instanceof WorkspaceToolHttpError)) return undefined;
+  if (error.reason !== 'rejected') return 'environment';
+  if (
+    getWorkspaceAdmissionRejection(
+      error.upstreamStatus,
+      error.upstreamBody,
+      error.upstreamBodyTruncated,
+    )
+  )
+    return 'environment';
+  const code = error.upstreamCode;
+  if (code == null) {
+    return error.upstreamStatus != null && error.upstreamStatus >= 500 ? 'environment' : undefined;
+  }
+  return ENVIRONMENT_FAILURE_CODES.has(code) ||
+    code.startsWith('WORKER_') ||
+    code.endsWith('_UNAVAILABLE')
+    ? 'environment'
+    : undefined;
 }
 
 function waitForWorkspaceAdmission(delayMs: number, signal?: AbortSignal): Promise<void> {
@@ -1647,8 +1777,7 @@ export async function executeWorkspaceTool({
         callerDeadlineAt - Date.now(),
       );
       if (fallback != null && wireRequest.operation === 'execute_command') {
-        const minAdmissionMs =
-          fallback.minAdmissionMs ?? CODE_ENVIRONMENT_COMMAND_ADMISSION_DEFAULT_MS;
+        const minAdmissionMs = resolveCommandAdmissionMs(remainingMs, fallback.minAdmissionMs);
         const timeoutMs = Math.min(
           fallback.timeoutMs,
           wireRequest.timeoutMs ?? WORKSPACE_COMMAND_DEFAULT_TIMEOUT_MS,
@@ -1755,7 +1884,22 @@ export async function executeWorkspaceTool({
       (transport === 'durable' && isRecord(error) && error.name === 'AbortError')
     )
       outcome = 'cancelled';
-    if (error instanceof WorkspaceToolHttpError) throw error;
+    if (error instanceof WorkspaceToolHttpError) {
+      const worktree =
+        lane?.worktree ??
+        (request.operation === 'create_worktree' || request.operation === 'remove_worktree'
+          ? request.worktree
+          : undefined);
+      const missing = missingLane(error.workerReason);
+      if (missing != null) {
+        error.message += `. ${
+          missing === worktree
+            ? describeMissingLane(worktree, wireRequest.workspaceId)
+            : REFUSED_REQUEST
+        }`;
+      }
+      throw error;
+    }
     if (
       (signal?.aborted === true &&
         (error === signal.reason || (isRecord(error) && error.name === 'AbortError'))) ||

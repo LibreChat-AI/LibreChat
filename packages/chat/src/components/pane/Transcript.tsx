@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Button, useLocalize } from '@librechat/client';
+import { Button, Spinner, useLocalize } from '@librechat/client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Constants, EModelEndpoint, QueryKeys } from 'librechat-data-provider';
 import type { TAttachment, TMessage } from 'librechat-data-provider';
@@ -57,16 +57,23 @@ function Transcript({
   const initial = conversationId === Constants.NEW_CONVO ? empty : query.data;
   if (!initial && query.isError) {
     return (
-      <div className="text-text-primary">
+      <Notice>
         <p role="alert">{localize('com_ui_conversation_load_error')}</p>
         <Button type="button" disabled={query.isFetching} onClick={() => void query.refetch()}>
           {localize('com_ui_retry')}
         </Button>
-      </div>
+      </Notice>
     );
   }
   if (!initial) {
-    return <p role="status">{localize('com_ui_loading')}</p>;
+    return (
+      <div className="text-text-primary flex min-h-0 flex-1 items-center justify-center p-6">
+        <Spinner />
+        <p role="status" className="sr-only">
+          {localize('com_ui_loading')}
+        </p>
+      </div>
+    );
   }
   return (
     <Recovery
@@ -372,7 +379,7 @@ function Live({
     <>
       {approvals ? <Approvals chat={chat}>{content}</Approvals> : content}
       {(failed || chat.status === 'error') && (
-        <div className="text-text-primary">
+        <Notice>
           <p role="alert">{localize('com_ui_conversation_load_error')}</p>
           <Button
             type="button"
@@ -388,8 +395,17 @@ function Live({
           >
             {localize('com_ui_retry')}
           </Button>
-        </div>
+        </Notice>
       )}
     </>
+  );
+}
+
+/** A failure the reader can retry, in the column the conversation would fill. */
+function Notice({ children }: { children: ReactNode }): ReactElement {
+  return (
+    <div className="text-text-primary mx-auto flex w-full max-w-3xl flex-col items-center gap-3 px-4 py-6 text-center text-sm">
+      {children}
+    </div>
   );
 }

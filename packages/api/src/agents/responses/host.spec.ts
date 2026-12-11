@@ -1,6 +1,7 @@
 import express from 'express';
 import request from 'supertest';
 import mongoose from 'mongoose';
+import { createHash } from 'node:crypto';
 import { networkInterfaces } from 'node:os';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import { PermissionBits, FileSources, RetentionMode } from 'librechat-data-provider';
@@ -20,7 +21,9 @@ import type { AgentTriggerDeliveryPersistence } from '../triggers/service';
 import type { AgentExecutionEnrollment } from '../remote/lifecycle';
 import type { BackgroundResponsesHostDependencies } from './host';
 import type { ApiKeyAuthRequest } from '~/apiKeys/middleware';
+import type { AgentRunConcurrency } from '../limits/runs';
 import type { ServerRequest } from '~/types/http';
+import type { RunSlots } from '../limits/slots';
 import {
   buildAggregatedResponse,
   createResponseAggregator,
@@ -30,19 +33,22 @@ import {
 import { createAgentTriggerService, createAgentTriggerProducerBinding } from '../triggers/service';
 import { mintBackgroundResponseWorkerToken, mintResponseResumeWorkerToken } from './worker';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
+import { buildPendingBackgroundResponse, canonicalResponseJSON } from './background';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { createCheckpointNamespace } from '~/stream/checkpoints';
 import { createRequireApiKeyAuth } from '~/apiKeys/middleware';
-import { buildPendingBackgroundResponse } from './background';
 import { enrollAgentExecution } from '../remote/lifecycle';
 import { createResponseExecutionRuntime } from './runtime';
+import { createAgentRunConcurrency } from '../limits/runs';
 import { buildResponseInputChain } from './persistence';
 import { createBackgroundResponsesHost } from './host';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { createAgentRunEnvelope } from '../envelope';
 import { selfOriginFromAddress } from '~/app/origin';
 import { buildPendingAction } from '../hitl/policy';
+import { createAgentRunBalance } from '../balance';
 import { executeAgentRun } from '../remote/host';
+import { createRunSlots } from '../limits/slots';
 import { GenerationJobManager } from '~/stream';
 import { createResponseTurn } from './turn';
 
@@ -131,6 +137,7 @@ async function fixture(
     key: string,
     credentialId: string,
   ) => Promise<void>,
+  concurrency?: AgentRunConcurrency,
 ) {
   const config: AppConfig = {
     config: {},
@@ -156,6 +163,7 @@ async function fixture(
   const host = createBackgroundResponsesHost({
     decisions,
     interactive,
+    runs: concurrency,
     storage: new Proxy(storage, {
       get(target, property, receiver) {
         if (property === 'reserve')
@@ -304,7 +312,8 @@ async function fixture(
       await apiKeyAuth(req as ApiKeyAuthRequest, res, next);
     }),
   );
-  router.post('/', handlers.create);
+  if (concurrency) router.post('/', concurrency.admit, concurrency.run(handlers.create));
+  else router.post('/', handlers.create);
   router.get('/:id', handlers.retrieve);
   router.post('/:id/cancel', handlers.cancel);
   app.use('/api/agents/v1/responses', router);
@@ -386,7 +395,8 @@ async function fixture(
   };
 }
 
-async function ownerPause(keyId: string) {
+/** `request`: the idempotency key and body a later POST can replay onto the paused response. */
+async function ownerPause(keyId: string, request?: { key: string; body: object }) {
   return scoped(async () => {
     const owner = { userId: String(user._id), tenantId };
     const id = 'resp_owner_review';
@@ -403,8 +413,12 @@ async function ownerPause(keyId: string) {
       responseId: id,
       sourceKeyId: keyId,
       agentId: 'agent',
-      requestKey: id,
-      fingerprint: id,
+      requestKey: request?.key ?? id,
+      fingerprint: request
+        ? createHash('sha256')
+            .update(canonicalResponseJSON({ ...request.body, store: true }))
+            .digest('hex')
+        : id,
       conversationId: 'review-conversation',
       parentMessageId: 'root',
       requestJSON: '{"model":"agent","input":"Question","background":true,"store":true}',
@@ -1718,4 +1732,211 @@ it('recovers a lost source acknowledgement after queue commit without another ex
   expect(await runAsSystem(() => mongoose.models.StoredResponse.countDocuments({}))).toBe(1);
   expect(await runAsSystem(() => mongoose.models.AgentTriggerDelivery.countDocuments({}))).toBe(1);
   expect(JSON.stringify(accepted.body)).not.toContain('private acknowledgement');
+});
+
+describe('run concurrency for background responses', () => {
+  let slots: RunSlots;
+
+  /** Slots the test user holds now, read by taking and returning one more. */
+  async function held(): Promise<number> {
+    const owner = String(user._id);
+    const probe = await slots.acquire(owner, 'probe', 'probe', 1000, 60_000);
+    await slots.release(owner, 'probe', 'probe');
+    return probe.held - 1;
+  }
+
+  async function heldBecomes(count: number): Promise<void> {
+    for (let attempt = 0; attempt < 300; attempt++) {
+      if ((await held()) === count) return;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error(`run slots never reached ${count}; holding ${await held()}`);
+  }
+
+  /** With `parkWorkers`, every worker is refused a slot, so its response stays queued. */
+  async function limited({ parkWorkers = false } = {}) {
+    slots = createRunSlots();
+    const store = slots;
+    const gated: RunSlots = {
+      ...store,
+      acquire: async (owner, id, holder, max, leaseMs) =>
+        parkWorkers && id.startsWith('resp_')
+          ? { ok: false, held: max }
+          : store.acquire(owner, id, holder, max, leaseMs),
+    };
+    const errors: unknown[] = [];
+    const f = await fixture(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      createAgentRunConcurrency({ slots: gated, max: '1', onError: (error) => errors.push(error) }),
+    );
+    const create = (input: string) =>
+      f.client
+        .post('/api/agents/v1/responses')
+        .auth(f.credential.key, { type: 'bearer' })
+        .send({ model: 'agent', input, background: true, store: true });
+    return { f, create, errors };
+  }
+
+  it('holds one slot from admission through the worker run and frees it when the run completes', async () => {
+    const { f, create, errors } = await limited();
+    let finish!: () => void;
+    const finished = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    f.setGenerate(async () => {
+      await finished;
+      return '# Finished after a while';
+    });
+
+    const created = await create('long work');
+    expect(created.status).toBe(202);
+    await f.readUntil(created.body.id, 'in_progress');
+    expect(await held()).toBe(1);
+    const refused = await create('second run');
+    expect(refused.status).toBe(429);
+    expect(refused.headers['retry-after']).toBe('5');
+    expect(refused.body.error).toMatchObject({
+      type: 'rate_limit_error',
+      code: 'concurrent_runs_exceeded',
+    });
+
+    finish();
+    await f.readUntil(created.body.id, 'completed');
+    await heldBecomes(0);
+    expect(await held()).toBe(0);
+    const next = await create('third run');
+    expect(next.status).toBe(202);
+    await f.readUntil(next.body.id, 'completed');
+    await heldBecomes(0);
+    expect(await held()).toBe(0);
+    expect(f.inputs).toHaveLength(2);
+    expect(errors).toEqual([]);
+  });
+
+  it('frees the slot of a running background response that is cancelled', async () => {
+    const { f, create } = await limited();
+    f.setGenerate(
+      async (signal) =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new Error('cancelled')), { once: true });
+        }),
+    );
+    const created = await create('Wait for Stop');
+    await f.readUntil(created.body.id, 'in_progress');
+
+    await f.client
+      .post(`/api/agents/v1/responses/${created.body.id}/cancel`)
+      .auth(f.credential.key, { type: 'bearer' })
+      .send({})
+      .expect(200);
+
+    await f.readUntil(created.body.id, 'cancelled');
+    await heldBecomes(0);
+    expect(await held()).toBe(0);
+  });
+
+  it('frees the slot of a response cancelled straight after admission', async () => {
+    const { f, create } = await limited();
+    const created = await create('cancel me at once');
+    expect(created.status).toBe(202);
+
+    const cancelled = await f.client
+      .post(`/api/agents/v1/responses/${created.body.id}/cancel`)
+      .auth(f.credential.key, { type: 'bearer' })
+      .send({});
+
+    expect(cancelled.status).toBe(200);
+    await f.readUntil(created.body.id, 'cancelled');
+    await heldBecomes(0);
+    expect(await held()).toBe(0);
+  });
+
+  it.each([
+    [
+      'the owner cancels it in the browser',
+      async (f: Awaited<ReturnType<typeof fixture>>, id: string) => {
+        await f.client.post(`/api/agents/responses/${id}/cancel`).send({}).expect(200);
+      },
+    ],
+    [
+      'a channel member stops it',
+      async (f: Awaited<ReturnType<typeof fixture>>, id: string) => {
+        const stopped = await f.host.cancelResponse({ userId: user.id, tenantId }, id);
+        expect(stopped).toMatchObject({ ok: true, response: { status: 'cancelled' } });
+      },
+    ],
+  ])('frees the slot of a queued response when %s', async (_case, cancel) => {
+    const { f, create } = await limited({ parkWorkers: true });
+    const created = await create('never picked up');
+    expect(created.status).toBe(202);
+    expect(await held()).toBe(1);
+
+    await cancel(f, created.body.id);
+
+    await f.readUntil(created.body.id, 'cancelled');
+    expect(await held()).toBe(0);
+    expect(f.inputs).toHaveLength(0);
+  });
+
+  it('does not give a replayed paused response a slot it gave up', async () => {
+    const { f, create } = await limited();
+    const body = { model: 'agent', input: 'Question', background: true, store: true };
+    const { id } = await ownerPause(f.credential.id, { key: 'paused-replay', body });
+    expect(await held()).toBe(0);
+
+    const replay = await f.client
+      .post('/api/agents/v1/responses')
+      .auth(f.credential.key, { type: 'bearer' })
+      .set('Idempotency-Key', 'paused-replay')
+      .send(body);
+
+    expect(replay.status).toBe(202);
+    expect(replay.body).toMatchObject({ id, status: 'in_progress' });
+    await heldBecomes(0);
+    expect(await held()).toBe(0);
+    const next = await create('a new run');
+    expect(next.status).toBe(202);
+    await f.readUntil(next.body.id, 'completed');
+  });
+});
+
+it('fails a background response whose worker finds the owner out of balance, with insufficient_quota', async () => {
+  const f = await fixture();
+  const balance = createAgentRunBalance({
+    getMultiplier: db.getMultiplier,
+    reserveBalance: db.reserveBalance,
+    renewBalanceReservation: db.renewBalanceReservation,
+    releaseBalanceReservation: db.releaseBalanceReservation,
+    logViolation: async () => undefined,
+  });
+  let modelCalled = false;
+  f.setGenerate(async () => {
+    await balance.admit({
+      req: {},
+      res: {},
+      user: String(user._id),
+      appConfig: { balance: { enabled: true } },
+      agent: { model: 'gpt-4o-mini' },
+      prompt: 'Spend credits I do not have',
+    });
+    modelCalled = true;
+    return '# Should not run';
+  });
+
+  const created = await f.client
+    .post('/api/agents/v1/responses')
+    .auth(f.credential.key, { type: 'bearer' })
+    .send({ model: 'agent', input: 'Spend credits I do not have', background: true, store: true })
+    .expect(202);
+  const failed = await f.readUntil(created.body.id, 'failed');
+
+  expect(failed.body.error).toEqual({
+    type: 'insufficient_quota',
+    code: 'insufficient_quota',
+    message: 'Insufficient token balance for this request.',
+  });
+  expect(modelCalled).toBe(false);
 });

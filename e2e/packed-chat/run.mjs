@@ -40,8 +40,15 @@ try {
     'vite.config.mjs',
     'types.cts',
     'public.tsx',
+    'query.tsx',
   ]) {
     await cp(join(source, name), join(root, name));
+  }
+  /* The gallery draws the package's own fixtures: the reference theme and the stored
+     conversation its render tests use. */
+  const fixtures = resolve(source, '../../packages/chat/src/__fixtures__');
+  for (const name of ['theme.ts', 'gallery.json']) {
+    await cp(join(fixtures, name), join(root, name));
   }
   const file = await findTarball(tarballs);
   const prior = previous ? await findTarball(resolve(previous), true) : undefined;

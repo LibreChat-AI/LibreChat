@@ -214,6 +214,7 @@ jest.mock('~/server/services/ApiKeys/grants', () => ({
 
 jest.mock('@librechat/api', () => ({
   isGranted: (...args) => mockIsGranted(...args),
+  createKeyRunRecorder: jest.requireActual('@librechat/api').createKeyRunRecorder,
   collectModelBoundAgentFiles: (...args) =>
     jest.requireActual('@librechat/api').collectModelBoundAgentFiles(...args),
   projectsAccessFor: () => async () => true,
@@ -432,7 +433,8 @@ jest.mock('@librechat/api', () => ({
   /** Mirrors the real helper's contract: generic copy under content protection, otherwise the
    *  provider's own message. Stripping of LangChain's docs URL is covered in its own unit test. */
   getUserFacingProviderError: (error, protectionEnabled) => {
-    if (error instanceof jest.requireActual('@librechat/api').AgentModelPolicyError) {
+    const { AgentModelPolicyError, AgentRunBalanceError } = jest.requireActual('@librechat/api');
+    if (error instanceof AgentModelPolicyError || error instanceof AgentRunBalanceError) {
       return error.message;
     }
     if (protectionEnabled) {
@@ -525,10 +527,18 @@ jest.mock('@librechat/api', () => ({
       connection,
       isPrincipalActive,
       execute,
+      balance,
       handleExecutionError,
       beforeSettle,
       afterSettle,
     } = params;
+    // As the real host does: holds the run's balance admission until it settles.
+    const holds = jest.requireActual('@librechat/api').createBalanceReservations();
+    const scope = {
+      admitBalance: async (admission) => {
+        if (balance) await holds.track(balance.admit(admission));
+      },
+    };
     let execution;
     let executionError;
     let closed = connection?.isClosed() ?? false;
@@ -548,7 +558,7 @@ jest.mock('@librechat/api', () => ({
       });
       if (closed || connection?.isClosed() === true) execution.abort();
       await execution.beginProviderExecution();
-      return await execute(execution);
+      return await execute(execution, scope);
     } catch (error) {
       executionError = error;
       if (handleExecutionError) return await handleExecutionError(error, execution?.signal);
@@ -560,6 +570,7 @@ jest.mock('@librechat/api', () => ({
         await execution.settle(executionError);
         await afterSettle?.(execution, executionError);
       }
+      await holds.release();
     }
   },
   waitForAgentExecutionWrites: async (writes) => {
@@ -653,6 +664,11 @@ jest.mock('~/server/services/Files/Code/process', () => ({
 
 const mockUpdateBalance = jest.fn().mockResolvedValue({});
 const mockBulkInsertTransactions = jest.fn().mockResolvedValue(undefined);
+
+jest.mock('~/server/services/Agents/balance', () => ({
+  admit: jest.fn().mockResolvedValue(undefined),
+  admitBackground: jest.fn(),
+}));
 
 jest.mock('~/models', () => ({
   getAgent: jest.fn().mockResolvedValue({ id: 'agent-123', name: 'Test Agent' }),
@@ -1292,6 +1308,43 @@ describe('createResponse controller', () => {
     expect(
       require('~/server/services/ToolService').isFatalAgentInitializationError,
     ).toHaveBeenCalledWith(toolError, { signal: loadAgentTools.mock.calls.at(-1)[0].signal });
+  });
+
+  it('refuses an exhausted balance with 429 insufficient_quota before any model call', async () => {
+    const api = require('@librechat/api');
+    const balance = require('~/server/services/Agents/balance');
+    const { AgentRunBalanceError } = jest.requireActual('@librechat/api');
+    balance.admit.mockRejectedValueOnce(new AgentRunBalanceError());
+
+    await createResponse(req, res);
+
+    expect(balance.admit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        req,
+        res,
+        appConfig: req.config,
+        prompt: [req.body.instructions, req.body.input],
+      }),
+    );
+    expect(api.sendResponsesErrorResponse).toHaveBeenCalledWith(
+      res,
+      429,
+      'Insufficient token balance for this request.',
+      'insufficient_quota',
+      'insufficient_quota',
+    );
+    expect(api.createRun).not.toHaveBeenCalled();
+  });
+
+  it('holds the balance reservation until the run settles, then releases it', async () => {
+    const balance = require('~/server/services/Agents/balance');
+    const release = jest.fn(async () => undefined);
+    balance.admit.mockResolvedValueOnce({ reservationId: 'hold', release });
+
+    await createResponse(req, res);
+
+    expect(require('@librechat/api').createRun).toHaveBeenCalled();
+    expect(release).toHaveBeenCalledTimes(1);
   });
 
   it('returns the resource recovery status and code before model invocation', async () => {

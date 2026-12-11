@@ -37,6 +37,7 @@ import {
   GENERATION_PROTOCOL_VERSION,
   getGenerationProtocolVersion,
 } from '../protocol';
+import { HEADERS_ERROR, headersError } from './headers';
 
 /** What the generation routes need from the app that calls them. */
 export type GenerationTransportInit = {
@@ -69,6 +70,9 @@ const transportError = (
     code,
     ...(response == null ? {} : { response: { ...response, headers: {} } }),
   });
+
+const isHeadersFailure = (data: unknown): boolean =>
+  data != null && typeof data === 'object' && 'code' in data && data.code === HEADERS_ERROR;
 
 /** The server no longer has the generation: it ended, or a newer one replaced it. */
 const isGone = (status: number | undefined): boolean => status === 404 || status === 409;
@@ -164,6 +168,11 @@ function openStream(
           event.data.code === 'GENERATION_REPLACED';
         if (replacement) {
           reject(transportError('The generation was replaced', 'GENERATION_REPLACED'));
+          return;
+        }
+        /** The host's headers failed, so nothing was sent: not a dropped connection to retry. */
+        if (event.status == null && isHeadersFailure(event.data)) {
+          reject(headersError(undefined));
           return;
         }
         if (isGone(event.status)) {

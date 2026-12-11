@@ -22,6 +22,8 @@ import {
 import type { ChatPanelProps, ThemeDefinition } from '@librechat/chat/host';
 import type { MarkdownProps, LazyImport } from '@librechat/chat/markdown';
 import type { ReactElement } from 'react';
+import { fernleafTheme } from './theme';
+import { QueryTabs } from './query';
 import { Parity } from './parity';
 import { cycle } from './transport';
 import '@librechat/chat/standalone.css';
@@ -159,6 +161,34 @@ function SessionHistory() {
   );
 }
 
+/**
+ * The panel on a stored conversation, as a host page lays it out: a sized box in the page's own
+ * type and color. `?mode=` picks light or dark and `?brand=fernleaf` passes the reference theme.
+ */
+/** The gallery host draws its own Query and Results tabs inside the stock card of its query tool. */
+const gallerySlots: ChatPanelProps['slots'] = {
+  renderers: extendPartRenderers({ toolInfo: { run_select_query: QueryTabs } }),
+};
+
+function Gallery() {
+  const params = new URLSearchParams(location.search);
+  return (
+    <Host data-testid="host">
+      <p data-testid="host-text">Host page text</p>
+      <div data-testid="gallery-frame" style={{ height: 820, width: 960 }}>
+        <ChatPanel
+          baseUrl={`${location.origin}/deployment/gallery`}
+          sessionKey="fixture-gallery"
+          headers={() => ({ Authorization: 'Bearer fixture-token', 'X-Tenant': 'fixture-tenant' })}
+          mode={params.get('mode') === 'dark' ? 'dark' : 'light'}
+          theme={params.get('brand') === 'fernleaf' ? fernleafTheme : undefined}
+          slots={gallerySlots}
+        />
+      </div>
+    </Host>
+  );
+}
+
 /** What a `ChatRoot` scenario draws inside the scope. */
 function Scenario(): ReactElement {
   if (scenario === 'session') return <SessionHistory />;
@@ -237,8 +267,6 @@ function App() {
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <Provider store={store}>
-      <App />
-    </Provider>
+    <Provider store={store}>{scenario === 'gallery' ? <Gallery /> : <App />}</Provider>
   </StrictMode>,
 );
