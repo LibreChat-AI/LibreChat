@@ -646,7 +646,13 @@ const createMeiliMongooseModel = ({
         const allowed: typeof documents = [];
         const withheld: string[] = [];
         for (const doc of documents) {
-          if (allowsLegacyProjection(doc)) allowed.push(doc);
+          if (
+            allowsLegacyProjection({
+              privacyRevision: doc.privacyRevision,
+              finish_reason: doc.finish_reason,
+            })
+          )
+            allowed.push(doc);
           else withheld.push(String(doc[primaryKey]));
         }
         if (withheld.length) {

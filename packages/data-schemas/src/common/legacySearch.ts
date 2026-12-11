@@ -1,11 +1,13 @@
 import { Constants, decideDestinationWrite } from 'librechat-data-provider';
 
-const blockedReplies = [
-  Constants.ASSISTANT_OUTPUT_BLOCKED_FINISH_REASON,
-  Constants.ASSISTANT_OUTPUT_FAILED_FINISH_REASON,
+const blockedReplies: readonly string[] = [
+  String(Constants.ASSISTANT_OUTPUT_BLOCKED_FINISH_REASON),
+  String(Constants.ASSISTANT_OUTPUT_FAILED_FINISH_REASON),
 ];
 
-export function legacySearchWithheldFilter() {
+export function legacySearchWithheldFilter(): {
+  $or: [{ privacyRevision: { $ne: null } }, { finish_reason: { $in: typeof blockedReplies } }];
+} {
   return { $or: [{ privacyRevision: { $ne: null } }, { finish_reason: { $in: blockedReplies } }] };
 }
 
