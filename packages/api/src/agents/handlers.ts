@@ -7127,6 +7127,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     toolTelemetryIdentity(tc, 'foreground'),
                     () =>
                       checkBackgroundTask({
+                        registry: backgroundTaskRegistry,
                         userId: backgroundUserId,
                         conversationId: backgroundConversationId,
                         args: tc.args,

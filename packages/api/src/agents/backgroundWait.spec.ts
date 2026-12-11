@@ -95,6 +95,7 @@ describe('checkBackgroundTask with wait_s', () => {
 
     const startedAt = Date.now();
     const check = await checkBackgroundTask({
+      registry: backgroundTaskRegistry,
       ...ids,
       args: { background_task_id: taskId, wait_s: 10 },
       admit,
@@ -118,6 +119,7 @@ describe('checkBackgroundTask with wait_s', () => {
 
     const startedAt = Date.now();
     const check = await checkBackgroundTask({
+      registry: backgroundTaskRegistry,
       ...ids,
       args: { background_task_id: taskId, wait_s: 0.15 },
     });
@@ -138,6 +140,7 @@ describe('checkBackgroundTask with wait_s', () => {
 
     const startedAt = Date.now();
     const check = await checkBackgroundTask({
+      registry: backgroundTaskRegistry,
       ...ids,
       args: { background_task_id: taskId, wait_s: 300 },
       maxWaitMs: 100,
@@ -154,11 +157,16 @@ describe('checkBackgroundTask with wait_s', () => {
 
     for (const check of [
       await checkBackgroundTask({
+        registry: backgroundTaskRegistry,
         ...ids,
         args: { background_task_id: taskId, wait_s: 30 },
         maxWaitMs: 0,
       }),
-      await checkBackgroundTask({ ...ids, args: { background_task_id: taskId } }),
+      await checkBackgroundTask({
+        registry: backgroundTaskRegistry,
+        ...ids,
+        args: { background_task_id: taskId },
+      }),
     ]) {
       const payload = JSON.parse(check.aborted ? '{}' : check.content);
       expect(payload.status).toBe('running');
@@ -177,6 +185,7 @@ describe('checkBackgroundTask with wait_s', () => {
     later(30, () => controller.abort());
 
     const check = await checkBackgroundTask({
+      registry: backgroundTaskRegistry,
       ...ids,
       args: { background_task_id: 'remote-task', wait_s: 10 },
       pendingCompletions: pendingList(() => [
@@ -206,6 +215,7 @@ describe('checkBackgroundTask with wait_s', () => {
 
     const startedAt = Date.now();
     const check = await checkBackgroundTask({
+      registry: backgroundTaskRegistry,
       ...ids,
       args: { background_task_id: taskId, wait_s: 10 },
       shutdownSignal: shutdown.signal,
@@ -222,6 +232,7 @@ describe('checkBackgroundTask with wait_s', () => {
   it('rejects wait_s on a control action', async () => {
     const ids = scope();
     const check = await checkBackgroundTask({
+      registry: backgroundTaskRegistry,
       ...ids,
       args: { background_task_id: 'any', action: 'cancel', wait_s: 5 },
     });
@@ -258,6 +269,7 @@ describe('checkBackgroundTask with wait_s', () => {
     );
 
     const check = await checkBackgroundTask({
+      registry: backgroundTaskRegistry,
       ...ids,
       args: { background_task_id: taskId, wait_s: 10 },
       toolCallId: 'poll-call',
@@ -275,6 +287,55 @@ describe('checkBackgroundTask with wait_s', () => {
   });
 });
 
+describe('checkBackgroundTask wait races', () => {
+  it('does not miss a local settle that lands while another source is being read', async () => {
+    const ids = scope();
+    const taskId = startTask(ids);
+    const pendingCompletions = pendingList(() => {
+      backgroundTaskRegistry.complete(ids.userId, ids.conversationId, taskId, { content: 'raced' });
+      return [];
+    });
+
+    const startedAt = Date.now();
+    const check = await checkBackgroundTask({
+      registry: backgroundTaskRegistry,
+      ...ids,
+      args: { wait_s: 10 },
+      pendingCompletions,
+    });
+
+    expect(Date.now() - startedAt).toBeLessThan(2_000);
+    expect(JSON.parse(check.aborted ? '{}' : check.content)).toMatchObject({ timed_out: false });
+  });
+
+  it('claims nothing when a stop lands during a read that finds nothing to wait on', async () => {
+    const ids = scope();
+    const controller = new AbortController();
+    const admit = jest.fn();
+    const claimBackgroundToolResult = jest.fn(
+      async (): Promise<BackgroundToolResultClaim> => ({ status: 'not_found' }),
+    );
+    const pendingCompletions = pendingList(() => {
+      controller.abort();
+      return [];
+    });
+
+    const check = await checkBackgroundTask({
+      registry: backgroundTaskRegistry,
+      ...ids,
+      args: { background_task_id: 'unknown-task', wait_s: 10 },
+      pendingCompletions,
+      claimBackgroundToolResult,
+      signal: controller.signal,
+      admit,
+    });
+
+    expect(check).toEqual({ aborted: true });
+    expect(admit).not.toHaveBeenCalled();
+    expect(claimBackgroundToolResult).not.toHaveBeenCalled();
+  });
+});
+
 describe('checkBackgroundTask wait-for-any', () => {
   it('returns once any task running at the start finishes', async () => {
     const ids = scope();
@@ -285,7 +346,11 @@ describe('checkBackgroundTask wait-for-any', () => {
     );
 
     const startedAt = Date.now();
-    const check = await checkBackgroundTask({ ...ids, args: { wait_s: 10 } });
+    const check = await checkBackgroundTask({
+      registry: backgroundTaskRegistry,
+      ...ids,
+      args: { wait_s: 10 },
+    });
 
     expect(Date.now() - startedAt).toBeLessThan(2_000);
     const payload = JSON.parse(check.aborted ? '{}' : check.content);
@@ -307,7 +372,11 @@ describe('checkBackgroundTask wait-for-any', () => {
   it('returns at once when nothing is running', async () => {
     const ids = scope();
     const startedAt = Date.now();
-    const check = await checkBackgroundTask({ ...ids, args: { wait_s: 10 } });
+    const check = await checkBackgroundTask({
+      registry: backgroundTaskRegistry,
+      ...ids,
+      args: { wait_s: 10 },
+    });
 
     expect(Date.now() - startedAt).toBeLessThan(500);
     expect(JSON.parse(check.aborted ? '{}' : check.content)).toMatchObject({
@@ -323,7 +392,11 @@ describe('checkBackgroundTask wait-for-any', () => {
     backgroundTaskRegistry.complete(ids.userId, ids.conversationId, done, { content: 'old' });
     const running = startTask(ids, 'running');
 
-    const check = await checkBackgroundTask({ ...ids, args: { wait_s: 0.1 } });
+    const check = await checkBackgroundTask({
+      registry: backgroundTaskRegistry,
+      ...ids,
+      args: { wait_s: 0.1 },
+    });
 
     expect(JSON.parse(check.aborted ? '{}' : check.content)).toMatchObject({ timed_out: true });
     backgroundTaskRegistry.fail(ids.userId, ids.conversationId, running, 'cleanup');
@@ -346,7 +419,12 @@ describe('checkBackgroundTask wait-for-any', () => {
       },
     ]);
 
-    const outcome = await waitForBackgroundTask({ ...ids, waitMs: 10_000, pendingCompletions });
+    const outcome = await waitForBackgroundTask({
+      registry: backgroundTaskRegistry,
+      ...ids,
+      waitMs: 10_000,
+      pendingCompletions,
+    });
 
     expect(outcome).toBe('ready');
     expect(pendingCompletions?.list).toHaveBeenCalledTimes(2);
@@ -380,6 +458,7 @@ describe('checkBackgroundTask waiting on a subagent', () => {
 
     const startedAt = Date.now();
     const check = await checkBackgroundTask({
+      registry: backgroundTaskRegistry,
       ...ids,
       args: { background_task_id: started.task.taskId, wait_s: 10 },
       subagentTasks: { store, scopeId },

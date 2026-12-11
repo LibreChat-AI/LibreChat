@@ -18,12 +18,8 @@ import { logger } from '@librechat/data-schemas';
 import { AGENT_BACKGROUND_MAX_WAIT_MS_DEFAULT } from 'librechat-data-provider';
 import type { SubagentTaskConfig, SubagentTaskSnapshot } from '@librechat/agents';
 import type { PendingBackgroundCompletionControls } from './backgroundCompletion';
-import {
-  coerceArgsObject,
-  routedSubagentStore,
-  backgroundTaskRegistry,
-  runCheckBackgroundTask,
-} from './background';
+import type { BackgroundTaskRegistryClass } from './background';
+import { coerceArgsObject, routedSubagentStore, runCheckBackgroundTask } from './background';
 
 /** Re-read interval bounds for tasks whose settlement this process cannot observe. */
 const PROBE_INITIAL_MS = 500;
@@ -40,6 +36,12 @@ function isAborted(signal: AbortSignal | undefined): boolean {
 export type CheckBackgroundTaskParams = Parameters<typeof runCheckBackgroundTask>[0];
 
 export type BackgroundWaitOutcome = 'ready' | 'timed_out' | 'aborted';
+
+/** The process-local task registry the wait reads and subscribes to; supplied by the host. */
+export type BackgroundWaitRegistry = Pick<
+  BackgroundTaskRegistryClass,
+  'get' | 'list' | 'onSettled'
+>;
 
 /** Reads `wait_s`. Absent or non-positive means no wait; the cap clamps the rest. */
 export function parseBackgroundWait(
@@ -69,6 +71,7 @@ interface WaitProbe {
 }
 
 interface WaitSources {
+  registry: BackgroundWaitRegistry;
   userId: string;
   conversationId: string;
   subagentTasks?: SubagentTaskConfig;
@@ -103,13 +106,11 @@ async function remoteRunningIds(
 }
 
 function localRunning(sources: WaitSources, taskId: string): boolean {
-  return (
-    backgroundTaskRegistry.get(sources.userId, sources.conversationId, taskId)?.status === 'running'
-  );
+  return sources.registry.get(sources.userId, sources.conversationId, taskId)?.status === 'running';
 }
 
 async function probeTask(sources: WaitSources, taskId: string): Promise<WaitProbe | undefined> {
-  const local = backgroundTaskRegistry.get(sources.userId, sources.conversationId, taskId);
+  const local = sources.registry.get(sources.userId, sources.conversationId, taskId);
   if (local != null) {
     return local.status === 'running'
       ? { pending: async () => localRunning(sources, taskId), polled: false }
@@ -154,7 +155,7 @@ async function probeTask(sources: WaitSources, taskId: string): Promise<WaitProb
 
 /** Waits on the tasks running now: one settling ends the wait. */
 async function probeAny(sources: WaitSources): Promise<WaitProbe | undefined> {
-  const localTasks = backgroundTaskRegistry.list(sources.userId, sources.conversationId);
+  const localTasks = sources.registry.list(sources.userId, sources.conversationId);
   const localIds = new Set(localTasks.map((task) => task.id));
   const ordinary = localTasks.filter((task) => task.status === 'running').map((task) => task.id);
 
@@ -209,36 +210,59 @@ async function probeAny(sources: WaitSources): Promise<WaitProbe | undefined> {
   };
 }
 
-/** Resolves after `ms`, on a local settle, or when a signal aborts; cleans up after itself. */
-function pause(params: {
-  ms: number;
-  sources: WaitSources;
-  signals: AbortSignal[];
-}): Promise<void> {
-  return new Promise((resolve) => {
-    let unsubscribe = (): void => undefined;
-    const done = (): void => {
-      clearTimeout(timer);
-      unsubscribe();
-      for (const signal of params.signals) {
-        signal.removeEventListener('abort', done);
-      }
-      resolve();
-    };
-    const timer = setTimeout(done, Math.max(0, params.ms));
-    unsubscribe = backgroundTaskRegistry.onSettled(
-      params.sources.userId,
-      params.sources.conversationId,
-      done,
+/**
+ * One wake-up channel for a whole wait: subscribed before the first state read, so a
+ * settle or abort that lands while a read is in flight is latched and ends the next
+ * sleep at once instead of being missed.
+ */
+class Wake {
+  private latched = false;
+  private release: (() => void) | undefined;
+  private readonly unsubscribe: () => void;
+  private readonly signals: AbortSignal[];
+
+  constructor(sources: WaitSources, signals: Array<AbortSignal | undefined>) {
+    this.signals = signals.filter((signal): signal is AbortSignal => signal != null);
+    this.unsubscribe = sources.registry.onSettled(
+      sources.userId,
+      sources.conversationId,
+      this.fire,
     );
-    for (const signal of params.signals) {
-      if (signal.aborted) {
-        done();
-        return;
-      }
-      signal.addEventListener('abort', done, { once: true });
+    for (const signal of this.signals) {
+      signal.addEventListener('abort', this.fire, { once: true });
     }
-  });
+  }
+
+  private readonly fire = (): void => {
+    this.latched = true;
+    this.release?.();
+  };
+
+  /** Resolves after `ms`, or at once when something fired since the last sleep. */
+  sleep(ms: number): Promise<void> {
+    if (this.latched || this.signals.some((signal) => signal.aborted)) {
+      this.latched = false;
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      const done = (): void => {
+        clearTimeout(timer);
+        this.release = undefined;
+        this.latched = false;
+        resolve();
+      };
+      const timer = setTimeout(done, Math.max(0, ms));
+      this.release = done;
+    });
+  }
+
+  close(): void {
+    this.release?.();
+    this.unsubscribe();
+    for (const signal of this.signals) {
+      signal.removeEventListener('abort', this.fire);
+    }
+  }
 }
 
 /**
@@ -257,43 +281,46 @@ export async function waitForBackgroundTask(
 ): Promise<BackgroundWaitOutcome> {
   const { signal, shutdownSignal } = params;
   const deadline = Date.now() + params.waitMs;
-  const signals = [signal, shutdownSignal].filter((item): item is AbortSignal => item != null);
   if (isAborted(signal)) {
     return 'aborted';
   }
-  let probe: WaitProbe | undefined;
+  const wake = new Wake(params, [signal, shutdownSignal]);
   try {
-    probe = params.taskId == null ? await probeAny(params) : await probeTask(params, params.taskId);
-  } catch (error) {
-    logger.warn('[background] Could not read task state to wait on; polling instead:', error);
-    return 'ready';
-  }
-  if (probe == null) {
-    return 'ready';
-  }
-  let interval = PROBE_INITIAL_MS;
-  while (true) {
-    const remaining = deadline - Date.now();
-    if (remaining <= 0 || isAborted(shutdownSignal)) {
-      return 'timed_out';
-    }
-    await pause({
-      ms: probe.polled ? Math.min(interval, remaining) : remaining,
-      sources: params,
-      signals,
-    });
-    if (isAborted(signal)) {
-      return 'aborted';
-    }
+    let probe: WaitProbe | undefined;
     try {
-      if (!(await probe.pending())) {
-        return 'ready';
-      }
+      probe =
+        params.taskId == null ? await probeAny(params) : await probeTask(params, params.taskId);
     } catch (error) {
-      logger.warn('[background] Task state read failed while waiting; polling instead:', error);
-      return 'ready';
+      logger.warn('[background] Could not read task state to wait on; polling instead:', error);
+      probe = undefined;
     }
-    interval = Math.min(interval * 2, PROBE_MAX_MS);
+    let interval = PROBE_INITIAL_MS;
+    while (probe != null) {
+      if (isAborted(signal)) {
+        return 'aborted';
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0 || isAborted(shutdownSignal)) {
+        return 'timed_out';
+      }
+      await wake.sleep(probe.polled ? Math.min(interval, remaining) : remaining);
+      if (isAborted(signal)) {
+        return 'aborted';
+      }
+      try {
+        if (!(await probe.pending())) {
+          probe = undefined;
+        }
+      } catch (error) {
+        logger.warn('[background] Task state read failed while waiting; polling instead:', error);
+        probe = undefined;
+      }
+      interval = Math.min(interval * 2, PROBE_MAX_MS);
+    }
+    /** A stop or steer that landed during the last read still wins over readiness. */
+    return isAborted(signal) ? 'aborted' : 'ready';
+  } finally {
+    wake.close();
   }
 }
 
@@ -328,6 +355,8 @@ function withTimedOut(content: string, timedOut: boolean): string {
  */
 export async function checkBackgroundTask(
   params: CheckBackgroundTaskParams & {
+    /** The process-local registry `runCheckBackgroundTask` reads. */
+    registry: BackgroundWaitRegistry;
     maxWaitMs?: number;
     signal?: AbortSignal;
     shutdownSignal?: AbortSignal;
@@ -335,6 +364,7 @@ export async function checkBackgroundTask(
   },
 ): Promise<{ aborted: true } | { aborted: false; content: string }> {
   const {
+    registry,
     maxWaitMs = AGENT_BACKGROUND_MAX_WAIT_MS_DEFAULT,
     signal,
     shutdownSignal,
@@ -358,6 +388,7 @@ export async function checkBackgroundTask(
   const rawId = args.background_task_id;
   const taskId = typeof rawId === 'string' && rawId.trim() !== '' ? rawId.trim() : undefined;
   const outcome = await waitForBackgroundTask({
+    registry,
     userId: params.userId,
     conversationId: params.conversationId,
     subagentTasks: params.subagentTasks,
@@ -367,7 +398,7 @@ export async function checkBackgroundTask(
     signal,
     shutdownSignal,
   });
-  if (outcome === 'aborted') {
+  if (outcome === 'aborted' || isAborted(signal)) {
     return { aborted: true };
   }
   admit?.();
@@ -376,18 +407,19 @@ export async function checkBackgroundTask(
    * same tool-call id makes the re-poll an idempotent replay of this one. */
   let delay = PERSISTING_INITIAL_MS;
   let persisting = taskId != null && statusOf(content) === 'result_persisting';
-  while (persisting && Date.now() + delay < deadline && !isAborted(shutdownSignal)) {
-    await pause({
-      ms: delay,
-      sources: params,
-      signals: [signal, shutdownSignal].filter((item): item is AbortSignal => item != null),
-    });
-    if (isAborted(signal)) {
-      break;
+  const wake = new Wake({ ...params, registry }, [signal, shutdownSignal]);
+  try {
+    while (persisting && Date.now() + delay < deadline && !isAborted(shutdownSignal)) {
+      await wake.sleep(delay);
+      if (isAborted(signal)) {
+        break;
+      }
+      content = await runCheckBackgroundTask(params);
+      persisting = statusOf(content) === 'result_persisting';
+      delay = Math.min(delay * 2, PERSISTING_MAX_MS);
     }
-    content = await runCheckBackgroundTask(params);
-    persisting = statusOf(content) === 'result_persisting';
-    delay = Math.min(delay * 2, PERSISTING_MAX_MS);
+  } finally {
+    wake.close();
   }
   return { aborted: false, content: withTimedOut(content, outcome === 'timed_out' || persisting) };
 }
