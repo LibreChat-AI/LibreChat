@@ -22,10 +22,20 @@ export type ChatRootProps = {
   /** Non-secret account or tenant session key. Change it when identity changes. */
   sessionKey?: string;
   theme?: ThemeDefinition;
+  /** The mode the chat draws in: `system` follows the OS; `light` and `dark` hold regardless. */
+  mode?: ChatMode;
 };
 
+export type ChatMode = 'light' | 'dark' | 'system';
+
 /** Owns the state, translations, drag surface and portals of one embedded chat. */
-export function ChatRoot({ children, theme, backend, sessionKey }: ChatRootProps): ReactElement {
+export function ChatRoot({
+  children,
+  theme,
+  mode,
+  backend,
+  sessionKey,
+}: ChatRootProps): ReactElement {
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const [resources] = useState(() => {
     const i18n = createInstance();
@@ -44,6 +54,7 @@ export function ChatRoot({ children, theme, backend, sessionKey }: ChatRootProps
           root={root}
           resources={resources}
           theme={theme}
+          mode={mode}
           backend={backend}
           sessionKey={sessionKey}
         >
@@ -58,6 +69,7 @@ function Scope({
   root,
   resources,
   theme,
+  mode,
   backend,
   sessionKey,
   children,
@@ -79,7 +91,7 @@ function Scope({
       <QueryClientProvider client={resources.query}>
         <DndProvider manager={manager}>
           <I18nextProvider i18n={resources.i18n}>
-            <DeploymentTheme root={root} theme={theme} backend={backend}>
+            <DeploymentTheme root={root} theme={theme} mode={mode} backend={backend}>
               <PortalProvider container={root}>
                 <Results backend={backend} sessionKey={sessionKey}>
                   <FilePreviews backend={backend} sessionKey={sessionKey}>
@@ -98,6 +110,7 @@ function Scope({
 function DeploymentTheme({
   root,
   theme,
+  mode = 'system',
   backend,
   children,
 }: ChatRootProps & { root: HTMLElement }): ReactElement {
@@ -114,7 +127,7 @@ function DeploymentTheme({
   });
   const definition = override ?? deployment ?? undefined;
   return (
-    <ThemeProvider target={root} themeDefinition={definition}>
+    <ThemeProvider target={root} themeDefinition={definition} initialTheme={mode}>
       {children}
     </ThemeProvider>
   );

@@ -1,4 +1,10 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { preview } from 'vite';
+
+/** The stored conversation the gallery draws, shared with the package's own render tests. */
+const gallery = JSON.parse(readFileSync(join(import.meta.dirname, 'gallery.json'), 'utf8'));
+const galleryApi = '/deployment/gallery/api';
 
 const id = 'fixture-chat';
 const generation = { streamId: id, generationCreatedAt: 3000, generationProtocolVersion: 2 };
@@ -49,8 +55,39 @@ async function body(req) {
   return JSON.parse(data);
 }
 
+/** A deployment with no theme of its own, holding one finished conversation. */
+function handleGallery(req, res, url) {
+  if (
+    req.headers.authorization !== 'Bearer fixture-token' ||
+    req.headers['x-tenant'] !== 'fixture-tenant'
+  )
+    return json(res, 401, {});
+  const path = url.pathname.slice(galleryApi.length);
+  if (path === '/config') return json(res, 200, { interface: {} });
+  if (path === '/convos') {
+    return json(res, 200, {
+      conversations: [{ conversationId: gallery.conversationId, title: gallery.title }],
+      nextCursor: null,
+    });
+  }
+  if (path === '/agents') {
+    return json(res, 200, {
+      data: [{ id: 'fixture-agent', name: 'Sales analyst' }],
+      has_more: false,
+    });
+  }
+  if (path === `/messages/${gallery.conversationId}`) return json(res, 200, gallery.messages);
+  if (path === `/agents/chat/status/${gallery.conversationId}`) {
+    return json(res, 200, { active: false });
+  }
+  return json(res, 404, {});
+}
+
 async function handle(req, res, next) {
   const url = new URL(req.url, 'http://localhost');
+  if (req.method === 'GET' && url.pathname.startsWith(`${galleryApi}/`)) {
+    return handleGallery(req, res, url);
+  }
   if (
     req.method === 'GET' &&
     (url.pathname === `${api}/config` || url.pathname === '/deployment/inline/api/config')

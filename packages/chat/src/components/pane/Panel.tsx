@@ -1,43 +1,58 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, useLocalize } from '@librechat/client';
-import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
-import { Constants, ContentTypes, QueryKeys } from 'librechat-data-provider';
-import type { StoredContentPart, TMessage } from 'librechat-data-provider';
-import type { ReactElement } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { Constants, QueryKeys } from 'librechat-data-provider';
+import { Button, NewChatIcon, TooltipAnchor, useLocalize } from '@librechat/client';
+import type { TMessage } from 'librechat-data-provider';
+import type { ReactElement, ReactNode } from 'react';
 import type { ChatBackend, ChatBackendOptions } from '../../core/transport/backend';
 import type { ContentPartsSlots } from '../contentTypes';
 import type { ChatRootProps } from './Root';
 import {
-  ConversationFilesProvider,
   MediaBaseContext,
   ProtectedImageContext,
+  ConversationFilesProvider,
 } from '../../react/parts/media';
+import { createMessagesHost, MessagesHostProvider } from '../../react/messages/host';
+import { SCROLLBAR_GUTTER_PROPERTY } from '../../react/messages/useScrollbarGutter';
+import { MessagePartsHostProvider, useMessagePartsHost } from '../../react/host';
 import { createChatBackend } from '../../core/transport/backend';
+import { contentPartsRenderer } from '../contentRenderer';
 import { ChatComposer } from '../composer/ChatComposer';
+import useAttachments from '../messages/useAttachments';
+import { hasParallelLanes } from '../../core/lanes';
 import { useFilesHost } from '../../react/files';
-import { ContentParts } from '../ContentParts';
+import ContentRow from '../messages/ContentRow';
 import { ChatTranscript } from './Transcript';
 import MessageFiles from '../messages/Files';
 import { ChatHistory } from './ChatHistory';
+import { getChatPaneView } from './view';
 import { Downloads } from './Downloads';
+import { AgentPicker } from './Agents';
 import { backendId } from './backend';
 import { ChatRoot } from './Root';
+import ChatPane from './ChatPane';
 
 export type ChatPanelProps = ChatBackendOptions & {
   /** Non-secret account or tenant identity; change it on account switches, not token refresh. */
   sessionKey: string;
   theme?: ChatRootProps['theme'];
+  /** The mode the chat draws in; `system` (the default) follows the OS. */
+  mode?: ChatRootProps['mode'];
   slots?: ContentPartsSlots;
   enterToSend?: boolean;
 };
 
-/** An external chat surface with package-owned history, agent selection, transcript and composer. */
+/**
+ * An external chat surface with package-owned history, agent selection, transcript and composer,
+ * laid out and drawn as LibreChat's chat view. It fills its container, which the host sizes.
+ */
 export function ChatPanel({
   baseUrl,
   headers,
   extendPayload,
   sessionKey,
   theme,
+  mode,
   slots,
   enterToSend,
 }: ChatPanelProps): ReactElement {
@@ -56,7 +71,7 @@ export function ChatPanel({
   );
   const key = JSON.stringify([backendId(backend), sessionKey]);
   return (
-    <ChatRoot key={key} backend={backend} theme={theme} sessionKey={sessionKey}>
+    <ChatRoot key={key} backend={backend} theme={theme} mode={mode} sessionKey={sessionKey}>
       <MediaBaseContext.Provider value={baseUrl.replace(/\/+$/, '')}>
         <ProtectedImageContext.Provider value={backend.downloadImage ?? null}>
           <Downloads backend={backend}>
@@ -73,113 +88,118 @@ export function ChatPanel({
   );
 }
 
+const noSlots: ContentPartsSlots = {};
+
+/** A stored prompt's files, which download through the panel's authenticated backend. */
+const messagesHost = createMessagesHost({
+  renderFiles: (message) => <StoredFiles files={message.files} />,
+});
+
 function Panel({
   backend,
   sessionKey,
-  slots,
+  slots = noSlots,
   enterToSend,
 }: Pick<ChatPanelProps, 'sessionKey' | 'slots' | 'enterToSend'> & {
   backend: ChatBackend;
 }): ReactElement {
   const localize = useLocalize();
   const client = useQueryClient();
+  const parent = useMessagePartsHost();
   const [id, setId] = useState<string>(Constants.NEW_CONVO);
   const [revision, reset] = useState(0);
   const [agent, select] = useState('');
   const scope = backendId(backend);
-  const agents = useInfiniteQuery({
-    queryKey: [QueryKeys.agents, scope, sessionKey],
-    queryFn: ({ pageParam, signal }) =>
-      backend.listAgents(typeof pageParam === 'string' ? pageParam : undefined, signal),
-    getNextPageParam: (page) => (page.has_more ? page.after || undefined : undefined),
-  });
-  const options = useMemo(() => {
-    const result = new Map<string, string>();
-    for (const page of agents.data?.pages ?? []) {
-      for (const agent of page.data) result.set(agent.id, agent.name || agent.id);
-    }
-    return Array.from(result);
-  }, [agents.data]);
-  return (
-    <div className="text-text-primary flex flex-col gap-3">
-      <Button
-        type="button"
-        onClick={() => {
-          setId(Constants.NEW_CONVO);
-          reset((value) => value + 1);
-        }}
-      >
-        {localize('com_ui_new_chat')}
-      </Button>
-      <ChatHistory backend={backend} sessionKey={sessionKey} conversationId={id} onSelect={setId} />
-      <label>
-        {localize('com_ui_select_agent')}{' '}
-        <select value={agent} onChange={(event) => select(event.target.value)}>
-          <option value="">{localize('com_ui_select_agent')}</option>
-          {options.map(([id, name]) => (
-            <option key={id} value={id}>
-              {name}
-            </option>
-          ))}
-        </select>
-      </label>
-      {agents.isFetching && <p role="status">{localize('com_ui_loading')}</p>}
-      {agents.isError && (
-        <div role="alert">
-          {localize('com_agents_error_title')}
-          <Button type="button" onClick={() => void agents.refetch()}>
-            {localize('com_ui_retry')}
+  const parts = useMemo(
+    () => ({ ...parent, renderContentParts: contentPartsRenderer(slots) }),
+    [parent, slots],
+  );
+  const header = (
+    <div className="from-surface-canvas via-surface-canvas/70 text-text-primary absolute top-0 z-20 flex h-[3.25rem] w-full items-center gap-2 bg-gradient-to-b to-transparent p-2 font-semibold">
+      <TooltipAnchor
+        description={localize('com_ui_new_chat')}
+        render={
+          <Button
+            type="button"
+            size="icon"
+            variant="header-action"
+            className="size-9 shrink-0"
+            aria-label={localize('com_ui_new_chat')}
+            onClick={() => {
+              setId(Constants.NEW_CONVO);
+              reset((value) => value + 1);
+            }}
+          >
+            <NewChatIcon className="icon-md" aria-hidden="true" />
           </Button>
-        </div>
-      )}
-      {agents.hasNextPage && (
-        <Button
-          type="button"
-          disabled={agents.isFetching}
-          onClick={() => void agents.fetchNextPage()}
-        >
-          {localize('com_ui_load_more')}
-        </Button>
-      )}
-      <ChatTranscript
-        key={revision}
-        backend={backend}
-        sessionKey={sessionKey}
-        conversationId={id}
-        agentId={agent}
+        }
+      />
+      <AgentPicker backend={backend} sessionKey={sessionKey} value={agent} onChange={select} />
+    </div>
+  );
+  return (
+    <div className="bg-surface-canvas text-text-primary flex h-full min-h-0 w-full flex-col">
+      <ChatHistory backend={backend} sessionKey={sessionKey} conversationId={id} onSelect={setId} />
+      <main
+        data-chat-panel=""
+        className="@container relative flex min-h-0 flex-1 flex-col overflow-hidden"
       >
-        {({ messages, recovering, send, stop }) => (
-          <>
-            <Rows messages={messages} recovering={recovering} slots={slots} />
-            {recovering && stop && (
-              <Button type="button" onClick={stop}>
-                {localize('com_nav_stop_generating')}
-              </Button>
-            )}
-            <ChatComposer
-              enterToSend={enterToSend}
-              ready={!!send && !!agent && !recovering}
-              onSend={async (text) => {
-                if (!send) return false;
+        <MessagePartsHostProvider host={parts}>
+          <MessagesHostProvider host={messagesHost}>
+            {header}
+            <ChatTranscript
+              key={revision}
+              backend={backend}
+              sessionKey={sessionKey}
+              conversationId={id}
+              agentId={agent}
+            >
+              {({ messages, recovering, send, stop }) => {
                 const rows = branch(messages);
-                const accepted = await send(
-                  text,
-                  rows[rows.length - 1]?.messageId ?? Constants.NO_PARENT,
+                const view = getChatPaneView({
+                  conversationId: id,
+                  isLoading: false,
+                  empty: true,
+                  hasMessages: rows.length > 0,
+                });
+                return (
+                  <ChatPane
+                    view={view}
+                    heading={localize('com_ui_new_chat')}
+                    messages={<Messages messages={messages} rows={rows} recovering={recovering} />}
+                    composer={
+                      <div className="mx-auto w-full px-3 pb-4 sm:max-w-[min(48rem,100cqw_-_2rem)] sm:px-2 xl:max-w-[min(56rem,100cqw_-_2rem)]">
+                        <ChatComposer
+                          enterToSend={enterToSend}
+                          ready={!!send && !!agent && !recovering}
+                          onStop={recovering ? stop : undefined}
+                          onSend={async (text) => {
+                            if (!send) return false;
+                            const accepted = await send(
+                              text,
+                              rows[rows.length - 1]?.messageId ?? Constants.NO_PARENT,
+                            );
+                            if (accepted)
+                              void client.invalidateQueries({
+                                queryKey: [QueryKeys.allConversations, scope, sessionKey],
+                              });
+                            return accepted;
+                          }}
+                        />
+                      </div>
+                    }
+                  />
                 );
-                if (accepted)
-                  void client.invalidateQueries({
-                    queryKey: [QueryKeys.allConversations, scope, sessionKey],
-                  });
-                return accepted;
               }}
-            />
-          </>
-        )}
-      </ChatTranscript>
+            </ChatTranscript>
+          </MessagesHostProvider>
+        </MessagePartsHostProvider>
+      </main>
     </div>
   );
 }
 
+/** The visible branch: the last message and its ancestors, oldest first. */
 function branch(messages: TMessage[]): TMessage[] {
   const byId = new Map(messages.map((message) => [message.messageId, message]));
   const rows: TMessage[] = [];
@@ -192,39 +212,136 @@ function branch(messages: TMessage[]): TMessage[] {
   return rows.reverse();
 }
 
-function content(message: TMessage): StoredContentPart[] {
-  return message.content ?? [{ type: ContentTypes.TEXT, text: message.text }];
-}
+/** How close to the end, in pixels, still counts as reading the end. */
+const FOLLOW_SLACK = 32;
 
-function Rows({
+/**
+ * The scrolling message column of LibreChat's chat view: its rows, and a reader at the end kept
+ * there while a reply grows.
+ */
+function Messages({
   messages,
+  rows,
   recovering,
-  slots,
-}: Pick<ChatPanelProps, 'slots'> & {
-  messages: Parameters<typeof branch>[0];
+}: {
+  messages: TMessage[];
+  rows: TMessage[];
   recovering: boolean;
 }): ReactElement {
-  const rows = branch(messages);
+  const localize = useLocalize();
+  const scrollable = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const following = useRef(true);
+  useLayoutEffect(() => {
+    const node = scrollable.current;
+    const inner = content.current;
+    if (!node || !inner) return;
+    /* The band the column holds back for its scrollbar, which the composer band centres
+       against. LibreChat's view publishes it on the document; an embedded chat keeps it on its
+       own panel so the host page is never written to. */
+    const panel = node.closest<HTMLElement>('[data-chat-panel]');
+    const measure = () => {
+      const gutter = Math.max(0, node.offsetWidth - node.clientWidth);
+      panel?.style.setProperty(SCROLLBAR_GUTTER_PROPERTY, `${gutter}px`);
+      if (following.current) node.scrollTop = node.scrollHeight;
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    observer.observe(inner);
+    return () => observer.disconnect();
+  }, []);
+  const last = rows.length - 1;
   return (
-    <ConversationFilesProvider messages={messages}>
-      {rows.map((message, index) => (
-        <Fragment key={message.messageId}>
+    <div className="relative flex-1 overflow-hidden overflow-y-auto">
+      <div
+        ref={scrollable}
+        className="h-full w-full scrollbar-gutter-stable overflow-y-auto"
+        onScroll={(event) => {
+          const node = event.currentTarget;
+          following.current =
+            node.scrollHeight - node.scrollTop - node.clientHeight <= FOLLOW_SLACK;
+        }}
+      >
+        <div ref={content} className="flex flex-col pt-14 pb-9">
+          {rows.length === 0 ? (
+            <div className="text-text-secondary flex w-full items-center justify-center p-3 text-base">
+              {localize('com_ui_nothing_found')}
+            </div>
+          ) : (
+            <ConversationFilesProvider messages={messages}>
+              {rows.map((message, index) => (
+                <Row
+                  key={message.messageId}
+                  message={message}
+                  isLast={index === last}
+                  isSubmitting={recovering && index === last && !message.isCreatedByUser}
+                />
+              ))}
+            </ConversationFilesProvider>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const noEdit = (): void => undefined;
+
+/** One message as the row LibreChat's chat view draws, read-only: no toolbar or siblings. */
+function Row({
+  message,
+  isLast,
+  isSubmitting,
+}: {
+  message: TMessage;
+  isLast: boolean;
+  isSubmitting: boolean;
+}): ReactNode {
+  const localize = useLocalize();
+  const { attachments, searchResults } = useAttachments({
+    messageId: message.messageId,
+    attachments: message.attachments,
+  });
+  const iconData = useMemo(
+    () => ({
+      endpoint: message.endpoint,
+      model: message.model,
+      iconURL: message.iconURL,
+      isCreatedByUser: message.isCreatedByUser,
+    }),
+    [message.endpoint, message.model, message.iconURL, message.isCreatedByUser],
+  );
+  const label = message.isCreatedByUser
+    ? localize('com_user_message')
+    : message.sender || localize('com_ui_agent');
+  return (
+    <ContentRow
+      message={message}
+      conversation={null}
+      index={0}
+      label={label}
+      iconData={iconData}
+      hasConfiguredSender={false}
+      isLast={isLast}
+      isLatestMessage={isLast}
+      isSubmitting={isSubmitting}
+      edit={false}
+      enterEdit={noEdit}
+      attachments={attachments}
+      searchResults={searchResults}
+      hasParallelContent={hasParallelLanes(message.content)}
+      fullWidth={false}
+      toolbar={null}
+      notice={
+        /* The messages host draws a text message's files; a row of content parts draws only the
+           files its tools produced, so the files stored on the message follow its parts. */
+        message.content != null && message.files?.length ? (
           <StoredFiles files={message.files} />
-          <ContentParts
-            messageId={message.messageId}
-            conversationId={message.conversationId}
-            content={content(message)}
-            attachments={message.attachments}
-            slots={slots}
-            isCreatedByUser={message.isCreatedByUser}
-            showThinking={false}
-            isLast={index === rows.length - 1}
-            isLatestMessage={index === rows.length - 1}
-            isSubmitting={recovering && index === rows.length - 1 && !message.isCreatedByUser}
-          />
-        </Fragment>
-      ))}
-    </ConversationFilesProvider>
+        ) : undefined
+      }
+    />
   );
 }
 

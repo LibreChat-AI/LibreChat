@@ -1,6 +1,12 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 
+/** Picks the agent a turn runs as, from the panel's agent menu. */
+async function pickAgent(page: Page, name: string) {
+  await page.getByTestId('chat-agent-picker').click();
+  await page.getByRole('menuitemradio', { name }).click();
+}
+
 test('packed renderer leaves the surrounding page unchanged', async ({ page }) => {
   const errors: string[] = [];
   const fonts: string[] = [];
@@ -777,9 +783,7 @@ test('runs the whole packed panel without host-owned chat orchestration', async 
   const notes = page.waitForEvent('download');
   await page.getByRole('button', { name: /notes\.txt/ }).click();
   expect((await notes).suggestedFilename()).toBe('notes.txt');
-  await page
-    .getByRole('combobox', { name: 'Sélectionner un agent' })
-    .selectOption('fixture-second');
+  await pickAgent(page, 'Second agent');
   const field = page.getByRole('textbox', { name: 'Saisie du message' });
   await field.fill('Send parity');
   await field.press('Enter');
@@ -864,9 +868,7 @@ test('recovers a new panel conversation when its first stream cannot open', asyn
   );
   await page.goto('/?theme=panel');
   await page.getByRole('button', { name: 'Mount chat' }).click();
-  await page
-    .getByRole('combobox', { name: 'Sélectionner un agent' })
-    .selectOption('fixture-second');
+  await pickAgent(page, 'Second agent');
   const field = page.getByRole('textbox', { name: 'Saisie du message' });
   await field.fill('Start a new chat');
   await expect(page.getByTestId('composer-send-button')).toBeEnabled();
@@ -892,9 +894,7 @@ for (const pause of ['ask', 'approval']) {
     await page.getByRole('button', { name: 'Mount chat' }).click();
     await page.getByRole('button', { name: 'Charger davantage' }).click();
     await page.getByRole('button', { name: 'Fixture history' }).click();
-    await page
-      .getByRole('combobox', { name: 'Sélectionner un agent' })
-      .selectOption('fixture-second');
+    await pickAgent(page, 'Second agent');
     const field = page.getByRole('textbox', { name: 'Saisie du message' });
     await field.fill('Send parity');
     const start = page.waitForResponse(
@@ -909,9 +909,7 @@ for (const pause of ['ask', 'approval']) {
       await page.getByRole('button', { name: /Staging/ }).click();
     } else {
       await page.getByRole('button', { name: 'Approuver', exact: true }).click();
-      await page
-        .getByRole('combobox', { name: 'Sélectionner un agent' })
-        .selectOption('fixture-agent');
+      await pickAgent(page, 'Fixture agent');
       const submit = page.getByRole('button', { name: 'Soumettre', exact: true });
       await submit.click();
       await expect(
@@ -1053,4 +1051,80 @@ test('opens and retries an authenticated file preview without a host renderer', 
   await expect(dialog).toHaveCount(0);
   await expect(file).toBeFocused();
   expect(reads).toBe(2);
+});
+
+test.describe('gallery', () => {
+  test.use({ locale: 'en-US', viewport: { width: 1000, height: 960 } });
+
+  /** Opens the stored conversation with its tool call expanded, as the screenshots show it. */
+  async function open(page: Page, query: string) {
+    await page.goto(`/?theme=gallery&${query}`);
+    await page.getByRole('button', { name: 'Regional growth' }).click();
+    await expect(page.getByRole('table')).toBeVisible();
+    await page
+      .getByRole('button', { name: /Ran run_select_query/ })
+      .first()
+      .click();
+    await expect(page.getByRole('button', { name: 'Parameters' })).toBeVisible();
+  }
+
+  /** What the page and the chat each paint, read from the browser. */
+  function paint(page: Page) {
+    return page.evaluate(() => {
+      const host = getComputedStyle(document.querySelector('[data-testid="host-text"]')!);
+      const panel = document.querySelector('[data-chat-panel]')!.parentElement!;
+      const bubble = document.querySelector('.user-turn [data-testid="message-body"]')!;
+      const prompt = bubble.querySelector('p')!;
+      return {
+        host: { font: host.fontFamily, color: host.color },
+        canvas: getComputedStyle(panel).backgroundColor,
+        bubble: getComputedStyle(bubble).backgroundColor,
+        radius: getComputedStyle(bubble).borderTopLeftRadius,
+        text: getComputedStyle(prompt).color,
+        font: getComputedStyle(prompt).fontFamily,
+        html: document.documentElement.getAttribute('style'),
+      };
+    });
+  }
+
+  const shots = process.env.GALLERY_SCREENSHOTS;
+  for (const [name, query, scheme] of [
+    ['default-light', 'mode=light', 'dark'],
+    ['default-dark', 'mode=dark', 'light'],
+    ['reference-fernleaf', 'mode=light&brand=fernleaf', 'dark'],
+  ] as const) {
+    test(`draws the stored conversation: ${name}`, async ({ page }) => {
+      await page.emulateMedia({ colorScheme: scheme });
+      await open(page, query);
+      const scope = page.locator('.librechat');
+      const mode = query.includes('dark') ? 'dark' : 'light';
+      await expect(scope).toHaveClass(new RegExp(`\\b${mode}\\b`));
+      if (name.startsWith('reference'))
+        await expect(scope).toHaveAttribute('data-theme', 'fernleaf');
+      await expect(page.getByText('Which regions grew fastest last quarter?')).toBeVisible();
+      await expect(page.getByText('East is the only region that shrank.')).toBeVisible();
+      const painted = await paint(page);
+      expect(painted.host).toEqual({ font: 'Georgia, serif', color: 'rgb(123, 45, 67)' });
+      expect(painted.font).not.toContain('Georgia');
+      expect(painted.text).not.toBe('rgb(123, 45, 67)');
+      expect(painted.html).toBeNull();
+      if (shots) {
+        await page.mouse.move(0, 0);
+        await page.getByTestId('gallery-frame').screenshot({ path: `${shots}/${name}.png` });
+      }
+    });
+  }
+
+  test('the reference theme reaches the surfaces the stock theme draws', async ({ page }) => {
+    await open(page, 'mode=light');
+    const stock = await paint(page);
+    await open(page, 'mode=light&brand=fernleaf');
+    const fernleaf = await paint(page);
+    expect(fernleaf.canvas).toBe('rgb(241, 247, 242)');
+    expect(fernleaf.bubble).toBe('rgb(208, 233, 214)');
+    expect(fernleaf.font).toContain('Trebuchet MS');
+    for (const key of ['canvas', 'bubble', 'radius', 'text', 'font'] as const) {
+      expect(fernleaf[key]).not.toBe(stock[key]);
+    }
+  });
 });
