@@ -1,12 +1,14 @@
+import { useMemo } from 'react';
 import { X, Check, Pencil, MessageSquare } from 'lucide-react';
 import type { ReactNode, ReactElement, ComponentType } from 'react';
 import type { Agents } from 'librechat-data-provider';
 import type { ApprovalPreview } from '../../core/parts/approval';
 import { approvalDescriptionKey } from '../../core/parts/approval';
-import DiffView, { parseUnifiedDiff } from '../parts/DiffView';
 import ToolIcon, { getToolIconType } from '../parts/ToolIcon';
+import { parseUnifiedDiff } from '../parts/DiffView';
 import { useApprovalContext } from './context';
 import { classes } from '../parts/classes';
+import DiffBand from '../parts/DiffBand';
 
 /** Copy for the approval surfaces. A method, so a host localize typed with its own key union
  *  still fits. The keys passed here come from these components. */
@@ -63,9 +65,12 @@ const DECISION_MARK_TONE: Record<DecisionType, string> = {
  */
 export function ActionMark({
   toolName,
+  skill = false,
   decision,
 }: {
   toolName: string;
+  /** A write to a skill's files, marked with the skill icon rather than the file tool's. */
+  skill?: boolean;
   decision: DecisionType | undefined;
 }): ReactElement {
   const Decided = decision == null ? null : DECISION_MARK[decision];
@@ -78,7 +83,7 @@ export function ActionMark({
       )}
     >
       {Decided == null ? (
-        <ToolIcon type={getToolIconType(toolName)} />
+        <ToolIcon type={skill ? 'skill' : getToolIconType(toolName)} />
       ) : (
         <Decided
           key={decision}
@@ -119,16 +124,28 @@ export default function ApprovalCard({
   const descriptionKey = approvalDescriptionKey(preview.description);
   const description = descriptionKey != null ? localize(descriptionKey) : preview.description;
   const titleId = `approval-${toolCallId}`;
-  /** A skill write previews as a diff; a batch that spent its preview budget leaves an empty
-   *  body, which reads as no arguments. */
-  const diff = preview.skill != null && preview.body ? parseUnifiedDiff(preview.body) : undefined;
+  /** A batch that spent its preview budget leaves an empty body, which reads as no arguments. */
+  const diff = useMemo(
+    () => (preview.skill != null && preview.body ? parseUnifiedDiff(preview.body) : undefined),
+    [preview.skill, preview.body],
+  );
+  /** A skill's title already names it, so its folder and the generic ask add nothing. */
+  const skillFolder = preview.skill != null ? `skills/${preview.skill}/` : undefined;
+  const target =
+    skillFolder != null && preview.target?.startsWith(skillFolder)
+      ? preview.target.slice(skillFolder.length)
+      : preview.target;
   return (
     <section
       aria-labelledby={titleId}
       className="border-border-light bg-surface-primary-alt rounded-theme-surface shrink-0 overflow-hidden border"
     >
       <div className="flex items-start gap-3 p-3">
-        <ActionMark toolName={toolName} decision={getDecision(actionId, toolCallId)?.decision} />
+        <ActionMark
+          toolName={toolName}
+          skill={preview.skill != null}
+          decision={getDecision(actionId, toolCallId)?.decision}
+        />
         <div className="flex min-h-8 min-w-0 flex-1 flex-col justify-center gap-0.5">
           <h3 id={titleId} className="text-text-primary text-sm font-medium wrap-anywhere">
             {index != null && (
@@ -136,7 +153,7 @@ export default function ApprovalCard({
             )}
             {previewTitle(preview, localize)}
           </h3>
-          {!!description && (
+          {!!description && preview.skill == null && (
             <p className="text-text-secondary text-sm wrap-anywhere">
               <bdi>{description}</bdi>
             </p>
@@ -146,22 +163,26 @@ export default function ApprovalCard({
               {localize('com_ui_code_workspace')}: <bdi>{preview.workspace}</bdi>
             </p>
           )}
-          {diff != null && preview.target && (
-            <p className="text-text-secondary text-xs wrap-anywhere">
-              <bdi>{preview.target}</bdi>
-            </p>
-          )}
         </div>
       </div>
-      <div className="border-border-light border-y">
-        <p className="text-text-secondary px-3 pt-2 pb-1 text-xs font-medium">
-          {localize(KIND_LABELS[preview.kind])}
-        </p>
-        {diff != null ? (
-          <div dir="ltr" className="px-3 pt-0.5 pb-2.5">
-            <DiffView parsed={diff} />
-          </div>
-        ) : (
+      {diff != null && target ? (
+        <DiffBand
+          file={target}
+          parsed={diff}
+          localize={localize}
+          label={localize(KIND_LABELS[preview.kind])}
+        >
+          {preview.truncated && (
+            <p className="text-text-secondary border-border-light border-t px-3 py-1.5 text-xs">
+              {localize('com_ui_preview_truncated')}
+            </p>
+          )}
+        </DiffBand>
+      ) : (
+        <div className="border-border-light border-y">
+          <p className="text-text-secondary px-3 pt-2 pb-1 text-xs font-medium">
+            {localize(KIND_LABELS[preview.kind])}
+          </p>
           <pre
             /* Commands, code and JSON read left to right in every locale; the empty-state
              * sentence follows the page. */
@@ -170,13 +191,13 @@ export default function ApprovalCard({
           >
             {preview.body || localize('com_ui_no_arguments')}
           </pre>
-        )}
-        {preview.truncated && (
-          <p className="text-text-secondary border-border-light border-t px-3 py-1.5 text-xs">
-            {localize('com_ui_preview_truncated')}
-          </p>
-        )}
-      </div>
+          {preview.truncated && (
+            <p className="text-text-secondary border-border-light border-t px-3 py-1.5 text-xs">
+              {localize('com_ui_preview_truncated')}
+            </p>
+          )}
+        </div>
+      )}
       <div className="p-3">{children}</div>
     </section>
   );

@@ -65,3 +65,6 @@ export default function diff(before: string, after: string): ParsedDiff {
     hasLineNumbers: false,
   };
 }
+
+/** The file a skill's changes are shown against: the whole skill is its SKILL.md. */
+export const FILE = 'SKILL.md';

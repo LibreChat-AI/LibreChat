@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { DiffView } from '@librechat/chat/components';
+import { DiffBand } from '@librechat/chat/components';
 import { Bot, ChevronRight, MessageSquare, RotateCcw, Trash2 } from 'lucide-react';
 import {
   Button,
@@ -15,8 +15,8 @@ import type { TranslationKeys } from '~/hooks';
 import type { Content } from './diff';
 import { useSkillRevisionQuery } from '~/data-provider';
 import { ErrorCard } from '~/components/ui';
+import diff, { FILE, text } from './diff';
 import { useLocalize } from '~/hooks';
-import diff, { text } from './diff';
 import { cn } from '~/utils';
 
 const ACTORS: Record<SkillRevisionActor, TranslationKeys> = {
@@ -37,24 +37,32 @@ function Changes({ skillId, id, current }: { skillId: string; id: string; curren
 
   if (changes == null) {
     return query.isError ? (
-      <ErrorCard
-        message={localize('com_ui_skill_revision_load_error')}
-        action={{ label: localize('com_ui_retry'), onClick: () => void query.refetch() }}
-      />
+      <div className="border-border-light border-y p-3">
+        <ErrorCard
+          message={localize('com_ui_skill_revision_load_error')}
+          action={{ label: localize('com_ui_retry'), onClick: () => void query.refetch() }}
+        />
+      </div>
     ) : (
-      <Skeleton className="h-16 w-full rounded-lg" />
+      <div className="border-border-light border-y p-3">
+        <Skeleton className="h-16 w-full rounded-lg" />
+      </div>
     );
   }
   if (changes.additions + changes.deletions === 0) {
     return (
-      <p className="text-text-secondary text-xs">{localize('com_ui_skill_revision_unchanged')}</p>
+      <p className="text-text-secondary border-border-light border-y p-3 text-xs">
+        {localize('com_ui_skill_revision_unchanged')}
+      </p>
     );
   }
   return (
-    <div className="flex flex-col gap-1.5">
-      <p className="text-text-secondary text-xs">{localize('com_ui_skill_revision_changes')}</p>
-      <DiffView parsed={changes} />
-    </div>
+    <DiffBand
+      file={FILE}
+      parsed={changes}
+      localize={localize}
+      label={localize('com_ui_skill_revision_changes')}
+    />
   );
 }
 
@@ -88,14 +96,14 @@ export default function Revision({
 
   return (
     <Collapsible asChild open={open} onOpenChange={setOpen}>
-      <li>
-        <div className="group hover:bg-surface-secondary flex items-center gap-2 rounded-lg py-1.5 pe-2">
+      <li className="border-border-light bg-surface-primary-alt rounded-theme-surface overflow-hidden border">
+        <div className="group flex items-center gap-2 py-2 ps-1 pe-3">
           <CollapsibleTrigger asChild>
             <Button type="button" variant="row-content" className="min-w-0 flex-1">
-              <span className="bg-surface-tertiary text-text-secondary flex size-7 shrink-0 items-center justify-center rounded-md">
-                <Icon className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+              <span className="bg-surface-tertiary text-text-secondary flex size-8 shrink-0 items-center justify-center rounded-sm">
+                <Icon className="size-4" strokeWidth={1.75} aria-hidden="true" />
               </span>
-              <span className="flex min-w-0 flex-1 flex-col">
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <time
                   dateTime={revision.createdAt}
                   className="text-text-primary truncate text-sm font-medium"
@@ -120,7 +128,8 @@ export default function Revision({
               <Button
                 type="button"
                 variant="outline"
-                size="sm"
+                size="compact"
+                shape="round"
                 disabled={busy}
                 onClick={() => onRestore(revision, true)}
               >
@@ -183,7 +192,8 @@ export default function Revision({
           </div>
         </div>
         <CollapsibleContent motion="height">
-          <div className="ps-11 pe-2 pt-1 pb-2">
+          {/* The card's own edge closes the band, so its bottom rule steps out of view. */}
+          <div className="-mb-px">
             <Changes skillId={skillId} id={revision._id} current={current} />
           </div>
         </CollapsibleContent>

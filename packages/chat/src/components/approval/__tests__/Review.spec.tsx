@@ -27,6 +27,7 @@ const localize: ApprovalReviewCopy = (key, values) => {
     com_ui_proposed_contents: 'Proposed contents',
     com_ui_proposed_replacements: 'Proposed replacements',
     com_ui_proposed_arguments: 'Proposed arguments',
+    com_ui_diff_stats: `${values?.[0]} additions, ${values?.[1]} deletions`,
     com_ui_decisions_selected: `${values?.[0]} of ${values?.[1]} decisions selected`,
     com_ui_approval_schedule_owner:
       'You asked to approve each use of this tool when this schedule runs.',
@@ -314,6 +315,83 @@ describe('PendingToolApproval', () => {
     });
   });
 
+  describe('reviewing a skill edit', () => {
+    const request = (id: string, args: Record<string, unknown>): Agents.ToolApprovalRequest => ({
+      name: 'edit_file',
+      source: 'librechat_code',
+      tool_call_id: id,
+      arguments: args,
+    });
+    const skillEditAction: Agents.PendingAction = {
+      ...pendingAction,
+      actionId: 'action-2',
+      payload: {
+        type: 'tool_approval',
+        action_requests: [
+          {
+            ...request('call-1', {
+              path: 'skills/notes/SKILL.md',
+              edits: [
+                { old_text: 'Use bullets.', new_text: 'Use numbered steps.' },
+                { old_text: '-- note', new_text: '' },
+              ],
+            }),
+            description: 'The assistant wants to change the skill "notes"',
+          },
+          request('call-2', { path: 'src/index.ts', old_text: 'one', new_text: 'two' }),
+        ],
+        review_configs: ['call-1', 'call-2'].map((id) => ({
+          action_name: 'edit_file',
+          tool_call_id: id,
+          allowed_decisions: ['approve', 'reject'],
+        })),
+      },
+    };
+
+    test('shows the skill and its change as a diff, and any other edit as arguments', async () => {
+      const jotaiStore = createStore();
+      jotaiStore.set(pendingApprovalActionFamily('conversation-1'), skillEditAction);
+      render(
+        <JotaiProvider store={jotaiStore}>
+          <ApprovalProvider pendingAction={skillEditAction}>
+            <PendingToolApprovalPanel
+              conversationId="conversation-1"
+              localize={localize}
+              renderRequest={renderRequest}
+            />
+          </ApprovalProvider>
+        </JotaiProvider>,
+      );
+
+      const skill = within(
+        (await screen.findByRole('heading', { name: '1. Improve skill notes' })).closest(
+          'section',
+        ) as HTMLElement,
+      );
+      /* The title names the skill, so the caption drops its folder and the generic ask is not repeated. */
+      expect(skill.getByText('SKILL.md')).toBeInTheDocument();
+      expect(skill.queryByText('skills/notes/SKILL.md')).not.toBeInTheDocument();
+      expect(skill.queryByText(/wants to change the skill/)).not.toBeInTheDocument();
+      /* The counts are drawn as signed figures and said in words. */
+      expect(skill.getByText('+1')).toBeInTheDocument();
+      expect(skill.getByText('-2')).toBeInTheDocument();
+      expect(skill.getByText('1 additions, 2 deletions')).toBeInTheDocument();
+      expect(skill.getByText('Use bullets.')).toBeInTheDocument();
+      expect(skill.getByText('Use numbered steps.')).toBeInTheDocument();
+      /* A removed line that begins like a file header is still a removed line. */
+      expect(skill.getByText('-- note')).toBeInTheDocument();
+      expect(skill.getByRole('button', { name: 'Approve' })).toBeInTheDocument();
+
+      const other = within(
+        screen
+          .getByRole('heading', { name: '2. Edit src/index.ts' })
+          .closest('section') as HTMLElement,
+      );
+      expect(other.getByText(/"old_text": "one"/)).toBeInTheDocument();
+      expect(other.queryByTestId('diff-view')).not.toBeInTheDocument();
+    });
+  });
+
   describe('what a card says above its preview', () => {
     const describedAction = (description: string): Agents.PendingAction => ({
       ...pendingAction,
@@ -373,72 +451,6 @@ describe('PendingToolApproval', () => {
         ),
       ).toBeInTheDocument();
       expect(screen.queryByText(SCHEDULE_APPROVAL_REASON)).not.toBeInTheDocument();
-    });
-  });
-  describe('reviewing a skill edit', () => {
-    const request = (id: string, args: Record<string, unknown>): Agents.ToolApprovalRequest => ({
-      name: 'edit_file',
-      source: 'librechat_code',
-      tool_call_id: id,
-      arguments: args,
-    });
-    const skillEditAction: Agents.PendingAction = {
-      ...pendingAction,
-      actionId: 'action-2',
-      payload: {
-        type: 'tool_approval',
-        action_requests: [
-          request('call-1', {
-            path: 'skills/notes/SKILL.md',
-            edits: [
-              { old_text: 'Use bullets.', new_text: 'Use numbered steps.' },
-              { old_text: '-- note', new_text: '' },
-            ],
-          }),
-          request('call-2', { path: 'src/index.ts', old_text: 'one', new_text: 'two' }),
-        ],
-        review_configs: ['call-1', 'call-2'].map((id) => ({
-          action_name: 'edit_file',
-          tool_call_id: id,
-          allowed_decisions: ['approve', 'reject'],
-        })),
-      },
-    };
-
-    test('shows the skill and its change as a diff, and any other edit as arguments', async () => {
-      const jotaiStore = createStore();
-      jotaiStore.set(pendingApprovalActionFamily('conversation-1'), skillEditAction);
-      render(
-        <JotaiProvider store={jotaiStore}>
-          <ApprovalProvider pendingAction={skillEditAction}>
-            <PendingToolApprovalPanel
-              conversationId="conversation-1"
-              localize={localize}
-              renderRequest={renderRequest}
-            />
-          </ApprovalProvider>
-        </JotaiProvider>,
-      );
-
-      const skill = within(
-        (await screen.findByRole('heading', { name: '1. Improve skill notes' })).closest(
-          'section',
-        ) as HTMLElement,
-      );
-      expect(skill.getByText('skills/notes/SKILL.md')).toBeInTheDocument();
-      expect(skill.getByText('Use bullets.')).toBeInTheDocument();
-      expect(skill.getByText('Use numbered steps.')).toBeInTheDocument();
-      /* A removed line that begins like a file header is still a removed line. */
-      expect(skill.getByText('-- note')).toBeInTheDocument();
-      expect(skill.getByRole('button', { name: 'Approve' })).toBeInTheDocument();
-
-      const other = within(
-        screen
-          .getByRole('heading', { name: '2. Edit src/index.ts' })
-          .closest('section') as HTMLElement,
-      );
-      expect(other.getByText(/"old_text": "one"/)).toBeInTheDocument();
-      expect(other.queryByTestId('diff-view')).not.toBeInTheDocument();
     });
   });
 });
