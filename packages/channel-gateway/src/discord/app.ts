@@ -238,25 +238,28 @@ export class DiscordGatewayApp {
         let inApi = setup.headers.get('x-discord-workers') === '1';
         const refreshMs = Math.max(1000, policy.workerPollMs);
         let refreshAt = performance.now() + refreshMs;
+        let refresh: Promise<void> | undefined;
+        const readPlacement = async () => {
+          try {
+            const response = await request(base + '/bootstrap', {
+              headers,
+              redirect: 'error',
+              signal: AbortSignal.any([signal, AbortSignal.timeout(config.API_CALL_TIMEOUT_MS)]),
+            });
+            await response.body?.cancel();
+            if (response.ok) inApi = response.headers.get('x-discord-workers') === '1';
+            else if (!signal.aborted) log.warn('discord_worker_policy_unavailable');
+          } catch {
+            if (!signal.aborted) log.warn('discord_worker_policy_unavailable');
+          }
+        };
         while (!signal.aborted) {
           try {
-            if (performance.now() >= refreshAt) {
-              try {
-                const response = await request(base + '/bootstrap', {
-                  headers,
-                  redirect: 'error',
-                  signal: AbortSignal.any([
-                    signal,
-                    AbortSignal.timeout(config.API_CALL_TIMEOUT_MS),
-                  ]),
-                });
-                await response.body?.cancel();
-                if (response.ok) inApi = response.headers.get('x-discord-workers') === '1';
-                else if (!signal.aborted) log.warn('discord_worker_policy_unavailable');
-              } catch {
-                if (!signal.aborted) log.warn('discord_worker_policy_unavailable');
-              }
-              refreshAt = performance.now() + refreshMs;
+            if (performance.now() >= refreshAt && !refresh) {
+              refresh = readPlacement().finally(() => {
+                refresh = undefined;
+                refreshAt = performance.now() + refreshMs;
+              });
             }
             if (inApi) {
               await delay(refreshMs, undefined, { signal });
