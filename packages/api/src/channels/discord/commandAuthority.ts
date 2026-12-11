@@ -32,6 +32,7 @@ export function createDiscordCommandAuthority(deps: {
       event.command === 'confirm'
         ? undefined
         : { name: event.command, id: event.commandId, version: manifestVersion },
+      true,
     );
     if (
       !current ||
@@ -41,18 +42,22 @@ export function createDiscordCommandAuthority(deps: {
       current.bindingRevision !== event.bindingRevision
     )
       return null;
-    const grant = await deps.bindings.read(
-      {
-        applicationId: event.applicationId,
-        guildId: event.guildId,
-        installationId: current.installationId,
-        externalChannelId: event.channelId,
-      },
-      current.bindingRevision,
-    );
-    if (!grant) return null;
+    const agentId =
+      current.agentId ??
+      (
+        await deps.bindings.read(
+          {
+            applicationId: event.applicationId,
+            guildId: event.guildId,
+            installationId: current.installationId,
+            externalChannelId: event.channelId,
+          },
+          current.bindingRevision,
+        )
+      )?.agentId;
+    if (!agentId) return null;
     return {
-      agentId: grant.agentId,
+      agentId,
       destination: {
         applicationId: event.applicationId,
         guildId: event.guildId,

@@ -244,15 +244,16 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       }),
     );
     expect(bound.ok).toBe(true);
-    for (const [name, id] of [
-      ['status', '432'],
-      ['link', '431'],
+    for (const [name, id, offset] of [
+      ['status', '432', 0],
+      ['link', '431', -5000],
+      ['link', '431', 5000],
     ]) {
       const interaction = { ...event(2), channel_id: channelId, data: { name, id, type: 1 } };
       const signed = envelope(interaction);
       const send = () => submit(signed).set('X-Discord-Direct', '1').expect(200);
       // API time may lag the database by more than the entire direct-response budget.
-      if (name === 'link') fastDelay = -5000;
+      fastDelay = Number(offset);
       const [response, simultaneous] = await Promise.all([send(), send()]).finally(() => {
         fastDelay = 0;
       });

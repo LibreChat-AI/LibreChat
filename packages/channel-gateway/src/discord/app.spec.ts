@@ -310,9 +310,11 @@ it('answers an authenticated PING from a signed public key manifest without a re
       );
       const relayed = await fetch(url, { method: 'POST', headers, body });
       expect(await relayed.json()).toEqual({ type: 1 });
-      expect(
-        transport.mock.calls.filter(([input]) => String(input).endsWith('/interaction')),
-      ).toHaveLength(1);
+      const relays = transport.mock.calls.filter(([input]) =>
+        String(input).endsWith('/interaction'),
+      );
+      expect(relays).toHaveLength(1);
+      expect(new Headers(relays[0][1]?.headers).has('X-Discord-Direct')).toBe(false);
     } finally {
       time.mockRestore();
     }

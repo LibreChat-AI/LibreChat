@@ -52,6 +52,7 @@ export interface DiscordDirectAdmission {
   eventId: string;
   fingerprint: string;
   remainingMs: () => number;
+  authority: string;
 }
 interface Worker {
   eventId: string;
@@ -201,7 +202,7 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
       ]);
       return row && row.expiresAt > now && (await current(row)) ? row : null;
     },
-    async issue(
+    issue: async function issue(
       value: DiscordConsentDestination,
       fence: Worker | DiscordDirectAdmission,
       input: {
@@ -230,7 +231,8 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
             eventId,
             fingerprint: digest.parse(fence.fingerprint),
             direct: true,
-            state: { $in: ['direct', 'completed'] },
+            state: 'direct',
+            directAuthority: digest.parse(fence.authority),
             expiresAt: { $gt: now },
             $or: [{ leaseUntil: { $exists: false } }, { leaseUntil: { $gt: now } }],
           })
@@ -333,17 +335,17 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
       const settledAt = await readServerTime(db);
       if (deadline <= settledAt || expiresAt <= settledAt) return null;
       if (published) return published;
-      // A simultaneous redelivery may have published this event from the same empty slot.
-      return model
-        .findOne({
-          ...current,
-          issuedBy: eventId,
-          state: 'pending',
-          expiresAt: { $gt: settledAt },
-        })
-        .read('primary')
-        .readConcern('majority')
-        .lean();
+      const winner = await model.findOne(key).read('primary').readConcern('majority').lean();
+      if (!winner) return null;
+      if (winner.revision !== row.revision && BigInt(winner.issuedBy) < BigInt(eventId))
+        return issue(value, fence, input);
+      return winner.issuedBy === eventId &&
+        winner.bindingRevision === bindingRevision &&
+        winner.registrationGeneration === registrationGeneration &&
+        winner.state === 'pending' &&
+        winner.expiresAt > settledAt
+        ? winner
+        : null;
     },
     async accept(
       input: {
