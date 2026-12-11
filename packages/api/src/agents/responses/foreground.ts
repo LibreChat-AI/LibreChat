@@ -238,6 +238,7 @@ export function projectStoredResponseMessage(
   parentMessageId: string;
   metadata: {
     responseReceipt: Pick<Response, 'accounting' | 'usage' | 'status' | 'error' | 'background'> & {
+      toolsJson?: string;
       previousResponseId: Response['previous_response_id'];
       createdAt: number;
       completedAt: number | null;
@@ -251,6 +252,7 @@ export function projectStoredResponseMessage(
     parentMessageId,
     metadata: {
       responseReceipt: {
+        ...(response.tools?.length && { toolsJson: JSON.stringify(response.tools) }),
         outputLayout: response.output.flatMap((item): StoredResponseOutputLayout[] => {
           if (item.type === 'reasoning') return [];
           return [

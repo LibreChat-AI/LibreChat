@@ -13,6 +13,7 @@ export {
   projectResponseMessage,
   resolveResponseContinuation,
 } from './persistence';
+export { restoreResponseToolSchemas } from './schemaInput';
 export { admitResponsesOutputProtection } from './admission';
 export { createBackgroundResponseService } from './background';
 export { createBackgroundResponsesHost } from './host';

@@ -15,14 +15,44 @@ export interface MongoSanitizer {
  */
 const ADMIN_CONFIG_PATH = /^\/api\/admin\/config(?:\/|$)/i;
 
+type WithheldParameters = { tool: Record<string, unknown>; parameters: object };
+const responseParameters = new WeakMap<Request, WithheldParameters[]>();
+
+/** Only the authenticated Responses route can restore parameter schemas as inert model input. */
+export function takeResponseToolParameters(req: Request): WithheldParameters[] {
+  const schemas = responseParameters.get(req);
+  responseParameters.delete(req);
+  return schemas ?? [];
+}
+
 /**
- * App-level request sanitizer: strict `express-mongo-sanitize` everywhere, except that admin
- * config bodies keep their keys. Their `$`-prefixed and prototype keys are rejected after auth
+ * App-level request sanitizer. The authenticated Responses handler owns function schemas,
+ * and admin config bodies keep their keys. Their `$`-prefixed and prototype keys are rejected after auth
  * by {@link rejectUnsafeConfigKeys} instead, so an unauthenticated caller still gets a 401.
  */
 export function createRequestSanitizer(mongoSanitize: MongoSanitizer): RequestHandler {
   const strict = mongoSanitize();
   return function sanitizeRequest(req: Request, res: Response, next: NextFunction): void {
+    if (
+      req.method === 'POST' &&
+      /^\/api\/agents\/v1\/responses\/?$/i.test(req.path) &&
+      req.is('application/json') &&
+      Array.isArray(req.body?.tools)
+    ) {
+      const schemas: WithheldParameters[] = [];
+      for (const tool of req.body.tools) {
+        if (
+          tool?.type !== 'function' ||
+          tool.parameters == null ||
+          typeof tool.parameters !== 'object' ||
+          Array.isArray(tool.parameters)
+        )
+          continue;
+        schemas.push({ tool, parameters: tool.parameters });
+        delete tool.parameters;
+      }
+      if (schemas.length > 0) responseParameters.set(req, schemas);
+    }
     if (!ADMIN_CONFIG_PATH.test(req.path)) {
       strict(req, res, next);
       return;
