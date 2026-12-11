@@ -57,7 +57,7 @@ export function getVersionBuckets(
     const savedBy = dated.filter((version) => version.bucket <= date);
     const savedThen = dated.filter((version) => version.bucket === date);
     return {
-      inUse: restored ? active : (savedBy.at(-1)?.version ?? null),
+      inUse: date === current ? active : (savedBy.at(-1)?.version ?? null),
       lastSaved: savedThen.at(-1)?.version ?? null,
       earlierSaved: Math.max(0, savedThen.length - 1),
       marked: marked.has(date),
@@ -71,7 +71,7 @@ export function getVersionNotes(
   localize: ReturnType<typeof useLocalize>,
 ): Array<BarNote | null> {
   return buckets.map(({ inUse, lastSaved, earlierSaved, marked, restored }) => {
-    if (inUse == null) return null;
+    if (inUse == null && lastSaved == null) return null;
     const version = restored
       ? localize('com_insights_version_restored', { versionNumber: inUse })
       : localize('com_ui_agent_version_title', { versionNumber: inUse });

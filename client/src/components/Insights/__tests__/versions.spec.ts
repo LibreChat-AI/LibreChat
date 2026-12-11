@@ -108,4 +108,18 @@ describe('getVersionNotes', () => {
       },
     ]);
   });
+
+  it('names no current version when none matches the running agent, but keeps its saves', () => {
+    const now = new Date('2026-10-04T18:00:00.000Z');
+    const notesFor = (savedAt: string) =>
+      getVersionNotes(getVersionBuckets(days, [version(1, savedAt)], 'UTC', now), localize);
+    expect(notesFor('2026-10-03T10:00:00.000Z').slice(2)).toEqual([
+      { label: 'com_insights_version_saved_marker:1', tag: 'com_insights_version_tag:1' },
+      null,
+    ]);
+    expect(notesFor('2026-10-04T10:00:00.000Z').at(-1)).toEqual({
+      label: 'com_insights_version_saved_marker:1',
+      tag: 'com_insights_version_tag:1',
+    });
+  });
 });
