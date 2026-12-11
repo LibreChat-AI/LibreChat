@@ -594,3 +594,405 @@ it('repairs a lost housekeeping acknowledgement without touching a published or 
   expect(rows).toHaveLength(8);
   expect(await pending.countDocuments()).toBe(0);
 });
+
+describe('stored Chat publisher proof', () => {
+  const parents = () => mongoose.connection.collection('conversations');
+  const terminals = () => mongoose.connection.collection('messages');
+  const pending = () => mongoose.connection.collection('chatpublicationrepairs');
+  const native = () => writer();
+  const seed = () =>
+    scope(() =>
+      saveStoredChatCompletion(req, conversation, input, response, {
+        ...native(),
+        acknowledgeChatPublication: async () => {},
+      }),
+    );
+  const repair = async () => {
+    await pending().updateMany({}, { $set: { checkAfter: new Date(0) } });
+    await runAsSystem(() => db.repairChatPublications(32));
+  };
+
+  it('moves the transient proof through a rename, binds the physical parent, and clears the ticket', async () => {
+    await seed();
+    const terminal = await terminals().findOne({ messageId: id });
+    const parent = await parents().findOne({ conversationId: conversation });
+    const receipt = terminal!.chatCompletionReceipt;
+    expect(parent!.chatPublishedTickets).toEqual([receipt.publication]);
+    expect(receipt.target).toBe(String(parent!._id));
+    expect(receipt.sealed).toBeUndefined();
+    const renamed = randomUUID();
+    await parents().updateOne({ _id: parent!._id }, { $set: { conversationId: renamed } });
+    await terminals().updateMany(
+      { conversationId: conversation },
+      { $set: { conversationId: renamed } },
+    );
+    for (const end of ['', '/messages'])
+      await app()
+        .get('/' + id + end)
+        .expect(200);
+
+    await repair();
+    await repair();
+    expect(await pending().countDocuments()).toBe(0);
+    expect((await parents().findOne({ _id: parent!._id }))!.chatPublishedTickets).toEqual([]);
+    expect((await terminals().findOne({ _id: terminal!._id }))!.chatCompletionReceipt.sealed).toBe(
+      true,
+    );
+    for (const end of ['', '/messages']) {
+      await app()
+        .get('/' + id + end)
+        .expect(200);
+      await app(stranger)
+        .get('/' + id + end)
+        .expect(404);
+      await app(user, 'other-tenant')
+        .get('/' + id + end)
+        .expect(404);
+    }
+
+    await parents().deleteOne({ _id: parent!._id });
+    await parents().insertOne({
+      ...parent!,
+      _id: new mongoose.Types.ObjectId(),
+      conversationId: renamed,
+    });
+    for (const end of ['', '/messages'])
+      await app()
+        .get('/' + id + end)
+        .expect(404);
+  });
+
+  it('keeps committed input when a terminal is deleted during unfinished housekeeping', async () => {
+    await seed();
+    const records = terminals();
+    const interrupted = jest
+      .spyOn(records, 'updateOne')
+      .mockRejectedValueOnce(new Error('seal unavailable'));
+    try {
+      await expect(repair()).rejects.toThrow('seal unavailable');
+    } finally {
+      interrupted.mockRestore();
+    }
+    expect((await pending().findOne({}))?.published).toBe(true);
+    await app()
+      .get('/' + id)
+      .expect(200);
+    await records.deleteOne({ messageId: id });
+    await repair();
+    const remaining = await scope(() => db.getMessages({ user, conversationId: conversation }));
+    expect(remaining).toHaveLength(input.length);
+    for (const end of ['', '/messages'])
+      await app()
+        .get('/' + id + end)
+        .expect(404);
+    expect(await pending().countDocuments()).toBe(0);
+    expect(
+      (await parents().findOne({ conversationId: conversation }))!.chatPublishedTickets,
+    ).toEqual([]);
+  });
+
+  it('denies a reservation whose final placeholder write resumes after recovery', async () => {
+    const native = writer();
+    await scope(() =>
+      db.saveConvo({ userId: user }, { conversationId: conversation }, { appendMessageIds: [] }),
+    );
+    const collection = terminals();
+    const write = collection.insertMany.bind(collection);
+    const borrowed = jest
+      .spyOn(collection, 'insertMany')
+      .mockImplementationOnce(async (...args) => {
+        await repair();
+        return write(...args);
+      });
+    try {
+      expect(
+        await scope(() => native.reserveChatPublication(user, conversation, true, 2)),
+      ).toBeNull();
+    } finally {
+      borrowed.mockRestore();
+    }
+    expect(await collection.countDocuments()).toBe(0);
+    expect(await pending().countDocuments()).toBe(0);
+    expect(
+      (await parents().findOne({ conversationId: conversation }))?.chatWriteReservations,
+    ).toEqual([]);
+  });
+
+  it('retries a legacy native snapshot across three consecutive real publications', async () => {
+    const ctx = { userId: user };
+    await scope(() =>
+      db.saveConvo(
+        ctx,
+        { conversationId: conversation, title: 'Original' },
+        { appendMessageIds: [] },
+      ),
+    );
+    const prior = await parents().findOne({ conversationId: conversation });
+    expect(prior).not.toHaveProperty('chatMembershipRevision');
+    const marker = 'Repeated native save';
+    const storedIds: string[] = [];
+    const collection = mongoose.models.Conversation.collection;
+    const perform = collection.findOneAndUpdate.bind(collection);
+    let attempts = 0;
+    const spy = jest.spyOn(collection, 'findOneAndUpdate').mockImplementation(async (...args) => {
+      if (!Array.isArray(args[1]) && args[1].$set?.title === marker) {
+        attempts++;
+        if (attempts <= 3) {
+          const next = 'chatcmpl-snapshot-' + attempts;
+          await scope(() =>
+            saveStoredChatCompletion(
+              { ...req, resolvedConversation: { conversationId: conversation } },
+              conversation,
+              [],
+              { ...response, id: next },
+              native(),
+            ),
+          );
+          storedIds.push(next);
+        }
+      }
+      return perform(...args);
+    });
+    try {
+      expect(
+        await scope(() => db.saveConvo(ctx, { conversationId: conversation, title: marker })),
+      ).toMatchObject({ title: marker });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(attempts).toBe(4);
+    const kept = await scope(() => db.getConvo(user, conversation));
+    expect(kept?.messages).toHaveLength(3);
+    for (const publicId of storedIds) {
+      await app()
+        .get('/' + publicId)
+        .expect(200);
+      await app()
+        .get('/' + publicId + '/messages?order=desc&limit=1')
+        .expect(200);
+    }
+  });
+
+  it('ignores caller-supplied server proof on ordinary saves, edits, unsets and bulk imports', async () => {
+    await seed();
+    const terminal = await terminals().findOne({ messageId: id });
+    const original = terminal!.chatCompletionReceipt;
+    const parent = await parents().findOne({ conversationId: conversation });
+    const forged = new mongoose.Types.ObjectId().toHexString();
+    const forgedSeal = {
+      'chatCompletionReceipt.sealed': true,
+      'chatCompletionReceipt.target': forged,
+    };
+    const proof = {
+      chatPublishedTickets: [forged],
+      'chatWriteReservations.0': forged,
+      chatMembershipRevision: 900,
+    };
+    await scope(async () => {
+      await db.saveConvo(
+        { userId: user },
+        { conversationId: conversation, ...proof },
+        {
+          appendMessageIds: [],
+          unsetFields: { chatPublishedTickets: 1, 'chatMembershipRevision.value': 1 },
+        },
+      );
+      await db.bulkSaveConvos([{ user, conversationId: conversation, ...proof }]);
+      await db.saveMessage(
+        { userId: user },
+        {
+          conversationId: conversation,
+          messageId: id,
+          ...forgedSeal,
+        },
+      );
+      await db.updateMessage(user, {
+        messageId: id,
+        chatCompletionReceipt: { ...original, sealed: true },
+        ...forgedSeal,
+      });
+      await db.bulkSaveMessages([
+        {
+          user,
+          conversationId: conversation,
+          messageId: id,
+          ...forgedSeal,
+        },
+      ]);
+    });
+    expect((await terminals().findOne({ _id: terminal!._id }))!.chatCompletionReceipt).toEqual(
+      original,
+    );
+    expect(await parents().findOne({ _id: parent!._id })).toMatchObject({
+      chatPublishedTickets: [original.publication],
+      chatMembershipRevision: parent!.chatMembershipRevision,
+    });
+    const visible = await scope(() => db.getConvo(user, conversation));
+    expect(visible).not.toHaveProperty('chatPublishedTickets');
+    expect(visible).not.toHaveProperty('chatMembershipRevision');
+    await repair();
+  });
+});
+
+describe('stored Chat publication racing an ordinary conversation save', () => {
+  const siblingId = 'chatcmpl-published-sibling';
+  const nativeId = 'native-concurrent-message';
+  const ctx = { userId: user };
+  const followUp = { ...req, resolvedConversation: { conversationId: conversation } };
+  const messages: ChatMessage[] = [
+    { role: 'user', content: 'First input' },
+    { role: 'user', content: 'Second input' },
+  ];
+
+  beforeEach(async () => {
+    await scope(() =>
+      saveStoredChatCompletion(req, conversation, [], { ...response, id: siblingId }, writer()),
+    );
+    await scope(() => db.saveMessage(ctx, { conversationId: conversation, messageId: nativeId }));
+  });
+
+  function saveNativeConversation() {
+    // The ordinary writer rebuilds its references when it has no explicit append list.
+    return scope(() => db.saveConvo(ctx, { conversationId: conversation, title: 'Native write' }));
+  }
+
+  function publish(writes: Parameters<typeof saveStoredChatCompletion>[4]) {
+    return scope(() => saveStoredChatCompletion(followUp, conversation, messages, response, writes))
+      .then(() => 'committed')
+      .catch((error: unknown) => {
+        if (!(error instanceof ChatStorageError)) throw error;
+        return 'failed';
+      });
+  }
+
+  async function readStatuses() {
+    const status = async (path: string) => (await app().get(path)).status;
+    const [completion, list, lastPage, sibling] = await Promise.all([
+      status('/' + id),
+      status('/' + id + '/messages'),
+      status('/' + id + '/messages?order=desc&limit=1'),
+      status('/' + siblingId),
+    ]);
+    return { completion, list, lastPage, sibling };
+  }
+
+  async function finalState() {
+    const parent = await scope(() => db.getConvo(user, conversation));
+    const rows = await mongoose.connection
+      .collection('messages')
+      .find({ tenantId: tenant })
+      .toArray();
+    const canonical = rows.filter(
+      (row) => row.user === user && row.conversationId === conversation,
+    );
+    const rowIds = new Set(canonical.map((row) => String(row._id)));
+    const refs = new Set(parent?.messages?.map(String));
+    return {
+      reads: await readStatuses(),
+      native: canonical.some((row) => row.messageId === nativeId),
+      title: parent?.title,
+      rowCount: rows.length,
+      missingRefs: [...rowIds].filter((id) => !refs.has(id)).length,
+      danglingRefs: [...refs].filter((id) => !rowIds.has(id)).length,
+      repairTickets: await mongoose.connection
+        .collection('chatpublicationrepairs')
+        .countDocuments(),
+    };
+  }
+
+  const hidden = { completion: 404, list: 404, lastPage: 404, sibling: 200 };
+  const visible = { completion: 200, list: 200, lastPage: 200, sibling: 200 };
+  const aborted = {
+    reads: hidden,
+    native: true,
+    title: 'Native write',
+    rowCount: 2,
+    missingRefs: 0,
+    danglingRefs: 0,
+    repairTickets: 0,
+  };
+  const committed = { ...aborted, reads: visible, rowCount: 5 };
+
+  it.each(['first input', 'terminal receipt'])(
+    'does not publish when a native save observes the %s before rollback',
+    async (stage) => {
+      const native = writer();
+      let before: Awaited<ReturnType<typeof readStatuses>> | undefined;
+      const observeThenFail = async () => {
+        await saveNativeConversation();
+        before = await readStatuses();
+        throw Error('Publication interrupted');
+      };
+      const outcome = await publish({
+        ...native,
+        async saveMessage(...args) {
+          const row = await native.saveMessage(...args);
+          if (stage === 'first input') await observeThenFail();
+          return row;
+        },
+        saveConvo: observeThenFail,
+      });
+      expect({ before, outcome, final: await finalState() }).toEqual({
+        before: hidden,
+        outcome: 'failed',
+        final: aborted,
+      });
+    },
+  );
+
+  it.each(['commit', 'rollback'])(
+    'preserves a Chat %s when the native reference write resumes with an earlier snapshot',
+    async (outcome) => {
+      const reachedWrite = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const parent = mongoose.models.Conversation.collection;
+      const update = parent.findOneAndUpdate.bind(parent);
+      const spy = jest.spyOn(parent, 'findOneAndUpdate').mockImplementation(async (...args) => {
+        if (!Array.isArray(args[1]) && args[1].$set?.title === 'Native write') {
+          reachedWrite.resolve();
+          await release.promise;
+        }
+        return update(...args);
+      });
+      const native = writer();
+      let nativeWrite: ReturnType<typeof saveNativeConversation> | undefined;
+      let before: Awaited<ReturnType<typeof readStatuses>> | undefined;
+      let result: string;
+      try {
+        result = await publish({
+          ...native,
+          async saveMessage(...args) {
+            const row = await native.saveMessage(...args);
+            if (!nativeWrite) {
+              nativeWrite = saveNativeConversation();
+              await Promise.race([
+                reachedWrite.promise,
+                nativeWrite.then(() => {
+                  throw Error('Expected the ordinary conversation write to reach MongoDB');
+                }),
+              ]);
+            }
+            return row;
+          },
+          async saveConvo(...args) {
+            before = await readStatuses();
+            if (outcome === 'rollback') throw Error('Publication interrupted');
+            return native.saveConvo(...args);
+          },
+        });
+      } finally {
+        release.resolve();
+        try {
+          await nativeWrite;
+        } finally {
+          spy.mockRestore();
+        }
+      }
+      expect({ before, result, final: await finalState() }).toEqual({
+        before: hidden,
+        result: outcome === 'commit' ? 'committed' : 'failed',
+        final: outcome === 'commit' ? committed : aborted,
+      });
+    },
+  );
+});
