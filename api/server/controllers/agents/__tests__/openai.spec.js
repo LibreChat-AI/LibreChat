@@ -284,7 +284,7 @@ jest.mock('@librechat/api', () => ({
   loadSkillStates: jest.fn().mockResolvedValue({ skillStates: {}, defaultActiveOnShare: false }),
   sendFinalChunk: jest.fn(),
   buildCompletionUsage: mockBuildCompletionUsage,
-  createSafeUser: jest.fn().mockReturnValue({ id: 'user-123' }),
+  createSafeUser: jest.fn(jest.requireActual('@librechat/api').createSafeUser),
   validateRequest: jest
     .fn()
     .mockReturnValue({ request: { model: 'agent-123', messages: [], stream: false } }),
@@ -561,6 +561,35 @@ describe('OpenAIChatCompletionController', () => {
       off: jest.fn(),
     };
   });
+
+  it.each([false, true])(
+    'passes the authenticated user to model header resolution (stream=%s)',
+    async (stream) => {
+      const api = require('@librechat/api');
+      const actual = jest.requireActual('@librechat/api');
+      req.user.email = 'principal@example.org';
+      req.user.federatedTokens = { access_token: 'private-token-canary' };
+      req.body.user = 'caller@example.org';
+      req.body.stream = stream;
+      api.validateRequest.mockImplementationOnce(actual.validateRequest);
+      mockCreateAgentRunEnvelope.mockImplementationOnce(actual.createAgentRunEnvelope);
+
+      await OpenAIChatCompletionController(req, res);
+
+      const [run] = api.createRun.mock.calls[0];
+      expect(
+        actual.resolveModelHeaders({
+          headers: { 'X-User-Email': '{{LIBRECHAT_USER_EMAIL}}' },
+          user: run.user,
+        }),
+      ).toEqual({ 'X-User-Email': req.user.email });
+      const envelope = mockCreateAgentRunEnvelope.mock.results[0].value;
+      expect(envelope.principal).toEqual({ userId: req.user.id });
+      const serialized = JSON.stringify(envelope);
+      expect(serialized).not.toContain(req.user.email);
+      expect(serialized).not.toContain(req.user.federatedTokens.access_token);
+    },
+  );
 
   it.each([
     [true, true],
