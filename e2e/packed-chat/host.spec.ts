@@ -1108,6 +1108,10 @@ test.describe('gallery', () => {
       expect(painted.font).not.toContain('Georgia');
       expect(painted.text).not.toBe('rgb(123, 45, 67)');
       expect(painted.html).toBeNull();
+      /* The panel fills the host's box: the composer sits inside it and the messages scroll. */
+      const frame = await page.getByTestId('gallery-frame').boundingBox();
+      const field = await page.getByRole('textbox', { name: 'Message input' }).boundingBox();
+      expect(field!.y + field!.height).toBeLessThanOrEqual(frame!.y + frame!.height);
       if (shots) {
         await page.mouse.move(0, 0);
         await page.getByTestId('gallery-frame').screenshot({ path: `${shots}/${name}.png` });

@@ -48,7 +48,7 @@ export function ChatRoot({
     return { i18n, store: createStore(), query: new QueryClient() };
   });
   return (
-    <div ref={setRoot} className="librechat bg-surface-primary font-sans">
+    <div ref={setRoot} className="librechat bg-surface-primary h-full font-sans">
       {root && (
         <Scope
           root={root}

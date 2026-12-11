@@ -4,7 +4,7 @@
 
 - Add `toolInfo` to the part renderers: a host draws its own body for one tool by name, inside the package's tool card. The card keeps its header, status, expand and attachments; other tools keep the package's parameters and output. `ToolCall` takes the same body as `info`. The body is a component and may hold state. Without either, nothing changes.
 - `ChatPanel` now draws as LibreChat's chat view: a header with a new-chat button and an agent menu, LibreChat's message rows (author icon and name, user bubble, markdown, tables, tool cards), a scrolling message column, and the composer, whose send button becomes Stop while a turn runs.
-- **Layout change:** `ChatPanel` fills its container instead of growing with its content. Give the element it renders in a height; the message column scrolls inside it.
+- **Layout change:** `ChatPanel` fills its container instead of growing with its content. Give the element it renders in a height; the message column scrolls inside it. The `.librechat` element `ChatRoot` renders now takes its parent's full height, which changes nothing under a parent whose height comes from its content.
 - Add `mode` (`'light' | 'dark' | 'system'`) to `ChatPanel` and `ChatRoot`. The default stays `'system'`; pass `'light'` to keep the chat light on a light page whatever the OS prefers.
 - The panel keeps its scrollbar measurement on its own element and writes nothing to the host page.
 
