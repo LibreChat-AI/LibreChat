@@ -141,6 +141,7 @@ function Feedback({ isLast = false, handleFeedback, feedback: initialFeedback }:
     [initialFeedback],
   );
   const [feedback, setFeedback] = useState(stored);
+  const [draft, setDraft] = useState('');
 
   useEffect(() => {
     setFeedback(stored);
@@ -156,8 +157,10 @@ function Feedback({ isLast = false, handleFeedback, feedback: initialFeedback }:
 
   const handleButtonFeedback = useCallback(
     (fb: TFeedback | undefined) => {
-      if (isOtherFeedback(fb?.tag?.key)) setOpenDialog(true);
-      else {
+      if (isOtherFeedback(fb?.tag?.key)) {
+        setDraft('');
+        setOpenDialog(true);
+      } else {
         setOpenDialog(false);
         /** The pick closes its panel and the row becomes the rated one: focus follows it. */
         requestAnimationFrame(() => triggerRef.current?.focus());
@@ -170,17 +173,17 @@ function Feedback({ isLast = false, handleFeedback, feedback: initialFeedback }:
   const handleOtherOpen = useCallback(() => setOpenDialog(true), []);
 
   const handleTextChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    setFeedback((prev) => (prev ? { ...prev, text: e.target.value } : undefined));
+    setDraft(e.target.value);
   };
 
   const handleDialogSave = useCallback(() => {
-    if (isOtherFeedback(feedback?.tag?.key) && !feedback?.text?.trim()) {
+    if (!feedback || !draft.trim()) {
       return;
     }
-    propagateMinimal(feedback);
+    propagateMinimal({ ...feedback, text: draft });
     setOpenDialog(false);
     requestAnimationFrame(() => triggerRef.current?.focus());
-  }, [feedback, propagateMinimal]);
+  }, [draft, feedback, propagateMinimal]);
 
   const handleDialogClear = useCallback(() => {
     previousRating.current = feedback?.rating;
@@ -206,6 +209,7 @@ function Feedback({ isLast = false, handleFeedback, feedback: initialFeedback }:
           if (isThumbsUp && !isOtherFeedback(feedback.tag?.key)) {
             handleButtonFeedback(undefined);
           } else {
+            setDraft(feedback.text ?? '');
             setOpenDialog(true);
           }
         }}
@@ -236,7 +240,7 @@ function Feedback({ isLast = false, handleFeedback, feedback: initialFeedback }:
           </OGDialogTitle>
           <Textarea
             variant="note"
-            value={feedback?.text || ''}
+            value={draft}
             onChange={handleTextChange}
             rows={4}
             placeholder={localize('com_ui_feedback_placeholder')}
@@ -246,7 +250,7 @@ function Feedback({ isLast = false, handleFeedback, feedback: initialFeedback }:
             <Button variant="destructive" onClick={handleDialogClear}>
               {localize('com_ui_delete')}
             </Button>
-            <Button variant="submit" onClick={handleDialogSave} disabled={!feedback?.text?.trim()}>
+            <Button variant="submit" onClick={handleDialogSave} disabled={!draft.trim()}>
               {localize('com_ui_save')}
             </Button>
           </div>

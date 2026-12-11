@@ -103,6 +103,34 @@ describe('Feedback', () => {
     });
   });
 
+  it('keeps the comment being typed when the rating it belongs to is saved', async () => {
+    const view = (saved = {}) => (
+      <InMenu>
+        <Feedback handleFeedback={handleFeedback} {...saved} />
+      </InMenu>
+    );
+    const { rerender } = render(view());
+
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Love this' }));
+    const panel = await screen.findByRole('menu', { name: 'Love this' });
+    fireEvent.click(await within(panel).findByRole('menuitem', { name: 'Other feedback' }));
+    const comment = await screen.findByPlaceholderText(
+      'Please provide any additional feedback here',
+    );
+    fireEvent.change(comment, { target: { value: 'Saved me an hour' } });
+    rerender(view({ feedback: { rating: 'thumbsUp', tag: 'other_feedback' } }));
+
+    expect(comment).toHaveValue('Saved me an hour');
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(handleFeedback).toHaveBeenLastCalledWith({
+      feedback: expect.objectContaining({
+        rating: 'thumbsUp',
+        text: 'Saved me an hour',
+        tag: expect.objectContaining({ key: 'other_feedback' }),
+      }),
+    });
+  });
+
   it('reopens the comment of a saved thumbs up instead of removing it', async () => {
     render(
       <InMenu>
