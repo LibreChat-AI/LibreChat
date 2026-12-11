@@ -30,38 +30,64 @@ function hasCode(error: unknown, code: number): boolean {
   return error instanceof Error && 'code' in error && error.code === code;
 }
 
-async function shardTime(db: mongo.Db): Promise<Date | undefined> {
+interface Measurement {
+  start: number;
+  time?: Date;
+}
+
+async function shardTime(db: mongo.Db): Promise<Measurement> {
   const clocks = db.collection<{ _id: string; now: Date }>('discordClocks');
+  const key = { _id: 'clock' };
+  const options = { readPreference: 'primary' as const };
+  const start = performance.now();
+  let rows: { shard?: string; localTime: Date }[];
   try {
-    const stages = [
-      { $collStats: {} },
-      { $sort: { shard: 1 } },
-      { $limit: 1 },
-      { $project: { localTime: 1 } },
-    ];
-    const row = await clocks
-      .aggregate<{ localTime: Date }>(stages, { readPreference: 'primary' })
-      .next();
-    return row?.localTime;
+    rows = await clocks
+      .aggregate<{
+        shard?: string;
+        localTime: Date;
+      }>([{ $collStats: {} }, { $project: { shard: 1, localTime: 1 } }, { $limit: 2 }], options)
+      .toArray();
   } catch (error) {
     if (!hasCode(error, 13)) throw error;
+    if (!warned) {
+      warned = true;
+      logger.warn(
+        'Discord clock is using a database write. Grant collStats on discordClocks for read-only clock samples.',
+      );
+    }
+    const update = { $currentDate: { now: true as const } };
+    let start = performance.now();
+    try {
+      const row = await clocks.findOneAndUpdate(key, update, {
+        upsert: true,
+        returnDocument: 'after',
+      });
+      return { start, time: row?.now };
+    } catch (error) {
+      if (!hasCode(error, 11000)) throw error;
+      start = performance.now();
+      const row = await clocks.findOneAndUpdate(key, update, { returnDocument: 'after' });
+      return { start, time: row?.now };
+    }
   }
-
-  if (!warned) {
-    warned = true;
-    logger.warn(
-      'Discord clock is using a database write. Grant collStats on discordClocks for read-only clock samples.',
-    );
-  }
-  const key = { _id: 'clock' };
-  const update = { $currentDate: { now: true as const } };
-  try {
-    return (await clocks.findOneAndUpdate(key, update, { upsert: true, returnDocument: 'after' }))
-      ?.now;
-  } catch (error) {
-    if (!hasCode(error, 11000)) throw error;
-    return (await clocks.findOneAndUpdate(key, update, { returnDocument: 'after' }))?.now;
-  }
+  if (rows.length <= 1) return { start, time: rows[0]?.localTime };
+  // On a sharded clock collection, use the primary that serves the original v1 singleton.
+  const plan = await clocks.find(key, options).explain('executionStats');
+  const shards: { shardName?: string; executionStages?: { nReturned?: number } }[] =
+    plan.executionStats?.executionStages?.shards ?? [];
+  const owners =
+    shards.length === 1 ? shards : shards.filter((shard) => shard.executionStages?.nReturned === 1);
+  if (owners.length !== 1 || !owners[0].shardName)
+    throw new Error('Discord clock shard unavailable');
+  const sampled = performance.now();
+  const stages = [
+    { $collStats: {} },
+    { $match: { shard: owners[0].shardName } },
+    { $project: { localTime: 1 } },
+  ];
+  const row = await clocks.aggregate<{ localTime: Date }>(stages, options).next();
+  return { start: sampled, time: row?.localTime };
 }
 
 async function calibrate(db: mongo.Db, policy?: Settings): Promise<Sample> {
@@ -82,8 +108,7 @@ async function calibrate(db: mongo.Db, policy?: Settings): Promise<Sample> {
   let time = reply.localTime;
   if (reply.msg === 'isdbgrid') {
     // All routers must consult the same shard clock, even when their own clocks differ.
-    start = performance.now();
-    time = await shardTime(db);
+    ({ start, time } = await shardTime(db));
   }
   const end = performance.now();
   // A sample delayed by a substantial fraction of the shortest (5 second) lease is unsafe even once.
@@ -122,7 +147,8 @@ export async function readServerTime(mongoose: typeof import('mongoose')): Promi
       const now = performance.now();
       if (started <= sample.received || now < sample.expires) return new Date(now + sample.offset);
     } catch (error) {
-      if (clock.pending === pending) delete clock.pending;
+      if (clock.pending !== pending) continue;
+      delete clock.pending;
       throw error;
     }
     delete clock.pending;

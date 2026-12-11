@@ -83,6 +83,16 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
     const shards = database.collection('clockTestShards');
     const original = mongoose.mongo.Collection.prototype.aggregate;
     const aggregate = jest.spyOn(mongoose.mongo.Collection.prototype, 'aggregate');
+    const explain = jest.spyOn(mongoose.mongo.FindCursor.prototype, 'explain').mockResolvedValue({
+      executionStats: {
+        executionStages: {
+          shards: [
+            { shardName: 'a', executionStages: { nReturned: 0 } },
+            { shardName: 'b', executionStages: { nReturned: 1 } },
+          ],
+        },
+      },
+    });
     // Simulate only the two shard-local stats rows. Mongo executes the selection pipeline.
     aggregate.mockImplementation((pipeline, options) =>
       original.call(shards, pipeline?.slice(1), options),
@@ -98,9 +108,11 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
         await shards.deleteMany({});
         await shards.insertMany(rows);
         db.connection.getClient().emit('topologyClosed', new mongoose.mongo.TopologyClosedEvent());
-        expect(Math.abs(+(await readServerTime(db)) - +first.localTime)).toBeLessThan(500);
+        const owner = rows.find((row) => row.shard === 'b')!;
+        expect(Math.abs(+(await readServerTime(db)) - +owner.localTime)).toBeLessThan(500);
       }
     } finally {
+      explain.mockRestore();
       aggregate.mockRestore();
       command.mockRestore();
     }
@@ -129,7 +141,7 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
         isWritablePrimary: true,
         localTime: new Date(0),
       });
-      const cursor = jest.spyOn(mongoose.mongo.AggregationCursor.prototype, 'next');
+      const cursor = jest.spyOn(mongoose.mongo.AggregationCursor.prototype, 'toArray');
       const warn = jest.spyOn(logger, 'warn');
       const invalidate = () =>
         db.connection.getClient().emit('topologyClosed', new mongoose.mongo.TopologyClosedEvent());
