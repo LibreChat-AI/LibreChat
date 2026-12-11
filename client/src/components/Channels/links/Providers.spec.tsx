@@ -178,7 +178,7 @@ describe('summary', () => {
     expect(within(rows[0]).getByText('Active')).toBeInTheDocument();
     expect(rows[1]).toHaveTextContent('3 connections');
     expect(rows[1]).toHaveTextContent('1 connection needs attention');
-    expect(within(rows[1]).getByText('Needs attention')).toBeInTheDocument();
+    expect(within(rows[1]).getAllByText('1 connection needs attention')).toHaveLength(1);
     expect(
       within(rows[1]).getByRole('button', { name: 'Manage Discord connections' }),
     ).toBeVisible();
@@ -215,10 +215,11 @@ describe('manage dialog', () => {
     expect(within(dialog).queryByRole('searchbox')).not.toBeInTheDocument();
     expect(within(dialog).queryByPlaceholderText('Filter connections')).not.toBeInTheDocument();
     await user.click(within(dialog).getByRole('button', { name: 'Load more' }));
-    expect(await within(dialog).findByText('Server unavailable')).toBeInTheDocument();
+    expect(await within(dialog).findByText('#chan-d6')).toBeInTheDocument();
     expect(api.getChannelProviderLinks).toHaveBeenLastCalledWith('discord', 'c2');
     expect(within(dialog).queryByRole('button', { name: 'Load more' })).not.toBeInTheDocument();
-    expect(within(dialog).getByText('#chan-d1 only')).toBeInTheDocument();
+    expect(within(dialog).getByText('#chan-d1')).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Filter connections' }));
     await user.type(within(dialog).getByPlaceholderText('Filter connections'), 'chan-d4');
     expect(within(dialog).getAllByRole('listitem')).toHaveLength(1);
     expect(within(dialog).getByText('Guild d4')).toBeInTheDocument();
@@ -265,11 +266,11 @@ describe('manage dialog', () => {
     await within(dialog).findByText('Guild d5');
     api.revokeChannelProviderLink.mockRejectedValueOnce(failure(409));
     api.getChannelProviderLinks.mockRejectedValueOnce(new Error('offline'));
-    await user.click(within(dialog).getByRole('button', { name: /^Disconnect Guild d1/ }));
+    await user.click(within(dialog).getByRole('button', { name: /^Disconnect #chan-d1/ }));
     await user.click(within(dialog).getByRole('button', { name: /^Confirm disconnecting/ }));
     const retry = await within(dialog).findByRole('button', { name: 'Retry' });
     // The rejected revision stays on screen until a reread succeeds, so it cannot be resent.
-    expect(within(dialog).getByRole('button', { name: /^Disconnect Guild d1/ })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: /^Disconnect #chan-d1/ })).toBeDisabled();
     expect(within(dialog).getAllByRole('button', { name: 'Close' }).at(-1)).toBeEnabled();
     const reads = api.getChannelProviderLinks.mock.calls.length;
     api.getChannelProviderLinks.mockImplementation(async (_provider, cursor) =>
@@ -282,7 +283,7 @@ describe('manage dialog', () => {
       ['discord', 'c2'],
     ]);
     expect(within(dialog).getByText('Revoked')).toBeInTheDocument();
-    expect(within(dialog).getByRole('button', { name: /^Disconnect Guild d1/ })).toBeEnabled();
+    expect(within(dialog).getByRole('button', { name: /^Disconnect #chan-d1/ })).toBeEnabled();
   });
 
   test('explains an unavailable row and offers no Disconnect for a revoked one', async () => {
@@ -297,7 +298,7 @@ describe('manage dialog', () => {
     const [unavailable, revoked] = await within(dialog).findAllByRole('listitem');
     expect(unavailable).toHaveTextContent('Unavailable');
     expect(unavailable).toHaveTextContent('The agent assigned to this channel changed');
-    expect(within(unavailable).getByRole('button', { name: /^Disconnect Guild d1/ })).toBeEnabled();
+    expect(within(unavailable).getByRole('button', { name: /^Disconnect #chan-d1/ })).toBeEnabled();
     expect(within(revoked).queryByRole('button')).not.toBeInTheDocument();
   });
 
@@ -319,14 +320,18 @@ describe('manage dialog', () => {
     const dialog = await openDiscord(user);
     const counts = api.getChannelLinksSummary.getMockImplementation();
     api.getChannelLinksSummary.mockRejectedValue(new Error('offline'));
-    await user.click(await within(dialog).findByRole('button', { name: /^Disconnect Guild d1/ }));
+    await user.click(await within(dialog).findByRole('button', { name: /^Disconnect #chan-d1/ }));
     await user.click(within(dialog).getByRole('button', { name: /^Confirm disconnecting/ }));
     const retry = await within(dialog).findByRole('button', { name: 'Retry' });
-    expect(within(dialog).getByRole('button', { name: 'Disconnect all' })).toBeDisabled();
+    expect(
+      within(dialog).getByRole('button', { name: /^Disconnect all active links/ }),
+    ).toBeDisabled();
     api.getChannelLinksSummary.mockImplementation(counts);
     await user.click(retry);
     await waitFor(() =>
-      expect(within(dialog).getByRole('button', { name: 'Disconnect all' })).toBeEnabled(),
+      expect(
+        within(dialog).getByRole('button', { name: /^Disconnect all active links/ }),
+      ).toBeEnabled(),
     );
   });
 
@@ -334,11 +339,13 @@ describe('manage dialog', () => {
     api.getChannelProviderLinks.mockResolvedValue(page([link('d1'), link('d2')]));
     const { user } = setup();
     const dialog = await openDiscord(user);
-    await user.click(await within(dialog).findByRole('button', { name: 'Disconnect all' }));
-    await user.click(within(dialog).getByRole('button', { name: /^Disconnect Guild d1/ }));
+    await user.click(
+      await within(dialog).findByRole('button', { name: /^Disconnect all active links/ }),
+    );
+    await user.click(within(dialog).getByRole('button', { name: /^Disconnect #chan-d1/ }));
     await waitFor(() =>
       expect(
-        within(dialog).getByRole('button', { name: /^Confirm disconnecting Guild d1/ }),
+        within(dialog).getByRole('button', { name: /^Confirm disconnecting #chan-d1/ }),
       ).toHaveFocus(),
     );
   });
@@ -347,11 +354,11 @@ describe('manage dialog', () => {
     api.getChannelProviderLinks.mockResolvedValue(page([link('d1'), link('d2')]));
     const { user } = setup();
     const dialog = await openDiscord(user);
-    await user.click(await within(dialog).findByRole('button', { name: /^Disconnect Guild d2/ }));
-    await user.click(within(dialog).getByRole('button', { name: /^Disconnect Guild d1/ }));
+    await user.click(await within(dialog).findByRole('button', { name: /^Disconnect #chan-d2/ }));
+    await user.click(within(dialog).getByRole('button', { name: /^Disconnect #chan-d1/ }));
     await waitFor(() =>
       expect(
-        within(dialog).getByRole('button', { name: /^Confirm disconnecting Guild d1/ }),
+        within(dialog).getByRole('button', { name: /^Confirm disconnecting #chan-d1/ }),
       ).toHaveFocus(),
     );
   });
@@ -360,18 +367,18 @@ describe('manage dialog', () => {
     const { user } = setup();
     const dialog = await openDiscord(user);
     const ask = await within(dialog).findByRole('button', {
-      name: 'Disconnect Guild d1, #chan-d1 only',
+      name: 'Disconnect #chan-d1, Guild d1',
     });
     await user.click(ask);
     const confirm = within(dialog).getByRole('button', {
-      name: 'Confirm disconnecting Guild d1, #chan-d1 only',
+      name: 'Confirm disconnecting #chan-d1, Guild d1',
     });
     expect(confirm).toHaveFocus();
     expect(screen.queryAllByRole('dialog')).toHaveLength(1);
     await user.keyboard('{Escape}');
     expect(dialog).toBeInTheDocument();
     const again = within(dialog).getByRole('button', {
-      name: 'Disconnect Guild d1, #chan-d1 only',
+      name: 'Disconnect #chan-d1, Guild d1',
     });
     await waitFor(() => expect(again).toHaveFocus());
     expect(api.revokeChannelProviderLink).not.toHaveBeenCalled();
@@ -382,11 +389,11 @@ describe('manage dialog', () => {
       page([link('d1', { state: 'revoked' }), link('d2'), link('d3', { state: 'revoked' })]),
     );
     await user.click(
-      within(dialog).getByRole('button', { name: /^Confirm disconnecting Guild d1/ }),
+      within(dialog).getByRole('button', { name: /^Confirm disconnecting #chan-d1/ }),
     );
     expect(api.revokeChannelProviderLink).toHaveBeenCalledWith('discord', 'd1', 'd1-r1');
     await waitFor(() =>
-      expect(within(dialog).getByRole('button', { name: /^Disconnect Guild d2/ })).toHaveFocus(),
+      expect(within(dialog).getByRole('button', { name: /^Disconnect #chan-d2/ })).toHaveFocus(),
     );
     expect(api.getChannelLinksSummary.mock.calls.length).toBeGreaterThan(summaryReads);
     expect(within(dialog).getAllByText('Revoked')).toHaveLength(2);
@@ -396,7 +403,7 @@ describe('manage dialog', () => {
     api.getChannelProviderLinks.mockResolvedValue(page([link('d1')]));
     const { user } = setup();
     const dialog = await openDiscord(user);
-    await user.click(await within(dialog).findByRole('button', { name: /^Disconnect Guild d1/ }));
+    await user.click(await within(dialog).findByRole('button', { name: /^Disconnect #chan-d1/ }));
     api.getChannelProviderLinks.mockResolvedValue(page([link('d1', { state: 'revoked' })]));
     await user.click(within(dialog).getByRole('button', { name: /^Confirm disconnecting/ }));
     await waitFor(() =>
@@ -412,12 +419,12 @@ describe('manage dialog', () => {
     api.revokeChannelProviderLink.mockRejectedValue(failure(status));
     const { user } = setup();
     const dialog = await openDiscord(user);
-    await user.click(await within(dialog).findByRole('button', { name: /^Disconnect Guild d1/ }));
+    await user.click(await within(dialog).findByRole('button', { name: /^Disconnect #chan-d1/ }));
     const pageReads = api.getChannelProviderLinks.mock.calls.length;
     const summaryReads = api.getChannelLinksSummary.mock.calls.length;
     await user.click(within(dialog).getByRole('button', { name: /^Confirm disconnecting/ }));
     expect(await within(dialog).findByRole('alert')).toHaveTextContent(message);
-    const ask = within(dialog).getByRole('button', { name: /^Disconnect Guild d1/ });
+    const ask = within(dialog).getByRole('button', { name: /^Disconnect #chan-d1/ });
     await waitFor(() => expect(ask).toHaveFocus());
     if (rereads) {
       await waitFor(() =>
@@ -434,7 +441,7 @@ describe('manage dialog', () => {
     api.revokeChannelProviderLink.mockRejectedValue(failure(409));
     const { user } = setup();
     const dialog = await openDiscord(user);
-    await user.click(await within(dialog).findByRole('button', { name: /^Disconnect Guild d1/ }));
+    await user.click(await within(dialog).findByRole('button', { name: /^Disconnect #chan-d1/ }));
     let release = () => {};
     api.getChannelProviderLinks.mockImplementationOnce(
       () =>
@@ -451,7 +458,7 @@ describe('manage dialog', () => {
     expect(await within(dialog).findByRole('alert')).toHaveTextContent(
       'The link or channel changed',
     );
-    const ask = within(dialog).getByRole('button', { name: /^Disconnect Guild d1/ });
+    const ask = within(dialog).getByRole('button', { name: /^Disconnect #chan-d1/ });
     await waitFor(() => expect(ask).toBeEnabled());
     await user.click(ask);
     await user.click(within(dialog).getByRole('button', { name: /^Confirm disconnecting/ }));
@@ -468,7 +475,7 @@ describe('manage dialog', () => {
     );
     const { user } = setup();
     const dialog = await openDiscord(user);
-    await user.click(await within(dialog).findByRole('button', { name: /^Disconnect Guild d1/ }));
+    await user.click(await within(dialog).findByRole('button', { name: /^Disconnect #chan-d1/ }));
     await user.click(within(dialog).getByRole('button', { name: /^Confirm disconnecting/ }));
     const close = within(dialog).getByRole('button', { name: 'Close' });
     await waitFor(() => expect(close).toBeDisabled());
@@ -483,7 +490,7 @@ describe('manage dialog', () => {
     api.getChannelProviderLinks.mockResolvedValue(page([link('d1'), link('d2')], 'c2'));
     const { user } = setup();
     const dialog = await openDiscord(user);
-    await user.click(await within(dialog).findByRole('button', { name: /^Disconnect Guild d1/ }));
+    await user.click(await within(dialog).findByRole('button', { name: /^Disconnect #chan-d1/ }));
     let release = () => {};
     api.getChannelProviderLinks.mockImplementationOnce(
       () =>
@@ -503,7 +510,7 @@ describe('manage dialog', () => {
   test('Disconnect all names the count, can be cancelled, and sends the summary count', async () => {
     const { user } = setup();
     const dialog = await openDiscord(user);
-    const all = await within(dialog).findByRole('button', { name: 'Disconnect all' });
+    const all = await within(dialog).findByRole('button', { name: /^Disconnect all active links/ });
     await user.click(all);
     const group = within(dialog).getByRole('group', {
       name: 'Disconnect all 3 Discord connections?',
@@ -511,11 +518,13 @@ describe('manage dialog', () => {
     expect(within(group).getByRole('button', { name: 'Confirm' })).toHaveFocus();
     await user.click(within(group).getByRole('button', { name: 'Cancel' }));
     await waitFor(() =>
-      expect(within(dialog).getByRole('button', { name: 'Disconnect all' })).toHaveFocus(),
+      expect(
+        within(dialog).getByRole('button', { name: /^Disconnect all active links/ }),
+      ).toHaveFocus(),
     );
     expect(api.revokeChannelProviderLinks).not.toHaveBeenCalled();
 
-    await user.click(within(dialog).getByRole('button', { name: 'Disconnect all' }));
+    await user.click(within(dialog).getByRole('button', { name: /^Disconnect all active links/ }));
     api.getChannelLinksSummary.mockResolvedValue({
       providers: [{ ...discord, activeCount: 0, attentionCount: 0, status: 'inactive' }, slack],
     });
@@ -525,7 +534,7 @@ describe('manage dialog', () => {
       expect(within(dialog).getByRole('heading', { name: 'Discord connections' })).toHaveFocus(),
     );
     expect(
-      within(dialog).queryByRole('button', { name: 'Disconnect all' }),
+      within(dialog).queryByRole('button', { name: /^Disconnect all active links/ }),
     ).not.toBeInTheDocument();
     expect(await screen.findByText('0 connections')).toBeInTheDocument();
   });
@@ -533,31 +542,40 @@ describe('manage dialog', () => {
   test('a successful Disconnect all focuses the title before the summary drops its button', async () => {
     const { user } = setup();
     const dialog = await openDiscord(user);
-    await user.click(await within(dialog).findByRole('button', { name: 'Disconnect all' }));
+    await user.click(
+      await within(dialog).findByRole('button', { name: /^Disconnect all active links/ }),
+    );
     await user.click(within(dialog).getByRole('button', { name: 'Confirm' }));
     await waitFor(() =>
       expect(within(dialog).getByRole('heading', { name: 'Discord connections' })).toHaveFocus(),
     );
-    expect(within(dialog).getByRole('button', { name: 'Disconnect all' })).not.toHaveFocus();
+    expect(
+      within(dialog).getByRole('button', { name: /^Disconnect all active links/ }),
+    ).not.toHaveFocus();
   });
 
-  test('a single active link uses the singular confirmation', async () => {
+  test('uses the row action when its only active link is visible', async () => {
     api.getChannelLinksSummary.mockResolvedValue({
       providers: [{ ...discord, activeCount: 1, attentionCount: 0, status: 'active' }],
     });
+    api.getChannelProviderLinks.mockResolvedValue(page([link('d1')]));
     const { user } = setup();
     const dialog = await openDiscord(user);
-    await user.click(await within(dialog).findByRole('button', { name: 'Disconnect all' }));
     expect(
-      within(dialog).getByRole('group', { name: 'Disconnect 1 Discord connection?' }),
-    ).toBeInTheDocument();
+      await within(dialog).findByRole('button', { name: /^Disconnect #chan-d1/ }),
+    ).toBeEnabled();
+    expect(
+      within(dialog).queryByRole('button', { name: /^Disconnect all/ }),
+    ).not.toBeInTheDocument();
   });
 
   test('a changed bulk revocation rereads both and says so', async () => {
     api.revokeChannelProviderLinks.mockRejectedValue(failure(409));
     const { user } = setup();
     const dialog = await openDiscord(user);
-    await user.click(await within(dialog).findByRole('button', { name: 'Disconnect all' }));
+    await user.click(
+      await within(dialog).findByRole('button', { name: /^Disconnect all active links/ }),
+    );
     const summaryReads = api.getChannelLinksSummary.mock.calls.length;
     await user.click(within(dialog).getByRole('button', { name: 'Confirm' }));
     expect(await within(dialog).findByRole('alert')).toHaveTextContent(

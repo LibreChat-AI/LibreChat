@@ -70,6 +70,7 @@ interface LinkProps {
   appTitle?: string;
   principalKey: string;
   ticket?: string;
+  expiredDiscord?: boolean;
   enabled?: boolean;
   onTicketResult?: (result: ChannelIdentityResult<ChannelConsentView>) => void;
   /** Signs the user in again while the host keeps the ticket for the return. */
@@ -86,6 +87,7 @@ function OwnedLink({
   appTitle = 'LibreChat',
   principalKey,
   ticket: suppliedTicket,
+  expiredDiscord = false,
   onTicketResult,
   onReauthenticate,
   enabled = true,
@@ -193,7 +195,7 @@ function OwnedLink({
       ? accept.data.error.code
       : undefined;
   const error = result && !result.ok ? result.error.code : mutationError;
-  const discord = ticket.startsWith('discord.');
+  const discord = ticket.startsWith('discord.') || (!ticket && expiredDiscord);
   const proof = data && 'authMode' in data ? data : undefined;
   /** Modal mode proves the Discord account inside Discord with a code shown only here. */
   const modal = proof?.authMode === 'modal_pin';
@@ -235,7 +237,10 @@ function OwnedLink({
           1: proof.channelName,
         })
       : (proof?.workspaceName ?? localize('com_ui_channel_links_server_unavailable'));
-  const display = discord ? discordCopy : copy;
+  let display: { title: TranslationKeys; description: TranslationKeys } = discord
+    ? discordCopy
+    : copy;
+  if (code) display = { title: 'com_ui_discord_pin_code', description: 'com_ui_discord_pin_ready' };
   let step: TranslationKeys = 'com_ui_channel_link_step_slack';
   if (discord) step = modal ? 'com_ui_discord_pin_step' : 'com_ui_discord_consent_step';
   const slack = data && 'identity' in data ? data.identity : undefined;
@@ -276,7 +281,7 @@ function OwnedLink({
         </div>
         <section className="border-border-light bg-surface-secondary overflow-hidden rounded-2xl border shadow-sm">
           <div className="space-y-5 p-6 sm:p-7">
-            {!unusable && (
+            {!unusable && !(modal && nextStep) && (
               <ol
                 className="text-text-secondary flex items-center gap-3 text-xs font-medium"
                 aria-label={localize('com_ui_channel_link_steps')}
@@ -315,7 +320,7 @@ function OwnedLink({
               </p>
             </header>
 
-            {modal && !unusable && (
+            {modal && !nextStep && !unusable && (
               <div className="space-y-3">
                 <div className="border-border-light bg-surface-primary flex gap-3 rounded-xl border px-4 py-3.5">
                   <AtSign className="text-text-secondary mt-1 size-4 shrink-0" aria-hidden="true" />
@@ -346,7 +351,7 @@ function OwnedLink({
               </div>
             )}
 
-            {(!discord || data?.accountLabel) && !modal && (
+            {!unusable && (!discord || data?.accountLabel) && !modal && (
               <div className="border-border-light bg-surface-primary divide-border-light divide-y rounded-xl border">
                 <div className="flex items-center gap-3 px-4 py-3.5">
                   <UserRound className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
@@ -381,7 +386,7 @@ function OwnedLink({
                     </div>
                   </div>
                 )}
-                {slack && (
+                {!unusable && slack && (
                   <div className="flex items-center gap-3 px-4 py-3.5">
                     <Bot className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
                     <div className="min-w-0">
@@ -397,7 +402,9 @@ function OwnedLink({
               </div>
             )}
 
-            {!ticket && <Alert variant="error">{localize('com_ui_channel_link_invalid')}</Alert>}
+            {!ticket && !discord && (
+              <Alert variant="error">{localize('com_ui_channel_link_invalid')}</Alert>
+            )}
             {error && !(discord && (error === 'invalid_ticket' || error === 'expired')) && (
               <Alert variant="error">{localize(linkErrorKeys[error])}</Alert>
             )}
@@ -519,7 +526,7 @@ function OwnedLink({
               </Button>
             )}
 
-            {slack && (
+            {!unusable && slack && (
               <details className="group border-border-light border-t pt-4">
                 <summary className="text-text-secondary hover:text-text-primary focus-visible:outline-focus-control flex cursor-pointer list-none items-center justify-between gap-2 rounded-sm text-xs focus-visible:outline-2 focus-visible:outline-offset-4">
                   {localize('com_ui_channel_link_details')}
@@ -547,14 +554,16 @@ function OwnedLink({
               </details>
             )}
           </div>
-          <footer className="border-border-light bg-surface-primary text-text-secondary flex gap-2.5 border-t px-6 py-4 text-xs leading-5 sm:px-8">
-            <ShieldCheck className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-            <p>
-              {localize(
-                discord ? 'com_ui_discord_consent_boundary' : 'com_ui_channel_link_boundary',
-              )}
-            </p>
-          </footer>
+          {!unusable && (
+            <footer className="border-border-light bg-surface-primary text-text-secondary flex gap-2.5 border-t px-6 py-4 text-xs leading-5 sm:px-8">
+              <ShieldCheck className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+              <p>
+                {localize(
+                  discord ? 'com_ui_discord_consent_boundary' : 'com_ui_channel_link_boundary',
+                )}
+              </p>
+            </footer>
+          )}
         </section>
       </div>
       <div className="mt-6">

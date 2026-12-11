@@ -51,9 +51,9 @@ it('carries the same installation through sign-in after the server requests reau
     },
   });
   open(query);
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_continue' }));
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_discord_continue_setup' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_discord_install_reauth');
-  fireEvent.click(screen.getByRole('button', { name: 'com_auth_login' }));
+  fireEvent.click(screen.getByRole('button', { name: 'com_auth_session_check_sign_in_again' }));
   expect(window.location.pathname).toBe('/oauth/openid');
   expect(sessionStorage.getItem('post_login_redirect_to')).toBe(
     '/channels/discord/install/resume?' + query,
@@ -61,7 +61,11 @@ it('carries the same installation through sign-in after the server requests reau
 });
 
 it('rejects invalid application identifiers before requesting an install', () => {
+  jest.mocked(dataService.connectDiscordGuild).mockClear();
   open('applicationId=unknown');
   expect(screen.getByRole('alert')).toHaveTextContent('com_ui_discord_install_error');
-  expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole('button', { name: 'com_ui_discord_continue_setup' }),
+  ).not.toBeInTheDocument();
+  expect(dataService.connectDiscordGuild).not.toHaveBeenCalled();
 });

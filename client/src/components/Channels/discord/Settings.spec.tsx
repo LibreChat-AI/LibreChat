@@ -206,11 +206,12 @@ it('refreshes the application revision before retrying registration', async () =
   page();
   const user = userEvent.setup();
   await user.click(await screen.findByRole('button', { name: 'com_ui_discord_commands' }));
-  await user.click(await screen.findByRole('button', { name: 'com_ui_discord_register' }));
+  await user.click(await screen.findByRole('button', { name: 'com_ui_discord_restore_commands' }));
   await waitFor(() =>
     expect(dataService.getDiscordCommands).toHaveBeenCalledWith(app.applicationId, 'current'),
   );
-  await user.click(screen.getByRole('button', { name: 'com_ui_discord_register' }));
+  await user.click(await screen.findByRole('button', { name: 'com_ui_retry' }));
+  await user.click(await screen.findByRole('button', { name: 'com_ui_discord_restore_commands' }));
   expect(write).toHaveBeenLastCalledWith(app.applicationId, 'current');
 });
 

@@ -72,12 +72,9 @@ export default function Application({
         await save.mutateAsync().catch(() => undefined);
       })}
     >
-      <h4 className="font-medium">
-        {localize(app ? 'com_ui_discord_rotate' : 'com_ui_discord_add_app')}
-      </h4>
-      <p className="text-text-secondary text-sm">
-        {localize(app ? 'com_ui_discord_rotate_help' : 'com_ui_discord_dedicated')}
-      </p>
+      {app && (
+        <p className="text-text-secondary text-sm">{localize('com_ui_discord_rotate_help')}</p>
+      )}
       <Label htmlFor={id + '-app'}>{localize('com_ui_discord_app_id')}</Label>
       <Input
         id={id + '-app'}
@@ -87,7 +84,9 @@ export default function Application({
         inputMode="numeric"
         pattern="[0-9]{1,20}"
       />
-      <Label htmlFor={id + '-name'}>{localize('com_ui_name')}</Label>
+      <Label htmlFor={id + '-name'}>
+        {localize('com_ui_name')} {localize('com_ui_optional')}
+      </Label>
       <Input id={id + '-name'} {...register('name')} maxLength={100} />
       <Label htmlFor={id + '-token'}>{localize('com_ui_discord_bot_token')}</Label>
       <Input
@@ -117,11 +116,11 @@ export default function Application({
         </Alert>
       )}
       <div className="flex flex-wrap gap-2">
-        <Button type="submit" variant="submit" disabled={save.isLoading}>
-          {localize('com_ui_save')}
-        </Button>
         <Button type="button" variant="outline" disabled={save.isLoading} onClick={onCancel}>
           {localize('com_ui_cancel')}
+        </Button>
+        <Button type="submit" variant="submit" disabled={save.isLoading}>
+          {localize('com_ui_save')}
         </Button>
       </div>
     </form>

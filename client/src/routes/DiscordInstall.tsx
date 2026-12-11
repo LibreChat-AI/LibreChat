@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
+import { useSetAtom } from 'jotai';
 import { Alert, Button } from '@librechat/client';
 import { useMutation } from '@tanstack/react-query';
-import { Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import {
   dataService,
   MutationKeys,
   buildLoginRedirectUrl,
   apiBaseUrl,
+  SettingsTabValues,
 } from 'librechat-data-provider';
 import {
   takeInstall,
@@ -15,6 +17,8 @@ import {
   installDestination,
   discordAuthorizeURL,
 } from '~/utils/redirect';
+import SetupPage from '~/components/Channels/discord/SetupPage';
+import { openSettingsAtom } from '~/components/Nav/Settings';
 import { AuthContextProvider } from '~/hooks/AuthContext';
 import { useGetStartupConfig } from '~/data-provider';
 import { useAuthContext, useLocalize } from '~/hooks';
@@ -63,13 +67,23 @@ function Install() {
   if (!isAuthReady) return <p role="status">{localize('com_ui_loading')}</p>;
   if (!isAuthenticated && resumed) return <Navigate to="/c/new" replace />;
   if (!isAuthenticated) return <Navigate to={login} replace />;
-  if (resumed && !install.isError) return <p role="status">{localize('com_ui_loading')}</p>;
+  if (resumed && !install.isError) return <p role="status">{localize('com_ui_discord_opening')}</p>;
   if (!destination || storageFailed)
     return <Alert variant="error">{localize('com_ui_discord_install_error')}</Alert>;
   const reauthentication = axios.isAxiosError(install.error) && install.error.response?.data?.error;
   const reauthenticate = reauthentication?.code === 'reauthenticate';
+  let action:
+    | 'com_ui_discord_continue_setup'
+    | 'com_ui_retry'
+    | 'com_auth_session_check_sign_in_again' = 'com_ui_discord_continue_setup';
+  if (reauthenticate) action = 'com_auth_session_check_sign_in_again';
+  else if (install.isError) action = 'com_ui_retry';
   return (
     <>
+      <p className="text-text-secondary text-sm">
+        {localize('com_ui_discord_app_id')}: {destination.input.applicationId}
+      </p>
+      {install.isLoading && <p role="status">{localize('com_ui_discord_opening')}</p>}
       {install.isError && (
         <Alert variant="error">
           {localize(
@@ -99,7 +113,7 @@ function Install() {
           }
         }}
       >
-        {localize(reauthenticate ? 'com_auth_login' : 'com_ui_continue')}
+        {localize(action)}
       </Button>
     </>
   );
@@ -107,13 +121,20 @@ function Install() {
 
 export default function DiscordInstall() {
   const localize = useLocalize();
+  const openSettings = useSetAtom(openSettingsAtom);
   return (
-    <main className="mx-auto flex max-w-xl flex-col items-start gap-4 p-6">
-      <h1 className="text-xl font-semibold">{localize('com_ui_discord_install')}</h1>
-      <p>{localize('com_ui_discord_dedicated')}</p>
+    <SetupPage title={localize('com_ui_discord_install')}>
       <AuthContextProvider>
         <Install />
       </AuthContextProvider>
-    </main>
+      <Button asChild variant="outline">
+        <Link
+          to="/c/new"
+          onClick={() => openSettings({ tab: SettingsTabValues.ACCOUNT, section: 'connections' })}
+        >
+          {localize('com_ui_discord_manage_settings')}
+        </Link>
+      </Button>
+    </SetupPage>
   );
 }
