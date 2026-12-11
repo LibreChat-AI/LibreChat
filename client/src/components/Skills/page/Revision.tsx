@@ -38,21 +38,21 @@ function Changes({ skillId, id, current }: { skillId: string; id: string; curren
 
   if (changes == null) {
     return query.isError ? (
-      <div className="border-border-light border-y p-3">
+      <div className="border-border-medium border-y p-3">
         <ErrorCard
           message={localize('com_ui_skill_revision_load_error')}
           action={{ label: localize('com_ui_retry'), onClick: () => void query.refetch() }}
         />
       </div>
     ) : (
-      <div className="border-border-light border-y p-3">
+      <div className="border-border-medium border-y p-3">
         <Skeleton className="h-16 w-full rounded-lg" />
       </div>
     );
   }
   if (changes.additions + changes.deletions === 0) {
     return (
-      <p className="text-text-secondary border-border-light border-y p-3 text-xs">
+      <p className="text-text-secondary border-border-medium border-y p-3 text-xs">
         {localize('com_ui_skill_revision_unchanged')}
       </p>
     );

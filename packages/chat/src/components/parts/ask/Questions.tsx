@@ -259,13 +259,7 @@ export default function AskUserQuestions({
   };
 
   return (
-    <div
-      className={cn(
-        'border-border-light bg-surface-primary-alt rounded-theme-surface flex min-h-0 flex-col border',
-        className,
-      )}
-      onKeyDown={handleKeyDown}
-    >
+    <div className={cn('flex min-h-0 flex-col', className)} onKeyDown={handleKeyDown}>
       {/* Only the active step renders, laid out at its final size at once.
           One `AutoHeight` holds everything above the buttons and clips only at
           its bottom edge, so the header and title stay put and the footer
@@ -374,6 +368,7 @@ export default function AskUserQuestions({
             )}
             <Input
               ref={answerRef}
+              variant="tray"
               value={text}
               disabled={form.locked}
               onChange={(event) => form.setText(question, event.target.value)}
@@ -452,8 +447,7 @@ export default function AskUserQuestions({
           type="button"
           className="select-none"
           size="compact"
-          shape="round"
-          variant="outline"
+          variant="outline-tray"
           disabled={form.locked}
           onClick={form.skip}
         >
@@ -465,8 +459,7 @@ export default function AskUserQuestions({
               type="button"
               className="select-none"
               size="compact"
-              shape="round"
-              variant="outline"
+              variant="outline-tray"
               disabled={navLocked || activeIndex === 0}
               onClick={() => goToStep(activeIndex - 1)}
             >
@@ -478,7 +471,6 @@ export default function AskUserQuestions({
               type="button"
               className="select-none"
               size="compact"
-              shape="round"
               variant="submit"
               disabled={!form.canSubmit}
               onClick={form.submit}
@@ -492,7 +484,6 @@ export default function AskUserQuestions({
               type="button"
               className="select-none"
               size="compact"
-              shape="round"
               variant="submit"
               disabled={navLocked}
               onClick={() => goToStep(activeIndex + 1)}
