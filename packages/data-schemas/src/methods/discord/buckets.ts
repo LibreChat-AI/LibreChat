@@ -38,7 +38,7 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
     expires: Date,
     compatible: () => Promise<boolean>,
   ): Promise<boolean>;
-  canRecover(applicationId: string): Promise<boolean>;
+  canRecover(applicationId: string, cooldown: number): Promise<boolean>;
   extend(ids: string[], attempt: string, expires: Date): Promise<boolean>;
 } {
   const existing: Model<Bucket> | undefined = db.models.DiscordBucket;
@@ -102,16 +102,16 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
       );
       return claimed.matchedCount === 1;
     },
-    async canRecover(applicationId: string) {
+    async canRecover(applicationId: string, cooldown: number) {
       const now = await readServerTime(db);
       const row = await model.updateOne(
         {
           _id: modeKey(applicationId),
           $or: [{ recoveryAt: { $exists: false } }, { recoveryAt: { $lte: now } }],
         },
-        { $set: { recoveryAt: new Date(+now + 1000) } },
+        { $set: { recoveryAt: new Date(+now + cooldown) } },
       );
-      return row.modifiedCount === 1;
+      return row.matchedCount === 1;
     },
     async reserve(bucket: DiscordQuota, attempt: string): Promise<boolean> {
       await ready();
