@@ -127,6 +127,15 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
         $min: { earliest: bucket.expires },
       };
       if ((await model.updateOne(available, increment)).matchedCount) return true;
+      const full = await model
+        .exists({
+          _id: bucket.id,
+          used: { $gte: bucket.limit },
+          [member]: { $exists: false },
+          $expr: { $gt: ['$earliest', '$$NOW'] },
+        })
+        .read('primary');
+      if (full) return false;
       // Initialize by unique key alone. A full bucket never executes a conditional upsert.
       // The tenant is already part of the id; an extra equality in the upsert filter
       // would prevent MongoDB from retrying a concurrent insert against its unique _id.
