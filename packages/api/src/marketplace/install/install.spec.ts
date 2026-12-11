@@ -1,0 +1,821 @@
+import express from 'express';
+import request from 'supertest';
+import mongoose, { Types } from 'mongoose';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { Permissions, PermissionTypes, ResourceType } from 'librechat-data-provider';
+import { createModels, createMethods, tenantStorage } from '@librechat/data-schemas';
+import type { NextFunction, Request, Response } from 'express';
+import type { MarketplaceRequest } from '../http';
+import { createInstallerRegistry, createPromptInstaller } from './index';
+import { createNativePromptAdapter } from '~/prompts/native';
+import { createDistributedLock } from '~/cache/lock';
+import { createMarketplaceRouter } from '../router';
+import { createKindRegistry } from '../kinds';
+
+jest.mock('@librechat/data-schemas', () => ({
+  ...jest.requireActual('@librechat/data-schemas'),
+  logger: { error: jest.fn(), warn: jest.fn(), debug: jest.fn(), info: jest.fn() },
+}));
+
+const VIEWER = new Types.ObjectId();
+const AUTHOR = new Types.ObjectId();
+const TENANT = 'tenant-a';
+
+let server: MongoMemoryServer;
+let methods: ReturnType<typeof createMethods>;
+let role = 'MARKET';
+let tenant = TENANT;
+let ownsCopy = true;
+let filters: object | undefined;
+const grants: string[] = [];
+const lock = createDistributedLock();
+
+const grantPermission = async (params: { resourceId: string; resourceType: string }) => {
+  grants.push(`${params.resourceType}:${params.resourceId}`);
+};
+
+const installers = () =>
+  createInstallerRegistry([createPromptInstaller({ ...methods, grantPermission })]);
+
+function app(registry = installers()) {
+  const api = express();
+  api.use(express.json());
+  api.use((req: Request, _res: Response, next: NextFunction) => {
+    const marketplace = req as MarketplaceRequest;
+    marketplace.user = { id: VIEWER.toString(), role, tenantId: tenant };
+    marketplace.config = { config: { marketplace: { enabled: true } }, filters } as never;
+    tenantStorage.run({ tenantId: tenant }, next);
+  });
+  api.use(
+    '/api/marketplace',
+    createMarketplaceRouter({
+      ...methods,
+      getUserPrincipals: async () => [],
+      hasCapability: async () => false,
+      db: methods,
+      kinds: createKindRegistry([]),
+      installers: registry,
+      lock,
+      checkPermission: async () => ownsCopy,
+      grantPermission: async () => undefined,
+      limiter: { limiterCache: () => undefined, removePorts: () => undefined },
+    }),
+  );
+  return api;
+}
+
+const post = (path: string, body: object = {}) =>
+  request(app()).post(`/api/marketplace${path}`).send(body);
+
+async function seedListing(
+  kind: 'prompt',
+  slug: string,
+  payload: Record<string, unknown>,
+  extra: { listing?: Record<string, unknown>; files?: Array<Record<string, unknown>> } = {},
+) {
+  const listing = await mongoose.models.Listing.create({
+    kind,
+    slug,
+    ownerId: AUTHOR,
+    state: 'published',
+    visibility: 'tenant',
+    card: { name: slug, summary: '', category: '', tags: [] },
+    publishedAt: new Date(),
+    tenantId: TENANT,
+    ...extra.listing,
+  });
+  const version = await mongoose.models.ListingVersion.create({
+    listingId: listing._id,
+    version: 1,
+    kind,
+    card: { name: slug, summary: '', category: '', tags: [] },
+    payload,
+    files: extra.files,
+    payloadHash: 'h',
+    review: { state: 'approved', selfApproved: false },
+    scan: { blocked: false, warnings: [], scannerVersion: 1 },
+    tenantId: TENANT,
+  });
+  await mongoose.models.Listing.updateOne(
+    { _id: listing._id },
+    { latestVersionId: version._id, latestVersion: 1 },
+  );
+  return listing._id.toString();
+}
+
+async function nextVersion(listingId: string, payload: Record<string, unknown>) {
+  const version = await mongoose.models.ListingVersion.create({
+    listingId,
+    version: 2,
+    kind: 'prompt',
+    card: { name: 'n', summary: '', category: '', tags: [] },
+    payload,
+    files: [],
+    payloadHash: 'h2',
+    review: { state: 'approved', selfApproved: false },
+    scan: { blocked: false, warnings: [], scannerVersion: 1 },
+    tenantId: TENANT,
+  });
+  await mongoose.models.Listing.updateOne(
+    { _id: listingId },
+    { latestVersionId: version._id, latestVersion: 2 },
+  );
+  return version;
+}
+
+const promptPayload = {
+  name: 'Summarize',
+  category: 'writing',
+  prompt: 'Summarize {{text}}',
+  type: 'text',
+};
+const count = (model: string, filter: object = {}) => mongoose.models[model].countDocuments(filter);
+const installsOf = async (listingId: string) =>
+  (await mongoose.models.Listing.findById(listingId).lean<{ stats: { installs: number } }>())?.stats
+    .installs;
+
+beforeAll(async () => {
+  server = await MongoMemoryServer.create();
+  await mongoose.connect(server.getUri());
+  createModels(mongoose);
+  methods = createMethods(mongoose);
+  await methods.seedDefaultRoles();
+  const use = { [Permissions.USE]: true, [Permissions.CREATE]: true };
+  for (const name of ['MARKET', 'MARKET_B']) {
+    await mongoose.models.Role.create({
+      name,
+      tenantId: name === 'MARKET' ? TENANT : 'tenant-b',
+      permissions: {
+        [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: true },
+        [PermissionTypes.PROMPTS]: use,
+        [PermissionTypes.SKILLS]: use,
+      },
+    });
+  }
+  await mongoose.models.Role.create({
+    name: 'READER',
+    tenantId: TENANT,
+    permissions: { [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: true } },
+  });
+  await mongoose.models.User.create({
+    _id: VIEWER,
+    name: 'Viewer',
+    email: 'viewer@example.com',
+    tenantId: TENANT,
+  });
+}, 60_000);
+
+afterAll(async () => {
+  await mongoose.disconnect();
+  await server.stop();
+});
+
+beforeEach(() => {
+  ownsCopy = true;
+  filters = undefined;
+  role = 'MARKET';
+  tenant = TENANT;
+  grants.length = 0;
+});
+
+afterEach(async () => {
+  for (const model of [
+    'Listing',
+    'ListingVersion',
+    'ListingBlob',
+    'Install',
+    'PromptGroup',
+    'Prompt',
+  ]) {
+    await mongoose.models[model].deleteMany({});
+  }
+});
+
+describe('marketplace install', () => {
+  it('installs a prompt once however many times the same key is retried', async () => {
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+
+    const [first, second] = await Promise.all([
+      post(`/listings/${id}/install`, { idempotencyKey: 'key-1' }),
+      post(`/listings/${id}/install`, { idempotencyKey: 'key-1' }),
+    ]);
+    const third = await post(`/listings/${id}/install`, { idempotencyKey: 'key-1' });
+
+    expect([first.status, second.status, third.status]).toEqual([200, 200, 200]);
+    expect(third.body).toMatchObject({ installed: true, state: 'active', version: 1 });
+    expect(await count('PromptGroup')).toBe(1);
+    expect(await count('Prompt')).toBe(1);
+    const group = await mongoose.models.PromptGroup.findOne().lean<{
+      _id: Types.ObjectId;
+      productionId: Types.ObjectId;
+      marketplace: { listingId: Types.ObjectId };
+    }>();
+    expect(group?._id.toString()).toBe(third.body.targetId);
+    expect(group?.productionId).toBeTruthy();
+    expect(group?.marketplace.listingId.toString()).toBe(id);
+    expect(await installsOf(id)).toBe(1);
+    expect(grants).toContain(`${ResourceType.PROMPTGROUP}:${third.body.targetId}`);
+
+    const list = await request(app()).get('/api/marketplace/listings');
+    expect(list.body.items[0].installed).toBe(true);
+  });
+
+  it('refuses a removed listing, another tenant and a role without the kind permission', async () => {
+    const open = await seedListing('prompt', 'open-one', promptPayload);
+    const removed = await seedListing('prompt', 'gone-one', promptPayload, {
+      listing: { state: 'removed' },
+    });
+
+    expect((await post(`/listings/${removed}/install`, { idempotencyKey: 'k' })).status).toBe(404);
+
+    role = 'MARKET_B';
+    tenant = 'tenant-b';
+    const other = await post(`/listings/${open}/install`, { idempotencyKey: 'k' });
+    expect(other.status).toBe(404);
+    expect(other.body).toEqual({ code: 'LISTING_NOT_FOUND' });
+
+    role = 'READER';
+    tenant = TENANT;
+    const denied = await post(`/listings/${open}/install`, { idempotencyKey: 'k' });
+    expect(denied.status).toBe(403);
+    expect(await count('PromptGroup')).toBe(0);
+  });
+
+  it('does not leave a usable copy when the listing is taken down while it is made', async () => {
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+    const prompt = installers().get('prompt')!;
+    const registry = createInstallerRegistry([
+      {
+        ...prompt,
+        create: async (context) => {
+          await mongoose.models.Listing.updateOne({ _id: id }, { state: 'removed' });
+          return prompt.create(context);
+        },
+      },
+    ]);
+    const api = express();
+    api.use(express.json());
+    api.use((req: Request, _res: Response, next: NextFunction) => {
+      const marketplace = req as MarketplaceRequest;
+      marketplace.user = { id: VIEWER.toString(), role, tenantId: tenant };
+      marketplace.config = { config: { marketplace: { enabled: true } } };
+      tenantStorage.run({ tenantId: tenant }, next);
+    });
+    api.use(
+      '/api/marketplace',
+      createMarketplaceRouter({
+        ...methods,
+        getUserPrincipals: async () => [],
+        hasCapability: async () => false,
+        db: methods,
+        kinds: createKindRegistry([]),
+        installers: registry,
+        lock,
+        checkPermission: async () => ownsCopy,
+        grantPermission: async () => undefined,
+        limiter: { limiterCache: () => undefined, removePorts: () => undefined },
+      }),
+    );
+
+    const res = await request(api)
+      .post(`/api/marketplace/listings/${id}/install`)
+      .send({ idempotencyKey: 'k' });
+
+    expect(res.body).toMatchObject({ state: 'failed', error: { code: 'LISTING_REMOVED' } });
+    expect(await count('PromptGroup')).toBe(0);
+    expect(await installsOf(id)).toBe(0);
+  });
+
+  /** An install row whose copy an earlier attempt made from `older`, then stopped. */
+  async function leftCopy(older: Record<string, unknown>) {
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+    const listing = await mongoose.models.Listing.findById(id).lean<{
+      latestVersionId: Types.ObjectId;
+    }>();
+    const row = await tenantStorage.run({ tenantId: TENANT }, () =>
+      methods.beginInstall({
+        userId: VIEWER,
+        listingId: id,
+        versionId: listing!.latestVersionId,
+        targetType: ResourceType.PROMPTGROUP,
+        idempotencyKey: 'k',
+      }),
+    );
+    await tenantStorage.run({ tenantId: TENANT }, () =>
+      installers()
+        .get('prompt')!
+        .create({
+          req: {} as never,
+          user: { id: VIEWER.toString(), name: 'Viewer', tenantId: TENANT },
+          targetId: row.targetId.toString(),
+          listingId: id,
+          version: {
+            id: listing!.latestVersionId.toString(),
+            version: 0,
+            payload: older,
+            files: [],
+          },
+        }),
+    );
+    await post(`/listings/${id}/install`, { idempotencyKey: 'k' }).expect(200);
+    const group = await mongoose.models.PromptGroup.findById(row.targetId).lean<{
+      productionId: Types.ObjectId;
+    }>();
+    return mongoose.models.Prompt.findById(group?.productionId).lean<{
+      prompt: string;
+      type: string;
+    }>();
+  }
+
+  it('reconciles a copy an earlier attempt left to the version being installed', async () => {
+    const production = await leftCopy({ ...promptPayload, prompt: 'An older draft' });
+    expect(production?.prompt).toBe(promptPayload.prompt);
+  });
+
+  it('reconciles the prompt type when only the type differs', async () => {
+    const production = await leftCopy({ ...promptPayload, type: 'chat' });
+    expect(production?.type).toBe('text');
+  });
+
+  it('corrects an install count an interrupted settle left behind', async () => {
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+    await post(`/listings/${id}/install`, { idempotencyKey: 'k-count' }).expect(200);
+    await mongoose.models.Listing.updateOne({ _id: id }, { 'stats.installs': 0 });
+
+    await post(`/listings/${id}/install`, { idempotencyKey: 'k-count' }).expect(200);
+
+    expect(await installsOf(id)).toBe(1);
+  });
+
+  it('does not let a recount with a stale read overwrite a newer count', async () => {
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+    await post(`/listings/${id}/install`, { idempotencyKey: 'k-race' }).expect(200);
+    await mongoose.models.Listing.updateOne({ _id: id }, { 'stats.installs': 0 });
+    const original = mongoose.models.Listing.updateOne.bind(mongoose.models.Listing);
+    const spy = jest.spyOn(mongoose.models.Listing, 'updateOne');
+    spy.mockImplementationOnce(((...args: Parameters<typeof original>) => {
+      /** Between the recount's read and its write, the row goes away and another writer moves the count. */
+      return (async () => {
+        await mongoose.models.Install.deleteMany({});
+        await original({ _id: id }, { 'stats.installs': 3 });
+        return original(...args);
+      })();
+    }) as never);
+
+    await tenantStorage.run({ tenantId: TENANT }, () => methods.recountListingInstalls(id));
+    spy.mockRestore();
+
+    expect(await installsOf(id)).toBe(0);
+  });
+
+  it('refuses to install a prompt the content filters block', async () => {
+    filters = {
+      prompts: {
+        pii: {
+          starterPatterns: [],
+          customPatterns: [{ id: 'private', label: 'private value', regex: 'Summarize' }],
+          fields: ['text'],
+        },
+      },
+    };
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+
+    const res = await post(`/listings/${id}/install`, { idempotencyKey: 'k-filter' }).expect(200);
+
+    expect(res.body).toMatchObject({
+      installed: false,
+      state: 'failed',
+      error: { code: 'LISTING_CONTENT_BLOCKED' },
+    });
+    expect(await count('PromptGroup')).toBe(0);
+  });
+
+  it('retries a failed install onto a fresh target', async () => {
+    filters = {
+      prompts: {
+        pii: {
+          starterPatterns: [],
+          customPatterns: [{ id: 'private', label: 'private value', regex: 'Summarize' }],
+          fields: ['text'],
+        },
+      },
+    };
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+    const failed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-a' }).expect(200);
+    expect(failed.body.state).toBe('failed');
+    filters = undefined;
+
+    const retried = await post(`/listings/${id}/install`, { idempotencyKey: 'k-b' }).expect(200);
+
+    expect(retried.body).toMatchObject({ installed: true, state: 'active' });
+    expect(retried.body.targetId).not.toBe(failed.body.targetId);
+    expect(await count('Install')).toBe(1);
+  });
+
+  it('reports a deleted copy as not installed', async () => {
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+    await post(`/listings/${id}/install`, { idempotencyKey: 'k-gone' }).expect(200);
+    await mongoose.models.PromptGroup.deleteMany({});
+
+    const res = await request(app()).get(`/api/marketplace/listings/${id}/install`).expect(200);
+
+    expect(res.body).toMatchObject({ installed: false, state: 'active' });
+  });
+
+  it('rebuilds a deleted copy under a new copy id, since a soft-deleted skill keeps the old one', async () => {
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+    const first = await post(`/listings/${id}/install`, { idempotencyKey: 'k-new' }).expect(200);
+    await mongoose.models.PromptGroup.deleteMany({});
+
+    const again = await post(`/listings/${id}/install`, { idempotencyKey: 'k-new' }).expect(200);
+
+    expect(again.body).toMatchObject({ installed: true, state: 'active' });
+    expect(again.body.targetId).not.toBe(first.body.targetId);
+    expect(await count('Install')).toBe(1);
+  });
+
+  it('corrects the count when a retried uninstall finds the row already gone', async () => {
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+    await post(`/listings/${id}/install`, { idempotencyKey: 'k-retry' }).expect(200);
+    /** An earlier uninstall deleted the row and died before its recount. */
+    await mongoose.models.Install.deleteMany({});
+    expect(await installsOf(id)).toBe(1);
+
+    await request(app()).delete(`/api/marketplace/listings/${id}/install`).send({}).expect(404);
+
+    expect(await installsOf(id)).toBe(0);
+  });
+
+  it('treats the upper and lower case spellings of a listing id as one install', async () => {
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+
+    const results = await Promise.all([
+      post(`/listings/${id}/install`, { idempotencyKey: 'k-case' }),
+      post(`/listings/${id.toUpperCase()}/install`, { idempotencyKey: 'k-case' }),
+    ]);
+
+    expect(results.map((res) => res.status)).toEqual([200, 200]);
+    expect(await count('PromptGroup')).toBe(1);
+    expect(await installsOf(id)).toBe(1);
+  });
+
+  it("removes a user's installs on erasure and takes them off the listing count", async () => {
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+    await post(`/listings/${id}/install`, { idempotencyKey: 'key-erase' });
+    expect(await installsOf(id)).toBe(1);
+
+    const removed = await tenantStorage.run({ tenantId: TENANT }, () =>
+      methods.deleteUserInstalls(VIEWER),
+    );
+
+    expect(removed).toBe(1);
+    expect(await count('Install')).toBe(0);
+    expect(await installsOf(id)).toBe(0);
+  });
+
+  it('recounts on a retried erasure when the first recount fails', async () => {
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+    await post(`/listings/${id}/install`, { idempotencyKey: 'key-erase-retry' });
+    const spy = jest
+      .spyOn(mongoose.models.Listing, 'updateOne')
+      .mockRejectedValueOnce(new Error('recount failed'));
+
+    await expect(
+      tenantStorage.run({ tenantId: TENANT }, () => methods.deleteUserInstalls(VIEWER)),
+    ).rejects.toThrow('recount failed');
+    spy.mockRestore();
+    await tenantStorage.run({ tenantId: TENANT }, () => methods.deleteUserInstalls(VIEWER));
+
+    expect(await count('Install')).toBe(0);
+    expect(await installsOf(id)).toBe(0);
+  });
+
+  it('uninstalls, decrementing installs, and deletes the copy on request', async () => {
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+    await post(`/listings/${id}/install`, { idempotencyKey: 'key-3' });
+    expect(await installsOf(id)).toBe(1);
+    const before = (await mongoose.models.Listing.findById(id).lean<{ updatedAt: Date }>())
+      ?.updatedAt;
+
+    const res = await request(app())
+      .delete(`/api/marketplace/listings/${id}/install`)
+      .send({ deleteCopy: true });
+
+    expect(res.status).toBe(200);
+    expect(await installsOf(id)).toBe(0);
+    expect(await count('Install')).toBe(0);
+    expect(await count('PromptGroup')).toBe(0);
+    expect(await count('Listing', { _id: id })).toBe(1);
+    const after = (await mongoose.models.Listing.findById(id).lean<{ updatedAt: Date }>())
+      ?.updatedAt;
+    expect(after && before && after >= before).toBe(true);
+  });
+
+  it('refuses an install or update of a version the user did not review and changes nothing', async () => {
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+    const first = await mongoose.models.Listing.findById(id).lean<{
+      latestVersionId: Types.ObjectId;
+    }>();
+    const reviewed = first?.latestVersionId.toString();
+    await post(`/listings/${id}/install`, { idempotencyKey: 'k-rev', versionId: reviewed }).expect(
+      200,
+    );
+    const newer = await nextVersion(id, { ...promptPayload, prompt: 'Newer {{text}}' });
+
+    const update = await post(`/listings/${id}/install/update`, { versionId: reviewed });
+    expect(update.status).toBe(409);
+    expect(update.body).toEqual({ code: 'INSTALL_VERSION_CHANGED' });
+    expect(await count('Prompt')).toBe(1);
+
+    await post(`/listings/${id}/install/update`, { versionId: newer._id.toString() }).expect(200);
+    expect(await count('Prompt')).toBe(2);
+  });
+
+  it('keeps the copy on uninstall and refuses an update once the user can no longer write to it', async () => {
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+    await post(`/listings/${id}/install`, { idempotencyKey: 'key-lost' }).expect(200);
+    await nextVersion(id, { ...promptPayload, prompt: 'Newer {{text}}' });
+    ownsCopy = false;
+
+    const update = await post(`/listings/${id}/install/update`);
+    const res = await request(app())
+      .delete(`/api/marketplace/listings/${id}/install`)
+      .send({ deleteCopy: true });
+
+    expect(update.status).toBe(403);
+    expect(res.status).toBe(200);
+    expect(await count('Install')).toBe(0);
+    expect(await count('PromptGroup')).toBe(1);
+  });
+
+  it('does not roll an install back to a version older than the one it holds', async () => {
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+    await post(`/listings/${id}/install`, { idempotencyKey: 'k-old' }).expect(200);
+    const stale = await tenantStorage.run({ tenantId: TENANT }, () =>
+      methods.getInstallableListing(id, { userId: VIEWER.toString(), principals: async () => [] }),
+    );
+    const newer = await nextVersion(id, { ...promptPayload, prompt: 'Newer {{text}}' });
+    await mongoose.models.Install.updateOne({}, { versionId: newer._id });
+    const spy = jest.spyOn(methods, 'getInstallableListing').mockResolvedValue(stale);
+
+    const res = await post(`/listings/${id}/install/update`);
+    spy.mockRestore();
+
+    expect(res.status).toBe(200);
+    const row = await mongoose.models.Install.findOne().lean<{ versionId: Types.ObjectId }>();
+    expect(row?.versionId.toString()).toBe(newer._id.toString());
+  });
+
+  it('does not rebuild a deleted copy at a version older than the one the install holds', async () => {
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+    await post(`/listings/${id}/install`, { idempotencyKey: 'k-stale' }).expect(200);
+    const stale = await tenantStorage.run({ tenantId: TENANT }, () =>
+      methods.getInstallableListing(id, { userId: VIEWER.toString(), principals: async () => [] }),
+    );
+    const newer = await nextVersion(id, { ...promptPayload, prompt: 'Newer {{text}}' });
+    await mongoose.models.Install.updateOne({}, { versionId: newer._id });
+    await mongoose.models.PromptGroup.deleteMany({});
+    const spy = jest.spyOn(methods, 'getInstallableListing').mockResolvedValueOnce(stale);
+
+    await post(`/listings/${id}/install`, { idempotencyKey: 'k-stale' }).expect(200);
+    spy.mockRestore();
+
+    const row = await mongoose.models.Install.findOne().lean<{ versionId: Types.ObjectId }>();
+    expect(row?.versionId.toString()).toBe(newer._id.toString());
+  });
+
+  it('removes the unfinished copy of a pending install on uninstall, and browse does not list it as installed', async () => {
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+    await post(`/listings/${id}/install`, { idempotencyKey: 'k-pend' }).expect(200);
+    await mongoose.models.Install.updateOne({}, { state: 'pending' });
+
+    const list = await request(app()).get('/api/marketplace/listings');
+    expect(list.body.items[0].installed).toBeFalsy();
+
+    await request(app()).delete(`/api/marketplace/listings/${id}/install`).send({}).expect(200);
+    expect(await count('Install')).toBe(0);
+    expect(await count('PromptGroup')).toBe(0);
+  });
+
+  it('applies an update: the prompt gets a new production version', async () => {
+    const promptId = await seedListing('prompt', 'summarize', promptPayload);
+    const prompt = await post(`/listings/${promptId}/install`, { idempotencyKey: 'k-p' });
+    const next = async (listingId: string, kind: string, payload: Record<string, unknown>) => {
+      const version = await mongoose.models.ListingVersion.create({
+        listingId,
+        version: 2,
+        kind,
+        card: { name: 'n', summary: '', category: '', tags: [] },
+        payload,
+        files: [],
+        payloadHash: 'h2',
+        review: { state: 'approved', selfApproved: false },
+        scan: { blocked: false, warnings: [], scannerVersion: 1 },
+        tenantId: TENANT,
+      });
+      await mongoose.models.Listing.updateOne(
+        { _id: listingId },
+        { latestVersionId: version._id, latestVersion: 2 },
+      );
+    };
+    await next(promptId, 'prompt', { ...promptPayload, prompt: 'Summarize in one line: {{text}}' });
+
+    const state = await request(app()).get(`/api/marketplace/listings/${promptId}/install`);
+    expect(state.body).toMatchObject({ version: 1, latestVersion: 2, updateAvailable: true });
+    await post(`/listings/${promptId}/install/update`).expect(200);
+
+    const group = await mongoose.models.PromptGroup.findById(prompt.body.targetId).lean<{
+      productionId: Types.ObjectId;
+    }>();
+    const production = await mongoose.models.Prompt.findById(group?.productionId).lean<{
+      prompt: string;
+    }>();
+    expect(production?.prompt).toBe('Summarize in one line: {{text}}');
+    expect(await count('Prompt')).toBe(2);
+    const after = await request(app()).get(`/api/marketplace/listings/${promptId}/install`);
+    expect(after.body).toMatchObject({ version: 2, updateAvailable: false });
+  });
+
+  it('does not record a new version when the listing is taken down while it is applied', async () => {
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+    const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-u' });
+    const version = await nextVersion(id, {
+      ...promptPayload,
+      name: 'Renamed',
+      prompt: 'Summarize in one line: {{text}}',
+    });
+    const prompt = installers().get('prompt')!;
+    const registry = createInstallerRegistry([
+      {
+        ...prompt,
+        update: async (context) => {
+          await mongoose.models.Listing.updateOne({ _id: id }, { state: 'removed' });
+          return prompt.update(context);
+        },
+      },
+    ]);
+
+    const res = await request(app(registry)).post(`/api/marketplace/listings/${id}/install/update`);
+
+    expect(res.body).toEqual({ code: 'LISTING_REMOVED' });
+    const row = await mongoose.models.Install.findOne().lean<{ versionId: Types.ObjectId }>();
+    expect(row?.versionId.toString()).not.toBe(version._id.toString());
+    const group = await mongoose.models.PromptGroup.findById(installed.body.targetId).lean<{
+      name: string;
+    }>();
+    expect(group?.name).toBe('Renamed');
+  });
+
+  it('carries the usage count to the copy and applies a changed one on update', async () => {
+    const id = await seedListing('prompt', 'summarize', {
+      ...promptPayload,
+      numberOfGenerations: 5,
+    });
+    const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-n' });
+    const generations = async () =>
+      (
+        await mongoose.models.PromptGroup.findById(installed.body.targetId).lean<{
+          numberOfGenerations: number;
+        }>()
+      )?.numberOfGenerations;
+    expect(await generations()).toBe(5);
+
+    await nextVersion(id, { ...promptPayload, numberOfGenerations: 9 });
+    await post(`/listings/${id}/install/update`).expect(200);
+
+    expect(await generations()).toBe(9);
+  });
+
+  it('rebuilds a deleted copy as a pending install, so a stop part way is repaired whole', async () => {
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+    await post(`/listings/${id}/install`, { idempotencyKey: 'k-r' }).expect(200);
+    await mongoose.models.PromptGroup.deleteMany({});
+    const prompt = installers().get('prompt')!;
+    const stopped = createInstallerRegistry([
+      {
+        ...prompt,
+        create: async (context) => {
+          await prompt.create(context);
+          throw new Error('stopped before the grant finished');
+        },
+      },
+    ]);
+
+    await request(app(stopped))
+      .post(`/api/marketplace/listings/${id}/install`)
+      .send({ idempotencyKey: 'k-r' });
+
+    const row = await mongoose.models.Install.findOne({ listingId: id }).lean<{ state: string }>();
+    expect(row?.state).toBe('pending');
+    expect(await installsOf(id)).toBe(0);
+  });
+
+  it('stops an install at the next write once its lease is lost, leaving the row pending', async () => {
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+    let lost = false;
+    const leaky = createPromptInstaller({
+      ...methods,
+      grantPermission,
+      createPromptGroup: async (data) => {
+        const created = await methods.createPromptGroup(data);
+        lost = true;
+        return created;
+      },
+    });
+    const registry = createInstallerRegistry([
+      { ...leaky, create: (context) => leaky.create({ ...context, held: () => !lost }) },
+    ]);
+
+    await request(app(registry))
+      .post(`/api/marketplace/listings/${id}/install`)
+      .send({ idempotencyKey: 'k-lease' });
+
+    const row = await mongoose.models.Install.findOne({ listingId: id }).lean<{ state: string }>();
+    expect(row?.state).toBe('pending');
+    expect(await count('PromptGroup')).toBe(1);
+    expect(grants).toHaveLength(0);
+  });
+
+  it('does not rebuild over a row a successor worker already moved to its own copy', async () => {
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+    await post(`/listings/${id}/install`, { idempotencyKey: 'k-s' }).expect(200);
+    const successor = new Types.ObjectId();
+    const prompt = installers().get('prompt')!;
+    const stale = createInstallerRegistry([
+      {
+        ...prompt,
+        exists: async () => {
+          await mongoose.models.Install.updateOne({ listingId: id }, { targetId: successor });
+          return false;
+        },
+      },
+    ]);
+
+    await request(app(stale)).post(`/api/marketplace/listings/${id}/install`).send({
+      idempotencyKey: 'k-s',
+    });
+
+    const row = await mongoose.models.Install.findOne({ listingId: id }).lean<{
+      state: string;
+      targetId: Types.ObjectId;
+    }>();
+    expect(row?.state).toBe('active');
+    expect(row?.targetId.toString()).toBe(successor.toString());
+  });
+
+  it('removes the copy a failed rebuild made under the new copy id', async () => {
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+    await post(`/listings/${id}/install`, { idempotencyKey: 'k-f' }).expect(200);
+    await mongoose.models.PromptGroup.deleteMany({});
+    const prompt = installers().get('prompt')!;
+    const failing = createInstallerRegistry([
+      {
+        ...prompt,
+        create: async (context) => {
+          await prompt.create(context);
+          return { ok: false, code: 'INVALID' };
+        },
+      },
+    ]);
+
+    const res = await request(app(failing))
+      .post(`/api/marketplace/listings/${id}/install`)
+      .send({ idempotencyKey: 'k-f' });
+
+    expect(res.body).toMatchObject({ state: 'failed' });
+    expect(await count('PromptGroup')).toBe(0);
+  });
+
+  it('applies the new name when it updates', async () => {
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+    const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-m' });
+    await nextVersion(id, { ...promptPayload, name: 'Renamed', category: 'code', command: 'sum' });
+
+    await post(`/listings/${id}/install/update`).expect(200);
+
+    const group = await mongoose.models.PromptGroup.findById(installed.body.targetId).lean<{
+      name: string;
+      category: string;
+      command: string;
+    }>();
+    expect(group).toMatchObject({ name: 'Renamed', category: 'code', command: 'sum' });
+  });
+});
+
+describe('marketplace install runtime', () => {
+  it('a disabled prompt copy does not resolve', async () => {
+    const store = { getPrompt: jest.fn(), getPrompts: jest.fn() };
+    const resolved = await createNativePromptAdapter(store).resolvePrompt({
+      group: {
+        _id: 'g',
+        name: 'n',
+        author: 'a',
+        authorName: 'a',
+        source: 'native',
+        marketplace: { disabled: true },
+      },
+      selection: { type: 'production' },
+    });
+    expect(resolved.ok).toBe(false);
+  });
+});

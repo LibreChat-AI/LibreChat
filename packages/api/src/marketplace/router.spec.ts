@@ -5,7 +5,9 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createModels, createMethods, tenantStorage } from '@librechat/data-schemas';
 import { Permissions, PrincipalType, ResourceType, PermissionTypes } from 'librechat-data-provider';
 import type { NextFunction, Request, Response } from 'express';
+import type { MarketplaceInstaller } from './install';
 import type { MarketplaceRequest } from './http';
+import { createInstallerRegistry } from './install';
 import { createMarketplaceRouter } from './router';
 import { createKindRegistry } from './kinds';
 
@@ -24,7 +26,7 @@ let enabled = true;
 let role = 'MARKET';
 let operations: string[] = [];
 
-function app() {
+function app(installers = createInstallerRegistry([])) {
   const api = express();
   api.use((req: Request, _res: Response, next: NextFunction) => {
     const marketplace = req as MarketplaceRequest;
@@ -41,6 +43,7 @@ function app() {
       hasCapability: async () => false,
       db: methods,
       kinds: createKindRegistry([]),
+      installers,
       checkPermission: async () => false,
       grantPermission: async () => undefined,
       limiter: { limiterCache: () => undefined, removePorts: () => undefined },
@@ -96,6 +99,7 @@ beforeEach(() => {
 afterEach(async () => {
   await mongoose.models.Listing.deleteMany({});
   await mongoose.models.ListingVersion.deleteMany({});
+  await mongoose.models.Install.deleteMany({});
   await mongoose.models.AclEntry.deleteMany({});
 });
 
@@ -143,6 +147,44 @@ describe('marketplace read router', () => {
     expect(count('listings')).toBeLessThanOrEqual(2);
     expect(count('aclentries')).toBeLessThanOrEqual(1);
     expect(count('users')).toBeLessThanOrEqual(1);
+    expect(count('installs')).toBeLessThanOrEqual(1);
+  });
+
+  it('marks a listing installed only while its copy exists', async () => {
+    const kept = await seed('kept-one');
+    const gone = await seed('gone-one');
+    const installer = {
+      kind: 'prompt',
+      resourceType: ResourceType.PROMPTGROUP,
+      exists: async (targetId: string) => targetId === kept._id.toString(),
+    } as unknown as MarketplaceInstaller;
+    for (const [listing, targetId] of [
+      [kept, kept._id],
+      [gone, new Types.ObjectId()],
+    ] as const) {
+      await mongoose.models.Install.create({
+        userId: VIEWER,
+        listingId: listing._id,
+        versionId: new Types.ObjectId(),
+        targetType: ResourceType.PROMPTGROUP,
+        targetId,
+        idempotencyKey: listing.slug,
+        state: 'active',
+        tenantId: TENANT,
+      });
+    }
+
+    const res = await request(app(createInstallerRegistry([installer]))).get(
+      '/api/marketplace/listings?limit=10',
+    );
+
+    const installed = Object.fromEntries(
+      res.body.items.map((item: { slug: string; installed: boolean }) => [
+        item.slug,
+        item.installed,
+      ]),
+    );
+    expect(installed).toEqual({ 'kept-one': true, 'gone-one': false });
   });
 
   it('serves a visible slug within three queries and hides the rest as not found', async () => {

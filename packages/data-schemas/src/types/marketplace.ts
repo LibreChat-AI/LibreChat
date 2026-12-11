@@ -1,5 +1,6 @@
 import type {
   ListingKind,
+  InstallState,
   ListingState,
   ResourceType,
   TListingCard,
@@ -161,3 +162,25 @@ export interface IListingJob {
 }
 
 export type IListingJobDocument = IListingJob & Document<Types.ObjectId>;
+
+/** One user's install of one listing: the copy it made, and how far making it got. */
+export interface IInstall {
+  _id: Types.ObjectId;
+  tenantId?: string;
+  userId: Types.ObjectId;
+  listingId: Types.ObjectId;
+  /** The version the copy was built from. */
+  versionId: Types.ObjectId;
+  targetType: ResourceType;
+  /** Allocated before the target exists, so a retry or the repair sweep finds it by id. */
+  targetId: Types.ObjectId;
+  state: InstallState;
+  /** Stable code of the failure behind `failed`. */
+  error?: { code: string };
+  idempotencyKey: string;
+  attempts: number;
+  createdAt?: Date;
+  updatedAt?: Date;
+}
+
+export type IInstallDocument = IInstall & Document<Types.ObjectId>;

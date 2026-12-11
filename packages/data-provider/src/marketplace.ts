@@ -86,6 +86,9 @@ export const ListingErrorCodes = {
   HOST_UNRESOLVED: 'LISTING_HOST_UNRESOLVED',
   DEPENDENCY_MISSING: 'INSTALL_DEPENDENCY_MISSING',
   NAME_CONFLICT: 'INSTALL_NAME_CONFLICT',
+  INSTALL_CONFLICT: 'INSTALL_CONFLICT',
+  /** The version the caller reviewed is no longer the one an install or update would apply. */
+  VERSION_CHANGED: 'INSTALL_VERSION_CHANGED',
   INVALID: 'LISTING_INVALID',
   REMOVED: 'LISTING_REMOVED',
   NAME_RESERVED: 'LISTING_NAME_RESERVED',
@@ -177,6 +180,13 @@ export const marketplaceConfigSchema = z
         riseMarginMs: z.number().int().min(0).max(600_000).default(5000),
         /** Most listings one popular page serves again because they climbed past its cursor. */
         catchUpLimit: z.number().int().min(1).max(1000).default(200),
+      })
+      .strict()
+      .prefault({}),
+    install: z
+      .object({
+        /** How long one install or update holds its per-user lock; the holder renews it while it works. */
+        lockMs: z.number().int().min(1_000).max(600_000).default(60_000),
       })
       .strict()
       .prefault({}),

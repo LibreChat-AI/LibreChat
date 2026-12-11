@@ -37,6 +37,8 @@ export interface IPromptGroup {
   sourcePromptName?: string;
   sourceProjectId?: string;
   sourceDestination?: string;
+  /** Marketplace copies only: the listing it came from and whether a takedown disabled it. */
+  marketplace?: { listingId: Types.ObjectId; disabled?: boolean };
 }
 
 export interface IPromptGroupDocument extends IPromptGroup, Document {}
