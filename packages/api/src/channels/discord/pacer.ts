@@ -64,6 +64,7 @@ function rateStore(redis: RedisScriptClient | null, mongo: CounterStore): Counte
 
 function route(url: string, init: RequestInit) {
   const path = new URL(url);
+  const method = (init.method ?? 'GET').toUpperCase();
   if (path.origin !== 'https://discord.com' || !path.pathname.startsWith('/api/v10/')) {
     throw new Error('Invalid Discord API endpoint');
   }
@@ -84,11 +85,12 @@ function route(url: string, init: RequestInit) {
   else if (webhook) kind = 'webhook';
   return {
     credential,
+    method,
     bot,
     auth,
     major,
     global: auth ? credential : 'unauthenticated',
-    alias: 'route/' + digest(JSON.stringify([kind, init.method ?? 'GET', template])),
+    alias: 'route/' + digest(JSON.stringify([kind, method, template])),
   };
 }
 
@@ -304,7 +306,7 @@ export function createDiscordPacer(deps: {
         if (
           response.ok &&
           init.signal &&
-          ['POST', 'PUT', 'PATCH', 'DELETE'].includes(init.method ?? 'GET')
+          ['POST', 'PUT', 'PATCH', 'DELETE'].includes(scope.method)
         ) {
           received?.(response);
         }
