@@ -1,8 +1,7 @@
 import { Providers } from '@librechat/agents';
 import type { LCTool, LCToolRegistry } from '@librechat/agents';
-import { MAX_TOOL_SCHEMA_STRING_LENGTH } from './registry/schema';
-
 import { SUBSCHEMA_KEYWORDS, SUBSCHEMA_MAP_KEYWORDS } from './schemaKeywords';
+import { MAX_TOOL_SCHEMA_STRING_LENGTH } from './registry/schema';
 
 type SchemaValue = string | number | boolean | null | SchemaValue[] | SchemaNode;
 type SchemaNode = { [key: string]: SchemaValue | undefined };
