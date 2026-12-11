@@ -3,10 +3,18 @@ import axios from 'axios';
 import { Link } from 'react-router-dom';
 import { CopyButton } from '@librechat/chat/components';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
-import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import {
+  useInfiniteQuery,
+  useIsMutating,
+  useMutation,
+  useQueryClient,
+} from '@tanstack/react-query';
 import {
   Alert,
   Button,
+  InfoHoverCard,
+  OGDialog,
+  OGDialogTemplate,
   Input,
   Label,
   AlertDialog,
@@ -48,6 +56,7 @@ function Management({
   const localize = useLocalize();
   const client = useQueryClient();
   const [form, setForm] = useState<DiscordApplicationSummary | 'new' | null>(null);
+  const saving = useIsMutating({ mutationKey: [MutationKeys.discordConfigure, principal] }) > 0;
   const [conflict, setConflict] = useState(false);
   const opener = useRef<string>();
   const closeForm = () => {
@@ -107,95 +116,115 @@ function Management({
   if (!query.isSuccess) return <p role="status">{localize('com_ui_loading')}</p>;
   return (
     <section className="space-y-4" aria-label={localize('com_ui_discord_applications')}>
-      <h3 className="font-semibold">{localize('com_ui_discord_applications')}</h3>
-      <p className="text-text-secondary text-sm">{localize('com_ui_discord_dedicated')}</p>
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="text-text-primary flex-1 font-semibold">
+          {localize('com_ui_discord_applications')}
+        </h3>
+        <InfoHoverCard icon="info" text={localize('com_ui_discord_dedicated')} />
+        {enabled && (
+          <Button
+            id="discord-add-app"
+            type="button"
+            onClick={() => {
+              opener.current = 'discord-add-app';
+              setConflict(false);
+              setForm('new');
+            }}
+          >
+            {localize('com_ui_discord_add_app')}
+          </Button>
+        )}
+      </div>
       {enabled && callback && <Callback url={callback} />}
       {conflict && <Alert variant="error">{localize('com_ui_discord_review_current')}</Alert>}
-      {enabled && query.data?.pages[0]?.setup.oauthCallbackUrl && (
-        <p className="text-sm">
-          {localize('com_ui_discord_portal_redirect')}{' '}
-          <code className="break-all">{query.data.pages[0].setup.oauthCallbackUrl}</code>
-        </p>
-      )}
-      {enabled && !form && (
-        <Button
-          id="discord-add-app"
-          type="button"
-          onClick={() => {
-            opener.current = 'discord-add-app';
-            setConflict(false);
-            setForm('new');
-          }}
-        >
-          {localize('com_ui_discord_add_app')}
-        </Button>
-      )}
-      {enabled && form && (
-        <Application
-          key={form === 'new' ? 'new' : form.revision}
-          app={form === 'new' ? undefined : form}
-          principal={principal}
-          onSaved={async () => {
-            closeForm();
-            await refresh();
-          }}
-          onCancel={closeForm}
-          onConflict={async () => {
-            closeForm();
-            setConflict(true);
-            await refresh();
-          }}
+      <OGDialog
+        open={enabled && form !== null}
+        onOpenChange={(open) => {
+          if (!open && !saving) closeForm();
+        }}
+      >
+        <OGDialogTemplate
+          className="max-w-lg"
+          showCancelButton={false}
+          title={localize(
+            form && form !== 'new' ? 'com_ui_discord_named_credentials' : 'com_ui_discord_add_app',
+            { 0: form && form !== 'new' ? form.name || form.applicationId : '' },
+          )}
+          main={
+            form && (
+              <Application
+                key={form === 'new' ? 'new' : form.revision}
+                app={form === 'new' ? undefined : form}
+                principal={principal}
+                onSaved={async () => {
+                  closeForm();
+                  await refresh();
+                }}
+                onCancel={closeForm}
+                onConflict={async () => {
+                  closeForm();
+                  setConflict(true);
+                  await refresh();
+                }}
+              />
+            )
+          }
         />
-      )}
+      </OGDialog>
       {applications.map((app) => {
         const invalid = app.healthStatus === 'token_invalid';
         const update = enabled && (
-          <Button
-            id={'discord-edit-' + app.applicationId}
-            disabled={form !== null}
-            type="button"
-            variant="outline"
-            onClick={() => {
-              opener.current = 'discord-edit-' + app.applicationId;
-              setConflict(false);
-              setForm(app);
-            }}
-          >
-            {localize('com_ui_discord_rotate')}
-          </Button>
+<Button
+                id={'discord-edit-' + app.applicationId}
+                disabled={form !== null}
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  opener.current = 'discord-edit-' + app.applicationId;
+                  setConflict(false);
+                  setForm(app);
+                }}
+              >
+                {localize('com_ui_discord_rotate')}
+              </Button>
         );
         return (
-          <section
-            aria-label={app.name || app.applicationId}
-            key={app.applicationId}
-            className="border-border-light space-y-2 rounded-lg border p-3"
-          >
-            <h4 className="font-medium">{app.name || app.applicationId}</h4>
-            {invalid &&
-              (enabled ? (
+        <section
+          aria-label={app.name || app.applicationId}
+          key={app.applicationId}
+          className="flex flex-wrap items-center gap-x-3 gap-y-2 py-2"
+        >
+          <h4 className="text-text-primary min-w-0 font-medium break-words">
+            {app.name || app.applicationId}
+          </h4>
+          {app.name && app.name !== app.applicationId && (
+            <p className="text-text-secondary text-sm">{app.applicationId}</p>
+          )}
+          {invalid && (
+            <div className="w-full">
+              {enabled ? (
                 <ErrorCard message={localize('com_ui_discord_token_invalid')} actions={update} />
               ) : (
                 <Alert variant="error">{localize('com_ui_discord_token_invalid_disabled')}</Alert>
-              ))}
-            <p className="text-text-secondary text-sm">
-              {localize('com_ui_discord_app_id')}: {app.applicationId}
-            </p>
-            {enabled && (
-              <div className="flex flex-wrap gap-2">
-                {!invalid && update}
-                <Button
-                  type="button"
-                  variant="outline"
-                  aria-controls={'discord-commands-' + app.applicationId}
-                  aria-expanded={commands === app.applicationId}
-                  onClick={() =>
-                    setCommands(commands === app.applicationId ? undefined : app.applicationId)
-                  }
-                >
-                  {localize('com_ui_discord_commands')}
-                </Button>
+              )}
+            </div>
+          )}
+          {enabled && (
+            <div className="ms-auto flex flex-wrap items-center gap-2">
+              {!invalid && update}
+              <Button
+                type="button"
+                variant="outline"
+                aria-controls={'discord-commands-' + app.applicationId}
+                aria-expanded={commands === app.applicationId}
+                onClick={() =>
+                  setCommands(commands === app.applicationId ? undefined : app.applicationId)
+                }
+              >
+                {localize('com_ui_discord_commands')}
+              </Button>
+              <Button asChild size="sm">
                 <Link
-                  className="text-text-primary underline"
                   to={
                     '/channels/discord/install?' +
                     new URLSearchParams({ applicationId: app.applicationId })
@@ -203,12 +232,13 @@ function Management({
                 >
                   {localize('com_ui_discord_install')}
                 </Link>
-              </div>
-            )}
-            {enabled && commands === app.applicationId && (
-              <Commands app={app} principal={principal} />
-            )}
-          </section>
+              </Button>
+            </div>
+          )}
+          {enabled && commands === app.applicationId && (
+            <Commands app={app} principal={principal} />
+          )}
+        </section>
         );
       })}
       {query.hasNextPage && (
@@ -233,7 +263,7 @@ function Management({
       {guilds.data && (
         <section className="space-y-2">
           <h4 className="font-medium">{localize('com_ui_discord_guilds')}</h4>
-          {!guilds.data.pages.some((page) => page.guilds.length) && (
+          {!guilds.hasNextPage && !guilds.data.pages.some((page) => page.guilds.length) && (
             <p>{localize('com_ui_discord_guilds_empty')}</p>
           )}
           {guilds.data.pages
@@ -245,7 +275,13 @@ function Management({
                 key={guild.installationId}
                 className="flex flex-wrap items-center gap-2"
               >
-                <span>{guild.name}</span>
+                <span className="min-w-0 flex-1">
+                  <span className="block font-medium">{guild.name}</span>
+                  <span className="text-text-secondary text-xs">
+                    {applications.find((app) => app.applicationId === guild.applicationId)?.name ||
+                      guild.applicationId}
+                  </span>
+                </span>
                 {guild.state === 'active' ? (
                   <Button
                     type="button"
@@ -335,7 +371,8 @@ function Callback({ url }: { url: string }) {
   return (
     <div className="space-y-1">
       <Label htmlFor={id}>{localize('com_ui_discord_oauth_callback')}</Label>
-      <p id={`${id}-help`} className="text-text-secondary text-sm">
+      <InfoHoverCard icon="info" text={localize('com_ui_discord_oauth_callback_help')} />
+      <p id={`${id}-help`} className="sr-only">
         {localize('com_ui_discord_oauth_callback_help')}
       </p>
       <div className="flex items-center gap-2">

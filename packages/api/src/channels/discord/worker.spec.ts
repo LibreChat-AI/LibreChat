@@ -224,7 +224,7 @@ describe.each(['standalone', 'replica set'])(
         replaced: true as const,
       };
       const expectedLink =
-        'Continuing in LibreChat: <https://chat.test/c/' + receipt.conversationId + '>';
+        'Open the conversation in LibreChat: <https://chat.test/c/' + receipt.conversationId + '>';
       ask.authorize.mockResolvedValue(owner);
       ask.generation.start.mockResolvedValue(replacedReceipt);
       ask.generation.answer.mockResolvedValue({ content: expectedLink });
@@ -298,7 +298,7 @@ describe.each(['standalone', 'replica set'])(
       await work();
       expect(request.mock.calls[1][1]?.method).toBe('PATCH');
       expect(JSON.parse(String(request.mock.calls[1][1]?.body)).content).toBe(
-        'The agent could not start this answer.',
+        "Couldn't start your answer. Try /ask again.",
       );
     });
 

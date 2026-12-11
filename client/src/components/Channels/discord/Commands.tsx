@@ -62,14 +62,38 @@ export default function Commands({
               )}
         </p>
       )}
-      <Button
-        type="button"
-        variant="outline"
-        disabled={register.isLoading || status.isFetching}
-        onClick={() => register.mutate()}
-      >
-        {localize('com_ui_discord_register')}
-      </Button>
+      {status.isSuccess &&
+      !register.isError &&
+      (result?.state === 'pending' || result?.state === 'missing') ? (
+        <Button
+          type="button"
+          variant="submit"
+          disabled={register.isLoading || status.isFetching}
+          onClick={() => register.mutate()}
+        >
+          {localize(
+            result.state === 'missing'
+              ? 'com_ui_discord_restore_commands'
+              : 'com_ui_discord_register',
+          )}
+        </Button>
+      ) : (
+        !status.isLoading && (
+          <Button
+            type="button"
+            variant="outline"
+            disabled={status.isFetching || register.isLoading}
+            onClick={() => {
+              register.reset();
+              void status.refetch();
+            }}
+          >
+            {localize(
+              status.isError || register.isError ? 'com_ui_retry' : 'com_ui_discord_check_commands',
+            )}
+          </Button>
+        )
+      )}
     </section>
   );
 }

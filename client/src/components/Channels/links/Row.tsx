@@ -54,7 +54,7 @@ export default function Row({
   return (
     <li
       ref={rowRef}
-      className="border-border-light flex flex-col gap-2 border-b py-3 last:border-b-0 sm:flex-row sm:items-center"
+      className="border-border-light flex flex-col gap-2 border-b py-3 last:border-b-0 sm:flex-row sm:flex-wrap sm:items-center"
     >
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -94,31 +94,31 @@ export default function Row({
             {localize('com_ui_channel_link_revoke')}
           </Button>
         )}
-        {confirming && (
-          <div
-            role="group"
-            aria-label={localize('com_ui_channel_links_confirm_ask')}
-            className="flex items-center gap-2"
-          >
-            <span className="text-text-primary text-sm" aria-hidden="true">
-              {localize('com_ui_channel_links_confirm_ask')}
-            </span>
-            <Button
-              ref={confirmRef}
-              variant="destructive"
-              size="sm"
-              disabled={busy}
-              aria-label={localize('com_ui_channel_links_confirm_named', { 0: name })}
-              onClick={onConfirm}
-            >
-              {localize('com_ui_confirm')}
-            </Button>
-            <Button variant="outline" size="sm" disabled={busy} onClick={onCancel}>
-              {localize('com_ui_cancel')}
-            </Button>
-          </div>
-        )}
       </div>
+      {confirming && (
+        <div
+          role="group"
+          aria-label={localize('com_ui_channel_links_confirm_named', { 0: name })}
+          className="flex w-full flex-wrap items-center gap-2"
+        >
+          <span className="text-text-primary text-sm" aria-hidden="true">
+            {localize('com_ui_channel_links_confirm_named', { 0: name })}
+          </span>
+          <Button
+            ref={confirmRef}
+            variant="destructive"
+            size="sm"
+            disabled={busy}
+            aria-label={localize('com_ui_channel_links_confirm_named', { 0: name })}
+            onClick={onConfirm}
+          >
+            {localize('com_ui_confirm')}
+          </Button>
+          <Button variant="outline" size="sm" disabled={busy} onClick={onCancel}>
+            {localize('com_ui_cancel')}
+          </Button>
+        </div>
+      )}
     </li>
   );
 }

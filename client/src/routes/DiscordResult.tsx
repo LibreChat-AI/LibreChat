@@ -1,4 +1,3 @@
-import { useEffect, useRef } from 'react';
 import { useSetAtom } from 'jotai';
 import { Alert, Button } from '@librechat/client';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -10,6 +9,7 @@ import {
   SettingsTabValues,
   buildLoginRedirectUrl,
 } from 'librechat-data-provider';
+import SetupPage from '~/components/Channels/discord/SetupPage';
 import { openSettingsAtom } from '~/components/Nav/Settings';
 import { AuthContextProvider } from '~/hooks/AuthContext';
 import { useAuthContext, useLocalize } from '~/hooks';
@@ -18,10 +18,6 @@ import { installDestination } from '~/utils/redirect';
 function Result() {
   const localize = useLocalize();
   const openSettings = useSetAtom(openSettingsAtom);
-  const title = useRef<HTMLHeadingElement>(null);
-  useEffect(() => {
-    title.current?.focus();
-  }, []);
   const [params] = useSearchParams();
   const { isAuthenticated, isAuthReady, user } = useAuthContext();
   const application = channelSnowflakeSchema.safeParse(params.get('applicationId'));
@@ -54,7 +50,7 @@ function Result() {
     discord_forbidden: 'com_ui_discord_install_forbidden',
     discord_invalid_state: 'com_ui_discord_install_expired',
     discord_application_changed: 'com_ui_discord_install_settings',
-    discord_not_configured: 'com_ui_discord_install_settings',
+    discord_not_configured: 'com_ui_discord_install_disabled',
   } as const;
   const message =
     Object.entries(failureMessages).find(([code]) => code === failure)?.[1] ??
@@ -63,10 +59,7 @@ function Result() {
   if (connected) afterLogin.set('result', 'connected');
   else if (failure && Object.hasOwn(failureMessages, failure)) afterLogin.set('error', failure);
   return (
-    <main className="mx-auto flex max-w-xl flex-col items-start gap-4 p-6">
-      <h1 ref={title} tabIndex={-1} className="text-xl font-semibold">
-        {localize('com_ui_discord_install')}
-      </h1>
+    <SetupPage title={localize('com_ui_discord_install')}>
       {!isAuthReady && <p role="status">{localize('com_ui_loading')}</p>}
       {isAuthReady && !isAuthenticated && (
         <Link
@@ -83,7 +76,9 @@ function Result() {
       {isAuthReady && isAuthenticated && (
         <>
           {!connected && <Alert variant="error">{localize(message)}</Alert>}
-          {connected && guilds.isLoading && <p role="status">{localize('com_ui_loading')}</p>}
+          {connected && guilds.isLoading && (
+            <p role="status">{localize('com_ui_discord_checking_servers')}</p>
+          )}
           {connected && guilds.isError && (
             <Alert variant="error">
               {localize('com_ui_discord_guild_error')}{' '}
@@ -101,20 +96,23 @@ function Result() {
               disabled={guilds.isFetchingNextPage}
               onClick={() => void guilds.fetchNextPage()}
             >
-              {localize('com_ui_load_more')}
+              {localize('com_ui_discord_check_next_servers')}
             </Button>
           )}
           {connected && guilds.isSuccess && !guild && !guilds.hasNextPage && (
             <Alert variant="error">{localize('com_ui_discord_install_gone')}</Alert>
           )}
-          <Link
-            className="underline"
-            to="/c/new"
-            onClick={() => openSettings({ tab: SettingsTabValues.ACCOUNT, section: 'connections' })}
-          >
-            {localize('com_ui_discord_manage_settings')}
-          </Link>
-          {!connected && retry && (
+          <Button asChild variant="outline">
+            <Link
+              to="/c/new"
+              onClick={() =>
+                openSettings({ tab: SettingsTabValues.ACCOUNT, section: 'connections' })
+              }
+            >
+              {localize('com_ui_discord_manage_settings')}
+            </Link>
+          </Button>
+          {!connected && retry && (!failure || failure === 'discord_invalid_state') && (
             <Link className="underline" to={'/channels/discord/install?' + search.toString()}>
               {localize('com_ui_retry')}
             </Link>
@@ -124,7 +122,7 @@ function Result() {
       <Link className="underline" to="/c/new">
         {localize('com_ui_discord_return_chat')}
       </Link>
-    </main>
+    </SetupPage>
   );
 }
 export default function DiscordResult() {

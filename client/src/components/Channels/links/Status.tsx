@@ -1,4 +1,4 @@
-import { Chip, TooltipAnchor } from '@librechat/client';
+import { Chip, InfoHoverCard } from '@librechat/client';
 import { Ban, Clock, TimerOff, CircleCheck, CircleMinus, TriangleAlert } from 'lucide-react';
 import type { ChannelProviderSummary, ChannelProviderLink } from 'librechat-data-provider';
 import type { LucideIcon } from 'lucide-react';
@@ -50,14 +50,12 @@ export default function Status({
     );
   const why = localize(reasons[reason ?? 'unknown'] ?? 'com_ui_channel_links_reason_unknown');
   return (
-    <TooltipAnchor
-      description={why}
-      render={
-        <Chip tone={tone} leading={leading} className="shrink-0" tabIndex={0}>
-          {localize(label)}
-          <span className="sr-only">. {why}</span>
-        </Chip>
-      }
-    />
+    <span className="inline-flex items-center gap-1">
+      <Chip tone={tone} leading={leading} className="shrink-0">
+        {localize(label)}
+        <span className="sr-only">. {why}</span>
+      </Chip>
+      <InfoHoverCard icon="info" label={localize(label)} text={why} />
+    </span>
   );
 }
