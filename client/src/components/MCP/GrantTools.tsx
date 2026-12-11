@@ -447,13 +447,7 @@ export default function GrantTools({
         </div>
       )}
       {choosing && !standing && (
-        <Button
-          size="compact"
-          shape="round"
-          variant="outline"
-          disabled={busy}
-          onClick={allowEverything}
-        >
+        <Button size="compact" variant="outline-tray" disabled={busy} onClick={allowEverything}>
           {localize('com_ui_schedule_consent_allow_all')}
         </Button>
       )}
@@ -472,7 +466,7 @@ export default function GrantTools({
           {data.targets.map((target) => (
             <li
               key={target.resource.serverName}
-              className="border-border-light bg-surface-primary-alt rounded-theme-surface border p-3"
+              className="border-border-medium p-3 not-first:border-t"
             >
               <p className="text-sm font-medium">{target.resource.serverName}</p>
               <p className="text-text-secondary text-xs break-all">{target.resource.url}</p>
