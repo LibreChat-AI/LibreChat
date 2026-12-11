@@ -159,7 +159,7 @@ export function createDiscordReservations(
       const take = async (group: DiscordQuota[], store: DiscordBucketStore) => {
         for (const bucket of group) {
           if (await store.reserve(bucket, attempt)) continue;
-          mayRecover ??= await counters.canRecover(partition.applicationId, now);
+          mayRecover ??= await counters.canRecover(partition.applicationId);
           if (!mayRecover) return false;
           await recover(partition, await readServerTime(db), bucket.id);
           if (!(await store.reserve(bucket, attempt))) return false;

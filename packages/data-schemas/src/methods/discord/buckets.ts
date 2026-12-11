@@ -36,7 +36,7 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
     expires: Date,
     compatible: () => Promise<boolean>,
   ): Promise<boolean>;
-  canRecover(applicationId: string, now: Date): Promise<boolean>;
+  canRecover(applicationId: string): Promise<boolean>;
 } {
   const existing: Model<Bucket> | undefined = db.models.DiscordBucket;
   const schema = new Schema<Bucket>(
@@ -69,7 +69,11 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
       await ready();
       const id = modeKey(applicationId);
       const current = await model.updateOne(
-        { _id: id, mode, $expr: { $gt: ['$purgeAt', '$$NOW'] } },
+        {
+          _id: id,
+          mode,
+          $expr: { $and: [{ $gt: ['$purgeAt', '$$NOW'] }, { $gt: [expires, '$$NOW'] }] },
+        },
         { $max: { purgeAt: expires } },
       );
       if (current.matchedCount) return true;
@@ -81,33 +85,29 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
         ],
       };
       const partition = tenant() ?? null;
-      const row = await runAsSystem(() =>
+      await runAsSystem(() =>
         model
-          .findOneAndUpdate(
+          .updateOne(
             { _id: id },
-            [
-              {
-                $set: {
-                  tenantId: { $literal: partition },
-                  mode: { $cond: [available, mode, '$mode'] },
-                  purgeAt: { $cond: [available, { $max: ['$purgeAt', expires] }, '$purgeAt'] },
-                },
-              },
-            ],
-            { upsert: true, updatePipeline: true, returnDocument: 'after' },
+            { $setOnInsert: { tenantId: partition, purgeAt: new Date(0) } },
+            { upsert: true },
           )
-          .lean()
           .exec(),
       );
-      return row?.mode === mode;
+      const claimed = await model.updateOne(
+        { _id: id, $expr: { $and: [available, { $gt: [expires, '$$NOW'] }] } },
+        { $set: { mode }, $max: { purgeAt: expires } },
+      );
+      return claimed.matchedCount === 1;
     },
-    async canRecover(applicationId: string, now: Date) {
+    async canRecover(applicationId: string) {
       const row = await model.updateOne(
         {
           _id: modeKey(applicationId),
-          $or: [{ recoveryAt: { $exists: false } }, { recoveryAt: { $lte: now } }],
+          $expr: { $lte: [{ $ifNull: ['$recoveryAt', new Date(0)] }, '$$NOW'] },
         },
-        { $set: { recoveryAt: new Date(+now + 1000) } },
+        [{ $set: { recoveryAt: { $add: ['$$NOW', 1000] } } }],
+        { updatePipeline: true },
       );
       return row.modifiedCount === 1;
     },
