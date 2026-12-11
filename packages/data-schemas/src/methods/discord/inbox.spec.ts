@@ -331,6 +331,38 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
     });
   });
 
+  it('delivers a saved direct response to a legacy gateway at the minute limit', async () => {
+    const now = new Date();
+    const item = { ...make(now), applicationId: '6089' };
+    const limits = {
+      maxPendingPerActor: 1,
+      admissionsPerMinute: { application: 1, actor: 1, channel: 1 },
+    };
+    const store = createDiscordInboxStorage(db, routingKey, async () => limits);
+    const { encryptedPayload, ...body } = item;
+    const saved = 'v3:' + 'ee'.repeat(16) + ':dead';
+    await scope(async () => {
+      const first = await store.submit({ ...body, direct: true }, now);
+      if (!first.ok || !first.direct) throw new Error('Expected direct admission');
+      expect(
+        await store.finishDirect(item.applicationId, item.eventId, first.direct, saved),
+      ).toEqual({
+        state: 'direct',
+        reply: saved,
+      });
+      expect(await store.submit(item, now, true)).toMatchObject({ ok: true });
+      const effects = createDiscordEffectStorage(db);
+      const claim = await effects.claim(item.applicationId);
+      expect(claim).toMatchObject({ stage: 'reply', encryptedPayload, encryptedReply: saved });
+      expect(await effects.finish(claim!)).toBe(true);
+      expect(await effects.claim(item.applicationId)).toBeNull();
+      expect(await store.submit({ ...item, eventId: '24' }, now)).toEqual({
+        ok: false,
+        code: 'rate_limited',
+      });
+    });
+  });
+
   it('reclaims a terminal reservation left by a crashed worker before admitting new work', async () => {
     const now = new Date();
     const item = { ...make(now), applicationId: '6074' };
