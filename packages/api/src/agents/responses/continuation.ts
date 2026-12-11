@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { formatAgentMessages } from '@librechat/agents';
 import { ContentTypes, EModelEndpoint } from 'librechat-data-provider';
+import { formatAgentMessages, inspectProviderSourceMessageIds } from '@librechat/agents';
 import type { ResponseOwner } from '@librechat/data-schemas';
 import type { Request, RequestHandler } from 'express';
 import type { StoredForegroundResponseDependencies } from './stored';
 import type { ServerRequest } from '~/types/http';
 import type { InternalMessage } from './service';
 import { validateResponseRequest, sendResponsesErrorResponse } from './service';
+import { formattedResponseItems, submittedResponseItem } from './replayItem';
 import { getBackgroundResponseWorkerAdmission } from './worker';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { storedClientToolCalls } from './stored';
@@ -52,7 +53,15 @@ export function formatResponseMessages(
   const rounds = payload.some((message) => message.clientToolOrigin)
     ? joinClientToolRounds(payload)
     : payload;
+  const itemSources = new Map<string, string>();
   const history = rounds.map((message) => {
+    const itemId = message[submittedResponseItem];
+    if (preserveTextContent && itemId) {
+      // Give the formatter a request-local provenance ID. Public IDs never become storage IDs.
+      const source = randomUUID();
+      itemSources.set(source, itemId);
+      message = { ...message, messageId: source };
+    }
     if (message.role !== 'assistant' || !Array.isArray(message.content)) return message;
     const ids = message.clientToolOrigin && new Set(message.clientToolOrigin.callIds);
     let content: typeof message.content | undefined;
@@ -78,7 +87,8 @@ export function formatResponseMessages(
     preserveReasoningContent || preserveTextContent
       ? { preserveReasoningContent, preserveTextContent }
       : undefined;
-  if (aliases.size === 0) return formatAgentMessages(rounds, {}, tools, undefined, options);
+  if (!aliases.size && !itemSources.size)
+    return formatAgentMessages(rounds, {}, tools, undefined, options);
   const formatted = formatAgentMessages(
     history,
     {},
@@ -87,6 +97,13 @@ export function formatResponseMessages(
     options,
   );
   for (const message of formatted.messages) {
+    if (itemSources.size && message.getType() === 'ai') {
+      const sources = inspectProviderSourceMessageIds(message);
+      if (sources.status === 'valid' && sources.sourceMessageIds.length === 1) {
+        const itemId = itemSources.get(sources.sourceMessageIds[0]);
+        if (itemId) formattedResponseItems.set(message, itemId);
+      }
+    }
     if ('tool_calls' in message) {
       const items: Array<[string, string]> = [];
       for (const call of message.tool_calls ?? []) {

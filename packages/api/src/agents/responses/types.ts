@@ -208,6 +208,7 @@ export interface UserMessageItemParam {
 
 /** Assistant message input item */
 export interface AssistantMessageItemParam {
+  id?: string;
   type?: 'message';
   role: 'assistant';
   content: string | ModelContent[];

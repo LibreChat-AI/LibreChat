@@ -54,6 +54,7 @@ import {
   type StreamHandlerConfig,
 } from './handlers';
 import { declaredClientToolNames, validateClientTools } from './clientTools';
+import { isResponseItemId, submittedResponseItem } from './replayItem';
 import { extractFileContent } from '~/protection/adapters/submissions';
 import { describeInvalidCodeDecision } from '~/code/decision';
 import { createMcpServerNameResolver } from '../mcpIdentity';
@@ -389,6 +390,7 @@ export interface InternalToolCallPart {
  * message only in first position.
  */
 export type InternalMessage = {
+  [submittedResponseItem]?: string;
   messageId?: string;
   role: 'system' | 'user' | 'assistant';
   content: string | Array<InternalContentPart | InternalToolCallPart>;
@@ -466,7 +468,12 @@ export function convertInputToMessages(
         role = 'user';
       }
 
-      messages.push({ role, content });
+      messages.push({
+        role,
+        content,
+        ...(messageItem.role === 'assistant' &&
+          isResponseItemId(messageItem.id) && { [submittedResponseItem]: messageItem.id }),
+      });
     }
 
     /**
