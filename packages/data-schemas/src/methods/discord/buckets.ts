@@ -187,7 +187,14 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
       );
       if ((await model.updateOne(available, increment)).matchedCount) return true;
       return Boolean(
-        await model.findOne({ _id: bucket.id, [member]: { $exists: true } }, { _id: 1 }),
+        await model
+          .exists({
+            _id: bucket.id,
+            $expr: {
+              $and: [{ $gt: ['$' + member, '$$NOW'] }, { $gt: [bucket.deadline, '$$NOW'] }],
+            },
+          })
+          .read('primary'),
       );
     },
     async release(ids: string[], attempt: string): Promise<void> {
