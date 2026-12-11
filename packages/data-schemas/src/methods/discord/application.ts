@@ -456,10 +456,11 @@ export function createDiscordApplicationLookup(db: typeof import('mongoose')) {
 /** The edge receives only keys whose application and owner pass the ordinary ingress lookup. */
 export function createDiscordPublicKeys(db: typeof import('mongoose')) {
   const model = createApplicationModel(db);
+  let resumeAfter: string | undefined;
   return (limit: number): Promise<Array<{ id: string; key: string }>> =>
     runAsSystem(async () => {
       const result: Array<{ id: string; key: string }> = [];
-      let cursor: string | undefined;
+      let cursor = resumeAfter;
       let remaining = Math.max(256, limit * 2);
       while (remaining > 0) {
         const size = Math.min(256, remaining);
@@ -475,7 +476,10 @@ export function createDiscordPublicKeys(db: typeof import('mongoose')) {
           .limit(size)
           .read('primary')
           .lean();
-        if (!rows.length) return result;
+        if (!rows.length) {
+          resumeAfter = undefined;
+          return result;
+        }
         const owners = await activeDiscordOwners(db, rows);
         for (const row of rows) {
           if (
@@ -485,13 +489,22 @@ export function createDiscordPublicKeys(db: typeof import('mongoose')) {
             owners.get(row.createdBy) === (row.tenantId || undefined)
           ) {
             result.push({ id: row._id, key: row.publicKey });
-            if (result.length === limit) return result;
+            if (result.length === limit) {
+              resumeAfter =
+                rows.length === size || row !== rows[rows.length - 1] ? row._id : undefined;
+              return result;
+            }
           }
         }
-        if (rows.length < size) return result;
+        if (rows.length < size) {
+          resumeAfter = undefined;
+          return result;
+        }
         cursor = rows[rows.length - 1]._id;
         remaining -= rows.length;
       }
+      // Continue after ineligible owners on the next bounded refresh. Unknown keys relay to core.
+      resumeAfter = cursor;
       return result;
     });
 }

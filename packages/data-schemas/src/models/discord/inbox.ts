@@ -16,6 +16,7 @@ export interface DiscordOccurrence {
   actorSlot?: number;
   channelSlot?: number;
   reservation?: {
+    replay?: true;
     attempt: string;
     pending: string[];
     rates: string[];
@@ -65,6 +66,7 @@ export function createDiscordInboxModel(db: typeof import('mongoose')): Model<Di
       reservation: {
         type: new Schema(
           {
+            replay: Boolean,
             attempt: { type: String, required: true },
             pending: [String],
             rates: [String],

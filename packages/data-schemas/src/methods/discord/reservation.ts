@@ -8,6 +8,7 @@ import { readServerTime } from './clock';
 type Input = Omit<DiscordOccurrence, 'state' | 'createdAt'> & {
   actorKey: string;
   channelKey: string;
+  replay?: string;
 };
 type Result = 'accepted' | 'capacity' | 'rate_limited' | 'busy';
 type Scope = { tenantId: string | null; applicationId: string };
@@ -96,7 +97,9 @@ export function createDiscordReservations(
           return;
         }
         const staging = row.state === 'admitting';
-        const next = staging ? 'refused' : 'expired';
+        const restore = staging && row.reservation.replay === true;
+        let next: Row['state'] = 'expired';
+        if (staging) next = restore ? 'completed' : 'refused';
         const changed = await model.updateOne(
           {
             ...scope,
@@ -109,7 +112,7 @@ export function createDiscordReservations(
             $set: { state: next },
             $unset: {
               encryptedPayload: '',
-              encryptedReply: '',
+              ...(!restore && { encryptedReply: '' }),
               actorKey: '',
               channelKey: '',
               leaseId: '',
@@ -126,10 +129,7 @@ export function createDiscordReservations(
     recover,
     release,
     async admit(
-      row: Omit<DiscordOccurrence, 'state' | 'createdAt'> & {
-        actorKey: string;
-        channelKey: string;
-      },
+      row: Input,
       policy: Policy,
       perMinute: NonNullable<Policy['admissionsPerMinute']>,
       now: Date,
@@ -155,13 +155,16 @@ export function createDiscordReservations(
         expires: row.expiresAt,
         deadline,
       }));
-      const rates = Array.from(ordered, ([id, [, limit]]) => ({
-        id: id + '/minute/' + minute,
-        limit,
-        expires: reset,
-        deadline,
-      }));
+      const rates = row.replay
+        ? []
+        : Array.from(ordered, ([id, [, limit]]) => ({
+            id: id + '/minute/' + minute,
+            limit,
+            expires: reset,
+            deadline,
+          }));
       const reservation = {
+        ...(row.replay && { replay: true as const }),
         attempt,
         backend: rateStore.backend,
         pending: pending.map((bucket) => bucket.id),
@@ -174,7 +177,33 @@ export function createDiscordReservations(
         'reservation.attempt': attempt,
         state: 'admitting' as const,
       };
-      await model.create({ ...row, state: 'admitting', reservation });
+      if (row.replay) {
+        const reopened = await model.updateOne(
+          {
+            ...partition,
+            eventId: row.eventId,
+            direct: true,
+            state: 'completed',
+            fingerprint: row.replay,
+            reservation: { $exists: false },
+            $expr: { $gt: ['$expiresAt', '$$NOW'] },
+          },
+          {
+            $set: {
+              state: 'admitting',
+              reservation,
+              encryptedPayload: row.encryptedPayload,
+              actorKey: row.actorKey,
+              channelKey: row.channelKey,
+              ackDeadline: row.ackDeadline,
+              replyReadyAt: row.replyReadyAt,
+            },
+          },
+        );
+        if (!reopened.matchedCount) return 'busy';
+      } else {
+        await model.create({ ...row, state: 'admitting', reservation });
+      }
       let repair: Promise<boolean> | undefined;
       const take = async (group: DiscordQuota[], store: DiscordBucketStore) => {
         // Acquire common scopes in the same order so contenders cannot split the last permits.
@@ -204,13 +233,18 @@ export function createDiscordReservations(
         return true;
       };
       const refuse = async () => {
+        const state = row.replay ? 'completed' : 'refused';
         await model.updateOne(owner, {
-          $set: { state: 'refused' },
-          $unset: { encryptedPayload: '' },
+          $set: { state },
+          $unset: {
+            encryptedPayload: '',
+            actorKey: '',
+            channelKey: '',
+            ackDeadline: '',
+            replyReadyAt: '',
+          },
         });
-        // Recovery can win the state transition while an earlier network write is in flight.
-        // Releasing this attempt again is idempotent and only touches its own memberships.
-        await release({ ...row, state: 'refused', reservation });
+        await release({ ...row, state, reservation });
       };
       let result: 'accepted' | 'capacity' | 'rate_limited' = 'accepted';
       try {
@@ -255,7 +289,9 @@ export function createDiscordReservations(
           'reservation.deadline': { $gt: at },
           'reservation.chargedAt': { $lt: deadline },
         },
-        { $set: { state: row.direct ? 'direct' : 'queued' } },
+        row.replay
+          ? { $set: { state: 'reply' }, $unset: { direct: '' } }
+          : { $set: { state: row.direct ? 'direct' : 'queued' } },
       );
       if (accepted.matchedCount) {
         const published = await readServerTime(db);

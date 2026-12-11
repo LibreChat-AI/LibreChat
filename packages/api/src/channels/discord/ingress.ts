@@ -177,31 +177,39 @@ export function createDiscordIngressRuntime(deps: {
             }),
             discordInboxScope(security.tenantId, event.applicationId, event.eventId),
           );
-        const result = await inbox.submit(
-          {
-            applicationId: event.applicationId,
-            guildId: event.guildId,
-            actorId: event.actorId,
-            channelId: event.channelId,
-            eventId: event.eventId,
-            bodyHash,
-            confirmation: event.command === 'confirm' || event.command === 'ask',
-            awaitFlush: !fast,
-            publicReply: Boolean(sender && event.ask?.public),
-            expiresAt,
-            ...(fast
-              ? { direct: true as const }
-              : {
-                  encryptedPayload: seal(),
-                }),
-          },
-          now,
-        );
+        const submission = {
+          applicationId: event.applicationId,
+          guildId: event.guildId,
+          actorId: event.actorId,
+          channelId: event.channelId,
+          eventId: event.eventId,
+          bodyHash,
+          confirmation: event.command === 'confirm' || event.command === 'ask',
+          awaitFlush: !fast,
+          publicReply: Boolean(sender && event.ask?.public),
+          expiresAt,
+          ...(fast
+            ? { direct: true as const }
+            : {
+                encryptedPayload: seal(),
+              }),
+        };
+        const result = await inbox.submit(submission, now, !direct);
         if (result.ok) {
           if (result.direct) {
             const aad = discordInboxScope(security.tenantId, event.applicationId, event.eventId);
             const replay = async (value: string) => {
-              if (!direct) return 'duplicate' as const;
+              if (!direct) {
+                const restored = await inbox!.submit(
+                  { ...submission, direct: undefined, awaitFlush: true, encryptedPayload: seal() },
+                  now,
+                  true,
+                );
+                if (restored.ok)
+                  return restored.direct ? ('unavailable' as const) : ('duplicate' as const);
+                if (restored.code === 'capacity') return 'capacity' as const;
+                return 'unavailable' as const;
+              }
               const saved = await deps.keys.open('inbox', value, aad);
               return {
                 state: 'direct' as const,
