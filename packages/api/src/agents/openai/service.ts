@@ -24,6 +24,7 @@ import { validateChatIncludes } from './results';
  * });
  * ```
  */
+import { MAX_STORED_CHAT_INPUTS } from './limits';
 import { nanoid } from 'nanoid';
 import { ErrorTypes, AgentCapabilities, EModelEndpoint } from 'librechat-data-provider';
 import type {
@@ -620,6 +621,16 @@ export function validateRequest(body: unknown): ChatCompletionValidationResult {
     return { valid: false, error: 'messages array cannot be empty' };
   }
 
+  if (request.store !== undefined && typeof request.store !== 'boolean')
+    return { valid: false, error: 'store must be a boolean' };
+
+  if (request.store === true && request.messages.length > MAX_STORED_CHAT_INPUTS) {
+    return {
+      valid: false,
+      error: `store:true supports at most ${MAX_STORED_CHAT_INPUTS} input messages`,
+    };
+  }
+
   // Validate each message has role and content
   for (let i = 0; i < request.messages.length; i++) {
     const msg = request.messages[i] as Record<string, unknown>;
@@ -810,6 +821,16 @@ export async function createAgentChatCompletion(
   }
 
   const request = validation.request;
+  if (request.store === true) {
+    sendErrorResponse(
+      res,
+      501,
+      'This host does not provide durable Chat storage.',
+      'server_error',
+      'chat_storage_unavailable',
+    );
+    return;
+  }
   const agentId = request.model;
   const requestedStreaming = request.stream === true;
   const filters = deps.appConfig?.filters;

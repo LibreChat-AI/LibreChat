@@ -36,6 +36,7 @@ import type {
 } from '~/types';
 import type { SchemaWithMeiliMethods } from '~/models/plugins/mongoMeili';
 import type { FixedScheduleWrites } from './fixedSchedule';
+import type { ChatPublication } from './chatPublication';
 import type { MessageMethods } from './message';
 import {
   MAX_EXCLUDED_FILES,
@@ -68,6 +69,7 @@ import { isAgentFadingTier, isAgentFadingTierEntries } from '~/utils/fading';
 import { isCompactionSemanticIndexProjection } from '~/types/compaction';
 import { withoutMeiliIndexing } from '~/models/plugins/mongoMeili';
 import { prepareSubagentContentDeletion } from './subagentContent';
+import { createChatPublicationMethods } from './chatPublication';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { holdFiles, holdRows, holdScope } from './fileHolds';
 import { createConversationRetention } from './retention';
@@ -410,11 +412,13 @@ type SaveConversationContext = {
 };
 
 type ConversationProjection = {
+  /** Require this native message reference before returning the conversation. */
+  requiredMessageRef?: string;
   /** Omit message references from the MongoDB result, not from the stored conversation. */
   omitMessages?: boolean;
 };
 
-export interface ConversationMethods {
+export interface ConversationMethods extends ReturnType<typeof createChatPublicationMethods> {
   getConvoFiles(conversationId: string): Promise<string[]>;
   searchConversation(
     conversationId: string,
@@ -437,6 +441,7 @@ export interface ConversationMethods {
        *  every save without this option still rebuilds the array from the database. */
       /** Casts plain string ids, so callers outside this package need not name the id type. */
       appendMessageIds?: Array<Types.ObjectId | string>;
+      chatPublication?: ChatPublication;
       /** Advance the reply version and clear the catch-up after persisting an assistant reply. */
       stampReply?: boolean;
       /** Durable messageId paired atomically with a reply stamp. */
@@ -978,7 +983,11 @@ export function createConversationMethods(
     try {
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
       return await Conversation.findOne(
-        { user, conversationId },
+        {
+          user,
+          conversationId,
+          ...(options?.requiredMessageRef && { messages: options.requiredMessageRef }),
+        },
         options?.omitMessages ? { messages: 0 } : undefined,
       )
         .select('+sessionStarted')
@@ -2632,6 +2641,7 @@ export function createConversationMethods(
 
       const appendMessageIds = metadata?.appendMessageIds;
       const update: Record<string, unknown> = { ...convo, user: userId };
+      delete update.chatWriteReservations;
       delete update.generationWriteEpoch;
       delete update.isTemporary;
       delete update.expiredAt;
@@ -2975,6 +2985,45 @@ export function createConversationMethods(
               timestamps: { createdAt: false, updatedAt: timestampOptions.timestamps !== false },
             }),
           }) as unknown as Promise<ConversationUpdateResult>;
+        const chat = metadata?.chatPublication;
+        if (chat) {
+          if (target && target !== chat.target)
+            throw new Error('Conflicting Chat write destination');
+          const owned = { _id: chat.target, chatWriteReservations: chat.token };
+          const removeTicket = { chatWriteReservations: chat.token };
+          if (!chat.fresh)
+            return write({ ...filter, ...owned }, { ...operation, $pull: removeTicket }, false);
+          if (target || replacingConversationId)
+            throw new Error('Conflicting Chat write destination');
+          const { $setOnInsert, $set, ...rest } = operation;
+          const unsets = rest.$unset;
+          return write(
+            {
+              ...owned,
+              conversationId: 'chat-reservation:' + chat.token,
+              user: { $exists: false },
+            },
+            {
+              ...rest,
+              $pull: removeTicket,
+              $set: {
+                createdAt: new Date(),
+                ...(!(unsets && typeof unsets === 'object' && 'expiredAt' in unsets) && {
+                  expiredAt: null,
+                }),
+                ...($setOnInsert as object),
+                ...($set as object),
+                conversationId,
+              },
+            },
+            false,
+            true,
+          ).then((result) => {
+            if (result.value)
+              result.lastErrorObject = { ...result.lastErrorObject, updatedExisting: false };
+            return result;
+          });
+        }
         if (!target) return write(filter, operation, upsert);
         const stored = { ...filter, conversationId, user: userId };
         // A row this generation already stored is no longer a placeholder.
@@ -5340,6 +5389,7 @@ export function createConversationMethods(
     bulkSaveConvos,
     getConvosByCursor,
     getConvosQueried,
+    ...createChatPublicationMethods(mongoose),
     getConvo,
     getSessionStartState,
     getConvoTitleState,

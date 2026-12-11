@@ -15,6 +15,7 @@ type Projection = {
 
 type Options = {
   signal?: AbortSignal;
+  retain?: boolean;
   emit?: (delta: ChatCompletionChunkChoice['delta']) => void;
   maxCalls?: number;
   maxBytes?: number;
@@ -41,6 +42,7 @@ export interface ServerToolResults {
 export function createServerToolResults({
   signal,
   emit,
+  retain = !emit,
   maxCalls = MAX_RESULTS,
   maxBytes = MAX_BYTES,
 }: Options = {}): ServerToolResults {
@@ -170,7 +172,7 @@ export function createServerToolResults({
       output: call.output,
     };
     if (emit) emit({ tool_results: [{ index: index++, ...result }] });
-    else results.push(result);
+    if (retain) results.push(result);
   };
   return {
     get incomplete(): boolean {
