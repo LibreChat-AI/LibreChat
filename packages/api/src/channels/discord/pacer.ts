@@ -249,7 +249,7 @@ export function createDiscordPacer(deps: {
         const [local, resource] = floors;
         const previous = alias !== scope.alias ? floors[2] : undefined;
         const previousShared = alias !== scope.alias ? floors[3] : undefined;
-        const commonUntil = hinted ? (floors.at(-1)?.pausedUntil ?? 0) : 0;
+        const commonUntil = hinted ? (floors[floors.length - 1]?.pausedUntil ?? 0) : 0;
         const until = Math.max(
           all?.pausedUntil ?? 0,
           local?.pausedUntil ?? 0,
@@ -385,15 +385,16 @@ export function createDiscordPacer(deps: {
         const reset = seconds(headers.get('x-ratelimit-reset-after'));
         const remainingHeader = headers.get('x-ratelimit-remaining');
         const remaining = remainingHeader === null ? undefined : Number(remainingHeader);
-        let pause = remaining === 0 ? reset : 0;
-        if (limited) {
-          pause =
-            Math.max(
+        const routePause = remaining === 0 ? reset : 0;
+        const retry = limited
+          ? Math.max(
               seconds(headers.get('retry-after')),
               Math.ceil((details.retry_after ?? 0) * 1000),
-              reset,
-            ) || 1000;
-        }
+            ) ||
+            reset ||
+            1000
+          : 0;
+        const pause = Math.max(routePause, retry);
         // Confirming the same bucket also fences an older response that arrives after its lease.
         if (learned || (pause && alias !== scope.alias)) {
           await change(
@@ -405,7 +406,7 @@ export function createDiscordPacer(deps: {
             mappingSnapshot,
           );
         }
-        if (learned && learned !== hintSnapshot?.bucket) {
+        if (learned) {
           await change(
             rates,
             hint,
@@ -416,18 +417,23 @@ export function createDiscordPacer(deps: {
           );
         }
         if (pause) {
-          const scoped = limited && raw === 'shared' ? shared : bucket;
-          const ids = whole ? [global] : [...new Set([scoped(alias), scoped(scope.alias)])];
+          const floors = new Map<string, number>();
+          const record = (key: string, ms: number) => {
+            if (ms > 0) floors.set(key, Math.max(floors.get(key) ?? 0, ms));
+          };
+          for (const id of new Set([alias, scope.alias])) {
+            record(bucket(id), routePause);
+            if (!whole) record(raw === 'shared' ? shared(id) : bucket(id), retry);
+          }
+          if (whole) record(global, retry);
           await Promise.all(
-            ids.map((id) =>
+            [...floors].map(([key, ms]) =>
               change(
                 rates,
-                id,
-                (row) => ({
-                  ...row,
-                  pausedUntil: Math.max(row.pausedUntil ?? 0, now + pause),
-                }),
-                Math.max(retention, pause + 1000),
+                key,
+                (row) => ({ ...row, pausedUntil: Math.max(row.pausedUntil ?? 0, now + ms) }),
+                // Mongo's update preserves the later of the existing expiry and this interval.
+                Math.max(retention, ms + 1000),
               ),
             ),
           );
