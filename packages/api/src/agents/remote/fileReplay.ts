@@ -207,6 +207,7 @@ export async function prepareStoredResponseFileTurn<T extends Row, H extends Row
   const resolved = await resolveRemoteInputFiles('responses', combined, {
     ...host,
     documentDigests: digests,
+    replayedParts: priorFiles.length ? new Set(priorFiles) : undefined,
   });
   const current = resolved
     ? convertInputToMessages(input, 2, resolved).map((m, i) => ({

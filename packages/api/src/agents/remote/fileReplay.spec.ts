@@ -125,6 +125,44 @@ it('stores only a sealed source on its canonical row and restores ordered inline
   expect(network).toHaveBeenCalledTimes(2);
   expect(follow.messages[0]).not.toHaveProperty('responseFileReplay');
 });
+it('applies the count allowance to current occurrences and byte limits to the full context', async () => {
+  const { history, turn } = await saved([{ role: 'user', content: [fileId] }]);
+  const req = {
+    config: { fileConfig: { endpoints: { anthropic: { fileLimit: 1, totalSizeLimit: 1 } } } },
+  } as unknown as ServerRequest;
+  const limited = { ...host, req };
+  const next = await run([{ role: 'user', content: [{ ...fileId }] }], history, limited, false);
+  expect(next.previousMessages[0].content).toEqual(turn.submitted[0].content);
+  expect(next.submitted[0].content).toEqual(turn.submitted[0].content);
+
+  getFiles.mockClear();
+  stream.mockClear();
+  await expect(
+    run([{ role: 'user', content: [{ ...fileId }, { ...fileId }] }], history, limited),
+  ).rejects.toMatchObject({ limitType: 'count', observed: 2 });
+  expect(getFiles).not.toHaveBeenCalled();
+  expect(stream).not.toHaveBeenCalled();
+
+  getFiles.mockResolvedValue([{ ...uploaded, bytes: 600_000 }]);
+  await expect(
+    run([{ role: 'user', content: [{ ...fileId }] }], history, limited),
+  ).rejects.toMatchObject({
+    limitType: 'bytes',
+    observed: 1_200_000,
+  });
+  expect(stream).not.toHaveBeenCalled();
+});
+
+it('replays multiple prior files under a lower current count ceiling', async () => {
+  const { history, turn } = await saved([
+    { role: 'user', content: [{ ...inline }, { ...inline }] },
+  ]);
+  const req = {
+    config: { fileConfig: { endpoints: { anthropic: { fileLimit: 1 } } } },
+  } as unknown as ServerRequest;
+  const next = await run('again', history, { ...host, req });
+  expect(next.previousMessages[0].content).toEqual(turn.submitted[0].content);
+});
 it('restores documents in caller tool outputs at their original positions', async () => {
   const { turn, history } = await saved([
     { type: 'function_call', call_id: 'call', name: 'read', arguments: '{}' },
