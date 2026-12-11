@@ -310,7 +310,9 @@ export async function pacing(uri, socket) {
       }
       assert.equal(await call(1, credential, target, '731', AbortSignal.timeout(2000)), 429);
       assert.equal(healthyCalls, before);
-      await delay(Math.max(0, 378 - (performance.now() - since)));
+      // Discord starts its reset when it responds. Each pacer applies the complete
+      // duration after receiving that response and committing its shared floor.
+      await delay(378);
       assert.equal(await call(1, credential, target, '731', AbortSignal.timeout(2000)), 200);
       resetMs[scope] = Math.round(performance.now() - since);
       assert.ok(resetMs[scope] >= 376);
