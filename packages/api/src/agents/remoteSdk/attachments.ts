@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { FileSources } from 'librechat-data-provider';
 import { Readable, addAbortSignal } from 'node:stream';
 import { HostFileAdmission, HostFileServiceError, createHostFileService } from '@librechat/agents';
-import type { TAgentsEndpoint, TFile } from 'librechat-data-provider';
+import type { Agent, TAgentsEndpoint, TFile } from 'librechat-data-provider';
 import type { HostFileDescriptor } from '@librechat/agents';
 import type { RunArtifactDescriptor } from '~/files/code/publication';
 import type { TFilterFilesByAgentAccess } from '~/agents/resources';
@@ -362,4 +362,46 @@ export function createChatSdkFileSession({
   ...inputs
 }: Inputs & { host?: SdkFileHost }): SdkFileSession | undefined {
   return host?.createSession(inputs);
+}
+
+/** The stored files one API turn lends to its SDK worker. */
+export interface RemoteSdkFileTurn {
+  session: SdkFileSession;
+  /** Offers the worker the documents admitted for this turn, which are re-read as its owner's. */
+  selectFiles(ids: string[]): Promise<void>;
+}
+
+/** Bind only storage-backed documents admitted for this caller. Inline bytes and external
+ * URLs have no native storage authority and cannot become worker-readable references. */
+export function createRemoteSdkFileTurn({
+  agent,
+  host,
+  ...inputs
+}: Omit<Inputs, 'getInputs'> & {
+  agent: Pick<Agent, 'sdk_runtime'>;
+  host?: SdkFileHost;
+}): RemoteSdkFileTurn | undefined {
+  const { user, config } = inputs.req;
+  const binding = agent.sdk_runtime;
+  const registry = config?.endpoints?.agents?.sdkRuntimes;
+  if (!host || !binding || !registry || !Object.prototype.hasOwnProperty.call(registry, binding.id))
+    return;
+  const registration = registry[binding.id];
+  if (!('remote' in registration) || !registration.remote.hostFiles) return;
+  if (!user) throw new HostFileServiceError('forbidden');
+  let selected: TFile[] = [];
+  return {
+    session: host.createSession({ ...inputs, getInputs: () => selected }),
+    async selectFiles(ids) {
+      const files = await inputs.loadFiles(ids);
+      const available = new Map(
+        files.filter((file) => String(file.user) === user.id).map((file) => [file.file_id, file]),
+      );
+      selected = ids.map((id) => {
+        const file = available.get(id);
+        if (!file) throw new HostFileServiceError('forbidden');
+        return file;
+      });
+    },
+  };
 }
