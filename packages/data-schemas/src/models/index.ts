@@ -6,6 +6,7 @@ import {
 import { createAgentQueuedTurnModel, createAgentQueuedTurnSequenceModel } from './queuedTurn';
 import { createChannelRunModel, createChannelLaneModel } from './channelRun';
 import { createAgentTriggerLaneSequenceModel } from './triggerLaneSequence';
+import { createListingModel, createListingVersionModel } from './listing';
 import { createScheduleModel, createScheduleRunModel } from './schedule';
 import { getTenantIndexMigrationHint } from '~/migrations/tenantIndexes';
 import { createSkillSyncCredentialModel } from './skillSyncCredential';
@@ -114,6 +115,8 @@ export function createModels(mongoose: typeof import('mongoose')): {
   SkillUploadIntent: ReturnType<typeof createSkillUploadIntentModel>;
   SkillSyncCredential: ReturnType<typeof createSkillSyncCredentialModel>;
   SkillSyncStatus: ReturnType<typeof createSkillSyncStatusModel>;
+  Listing: ReturnType<typeof createListingModel>;
+  ListingVersion: ReturnType<typeof createListingVersionModel>;
   ConversationTag: ReturnType<typeof createConversationTagModel>;
   SharedLink: ReturnType<typeof createSharedLinkModel>;
   ToolCall: ReturnType<typeof createToolCallModel>;
@@ -184,6 +187,8 @@ export function createModels(mongoose: typeof import('mongoose')): {
     SkillUploadIntent: createSkillUploadIntentModel(mongoose),
     SkillSyncCredential: createSkillSyncCredentialModel(mongoose),
     SkillSyncStatus: createSkillSyncStatusModel(mongoose),
+    Listing: createListingModel(mongoose),
+    ListingVersion: createListingVersionModel(mongoose),
     ConversationTag: createConversationTagModel(mongoose),
     SharedLink: createSharedLinkModel(mongoose),
     ToolCall: createToolCallModel(mongoose),

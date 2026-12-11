@@ -1,5 +1,6 @@
-import { ResourceType } from 'librechat-data-provider';
+import { ResourceType, getMarketplaceConfig } from 'librechat-data-provider';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
+import type { TMarketplaceConfigInput } from 'librechat-data-provider';
 
 /** Finds a resource's ACL id from the id a route names it by, for types that differ. */
 export type ResourceIdResolver = (id: string) => Promise<unknown>;
@@ -22,6 +23,7 @@ const PERMISSION_ROUTE_TYPES: ReadonlySet<ResourceType> = new Set([
   ResourceType.CODE_ENVIRONMENT,
   ResourceType.EVENT_CONNECTION,
   ResourceType.SHARED_LINK,
+  ResourceType.LISTING,
 ]);
 
 /**
@@ -50,5 +52,55 @@ export function createResourcePermissionAccess(deps: {
       resourceIdParam: 'resourceId',
       ...(idResolver && { idResolver }),
     })(req, res, next);
+  };
+}
+
+/** One grant update's post-write work, see `createPermissionUpdateHook`. */
+export interface PermissionUpdateStep {
+  /** The `afterWrite` to hand to the grant update; it runs while the resource lease is held. */
+  wrap: (afterWrite?: () => Promise<void>) => (() => Promise<void>) | undefined;
+  /**
+   * Call after the update returns. `afterWrite` failures are only logged by the update, so a
+   * recompute that failed there is retried here, and a second failure throws: the request then
+   * fails instead of answering 200 over a stale visibility. The retry needs no lease because the
+   * recompute itself only lands on the revision it read (`syncListingVisibility`).
+   */
+  settle: () => Promise<void>;
+}
+
+/**
+ * Post-write work of the permission routes. A listing's `visibility` is derived from its ACL rows,
+ * so it is recomputed inside the update's `afterWrite` step, which runs while the resource lease is
+ * held: concurrent updates of one listing are serialized and each recompute reads the rows its own
+ * write left. Other types keep `afterWrite` as it is and have nothing to settle.
+ */
+export function createPermissionUpdateHook(deps: {
+  syncListingVisibility: (id: string, attempts?: number) => Promise<unknown>;
+}): (
+  resourceType: string,
+  resourceId: string,
+  marketplace?: TMarketplaceConfigInput,
+) => PermissionUpdateStep {
+  return (resourceType, resourceId, marketplace) => {
+    if (resourceType !== ResourceType.LISTING) {
+      return { wrap: (afterWrite) => afterWrite, settle: async () => undefined };
+    }
+    const attempts = getMarketplaceConfig(marketplace).visibilitySyncAttempts;
+    let synced = false;
+    return {
+      wrap: (afterWrite) => async () => {
+        try {
+          await afterWrite?.();
+        } finally {
+          await deps.syncListingVisibility(resourceId, attempts);
+          synced = true;
+        }
+      },
+      settle: async () => {
+        if (!synced) {
+          await deps.syncListingVisibility(resourceId, attempts);
+        }
+      },
+    };
   };
 }

@@ -1,0 +1,72 @@
+import { Schema } from 'mongoose';
+import { LISTING_KINDS, LISTING_REVIEW_STATES } from 'librechat-data-provider';
+import type { IListingVersionDocument } from '~/types/marketplace';
+
+/** One immutable cut of a listing. Only the review fields change, and only while `pending`. */
+const listingVersionSchema: Schema<IListingVersionDocument> = new Schema<IListingVersionDocument>(
+  {
+    listingId: { type: Schema.Types.ObjectId, ref: 'Listing', required: true },
+    version: { type: Number, required: true, min: 1 },
+    kind: { type: String, enum: LISTING_KINDS, required: true },
+    payload: { type: Schema.Types.Mixed, required: true },
+    files: {
+      type: [
+        new Schema(
+          {
+            path: { type: String, required: true },
+            size: { type: Number, required: true, min: 0 },
+            sha256: { type: String, required: true },
+            storageKey: { type: String, required: true },
+          },
+          { _id: false },
+        ),
+      ],
+      default: undefined,
+    },
+    payloadHash: { type: String, required: true },
+    requires: {
+      type: [
+        new Schema(
+          {
+            listingId: { type: Schema.Types.ObjectId, ref: 'Listing', required: true },
+            minVersion: { type: Number, required: true, min: 1 },
+          },
+          { _id: false },
+        ),
+      ],
+      default: [],
+    },
+    capabilities: { type: [String], default: [] },
+    approvedTools: { type: [String], default: undefined },
+    changelog: { type: String, maxlength: 4000 },
+    review: {
+      state: { type: String, enum: LISTING_REVIEW_STATES, default: 'pending', required: true },
+      reviewerId: { type: Schema.Types.ObjectId, ref: 'User' },
+      at: { type: Date },
+      notes: { type: String, maxlength: 4000 },
+      selfApproved: { type: Boolean, default: false },
+    },
+    scan: {
+      blocked: { type: Boolean, default: false },
+      warnings: {
+        type: [
+          new Schema(
+            { path: { type: String, required: true }, rule: { type: String, required: true } },
+            { _id: false },
+          ),
+        ],
+        default: [],
+      },
+      acknowledgedAt: { type: Date },
+      scannerVersion: { type: Number, default: 1 },
+    },
+    tenantId: { type: String, index: true },
+  },
+  { timestamps: true },
+);
+
+listingVersionSchema.index({ tenantId: 1, listingId: 1, version: 1 }, { unique: true });
+/** The moderation queue, oldest first. */
+listingVersionSchema.index({ tenantId: 1, 'review.state': 1, createdAt: 1 });
+
+export default listingVersionSchema;

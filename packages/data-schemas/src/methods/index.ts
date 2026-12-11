@@ -253,6 +253,7 @@ import {
   type AgentEventItemDelivery,
 } from './triggerDelivery';
 import { createSkillSyncMethods, type SkillSyncMethods } from './skillSync';
+import { createListingMethods, type ListingMethods } from './listing';
 import { createSkillLifecycleMethods, type SkillLifecycleMethods } from './skillLifecycle';
 import type {
   SkillSyncStatusInput,
@@ -396,6 +397,7 @@ export type AllMethods = {
   SkillMethods &
   SkillSyncMethods &
   SkillLifecycleMethods &
+  ListingMethods &
   AgentTriggerDeliveryMethods &
   AgentQueuedTurnMethods &
   ScheduleMethods &
@@ -673,6 +675,7 @@ export function createMethods(
     ...skillMethods,
     ...createSkillSyncMethods(mongoose),
     ...createSkillLifecycleMethods(mongoose),
+    ...createListingMethods(mongoose),
     ...agentTriggerDeliveryMethods,
     ...agentQueuedTurnMethods,
     ...createScheduleMethods(mongoose),
@@ -693,6 +696,8 @@ export function createMethods(
 }
 
 export { ChatProjectError } from './chatProject';
+export { deriveListingVisibility } from './listing';
+export type { ListingShareView } from './listing';
 export type { ChatProjectErrorCode } from './chatProject';
 export {
   InvalidAvailableProjectFilesCursorError,

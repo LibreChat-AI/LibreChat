@@ -16,10 +16,14 @@ import { createSharePolicyMiddleware } from './share';
 type ShareTestRequest = ServerRequest & {
   params: {
     resourceType?: string;
+    resourceId?: string;
   };
   body: ServerRequest['body'] & {
     public?: boolean;
     updated?: Array<{
+      type?: string;
+    }>;
+    removed?: Array<{
       type?: string;
     }>;
   };
@@ -423,5 +427,107 @@ describe('createSharePolicyMiddleware', () => {
       error: 'Internal Server Error',
       message: 'Failed to check sharing permissions',
     });
+  });
+});
+
+describe('listing share policy', () => {
+  const listingId = '64b7f0c2a1b2c3d4e5f60718';
+  let getRoleByName: jest.MockedFunction<SharePolicyDeps['getRoleByName']>;
+  let hasCapability: jest.MockedFunction<SharePolicyDeps['hasCapability']>;
+  let getListing: jest.MockedFunction<NonNullable<SharePolicyDeps['getListing']>>;
+  let next: jest.MockedFunction<NextFunction>;
+
+  const listingRequest = (body: ShareTestRequest['body']): ShareTestRequest =>
+    createRequest({
+      params: { resourceType: ResourceType.LISTING, resourceId: listingId },
+      body,
+    } as Partial<ShareTestRequest>);
+
+  beforeEach(() => {
+    getRoleByName = jest.fn().mockResolvedValue(
+      createRole({
+        [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: true, [Permissions.PUBLISH]: true },
+        [PermissionTypes.PROMPTS]: { [Permissions.SHARE]: true, [Permissions.SHARE_PUBLIC]: false },
+        [PermissionTypes.SKILLS]: { [Permissions.SHARE]: false, [Permissions.SHARE_PUBLIC]: true },
+      }),
+    );
+    hasCapability = jest.fn().mockResolvedValue(false);
+    getListing = jest.fn().mockResolvedValue({ kind: 'prompt', state: 'published' });
+    next = jest.fn();
+  });
+
+  it('refuses a grant on a listing that is not published, but lets grants be revoked', async () => {
+    getListing.mockResolvedValue({ kind: 'prompt', state: 'unlisted' });
+    const { checkShareAccess } = createSharePolicyMiddleware({
+      getRoleByName,
+      hasCapability,
+      getListing,
+    });
+    const res = createResponse();
+    await checkShareAccess(
+      listingRequest({ updated: [{ type: PrincipalType.GROUP }], removed: [] }),
+      res,
+      next,
+    );
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(next).not.toHaveBeenCalled();
+
+    const stringPublic = createResponse();
+    await checkShareAccess(
+      listingRequest({ public: 'true' as unknown as boolean, updated: [] }),
+      stringPublic,
+      next,
+    );
+    expect(stringPublic.status).toHaveBeenCalledWith(409);
+
+    await checkShareAccess(
+      listingRequest({ updated: [], removed: [{ type: PrincipalType.GROUP }] }),
+      createResponse(),
+      next,
+    );
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it('shares with people on the marketplace PUBLISH permission, not the kind SHARE', async () => {
+    getListing.mockResolvedValue({ kind: 'skill', state: 'published' });
+    const { checkShareAccess } = createSharePolicyMiddleware({
+      getRoleByName,
+      hasCapability,
+      getListing,
+    });
+    await checkShareAccess(
+      listingRequest({ updated: [{ type: PrincipalType.GROUP }] }),
+      createResponse(),
+      next,
+    );
+    expect(next).toHaveBeenCalled();
+  });
+
+  it("sharing with everyone in the tenant needs the listing kind's SHARE_PUBLIC", async () => {
+    const { checkSharePublicAccess } = createSharePolicyMiddleware({
+      getRoleByName,
+      hasCapability,
+      getListing,
+    });
+    const denied = createResponse();
+    await checkSharePublicAccess(listingRequest({ public: true }), denied, next);
+    expect(denied.status).toHaveBeenCalledWith(403);
+    expect(next).not.toHaveBeenCalled();
+
+    getListing.mockResolvedValue({ kind: 'skill', state: 'published' });
+    await checkSharePublicAccess(listingRequest({ public: true }), createResponse(), next);
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it('answers 404 for a listing that does not exist', async () => {
+    getListing.mockResolvedValue(null);
+    const { checkShareAccess } = createSharePolicyMiddleware({
+      getRoleByName,
+      hasCapability,
+      getListing,
+    });
+    const res = createResponse();
+    await checkShareAccess(listingRequest({ updated: [] }), res, next);
+    expect(res.status).toHaveBeenCalledWith(404);
   });
 });

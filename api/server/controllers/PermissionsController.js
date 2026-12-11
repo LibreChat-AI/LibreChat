@@ -14,6 +14,7 @@ const {
   maskAgentInsightsBit,
   sanitizeInsightsPermissionPrincipals,
   validateInsightsPermissionUpdates,
+  createPermissionUpdateHook,
 } = require('@librechat/api');
 const {
   bulkUpdateResourcePermissions,
@@ -29,6 +30,10 @@ const {
 } = require('~/server/services/GraphApiService');
 const db = require('~/models');
 const { invalidateCodeEnvironmentConfigCache } = require('~/server/services/Config');
+
+const afterPermissionUpdate = createPermissionUpdateHook({
+  syncListingVisibility: (id, attempts) => db.syncListingVisibility(id, attempts),
+});
 
 const matchesCurrentTenant = (principal, tenantId) => {
   if (!tenantId || tenantId === SYSTEM_TENANT_ID) {
@@ -134,6 +139,11 @@ const updateResourcePermissions = async (req, res) => {
       });
     }
 
+    const listingStep = afterPermissionUpdate(
+      resourceType,
+      resourceId,
+      req.config?.config?.marketplace,
+    );
     const results = await runAuditedPermissionUpdate({
       req,
       resourceType,
@@ -157,9 +167,10 @@ const updateResourcePermissions = async (req, res) => {
           revokedPrincipals,
           grantedBy: userId,
           beforeWrite,
-          afterWrite,
+          afterWrite: listingStep.wrap(afterWrite),
         }),
     });
+    await listingStep.settle();
 
     if (resourceType === ResourceType.CODE_ENVIRONMENT) {
       await invalidateCodeEnvironmentConfigCache(req.user.tenantId).catch((error) => {
