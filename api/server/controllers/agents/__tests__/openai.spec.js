@@ -356,6 +356,8 @@ jest.mock('@librechat/api', () => ({
   getContentTraversalFragments: jest.fn().mockReturnValue([]),
   isContentTraversalProtected: jest.fn().mockReturnValue(true),
   isContentTraversalLimitError: jest.fn((error) => error?.code === 'content_filter_uninspectable'),
+  resolveRemoteInputFiles: (...args) =>
+    jest.requireActual('@librechat/api').resolveRemoteInputFiles(...args),
   assertModelBoundContent: jest.fn(),
   hasModelBoundContentProtection: mockHasModelBoundContentProtection,
   isContentFilterError: jest.fn((error) => error?.code === 'content_filter_block'),
@@ -2089,6 +2091,93 @@ describe('OpenAIChatCompletionController', () => {
   });
 
   describe('remote-agent file authorization', () => {
+    it.each([false, true])(
+      'passes document bytes to the configured provider (stream=%s)',
+      async (stream) => {
+        const api = require('@librechat/api');
+        const actual = jest.requireActual('@librechat/api');
+        const agents = require('@librechat/agents');
+        const payload = { filename: 'notes.txt', file_data: 'data:text/plain;base64,d29ya3M=' };
+        req.body.stream = stream;
+        req.body.messages = [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: 'read' },
+              { type: 'file', file: payload },
+            ],
+          },
+        ];
+        api.validateRequest.mockImplementationOnce(actual.validateRequest);
+
+        api.initializeAgent.mockResolvedValueOnce({
+          id: 'agent-123',
+          endpoint: 'anthropic',
+          provider: 'anthropic',
+          model: 'claude',
+          model_parameters: {},
+          edges: [],
+          toolRegistry: {},
+        });
+        agents.formatAgentMessages.mockImplementationOnce(
+          jest.requireActual('@librechat/agents').formatAgentMessages,
+        );
+        await OpenAIChatCompletionController(req, res);
+        expect(api.createRun).toHaveBeenCalledWith(
+          expect.objectContaining({
+            messages: expect.arrayContaining([
+              expect.objectContaining({
+                content: [
+                  { type: 'text', text: 'read' },
+                  expect.objectContaining({
+                    type: 'document',
+                    source: { type: 'text', data: 'works', media_type: 'text/plain' },
+                  }),
+                ],
+              }),
+            ]),
+          }),
+        );
+      },
+    );
+
+    it.each([false, true])(
+      'rejects inaccessible input files before stream setup (stream=%s)',
+      async (stream) => {
+        const api = require('@librechat/api');
+        const db = require('~/models');
+        req.body.stream = stream;
+        req.body.messages = [
+          { role: 'user', content: [{ type: 'file', file: { file_id: 'missing' } }] },
+        ];
+        api.validateRequest.mockImplementationOnce(
+          jest.requireActual('@librechat/api').validateRequest,
+        );
+        api.initializeAgent.mockResolvedValueOnce({
+          id: 'agent-123',
+          provider: 'anthropic',
+          model_parameters: {},
+          edges: [],
+          toolRegistry: {},
+        });
+        db.getFiles.mockResolvedValueOnce([]);
+        await OpenAIChatCompletionController(req, res);
+        expect(db.getFiles).toHaveBeenCalledWith({
+          user: 'user-123',
+          file_id: { $in: ['missing'] },
+          $and: [{ tenantId: null }],
+        });
+        expect(res.status).toHaveBeenCalledWith(404);
+        expect(api.createErrorResponse).toHaveBeenCalledWith(
+          'File not found.',
+          'invalid_request_error',
+          'invalid_file_input',
+        );
+        expect(res.flushHeaders).not.toHaveBeenCalled();
+        expect(api.createRun).not.toHaveBeenCalled();
+      },
+    );
+
     it('passes on what the execution context says about attendance, not an answer of its own', async () => {
       const { initializeAgent, createRemoteExecutionContext } = require('@librechat/api');
       const { loadAgentTools } = require('~/server/services/ToolService');

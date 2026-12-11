@@ -620,6 +620,7 @@ export type LazySubagentAgent = Pick<
   | 'id'
   | 'name'
   | 'description'
+  | 'endpoint'
   | 'provider'
   | 'model'
   | 'recursion_limit'
@@ -633,7 +634,10 @@ export type LazySubagentAgent = Pick<
   | 'includeReasoningHistory'
   | 'mcpToolAliases'
 > & {
-  model_parameters?: Pick<NonNullable<RunAgent['model_parameters']>, 'model'> | null;
+  model_parameters?: Pick<
+    NonNullable<RunAgent['model_parameters']>,
+    'model' | 'useResponsesApi'
+  > | null;
   configId: string;
   /** Per-call machine choices declared on the child's subagent call. */
   subagentHostArgs?: SubagentCodeHostArgSpecs;
@@ -654,6 +658,7 @@ export type LazySubagentAgent = Pick<
 type SubagentTreeNode = Pick<
   RunAgent,
   | 'id'
+  | 'endpoint'
   | 'provider'
   | 'model'
   | 'codeEnvAvailable'
@@ -665,7 +670,10 @@ type SubagentTreeNode = Pick<
   | 'includeReasoningHistory'
   | 'mcpToolAliases'
 > & {
-  model_parameters?: Pick<NonNullable<RunAgent['model_parameters']>, 'model'> | null;
+  model_parameters?: Pick<
+    NonNullable<RunAgent['model_parameters']>,
+    'model' | 'useResponsesApi'
+  > | null;
   codeExecutionChoices?: CodeExecutionContext[];
   subagentAgentConfigs?: SubagentTreeNode[];
   lazySubagentConfigs?: SubagentTreeNode[];

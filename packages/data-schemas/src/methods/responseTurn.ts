@@ -28,6 +28,7 @@ export interface ResponseTurnWrites {
     | 'endpoint'
     | 'model'
     | 'metadata'
+    | 'responseFileReplay'
     | 'unfinished'
     | 'finish_reason'
     | 'tokenCount'
@@ -61,6 +62,7 @@ export async function materializeResponseTurn(
   for (const message of writes.messages) {
     const saved = await messages.saveMessage(writes.context, message, {
       context: 'Responses API - commit canonical turn',
+      ...(message.responseFileReplay && { responseFileReplay: message.responseFileReplay }),
     });
     if (!saved || saved.messageId !== message.messageId || !saved._id)
       throw new Error('Response message materialization failed');

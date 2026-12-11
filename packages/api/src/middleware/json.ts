@@ -17,11 +17,27 @@ import type { Request, Response, NextFunction } from 'express';
  * app.use(handleJsonParseError);
  */
 export function handleJsonParseError(
-  err: Error & { status?: number; body?: unknown },
+  err: Error & { status?: number; type?: string; body?: unknown },
   req: Request,
   res: Response,
   next: NextFunction,
 ): void {
+  if (err.type === 'entity.too.large' && err.status === 413 && req.method === 'POST') {
+    const path = req.path.toLowerCase().replace(/\/$/, '');
+    const chat = path === '/api/agents/v1/chat/completions';
+    if (chat || path === '/api/agents/v1/responses') {
+      res.status(413).json({
+        error: {
+          message:
+            'Request body exceeds the JSON size limit. Use a stored file_id for larger documents.',
+          type: chat ? 'invalid_request_error' : 'invalid_request',
+          code: 'request_too_large',
+          param: null,
+        },
+      });
+      return;
+    }
+  }
   if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
     logger.warn('[JSON Parse Error] Invalid JSON received', {
       path: req.path,

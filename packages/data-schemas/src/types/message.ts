@@ -101,6 +101,8 @@ export interface IMessage extends Document {
   hasCheckpointSummary?: boolean;
   /** Authenticated ciphertext, available only through the owner-view read. */
   privateText?: string;
+  /** Authenticated source envelope for owner-scoped Responses document continuations. */
+  responseFileReplay?: string;
   privacyRevision?: string;
   privateTextTokens?: string[];
   isCreatedByUser: boolean;

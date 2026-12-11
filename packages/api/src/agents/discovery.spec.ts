@@ -2,6 +2,7 @@ import { Types } from 'mongoose';
 import {
   ResourceType,
   PermissionBits,
+  validateAzureGroups,
   MAX_SUBAGENT_DEPTH,
   ErrorTypes,
   EModelEndpoint,
@@ -36,6 +37,7 @@ jest.mock('./validation', () => ({
 
 import { discoverConnectedAgents, resolveSubagentGraphs } from './discovery';
 import { getResumeAgentSnapshot } from './hitl/inspection';
+import { resolveRemoteInputFiles } from './remote/documents';
 
 const makeReq = (userId = 'u1', role = 'USER'): ServerRequest =>
   ({
@@ -1591,6 +1593,87 @@ describe('resolveSubagentGraphs', () => {
     loadTools: jest.fn(),
     resourceType: ResourceType.REMOTE_AGENT,
   });
+
+  it.each([
+    ['Custom Gateway', undefined, true, undefined],
+    [EModelEndpoint.openAI, undefined, true, undefined],
+    [EModelEndpoint.azureOpenAI, true, true, undefined],
+    [EModelEndpoint.azureOpenAI, false, false, undefined],
+    [EModelEndpoint.azureOpenAI, true, false, false],
+    [EModelEndpoint.azureOpenAI, false, true, true],
+    [EModelEndpoint.azureOpenAI, false, true, 'serverless'],
+    ['Removed Gateway', undefined, false, undefined],
+  ] as const)(
+    'applies document capabilities of lazy %s (Responses %s, permitted %s, admin override %s)',
+    async (provider, useResponsesApi, allowed, override) => {
+      const root: GraphSubagentHostConfig = {
+        ...makeConfig('root'),
+        provider: EModelEndpoint.openAI,
+        subagents: { enabled: true, agent_ids: ['child'] },
+      };
+      const params = directParams(root);
+      params.req.config = {
+        endpoints: {
+          custom: [{ name: 'Custom Gateway', models: { default: ['gpt-4o'] } }],
+          ...(provider === EModelEndpoint.azureOpenAI &&
+            override != null && {
+              azureOpenAI: validateAzureGroups([
+                {
+                  group: 'fixture',
+                  apiKey: 'fixture',
+                  instanceName: 'fixture',
+                  deploymentName: 'fixture',
+                  version: '2025-04-01-preview',
+                  models: { 'gpt-4o': true },
+                  ...(override === 'serverless'
+                    ? { serverless: true, baseURL: 'https://fixture.example/v1' }
+                    : { addParams: { useResponsesApi: override } }),
+                },
+              ]),
+            }),
+        },
+      } as ServerRequest['config'];
+      await resolveSubagentGraphs(params, {
+        getAgent: async () => ({
+          ...makeAgent('child'),
+          provider,
+          model: provider === EModelEndpoint.openAI ? 'gpt-6-sol' : 'gpt-4o',
+          model_parameters: { useResponsesApi } as Agent['model_parameters'],
+        }),
+        checkPermission: async () => true,
+        db: {} as never,
+      });
+      const file = {
+        type: 'input_file',
+        filename: 'note.txt',
+        file_data: 'data:text/plain;base64,d29ya3M=',
+      };
+      const prepare = () =>
+        resolveRemoteInputFiles('responses', [{ role: 'user', content: [file] }], {
+          req: params.req,
+          principal: { userId: 'u1' },
+          primaryConfig: root,
+          recipients: [root],
+          getFiles: jest.fn(),
+          getStrategyFunctions: jest.fn(),
+        });
+      if (allowed) {
+        expect((await prepare())?.has(file)).toBe(true);
+        if (provider === EModelEndpoint.openAI) {
+          expect(root.lazySubagentConfigs?.[0].model_parameters?.useResponsesApi).toBe(true);
+        }
+        if (provider === 'Custom Gateway') {
+          Object.assign(params.req.config!, {
+            fileConfig: { endpoints: { [provider]: { supportedMimeTypes: ['application/pdf'] } } },
+          });
+          await expect(prepare()).rejects.toThrow('disallowed');
+        }
+      } else {
+        await expect(prepare()).rejects.toThrow('does not support');
+      }
+      expect(mockInitializeAgent).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([true, false])(
     'advertises permitted targets only and initializes the selected child with allowSelf=%s',

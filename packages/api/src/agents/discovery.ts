@@ -2,6 +2,7 @@ import { logger } from '@librechat/data-schemas';
 import {
   ResourceType,
   resolveSubagents,
+  resolveEffectiveUseResponsesApi,
   PermissionBits,
   EModelEndpoint,
   MAX_SUBAGENT_DEPTH,
@@ -14,6 +15,7 @@ import type {
   Agent,
   GraphEdge,
   TEndpointOption,
+  ResponsesApiRouting,
   AgentSubagentGraph,
 } from 'librechat-data-provider';
 import type { CodeWorkspaceSelectionErrorReason } from 'librechat-data-provider';
@@ -48,8 +50,10 @@ import { resolveSubagentCodeWorkspaceInheritance } from '~/code/inheritance';
 import { resolveCodeExecutionWorkspaceContext } from '~/code/capabilities';
 import { initializeAgent as defaultInitializeAgent } from './initialize';
 import { resolveCodeExecutionWorkspaceSelections } from './execution';
+import { getResponsesApiRouting } from '~/endpoints/config/responses';
 import { createEdgeCollector, resolveReachableGraph } from './edges';
 import { copyToolApprovalAdmissionMetadata } from './hitl/admission';
+import { getAzureModelConfig } from '~/endpoints/openai/parameters';
 import { resolveSubagentCodeAvailability } from './lazySubagents';
 import { isContentFilterError } from '~/middleware/contentFilter';
 import { isRunFileSharingRequested } from './files/session';
@@ -518,6 +522,7 @@ export async function resolveSubagentGraphs(
     }
     return read;
   }
+  const nativeRouting = new Map<string, ResponsesApiRouting>();
   async function project(agent: Agent) {
     const codeParams = withRequestCodeInputs({
       req: params.req,
@@ -560,14 +565,25 @@ export async function resolveSubagentGraphs(
       params.signal,
     );
     // A removed custom endpoint can still be listed. Its model validation runs on selection.
+    const appConfig = params.req.config as AppConfig | undefined;
+    let provider = agent.provider;
     let includeReasoningHistory;
     try {
-      includeReasoningHistory = getProviderConfig({
-        provider: agent.provider,
-        appConfig: params.req.config as AppConfig | undefined,
-      }).customEndpointConfig?.customParams?.includeReasoningHistory;
+      const configured = getProviderConfig({ provider, appConfig });
+      provider = configured.overrideProvider;
+      includeReasoningHistory =
+        configured.customEndpointConfig?.customParams?.includeReasoningHistory;
     } catch {
       includeReasoningHistory = undefined;
+    }
+    const endpoint = agent.provider;
+    const value = agent.model_parameters?.useResponsesApi;
+    const model = agent.model;
+    if (
+      endpoint === EModelEndpoint.azureOpenAI &&
+      getAzureModelConfig(appConfig, endpoint, model ?? undefined).group?.serverless
+    ) {
+      provider = EModelEndpoint.openAI;
     }
     return copyToolApprovalAdmissionMetadata(
       {
@@ -575,9 +591,25 @@ export async function resolveSubagentGraphs(
         id: agent.id,
         name: agent.name,
         description: agent.description,
-        provider: agent.provider,
-        model: agent.model,
-        model_parameters: { model: agent.model_parameters?.model },
+        endpoint,
+        provider,
+        model,
+        model_parameters: {
+          model: agent.model_parameters?.model,
+          get useResponsesApi() {
+            if (
+              !appConfig ||
+              (endpoint !== EModelEndpoint.azureOpenAI && endpoint !== EModelEndpoint.openAI)
+            ) {
+              return value;
+            }
+            // Only build the public route table when a reader needs the file dialect.
+            const routing =
+              nativeRouting.get(endpoint) ?? getResponsesApiRouting(appConfig, endpoint);
+            nativeRouting.set(endpoint, routing);
+            return resolveEffectiveUseResponsesApi({ endpoint, model, value, routing });
+          },
+        },
         includeReasoningHistory,
         recursion_limit: agent.recursion_limit,
         subagents: resolveSubagents(agent.subagents, capabilities),

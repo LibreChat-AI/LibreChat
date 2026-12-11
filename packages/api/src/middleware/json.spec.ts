@@ -1,5 +1,5 @@
-import { handleJsonParseError } from './json';
 import type { Request, Response, NextFunction } from 'express';
+import { handleJsonParseError } from './json';
 
 describe('handleJsonParseError', () => {
   let req: Partial<Request>;
@@ -24,6 +24,22 @@ describe('handleJsonParseError', () => {
     };
 
     next = jest.fn();
+  });
+
+  it.each([
+    ['/api/agents/v1/chat/completions', 'invalid_request_error'],
+    ['/api/agents/v1/responses/', 'invalid_request'],
+  ])('returns a protocol size error for %s', (path, type) => {
+    const error = Object.assign(new Error('payload too large'), {
+      status: 413,
+      type: 'entity.too.large',
+    });
+    handleJsonParseError(error, { path, method: 'POST' } as Request, res as Response, next);
+    expect(statusSpy).toHaveBeenCalledWith(413);
+    expect(jsonSpy).toHaveBeenCalledWith({
+      error: { type, code: 'request_too_large', param: null, message: expect.any(String) },
+    });
+    expect(next).not.toHaveBeenCalled();
   });
 
   describe('JSON parse errors', () => {

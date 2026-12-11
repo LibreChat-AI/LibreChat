@@ -82,6 +82,8 @@ export interface InputImageContent {
 /** File input content */
 export interface InputFileContent {
   type: 'input_file';
+  file_url?: string;
+  detail?: 'auto' | 'low' | 'high';
   file_id?: string;
   file_data?: string;
   filename?: string;

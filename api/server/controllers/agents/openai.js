@@ -64,6 +64,7 @@ const {
   getContentTraversalFragments,
   isContentTraversalProtected,
   isContentTraversalLimitError,
+  resolveRemoteInputFiles,
   assertModelBoundContent,
   collectModelBoundAgentFiles,
   reportLocatorTraversalFailure,
@@ -131,6 +132,7 @@ const { filterFilesByAgentAccess } = require('~/server/services/Files/permission
 const { resolveConfigServers } = require('~/server/services/MCP');
 const { getMCPManager } = require('~/config');
 const db = require('~/models');
+const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 
 const filterFilesByRemoteAgentAccess = (params) =>
   filterFilesByAgentAccess({ ...params, resourceType: ResourceType.REMOTE_AGENT });
@@ -844,6 +846,15 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
         files: modelBoundFiles,
       });
 
+      const inputFiles = await resolveRemoteInputFiles('chat', request.messages, {
+        req,
+        principal,
+        primaryConfig,
+        recipients: runAgents,
+        getFiles: db.getFiles,
+        getStrategyFunctions,
+      });
+
       // Determine if streaming is enabled (check both request and agent config)
       const streamingDisabled = !!primaryConfig.model_parameters?.disableStreaming;
       const isStreaming = request.stream === true && !streamingDisabled;
@@ -959,7 +970,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
             logger,
           },
           {
-            convertMessages,
+            convertMessages: (messages) => convertMessages(messages, inputFiles),
             buildRunToolSet,
             formatAgentMessages,
             stripActivityLabelParts,

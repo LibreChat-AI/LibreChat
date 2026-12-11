@@ -12,6 +12,7 @@ export const CLIENT_MESSAGE_SELECT: string = [
   '-playgroundSequence',
   '-playgroundTurn',
   '-privateText',
+  '-responseFileReplay',
   '-privateTextTokens',
   '-contextMeta',
   '-langfuseCentralTraceExportEnabled',
