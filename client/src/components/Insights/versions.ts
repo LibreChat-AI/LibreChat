@@ -1,5 +1,5 @@
 import { INSIGHTS_VERSION_MARKER_LIMIT } from 'librechat-data-provider';
-import type { TInsightsAgentVersion } from 'librechat-data-provider';
+import type { TInsightsAgentVersion, TInsightsResponse } from 'librechat-data-provider';
 import type { BarNote } from '@librechat/client';
 import type { useLocalize } from '~/hooks';
 import { parseValidDate } from './dates';
@@ -34,29 +34,36 @@ export function getVersionBuckets(
   timeZone: string,
   now: Date = new Date(),
   limit: number = INSIGHTS_VERSION_MARKER_LIMIT,
+  range?: Pick<TInsightsResponse['range'], 'from' | 'to'>,
 ): VersionBucket[] {
   const hourly = timeline.some(({ date }) => date.includes('T'));
+  const from = parseValidDate(range?.from);
+  const to = parseValidDate(range?.to);
   const dated = versions
     .flatMap((version) => {
       const saved = parseValidDate(version.savedAt);
-      return saved
-        ? [{ version: version.version, bucket: bucketKey(saved, timeZone, hourly) }]
-        : [];
+      if (!saved) {
+        return [];
+      }
+      const inRange = (!from || saved >= from) && (!to || saved <= to);
+      return [{ version: version.version, bucket: bucketKey(saved, timeZone, hourly), inRange }];
     })
     .sort((left, right) => left.version - right.version);
   const latest = dated.at(-1)?.version ?? null;
   const active = versions.find((version) => version.active)?.version ?? null;
   const current = bucketKey(now, timeZone, hourly);
+  const savedIn = (date: string) =>
+    dated.filter((version) => version.inRange && version.bucket === date);
   const marked = new Set(
     timeline
       .map(({ date }) => date)
-      .filter((date) => dated.some((version) => version.bucket === date))
+      .filter((date) => savedIn(date).length > 0)
       .slice(-limit),
   );
   return timeline.map(({ date }) => {
     const restored = date === current && active != null && latest != null && active !== latest;
     const savedBy = dated.filter((version) => version.bucket <= date);
-    const savedThen = dated.filter((version) => version.bucket === date);
+    const savedThen = savedIn(date);
     return {
       inUse: date === current ? active : null,
       savedBefore: date === current ? null : (savedBy.at(-1)?.version ?? null),

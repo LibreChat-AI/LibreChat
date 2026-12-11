@@ -1,3 +1,4 @@
+import { INSIGHTS_VERSION_MARKER_LIMIT } from 'librechat-data-provider';
 import type { TInsightsAgentVersion } from 'librechat-data-provider';
 import type { useLocalize } from '~/hooks';
 import { getVersionBuckets, getVersionNotes } from '../versions';
@@ -83,6 +84,24 @@ describe('getVersionBuckets', () => {
       [1, false],
       [2, true],
       [null, false],
+    ]);
+  });
+
+  it('leaves out of the marks a save in the first hour before the period starts', () => {
+    const hours = ['2026-10-01T10', '2026-10-01T11'].map((date) => ({ date }));
+    const result = getVersionBuckets(
+      hours,
+      [version(1, '2026-10-01T10:10:00.000Z'), version(2, '2026-10-01T11:20:00.000Z')],
+      'UTC',
+      new Date('2026-12-01T00:00:00.000Z'),
+      INSIGHTS_VERSION_MARKER_LIMIT,
+      { from: '2026-10-01T10:45:00.000Z', to: '2026-10-01T11:45:00.000Z' },
+    );
+    expect(
+      result.map(({ savedBefore, lastSaved, marked }) => [savedBefore, lastSaved, marked]),
+    ).toEqual([
+      [1, null, false],
+      [2, 2, true],
     ]);
   });
 

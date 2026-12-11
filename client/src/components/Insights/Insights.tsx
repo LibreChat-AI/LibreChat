@@ -1,11 +1,11 @@
-import { useEffect, useId, useMemo } from 'react';
+import { useEffect, useId, useMemo, useRef } from 'react';
 import { useSetAtom } from 'jotai';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
 import { resolveInsightsConfig } from 'librechat-data-provider';
 import { BarChart3, ListFilter, LockKeyhole } from 'lucide-react';
 import { Alert, Button, EmptyState, RetryableError, Skeleton } from '@librechat/client';
-import type { TInsightsParams, TInsightsResponse } from 'librechat-data-provider';
+import type { TInsightsAgent, TInsightsParams, TInsightsResponse } from 'librechat-data-provider';
 import { useGetStartupConfig, useInsightsAccessQuery, useInsightsQuery } from '~/data-provider';
 import { insightsFiltersAtom, useApplyInsightsLink, useInsightsParams } from './state';
 import { useWorkspace } from '~/components/Workspace/presentation';
@@ -96,11 +96,13 @@ function Dashboard({
       params.timeZone ?? 'UTC',
       new Date(),
       versionMarkerLimit,
+      data.range,
     );
     return getVersionNotes(buckets, localize);
   }, [data, localize, params.timeZone, versionMarkerLimit]);
   const list = cards(data, params, locale, narrow);
   const updated = data.summary.feedback != null;
+  const details = data.details !== false;
   /** Six cards read as two rows of three; five as three over two, with the heatmap taking the
    *  wider slot; four as a square. */
   const columns = list.length === 4 ? '@4xl/insights:grid-cols-2' : '@4xl/insights:grid-cols-3';
@@ -124,8 +126,8 @@ function Dashboard({
       {updated && <Outcomes data={data} locale={locale} notes={notes} />}
       {updated && data.scope === 'agents' && <ModelTable data={data} locale={locale} />}
       {updated && <Comments data={data} locale={locale} />}
-      {data.details && <People data={data} locale={locale} dense={panel} />}
-      {data.details && !panel && (
+      {details && <People data={data} locale={locale} dense={panel} />}
+      {details && !panel && (
         <Conversations key={JSON.stringify(params)} params={params} locale={locale} />
       )}
     </div>
@@ -188,8 +190,15 @@ export default function Insights() {
     }
   }, [forbidden, pickedAgent, setFilters]);
 
-  const scope = response ? (
-    <ScopePicker scopes={scopes} agents={response.agents} dense={narrow} unchosen={unchosen} />
+  const lastAgents = useRef<TInsightsAgent[] | null>(null);
+  useEffect(() => {
+    if (response) {
+      lastAgents.current = response.agents;
+    }
+  }, [response]);
+  const choices = response?.agents ?? lastAgents.current;
+  const scope = choices ? (
+    <ScopePicker scopes={scopes} agents={choices} dense={narrow} unchosen={unchosen} />
   ) : null;
 
   /** A failed refresh keeps the last figures, and says so above whatever they show. */

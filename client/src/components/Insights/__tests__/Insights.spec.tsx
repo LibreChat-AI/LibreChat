@@ -273,6 +273,29 @@ describe('Insights side panel', () => {
     );
   });
 
+  it('keeps the scope picker when the scope picked fails to load', async () => {
+    const user = userEvent.setup();
+    const selection: TInsightsSelectionResponse = {
+      selectionRequired: true,
+      agents: insights.agents,
+    };
+    const { data: _data, ...failed } = loaded;
+    mockInsightsQuery.mockImplementation((params) =>
+      params.scope == null
+        ? { ...loaded, data: selection }
+        : { ...failed, isError: true, error: { response: { status: 500 } } },
+    );
+    renderPanel();
+
+    await user.click(screen.getByRole('combobox', { name: 'com_insights_scope' }));
+    await user.click(await screen.findByRole('option', { name: 'Sales Coach' }));
+
+    expect(await screen.findByText('com_insights_load_error')).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'com_insights_scope' })).toHaveTextContent(
+      'Sales Coach',
+    );
+  });
+
   it('keeps the comparison of a quiet period instead of calling it empty', () => {
     mockInsightsQuery.mockImplementation(() => ({
       ...loaded,
@@ -413,6 +436,35 @@ describe('Agent statistics', () => {
     expect(card('com_insights_activity').getByRole('radio', radio)).toBeInTheDocument();
   });
 
+  it('shows spend below a cent instead of rounding it to nothing', async () => {
+    const user = userEvent.setup();
+    show({
+      summary: { ...insights.summary, totalCost: 0.002 },
+      timeline: [{ ...point('2026-12-08', 5), cost: 0.002 }],
+      previousTimeline: [],
+    });
+
+    const activity = card('com_insights_activity');
+    const group = activity.getByRole('radiogroup', { name: 'com_insights_metric_label' });
+    await user.click(within(group).getByRole('radio', { name: 'com_insights_cost' }));
+    expect(activity.getByRole('rowheader').closest('tr')).toHaveTextContent('$0.002');
+  });
+
+  it('keeps the version markers on a chart whose values are all zero', async () => {
+    const user = userEvent.setup();
+    show({
+      scope: 'agents',
+      agentVersions: [
+        { agentId: 'agent-a', version: 1, savedAt: '2026-12-07T12:00:00.000Z', active: true },
+      ],
+    });
+
+    const outcomes = card('com_insights_response_outcomes');
+    const group = outcomes.getByRole('radiogroup', { name: 'com_insights_metric_label' });
+    await user.click(within(group).getByRole('radio', { name: 'com_insights_failed' }));
+    expect(outcomes.getByText('com_insights_version_tag:1')).toBeInTheDocument();
+  });
+
   it('ranks the feedback categories that were used', () => {
     show({
       summary: {
@@ -457,7 +509,10 @@ describe('Agent statistics', () => {
     });
     const row = card('com_insights_feedback_comments').getByRole('listitem');
     expect(row).toHaveTextContent('Wrong invoice total');
-    expect(row).toHaveTextContent('com_ui_feedback_tag_inaccurate · Support Triage · Dec 8, 2026');
+    const day = new Intl.DateTimeFormat('en', { dateStyle: 'medium' }).format(
+      new Date('2026-12-08T09:00:00.000Z'),
+    );
+    expect(row).toHaveTextContent(`com_ui_feedback_tag_inaccurate · Support Triage · ${day}`);
     expect(within(row).getByRole('img', { name: 'com_insights_thumbs_down' })).toBeInTheDocument();
   });
 
@@ -548,6 +603,7 @@ describe('Agent statistics', () => {
         '3',
       );
       expect(card('com_insights_quality').getAllByRole('listitem')).toHaveLength(2);
+      expect(screen.getByRole('region', { name: 'com_insights_people' })).toBeInTheDocument();
       for (const name of [
         'com_insights_feedback_categories',
         'com_insights_feedback_comments',
@@ -560,10 +616,11 @@ describe('Agent statistics', () => {
   );
 
   it('says when the agents were last used', () => {
-    const summary = { ...insights.summary, lastUsed: '2026-12-08T09:00:00.000Z' };
-    show({ scope: 'agents', summary });
+    const lastUsed = '2026-12-08T09:00:00.000Z';
+    show({ scope: 'agents', summary: { ...insights.summary, lastUsed } });
 
-    expect(screen.getByText(/com_insights_last_used/)).toHaveTextContent('Dec 8, 2026');
+    const day = new Intl.DateTimeFormat('en', { dateStyle: 'medium' }).format(new Date(lastUsed));
+    expect(screen.getByText(/com_insights_last_used/)).toHaveTextContent(day);
   });
 });
 

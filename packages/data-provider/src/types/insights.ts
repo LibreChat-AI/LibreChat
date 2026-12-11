@@ -152,7 +152,7 @@ export type TInsightsResponse = {
   scope: InsightsScope;
   agents: TInsightsAgent[];
   range: { from: string; to: string; bucket: 'hour' | 'day' };
-  details: boolean;
+  details?: boolean;
   summary: TInsightsSummary;
   previous: TInsightsSummary;
   timeline: TInsightsPoint[];
