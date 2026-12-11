@@ -57,6 +57,8 @@ export interface ISkillRevision {
   verdict?: 'automatic' | 'review';
   /** When an approval claimed the suggestion; a claim older than the lease is open again. */
   claimedAt?: Date;
+  /** Who claimed the suggestion to approve it. */
+  approvedBy?: Types.ObjectId;
   /** The TTL index removes the row once this passes. */
   expiresAt: Date;
   createdAt?: Date;
