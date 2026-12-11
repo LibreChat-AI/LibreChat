@@ -177,7 +177,7 @@ describe('legacy MCP grants', () => {
             $set: { 'versions.0.mcpServerGrants': [{ name, source: 'config' }] },
           },
         );
-        const current = (await methods.getAgent({ id }))!;
+        const [current] = await methods.getAgents({ id });
         const plan = await authorizeAgentRestore({
           agent: current,
           versionTools: current.versions?.[0].tools,
@@ -189,6 +189,7 @@ describe('legacy MCP grants', () => {
                   [name]: {
                     type: 'stdio',
                     command: 'unused',
+                    args: [],
                     source: 'user',
                     dbId: server.insertedId.toString(),
                   },
