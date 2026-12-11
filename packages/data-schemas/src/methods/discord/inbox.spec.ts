@@ -1,10 +1,11 @@
 import mongoose from 'mongoose';
 import { randomBytes } from 'node:crypto';
+import { discordChannelConfigSchema } from 'librechat-data-provider';
 import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
 import { createDiscordInboxModel } from '~/models/discord/inbox';
+import { configureDiscordClock, readServerTime } from './clock';
 import { tenantStorage } from '~/config/tenantContext';
 import { createDiscordInboxStorage } from './inbox';
-import { readServerTime } from './clock';
 import logger from '~/config/winston';
 
 describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (topology) => {
@@ -68,9 +69,42 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
       msg: 'isdbgrid',
       localTime: new Date(0),
     });
+    const shards = database.collection('clockTestShards');
+    const original = mongoose.mongo.Collection.prototype.aggregate;
+    const aggregate = jest.spyOn(mongoose.mongo.Collection.prototype, 'aggregate');
+    // Simulate only the two shard-local stats rows. Mongo executes the selection pipeline.
+    aggregate.mockImplementation((pipeline, options) =>
+      original.call(shards, pipeline?.slice(1), options),
+    );
     try {
-      expect(+(await readServerTime(db))).toBeGreaterThan(Date.now() - 10_000);
+      const first = { shard: 'a', localTime: new Date(5000) };
+      const second = { shard: 'b', localTime: new Date(1000) };
+      for (const rows of [
+        [first, second],
+        [second, first],
+      ]) {
+        await shards.deleteMany({});
+        await shards.insertMany(rows);
+        db.connection.getClient().emit('topologyClosed', new mongoose.mongo.TopologyClosedEvent());
+        expect(Math.abs(+(await readServerTime(db)) - +first.localTime)).toBeLessThan(500);
+      }
     } finally {
+      aggregate.mockRestore();
+      command.mockRestore();
+    }
+  });
+
+  it('can disable clock sample reuse through the deployment policy', async () => {
+    const policy = discordChannelConfigSchema.parse({ inbox: { clockRefreshMs: 0 } });
+    configureDiscordClock(db, async () => policy);
+    db.connection.getClient().emit('topologyClosed', new mongoose.mongo.TopologyClosedEvent());
+    const command = jest.spyOn(db.connection.db!, 'command');
+    try {
+      await readServerTime(db);
+      await readServerTime(db);
+      expect(command.mock.calls.filter(([body]) => body.hello === 1)).toHaveLength(2);
+    } finally {
+      configureDiscordClock(db, async () => discordChannelConfigSchema.parse({}));
       command.mockRestore();
     }
   });

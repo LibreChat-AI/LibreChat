@@ -86,7 +86,8 @@ async function calibrate(db: mongo.Db, policy?: Settings): Promise<Sample> {
     time = await shardTime(db);
   }
   const end = performance.now();
-  if (!(time instanceof Date) || !Number.isFinite(time.getTime())) {
+  // A sample delayed by a substantial fraction of the shortest (5 second) lease is unsafe even once.
+  if (!(time instanceof Date) || !Number.isFinite(time.getTime()) || end - start >= 1000) {
     throw new Error('Discord database clock unavailable');
   }
   // An asymmetric round trip must never advance a lease clock by half the pool wait.
