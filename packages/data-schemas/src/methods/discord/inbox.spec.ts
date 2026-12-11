@@ -272,6 +272,32 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
     });
   });
 
+  it('admits one contender and prevents a second rate store from reopening its budget', async () => {
+    const now = new Date();
+    const item = { ...make(now), applicationId: '6110' };
+    const limits = {
+      maxPendingPerApplication: 2,
+      maxPendingPerChannel: 1,
+      maxPendingPerActor: 1,
+      admissionsPerMinute: { application: 2, actor: 2, channel: 2 },
+    };
+    const store = createDiscordInboxStorage(db, routingKey, async () => limits);
+    const redis = { backend: 'redis' as const, reserve: jest.fn(), release: jest.fn() };
+    const other = createDiscordInboxStorage(db, routingKey, async () => limits, redis);
+    await scope(async () => {
+      const pairs = await Promise.all([
+        store.submit(item, now),
+        store.submit({ ...item, eventId: '71' }, now),
+      ]);
+      expect(pairs.filter((result) => result.ok)).toHaveLength(1);
+      expect(await other.submit({ ...item, eventId: '72' }, now)).toEqual({
+        ok: false,
+        code: 'busy',
+      });
+      expect(redis.reserve).not.toHaveBeenCalled();
+    });
+  });
+
   it('allows only one quota mode to admit simultaneous writers', async () => {
     const now = new Date();
     const item = { ...make(now), applicationId: '6072' };
