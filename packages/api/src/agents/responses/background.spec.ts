@@ -16,12 +16,15 @@ import {
   createResponseContext,
 } from './service';
 import { createBackgroundResponseService, buildPendingBackgroundResponse } from './background';
+import { createPrivateTextCipher } from '~/protection/private/crypto';
 import { readBackgroundFileRequest } from './fileRequest';
 import { createResponseCompletion } from './completion';
 import { createAgentRunEnvelope } from '../envelope';
 
 let mongo: MongoMemoryReplSet;
 let storage: ResponseStorage;
+const getFileCipher = () => createPrivateTextCipher('ab'.repeat(32));
+
 const owner = { userId: 'owner', tenantId: 'tenant-a' };
 const scope = <T>(work: () => Promise<T>) => tenantStorage.run({ tenantId: owner.tenantId }, work);
 const envelope = (payload: Partial<ResponsesRunEnvelope['payload']> = {}) =>
@@ -76,6 +79,7 @@ function fixture() {
     confirmExecution: async () => null,
   });
   const deps: BackgroundResponseDependencies = {
+    getFileCipher,
     storage,
     authorize: async (principal, agentId) =>
       principal.userId === owner.userId && agentId === 'agent',
@@ -151,44 +155,40 @@ it('rejects a signed document URL before a background request is stored', () =>
 
 it('seals file inputs before the first Mongo and outbox writes and preserves idempotency', () =>
   scope(async () => {
-    const before = process.env.CREDS_KEY;
-    process.env.CREDS_KEY = '98'.repeat(32);
-    try {
-      const { service, deliveries } = fixture();
-      const request = envelope({
-        input: [
-          {
-            role: 'user',
-            content: [
-              {
-                type: 'input_file',
-                filename: 'a.txt',
-                file_data: 'data:text/plain;base64,aGVsbG8=',
-              },
-            ],
-          },
-        ],
-      });
-      const accepted = await service.create(request, 'file-key');
-      expect(accepted.ok).toBe(true);
-      expect(await service.create(request, 'file-key')).toEqual(accepted);
-      const delivered = [...deliveries.values()][0];
-      const stored = await storage.read(owner, delivered.responseId);
-      expect(stored?.requestJSON).toBe(delivered.requestJSON);
-      expect(delivered.requestJSON).not.toMatch(/aGVsbG8|a\.txt|file_data/);
-      expect(readBackgroundFileRequest(delivered)).toEqual(request.payload);
-      for (const other of [
-        { userId: 'other' },
-        { tenantId: 'other' },
-        { agentId: 'other' },
-        { responseId: 'other' },
-        { conversationId: 'other' },
-      ]) {
-        expect(() => readBackgroundFileRequest({ ...delivered, ...other })).toThrow();
-      }
-    } finally {
-      if (before === undefined) delete process.env.CREDS_KEY;
-      else process.env.CREDS_KEY = before;
+    const { service, deliveries } = fixture();
+    const request = envelope({
+      input: [
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'input_file',
+              filename: 'a.txt',
+              file_data: 'data:text/plain;base64,aGVsbG8=',
+            },
+          ],
+        },
+      ],
+    });
+    const accepted = await service.create(request, 'file-key');
+    expect(accepted.ok).toBe(true);
+    expect(await service.create(request, 'file-key')).toEqual(accepted);
+    const delivered = [...deliveries.values()][0];
+    const stored = await storage.read(owner, delivered.responseId);
+    expect(stored?.requestJSON).toBe(delivered.requestJSON);
+    expect(delivered.requestJSON).not.toMatch(/aGVsbG8|a\.txt|file_data/);
+    expect(readBackgroundFileRequest(delivered, getFileCipher)).toEqual(request.payload);
+    expect(() =>
+      readBackgroundFileRequest(delivered, () => createPrivateTextCipher('cd'.repeat(32))),
+    ).toThrow();
+    for (const other of [
+      { userId: 'other' },
+      { tenantId: 'other' },
+      { agentId: 'other' },
+      { responseId: 'other' },
+      { conversationId: 'other' },
+    ]) {
+      expect(() => readBackgroundFileRequest({ ...delivered, ...other }, getFileCipher)).toThrow();
     }
   }));
 

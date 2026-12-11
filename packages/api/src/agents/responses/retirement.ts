@@ -1,5 +1,6 @@
 import type { ResponseOwner, ResponseStorage, StoredResponseRecord } from '@librechat/data-schemas';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
+import type { ResponseFileCipherFactory } from '../remote/fileCipher';
 import type { ResponseCheckpointIdentity } from './checkpoint';
 import type { ResponseCompletionRecord } from './completion';
 import {
@@ -11,6 +12,7 @@ import { buildPendingBackgroundResponse } from './background';
 import { responseTenantId } from './scope';
 
 export interface ResponseRetirementDependencies {
+  getFileCipher?: ResponseFileCipherFactory;
   storage: ResponseStorage;
   jobs: Pick<
     GenerationJobManagerClass,
@@ -39,6 +41,7 @@ export function createResponseRetirement(
   const recover =
     deps.recoverTerminal ??
     createResponseCompletion({
+      getFileCipher: deps.getFileCipher,
       storage: deps.storage,
       confirmExecution: createResponseExecutionConfirmation(deps.jobs),
       cleanupCheckpoint:

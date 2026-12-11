@@ -1,6 +1,7 @@
 import type { StoredResponseRecord } from '@librechat/data-schemas';
+import type { ResponseFileCipherFactory } from '../remote/fileCipher';
 import type { ResponsesRunEnvelope } from '../envelope';
-import { createPrivateTextCipher } from '~/protection/private/crypto';
+import { requireResponseFileCipher } from '../remote/fileCipher';
 
 type Identity = Pick<
   StoredResponseRecord,
@@ -24,6 +25,7 @@ export function sealBackgroundFileRequest(
   payload: Payload,
   originalJSON: string,
   identity: Identity,
+  getFileCipher?: ResponseFileCipherFactory,
 ): string {
   if (
     !Array.isArray(payload.input) ||
@@ -34,7 +36,7 @@ export function sealBackgroundFileRequest(
     })
   )
     return originalJSON;
-  const codec = createPrivateTextCipher(process.env.CREDS_KEY ?? '');
+  const codec = requireResponseFileCipher(getFileCipher);
   return JSON.stringify({
     ...payload,
     input: { sealedFileInput: codec.seal(JSON.stringify(payload.input), requestBinding(identity)) },
@@ -42,13 +44,16 @@ export function sealBackgroundFileRequest(
 }
 
 /** Read after worker authority checks, or inside the trusted recovery owner. Legacy payloads pass through. */
-export function readBackgroundFileRequest(record: Identity & { requestJSON: string }): Payload {
+export function readBackgroundFileRequest(
+  record: Identity & { requestJSON: string },
+  getFileCipher?: ResponseFileCipherFactory,
+): Payload {
   const payload = JSON.parse(record.requestJSON);
   if (typeof payload.input === 'string' || Array.isArray(payload.input) || payload.input == null)
     return payload;
   if (typeof payload.input.sealedFileInput !== 'string')
     throw new Error('Stored response input is unavailable.');
-  const codec = createPrivateTextCipher(process.env.CREDS_KEY ?? '');
+  const codec = requireResponseFileCipher(getFileCipher);
   return {
     ...payload,
     input: JSON.parse(codec.open(payload.input.sealedFileInput, requestBinding(record))),

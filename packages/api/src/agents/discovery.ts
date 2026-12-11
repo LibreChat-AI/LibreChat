@@ -609,7 +609,13 @@ export async function resolveSubagentGraphs(
             const routing =
               nativeRouting.get(endpoint) ?? getResponsesApiRouting(appConfig, endpoint);
             nativeRouting.set(endpoint, routing);
-            return resolveEffectiveUseResponsesApi({ endpoint, model, value, routing });
+            return resolveEffectiveUseResponsesApi({
+              endpoint,
+              model,
+              value,
+              routing,
+              webSearch: agent.model_parameters?.web_search,
+            });
           },
         },
         includeReasoningHistory,

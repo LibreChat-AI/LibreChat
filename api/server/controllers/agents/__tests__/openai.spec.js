@@ -218,8 +218,8 @@ jest.mock('@librechat/api', () => ({
   getModelEndUsage: (...args) => jest.requireActual('@librechat/api').getModelEndUsage(...args),
   createApiModelCallbacks: (...args) =>
     jest.requireActual('@librechat/api').createApiModelCallbacks(...args),
-  prepareOpenAIRunPrompt: (...args) =>
-    jest.requireActual('@librechat/api').prepareOpenAIRunPrompt(...args),
+  prepareRemoteChatPrompt: (...args) =>
+    jest.requireActual('@librechat/api').prepareRemoteChatPrompt(...args),
   createFileProvisionRecovery: () =>
     jest.requireActual('@librechat/api').createFileProvisionRecovery(),
   createGeneratedFileQueue: (...args) =>
@@ -379,8 +379,6 @@ jest.mock('@librechat/api', () => ({
   getContentTraversalFragments: jest.fn().mockReturnValue([]),
   isContentTraversalProtected: jest.fn().mockReturnValue(true),
   isContentTraversalLimitError: jest.fn((error) => error?.code === 'content_filter_uninspectable'),
-  resolveRemoteInputFiles: (...args) =>
-    jest.requireActual('@librechat/api').resolveRemoteInputFiles(...args),
   assertModelBoundContent: jest.fn(),
   hasModelBoundContentProtection: mockHasModelBoundContentProtection,
   isContentFilterError: jest.fn((error) => error?.code === 'content_filter_block'),
