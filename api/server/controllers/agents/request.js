@@ -114,6 +114,7 @@ const {
   createScheduleDispatch,
   createFixedOccurrenceWriter,
   toEphemeralRun,
+  bindProductSubmissionContext,
 } = require('@librechat/api');
 const { disposeClient } = require('~/server/cleanup');
 const {
@@ -906,6 +907,7 @@ const ResumableAgentController = async (
     );
   }
   const clientRequestId = rawClientRequestId;
+  bindProductSubmissionContext(req, clientRequestId);
   const rawOverrideUserMessageId = req.body?.overrideUserMessageId;
   const rawOverrideConversationId = req.body?.overrideConvoId;
   if (
