@@ -183,17 +183,16 @@ export function createDiscordInboxStorage(
       };
       const stored = evaluate(initialRow);
       if (stored) return stored;
-      const [switching, admittedMode] = await Promise.all([
-        model
-          .exists({ ...scope, ...mode, $expr: { $gt: ['$expiresAt', '$$NOW'] } })
-          .read('primary'),
-        buckets.enter(
-          parsed.applicationId,
-          limits.admissionsPerMinute ? 'buckets' : 'slots',
-          parsed.expiresAt,
-        ),
-      ]);
-      if (switching || !admittedMode) return { ok: false, code: 'busy' };
+      const switching = await model
+        .exists({ ...scope, ...mode, $expr: { $gt: ['$expiresAt', '$$NOW'] } })
+        .read('primary');
+      if (switching) return { ok: false, code: 'busy' };
+      const admittedMode = await buckets.enter(
+        parsed.applicationId,
+        limits.admissionsPerMinute ? 'buckets' : 'slots',
+        parsed.expiresAt,
+      );
+      if (!admittedMode) return { ok: false, code: 'busy' };
       const row = {
         tenantId: partition ?? undefined,
         applicationId: parsed.applicationId,
