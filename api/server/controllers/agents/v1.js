@@ -51,6 +51,8 @@ const {
   authorizeAgentTools,
   prepareDuplicateMCP,
   getSdkAgentWriteErrorStatus,
+  sanitizeAzureAgent,
+  sanitizeAzureAgents,
 } = require('@librechat/api');
 const {
   resolveSubagents,
@@ -614,7 +616,7 @@ const getAgentHandler = async (req, res, expandProperties) => {
         responseAgent.owner_contact = agent.owner_contact;
       }
 
-      return res.status(200).json(responseAgent);
+      return res.status(200).json(sanitizeAzureAgent(responseAgent));
     }
 
     // EDIT permission: Full agent details including sensitive configuration
@@ -622,7 +624,7 @@ const getAgentHandler = async (req, res, expandProperties) => {
       user: req.user,
       agent,
     });
-    return res.status(200).json(presentedAgent);
+    return res.status(200).json(sanitizeAzureAgent(presentedAgent));
   } catch (error) {
     logger.error('[/Agents/:id] Error retrieving agent', error);
     res.status(500).json({ error: error.message });
@@ -660,7 +662,7 @@ const getAgentVersionsHandler = async (req, res) => {
       currentLink: currentAgent?.instructionsPrompt ?? null,
     });
 
-    return res.status(200).json(presentedVersions);
+    return res.status(200).json(sanitizeAzureAgents(presentedVersions));
   } catch (error) {
     logger.error('[/Agents/:id/versions] Error retrieving agent versions', error);
     res.status(500).json({ error: 'Failed to get agent versions' });
@@ -703,7 +705,10 @@ const updateAgentForRequest = (req, authorized, input) => {
  * Updates an Agent. `canAccessAgentResource` has authorized and loaded it for EDIT.
  * @route PATCH /Agents/:id
  */
-const updateAgentHandler = createAgentUpdateHandler({ updateAgent: updateAgentForRequest });
+const updateAgentHandler = createAgentUpdateHandler({
+  updateAgent: updateAgentForRequest,
+  sanitizeAgent: sanitizeAzureAgent,
+});
 
 /**
  * Duplicates an Agent based on the provided ID.
@@ -961,7 +966,7 @@ const duplicateAgentHandler = async (req, res) => {
     });
 
     return res.status(201).json({
-      agent: presentedAgent,
+      agent: sanitizeAzureAgent(presentedAgent),
       actions: newActionsList,
     });
   } catch (error) {
@@ -1123,7 +1128,7 @@ const getListAgentsHandler = async (req, res) => {
     });
 
     if (!agents.length) {
-      return res.json(data);
+      return res.json({ ...data, data: sanitizeAzureAgents(data.data ?? []) });
     }
 
     const accessibleSkillSet = canReturnSkillConfig
@@ -1151,7 +1156,7 @@ const getListAgentsHandler = async (req, res) => {
       return agent;
     });
 
-    return res.json(data);
+    return res.json({ ...data, data: sanitizeAzureAgents(data.data) });
   } catch (error) {
     const mappedError = mapMarketplaceListError(error);
     if (mappedError) {
@@ -1266,7 +1271,7 @@ const uploadAgentAvatarHandler = async (req, res) => {
       agent: updatedAgent,
     });
 
-    res.status(201).json(presentedAgent);
+    res.status(201).json(sanitizeAzureAgent(presentedAgent));
   } catch (error) {
     const message = 'An error occurred while updating the Agent Avatar';
     logger.error(
@@ -1503,7 +1508,7 @@ const revertAgentVersionHandler = async (req, res) => {
       agent: updatedAgent,
     });
 
-    return res.json(presentedAgent);
+    return res.json(sanitizeAzureAgent(presentedAgent));
   } catch (error) {
     logger.error('[/agents/:id/revert] Error reverting Agent version', error);
     if (error?.statusCode === 409) {

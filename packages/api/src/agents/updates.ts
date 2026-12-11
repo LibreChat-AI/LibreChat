@@ -542,6 +542,7 @@ export type UpdateAgentForRequest = (
 
 export interface AgentUpdateHandlerDeps {
   updateAgent: UpdateAgentForRequest;
+  sanitizeAgent?: (agent: UpdatedAgent) => UpdatedAgent;
 }
 
 const AGENT_UPDATE_FAILED_MESSAGE = 'Failed to update agent';
@@ -568,7 +569,7 @@ export function createAgentUpdateHandler(
       }
       const result = await deps.updateAgent(req, authorized, req.body);
       if (result.ok) {
-        return res.json(result.value);
+        return res.json(deps.sanitizeAgent ? deps.sanitizeAgent(result.value) : result.value);
       }
       if (result.error.code === 'invalid_request') {
         logger.error('[/Agents/:id] Validation error', {

@@ -1,3 +1,4 @@
+export { migrateAzureBlobURLs } from './azureBlobURLs';
 export { dropSupersededTenantIndexes, migrateTenantIndexes } from './tenantIndexes';
 export { migrateAgentMCPGrants } from './agentMCPGrants';
 export type { AgentMCPGrantMigrationResult } from './agentMCPGrants';

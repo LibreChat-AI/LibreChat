@@ -16,6 +16,7 @@ import type {
 } from 'librechat-data-provider';
 import type { ListFilesPageOptions } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
+import { sanitizeAzureFiles } from '../cdn/response';
 
 /** Default maximum number of files returned for an explicitly limited list request. */
 export const DEFAULT_FILE_LIST_LIMIT = 100;
@@ -190,7 +191,7 @@ export async function sendFileList(
         maxLimit: req.config?.fileListLimit,
         dependencies,
       });
-      return void res.status(200).send(responseFiles);
+      return void res.status(200).send(sanitizeAzureFiles(responseFiles));
     } catch (error) {
       dependencies.logger.warn('[/files] Error getting files:', error);
       return void res.sendStatus(500);
@@ -268,7 +269,7 @@ export async function sendFileList(
       req.config?.fileStrategy,
       false,
     );
-    return void res.json({ ...page, files });
+    return void res.json({ ...page, files: sanitizeAzureFiles(files) });
   } catch (error) {
     if (error instanceof InvalidFileCursorError) {
       return void res.sendStatus(400);
@@ -317,7 +318,7 @@ export async function sendFileCatalog(
       req.config?.fileStrategy,
       false,
     );
-    return void res.json({ ...page, files });
+    return void res.json({ ...page, files: sanitizeAzureFiles(files) });
   } catch {
     dependencies.logger.warn('[/files/catalog] Could not load files');
     return void res.sendStatus(500);
