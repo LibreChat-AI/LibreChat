@@ -185,6 +185,10 @@ const {
   isAttachmentObjectNotFoundError,
   buildAgentScopedContext,
   buildAgentScopedAttachmentMap,
+  buildTurnScopedAttachmentMap,
+  assertTurnScopeLimits,
+  captureAgentTurnScope,
+  getTurnScopeEndpoint,
   resolveScopedTurnAttachments,
   buildAgentContextAttachmentsByAgentId,
   buildSkillPrimeContentParts,
@@ -464,51 +468,26 @@ class AgentClient extends BaseClient {
     }
   }
 
-  /**
-   * `options` defaults to the live client options; a lazy subagent resolver passes the
-   * scope it captured, because it can run after `disposeClient` clears them.
-   */
+  /** A lazy subagent resolver passes the `scope` it captured: it can outlive `this.options`. */
   getFilteredScopedAttachmentMap(
     sharedAttachmentIds,
     attachmentsByAgentId = this.options.agentContextAttachmentsByAgentId,
     agents = collectReachableAgents([this.options.agent, ...(this.agentConfigs?.values() ?? [])]),
-    options = this.options,
+    scope = this.options,
   ) {
-    const identifiedAgents = agents.filter((agent) => agent?.id);
-    const endpointsByAgentId = new Map(
-      identifiedAgents.map((agent) => [
-        agent.id,
-        {
-          endpoint: agent.endpoint,
-          endpointType: agent === options.agent ? options.endpointType : undefined,
-        },
-      ]),
-    );
-    return buildAgentScopedAttachmentMap({
-      agentIds: identifiedAgents.map((agent) => agent.id),
+    return buildTurnScopedAttachmentMap({
+      scope,
+      agents,
       attachmentsByAgentId,
       sharedRunAttachmentIds: sharedAttachmentIds,
-      req: options.req,
-      endpoint: options.agent?.endpoint ?? options.endpoint ?? EModelEndpoint.agents,
-      endpointType: options.endpointType,
-      endpointsByAgentId,
     });
   }
 
-  /** `options`: as in {@link AgentClient#getFilteredScopedAttachmentMap}. */
-  assertTurnAttachmentLimits(
-    sharedAttachments,
-    scopedAttachmentInjections,
-    options = this.options,
-  ) {
-    assertAgentAttachmentLimits({
+  /** `scope`: as in {@link AgentClient#getFilteredScopedAttachmentMap}. */
+  assertTurnAttachmentLimits(sharedAttachments, scopedAttachmentInjections, scope = this.options) {
+    assertTurnScopeLimits({
+      scope,
       attachments: [...sharedAttachments, ...scopedAttachmentInjections],
-      req: options.req,
-      endpoint: options.agent?.endpoint ?? options.endpoint,
-      endpointType: options.endpointType,
-      countRepeatedExtractedText: true,
-      enforceAttachmentCount: false,
-      useGlobalContextSizeLimit: true,
     });
   }
 
@@ -2461,14 +2440,9 @@ class AgentClient extends BaseClient {
       }
     }
     const req = this.options.req;
-    /** Lazy subagent resolvers can run after `disposeClient` nulls `this.options` (a
-     *  background subagent outlives the turn), so code reachable from them reads this. */
-    const scope = {
-      req,
-      agent: this.options.agent,
-      endpoint: this.options.endpoint,
-      endpointType: this.options.endpointType,
-    };
+    /** Code a lazy subagent resolver reaches reads this, never `this.options`: a background
+     *  subagent can resolve one after `disposeClient` has cleared them. */
+    const scope = captureAgentTurnScope(this.options);
     const resolveMCPConfig = createMCPConfigResolver(() => resolveConfigServers(req));
     /**
      * Memory authorization/loading and any needed MCP config do not depend on
@@ -3150,7 +3124,7 @@ class AgentClient extends BaseClient {
                 sharedAttachments: liveSharedAttachmentFiles,
                 historicalFileIds: this.turnHistoricalAttachmentIds,
                 req,
-                endpoint: scope.agent?.endpoint ?? scope.endpoint,
+                endpoint: getTurnScopeEndpoint(scope),
                 endpointType: scope.endpointType,
                 endpointsByAgentId: lateEndpointsByAgentId,
                 tokenCountFn: (text) => countTokens(text),
@@ -5607,12 +5581,7 @@ class AgentClient extends BaseClient {
       const resumeMcpManager = getMCPManager();
       const req = this.options.req;
       /** Read by the lazy resolver below, which can outlive `disposeClient` (see buildMessages). */
-      const scope = {
-        req,
-        agent: this.options.agent,
-        endpoint: this.options.endpoint,
-        endpointType: this.options.endpointType,
-      };
+      const scope = captureAgentTurnScope(this.options);
       const resolveMCPConfig = createMCPConfigResolver(() => resolveConfigServers(req));
       const [resumeScopedContext] = await Promise.all([
         buildAgentScopedContext({
@@ -5727,14 +5696,11 @@ class AgentClient extends BaseClient {
                   .filter((agent) => agent?.id)
                   .map((agent) => [agent.id, { endpoint: agent.endpoint }]),
               );
-              const lateScopedAttachmentMap = buildAgentScopedAttachmentMap({
-                agentIds: unvalidatedAgents.map((agent) => agent?.id).filter(Boolean),
+              const lateScopedAttachmentMap = buildTurnScopedAttachmentMap({
+                scope,
+                agents: unvalidatedAgents,
                 attachmentsByAgentId: lateAttachmentsByAgentId,
                 sharedRunAttachmentIds: liveResumeSharedFileIds,
-                req,
-                endpoint: scope.agent?.endpoint ?? scope.endpoint,
-                endpointType: scope.endpointType,
-                endpointsByAgentId: lateEndpointsByAgentId,
               });
               for (const [agentId, attachments] of lateScopedAttachmentMap) {
                 this.turnScopedAttachmentsByAgentId.set(agentId, attachments);
@@ -5749,7 +5715,7 @@ class AgentClient extends BaseClient {
                 sharedAttachments: liveResumeSharedFiles,
                 historicalFileIds: this.turnHistoricalAttachmentIds,
                 req,
-                endpoint: scope.agent?.endpoint ?? scope.endpoint,
+                endpoint: getTurnScopeEndpoint(scope),
                 endpointType: scope.endpointType,
                 endpointsByAgentId: lateEndpointsByAgentId,
                 tokenCountFn: (text) => countTokens(text),
