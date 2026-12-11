@@ -2707,8 +2707,14 @@ export function createConversationMethods(
         parent,
         messages: await getMessages(historyScope, '_id'),
       });
-      let history =
-        appendMessageIds == null ? await readHistory(await readMembership()) : undefined;
+      const replacingConversationId = newConversationId && newConversationId !== conversationId;
+      let history: Awaited<ReturnType<typeof readHistory>> | undefined;
+      if (appendMessageIds == null) {
+        // Initial ID assignment inserts a distinct destination. Keep the original
+        // message scan ahead of its authoritative source absence check.
+        if (replacingConversationId) update.messages = await getMessages(historyScope, '_id');
+        else history = await readHistory(await readMembership());
+      }
       const unsetFields: Record<string, number> = { ...(metadata?.unsetFields ?? {}) };
       stripFields(unsetFields, CHAT_PUBLICATION_FIELDS);
       delete unsetFields.generationWriteEpoch;
@@ -2842,7 +2848,6 @@ export function createConversationMethods(
         delete unsetFields.expiredAt;
         delete unsetFields.isTemporary;
       }
-      const replacingConversationId = newConversationId && newConversationId !== conversationId;
       if ((!forcedTemporary && responseDeadline) || replacingConversationId) {
         const stored = await Conversation.findOne({ user: userId, conversationId })
           .session(deps?.saveSession ?? null)
