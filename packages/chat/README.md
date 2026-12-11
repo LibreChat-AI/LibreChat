@@ -566,6 +566,27 @@ for generation start, SSE, status, resume, and abort. Pass the server URL, inclu
 path but not `/api`, and a `headers` callback that returns the current request headers. A server on
 another origin must allow these requests and headers from the host origin.
 
+### Request headers
+
+`headers` is called before every request and before every stream connection and reconnection; the
+package never caches what it returns. It may return the headers or a promise of them, so a host
+that signs requests with short-lived tokens can fetch a fresh one each time:
+
+```tsx
+/* Synchronous: the current headers. */
+const headers = () => ({ Authorization: `Bearer ${session.token}` });
+
+/* Asynchronous: awaited before each request and each stream (re)connection. */
+const headers = async () => ({ Authorization: `Bearer ${await session.freshToken()}` });
+
+<ChatPanel baseUrl={url} headers={headers} sessionKey={account} />;
+```
+
+A callback that throws or rejects fails that request with an error whose `code` is
+`ERR_HEADERS`, reported where any other failed request is, and a stream connection fails the
+same way instead of waiting. Aborting a request, or unmounting the panel, while the promise is
+pending sends nothing.
+
 ### Deployment themes
 
 Set `interface.theme` in `librechat.yaml` to a bundled name such as `clickhouse`, or supply a
