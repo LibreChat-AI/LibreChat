@@ -54,6 +54,17 @@ const accounting: z.ZodType<ResponseAccounting> = z.object({
   ),
 });
 const receiptSchema = z.object({
+  tools: z
+    .array(
+      z.object({
+        type: z.literal('function'),
+        name: z.string(),
+        description: z.string().nullable(),
+        parameters: z.record(z.string(), z.unknown()),
+        strict: z.literal(false),
+      }),
+    )
+    .catch([]),
   status: z
     .enum(['queued', 'in_progress', 'completed', 'failed', 'incomplete', 'cancelled'])
     .optional(),
@@ -331,6 +342,7 @@ export function createStoredForegroundResponseReader(
         },
         message.messageId,
       );
+      if (receipt.success) context.tools = receipt.data.tools;
       context.stored = true;
       const response: Response = buildAggregatedResponse(context, createResponseAggregator());
       response.output = restoreOutputIdentity(

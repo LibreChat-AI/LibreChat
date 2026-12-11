@@ -4,7 +4,13 @@ import mongoose from 'mongoose';
 import { formatAgentMessages } from '@librechat/agents';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { ToolMessage } from '@librechat/agents/langchain/messages';
-import { createModels, createMethods, tenantStorage, runAsSystem } from '@librechat/data-schemas';
+import {
+  createModels,
+  createMethods,
+  tenantStorage,
+  runAsSystem,
+  CLIENT_MESSAGE_SELECT,
+} from '@librechat/data-schemas';
 import type { Response, FunctionCallItemParam } from './types';
 import {
   projectStoredResponseMessage,
@@ -32,7 +38,13 @@ const owner = { userId: '507f1f77bcf86cd799439011', tenantId: 'client-tools' };
 const conversationId = '43528be3-42bb-47b8-b0e8-7cc02ef32f45';
 const responseId = 'resp_client_tools';
 const tools = [
-  { type: 'function' as const, name: 'lookup', parameters: { type: 'object', properties: {} } },
+  {
+    type: 'function' as const,
+    name: 'lookup',
+    description: null,
+    parameters: { type: 'object', properties: {} },
+    strict: false,
+  },
 ];
 const scoped = <T>(work: () => Promise<T>) => tenantStorage.run(owner, work);
 const logger = { error: jest.fn() };
@@ -186,6 +198,13 @@ it('retrieves the exact pending batch and replays ordered pairs without mutating
       .get('/' + responseId)
       .expect(200);
     expect(before.body.output).toEqual(response.output);
+    expect(before.body.tools).toEqual(tools);
+    const historyRows = await db.getMessages(
+      { user: owner.userId, conversationId },
+      CLIENT_MESSAGE_SELECT,
+    );
+    expect(historyRows).toHaveLength(1);
+    expect(historyRows[0]).not.toHaveProperty('metadata.responseReceipt.tools');
     const continued = await request(appFor()).post('/').send(payload()).expect(200);
     expect(continued.body.reference).toEqual({ conversationId, parentMessageId: responseId });
     expect(continued.body.foreignReferences).toEqual([null, null, null]);
@@ -208,6 +227,24 @@ it('retrieves the exact pending batch and replays ordered pairs without mutating
       .expect(200);
     expect(after.body).toEqual(before.body);
   }));
+
+it.each(['missing', 'malformed'])('retrieves original output for a %s tool receipt', (kind) =>
+  scoped(async () => {
+    const response = pending();
+    await save(response);
+    const path = 'metadata.responseReceipt.tools';
+    await mongoose.models.Message.updateOne(
+      { user: owner.userId, messageId: responseId },
+      kind === 'missing' ? { $unset: { [path]: 1 } } : { $set: { [path]: ['invalid'] } },
+    );
+    const read = await request(appFor())
+      .get('/' + responseId)
+      .expect(200);
+    expect(read.body.tools).toEqual([]);
+    expect(read.body.output).toEqual(response.output);
+    expect(read.body.usage).toEqual(response.usage);
+  }),
+);
 
 it('does not duplicate explicitly replayed calls and preserves the original batch order', () =>
   scoped(async () => {
