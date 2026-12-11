@@ -254,13 +254,14 @@ export function createDiscordInboxStorage(
         };
       };
       const previous = async (): Promise<Outcome | null> => evaluate(await readOwn());
-      const resolveEventCollision = async (): Promise<Outcome> => {
+      const resolveEventCollision = async (needsDelivery = false): Promise<Outcome> => {
+        const settled = (value: Outcome) => !(needsDelivery && value.ok && value.direct);
         // On a lagging multi-member replica set, a duplicate-key error can arrive before the
         // winning insert is majority-committed. Retry bounded majority reads before returning
         // `busy`, reserving `event_conflict` for a confirmed fingerprint or tenant mismatch.
         for (let retry = 0; retry < 5; retry++) {
           const winner = await previous();
-          if (winner) return winner;
+          if (winner && settled(winner)) return winner;
           const owner = await tenantStorage.run({ tenantId: SYSTEM_TENANT_ID }, () =>
             model
               .findOne({ applicationId: parsed.applicationId, eventId: parsed.eventId })
@@ -274,15 +275,11 @@ export function createDiscordInboxStorage(
             if ((owner.tenantId ?? null) !== (partition ?? null))
               return { ok: false, code: 'event_conflict' };
             const visible = await previous();
-            if (visible) return visible;
+            if (visible && settled(visible)) return visible;
           }
           if (retry < 4) await new Promise((resolve) => setTimeout(resolve, 10 * (retry + 1)));
         }
         return { ok: false, code: 'busy' };
-      };
-      const replayWinner = async (): Promise<Outcome> => {
-        const winner = await resolveEventCollision();
-        return winner.ok && winner.direct ? { ok: false, code: 'busy' } : winner;
       };
       const stored = evaluate(initialRow);
       const replay =
@@ -398,7 +395,7 @@ export function createDiscordInboxStorage(
           const rateLimits = limits.admissionsPerMinute;
           const reserve = (at: Date) => reservations.admit(row, limits, rateLimits, at, identities);
           let outcome = await reserve(databaseNow);
-          if (outcome === 'busy' && replay) return replayWinner();
+          if (outcome === 'busy' && replay) return resolveEventCollision(true);
           if (outcome === 'busy') {
             const retry = await readServerTime(db);
             if (retry >= parsed.expiresAt) return { ok: false, code: 'expired' };
@@ -476,7 +473,7 @@ export function createDiscordInboxStorage(
                 $unset: { direct: '', leaseUntil: '' },
               },
             );
-            if (!queued.matchedCount) return replayWinner();
+            if (!queued.matchedCount) return resolveEventCollision(true);
           } else {
             await model.create({
               ...row,

@@ -35,10 +35,13 @@ export async function activeDiscordOwners(
   const valid = owners.filter(({ createdBy }) => db.isValidObjectId(createdBy));
   if (!valid.length) return new Map();
   const keys = new Map(
-    valid.map(({ createdBy, tenantId }) => [
-      JSON.stringify([createdBy, tenantId]),
-      responseScopeKeys({ userId: createdBy, tenantId }, ''),
-    ]),
+    valid.map(({ createdBy, tenantId }) => {
+      const partition = tenantId || undefined;
+      return [
+        JSON.stringify([createdBy, partition]),
+        responseScopeKeys({ userId: createdBy, tenantId: partition }, ''),
+      ] as const;
+    }),
   );
   const [users, closed] = await Promise.all([
     createUserModel(db)
