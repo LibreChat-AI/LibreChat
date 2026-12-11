@@ -261,7 +261,7 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
       expect((await original.submit({ ...item, eventId: '51' }, now)).ok).toBe(true);
       const current = await effects.claim(applicationId);
       if (!current) throw new Error('expected live legacy claim');
-      await db.models.DiscordBucket.collection.deleteOne({
+      await db.connection.db!.collection<{ _id: string }>('discordbuckets').deleteOne({
         _id: JSON.stringify(['inbox', applicationId]) + '/mode',
       });
       const next = { ...item, eventId: '52' };
