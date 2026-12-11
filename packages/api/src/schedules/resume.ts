@@ -33,9 +33,9 @@ export const FIXED_APPROVAL_HEADER = 'x-librechat-fixed-approval-token' as const
 type Target = NonNullable<
   Awaited<ReturnType<ReturnType<typeof createFixedPauseReferences>['resolve']>>
 >['target'];
-const targets = new WeakMap<Request, Target>();
+const targets = new WeakMap<object, Target>();
 
-export function readFixedApproval(req: Request): Target | undefined {
+export function readFixedApproval(req: object): Target | undefined {
   return targets.get(req);
 }
 
@@ -294,6 +294,28 @@ type Release = (
   ...args: ReleaseArgs
 ) => Promise<unknown>;
 
+/** The job each resume request targets, read once for whichever step reads it first. */
+const reads = new WeakMap<object, ReturnType<Jobs['getJob']>>();
+
+/**
+ * Reads the paused job a resume request targets: the fixed approval's stream, or the
+ * conversation's. Undefined for a private schedule stream, which only a fixed approval
+ * resumes. Read once per request, so a step that needs the job before the resume host does
+ * (the key a run acts for) adds no read.
+ */
+export function readResumeJob(
+  req: object,
+  conversationId: string,
+  jobs: Pick<Jobs, 'getJob'>,
+): ReturnType<Jobs['getJob']> | undefined {
+  const fixed = readFixedApproval(req);
+  const streamId = fixed?.pause.streamId ?? conversationId;
+  if (!fixed && isPrivateScheduleStream(streamId)) return undefined;
+  const read = reads.get(req) ?? jobs.getJob(streamId);
+  reads.set(req, read);
+  return read;
+}
+
 /** Owns schedule admission and settlement policy; the controller sequences the shared resume. */
 export function createScheduleResume(
   req: Request,
@@ -306,7 +328,7 @@ export function createScheduleResume(
   const streamId = fixed?.pause.streamId ?? conversationId;
   return {
     streamId,
-    getJob: () => (!fixed && isPrivateScheduleStream(streamId) ? undefined : jobs.getJob(streamId)),
+    getJob: () => readResumeJob(req, conversationId, jobs),
     rejectTarget: (job) =>
       fixed &&
       (!matchesFixedApproval(job, fixed) ||

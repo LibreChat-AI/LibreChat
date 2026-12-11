@@ -1,9 +1,18 @@
 import mongoose from 'mongoose';
+import { EventEmitter } from 'node:events';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createMethods, createModels } from '@librechat/data-schemas';
-import { createKeyRunRecorder, createRunSettler, keyRunContext } from '.';
+import {
+  keyRunContext,
+  createRunSettler,
+  createKeyRunResume,
+  createResumeSettler,
+  createKeyRunRecorder,
+} from '.';
 import type { ChatCompletionRunEnvelope } from './envelope';
+import type { GenerationJob } from '~/types/stream';
 import type { KeyRunRequest } from './keyRuns';
+import { readResumeJob } from '~/schedules/resume';
 import { GenerationJobManager } from '~/stream';
 import { executeAgentRun } from './remote/host';
 
@@ -39,9 +48,13 @@ const envelope = (): ChatCompletionRunEnvelope => ({
 });
 
 /** Runs the handler the way the run routes do: inside the key's request context. */
-function within<T>(req: KeyRunRequest, handler: () => Promise<T>): Promise<T> {
+function within<T>(
+  req: KeyRunRequest,
+  handler: () => Promise<T>,
+  reply?: { statusCode: number },
+): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    keyRunContext(req, undefined, () => {
+    keyRunContext(req, reply, () => {
       handler().then(resolve, reject);
     });
   });
@@ -72,18 +85,23 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   jest.clearAllMocks();
-  manager.createJob.mockImplementation(
-    async () =>
-      ({
-        streamId: 'run-1',
-        createdAt: 10,
-        status: 'running',
-        abortController: new AbortController(),
-        metadata: { providerExecutionId: 'provider-1' },
-      }) as never,
-  );
+  let controller = new AbortController();
+  manager.createJob.mockImplementation(async () => {
+    controller = new AbortController();
+    return {
+      streamId: 'run-1',
+      createdAt: 10,
+      status: 'running',
+      abortController: controller,
+      metadata: { providerExecutionId: 'provider-1' },
+    } as never;
+  });
   manager.beginProviderExecution.mockResolvedValue(true);
-  manager.completeJob.mockResolvedValue(true);
+  // As the real manager does: finishing a job aborts its controller while cleaning up.
+  manager.completeJob.mockImplementation(async () => {
+    controller.abort();
+    return true;
+  });
   manager.markProviderExecutionDrained.mockResolvedValue(true);
   await models.AgentKeyRun.deleteMany({});
   await models.Transaction.deleteMany({});
@@ -196,6 +214,30 @@ describe('API key run records', () => {
     ]);
   });
 
+  it('records a run that answered the caller with an error as failed, not succeeded', async () => {
+    const req = apiRequest();
+    const reply = { statusCode: 200 };
+    await within(
+      req,
+      () =>
+        executeAgentRun({
+          envelope: envelope(),
+          runId: 'refused',
+          conversationId: 'conversation-1',
+          isPrincipalActive: async () => true,
+          record: recorder.open(req, { runId: 'refused', entry: 'responses', background: false }),
+          execute: async () => {
+            // A conversation the caller may not continue is answered, not thrown.
+            reply.statusCode = 404;
+            return 'rendered';
+          },
+        }),
+      reply,
+    );
+    const [run] = await models.AgentKeyRun.find({ runId: 'refused' }).lean();
+    expect(run).toMatchObject({ state: 'failed', reason: 'rejected' });
+  });
+
   it('keeps provider text out of a failure reason', async () => {
     const req = apiRequest();
     await within(req, () =>
@@ -271,13 +313,13 @@ describe('API key run records', () => {
 describe('API key event run records', () => {
   const settle: ReturnType<typeof createRunSettler> = (req, outcome) =>
     createRunSettler([recorder.subject])(req, outcome);
-  const delivery = (source: Record<string, unknown>) => ({
+  const delivery = (source: Record<string, unknown>, key = 'trigger_abc', agent = 'agent-1') => ({
     user: { id: owner },
     config,
     _isAgentTrigger: true,
     body: {
-      agent_id: 'agent-1',
-      clientRequestId: 'trigger_abc',
+      agent_id: agent,
+      clientRequestId: key,
       agentTrigger: {
         version: 1,
         deliveryId: 'caller-key',
@@ -296,7 +338,7 @@ describe('API key event run records', () => {
     const runs = await models.AgentKeyRun.find({}).lean();
     expect(runs).toHaveLength(1);
     expect(runs[0]).toMatchObject({
-      runId: 'evt_1',
+      runId: 'trigger_abc',
       keyId: 'key-evt',
       agentId: 'agent-1',
       entry: 'events',
@@ -319,6 +361,89 @@ describe('API key event run records', () => {
     await within(req, () => settle(req, { status, ...(error ? { error } : {}) }));
     const [run] = await models.AgentKeyRun.find({}).lean();
     expect(run).toMatchObject(expected);
+  });
+
+  it('keeps a record for each delivery of one event, to two agents', async () => {
+    const first = delivery({ type: 'remote_api_key', id: 'key-evt' }, 'trigger_a', 'agent-a');
+    const second = delivery({ type: 'remote_api_key', id: 'key-evt' }, 'trigger_b', 'agent-b');
+    await within(first, () => settle(first, { status: 'success' }));
+    await within(second, () => settle(second, { status: 'error', error: 'boom' }));
+
+    const runs = await models.AgentKeyRun.find({}).sort({ runId: 1 }).lean();
+    expect(runs.map(({ runId, agentId, state }) => ({ runId, agentId, state }))).toEqual([
+      { runId: 'trigger_a', agentId: 'agent-a', state: 'succeeded' },
+      { runId: 'trigger_b', agentId: 'agent-b', state: 'failed' },
+    ]);
+  });
+
+  it('settles a paused event run when its owner approves, with the resumed spend under the key', async () => {
+    const first = delivery({ type: 'remote_api_key', id: 'key-evt' });
+    await within(first, async () => {
+      await methods.bulkInsertTransactions([spend(-9, 'prompt')]);
+      await settle(first, { status: 'requires_action' });
+    });
+
+    const job: GenerationJob = {
+      streamId: 'conversation-1',
+      emitter: new EventEmitter(),
+      status: 'requires_action',
+      createdAt: 20,
+      abortController: new AbortController(),
+      metadata: {
+        userId: owner,
+        agent_id: 'agent-1',
+        trigger: {
+          subject: { kind: 'key', id: 'key-evt' },
+          delivery: {
+            key: 'trigger_abc',
+            event: { id: 'evt_1', type: 'review.submitted', occurredAt: 1_000 },
+          },
+        },
+      },
+      readyPromise: Promise.resolve(),
+      resolveReady: () => undefined,
+    };
+    const jobs = { getJob: jest.fn(async () => job) };
+    // The owner's approval arrives on their own session, which names no key.
+    const resume = { user: { id: owner }, config, body: { conversationId: 'conversation-1' } };
+    const settleResumed = createResumeSettler([recorder.subject]);
+    await new Promise<void>((resolve, reject) => {
+      void createKeyRunResume(jobs)(resume, undefined, () => {
+        (async () => {
+          // The resume host reads the job the middleware already read.
+          expect(await readResumeJob(resume, 'conversation-1', jobs)).toBe(job);
+          await methods.bulkInsertTransactions([spend(-4, 'prompt'), spend(-2, 'completion')]);
+          await settleResumed(resume, job, { status: 'success' });
+        })().then(resolve, reject);
+      });
+    });
+
+    expect(jobs.getJob).toHaveBeenCalledTimes(1);
+    const runs = await models.AgentKeyRun.find({}).lean();
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({
+      runId: 'trigger_abc',
+      keyId: 'key-evt',
+      state: 'succeeded',
+      inputTokens: 13,
+      outputTokens: 2,
+    });
+    const txs = await models.Transaction.find({}).lean();
+    expect(txs.map((tx) => tx.keyId)).toEqual(['key-evt', 'key-evt', 'key-evt']);
+  });
+
+  it('leaves a resume of a run no key started without a key', async () => {
+    const jobs = {
+      getJob: jest.fn(async () => undefined),
+    };
+    const resume = { user: { id: owner }, body: { conversationId: 'conversation-1' } };
+    await new Promise<void>((resolve, reject) => {
+      void createKeyRunResume(jobs)(resume, undefined, () => {
+        methods.bulkInsertTransactions([spend(-1, 'prompt')]).then(resolve, reject);
+      });
+    });
+    const [tx] = await models.Transaction.find({}).lean();
+    expect(tx.keyId).toBeUndefined();
   });
 
   it('leaves an event no key posted to its own subject', async () => {

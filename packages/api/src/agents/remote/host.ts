@@ -130,6 +130,9 @@ export async function executeAgentRun<Result>(
     (error: unknown) => ({ ok: false as const, error }),
   );
   if (execution != null) {
+    // Settlement aborts the run's controller as it cleans up, so whether the run itself was
+    // stopped is read first.
+    const aborted = execution.signal.aborted;
     try {
       if (execution.ownsSettlement) await beforeSettle?.(execution, executionError);
     } catch (error) {
@@ -151,11 +154,7 @@ export async function executeAgentRun<Result>(
     } finally {
       // Settlement waited for the run's usage writes, so its spend is all counted.
       if (recorded && record) {
-        await record.end({
-          paused: execution.isPaused,
-          aborted: execution.signal.aborted,
-          error: executionError,
-        });
+        await record.end({ paused: execution.isPaused, aborted, error: executionError });
       }
     }
   }

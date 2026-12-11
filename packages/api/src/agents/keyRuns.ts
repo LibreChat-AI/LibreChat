@@ -9,9 +9,15 @@ import type {
 import type { TAgentsEndpoint } from 'librechat-data-provider';
 import type { NextFunction } from 'express';
 import type { Settle, SettleStatus, SubjectAdapter } from './authority/subject';
-import { createTriggerExecutionContext, getSourceKey } from './authority/context';
+import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
+import {
+  getSourceKey,
+  restoreExecutionContext,
+  createTriggerExecutionContext,
+} from './authority/context';
 import { getBackgroundResponseWorkerRecord } from './responses/worker';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { readResumeJob } from '~/schedules/resume';
 
 type TriggerRequest = Parameters<typeof createTriggerExecutionContext>[0];
 
@@ -28,8 +34,12 @@ const DAY_MS = 86_400_000;
 /** A reason a run failed, kept only when it is a stable code rather than free text. */
 const CODE = /^[a-z][a-z0-9_]{0,63}$/;
 
+/** What the run's response says of it: a request a run refused answers with an error status. */
+type Reply = { statusCode: number } | undefined;
+
 interface KeyRun {
   request: KeyRunRequest;
+  reply: Reply;
   keyId: string;
   user: string;
   startedAt: Date;
@@ -63,20 +73,54 @@ export function getRunKeyId(req: KeyRunRequest): string | undefined {
  * in the run, names the key and adds to the run's token totals, and the run's record can be
  * written from the request alone. Place it after authentication.
  */
-export function keyRunContext(req: KeyRunRequest, _res: unknown, next: NextFunction): void {
+export function keyRunContext(req: KeyRunRequest, res: Reply, next: NextFunction): void {
   const keyId = getRunKeyId(req);
   if (!keyId) {
     next();
     return;
   }
+  enter(req, res, keyId, next);
+}
+
+function enter(req: KeyRunRequest, reply: Reply, keyId: string, next: NextFunction): void {
   const spend: KeySpend = { inputTokens: 0, outputTokens: 0 };
-  runs.set(req, { request: req, keyId, user: req.user.id, startedAt: new Date(), spend });
+  runs.set(req, { request: req, reply, keyId, user: req.user.id, startedAt: new Date(), spend });
   tenantStorage.run({ ...tenantStorage.getStore(), keyId, keySpend: spend }, () => next());
+}
+
+/**
+ * Marks a resumed turn of an API key's event run, read from the paused job it resumes: the
+ * owner's approval arrives on their own session, which names no key. The job is read once,
+ * for this and for the resume host. Place it on the resume route, after authentication.
+ */
+export function createKeyRunResume(
+  jobs: Pick<GenerationJobManagerClass, 'getJob'>,
+): (req: KeyRunRequest, res: Reply, next: NextFunction) => Promise<void> {
+  return async (req, res, next) => {
+    const conversationId: unknown = req.body?.conversationId;
+    if (typeof conversationId !== 'string' || !conversationId || conversationId === 'new') {
+      next();
+      return;
+    }
+    let keyId: string | undefined;
+    try {
+      const job = await readResumeJob(req, conversationId, jobs);
+      keyId = getSourceKey(restoreExecutionContext(req, job?.metadata));
+    } catch {
+      // The resume host reads the same job and refuses what cannot be resumed.
+    }
+    if (!keyId) {
+      next();
+      return;
+    }
+    enter(req, res, keyId, next);
+  };
 }
 
 /** How the run's turn ended, as the run host sees it. */
 export interface KeyRunOutcome {
   paused: boolean;
+  /** Read before settlement, which aborts the run's controller as it cleans up. */
   aborted: boolean;
   error: unknown;
 }
@@ -100,7 +144,7 @@ export interface KeyRunRecorder {
     req: object,
     run: { runId: string; agentId?: string; entry: AgentKeyRunEntry; background: boolean },
   ): KeyRunRecord | undefined;
-  /** Records how a turn of a key's event run ended, for the trigger run settler. */
+  /** Records how a turn of a key's event run ended, for the first-turn and resume settlers. */
   readonly subject: Pick<SubjectAdapter, 'claims' | 'settle'>;
 }
 
@@ -112,14 +156,16 @@ function reasonOf(error: unknown): string {
   return 'run_failed';
 }
 
-function stateOf({
-  paused,
-  aborted,
-  error,
-}: KeyRunOutcome): Pick<AgentKeyRunEnd, 'state' | 'reason'> {
+function stateOf(
+  { paused, aborted, error }: KeyRunOutcome,
+  reply: Reply,
+): Pick<AgentKeyRunEnd, 'state' | 'reason'> {
   if (paused) return { state: 'paused' };
   if (aborted) return { state: 'cancelled' };
   if (error != null) return { state: 'failed', reason: reasonOf(error) };
+  // A request the run refused, such as a conversation it may not continue, answers with an
+  // error rather than throwing.
+  if (reply != null && reply.statusCode >= 400) return { state: 'failed', reason: 'rejected' };
   return { state: 'succeeded' };
 }
 
@@ -177,7 +223,8 @@ export function createKeyRunRecorder(deps: KeyRunRecorderDeps): KeyRunRecorder {
             logger.error('[agents] could not record a key run', getSafeErrorMetadata(error));
           }
         },
-        end: (outcome) => end(run, identity, { ...stateOf(outcome), endedAt: new Date() }),
+        end: (outcome) =>
+          end(run, identity, { ...stateOf(outcome, run.reply), endedAt: new Date() }),
       };
     },
     subject: {
@@ -197,7 +244,9 @@ export function createKeyRunRecorder(deps: KeyRunRecorderDeps): KeyRunRecorder {
         await end(
           run,
           {
-            runId: source.delivery.event.id,
+            // The trigger queue's key for the delivery, which a retry and a resume keep. Two
+            // deliveries of one event, to two agents or from two keys, have their own.
+            runId: source.delivery.key ?? source.delivery.event.id,
             keyId: run.keyId,
             user: run.user,
             ...(executionContext?.agentId ? { agentId: executionContext.agentId } : {}),
