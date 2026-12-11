@@ -200,6 +200,7 @@ export function createDiscordExecutionRuntime(
     try {
       const config = await settings();
       if (!config.enabled || !config.discord?.enabled) res.sendStatus(404);
+      else if (config.discord.worker.placement !== 'legacy') res.json({ worked: false });
       else res.json({ worked: await work() });
     } catch {
       res.sendStatus(503);

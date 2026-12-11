@@ -64,20 +64,14 @@ export function createDiscordQueue(deps: {
     if (client !== reader) throw new Error('Discord worker stream closed');
     cursor = recovered[0];
     if (recovered[1].length) return recovered[1].map(([id]) => id);
-    const received = messages.parse(
-      await client.xreadgroup(
-        'GROUP',
-        group,
-        name,
-        'COUNT',
-        16,
-        'BLOCK',
-        wait,
-        'STREAMS',
-        stream,
-        '>',
-      ),
-    );
+    const args = ['GROUP', group, name, 'COUNT', 16] as const;
+    const tail = ['STREAMS', stream, '>'] as const;
+    // Redis expires blocking reads on its server tick. Poll without blocking for short sweeps.
+    const response =
+      wait < 200
+        ? await client.xreadgroup(...args, ...tail)
+        : await client.xreadgroup(...args, 'BLOCK', wait - 150, ...tail);
+    const received = messages.parse(response);
     return received?.[0]?.[1].map(([id]) => id) ?? [];
   }
   async function bounded<T>(pending: Promise<T>, wait: number): Promise<T> {
@@ -185,9 +179,9 @@ export function createDiscordQueue(deps: {
             const nextSweep = performance.now() + backoff;
             if (deps.redis) {
               try {
-                batch = await bounded(read(policy, Math.max(1, Math.floor(backoff / 2))), backoff);
+                batch = await bounded(read(policy, backoff), backoff);
                 warning = false;
-                continue;
+                if (batch.length) continue;
               } catch {
                 if (!signal.aborted) failed();
                 release();
