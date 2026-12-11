@@ -3,6 +3,8 @@ const { CacheKeys } = require('librechat-data-provider');
 const {
   createDiscordDeploymentKeys,
   createDiscordIngressRuntime,
+  createDiscordRateStore,
+  ioredisClient,
   createDiscordLinkRuntime,
   createDiscordPersonalLinks,
   createDiscordProviderFactory,
@@ -98,6 +100,7 @@ module.exports = {
     readSettings,
     markFlushed: createDiscordAckMarker(mongoose),
     inbox: createDiscordInboxStorage.bind(null, mongoose),
+    rateStore: createDiscordRateStore(ioredisClient),
     logger,
     metrics: discordMetricsSink,
   }),

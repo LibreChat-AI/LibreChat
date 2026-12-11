@@ -5,7 +5,9 @@ import type { DiscordChannelConfig } from 'librechat-data-provider';
 import { discordInboxCiphertext, discordInboxRelease } from './inbox';
 import { createDiscordInboxModel } from '~/models/discord/inbox';
 import { createChannelIndexGate } from '../channelIndexes';
+import { createDiscordReservations } from './reservation';
 import { runAsSystem } from '~/config/tenantContext';
+import { createDiscordBuckets } from './buckets';
 import { readServerTime } from './clock';
 import { tenant } from './authority';
 
@@ -55,6 +57,7 @@ export function createDiscordEffectStorage(
 ) {
   const model = createDiscordInboxModel(db);
   const ready = createChannelIndexGate(() => [model]);
+  const reservations = createDiscordReservations(db, model, createDiscordBuckets(db));
   function owned(fence: DiscordEffectLease, now: Date) {
     return {
       tenantId: tenant() ?? null,
@@ -85,11 +88,18 @@ export function createDiscordEffectStorage(
     },
     async discard(fence: DiscordEffectLease): Promise<boolean> {
       const now = await readServerTime(db);
-      const result = await model.updateOne(
-        { ...owned(fence, now), state: { $in: ['processing', 'reply'] } },
-        { $set: { state: 'expired' }, $unset: discordInboxRelease },
-      );
-      return result.modifiedCount === 1;
+      const result = await model
+        .findOneAndUpdate(
+          { ...owned(fence, now), state: { $in: ['processing', 'reply'] } },
+          { $set: { state: 'expired' }, $unset: discordInboxRelease },
+          {
+            returnDocument: 'after',
+            projection: { tenantId: 1, applicationId: 1, eventId: 1, state: 1, reservation: 1 },
+          },
+        )
+        .lean();
+      if (result?.reservation) await reservations.release(result);
+      return result != null;
     },
     async claim(applicationId: string): Promise<DiscordEffectClaim | null> {
       const partition = {
@@ -241,11 +251,18 @@ export function createDiscordEffectStorage(
     },
     async finish(fence: DiscordEffectLease): Promise<boolean> {
       const now = await readServerTime(db);
-      const result = await model.updateOne(
-        { ...owned(fence, now), state: 'reply' },
-        { $set: { state: 'completed' }, $unset: discordInboxRelease },
-      );
-      return result.modifiedCount === 1;
+      const result = await model
+        .findOneAndUpdate(
+          { ...owned(fence, now), state: 'reply' },
+          { $set: { state: 'completed' }, $unset: discordInboxRelease },
+          {
+            returnDocument: 'after',
+            projection: { tenantId: 1, applicationId: 1, eventId: 1, state: 1, reservation: 1 },
+          },
+        )
+        .lean();
+      if (result?.reservation) await reservations.release(result);
+      return result != null;
     },
   };
 }

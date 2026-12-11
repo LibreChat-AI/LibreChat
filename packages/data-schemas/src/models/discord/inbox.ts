@@ -14,7 +14,13 @@ export interface DiscordOccurrence {
   applicationSlot?: number;
   actorSlot?: number;
   channelSlot?: number;
-  state: 'queued' | 'processing' | 'reply' | 'completed' | 'expired';
+  reservation?: {
+    attempt: string;
+    pending: string[];
+    rates: string[];
+    deadline: Date;
+  };
+  state: 'admitting' | 'refused' | 'queued' | 'processing' | 'reply' | 'completed' | 'expired';
   createdAt: Date;
   leaseId?: string;
   leaseUntil?: Date;
@@ -44,6 +50,17 @@ export function createDiscordInboxModel(db: typeof import('mongoose')): Model<Di
       applicationSlot: Number,
       actorSlot: Number,
       channelSlot: Number,
+      reservation: {
+        type: new Schema(
+          {
+            attempt: { type: String, required: true },
+            pending: [String],
+            rates: [String],
+            deadline: { type: Date, required: true },
+          },
+          { _id: false },
+        ),
+      },
       leaseId: { type: String, select: false },
       leaseUntil: Date,
       availableAt: Date,
@@ -54,7 +71,7 @@ export function createDiscordInboxModel(db: typeof import('mongoose')): Model<Di
       encryptedReply: { type: String, select: false },
       state: {
         type: String,
-        enum: ['queued', 'processing', 'reply', 'completed', 'expired'],
+        enum: ['admitting', 'refused', 'queued', 'processing', 'reply', 'completed', 'expired'],
         required: true,
       },
       expiresAt: { type: Date, required: true, immutable: true },
@@ -64,6 +81,10 @@ export function createDiscordInboxModel(db: typeof import('mongoose')): Model<Di
   );
   schema.index({ applicationId: 1, eventId: 1 }, { unique: true });
   schema.index({ state: 1, applicationId: 1, expiresAt: 1 });
+  schema.index(
+    { tenantId: 1, applicationId: 1, state: 1, 'reservation.deadline': 1 },
+    { partialFilterExpression: { 'reservation.attempt': { $exists: true } } },
+  );
   schema.index({ purgeAt: 1 }, { expireAfterSeconds: 0 });
   schema.index(
     { tenantId: 1, applicationId: 1, applicationSlot: 1 },

@@ -6,6 +6,7 @@ import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
 import { createDiscordInboxModel } from '~/models/discord/inbox';
 import { configureDiscordClock, readServerTime } from './clock';
 import { tenantStorage } from '~/config/tenantContext';
+import { createDiscordEffectStorage } from './effects';
 import { createDiscordInboxStorage } from './inbox';
 import logger from '~/config/winston';
 
@@ -216,6 +217,26 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
     expect(JSON.stringify(rows)).not.toContain(item.actorId);
   });
 
+  it('releases pending capacity on settlement while keeping the minute charge', async () => {
+    const now = new Date();
+    const item = { ...make(now), applicationId: '6071' };
+    const limits = {
+      maxPendingPerActor: 1,
+      admissionsPerMinute: { application: 2, actor: 2, channel: 2 },
+    };
+    const store = createDiscordInboxStorage(db, routingKey, async () => limits);
+    const submit = (eventId: string) => scope(() => store.submit({ ...item, eventId }, now));
+    await expect(submit('11')).resolves.toEqual({ ok: true, duplicate: false });
+    await expect(submit('11')).resolves.toEqual({ ok: true, duplicate: true });
+    await expect(submit('12')).resolves.toEqual({ ok: false, code: 'capacity' });
+    const effects = createDiscordEffectStorage(db);
+    const claim = await scope(() => effects.claim(item.applicationId));
+    expect(claim).toBeTruthy();
+    await scope(() => effects.discard(claim!));
+    await expect(submit('12')).resolves.toEqual({ ok: true, duplicate: false });
+    await expect(submit('13')).resolves.toEqual({ ok: false, code: 'rate_limited' });
+  });
+
   it('isolates actor and channel limits and respects a live capacity reduction', async () => {
     const now = new Date();
     const item = make(now);
@@ -341,7 +362,7 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
     // Hide initial lookup plus the first collision retry, then expose the committed row.
     let remainingHidden = 3;
     const spy = jest.spyOn(model, 'findOne').mockImplementation((...args) => {
-      if (remainingHidden > 0) {
+      if (args[0]?.eventId === item.eventId && remainingHidden > 0) {
         remainingHidden--;
         return hiddenQuery();
       }
