@@ -173,7 +173,7 @@ function Suggestion({
   return (
     <Collapsible asChild open={open} onOpenChange={setOpen}>
       <li className="border-border-medium overflow-hidden not-first:border-t">
-        <div className="text-text-primary flex items-center gap-2 py-2 ps-1 pe-3">
+        <div className="flex items-center gap-2 py-2 ps-1 pe-3">
           <CollapsibleTrigger asChild>
             <Button type="button" variant="row-content" className="min-w-0 flex-1">
               <span
@@ -207,6 +207,7 @@ function Suggestion({
                     to={`/c/${encodeURIComponent(suggestion.conversationId)}`}
                     target="_blank"
                     rel="noopener noreferrer"
+                    className="text-text-primary"
                     aria-label={localize('com_ui_skill_revision_conversation_label', { 0: when })}
                   >
                     <MessageSquare className="size-3.5" aria-hidden="true" />
