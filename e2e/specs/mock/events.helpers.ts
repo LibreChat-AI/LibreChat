@@ -293,8 +293,15 @@ export interface PostedComment {
 
 /** The comments posted back on the fake GitHub app, oldest first. */
 export async function postedComments(request: APIRequestContext): Promise<PostedComment[]> {
-  const res = await request.get(`https://${GIT_HOST}/__comments`, { ignoreHTTPSErrors: true });
-  return (await res.json()) as PostedComment[];
+  const res = await request.get(`https://${GIT_HOST}/__comments`, {
+    ignoreHTTPSErrors: true,
+    maxRetries: 1,
+  });
+  try {
+    return (await res.json()) as PostedComment[];
+  } finally {
+    await res.dispose();
+  }
 }
 
 /** GitHub's own addresses in a payload, moved to the fake host the app is registered on. */
