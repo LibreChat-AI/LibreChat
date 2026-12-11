@@ -185,7 +185,7 @@ export function createDiscordInboxStorage(
       if (stored) return stored;
       if (initialRow?.state === 'admitting' || initialRow?.state === 'refused')
         await reservations.recover(key, databaseNow);
-      const admittedMode = await buckets.enter(
+      const admittedMode = buckets.enter(
         parsed.applicationId,
         limits.admissionsPerMinute ? 'buckets' : 'slots',
         parsed.expiresAt,
@@ -194,7 +194,6 @@ export function createDiscordInboxStorage(
             .exists({ ...scope, ...mode, $expr: { $gt: ['$expiresAt', '$$NOW'] } })
             .read('primary')),
       );
-      if (!admittedMode) return { ok: false, code: 'busy' };
       const row = {
         tenantId: partition ?? undefined,
         applicationId: parsed.applicationId,
@@ -212,6 +211,7 @@ export function createDiscordInboxStorage(
         purgeAt: new Date(time + limits.retentionMs),
       };
       if (limits.admissionsPerMinute) {
+        if (!(await admittedMode)) return { ok: false, code: 'busy' };
         if (parsed.expiresAt <= databaseNow) return { ok: false, code: 'expired' };
         try {
           const identities = keys.map((routingKey) => ({
@@ -252,7 +252,8 @@ export function createDiscordInboxStorage(
       }
       // Retry an index collision a bounded number of times before asking the ingress to retry.
       for (let attempt = 0; attempt < 8; attempt++) {
-        const [applications, actors, channels] = await Promise.all([
+        const [modeReady, applications, actors, channels] = await Promise.all([
+          admittedMode,
           model
             .distinct('applicationSlot', { ...scope, applicationSlot: { $exists: true } })
             .read('primary'),
@@ -276,6 +277,7 @@ export function createDiscordInboxStorage(
               ]
             : []),
         ]);
+        if (!modeReady) return { ok: false, code: 'busy' };
         const applicationSlot = free(applications, limits.maxPendingPerApplication);
         const actorSlot = free(actors, limits.maxPendingPerActor);
         const channelSlot = free(channels, limits.maxPendingPerChannel);
