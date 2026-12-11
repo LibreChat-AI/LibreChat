@@ -1,5 +1,6 @@
 import { FileSources } from 'librechat-data-provider';
 import type { TFile, TMessage } from 'librechat-data-provider';
+import { getAzureImageType, isPrivateAzureRead } from './azure-images';
 import { stripAzureAvatarURL, stripAzureBlobURL } from './azure-url';
 
 type File = Partial<Pick<TFile, 'source' | 'filepath'>>;
@@ -13,13 +14,34 @@ export function sanitizeAzureUser<T extends object>(user: T, endpoint: string | 
   if (!('avatar' in user)) return user;
   const avatar = user.avatar;
   if (typeof avatar !== 'string' || !endpoint || !isAzureURL(avatar, endpoint)) return user;
-  const cleaned = strip(avatar, true);
+  const cleaned = strip(avatar, true, endpoint);
   return cleaned === avatar ? user : { ...user, avatar: cleaned };
 }
 
-const strip = (value: string, avatar = false): string => {
+/** Points a private container's image at the app's authorized `/images` route. */
+const toImagePath = (value: string, avatar: boolean, base?: string): string | undefined => {
+  const endpoint = isPrivateAzureRead(process.env)
+    ? (base ?? getAzureResponseEndpoint(process.env))
+    : undefined;
+  if (!endpoint || !isAzureURL(value, endpoint)) {
+    return undefined;
+  }
+  const name = new URL(value).pathname.slice(new URL(endpoint).pathname.length);
+  const [folder, owner = '', encoded = '', ...rest] = name.split('/');
+  const file = decodeURIComponent(encoded);
+  if (folder !== 'images' || rest.length > 0 || !getAzureImageType(owner, file)) {
+    return undefined;
+  }
+  const path = `/images/${owner}/${encodeURIComponent(file)}`;
+  return avatar ? `${path}${new URL(stripAzureAvatarURL(value)).search}` : path;
+};
+
+const strip = (value: string, avatar = false, endpoint?: string): string => {
   try {
-    return avatar ? stripAzureAvatarURL(value) : stripAzureBlobURL(value);
+    return (
+      toImagePath(value, avatar, endpoint) ??
+      (avatar ? stripAzureAvatarURL(value) : stripAzureBlobURL(value))
+    );
   } catch {
     return value;
   }
@@ -48,7 +70,7 @@ export function sanitizeAzureFile<T extends File>(file: T, endpoint?: string): T
   ) {
     return file;
   }
-  const filepath = strip(file.filepath);
+  const filepath = strip(file.filepath, false, endpoint);
   return filepath === file.filepath ? file : { ...file, filepath };
 }
 
@@ -64,7 +86,7 @@ export function sanitizeAzureAvatar<T extends User>(user: T, endpoint: string | 
     return user;
   }
   if (!isAzureURL(user.avatar, endpoint)) return user;
-  const avatar = strip(user.avatar, true);
+  const avatar = strip(user.avatar, true, endpoint);
   return avatar === user.avatar ? user : { ...user, avatar };
 }
 

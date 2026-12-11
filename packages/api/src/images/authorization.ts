@@ -52,6 +52,8 @@ type OpenIdCookieAuthResult =
 
 export interface ImageAuthorizationDeps {
   isTrashedImagePath?: (ownerId: string, paths: string[]) => Promise<boolean>;
+  /** Another URL recorded for the same image, such as a blob in a private Azure container. */
+  getStoredImageURL?: (ownerId: string, filename: string) => Promise<string | undefined>;
   parseCookies: (cookieHeader: string) => Record<string, string | undefined>;
   isOpenIdReuseEnabled: () => boolean;
   getBasePath: () => string;
@@ -271,8 +273,17 @@ async function loadPrincipals(
   });
 }
 
+async function getStoredAliases(
+  imagePath: ImagePath,
+  deps: ImageAuthorizationDeps,
+): Promise<string[]> {
+  const url = await deps.getStoredImageURL?.(imagePath.ownerId, imagePath.filename);
+  return url ? [url, `${url}?manual=false`, `${url}?manual=true`] : [];
+}
+
 async function canViewAgentAvatar(
   imagePath: ImagePath,
+  paths: string[],
   viewerId: string | undefined,
   viewer: ImageUser | null,
   owner: ImageUser,
@@ -281,7 +292,7 @@ async function canViewAgentAvatar(
   const agent = await deps.getAgent(
     {
       id: imagePath.agentId,
-      'avatar.filepath': { $in: getStoredPathCandidates(imagePath) },
+      'avatar.filepath': { $in: paths },
     },
     { _id: 1 },
   );
@@ -339,6 +350,7 @@ async function resolveImageConfig(
 
 function isStoredUserAvatar(
   imagePath: ImagePath,
+  aliases: string[],
   owner: ImageUser,
   deps: ImageAuthorizationDeps,
 ): boolean {
@@ -347,7 +359,9 @@ function isStoredUserAvatar(
   }
   const storedAvatar =
     parseImagePath(owner.avatar, deps.getBasePath()) ?? parseImagePath(owner.avatar, '');
-  return storedAvatar?.canonicalPath === imagePath.canonicalPath;
+  return storedAvatar
+    ? storedAvatar.canonicalPath === imagePath.canonicalPath
+    : aliases.includes(owner.avatar);
 }
 
 function denyRequest(res: Response, auth: ImageAuthResult): void {
@@ -517,10 +531,12 @@ export function createImageAuthorizationMiddleware(
       }
 
       const authorizeSpecialAvatar = async (): Promise<boolean> => {
+        const aliases = await getStoredAliases(imagePath, deps);
         if (imagePath.agentId) {
-          return canViewAgentAvatar(imagePath, viewerId, viewer, owner, deps);
+          const stored = [...paths, ...aliases];
+          return canViewAgentAvatar(imagePath, stored, viewerId, viewer, owner, deps);
         }
-        if (isStoredUserAvatar(imagePath, owner, deps)) {
+        if (isStoredUserAvatar(imagePath, aliases, owner, deps)) {
           return viewer != null && viewer.tenantId === owner.tenantId;
         }
         return false;
