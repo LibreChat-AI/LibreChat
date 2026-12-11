@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { createHash, randomUUID } from 'node:crypto';
 import { getTenantId } from '@librechat/data-schemas';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { discordChannelConfigSchema } from 'librechat-data-provider';
 import type {
   createDiscordApplicationStorage,
   createDiscordHealthWriter,
@@ -29,6 +30,7 @@ const state = z.strictObject({
   failures: z.number().optional(),
   healthPending: z.boolean().optional(),
   healthKnown: z.boolean().optional(),
+  healthTarget: z.string().optional(),
   observedAt: z.number().optional(),
   openings: z.number().optional(),
   invalid401: z.number().optional(),
@@ -110,13 +112,19 @@ export function createDiscordCredentialHealth(deps: {
   write: ReturnType<typeof createDiscordHealthWriter>;
   keys: Pick<DiscordKeyring, 'open'>;
 }) {
-  return async (id: string, token: string, invalid: boolean, observedAt: number): Promise<void> => {
+  return async (
+    id: string,
+    token: string,
+    invalid: boolean,
+    observedAt: number,
+  ): Promise<boolean> => {
     const row = await deps.applications.credentials(id);
-    if (!row) return;
+    if (!row) return false;
     const aad = discordCredentialScope(getTenantId(), id, row.generation);
     const stored = await deps.keys.open('cred', row.encryptedBotToken, aad);
-    if (stored === token)
-      await deps.write(id, row.revision, row.encryptedBotToken, invalid, observedAt);
+    return (
+      stored === token && deps.write(id, row.revision, row.encryptedBotToken, invalid, observedAt)
+    );
   };
 }
 
@@ -130,18 +138,31 @@ export function createDiscordPacer(deps: {
     token: string,
     invalid: boolean,
     observedAt: number,
-  ) => Promise<void>;
+  ) => Promise<boolean | void>;
   warn?: (event: string) => void;
 }) {
   const rates = rateStore(deps.redis, deps.mongo);
   const instance = randomUUID();
+  let policyTimeout = discordChannelConfigSchema.shape.pacer.parse({}).timeoutMs;
   return async (url: string, init: RequestInit = {}, applicationId?: string): Promise<Response> => {
     init.signal?.throwIfAborted();
     const scope = route(url, init);
-    const { pacer } = await detachOnAbort(deps.policy(), init.signal);
-    const timeout = AbortSignal.timeout(pacer.timeoutMs);
+    const started = performance.now();
+    const settingsTimeout = AbortSignal.timeout(policyTimeout);
+    const settingsSignal = init.signal
+      ? AbortSignal.any([init.signal, settingsTimeout])
+      : settingsTimeout;
+    const { pacer } = await detachOnAbort(deps.policy(), settingsSignal);
+    policyTimeout = pacer.timeoutMs;
+    const deadline = started + pacer.timeoutMs;
+    const remaining = Math.ceil(deadline - performance.now());
+    if (remaining <= 0) throw new DOMException('Discord request timed out', 'TimeoutError');
+    const timeout = AbortSignal.timeout(remaining);
     const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
-    const deadline = performance.now() + pacer.timeoutMs;
+    const target =
+      scope.bot && applicationId
+        ? digest(JSON.stringify([getTenantId() ?? null, applicationId]))
+        : undefined;
     let response: Response | undefined;
     const run = async () => {
       const lease = 'credential/' + scope.credential;
@@ -158,6 +179,24 @@ export function createDiscordPacer(deps: {
         signal.throwIfAborted();
         const [now, guard] = await Promise.all([deps.mongo.now(), deps.mongo.read(lease)]);
         if (guard?.openings && (guard.pausedUntil ?? 0) > now) {
+          if (target && applicationId && scope.auth && guard.healthTarget !== target) {
+            try {
+              const recorded = await deps.health(
+                applicationId,
+                scope.auth.slice(4),
+                true,
+                guard.observedAt ?? now,
+              );
+              if (recorded !== false)
+                await change(deps.mongo, lease, (row) =>
+                  row.openings && row.observedAt === guard.observedAt
+                    ? { ...row, healthTarget: target, healthKnown: true }
+                    : null,
+                );
+            } catch {
+              deps.warn?.('discord_pacer_accounting_unavailable');
+            }
+          }
           return new Response(null, { status: 401 });
         }
         const leasedUntil = guard?.leasedUntil ?? 0;
@@ -228,6 +267,8 @@ export function createDiscordPacer(deps: {
         } else {
           response = await deps.fetch(url, { ...init, signal });
         }
+        // Reserve the bounded accounting read before cancellation can expose the original body.
+        const rateBody = response.status === 429 ? discordRateBody(response.clone()) : undefined;
         const now = await deps.mongo.now();
         const status = response.status;
         let health: { token: string; invalid: boolean } | undefined;
@@ -245,7 +286,10 @@ export function createDiscordPacer(deps: {
             applicationId &&
               (opens ||
                 (before?.openings && !inconclusive) ||
-                ((before?.healthPending || !before?.healthKnown) && response.ok)),
+                ((before?.healthPending ||
+                  !before?.healthKnown ||
+                  before.healthTarget !== target) &&
+                  response.ok)),
           );
           update = { failures, openings, pausedUntil: now + pauseMs };
           if (report && scope.auth && applicationId) {
@@ -260,7 +304,7 @@ export function createDiscordPacer(deps: {
         const changedBucket = Boolean(learned && learned !== alias);
         if (learned) alias = learned;
         const limited = response.status === 429;
-        const details = limited ? await discordRateBody(response.clone()) : {};
+        const details = (await rateBody) ?? {};
         const raw = headers.get('x-ratelimit-scope');
         const whole =
           limited &&
@@ -312,8 +356,10 @@ export function createDiscordPacer(deps: {
             'invalid/' + (applicationId ?? scope.credential) + '/' + Math.floor(now / 600_000);
           await change(rates, id, (row) => ({ ...row, [name]: (row[name] ?? 0) + 1 }), 1_200_000);
         }
-        if (health && applicationId)
-          await deps.health(applicationId, health.token, health.invalid, observedAt);
+        const reported =
+          health && applicationId
+            ? (await deps.health(applicationId, health.token, health.invalid, observedAt)) !== false
+            : false;
         await change(deps.mongo, lease, (row) =>
           row.permit !== permit
             ? null
@@ -323,7 +369,7 @@ export function createDiscordPacer(deps: {
                 permit: undefined,
                 leasedUntil: 0,
                 healthPending: health ? undefined : row.healthPending,
-                ...(health && { healthKnown: true }),
+                ...(reported && { healthKnown: true, healthTarget: target }),
               },
         );
         completed = true;

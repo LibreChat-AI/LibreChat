@@ -521,8 +521,8 @@ export function createDiscordHealthWriter(db: typeof import('mongoose')) {
     seal: string,
     invalid: boolean,
     observedAt: number,
-  ): Promise<void> => {
-    await model.updateOne(
+  ): Promise<boolean> => {
+    const result = await model.updateOne(
       {
         tenantId: tenant() ?? null,
         _id: id,
@@ -537,5 +537,6 @@ export function createDiscordHealthWriter(db: typeof import('mongoose')) {
       },
       { writeConcern: { w: 'majority', j: true } },
     );
+    return result.matchedCount === 1;
   };
 }

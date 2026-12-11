@@ -18,6 +18,9 @@ export async function pacing(uri, socket) {
   const recovered = 'Bot ' + randomUUID();
   let recoveryCalls = 0;
   let recoveredHealth = 0;
+  const misplaced = 'Bot ' + randomUUID();
+  let misplacedCalls = 0;
+  let reconciled = 0;
   const second = 'Bot ' + randomUUID();
   const prefix = 'discord-pace-test:' + randomUUID() + ':';
   let tripped = false;
@@ -35,6 +38,9 @@ export async function pacing(uri, socket) {
       if (!tripped) detections++;
       else if (probe) probes++;
       else leaks++;
+      res.writeHead(401).end();
+    } else if (auth === misplaced) {
+      misplacedCalls++;
       res.writeHead(401).end();
     } else if (auth === recovered) {
       res.writeHead(++recoveryCalls === 1 ? 503 : 200).end();
@@ -83,6 +89,12 @@ export async function pacing(uri, socket) {
           }),
           fetch: (url, init) => fetch(new URL(new URL(url).pathname, origin), init),
           health: async (id, token, invalid) => {
+            if ('Bot ' + token === misplaced) {
+              if (id !== '731') return false;
+              assert.ok(invalid);
+              reconciled++;
+              return true;
+            }
             assert.equal(id, '731');
             if ('Bot ' + token === revoked) tripped = invalid;
             else {
@@ -93,11 +105,11 @@ export async function pacing(uri, socket) {
         });
       }),
     );
-    const call = async (index, auth, path = '/applications/@me') => {
+    const call = async (index, auth, path = '/applications/@me', app = '731') => {
       const result = await peers[index % 2](
         'https://discord.com/api/v10' + path,
         { headers: auth ? { Authorization: auth } : {} },
-        '731',
+        app,
       );
       await result.arrayBuffer();
       return result.status;
@@ -113,6 +125,13 @@ export async function pacing(uri, socket) {
     assert.equal(tripped, true);
     assert.equal(detections, 3);
     assert.equal(leaks, 0);
+    for (let i = 0; i < 3; i++)
+      assert.equal(await call(i, misplaced, '/applications/@me', '732'), 401);
+    assert.equal(reconciled, 0);
+    assert.equal(await call(0, misplaced), 401);
+    assert.equal(await call(1, misplaced), 401);
+    assert.equal(reconciled, 1);
+    assert.equal(misplacedCalls, 3);
     assert.equal(await call(0, recovered), 503);
     assert.equal(await call(1, recovered), 200);
     assert.equal(recoveredHealth, 1);
@@ -143,6 +162,7 @@ export async function pacing(uri, socket) {
       ordinaryPostTripArrivals: leaks,
       halfOpenProbes: probes,
       recoveredHealth,
+      reconciledApplicationHealth: reconciled,
       healthyCalls,
       isolatedWebhookCalls: webhookCalls,
       resetMs,
