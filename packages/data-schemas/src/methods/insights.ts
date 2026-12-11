@@ -147,6 +147,7 @@ const isReply = {
   $and: [
     { $eq: ['$isCreatedByUser', false] },
     { $eq: [{ $ifNull: ['$metadata.responseInputRole', null] }, null] },
+    { $ne: ['$playgroundOrigin', true] },
   ],
 };
 const finishReason = { $ifNull: ['$finish_reason', null] };

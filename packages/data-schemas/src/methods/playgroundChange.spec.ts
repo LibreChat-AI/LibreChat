@@ -132,6 +132,24 @@ describe.each(['standalone', 'replica set'])('playground on %s', (topology) => {
     ).toBe(2);
   });
 
+  it.each([
+    [false, 'agent-a'],
+    [true, ''],
+  ])(
+    'stores the Insights agent of an inserted prompt, temporary chat: %s',
+    async (isTemporary, agent) => {
+      const { Conversation, Message } = mongoose.models;
+      await Conversation.collection.updateOne(scope, {
+        $set: { initial_agent_id: 'agent-a', isTemporary },
+      });
+      await Message.create({ ...scope, messageId: 'root' });
+      const result = await change({ ...insert(), role: 'user' });
+      if (!result || !('messageId' in result)) throw new Error('Expected inserted row');
+      const stored = await Message.collection.findOne({ messageId: result.messageId });
+      expect(stored?.insightsAgentId).toBe(agent);
+    },
+  );
+
   it('refuses insertion after a missing or expired parent', async () => {
     await mongoose.models.Message.create({ ...scope, messageId: 'root' });
     expect(await change({ ...insert(), action: 'insert', parentMessageId: 'unknown' })).toBeNull();

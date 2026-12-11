@@ -137,6 +137,7 @@ export function playgroundRows(Message: Model<IMessage>): Rows {
             ...(turn.role === 'assistant' && { model: turn.model, iconURL: turn.iconURL }),
             expiredAt: turn.expiredAt ?? null,
             isTemporary: turn.isTemporary ?? false,
+            ...(turn.insightsAgentId != null && { insightsAgentId: turn.insightsAgentId }),
             playgroundOrigin: true,
           }),
         },

@@ -692,6 +692,13 @@ describe('Insights methods', () => {
       { ...message, messageId: 'prompt', isCreatedByUser: true },
       input('instructions', 'system'),
       input('history', 'assistant'),
+      {
+        ...message,
+        messageId: 'handwritten',
+        isCreatedByUser: false,
+        playgroundOrigin: true,
+        feedback: { rating: 'thumbsDown' },
+      },
       reply('completed', 'stop'),
       reply('failed', 'failed'),
       reply('cancelled', 'cancelled'),
