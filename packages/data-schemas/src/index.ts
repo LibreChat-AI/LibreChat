@@ -1,3 +1,10 @@
+export { createAgentDispatchReceipts } from './methods/agentDispatch';
+export type {
+  AgentDispatchAttempt,
+  AgentDispatchKey,
+  AgentDispatchReceipt,
+  AgentDispatchReceipts,
+} from './methods/agentDispatch';
 export type {
   PermissionPrincipalStorage,
   PermissionPrincipalChange,

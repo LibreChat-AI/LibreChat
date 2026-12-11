@@ -10,3 +10,7 @@ export * from './grants';
 export type * from './ports';
 export * from './services';
 export * from './fileReplay';
+export type { AgentDispatchReceipt, AgentDispatchReceipts } from '@librechat/data-schemas';
+export * from './localDispatch';
+export * from './transportFailure';
+export * from './dispatch';

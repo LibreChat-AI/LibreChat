@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { AgentDispatchAttempt } from '@librechat/data-schemas';
 import type { Agents } from 'librechat-data-provider';
 import type { ApprovalPauseOptions } from '~/stream/ApprovalLifecycle';
 import type { GenerationJobManagerClass } from '~/stream';
@@ -49,11 +50,7 @@ export interface AgentExecutionSettlement {
   persistenceError?: unknown;
 }
 
-export interface AgentProviderStartReceipt {
-  readonly runId: string;
-  readonly createdAt: number;
-  readonly providerExecutionId: string;
-}
+export type AgentProviderStartReceipt = AgentDispatchAttempt;
 
 export class AgentExecutionEnrollment {
   readonly runId: string;
@@ -129,6 +126,20 @@ export class AgentExecutionEnrollment {
       if (!this.providerStarted) return;
     }
     this.abortController.abort(reason);
+  }
+
+  /** A confirmed dispatch owner may cancel its exact attempt until settlement takes ownership. */
+  cancelDispatchedAttempt(): void {
+    if (!this.providerStarted || this.settlement) return;
+    this.abort();
+    this.track(
+      this.manager.abortJob(this.runId, {
+        expectedCreatedAt: this.createdAt,
+        expectedProviderExecutionId: this.providerExecutionId,
+        expectedActiveStatus: 'running',
+        awaitProviderDrain: false,
+      }),
+    );
   }
 
   track<T>(write: Promise<T>): Promise<T> {

@@ -330,6 +330,7 @@ const executeOpenAIChatCompletion = async (envelope, { services, output, lifecyc
     connection: output.connection,
     onEnrolled: lifecycle?.onEnrolled,
     onProviderStarted: lifecycle?.onProviderStarted,
+    captureTerminalOutcome: lifecycle?.captureTerminalOutcome,
     afterSettle: lifecycle?.afterSettle,
     /** Conversation delete-all uses the shared owner-admission fence. Remote
      * execution must observe it after durable enrollment and before provider work. */
