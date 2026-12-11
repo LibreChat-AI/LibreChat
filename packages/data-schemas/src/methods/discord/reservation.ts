@@ -39,19 +39,15 @@ export function createDiscordReservations(
     if (!reservation) return;
     const { attempt, rates, pending } = reservation;
     const refused = row.state === 'refused';
-    if (refused && rates.length) {
-      // Older records lack a store marker. Refund both reachable stores before removing them.
-      await counters.release(rates, attempt);
-      if (reservation.backend !== 'mongo') {
-        if (rateStore.backend === 'redis') await rateStore.release(rates, attempt);
-        else {
-          await counters.release(pending, attempt);
-          const reset = Math.ceil(+reservation.deadline / 60_000) * 60_000;
-          if (+(await readServerTime(db)) < reset) return;
-        }
+    await counters.release(refused ? [...pending, ...rates] : pending, attempt);
+    if (refused && rates.length && reservation.backend !== 'mongo') {
+      // A refused event keeps its recovery marker while its Redis refund is uncertain.
+      if (rateStore.backend === 'redis') await rateStore.release(rates, attempt);
+      else {
+        const reset = Math.ceil(+reservation.deadline / 60_000) * 60_000;
+        if (+(await readServerTime(db)) < reset) return;
       }
     }
-    await counters.release(pending, attempt);
     const key = {
       tenantId: row.tenantId ?? null,
       applicationId: row.applicationId,
@@ -216,22 +212,28 @@ export function createDiscordReservations(
         await refuse();
         return (await readServerTime(db)) >= deadline ? 'busy' : result;
       }
-      const extended = await Promise.all([
-        counters.extend(reservation.pending, attempt, row.expiresAt),
-        counters.extend(reservation.rates, attempt, reset),
-      ]);
-      if (!extended.every(Boolean)) {
+      try {
+        const extended = await Promise.allSettled([
+          counters.extend(reservation.pending, attempt, row.expiresAt),
+          counters.extend(reservation.rates, attempt, reset),
+        ]);
+        for (const result of extended) if (result.status === 'rejected') throw result.reason;
+        if (extended.some((result) => result.status === 'fulfilled' && !result.value)) {
+          await refuse();
+          return 'busy';
+        }
+        // The primary timestamps admission after all counters are held. Publication
+        // below is fenced by this exact attempt, timestamp and the staging deadline.
+        const stamped = await model.updateOne(owner, {
+          $currentDate: { 'reservation.chargedAt': true },
+        });
+        if (!stamped.matchedCount) {
+          await refuse();
+          return 'busy';
+        }
+      } catch (error) {
         await refuse();
-        return 'busy';
-      }
-      // Stamp the point where all counters are held on the database primary. A delayed
-      // request cannot publish an admission charged after its minute or lease ended.
-      const stamped = await model.updateOne(owner, {
-        $currentDate: { 'reservation.chargedAt': true },
-      });
-      if (!stamped.matchedCount) {
-        await refuse();
-        return 'busy';
+        throw error;
       }
       const at = await readServerTime(db);
       const accepted = await model.updateOne(
