@@ -12,6 +12,7 @@ export default function DiffBand({
   parsed,
   localize,
   label,
+  bare = false,
   children,
 }: {
   file: string;
@@ -19,11 +20,13 @@ export default function DiffBand({
   localize: (key: 'com_ui_diff_stats', values: Record<string, number>) => string;
   /** What the change is, said to screen readers only; the caption shows the file. */
   label?: string;
+  /** Drops the band's top and bottom rules, for a page that separates its rows by space. */
+  bare?: boolean;
   /** Notes under the diff, such as a truncation notice. */
   children?: ReactNode;
 }): ReactElement {
   return (
-    <div className="border-border-medium border-y">
+    <div className={bare ? undefined : 'border-border-medium border-y'}>
       <div className="text-text-secondary flex flex-wrap items-baseline gap-x-3 gap-y-0.5 px-3 pt-2 pb-1 text-xs">
         {label != null && <span className="sr-only">{label}</span>}
         <bdi className="min-w-0 font-medium wrap-anywhere">{file}</bdi>

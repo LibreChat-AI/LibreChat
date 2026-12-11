@@ -31,7 +31,7 @@ export default function Held({ skillId }: { skillId: string }) {
     return null;
   }
   return (
-    <div className="border-border-light bg-surface-primary-alt rounded-theme-surface mb-2 flex items-start gap-3 overflow-hidden border p-3">
+    <div className="bg-surface-secondary rounded-theme-surface-lg mb-2 flex items-start gap-3 p-3">
       <span
         aria-hidden="true"
         className="bg-surface-tertiary text-text-secondary flex size-8 shrink-0 items-center justify-center rounded-sm"

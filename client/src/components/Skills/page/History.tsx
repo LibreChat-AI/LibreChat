@@ -122,7 +122,7 @@ function Revisions({ skill, hour12 }: { skill: TSkill; hour12: boolean }) {
     );
   } else {
     content = (
-      <ul className="bg-surface-secondary rounded-theme-surface-lg flex flex-col p-2">
+      <ul className="bg-surface-secondary rounded-theme-surface-lg flex flex-col gap-1 p-2">
         {revisions.map((revision) => (
           <Revision
             key={revision._id}
