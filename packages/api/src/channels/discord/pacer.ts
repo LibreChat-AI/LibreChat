@@ -12,6 +12,7 @@ import type { RedisScriptClient } from '~/cache/redisScript';
 import type { DiscordKeyring } from './keys';
 import { evalScript } from '~/cache/redisScript';
 import { discordCredentialScope } from './keys';
+import { withKeyLock } from '~/utils/keylock';
 import { discordRateBody } from './webhook';
 
 type Policy = DiscordChannelConfig['pacer'];
@@ -25,6 +26,7 @@ const state = z.strictObject({
   bucket: z.string().optional(),
   remaining: z.number().optional(),
   failures: z.number().optional(),
+  healthPending: z.boolean().optional(),
   openings: z.number().optional(),
   invalid401: z.number().optional(),
   invalid403: z.number().optional(),
@@ -123,178 +125,213 @@ export function createDiscordPacer(deps: {
   warn?: (event: string) => void;
 }) {
   const rates = rateStore(deps.redis, deps.mongo);
+  const instance = randomUUID();
   return async (url: string, init: RequestInit = {}, applicationId?: string): Promise<Response> => {
     const scope = route(url, init);
     const { pacer } = await deps.policy();
     const timeout = AbortSignal.timeout(pacer.timeoutMs);
     const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
-    const lease = 'credential/' + scope.credential;
-    const global = 'global/' + scope.global;
-    const bucket = (id: string) =>
-      'bucket/' + digest(JSON.stringify([scope.credential, id, scope.major]));
-    const shared = (id: string) => 'shared/' + digest(JSON.stringify([id, scope.major]));
-    const permit = randomUUID();
-    let before: DiscordPaceState | null;
-    let alias: string;
-    let contention = 15;
-    for (;;) {
-      signal.throwIfAborted();
-      const [now, guard] = await Promise.all([deps.mongo.now(), deps.mongo.read(lease)]);
-      if (guard?.openings && (guard.pausedUntil ?? 0) > now) {
-        return new Response(null, { status: 401 });
-      }
-      const leasedUntil = guard?.leasedUntil ?? 0;
-      if (leasedUntil > now) {
-        await sleep(Math.min(contention, leasedUntil - now), undefined, { signal });
-        contention = Math.min(125, contention * 2);
-        continue;
-      }
-      const [known, all] = await Promise.all([rates.read(scope.alias), rates.read(global)]);
-      alias = known?.bucket ?? scope.alias;
-      const [local, resource] = await Promise.all([
-        rates.read(bucket(alias)),
-        rates.read(shared(alias)),
-      ]);
-      const until = Math.max(
-        all?.pausedUntil ?? 0,
-        local?.pausedUntil ?? 0,
-        resource?.pausedUntil ?? 0,
-      );
-      if (until > now) {
-        await sleep(Math.min(until - now, pacer.timeoutMs), undefined, { signal });
-        continue;
-      }
-      const next = {
-        ...guard,
-        version: randomUUID(),
-        permit,
-        leasedUntil: now + pacer.timeoutMs + 5000,
-      };
-      if (await deps.mongo.write(lease, guard?.version, next, retention)) {
-        before = guard;
-        break;
-      }
-    }
-
-    let response: Response | undefined;
-    let completed = false;
-    try {
-      signal.throwIfAborted();
-      response = await deps.fetch(url, { ...init, signal });
-      const now = await deps.mongo.now();
-      const status = response.status;
-      if (scope.bot) {
-        const failures = status === 401 ? (before?.failures ?? 0) + 1 : 0;
-        const inconclusive = status >= 500 || status === 429;
-        const opens =
-          failures >= pacer.invalidThreshold ||
-          (!!before?.openings && (status === 401 || inconclusive));
-        const openings = opens ? (before?.openings ?? 0) + 1 : 0;
-        const pauseMs = opens
-          ? Math.min(pacer.maxProbeDelayMs, pacer.probeDelayMs * 2 ** Math.min(20, openings - 1))
-          : 0;
-        await change(deps.mongo, lease, (row) =>
-          row.permit !== permit
-            ? null
-            : {
-                ...row,
-                failures,
-                openings,
-                pausedUntil: now + pauseMs,
-              },
+    const deadline = performance.now() + pacer.timeoutMs;
+    const run = async () => {
+      const lease = 'credential/' + scope.credential;
+      const global = 'global/' + scope.global;
+      const bucket = (id: string) =>
+        'bucket/' + digest(JSON.stringify([scope.credential, id, scope.major]));
+      const shared = (id: string) => 'shared/' + digest(JSON.stringify([id, scope.major]));
+      const permit = randomUUID();
+      let before: DiscordPaceState | null;
+      let alias: string;
+      let contention = 15;
+      for (;;) {
+        signal.throwIfAborted();
+        const [now, guard] = await Promise.all([deps.mongo.now(), deps.mongo.read(lease)]);
+        if (guard?.openings && (guard.pausedUntil ?? 0) > now) {
+          return new Response(null, { status: 401 });
+        }
+        const leasedUntil = guard?.leasedUntil ?? 0;
+        if (leasedUntil > now) {
+          await sleep(Math.min(contention, leasedUntil - now), undefined, { signal });
+          contention = Math.min(125, contention * 2);
+          continue;
+        }
+        const [known, all] = await Promise.all([rates.read(scope.alias), rates.read(global)]);
+        alias = known?.bucket ?? scope.alias;
+        const [local, resource] = await Promise.all([
+          rates.read(bucket(alias)),
+          rates.read(shared(alias)),
+        ]);
+        const until = Math.max(
+          all?.pausedUntil ?? 0,
+          local?.pausedUntil ?? 0,
+          resource?.pausedUntil ?? 0,
         );
-        if (
-          scope.auth &&
-          applicationId &&
-          (opens || before?.openings || (!before && response.ok))
-        ) {
-          await deps.health(applicationId, scope.auth.slice(4), opens);
+        if (until > now) {
+          const pause = until - now;
+          if (pause >= deadline - performance.now()) {
+            let limit = 'user';
+            if (until === all?.pausedUntil) limit = 'global';
+            else if (until === resource?.pausedUntil) limit = 'shared';
+            return Response.json(
+              { retry_after: pause / 1000, global: limit === 'global' },
+              {
+                status: 429,
+                headers: { 'Retry-After': String(pause / 1000), 'X-RateLimit-Scope': limit },
+              },
+            );
+          }
+          await sleep(pause, undefined, { signal });
+          continue;
+        }
+        const next = {
+          ...guard,
+          version: randomUUID(),
+          permit,
+          leasedUntil: now + pacer.timeoutMs + 5000,
+        };
+        if (await deps.mongo.write(lease, guard?.version, next, retention)) {
+          before = guard;
+          break;
         }
       }
-      const headers = response.headers;
-      const learned = headers.get('x-ratelimit-bucket');
-      if (learned && learned !== alias) {
-        alias = learned;
-        await change(rates, scope.alias, (row) => ({ ...row, bucket: learned }));
-      }
-      const limited = response.status === 429;
-      const details = limited ? await discordRateBody(response.clone()) : {};
-      const raw = headers.get('x-ratelimit-scope');
-      const whole =
-        limited &&
-        (raw === 'global' || details.global || headers.get('x-ratelimit-global') === 'true');
-      const seconds = (value: string | null) => {
-        const n = Number(value);
-        return Number.isFinite(n) && n > 0 ? Math.ceil(n * 1000) : 0;
-      };
-      const reset = seconds(headers.get('x-ratelimit-reset-after'));
-      const remainingHeader = headers.get('x-ratelimit-remaining');
-      const remaining = remainingHeader === null ? undefined : Number(remainingHeader);
-      let pause = remaining === 0 ? reset : 0;
-      if (limited) {
-        pause =
-          Math.max(
-            seconds(headers.get('retry-after')),
-            Math.ceil((details.retry_after ?? 0) * 1000),
-            reset,
-          ) || 1000;
-      }
-      if (pause || Number.isFinite(remaining)) {
-        let id = bucket(alias);
-        if (whole) id = global;
-        else if (limited && raw === 'shared') id = shared(alias);
-        await change(
-          rates,
-          id,
-          (row) => ({
-            ...row,
-            ...(Number.isFinite(remaining) && { remaining }),
-            pausedUntil: Math.max(row.pausedUntil ?? 0, now + pause),
-          }),
-          Math.max(retention, pause + 1000),
-        );
-      }
-      if (status === 401 || status === 403 || (limited && raw !== 'shared')) {
-        const name = ({ 401: 'invalid401', 403: 'invalid403', 429: 'invalid429' } as const)[
-          status as 401 | 403 | 429
-        ];
-        const id =
-          'invalid/' + (applicationId ?? scope.credential) + '/' + Math.floor(now / 600_000);
-        await change(rates, id, (row) => ({ ...row, [name]: (row[name] ?? 0) + 1 }), 1_200_000);
-      }
-      await change(deps.mongo, lease, (row) =>
-        row.permit !== permit
-          ? null
-          : {
-              ...row,
-              permit: undefined,
-              leasedUntil: 0,
-            },
-      );
-      completed = true;
-      return response;
-    } catch (error) {
-      if (!response) throw error;
-      deps.warn?.('discord_pacer_accounting_unavailable');
-      // OAuth codes and webhook writes may already be consumed. Retain the lease for recovery.
-      return response;
-    } finally {
-      if (!completed) {
-        // If a remote response arrived but its accounting failed, keep the lease until expiry.
-        if (!response) {
-          const now = await deps.mongo.now();
+
+      let response: Response | undefined;
+      let completed = false;
+      try {
+        signal.throwIfAborted();
+        response = await deps.fetch(url, { ...init, signal });
+        const now = await deps.mongo.now();
+        const status = response.status;
+        if (scope.bot) {
+          const failures = status === 401 ? (before?.failures ?? 0) + 1 : 0;
+          const inconclusive = status >= 500 || status === 429;
+          const opens =
+            failures >= pacer.invalidThreshold ||
+            (!!before?.openings && (status === 401 || inconclusive));
+          const openings = opens ? (before?.openings ?? 0) + 1 : 0;
+          const pauseMs = opens
+            ? Math.min(pacer.maxProbeDelayMs, pacer.probeDelayMs * 2 ** Math.min(20, openings - 1))
+            : 0;
+          const report = Boolean(
+            applicationId &&
+              (opens || before?.openings || before?.healthPending || (!before && response.ok)),
+          );
           await change(deps.mongo, lease, (row) =>
             row.permit !== permit
               ? null
               : {
                   ...row,
-                  permit: undefined,
-                  leasedUntil: 0,
-                  ...(row.openings && { pausedUntil: now + pacer.probeDelayMs }),
+                  failures,
+                  openings,
+                  healthPending: report,
+                  pausedUntil: now + pauseMs,
                 },
           );
+          if (report && scope.auth && applicationId) {
+            await deps.health(applicationId, scope.auth.slice(4), opens);
+          }
+        }
+        const headers = response.headers;
+        const learned = headers.get('x-ratelimit-bucket');
+        const changedBucket = Boolean(learned && learned !== alias);
+        if (learned) alias = learned;
+        const limited = response.status === 429;
+        const details = limited ? await discordRateBody(response.clone()) : {};
+        const raw = headers.get('x-ratelimit-scope');
+        const whole =
+          limited &&
+          (raw === 'global' || details.global || headers.get('x-ratelimit-global') === 'true');
+        const seconds = (value: string | null) => {
+          const n = Number(value);
+          return Number.isFinite(n) && n > 0 ? Math.ceil(n * 1000) : 0;
+        };
+        const reset = seconds(headers.get('x-ratelimit-reset-after'));
+        const remainingHeader = headers.get('x-ratelimit-remaining');
+        const remaining = remainingHeader === null ? undefined : Number(remainingHeader);
+        let pause = remaining === 0 ? reset : 0;
+        if (limited) {
+          pause =
+            Math.max(
+              seconds(headers.get('retry-after')),
+              Math.ceil((details.retry_after ?? 0) * 1000),
+              reset,
+            ) || 1000;
+        }
+        if (changedBucket || (pause && alias !== scope.alias)) {
+          await change(
+            rates,
+            scope.alias,
+            (row) => ({ ...row, bucket: alias }),
+            Math.max(retention, pause + 1000),
+          );
+        }
+        if (pause || Number.isFinite(remaining)) {
+          let id = bucket(alias);
+          if (whole) id = global;
+          else if (limited && raw === 'shared') id = shared(alias);
+          await change(
+            rates,
+            id,
+            (row) => ({
+              ...row,
+              ...(Number.isFinite(remaining) && { remaining }),
+              pausedUntil: Math.max(row.pausedUntil ?? 0, now + pause),
+            }),
+            Math.max(retention, pause + 1000),
+          );
+        }
+        if (status === 401 || status === 403 || (limited && raw !== 'shared')) {
+          const name = ({ 401: 'invalid401', 403: 'invalid403', 429: 'invalid429' } as const)[
+            status as 401 | 403 | 429
+          ];
+          const id =
+            'invalid/' + (applicationId ?? scope.credential) + '/' + Math.floor(now / 600_000);
+          await change(rates, id, (row) => ({ ...row, [name]: (row[name] ?? 0) + 1 }), 1_200_000);
+        }
+        await change(deps.mongo, lease, (row) =>
+          row.permit !== permit
+            ? null
+            : {
+                ...row,
+                permit: undefined,
+                leasedUntil: 0,
+                healthPending: undefined,
+              },
+        );
+        completed = true;
+        return response;
+      } catch (error) {
+        if (!response) throw error;
+        deps.warn?.('discord_pacer_accounting_unavailable');
+        // OAuth codes and webhook writes may already be consumed. Retain the lease for recovery.
+        return response;
+      } finally {
+        if (!completed) {
+          // If a remote response arrived but its accounting failed, keep the lease until expiry.
+          if (!response) {
+            const now = await deps.mongo.now();
+            await change(deps.mongo, lease, (row) =>
+              row.permit !== permit
+                ? null
+                : {
+                    ...row,
+                    permit: undefined,
+                    leasedUntil: 0,
+                    ...(row.openings && { pausedUntil: now + pacer.probeDelayMs }),
+                  },
+            );
+          }
         }
       }
-    }
+    };
+    signal.throwIfAborted();
+    return new Promise<Response>((resolve, reject) => {
+      const cancel = () => reject(signal.reason);
+      signal.addEventListener('abort', cancel, { once: true });
+      void withKeyLock(instance + '/' + scope.credential, () => {
+        signal.removeEventListener('abort', cancel);
+        signal.throwIfAborted();
+        return run();
+      }).then(resolve, reject);
+    });
   };
 }
