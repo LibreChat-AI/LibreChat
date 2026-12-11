@@ -182,9 +182,9 @@ export function createDiscordInboxStorage(
         return { ok: false, code: 'busy' };
       };
       const stored = evaluate(initialRow);
-      if (stored) return stored;
-      if (initialRow?.state === 'admitting' || initialRow?.state === 'refused')
+      if (initialRow?.state === 'refused' || (initialRow?.state === 'admitting' && !stored))
         await reservations.recover(key, databaseNow);
+      if (stored) return stored;
       const admittedMode = buckets.enter(
         parsed.applicationId,
         limits.admissionsPerMinute ? 'buckets' : 'slots',
@@ -227,12 +227,12 @@ export function createDiscordInboxStorage(
           let outcome = await reserve(databaseNow);
           if (outcome === 'busy') {
             const retry = await readServerTime(db);
-            if (
-              retry < parsed.expiresAt &&
-              Math.floor(+retry / 60_000) !== Math.floor(+databaseNow / 60_000)
-            )
+            if (retry >= parsed.expiresAt) return { ok: false, code: 'expired' };
+            if (Math.floor(+retry / 60_000) !== Math.floor(+databaseNow / 60_000))
               outcome = await reserve(retry);
           }
+          if (outcome === 'busy' && (await readServerTime(db)) >= parsed.expiresAt)
+            return { ok: false, code: 'expired' };
           if (outcome !== 'accepted') return { ok: false, code: outcome };
           return {
             ok: true,
