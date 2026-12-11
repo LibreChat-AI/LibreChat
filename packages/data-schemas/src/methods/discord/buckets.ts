@@ -2,13 +2,18 @@ import { Schema } from 'mongoose';
 import type { Model } from 'mongoose';
 import { applyTenantIsolation } from '~/models/plugins/tenantIsolation';
 import { createChannelIndexGate } from '../channelIndexes';
+import { runAsSystem } from '~/config/tenantContext';
+import { tenant } from './authority';
 
 interface Bucket {
   _id: string;
-  tenantId?: string;
+  tenantId?: string | null;
   used: number;
   members: Record<string, Date>;
   purgeAt: Date;
+  earliest?: Date;
+  mode?: 'slots' | 'buckets';
+  recoveryAt?: Date;
 }
 
 export interface DiscordQuota {
@@ -24,7 +29,10 @@ export interface DiscordBucketStore {
 }
 
 /** One atomic counter per tenant/application/scope. Reservations are owned by an admission attempt. */
-export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBucketStore {
+export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBucketStore & {
+  enter(applicationId: string, mode: 'slots' | 'buckets', expires: Date): Promise<boolean>;
+  canRecover(applicationId: string, now: Date): Promise<boolean>;
+} {
   const existing: Model<Bucket> | undefined = db.models.DiscordBucket;
   const schema = new Schema<Bucket>(
     {
@@ -33,6 +41,9 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
       used: Number,
       members: { type: Map, of: Date },
       purgeAt: Date,
+      earliest: Date,
+      recoveryAt: Date,
+      mode: String,
     },
     { versionKey: false, writeConcern: { w: 'majority', j: true } },
   );
@@ -40,7 +51,50 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
   applyTenantIsolation(schema);
   const model: Model<Bucket> = existing ?? db.model('DiscordBucket', schema);
   const ready = createChannelIndexGate(() => [model]);
+  const modeKey = (applicationId: string) =>
+    JSON.stringify([tenant() ?? null, applicationId]) + '/mode';
   return {
+    /** Pin the writer mode through the last live request, including requests still publishing. */
+    async enter(applicationId: string, mode: 'slots' | 'buckets', expires: Date) {
+      await ready();
+      const available = {
+        $or: [
+          { $eq: ['$mode', mode] },
+          { $lte: [{ $ifNull: ['$purgeAt', new Date(0)] }, '$$NOW'] },
+        ],
+      };
+      const partition = tenant() ?? null;
+      const id = modeKey(applicationId);
+      const row = await runAsSystem(() =>
+        model
+          .findOneAndUpdate(
+            { _id: id },
+            [
+              {
+                $set: {
+                  tenantId: { $literal: partition },
+                  mode: { $cond: [available, mode, '$mode'] },
+                  purgeAt: { $cond: [available, { $max: ['$purgeAt', expires] }, '$purgeAt'] },
+                },
+              },
+            ],
+            { upsert: true, updatePipeline: true, returnDocument: 'after' },
+          )
+          .lean()
+          .exec(),
+      );
+      return row?.mode === mode;
+    },
+    async canRecover(applicationId: string, now: Date) {
+      const row = await model.updateOne(
+        {
+          _id: modeKey(applicationId),
+          $or: [{ recoveryAt: { $exists: false } }, { recoveryAt: { $lte: now } }],
+        },
+        { $set: { recoveryAt: new Date(+now + 1000) } },
+      );
+      return row.modifiedCount === 1;
+    },
     async reserve(bucket: DiscordQuota, attempt: string): Promise<boolean> {
       await ready();
       const member = 'members.' + attempt;
@@ -54,13 +108,57 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
         $inc: { used: 1 },
         $set: { [member]: bucket.expires },
         $max: { purgeAt: bucket.expires },
+        $min: { earliest: bucket.expires },
       };
       if ((await model.updateOne(available, increment)).matchedCount) return true;
       // Initialize by unique key alone. A full bucket never executes a conditional upsert.
-      await model.updateOne(
-        { _id: bucket.id },
-        { $setOnInsert: { used: 0, purgeAt: bucket.expires } },
-        { upsert: true },
+      // The tenant is already part of the id; an extra equality in the upsert filter
+      // would prevent MongoDB from retrying a concurrent insert against its unique _id.
+      const partition = tenant() ?? null;
+      await runAsSystem(() =>
+        model
+          .updateOne(
+            { _id: bucket.id },
+            { $setOnInsert: { tenantId: partition, used: 0, purgeAt: bucket.expires } },
+            { upsert: true },
+          )
+          .exec(),
+      );
+      // Expired members can outlive their occurrence when the retention TTL runs during downtime.
+      // Only a saturated bucket with expired members pays for filtering its bounded member set.
+      await runAsSystem(() =>
+        model
+          .updateOne(
+            {
+              _id: bucket.id,
+              tenantId: partition,
+              used: { $gte: bucket.limit },
+              $expr: { $lte: ['$earliest', '$$NOW'] },
+            },
+            [
+              {
+                $set: {
+                  live: {
+                    $filter: {
+                      input: { $objectToArray: { $ifNull: ['$members', {}] } },
+                      as: 'm',
+                      cond: { $gt: ['$$m.v', '$$NOW'] },
+                    },
+                  },
+                },
+              },
+              {
+                $set: {
+                  members: { $arrayToObject: '$live' },
+                  used: { $size: '$live' },
+                  earliest: { $min: '$live.v' },
+                },
+              },
+              { $unset: 'live' },
+            ],
+            { updatePipeline: true },
+          )
+          .exec(),
       );
       if ((await model.updateOne(available, increment)).matchedCount) return true;
       return Boolean(

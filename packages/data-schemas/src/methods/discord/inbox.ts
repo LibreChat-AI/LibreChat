@@ -97,7 +97,8 @@ export function createDiscordInboxStorage(
   const hash = (value: object) => sign(keys[0], value);
   const model = createDiscordInboxModel(db);
   const ready = createChannelIndexGate(() => [model]);
-  const reservations = createDiscordReservations(db, model, createDiscordBuckets(db), rateStore);
+  const buckets = createDiscordBuckets(db);
+  const reservations = createDiscordReservations(db, model, buckets, rateStore);
   return {
     async submit(input: DiscordInboxSubmission, now: Date): Promise<Outcome> {
       const parsed = admission.parse(input);
@@ -133,12 +134,17 @@ export function createDiscordInboxStorage(
             'reservation.attempt': { $exists: true },
             state: { $in: ['admitting', 'queued', 'processing', 'reply'] as const },
           };
-      const [initialRow, databaseNow, switching] = await Promise.all([
+      const [initialRow, databaseNow, switching, admittedMode] = await Promise.all([
         readOwn(),
         readServerTime(db),
         model
           .exists({ ...scope, ...mode, $expr: { $gt: ['$expiresAt', '$$NOW'] } })
           .read('primary'),
+        buckets.enter(
+          parsed.applicationId,
+          limits.admissionsPerMinute ? 'buckets' : 'slots',
+          parsed.expiresAt,
+        ),
       ]);
       const evaluate = (
         row: {
@@ -188,7 +194,7 @@ export function createDiscordInboxStorage(
       };
       const stored = evaluate(initialRow);
       if (stored) return stored;
-      if (switching) return { ok: false, code: 'busy' };
+      if (switching || !admittedMode) return { ok: false, code: 'busy' };
       const row = {
         tenantId: partition ?? undefined,
         applicationId: parsed.applicationId,
@@ -216,6 +222,14 @@ export function createDiscordInboxStorage(
             limits,
             limits.admissionsPerMinute,
             databaseNow,
+            keys.map((routingKey) => ({
+              actor: sign(routingKey, { ...scope, actor: parsed.actorId }),
+              channel: sign(routingKey, {
+                ...scope,
+                channel: parsed.channelId,
+                guild: parsed.guildId,
+              }),
+            })),
           );
           if (outcome !== 'accepted') return { ok: false, code: outcome };
           return {
