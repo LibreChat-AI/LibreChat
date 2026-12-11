@@ -258,14 +258,19 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       if (name === 'status') expect(response.body.data.content).toBe(copy.notLinked);
       const replay = await send();
       expect(replay.body).toEqual(response.body);
-      await submit(signed)
-        .expect(200)
-        .expect((res) => expect(res.body.type).toBe(5));
       const row = await db.connection
         .collection('discordinboxes')
         .findOne({ applicationId, eventId: interaction.id });
       expect(row).toMatchObject({ state: 'completed', direct: true });
       expect(row).not.toHaveProperty('encryptedPayload');
+      await submit(signed)
+        .expect(200)
+        .expect((res) => expect(res.body.type).toBe(5));
+      const prepared = await db.connection
+        .collection('discordinboxes')
+        .findOne({ applicationId, eventId: interaction.id });
+      expect(prepared).toMatchObject({ state: 'reply', encryptedReply: row?.encryptedReply });
+      expect(prepared?.encryptedPayload).toMatch(/^v4:/);
     }
   });
 

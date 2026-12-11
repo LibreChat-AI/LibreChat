@@ -114,7 +114,7 @@ export function createDiscordInboxStorage(
   }): Promise<Settlement> {
     const row = await model
       .findOne(key)
-      .select('direct state +encryptedReply')
+      .select('direct state reservation +encryptedReply')
       .read('primary')
       .lean();
     if (row?.direct && row.state === 'completed' && row.encryptedReply)
@@ -173,7 +173,7 @@ export function createDiscordInboxStorage(
       if (row?.reservation) await reservations.release(row);
       return row ? { state: 'direct', reply } : settled(key);
     },
-    async submit(input: DiscordInboxSubmission, now: Date): Promise<Outcome> {
+    async submit(input: DiscordInboxSubmission, now: Date, deliverSaved = false): Promise<Outcome> {
       const parsed = admission.parse(input);
       const time = z.date().parse(now).getTime();
       if (parsed.expiresAt.getTime() <= time || parsed.expiresAt.getTime() > time + 900_000)
@@ -195,7 +195,7 @@ export function createDiscordInboxStorage(
       const readOwn = () =>
         model
           .findOne(key)
-          .select('+fingerprint expiresAt publicReply direct state +encryptedReply')
+          .select('+fingerprint expiresAt publicReply direct state reservation +encryptedReply')
           .readConcern('majority')
           .read('primary')
           .lean();
@@ -251,8 +251,10 @@ export function createDiscordInboxStorage(
         return { ok: false, code: 'busy' };
       };
       const stored = evaluate(initialRow);
-      if (stored) return stored;
-      if (initialRow?.state === 'refused' || initialRow?.state === 'admitting')
+      const replay =
+        deliverSaved && !parsed.direct && stored?.ok && stored.reply ? stored.direct : undefined;
+      if (stored && !replay) return stored;
+      if (initialRow?.state === 'refused' || initialRow?.state === 'admitting' || (replay && initialRow?.reservation))
         await reservations.recover(key, databaseNow, limits.recoveryScanLimit);
       const holdMode = (at: Date) => {
         const until = limits.admissionsPerMinute
@@ -332,6 +334,7 @@ export function createDiscordInboxStorage(
         fingerprint,
         actorKey,
         channelKey,
+        ...(replay && { replay }),
         ...(parsed.direct
           ? { direct: true as const }
           : { encryptedPayload: parsed.encryptedPayload }),
@@ -392,6 +395,8 @@ export function createDiscordInboxStorage(
           // Attempt 0 reads slots concurrently with expiry cleanup; re-read once after cleanup finishes.
           if (attempt === 0) continue;
           const winner = await previous();
+          if (replay)
+            return winner?.ok && !winner.direct ? winner : { ok: false, code: 'capacity' };
           if (winner) return winner;
           const pending = await tenantStorage.run({ tenantId: SYSTEM_TENANT_ID }, () =>
             model
@@ -401,13 +406,40 @@ export function createDiscordInboxStorage(
           return pending ? resolveEventCollision() : { ok: false, code: 'capacity' };
         }
         try {
-          await model.create({
-            ...row,
-            applicationSlot,
-            actorSlot,
-            channelSlot,
-            state: parsed.direct ? 'direct' : 'queued',
-          });
+          if (replay) {
+            const queued = await model.updateOne(
+              {
+                ...key,
+                direct: true,
+                state: 'completed',
+                fingerprint: replay,
+                $expr: { $gt: ['$expiresAt', '$$NOW'] },
+              },
+              {
+                $set: {
+                  applicationSlot,
+                  actorSlot,
+                  channelSlot,
+                  actorKey,
+                  channelKey,
+                  encryptedPayload: row.encryptedPayload,
+                  ackDeadline: row.ackDeadline,
+                  replyReadyAt: row.replyReadyAt,
+                  state: 'reply',
+                },
+                $unset: { direct: '' },
+              },
+            );
+            if (!queued.matchedCount) return { ok: false, code: 'busy' };
+          } else {
+            await model.create({
+              ...row,
+              applicationSlot,
+              actorSlot,
+              channelSlot,
+              state: parsed.direct ? 'direct' : 'queued',
+            });
+          }
           if (parsed.expiresAt <= (await readServerTime(db))) {
             await model.updateOne(
               { ...key, fingerprint, state: parsed.direct ? 'direct' : 'queued' },
@@ -425,7 +457,7 @@ export function createDiscordInboxStorage(
           if (!(error instanceof db.mongo.MongoServerError) || error.code !== 11000) throw error;
           if ('eventId' in (error.keyPattern ?? {})) return resolveEventCollision();
           const winner = await previous();
-          if (winner) return winner;
+          if (winner && !(replay && winner.ok && winner.direct)) return winner;
         }
       }
       return { ok: false, code: 'busy' };
