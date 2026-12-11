@@ -720,7 +720,13 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
   });
   const agentFileLink =
     !messageAttachment && effectiveToolResource
-      ? { file_id, agent_id, tool_resource: effectiveToolResource, updatingUserId: req?.user?.id }
+      ? {
+          file_id,
+          agent_id,
+          tool_resource: effectiveToolResource,
+          updatingUserId: req?.user?.id,
+          authorizedAgentObjectId: metadata.authorizedAgentObjectId,
+        }
       : undefined;
 
   const convertImageUpload = shouldConvertAgentUploadImage(file.mimetype, tool_resource);

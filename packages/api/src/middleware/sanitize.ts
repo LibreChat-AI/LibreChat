@@ -1,4 +1,5 @@
 import type { Request, Response, NextFunction, RequestHandler } from 'express';
+import { cleanupUploadedFiles } from './tenant';
 
 /** The parts of `express-mongo-sanitize` the request sanitizer uses; the caller supplies it. */
 export interface MongoSanitizer {
@@ -73,4 +74,18 @@ export function rejectUnsafeConfigKeys(req: Request, res: Response, next: NextFu
     error: 'Config keys cannot start with "$" or name an object prototype',
     code: 'CONFIG_UNSAFE_KEY',
   });
+}
+
+/** Rejects multipart fields that cannot safely be used as scalar upload metadata. */
+export async function rejectNonStringUploadFields(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
+  if (req.body != null && Object.values(req.body).every((value) => typeof value === 'string')) {
+    next();
+    return;
+  }
+  await cleanupUploadedFiles(req);
+  res.status(400).json({ code: 'INVALID_UPLOAD_FIELDS', message: 'Invalid upload fields' });
 }

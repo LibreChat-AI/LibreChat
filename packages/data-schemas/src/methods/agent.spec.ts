@@ -80,7 +80,7 @@ const getActions = jest.fn().mockResolvedValue([]);
 const externalSkillIds = new Set<string>();
 
 beforeAll(async () => {
-  mongoServer = await MongoMemoryServer.create();
+  mongoServer = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
   const mongoUri = mongoServer.getUri();
 
   const models = createModels(mongoose);
@@ -168,6 +168,35 @@ describe('Agent Methods', () => {
       await Agent.deleteMany({});
       await User.deleteMany({});
     });
+
+    test('keeps a resource link tied to the authorized document', async () => {
+      const agent = await createBasicAgent();
+      const id = agent._id.toString();
+      await Agent.deleteOne({ _id: agent._id });
+      const other = await createBasicAgent({ id: agent.id });
+      await expect(
+        addAgentResourceFile({
+          agent_id: agent.id,
+          authorizedAgentObjectId: id,
+          tool_resource: 'file_search',
+          file_id: 'new-file',
+        }),
+      ).rejects.toThrow('Agent not found for adding resource file');
+      expect((await Agent.findById(other._id))?.tool_resources?.file_search).toBeUndefined();
+    });
+
+    test.each(['unknown', 'file_search.other'])(
+      'rejects an unsupported resource without changing the agent',
+      async (tool_resource) => {
+        const agent = await createBasicAgent();
+        await expect(
+          addAgentResourceFile({ agent_id: agent.id, tool_resource, file_id: 'new-file' }),
+        ).rejects.toThrow('Invalid agent resource link');
+        const stored = await Agent.findById(agent._id);
+        expect(stored?.tools ?? []).not.toContain(tool_resource);
+        expect(stored?.tool_resources).toEqual({});
+      },
+    );
 
     test('should add tool_resource to tools if missing', async () => {
       const agent = await createBasicAgent();
@@ -5959,12 +5988,12 @@ describe('Agent Methods', () => {
       try {
         const result = await addAgentResourceFile({
           agent_id: agentId,
-          tool_resource: 'new_tool',
+          tool_resource: 'context',
           file_id: 'file123',
         });
 
         expect(result).toBeDefined();
-        expect(result.tools).toContain('new_tool');
+        expect(result.tools).toContain('context');
       } catch (error: unknown) {
         expect((error as Error).message).toBe('Database error');
       }

@@ -5,6 +5,7 @@ import {
   PermissionBits,
   isMessageFileUpload,
   isEphemeralAgentId,
+  isAgentToolResourceKey,
 } from 'librechat-data-provider';
 import type { IUser } from '@librechat/data-schemas';
 import type { Response } from 'express';
@@ -12,14 +13,14 @@ import type { Types } from 'mongoose';
 import type { ServerRequest } from '~/types';
 
 export type AgentUploadAuthResult =
-  | { allowed: true }
-  | { allowed: false; status: number; error: string; message: string };
+  | { allowed: true; agentObjectId?: string }
+  | { allowed: false; status: number; error: string; message: string; agentObjectId?: string };
 
 export interface AgentUploadAuthParams {
   userId: string;
   userRole: string;
-  agentId?: string;
-  toolResource?: string | null;
+  agentId?: unknown;
+  toolResource?: unknown;
   messageFile?: boolean | string;
 }
 
@@ -44,6 +45,18 @@ export async function checkAgentUploadAuth(
   const { userId, userRole, agentId, messageFile } = params;
   const { getAgent, checkPermission } = deps;
 
+  if (
+    (agentId != null && typeof agentId !== 'string') ||
+    (params.toolResource != null && !isAgentToolResourceKey(params.toolResource))
+  ) {
+    return {
+      allowed: false,
+      status: 400,
+      error: 'Bad Request',
+      message: 'Invalid upload metadata',
+    };
+  }
+
   const isMessageAttachment = isMessageFileUpload(messageFile);
   /* Any permanent upload against an agent can mutate that agent's resources, so it needs
    * edit permission whether or not the request names a tool resource: unified uploads
@@ -67,11 +80,11 @@ export async function checkAgentUploadAuth(
   }
 
   if (userRole === SystemRoles.ADMIN) {
-    return { allowed: true };
+    return { allowed: true, agentObjectId: agent._id.toString() };
   }
 
   if (agent.author?.toString() === userId) {
-    return { allowed: true };
+    return { allowed: true, agentObjectId: agent._id.toString() };
   }
 
   const hasPermission = await checkPermission({
@@ -83,7 +96,7 @@ export async function checkAgentUploadAuth(
   });
 
   if (hasPermission) {
-    return { allowed: true };
+    return { allowed: true, agentObjectId: agent._id.toString() };
   }
 
   logger.warn(
@@ -92,6 +105,7 @@ export async function checkAgentUploadAuth(
   return {
     allowed: false,
     status: 403,
+    agentObjectId: agent._id.toString(),
     error: 'Forbidden',
     message: 'Insufficient permissions to upload files to this agent',
   };
@@ -108,7 +122,12 @@ export async function verifyAgentUploadPermission({
 }: {
   req: ServerRequest;
   res: Response;
-  metadata: { agent_id?: string; tool_resource?: string | null; message_file?: boolean | string };
+  metadata: {
+    agent_id?: unknown;
+    tool_resource?: unknown;
+    message_file?: boolean | string;
+    authorizedAgentObjectId?: string;
+  };
   getAgent: AgentUploadAuthDeps['getAgent'];
   checkPermission: AgentUploadAuthDeps['checkPermission'];
   /** Global capability that permits agent writes regardless of the per-agent grant. Held
@@ -129,9 +148,10 @@ export async function verifyAgentUploadPermission({
 
   if (!result.allowed) {
     /* The capability waives the per-agent grant, not the agent's existence. */
-    if (result.status !== 404 && hasUploadBypass) {
+    if (result.status === 403 && hasUploadBypass) {
       try {
         if (await hasUploadBypass()) {
+          metadata.authorizedAgentObjectId = result.agentObjectId;
           return false;
         }
       } catch (error) {
@@ -141,5 +161,6 @@ export async function verifyAgentUploadPermission({
     res.status(result.status).json({ error: result.error, message: result.message });
     return true;
   }
+  metadata.authorizedAgentObjectId = result.agentObjectId;
   return false;
 }
