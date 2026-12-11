@@ -600,7 +600,10 @@ export function isChatCompletionValidationFailure(
 /**
  * Validate the chat completion request
  */
-export function validateRequest(body: unknown): ChatCompletionValidationResult {
+export function validateRequest(
+  body: unknown,
+  { admitsWorkspaceDecisions = false }: { admitsWorkspaceDecisions?: boolean } = {},
+): ChatCompletionValidationResult {
   if (!body || typeof body !== 'object') {
     return { valid: false, error: 'Request body is required' };
   }
@@ -662,7 +665,11 @@ export function validateRequest(body: unknown): ChatCompletionValidationResult {
   if (request.conversation_id !== undefined && typeof request.conversation_id !== 'string') {
     return { valid: false, error: 'conversation_id must be a string' };
   }
-  if (request.code_environment_mode !== undefined || request.code_workspaces !== undefined) {
+  // The mounted route enforces the owner's persisted decision. Standalone callers lack that admission.
+  if (
+    !admitsWorkspaceDecisions &&
+    (request.code_environment_mode !== undefined || request.code_workspaces !== undefined)
+  ) {
     return {
       valid: false,
       error:
