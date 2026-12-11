@@ -228,8 +228,9 @@ export function createDiscordInboxStorage(
           if (outcome === 'busy') {
             const retry = await readServerTime(db);
             if (retry >= parsed.expiresAt) return { ok: false, code: 'expired' };
-            if (Math.floor(+retry / 60_000) !== Math.floor(+databaseNow / 60_000))
-              outcome = await reserve(retry);
+            if (Math.floor(+retry / 60_000) === Math.floor(+databaseNow / 60_000))
+              return { ok: false, code: 'busy' };
+            outcome = await reserve(retry);
           }
           if (outcome === 'busy' && (await readServerTime(db)) >= parsed.expiresAt)
             return { ok: false, code: 'expired' };
