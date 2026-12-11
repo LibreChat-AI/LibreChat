@@ -172,8 +172,10 @@ import { isMissingSandboxPathError } from '~/files/code';
 import { observeToolExecution } from '~/telemetry/tools';
 import { applyHostTextEdits } from './files/processing';
 import { deleteSkillWithRetry } from '~/skills/cleanup';
+import { checkBackgroundTask } from './backgroundWait';
 import { resolveDownloadPath } from '~/storage/path';
 import { parseFrontmatter } from '../skills/import';
+import { getShutdownSignal } from '~/app/shutdown';
 import { HostEditError } from './files/matching';
 import { AuthoredSkillState } from './authored';
 import { cleanCodeToolOutput } from './cleanup';
@@ -7119,11 +7121,12 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                   if (runSignal?.reason instanceof SteerToolInterrupt) {
                     return reportResult(interruptedToolResult(tc.id));
                   }
-                  onResultAdmissionStart?.(tc.id);
-                  const pollContent = await observeToolExecution(
+                  /** A `wait_s` hold is admitted only once it ends, so a steer can
+                   *  interrupt it; an aborted wait claims nothing. */
+                  const check = await observeToolExecution(
                     toolTelemetryIdentity(tc, 'foreground'),
                     () =>
-                      runCheckBackgroundTask({
+                      checkBackgroundTask({
                         userId: backgroundUserId,
                         conversationId: backgroundConversationId,
                         args: tc.args,
@@ -7136,9 +7139,21 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                         recoverDeadBackgroundToolClaim: backgroundToolCompletion?.recoverDeadClaim,
                         pendingCompletions: backgroundToolCompletion?.pending,
                         ordinaryToolCancellation,
+                        maxWaitMs: req?.config?.endpoints?.agents?.backgroundTasks?.maxWaitMs,
+                        signal: runSignal,
+                        shutdownSignal: getShutdownSignal(),
+                        admit: () => onResultAdmissionStart?.(tc.id),
                       }),
                     { signal: runSignal },
                   );
+                  if (check.aborted) {
+                    return reportResult(
+                      runSignal?.reason instanceof SteerToolInterrupt
+                        ? interruptedToolResult(tc.id)
+                        : errorResult(tc, 'This operation was aborted'),
+                    );
+                  }
+                  const pollContent = check.content;
                   const taskSnapshot = getBackgroundTaskSnapshot({
                     userId: backgroundUserId,
                     conversationId: backgroundConversationId,

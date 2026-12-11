@@ -17,6 +17,7 @@ import {
 } from './background';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from './invocation';
 import { ContentFilterError } from '../middleware/contentFilter';
+import { SteerToolInterrupt } from './steering/tools';
 import { createToolExecuteHandler } from './handlers';
 
 interface BatchInput {
@@ -3532,5 +3533,113 @@ describe('createToolExecuteHandler — backgrounded code execution', () => {
     expect(results[0].artifact).toEqual(CODE_ARTIFACT);
     /** The injected flag never reaches the real tool. */
     expect(state.lastInput).toEqual({ lang: 'py', code: 'print(1)' });
+  });
+});
+
+describe('createToolExecuteHandler — check_background_task wait_s', () => {
+  const waitBatch = async (params: {
+    conversationId: string;
+    taskId: string;
+    signal?: AbortSignal;
+    onResultAdmissionStart?: (toolCallId: string) => void;
+  }): Promise<{ content: string; status?: string; errorMessage?: string }> => {
+    const handler = createToolExecuteHandler({ loadTools: async () => ({ loadedTools: [] }) });
+    let out: Array<{ content: string; status?: string; errorMessage?: string }> = [];
+    await handler.handle('on_tool_execute', {
+      toolCalls: [
+        {
+          id: 'wait-call',
+          name: CHECK_BACKGROUND_TASK_NAME,
+          args: { background_task_id: params.taskId, wait_s: 10 },
+        },
+      ],
+      agentId: 'agent_wait',
+      configurable: buildConfig(),
+      metadata: { thread_id: params.conversationId, run_id: 'wait-run' },
+      signal: params.signal,
+      onResultAdmissionStart: params.onResultAdmissionStart,
+      resolve: (results: Array<{ content: string }>) => {
+        out = results;
+      },
+      reject: (error: Error) => {
+        throw error;
+      },
+    } as unknown as Parameters<typeof handler.handle>[1]);
+    return out[0];
+  };
+
+  const startTask = (conversationId: string): string => {
+    const created = backgroundTaskRegistry.create({
+      userId: 'exec_user',
+      conversationId,
+      toolCallId: `dispatch-${conversationId}`,
+      toolName: 'search_mcp_docs',
+    });
+    if ('atCapacity' in created) {
+      throw new Error('unexpected capacity');
+    }
+    return created.task.id;
+  };
+
+  it('admits the call only after the wait and returns the settled result', async () => {
+    const taskId = startTask('wait_settles');
+    const admitted: number[] = [];
+    let settledAt = 0;
+    setTimeout(() => {
+      settledAt = Date.now();
+      backgroundTaskRegistry.complete('exec_user', 'wait_settles', taskId, { content: 'found it' });
+    }, 30);
+
+    const result = await waitBatch({
+      conversationId: 'wait_settles',
+      taskId,
+      onResultAdmissionStart: () => admitted.push(Date.now()),
+    });
+
+    expect(JSON.parse(result.content)).toMatchObject({
+      status: 'completed',
+      result: 'found it',
+      timed_out: false,
+    });
+    expect(admitted).toHaveLength(1);
+    expect(admitted[0]).toBeGreaterThanOrEqual(settledAt);
+  });
+
+  it('returns the interrupted result when a steer arrives during the wait', async () => {
+    const taskId = startTask('wait_steered');
+    const controller = new AbortController();
+    const admit = jest.fn();
+    setTimeout(() => controller.abort(new SteerToolInterrupt()), 30);
+
+    const result = await waitBatch({
+      conversationId: 'wait_steered',
+      taskId,
+      signal: controller.signal,
+      onResultAdmissionStart: admit,
+    });
+
+    expect(result.status).toBe('error');
+    expect(result.errorMessage).toContain('Interrupted by a user message');
+    expect(admit).not.toHaveBeenCalled();
+    backgroundTaskRegistry.fail('exec_user', 'wait_steered', taskId, 'cleanup');
+  });
+
+  it('returns an aborted error without polling when the run stops during the wait', async () => {
+    const taskId = startTask('wait_stopped');
+    const controller = new AbortController();
+    const admit = jest.fn();
+    setTimeout(() => controller.abort(), 30);
+
+    const result = await waitBatch({
+      conversationId: 'wait_stopped',
+      taskId,
+      signal: controller.signal,
+      onResultAdmissionStart: admit,
+    });
+
+    expect(result.status).toBe('error');
+    expect(result.errorMessage).toContain('aborted');
+    expect(admit).not.toHaveBeenCalled();
+    backgroundTaskRegistry.fail('exec_user', 'wait_stopped', taskId, 'cleanup');
   });
 });
