@@ -3,6 +3,7 @@ import type { GenericTool } from '@librechat/agents';
 import {
   getUserMCPAuthMap,
   getMCPAuthEntries,
+  rejectReservedPluginAuth,
   saveMCPAuthEntries,
   getServerCustomUserVars,
 } from '../auth';
@@ -391,6 +392,28 @@ describe('getMCPAuthEntries', () => {
     expect(getMCPAuthEntries(null)).toEqual([]);
     expect(getMCPAuthEntries(malformed)).toEqual([]);
     expect(getMCPAuthEntries(nonString)).toEqual([]);
+  });
+});
+
+describe('reserved credential names', () => {
+  it('drops legacy reserved fields on MCP reads and writes', () => {
+    expect(
+      getMCPAuthEntries({ KEY: 'ok', LIBRECHAT_USER_ID: 'fake', LIBRECHAT_OPENID_ID_TOKEN: null }),
+    ).toEqual([['KEY', 'ok']]);
+  });
+
+  it('rejects reserved fields before the plugin controller, including null clears', () => {
+    const next = jest.fn();
+    const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+    rejectReservedPluginAuth(
+      { body: { auth: { LIBRECHAT_AGENT_NEW: null } } } as never,
+      res as never,
+      next,
+    );
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(next).not.toHaveBeenCalled();
+    rejectReservedPluginAuth({ body: { auth: { KEY: 'ok' } } } as never, res as never, next);
+    expect(next).toHaveBeenCalledTimes(1);
   });
 });
 

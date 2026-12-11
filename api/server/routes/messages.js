@@ -1,7 +1,7 @@
 const express = require('express');
 const { v4: uuidv4 } = require('uuid');
 const { logger, CLIENT_MESSAGE_SELECT } = require('@librechat/data-schemas');
-const { feedbackSchema, isAssistantsEndpoint } = require('librechat-data-provider');
+const { feedbackSchema } = require('librechat-data-provider');
 const {
   historyOwnership,
   handleArtifactEdit,
@@ -14,12 +14,10 @@ const {
   handleMessageEdit,
   GenerationJobManager,
   countTokens,
-  sendFeedbackScore,
-  traceIdForMessage,
+  exportBrowserFeedback,
   mergeQuotedTextForCount,
   requireFeedbackEnabled,
-  CHILD_THREAD_READ_ONLY_ERROR,
-  isSubagentThreadWriteBlocked,
+  createConversationWriteGuard,
   createContentFilter,
   extractFeedbackContent,
   extractStoredMessageContent,
@@ -41,6 +39,7 @@ const {
   resolveMessagesPageSize,
   awaitPageSize,
   searchCurrentMessages,
+  sendMessageSearch,
   withMessageToolCallPreviews,
 } = require('@librechat/api');
 const subagentThreadTaskStore = require('~/server/services/Endpoints/agents/subagentThreadStore');
@@ -136,35 +135,10 @@ router.post(
   }),
 );
 
-async function rejectSubagentThreadWrite(
-  req,
-  res,
-  conversationId,
-  reason = { error: CHILD_THREAD_READ_ONLY_ERROR },
-) {
-  const blocked = await isSubagentThreadWriteBlocked(
-    {
-      getConvo: async (...args) => {
-        const conversation = await db.getConvo(...args);
-        req.resolvedConversation = conversation;
-        return conversation;
-      },
-      store: subagentThreadTaskStore,
-    },
-    {
-      userId: req.user.id,
-      conversationId,
-      ...(typeof req.user.tenantId === 'string' && req.user.tenantId !== ''
-        ? { tenantId: req.user.tenantId }
-        : {}),
-    },
-  );
-  if (!blocked) {
-    return false;
-  }
-  res.status(409).json(reason);
-  return true;
-}
+const rejectConversationWrite = createConversationWriteGuard({
+  getConvo: db.getConvo,
+  store: subagentThreadTaskStore,
+});
 
 router.get('/', async (req, res) => {
   try {
@@ -245,12 +219,10 @@ router.get('/', async (req, res) => {
         messages: await previewToolCalls(messageResult.value.messages),
       };
     } else if (search) {
-      response = await searchCurrentMessages(db, {
-        user,
-        search,
-        cursor,
-        limit: await pageSizeRead,
-      });
+      const limit = await pageSizeRead;
+      return await sendMessageSearch(req, res, search, limit, () =>
+        searchCurrentMessages(db, { user, search, cursor, limit }),
+      );
     } else {
       response = { messages: [], nextCursor: null };
     }
@@ -295,7 +267,7 @@ router.post('/branch', configMiddleware, async (req, res) => {
       return res.status(404).json({ error: 'Source message not found' });
     }
 
-    if (await rejectSubagentThreadWrite(req, res, sourceMessage.conversationId)) {
+    if (await rejectConversationWrite(req, res, sourceMessage.conversationId)) {
       return;
     }
 
@@ -438,7 +410,7 @@ router.post('/branch', configMiddleware, async (req, res) => {
 const artifactEditDeps = {
   getMessage: db.getMessage,
   saveMessage: db.saveMessage,
-  rejectSubagentThreadWrite,
+  rejectSubagentThreadWrite: rejectConversationWrite,
   assertStoredMessageMutationAllowed,
   findAllArtifacts,
   replaceArtifactContent,
@@ -489,7 +461,7 @@ router.get('/:conversationId', prepareMessageRequestValidation, async (req, res)
 
 router.post('/:conversationId', storedMessageMutationMiddleware, async (req, res) => {
   try {
-    if (await rejectSubagentThreadWrite(req, res, req.params.conversationId)) {
+    if (await rejectConversationWrite(req, res, req.params.conversationId)) {
       return;
     }
     /** Trace sampling and what started a turn are records only the server writes. */
@@ -563,7 +535,7 @@ const messageEditDeps = {
   assertChatMutationAllowed,
   mergeUserSubmittedPaths,
   applyForcedRetention,
-  rejectSubagentThreadWrite,
+  rejectSubagentThreadWrite: rejectConversationWrite,
   isContentFilterError,
   logger,
   retentionStore,
@@ -597,35 +569,13 @@ router.put(
         { context: 'updateFeedback' },
       );
 
-      // Best-effort: Assistants messages do not have deterministic AgentRun traces.
-      if (!isAssistantsEndpoint(updatedMessage.endpoint)) {
-        sendFeedbackScore({
-          traceId: traceIdForMessage(updatedMessage.langfuseRunId ?? messageId),
-          sampled: updatedMessage.langfuseSampled,
-          destinationIds: updatedMessage.langfuseDestinationIds,
-          feedback: updatedMessage.feedback,
-          appConfig: req.config,
-          isTemporary: updatedMessage.isTemporary,
-          metadata: {
-            messageId: updatedMessage.messageId ?? messageId,
-            parentMessageId: updatedMessage.parentMessageId,
-            conversationId: updatedMessage.conversationId ?? conversationId,
-            sessionId: updatedMessage.conversationId ?? conversationId,
-            userId: req?.user?.id,
-            tenantId: req?.user?.tenantId,
-            endpoint: updatedMessage.endpoint,
-            sender: updatedMessage.sender,
-            isCreatedByUser: updatedMessage.isCreatedByUser,
-            tokenCount: updatedMessage.tokenCount,
-          },
-        }).catch((err) => logger.error('[langfuse] feedback score failed:', err));
-      }
-
-      await applyForcedRetention(retentionStore, {
+      const retentionDeadline = await applyForcedRetention(retentionStore, {
         ctx: { userId: req?.user?.id, interfaceConfig: req?.config?.interfaceConfig },
         conversationId: updatedMessage.conversationId,
         messageId,
       });
+
+      void exportBrowserFeedback(req, updatedMessage, getAppConfig, retentionDeadline);
 
       res.json({
         messageId,
@@ -641,7 +591,7 @@ router.put(
 
 router.delete('/:conversationId/:messageId', validateMessageReq, (req, res) =>
   handleDeleteMessage(req, res, {
-    rejectSubagentThreadWrite,
+    rejectSubagentThreadWrite: rejectConversationWrite,
     jobs: GenerationJobManager,
     remove: db.deleteMessage,
     lease: db,

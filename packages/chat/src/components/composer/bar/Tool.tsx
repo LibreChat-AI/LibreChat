@@ -1,4 +1,5 @@
 import { memo } from 'react';
+import { Check } from 'lucide-react';
 import { Button, TooltipAnchor } from '@librechat/client';
 import type { ReactNode, Ref, NamedExoticComponent } from 'react';
 
@@ -60,8 +61,15 @@ function Tool({
             className="min-w-0"
           >
             {icon != null && (
-              <span className="flex shrink-0 items-center" aria-hidden="true">
+              <span className="relative flex shrink-0 items-center" aria-hidden="true">
                 {icon}
+                {/* On is also a check on the icon, so the state does not rest on colour alone. */}
+                {pressed === true && (
+                  <Check
+                    strokeWidth={4}
+                    className="bg-surface-primary text-accent-primary-hover absolute -end-1 -bottom-1 size-2.5 rounded-full p-px"
+                  />
+                )}
               </span>
             )}
             <span className="min-w-0 truncate">{label}</span>

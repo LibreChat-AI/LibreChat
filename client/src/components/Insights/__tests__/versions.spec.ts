@@ -1,5 +1,5 @@
 import type { TInsightsAgentVersion } from 'librechat-data-provider';
-import { getVersionDays } from '../versions';
+import { getVersionBuckets } from '../versions';
 
 const days = ['2026-10-01', '2026-10-02', '2026-10-03', '2026-10-04'].map((date) => ({ date }));
 const version = (
@@ -8,9 +8,9 @@ const version = (
   active = false,
 ): TInsightsAgentVersion => ({ agentId: 'agent-1', version: number, savedAt, active });
 
-describe('getVersionDays', () => {
+describe('getVersionBuckets', () => {
   it('shows the latest version saved by each day and marks save days', () => {
-    const result = getVersionDays(
+    const result = getVersionBuckets(
       days,
       [
         version(1, '2026-09-20T10:00:00.000Z'),
@@ -30,7 +30,7 @@ describe('getVersionDays', () => {
   });
 
   it("shows a restored older version on today's point only", () => {
-    const result = getVersionDays(
+    const result = getVersionBuckets(
       days,
       [version(1, '2026-09-20T10:00:00.000Z', true), version(2, '2026-10-01T10:00:00.000Z')],
       'UTC',
@@ -47,7 +47,7 @@ describe('getVersionDays', () => {
   it('marks only the last days with saved versions', () => {
     const week = Array.from({ length: 7 }, (_, index) => ({ date: `2026-10-0${index + 1}` }));
     const saves = week.map(({ date }, index) => version(index + 1, `${date}T10:00:00.000Z`));
-    const result = getVersionDays(week, saves, 'UTC', new Date('2026-12-01T00:00:00.000Z'), 5);
+    const result = getVersionBuckets(week, saves, 'UTC', new Date('2026-12-01T00:00:00.000Z'), 5);
     expect(result.map(({ marked }) => marked)).toEqual([
       false,
       false,
@@ -60,9 +60,24 @@ describe('getVersionDays', () => {
     expect(result[0].lastSaved).toBe(1);
   });
 
+  it('places a save in the hour of an hourly timeline', () => {
+    const hours = ['2026-10-01T09', '2026-10-01T10', '2026-10-01T11'].map((date) => ({ date }));
+    const result = getVersionBuckets(
+      hours,
+      [version(1, '2026-09-20T10:00:00.000Z', true), version(2, '2026-10-01T10:40:00.000Z')],
+      'UTC',
+      new Date('2026-10-01T11:05:00.000Z'),
+    );
+    expect(result.map(({ inUse, marked }) => [inUse, marked])).toEqual([
+      [1, false],
+      [2, true],
+      [1, false],
+    ]);
+  });
+
   it('places a save on the calendar day of the selected time zone', () => {
     const marked = (timeZone: string) =>
-      getVersionDays(
+      getVersionBuckets(
         days,
         [version(1, '2026-10-03T23:30:00.000Z')],
         timeZone,

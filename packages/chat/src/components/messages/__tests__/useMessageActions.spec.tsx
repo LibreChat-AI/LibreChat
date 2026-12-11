@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 import { renderHook, act } from '@testing-library/react';
 import { EModelEndpoint } from 'librechat-data-provider';
-import type { Agent, Assistant, TConversation, TMessage } from 'librechat-data-provider';
+import type { Agent, TConversation, TMessage } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { MessageFeedbackEvents, MessagesHost } from '../../../react/messages/host';
 import type { MessagePartsHost, MessagePartsUser } from '../../../react/host';
@@ -15,7 +15,6 @@ import useMessageActions from '../useMessageActions';
 beforeAll(initEnglish);
 
 const agent = { id: 'agent-1', name: 'Research Agent' } as Agent;
-const assistant = { id: 'asst-1', name: 'Helper' } as Assistant;
 
 const reply = {
   messageId: 'reply-1',
@@ -63,7 +62,6 @@ function render({ parts = {}, messages = {}, user, usernameDisplay = false }: Se
     ...parts,
   } as MessagePartsHost;
   const messagesHost = createMessagesHost({
-    useAssistant: (_endpoint, model) => (model === assistant.id ? assistant : undefined),
     ...messages,
   });
   return ({ children }: { children: ReactNode }): ReactNode => (
@@ -120,31 +118,7 @@ describe('useMessageActions', () => {
     });
   });
 
-  describe('assistant lookup', () => {
-    it('finds the assistant on an assistants endpoint', () => {
-      const useAssistant = jest.fn(
-        (_e: string | null | undefined, model: string | null | undefined) =>
-          model === assistant.id ? assistant : undefined,
-      );
-      const { result } = run(
-        { ...reply, model: 'asst-1' },
-        chatContextOf({ endpoint: EModelEndpoint.assistants }),
-        { messages: { useAssistant } },
-      );
-      expect(useAssistant).toHaveBeenCalledWith(EModelEndpoint.assistants, 'asst-1');
-      expect(result.current.assistant).toBe(assistant);
-      expect(result.current.messageLabel).toBe('Helper');
-    });
-
-    it('returns no assistant off an assistants endpoint', () => {
-      const { result } = run(
-        { ...reply, model: 'asst-1' },
-        chatContextOf({ endpoint: EModelEndpoint.openAI }),
-      );
-      expect(result.current.assistant).toBeUndefined();
-      expect(result.current.messageLabel).toBe('Model');
-    });
-  });
+  describe('assistant lookup', () => {});
 
   describe('message label', () => {
     const user = { name: 'Ada Lovelace', username: 'ada' };

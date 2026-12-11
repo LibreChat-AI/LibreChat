@@ -1,8 +1,12 @@
-import { FEEDBACK_REASON_KEYS } from 'librechat-data-provider';
-import type { TInsightsAgent, TInsightsConfig, TInsightsResponse } from 'librechat-data-provider';
+import type { TInsightsAgent, TInsightsResponse } from 'librechat-data-provider';
 import type { Response } from 'express';
+import type { InsightsAccess } from './access';
 import type { ServerRequest } from '~/types';
-import { createInsightsAccessHandler, createInsightsHandler } from './handlers';
+import {
+  createInsightsHandler,
+  createInsightsAccessHandler,
+  createInsightsConversationsHandler,
+} from './handlers';
 
 jest.mock('@librechat/data-schemas', () => ({
   logger: { error: jest.fn() },
@@ -12,44 +16,18 @@ const agents: TInsightsAgent[] = [
   { id: 'agent-a', name: 'Alpha' },
   { id: 'agent-b', name: 'Beta' },
 ];
-const emptyInsights: TInsightsResponse = {
-  agents,
-  summary: {
-    totalUsers: 0,
-    totalConversations: 0,
-    totalMessages: 0,
-    totalTokens: 0,
-    totalResponses: 0,
-    completedResponses: 0,
-    failedResponses: 0,
-    interruptedResponses: 0,
-    lastUsed: null,
-    spendUSD: null,
-    feedback: {
-      thumbsUp: 0,
-      thumbsDown: 0,
-      categories: FEEDBACK_REASON_KEYS.map((key) => ({ key, count: 0 })),
-    },
-  },
-  daily: [],
-  models: [],
-  topUsers: [],
-  churnedUsers: [],
-  latest: { conversations: [], page: 1, pageSize: 10, pages: 1 },
-};
-
-const enabledConfig: TInsightsConfig = {
+const detailAgentIds = agents.map((agent) => agent.id);
+const agentAccess: InsightsAccess = { enabled: true, scopes: ['agents'], agents, detailAgentIds };
+const adminAccess: InsightsAccess = {
   enabled: true,
-  showDetails: true,
-  adminAutoSelectAllAgents: true,
+  scopes: ['all', 'agents'],
+  agents,
+  detailAgentIds,
 };
-const fullAccess = { agents, detailAgentIds: agents.map((agent) => agent.id) };
-const resolveAccess = async (user: { role?: string }) => ({
-  ...fullAccess,
-  ...(user.role === 'ADMIN' && { tenantWide: true as const }),
-});
-const getInsightsAccess = jest.fn(resolveAccess);
-const isLegacyInsightsEnabled = jest.fn(() => false);
+const insights = { agents } as TInsightsResponse;
+const page = { conversations: [], page: 1, pageSize: 10, pages: 1, total: 0 };
+
+const resolveAccess = jest.fn();
 
 const createResponse = () => {
   const status = jest.fn();
@@ -64,48 +42,84 @@ const createResponse = () => {
 
 const createRequest = (
   query: ServerRequest['query'] = {},
-  insights: TInsightsConfig = enabledConfig,
+  interfaceConfig: Record<string, unknown> = {},
 ): ServerRequest =>
   ({
     query,
-    config: { interfaceConfig: { insights } },
+    config: { interfaceConfig },
     user: { id: 'user-id', role: 'USER', tenantId: 'tenant-a' },
-  }) as ServerRequest;
+  }) as unknown as ServerRequest;
 
-const createDashboardHandler = (getInsights = jest.fn().mockResolvedValue(emptyInsights)) => ({
-  getInsights,
-  handler: createInsightsHandler({ getInsightsAccess, getInsights, isLegacyInsightsEnabled }),
-});
+const dashboard = () => {
+  const getInsights = jest.fn().mockResolvedValue(insights);
+  return { getInsights, handler: createInsightsHandler({ resolveAccess, getInsights }) };
+};
+
+const conversations = () => {
+  const getInsightsConversations = jest.fn().mockResolvedValue(page);
+  return {
+    getInsightsConversations,
+    handler: createInsightsConversationsHandler({ resolveAccess, getInsightsConversations }),
+  };
+};
 
 describe('Insights handlers', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    isLegacyInsightsEnabled.mockReturnValue(false);
-    getInsightsAccess.mockImplementation(resolveAccess);
+    resolveAccess.mockResolvedValue(agentAccess);
   });
 
-  it('returns only agent choices without running statistics when an admin must choose agents', async () => {
-    const { handler, getInsights } = createDashboardHandler();
-    const req = createRequest({}, { ...enabledConfig, adminAutoSelectAllAgents: false });
-    req.user = { ...req.user, role: 'ADMIN' } as NonNullable<ServerRequest['user']>;
-    const { response, json } = createResponse();
-    await handler(req, response);
-    expect(getInsights).not.toHaveBeenCalled();
-    expect(json).toHaveBeenCalledWith({ selectionRequired: true, agents });
-  });
-
-  it('returns access when at least one agent is accessible', async () => {
-    const handler = createInsightsAccessHandler({ getInsightsAccess, isLegacyInsightsEnabled });
+  it('returns the scopes the viewer may read', async () => {
+    resolveAccess.mockResolvedValueOnce(adminAccess);
+    const handler = createInsightsAccessHandler({ resolveAccess });
     const { response, json } = createResponse();
 
     await handler(createRequest(), response);
 
-    expect(json).toHaveBeenCalledWith({ access: true });
+    expect(json).toHaveBeenCalledWith({ access: true, scopes: ['all', 'agents'] });
+    expect(resolveAccess).toHaveBeenCalledWith(expect.anything(), { adminDefault: true });
+  });
+
+  it('hands interface.insights: false to the resolver as the administrator opt-out', async () => {
+    const handler = createInsightsAccessHandler({ resolveAccess });
+
+    await handler(createRequest({}, { insights: false }), createResponse().response);
+
+    expect(resolveAccess).toHaveBeenCalledWith(expect.anything(), { adminDefault: false });
+  });
+
+  it('reads the opt-out and the ranking limit from the object form of interface.insights', async () => {
+    const access = createInsightsAccessHandler({ resolveAccess });
+    const { handler, getInsights } = dashboard();
+
+    await access(createRequest({}, { insights: { enabled: false } }), createResponse().response);
+    await handler(createRequest({}, { insights: { limit: 3 } }), createResponse().response);
+
+    expect(resolveAccess).toHaveBeenNthCalledWith(1, expect.anything(), { adminDefault: false });
+    expect(getInsights).toHaveBeenCalledWith(expect.objectContaining({ limit: 3 }));
+  });
+
+  it('answers an agents scope without agents with its empty numbers, not a refusal', async () => {
+    resolveAccess.mockResolvedValue({ ...adminAccess, agents: [] });
+    const { handler, getInsights } = dashboard();
+    const { response, status } = createResponse();
+
+    await handler(createRequest({ scope: 'agents' }), response);
+
+    expect(status).not.toHaveBeenCalled();
+    expect(getInsights).toHaveBeenCalledWith(
+      expect.objectContaining({ scope: 'agents', agentIds: [] }),
+    );
   });
 
   it('returns 403 from the access endpoint when no agent is accessible', async () => {
-    getInsightsAccess.mockResolvedValueOnce({ agents: [], detailAgentIds: [] });
-    const handler = createInsightsAccessHandler({ getInsightsAccess, isLegacyInsightsEnabled });
+    resolveAccess.mockResolvedValueOnce({
+      enabled: true,
+      scopes: [],
+      agents: [],
+      detailAgentIds: [],
+    });
+    const handler = createInsightsAccessHandler({ resolveAccess });
     const { response, status } = createResponse();
 
     await handler(createRequest(), response);
@@ -113,101 +127,111 @@ describe('Insights handlers', () => {
     expect(status).toHaveBeenCalledWith(403);
   });
 
-  it('returns 404 from the access endpoint when Insights is disabled', async () => {
-    const handler = createInsightsAccessHandler({ getInsightsAccess, isLegacyInsightsEnabled });
-    const { response, status, json } = createResponse();
+  it('returns 404 without loading data when Insights is off for the viewer', async () => {
+    resolveAccess.mockResolvedValue({ enabled: false, scopes: [], agents: [], detailAgentIds: [] });
+    const access = createInsightsAccessHandler({ resolveAccess });
+    const { handler, getInsights } = dashboard();
+    const first = createResponse();
+    const second = createResponse();
 
-    await handler(createRequest({}, { enabled: false }), response);
+    await access(createRequest(), first.response);
+    await handler(createRequest(), second.response);
 
-    expect(status).toHaveBeenCalledWith(404);
-    expect(json).toHaveBeenCalledWith({ message: 'Not found' });
-    expect(getInsightsAccess).not.toHaveBeenCalled();
-  });
-
-  it('returns 404 without resolving access when Insights is disabled', async () => {
-    const getInsights = jest.fn();
-    const handler = createInsightsHandler({
-      getInsightsAccess,
-      getInsights,
-      isLegacyInsightsEnabled,
-    });
-    const { response, status } = createResponse();
-
-    await handler(createRequest({}, { enabled: false }), response);
-
-    expect(status).toHaveBeenCalledWith(404);
-    expect(getInsightsAccess).not.toHaveBeenCalled();
+    expect(first.status).toHaveBeenCalledWith(404);
+    expect(first.json).toHaveBeenCalledWith({ message: 'Not found' });
+    expect(second.status).toHaveBeenCalledWith(404);
     expect(getInsights).not.toHaveBeenCalled();
   });
 
-  it.each([
-    [true, {}, true],
-    [true, { enabled: false }, false],
-    [false, { enabled: true }, true],
-    [false, {}, false],
-  ])(
-    'applies YAML precedence to both endpoints (legacy=%s, config=%p)',
-    async (legacy, config, enabled) => {
-      isLegacyInsightsEnabled.mockReturnValue(legacy);
-      const access = createResponse();
-      const dashboard = createResponse();
-      await createInsightsAccessHandler({ getInsightsAccess, isLegacyInsightsEnabled })(
-        createRequest({}, config),
-        access.response,
-      );
-      await createDashboardHandler().handler(createRequest({}, config), dashboard.response);
-      if (enabled) {
-        expect(access.json).toHaveBeenCalledWith({ access: true });
-        expect(dashboard.json).toHaveBeenCalledWith(emptyInsights);
-      } else {
-        expect(access.status).toHaveBeenCalledWith(404);
-        expect(dashboard.status).toHaveBeenCalledWith(404);
-      }
-    },
-  );
-
-  it('loads all accessible agents for the authenticated tenant', async () => {
-    const { handler, getInsights } = createDashboardHandler();
+  it('loads every accessible agent for the authenticated tenant', async () => {
+    const { handler, getInsights } = dashboard();
     const { response, json } = createResponse();
 
-    await handler(
-      createRequest({ page: '3', pageSize: '500', tenantId: 'forged-tenant', range: '30d' }),
-      response,
-    );
+    await handler(createRequest({ tenantId: 'forged-tenant', range: '30d' }), response);
 
     expect(getInsights).toHaveBeenCalledWith({
-      showDetails: true,
-      page: 3,
-      pageSize: 50,
-      tenantId: 'tenant-a',
+      scope: 'agents',
       agents,
       agentIds: ['agent-a', 'agent-b'],
-      search: undefined,
-      range: '30d',
-      fromTimestamp: undefined,
-      toTimestamp: undefined,
-      timeZone: undefined,
+      details: true,
       commentLimit: 20,
+      tenantId: 'tenant-a',
+      range: '30d',
     });
-    expect(json).toHaveBeenCalledWith(emptyInsights);
+    expect(json).toHaveBeenCalledWith(insights);
   });
 
   it('passes the configured comment limit to the data layer', async () => {
-    const { handler, getInsights } = createDashboardHandler();
+    const { handler, getInsights } = dashboard();
 
-    await handler(
-      createRequest({}, { ...enabledConfig, commentLimit: 5 }),
-      createResponse().response,
-    );
+    await handler(createRequest({}, { insights: { commentLimit: 5 } }), createResponse().response);
 
     expect(getInsights).toHaveBeenCalledWith(expect.objectContaining({ commentLimit: 5 }));
   });
 
-  it('sorts and deduplicates an authorized agent subset', async () => {
-    const { handler, getInsights } = createDashboardHandler();
-    const { response } = createResponse();
+  it.each([
+    ['only an agent with detail rights', ['agent-a'], true],
+    ['that agent plus one without detail rights', ['agent-a', 'agent-b'], false],
+    ['all agents (no selection)', [], false],
+  ] as const)(
+    'shows details only when every selected agent allows them: %s',
+    async (_name, selected, expected) => {
+      resolveAccess.mockResolvedValueOnce({ ...agentAccess, detailAgentIds: ['agent-a'] });
+      const { handler, getInsights } = dashboard();
 
-    await handler(createRequest({ agentIds: ['agent-b', 'agent-a', 'agent-b'] }), response);
+      await handler(
+        createRequest(selected.length > 0 ? { agentIds: [...selected] } : {}),
+        createResponse().response,
+      );
+
+      expect(getInsights).toHaveBeenCalledWith(
+        expect.objectContaining({
+          details: expected,
+          agentIds: selected.length > 0 ? [...selected] : ['agent-a', 'agent-b'],
+        }),
+      );
+      expect(resolveAccess).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('hides details from everyone when interface.insights.showDetails is false', async () => {
+    resolveAccess.mockResolvedValue(adminAccess);
+    const { handler, getInsights } = dashboard();
+
+    await handler(
+      createRequest({}, { insights: { showDetails: false } }),
+      createResponse().response,
+    );
+
+    expect(getInsights).toHaveBeenCalledWith(expect.objectContaining({ details: false }));
+  });
+
+  it('defaults an administrator to the whole deployment', async () => {
+    resolveAccess.mockResolvedValue(adminAccess);
+    const { handler, getInsights } = dashboard();
+
+    await handler(createRequest(), createResponse().response);
+
+    expect(getInsights).toHaveBeenCalledWith(expect.objectContaining({ scope: 'all' }));
+  });
+
+  it('refuses the whole deployment to a viewer without that scope', async () => {
+    const { handler, getInsights } = dashboard();
+    const { response, status } = createResponse();
+
+    await handler(createRequest({ scope: 'all' }), response);
+
+    expect(status).toHaveBeenCalledWith(403);
+    expect(getInsights).not.toHaveBeenCalled();
+  });
+
+  it('sorts and deduplicates an authorized agent subset', async () => {
+    const { handler, getInsights } = dashboard();
+
+    await handler(
+      createRequest({ agentIds: ['agent-b', 'agent-a', 'agent-b'] }),
+      createResponse().response,
+    );
 
     expect(getInsights).toHaveBeenCalledWith(
       expect.objectContaining({ agentIds: ['agent-a', 'agent-b'] }),
@@ -215,7 +239,7 @@ describe('Insights handlers', () => {
   });
 
   it('returns 403 before loading data for an unauthorized agent', async () => {
-    const { handler, getInsights } = createDashboardHandler();
+    const { handler, getInsights } = dashboard();
     const { response, status } = createResponse();
 
     await handler(createRequest({ agentIds: ['agent-c'] }), response);
@@ -224,9 +248,8 @@ describe('Insights handlers', () => {
     expect(getInsights).not.toHaveBeenCalled();
   });
 
-  it('passes custom dates and a valid timezone to the data layer', async () => {
-    const { handler, getInsights } = createDashboardHandler();
-    const { response } = createResponse();
+  it('passes custom dates and a valid timezone, and discards an invalid one', async () => {
+    const { handler, getInsights } = dashboard();
 
     await handler(
       createRequest({
@@ -235,10 +258,12 @@ describe('Insights handlers', () => {
         toTimestamp: '2026-06-10T00:00:00.000Z',
         timeZone: 'America/Los_Angeles',
       }),
-      response,
+      createResponse().response,
     );
+    await handler(createRequest({ timeZone: 'Not/A-Timezone' }), createResponse().response);
 
-    expect(getInsights).toHaveBeenCalledWith(
+    expect(getInsights).toHaveBeenNthCalledWith(
+      1,
       expect.objectContaining({
         range: 'custom',
         fromTimestamp: '2026-06-01T00:00:00.000Z',
@@ -246,83 +271,61 @@ describe('Insights handlers', () => {
         timeZone: 'America/Los_Angeles',
       }),
     );
+    expect(getInsights).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ timeZone: undefined }),
+    );
   });
 
-  it('uses pagination defaults and discards an invalid timezone', async () => {
-    const { handler, getInsights } = createDashboardHandler();
-    const { response } = createResponse();
+  it('bounds paging and search on the conversations endpoint', async () => {
+    const { handler, getInsightsConversations } = conversations();
 
     await handler(
-      createRequest({ page: '-1', pageSize: 'invalid', timeZone: 'Not/A-Timezone' }),
-      response,
+      createRequest({ page: '3', pageSize: '500', search: `  ${'message'.repeat(40)}  ` }),
+      createResponse().response,
+    );
+    await handler(
+      createRequest({ page: '-1', pageSize: 'invalid', search: 'ab' }),
+      createResponse().response,
     );
 
-    expect(getInsights).toHaveBeenCalledWith(
-      expect.objectContaining({ page: 1, pageSize: 10, timeZone: undefined }),
+    expect(getInsightsConversations).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        page: 3,
+        pageSize: 50,
+        search: 'message'.repeat(40).slice(0, 200),
+        tenantId: 'tenant-a',
+      }),
+    );
+    expect(getInsightsConversations).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ page: 1, pageSize: 10, search: undefined }),
     );
   });
 
-  it('normalizes and bounds search input', async () => {
-    const { handler, getInsights } = createDashboardHandler();
-    const { response } = createResponse();
+  it('refuses the conversations endpoint without detail rights for every selected agent', async () => {
+    resolveAccess.mockResolvedValue({ ...agentAccess, detailAgentIds: ['agent-a'] });
+    const { handler, getInsightsConversations } = conversations();
+    const { response, status } = createResponse();
 
-    await handler(createRequest({ search: `  ${'message'.repeat(40)}  ` }), response);
+    await handler(createRequest(), response);
 
-    expect(getInsights).toHaveBeenCalledWith(
-      expect.objectContaining({ search: 'message'.repeat(40).slice(0, 200) }),
-    );
-  });
-
-  it('does not run searches shorter than the minimum length', async () => {
-    const { handler, getInsights } = createDashboardHandler();
-    const { response } = createResponse();
-
-    await handler(createRequest({ search: 'ab' }), response);
-
-    expect(getInsights).toHaveBeenCalledWith(expect.objectContaining({ search: undefined }));
+    expect(status).toHaveBeenCalledWith(403);
+    expect(getInsightsConversations).not.toHaveBeenCalled();
   });
 
   it.each([
-    ['only an agent with detail rights', ['agent-a'], true],
-    ['that agent plus one without detail rights', ['agent-a', 'agent-b'], false],
-    ['all agents (no selection)', undefined, false],
-  ] as const)(
-    'shows details only when every selected agent allows them: %s',
-    async (_name, selected, expectedDetail) => {
-      getInsightsAccess.mockResolvedValueOnce({ agents, detailAgentIds: ['agent-a'] });
-      const { handler, getInsights } = createDashboardHandler();
-      const { response } = createResponse();
-      await handler(createRequest(selected ? { agentIds: [...selected] } : {}), response);
+    ['access check', () => createInsightsAccessHandler({ resolveAccess }), 'insights access'],
+    ['dashboard', () => dashboard().handler, 'insights'],
+    ['conversations', () => conversations().handler, 'insights conversations'],
+  ] as const)('answers a failed %s with a generic message only', async (_name, create, what) => {
+    resolveAccess.mockRejectedValueOnce(new Error('private detail'));
+    const { response, status, json } = createResponse();
 
-      expect(getInsights).toHaveBeenCalledWith(
-        expect.objectContaining({
-          showDetails: expectedDetail,
-          agentIds: selected ? [...selected] : ['agent-a', 'agent-b'],
-        }),
-      );
-      expect(getInsightsAccess).toHaveBeenCalledTimes(1);
-    },
-  );
+    await create()(createRequest(), response);
 
-  it.each([
-    [
-      'access check',
-      createInsightsAccessHandler({ getInsightsAccess, isLegacyInsightsEnabled }),
-      'Failed to load insights access',
-    ],
-    [
-      'dashboard',
-      createInsightsHandler({ getInsightsAccess, getInsights: jest.fn(), isLegacyInsightsEnabled }),
-      'Failed to load insights',
-    ],
-  ] as const)(
-    'answers a failed %s with a generic message only',
-    async (_name, handler, message) => {
-      getInsightsAccess.mockRejectedValueOnce(new Error('private detail'));
-      const { response, status, json } = createResponse();
-      await handler(createRequest(), response);
-      expect(status).toHaveBeenCalledWith(500);
-      expect(json).toHaveBeenCalledWith({ message });
-    },
-  );
+    expect(status).toHaveBeenCalledWith(500);
+    expect(json).toHaveBeenCalledWith({ message: `Failed to load ${what}` });
+  });
 });

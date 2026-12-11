@@ -5101,6 +5101,38 @@ describe('createToolExecuteHandler', () => {
       },
     );
 
+    it.each(['github', 'notion'] as const)(
+      'does not allow an agent to rewrite the SKILL.md of a %s-managed skill',
+      async (source) => {
+        const updateSkill = jest.fn();
+        const handler = makeAuthoringHandler({
+          getSkillByName: jest.fn(async () => ({
+            _id: SKILL_ID,
+            name: 'managed-skill',
+            source,
+            body: '# Managed',
+            fileCount: 0,
+            version: 1,
+          })),
+          updateSkill,
+        });
+        const [result] = await invokeHandler(handler, [
+          {
+            id: 'call_managed_skill_md',
+            name: 'edit_file',
+            args: {
+              path: 'skills/managed-skill/SKILL.md',
+              old_text: '# Managed',
+              new_text: '# Agent rewrite',
+            },
+          },
+        ]);
+        expect(result.status).toBe('error');
+        expect(result.errorMessage).toContain('Externally managed skills are read-only');
+        expect(updateSkill).not.toHaveBeenCalled();
+      },
+    );
+
     it('reports a newly created competing file without claiming the agent created it', async () => {
       const saveSkillFileContent = jest.fn(async () => {
         throw Object.assign(new Error('another writer created the path'), {

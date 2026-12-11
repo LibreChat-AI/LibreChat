@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { EModelEndpoint } from 'librechat-data-provider';
-import type { ClientSession, FilterQuery, Model } from 'mongoose';
+import type { ClientSession, QueryFilter, Model } from 'mongoose';
 import type { IConversation, IMessage } from '~/types';
+import { assertGenerationClaim, onceForGeneration } from './generationFence';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
 import { responseOwnerFilter, responseScopeKeys } from './responseScope';
 import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
@@ -51,7 +52,7 @@ export function fixedOccurrenceToken(ref: FixedOccurrence): string {
 const writer = new AsyncLocalStorage<Occurrence>();
 export const noFixedScheduleHold: { fixedScheduleHold: null } = { fixedScheduleHold: null };
 
-const eligible: FilterQuery<IConversation> = {
+const eligible: QueryFilter<IConversation> = {
   expiredAt: null,
   retentionDeadline: null,
   isTemporary: { $ne: true },
@@ -193,6 +194,7 @@ export function createFixedScheduleHold(mongoose: typeof import('mongoose')): {
         .readConcern('majority')) != null,
     release,
     claim: async (scope, { retention, session } = {}) => {
+      assertGenerationClaim({ ...scope, tenantId: getTenantId() });
       const occurrence = writer.getStore();
       const token =
         occurrence?.user === scope.user &&
@@ -202,6 +204,17 @@ export function createFixedScheduleHold(mongoose: typeof import('mongoose')): {
           : undefined;
       if (token != null && retention) throw new FixedScheduleConflict();
       const filter = partition(scope);
+      if (token == null && session == null) {
+        /* Outside a transaction the claim is only a check: a held conversation refuses an
+         * ordinary writer. A bound chat generation checks once, at its first write; a hold
+         * taken while it runs applies from the conversation's next turn. */
+        return onceForGeneration(scope, 'fixedScheduleClaim', async () => {
+          const held = await model()
+            .exists({ ...filter, fixedScheduleHold: { $ne: null } })
+            .read('primary');
+          if (held) throw new FixedScheduleConflict();
+        });
+      }
       const matched = await withoutMeiliIndexing(
         model().findOneAndUpdate(
           token == null

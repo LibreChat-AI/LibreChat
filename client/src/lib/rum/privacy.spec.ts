@@ -319,6 +319,13 @@ it.each([
   '/app/api/auth/sharepoint-download',
   '/oauth/openid/callback',
   '/oauth/saml/callback',
+  '/api/user',
+  '/api/user/',
+  '/api/user//',
+  '/API/USER//',
+  '/app/api/user',
+  '/app/api/user//',
+  '/API/User',
   '/api/user/verify',
   '/api/user/verify/resend',
   '/api/user/email/change',
@@ -326,6 +333,7 @@ it.each([
   '/api/user/delete',
   '/api/user/plugins',
   '/api/keys',
+  '/librechat/api/keys',
   '/api/api-keys',
   '/api/mcp/oauth/tokens/flow-123',
   '/api/mcp/server-123/oauth/bind',
@@ -333,8 +341,6 @@ it.each([
   '/api/mcp/servers',
   '/api/mcp/servers/server-123',
   '/api/agents/actions/agent-123',
-  '/api/assistants/v1/actions/assistant-123',
-  '/api/assistants/v2/actions/assistant-123',
   '/api/actions/action-123/oauth/callback',
   '/api/pull-requests/oauth/connect',
   '/api/admin/login/local',
@@ -351,6 +357,8 @@ it.each([
   '/api/admin/events/connections',
   '/api/admin/events/connections/install',
   '/api/schedules/runs/run-123/pause',
+  '/api/schedules/runs/run-123/stream',
+  '/librechat/api/schedules/runs/run-123/stream/',
   '/api/schedules/runs/run-123/stop',
   '/librechat/api/schedules/runs/run-123/stop/',
   '/librechat/api/schedules/runs/run-123/pause/',
@@ -371,11 +379,19 @@ it.each([
   '/api/admin/code-environments/worker-123/pairings',
   '/api/code-environments/pairings',
   '/api/code-environments/setup/complete',
+  '/api/channels/discord/apps',
+  '/api/channels/discord/control/123/interaction',
+  '/base/api/channels/discord/control/456/interaction/',
+  '/api/channels/discord/connect',
+  '/api/channels/discord/oauth/callback',
+  '/base/api/channels/discord/oauth/callback/',
   '/api/channels/workspaces/apps',
   '/api/channels/workspaces/connect',
   '/api/channels/workspaces/oauth/callback',
   '/api/channels/links/preview',
   '/api/channels/links/accept',
+  '/base/api/channels/links/accept/',
+  '/librechat/api/channels/links/preview',
   '/api/agents/agent-123/channels/channel-123',
   '/app/api/auth/refresh',
   '/app/oauth/openid/callback',
@@ -416,7 +432,6 @@ it.each([
   '/api/agents/chat',
   '/api/agents/chat/stream/chat-123',
   '/api/messages',
-  '/api/user',
   '/api/user/preferences',
   '/api/user/settings/favorites',
   '/api/mcp/tools',
@@ -443,9 +458,15 @@ it.each([
   '/api/agents/agent-123/channels/channel-123/workspace-routes',
   '/api/channels/workspaces/workspace-123/managers',
   '/api/channels/links',
+  '/api/channels/links/summary',
+  '/base/api/channels/links/discord',
   '/api/authors',
   '/api/keys-export',
   '/api/user/pluginsettings',
+  '/api/users',
+  '/api/user//preferences',
+  '/api/user//settings/favorites',
+  '/api/user/settings//',
   '/api/mcp/servers-list',
   '/api/agents/actions-report',
   '/api/pull-requests/oauth-status',
@@ -496,4 +517,63 @@ it('uses relative request URLs and ignores page, referrer, missing and invalid U
     }),
   ).toBe(false);
   expect(isCredentialRequest({})).toBe(false);
+});
+
+it.each(['/api/user', '/api/user/', '/api/user//', '/app/api/user'])(
+  'removes the current user profile from the response of %s',
+  (pathname) => {
+    const profile = JSON.stringify({
+      email: 'user@example.com',
+      name: 'Synthetic User',
+      username: 'synthetic-user',
+    });
+    const source = Object.freeze({
+      'http.url': `https://librechat.example${pathname}?fields=all#top`,
+      'http.method': 'GET',
+      'http.status_code': 200,
+      'http.response.body': profile,
+    });
+    expect(isCredentialRequest(source)).toBe(true);
+    expect(sanitizeSpanAttributes(source)).toEqual({
+      'http.url': `https://librechat.example${pathname}`,
+      'http.method': 'GET',
+      'http.status_code': 200,
+    });
+    expect(source['http.response.body']).toBe(profile);
+  },
+);
+
+it('removes the one-time Discord authorization URL a link acceptance answers with', () => {
+  const redirectUrl = `https://discord.com/oauth2/authorize?state=${secret}&code_challenge=${secret}`;
+  for (const base of ['', '/base']) {
+    const source = {
+      'http.url': `https://librechat.example${base}/api/channels/links/accept`,
+      'http.method': 'POST',
+      'http.request.body': JSON.stringify({ ticket: 'discord.' + secret, revision: 'r' }),
+      'http.response.body': JSON.stringify({ ok: true, value: { redirectUrl } }),
+    };
+    const sanitized = JSON.stringify(sanitizeSpanAttributes(source));
+    expect(sanitized).not.toContain(secret);
+    expect(sanitized).not.toContain('discord.com/oauth2');
+  }
+});
+
+it('removes the Discord linking code a preview or acceptance answers with', () => {
+  const pin = 'K7QF2M';
+  for (const base of ['', '/base', '/librechat'])
+    for (const route of ['preview', 'preview/', 'accept']) {
+      const source = {
+        'http.url': `https://librechat.example${base}/api/channels/links/${route}?retry=true`,
+        'http.method': 'POST',
+        'http.request.body': JSON.stringify({ ticket: 'discord.' + secret }),
+        'http.response.body': JSON.stringify({
+          ok: true,
+          value: { state: 'accepted', nextStep: 'modal_pin', pin },
+        }),
+      };
+      expect(isCredentialRequest(source)).toBe(true);
+      const sanitized = JSON.stringify(sanitizeSpanAttributes(source));
+      expect(sanitized).not.toContain(pin);
+      expect(sanitized).not.toContain(secret);
+    }
 });

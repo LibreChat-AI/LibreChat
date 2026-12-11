@@ -4,7 +4,7 @@ import { useRecoilValue } from 'recoil';
 import { useToastContext } from '@librechat/client';
 import { useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useParams } from 'react-router-dom';
-import { Constants, isAssistantsEndpoint } from 'librechat-data-provider';
+import { Constants, isRetiredEndpoint } from 'librechat-data-provider';
 import {
   Pen,
   Pin,
@@ -110,7 +110,8 @@ export default function useChatOptions({
     conversationId === routeConversationId &&
     !readOnly &&
     startupConfig?.interface?.playground === true &&
-    !isAssistantsEndpoint(current?.endpointType ?? current?.endpoint);
+    !isRetiredEndpoint(current?.endpointType) &&
+    !isRetiredEndpoint(current?.endpoint);
   const playground = usePlayground(conversationId, canOfferPlayground, isMenuOpen);
   /** The sidebar's rule: a running chat can only be renamed where the deployment can protect
    *  the manual title from the pending generated one. */

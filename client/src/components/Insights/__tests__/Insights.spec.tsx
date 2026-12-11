@@ -1,0 +1,497 @@
+import React from 'react';
+import { Provider } from 'jotai';
+import { RecoilRoot } from 'recoil';
+import { MemoryRouter } from 'react-router-dom';
+import userEvent from '@testing-library/user-event';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import type { TInsightsParams, TInsightsResponse } from 'librechat-data-provider';
+import Conversations from '../Conversations';
+import Insights from '../Insights';
+
+const quiet = {
+  totalUsers: 0,
+  totalConversations: 0,
+  totalMessages: 0,
+  totalTokens: 0,
+  totalCost: null,
+  newUsers: null,
+  totalResponses: 0,
+  completedResponses: 0,
+  failedResponses: 0,
+  interruptedResponses: 0,
+  lastUsed: null,
+  feedback: { thumbsUp: 0, thumbsDown: 0, categories: [] },
+};
+const point = (date: string, messages: number) => ({
+  date,
+  conversations: 1,
+  users: 1,
+  messages,
+  totalTokens: messages * 10,
+  responses: messages,
+  completedResponses: messages,
+  failedResponses: 0,
+  interruptedResponses: 0,
+  thumbsUp: 0,
+  thumbsDown: 0,
+  cost: null,
+});
+
+const insights: TInsightsResponse = {
+  scope: 'all',
+  agents: [
+    { id: 'agent-a', name: 'Support Triage' },
+    { id: 'agent-b', name: 'Sales Coach' },
+  ],
+  range: { from: '2026-12-02T00:00:00.000Z', to: '2026-12-08T12:00:00.000Z', bucket: 'day' },
+  details: true,
+  summary: { ...quiet, totalUsers: 3, totalConversations: 4, totalMessages: 9, totalTokens: 90 },
+  previous: quiet,
+  timeline: [point('2026-12-07', 4), point('2026-12-08', 5)],
+  previousTimeline: [point('2026-11-30', 0), point('2026-12-01', 2)],
+  models: [],
+  endpoints: [{ endpoint: 'agents', conversations: 4 }],
+  topAgents: [{ id: 'agent-a', name: 'Support Triage', conversations: 4, users: 3 }],
+  heatmap: Array.from({ length: 7 }, () => Array<number>(24).fill(0)),
+  quality: { responses: 4, errors: 0, positive: 1, negative: 0 },
+  comments: [],
+  topUsers: [],
+  churnedUsers: [],
+};
+
+const loaded = {
+  data: insights,
+  isLoading: false,
+  isFetching: false,
+  isError: false,
+  error: null as unknown,
+  refetch: jest.fn(),
+};
+const mockInsightsQuery = jest.fn((_params: TInsightsParams): Record<string, unknown> => loaded);
+
+const mockStartupConfig = jest.fn((): Record<string, unknown> => ({ data: {} }));
+
+const mockConversations = jest.fn(
+  (): Record<string, unknown> => ({
+    data: undefined,
+    isLoading: true,
+  }),
+);
+
+const granted = {
+  data: { access: true, scopes: ['all', 'agents'] },
+  isLoading: false,
+  isFetching: false,
+  isError: false,
+  refetch: jest.fn(),
+};
+const mockAccess = jest.fn((): Record<string, unknown> => granted);
+
+jest.mock('~/data-provider', () => ({
+  useGetStartupConfig: () => mockStartupConfig(),
+  useInsightsAccessQuery: () => mockAccess(),
+  useInsightsQuery: (params: TInsightsParams) => mockInsightsQuery(params),
+  useInsightsConversationsQuery: () => mockConversations(),
+}));
+
+jest.mock('~/hooks', () => ({
+  useLocalize: () => (key: string, values?: Record<string, string | number>) => {
+    const value = values?.count ?? values?.versionNumber;
+    return value != null ? `${key}:${value}` : key;
+  },
+  useAuthContext: () => ({ user: { id: 'admin', role: 'ADMIN' } }),
+}));
+
+jest.mock('react-i18next', () => ({
+  useTranslation: () => ({ i18n: { language: 'en', resolvedLanguage: 'en' } }),
+}));
+
+jest.mock('~/hooks/Nav/useDrawerViewport', () => ({ __esModule: true, default: () => false }));
+
+function renderPanel() {
+  return render(
+    <RecoilRoot>
+      <Provider>
+        <MemoryRouter>
+          <Insights />
+        </MemoryRouter>
+      </Provider>
+    </RecoilRoot>,
+  );
+}
+
+describe('Insights side panel', () => {
+  beforeEach(() => {
+    mockInsightsQuery.mockReset();
+    mockInsightsQuery.mockImplementation(() => loaded);
+    mockAccess.mockImplementation(() => granted);
+  });
+
+  it('calls a refused access lookup a refusal, and leaves the chat its tab title', () => {
+    document.title = 'My chat';
+    mockAccess.mockImplementation(() => ({
+      ...granted,
+      data: undefined,
+      isError: true,
+      error: { response: { status: 403 } },
+    }));
+    renderPanel();
+
+    expect(screen.getByText('com_insights_no_access')).toBeInTheDocument();
+    expect(document.title).toBe('My chat');
+  });
+
+  it('offers a retry when the access lookup fails, rather than calling it a refusal', () => {
+    mockAccess.mockImplementation(() => ({ ...granted, data: undefined, isError: true }));
+    renderPanel();
+
+    expect(screen.getByText('com_insights_load_error')).toBeInTheDocument();
+    expect(screen.queryByText('com_insights_no_access')).not.toBeInTheDocument();
+  });
+
+  it('says a refresh failed even when the last figures held no activity', () => {
+    mockInsightsQuery.mockImplementation(() => ({
+      ...loaded,
+      isError: true,
+      data: { ...insights, summary: quiet, previous: quiet, churnedUsers: [] },
+    }));
+    renderPanel();
+
+    expect(screen.getByRole('alert')).toHaveTextContent('com_insights_refresh_error');
+  });
+
+  it('shows the whole deployment, then narrows to the agent picked in the scope picker', async () => {
+    const user = userEvent.setup();
+    renderPanel();
+
+    expect(screen.getByRole('region', { name: 'com_insights_title' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'com_insights_active_users' })).toHaveTextContent(
+      '3',
+    );
+    expect(mockInsightsQuery).toHaveBeenLastCalledWith(
+      expect.objectContaining({ scope: 'all', range: '7d' }),
+    );
+
+    await user.click(screen.getByRole('combobox', { name: 'com_insights_scope' }));
+    await user.click(await screen.findByRole('option', { name: 'Sales Coach' }));
+
+    await waitFor(() =>
+      expect(mockInsightsQuery).toHaveBeenLastCalledWith(
+        expect.objectContaining({ scope: 'agents', agentIds: ['agent-b'] }),
+      ),
+    );
+    const period = screen.getByRole('radiogroup', { name: 'com_insights_period' });
+    await user.click(within(period).getByRole('radio', { name: 'com_insights_range_30_days' }));
+    expect(mockInsightsQuery).toHaveBeenLastCalledWith(expect.objectContaining({ range: '30d' }));
+  });
+  it('says a refresh failed above the figures it kept', () => {
+    mockInsightsQuery.mockImplementation(() => ({ ...loaded, isError: true }));
+    renderPanel();
+
+    expect(screen.getByRole('alert')).toHaveTextContent('com_insights_refresh_error');
+    expect(screen.getByRole('region', { name: 'com_insights_active_users' })).toHaveTextContent(
+      '3',
+    );
+  });
+
+  it('falls back to the widest scope when a picked agent is refused', async () => {
+    const user = userEvent.setup();
+    mockInsightsQuery.mockImplementation((params) =>
+      params.agentIds?.length
+        ? { ...loaded, isError: true, error: { response: { status: 403 } } }
+        : loaded,
+    );
+    renderPanel();
+
+    await user.click(screen.getByRole('combobox', { name: 'com_insights_scope' }));
+    await user.click(await screen.findByRole('option', { name: 'Sales Coach' }));
+
+    await waitFor(() =>
+      expect(mockInsightsQuery).toHaveBeenLastCalledWith(
+        expect.not.objectContaining({ agentIds: expect.anything() }),
+      ),
+    );
+    expect(mockInsightsQuery).toHaveBeenLastCalledWith(expect.objectContaining({ scope: 'all' }));
+  });
+
+  it('keeps the comparison of a quiet period instead of calling it empty', () => {
+    mockInsightsQuery.mockImplementation(() => ({
+      ...loaded,
+      data: { ...insights, summary: quiet, previous: { ...quiet, totalMessages: 6 } },
+    }));
+    renderPanel();
+
+    /** The dashboard, with the tile that carries the comparison, rather than the empty state. */
+    expect(screen.getByRole('region', { name: 'com_insights_messages' })).toBeInTheDocument();
+    expect(screen.queryByText('com_insights_empty_period_detail')).not.toBeInTheDocument();
+  });
+
+  it('counts the models past the ranking limit as Other rather than leaving them out', () => {
+    mockInsightsQuery.mockImplementation(() => ({
+      ...loaded,
+      data: {
+        ...insights,
+        summary: { ...insights.summary, totalCost: 10 },
+        models: [
+          {
+            model: 'gpt-4.1',
+            messages: 3,
+            promptTokens: 0,
+            completionTokens: 0,
+            totalTokens: 0,
+            cost: 6,
+          },
+        ],
+      },
+    }));
+    renderPanel();
+
+    const card = screen.getByRole('region', { name: 'com_insights_spend_by_model' });
+    expect(card).toHaveTextContent('com_insights_other_share');
+    expect(card).toHaveTextContent('60%');
+  });
+
+  it('tells apart agents that share a name in the scope picker', async () => {
+    const user = userEvent.setup();
+    mockInsightsQuery.mockImplementation(() => ({
+      ...loaded,
+      data: {
+        ...insights,
+        agents: [
+          { id: 'agent_aaaaaa', name: 'Helper' },
+          { id: 'agent_bbbbbb', name: 'Helper' },
+        ],
+      },
+    }));
+    renderPanel();
+
+    await user.click(screen.getByRole('combobox', { name: 'com_insights_scope' }));
+    /** The list renders a window of rows; searching brings both namesakes into it. */
+    await user.type(await screen.findByPlaceholderText('com_insights_search_agents'), 'Helper');
+    expect(await screen.findByRole('option', { name: /Helper \(aaaaaa\)/ })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /Helper \(bbbbbb\)/ })).toBeInTheDocument();
+  });
+});
+
+describe('Agent statistics', () => {
+  const show = (data: Partial<TInsightsResponse>) => {
+    mockInsightsQuery.mockImplementation(() => ({ ...loaded, data: { ...insights, ...data } }));
+    renderPanel();
+  };
+  const card = (name: string) => within(screen.getByRole('region', { name }));
+
+  beforeEach(() => {
+    mockInsightsQuery.mockReset();
+    mockAccess.mockImplementation(() => granted);
+    mockStartupConfig.mockImplementation(() => ({ data: {} }));
+  });
+
+  it('leaves the people out when the response holds numbers only', () => {
+    show({ scope: 'agents', details: false });
+
+    expect(screen.getByRole('region', { name: 'com_insights_messages' })).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'com_insights_people' })).not.toBeInTheDocument();
+  });
+
+  it('shows how many responses completed, failed and were interrupted', () => {
+    show({
+      summary: {
+        ...insights.summary,
+        totalResponses: 10,
+        completedResponses: 7,
+        failedResponses: 1,
+        interruptedResponses: 2,
+      },
+      quality: { responses: 10, errors: 1, positive: 1, negative: 0 },
+    });
+
+    const quality = card('com_insights_quality');
+    expect(quality.getByText('com_insights_completed_of:7')).toBeInTheDocument();
+    expect(quality.getByText('com_insights_errors_of:1')).toBeInTheDocument();
+    expect(quality.getByText('com_insights_interrupted_of:2')).toBeInTheDocument();
+    expect(quality.getByText('70%')).toBeInTheDocument();
+    expect(quality.getByText('20%')).toBeInTheDocument();
+  });
+
+  it('charts one response outcome at a time', async () => {
+    const user = userEvent.setup();
+    show({ timeline: [{ ...point('2026-12-08', 5), failedResponses: 3 }], previousTimeline: [] });
+
+    const outcomes = card('com_insights_response_outcomes');
+    expect(outcomes.getByRole('rowheader').closest('tr')).toHaveTextContent('5');
+    const group = outcomes.getByRole('radiogroup', { name: 'com_insights_metric_label' });
+    await user.click(within(group).getByRole('radio', { name: 'com_insights_failed' }));
+    expect(outcomes.getByRole('rowheader').closest('tr')).toHaveTextContent('3');
+  });
+
+  it('offers spend over time only when spend was recorded', () => {
+    show({});
+    const radio = { name: 'com_insights_cost' };
+    expect(card('com_insights_activity').queryByRole('radio', radio)).not.toBeInTheDocument();
+    cleanup();
+
+    show({ summary: { ...insights.summary, totalCost: 2 } });
+    expect(card('com_insights_activity').getByRole('radio', radio)).toBeInTheDocument();
+  });
+
+  it('ranks the feedback categories that were used', () => {
+    show({
+      summary: {
+        ...insights.summary,
+        feedback: {
+          thumbsUp: 1,
+          thumbsDown: 4,
+          categories: [
+            { key: 'accurate_reliable', count: 1 },
+            { key: 'inaccurate', count: 4 },
+            { key: 'bad_style', count: 0 },
+          ],
+        },
+      },
+    });
+
+    const rows = card('com_insights_feedback_categories').getAllByRole('listitem');
+    expect(rows.map((row) => row.textContent)).toEqual([
+      'com_ui_feedback_tag_inaccurate4',
+      'com_ui_feedback_tag_accurate_reliable1',
+    ]);
+  });
+
+  it('lists the written feedback, or says there is none', () => {
+    show({});
+    expect(
+      card('com_insights_feedback_comments').getByText('com_insights_no_feedback_comments'),
+    ).toBeInTheDocument();
+    cleanup();
+
+    show({
+      comments: [
+        {
+          agentId: 'agent-a',
+          agentName: 'Support Triage',
+          date: '2026-12-08T09:00:00.000Z',
+          rating: 'thumbsDown',
+          tag: 'inaccurate',
+          text: 'Wrong invoice total',
+        },
+      ],
+    });
+    const row = card('com_insights_feedback_comments').getByRole('listitem');
+    expect(row).toHaveTextContent('Wrong invoice total');
+    expect(row).toHaveTextContent('com_ui_feedback_tag_inaccurate · Support Triage · Dec 8, 2026');
+    expect(within(row).getByRole('img', { name: 'com_insights_thumbs_down' })).toBeInTheDocument();
+  });
+
+  it('breaks the responses of the agents down by model', () => {
+    const models: TInsightsResponse['models'] = [
+      {
+        model: '',
+        messages: 3,
+        promptTokens: 0,
+        completionTokens: 0,
+        totalTokens: 1200,
+        cost: null,
+        replies: {
+          responses: 9,
+          completedResponses: 6,
+          failedResponses: 2,
+          interruptedResponses: 1,
+          thumbsUp: 4,
+          thumbsDown: 5,
+        },
+      },
+    ];
+    show({ models });
+    expect(screen.queryByRole('region', { name: 'com_insights_models' })).not.toBeInTheDocument();
+    cleanup();
+
+    show({ scope: 'agents', models });
+    const cells = card('com_insights_models').getAllByRole('cell');
+    expect(cells.map((cell) => cell.textContent)).toEqual([
+      'com_insights_unknown',
+      '9',
+      '6',
+      '2',
+      '1',
+      '4',
+      '5',
+      '1,200',
+      '–',
+    ]);
+  });
+
+  it('marks the saved versions of one agent, up to the configured limit', () => {
+    const versions: Partial<TInsightsResponse> = {
+      scope: 'agents',
+      timeline: [point('2026-12-06', 1), point('2026-12-07', 4), point('2026-12-08', 5)],
+      agentVersions: [
+        { agentId: 'agent-a', version: 1, savedAt: '2026-12-06T12:00:00.000Z', active: false },
+        { agentId: 'agent-a', version: 2, savedAt: '2026-12-07T12:00:00.000Z', active: false },
+        { agentId: 'agent-a', version: 3, savedAt: '2026-12-08T12:00:00.000Z', active: true },
+      ],
+    };
+    show(versions);
+    expect(card('com_insights_activity').getAllByText(/^com_insights_version_tag/)).toHaveLength(3);
+    cleanup();
+
+    mockStartupConfig.mockImplementation(() => ({
+      data: { interface: { insights: { versionMarkerLimit: 2 } } },
+    }));
+    show(versions);
+    const tags = card('com_insights_activity').getAllByText(/^com_insights_version_tag/);
+    expect(tags.map((tag) => tag.textContent)).toEqual([
+      'com_insights_version_tag:2',
+      'com_insights_version_tag:3',
+    ]);
+  });
+
+  it('says when the agents were last used', () => {
+    const summary = { ...insights.summary, lastUsed: '2026-12-08T09:00:00.000Z' };
+    show({ scope: 'agents', summary });
+
+    expect(screen.getByText(/com_insights_last_used/)).toHaveTextContent('Dec 8, 2026');
+  });
+});
+
+describe('Latest conversations', () => {
+  it('says a refresh failed instead of passing the rows it kept off as current', async () => {
+    const refetch = jest.fn();
+    mockConversations.mockReturnValue({
+      data: {
+        conversations: [
+          {
+            conversationId: 'c1',
+            title: 'Kept row',
+            agentId: '',
+            agentName: '',
+            endpoint: 'openAI',
+            model: 'gpt-4.1',
+            date: '2026-12-08T09:00:00.000Z',
+            userId: 'u1',
+            name: 'Ada',
+            email: 'ada@example.com',
+            firstMessage: 'Kept row',
+            messages: 2,
+            totalTokens: 20,
+          },
+        ],
+        page: 1,
+        pageSize: 10,
+        pages: 1,
+        total: 1,
+      },
+      isLoading: false,
+      isFetching: false,
+      isPreviousData: false,
+      isError: true,
+      refetch,
+    });
+    render(<Conversations params={{ range: '7d' }} locale="en" />);
+
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('com_insights_conversations_error');
+    expect(screen.getByText('Kept row')).toBeInTheDocument();
+    await userEvent.setup().click(within(alert).getByRole('button', { name: 'com_ui_retry' }));
+    expect(refetch).toHaveBeenCalled();
+  });
+});

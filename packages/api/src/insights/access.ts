@@ -1,10 +1,16 @@
 import { SystemCapabilities } from '@librechat/data-schemas';
 import { PermissionBits, PrincipalType, ResourceType, SystemRoles } from 'librechat-data-provider';
-import type { TInsightsAgent } from 'librechat-data-provider';
+import type { InsightsScope, TInsightsAgent } from 'librechat-data-provider';
 import type { Types } from 'mongoose';
 
 type Principal = { principalType: PrincipalType; principalId?: string | Types.ObjectId };
-type AgentRecord = { _id: Types.ObjectId; id: string; name?: string; tenantId?: string };
+type AgentRecord = {
+  _id: Types.ObjectId;
+  id: string;
+  name?: string;
+  tenantId?: string;
+  avatar?: string | { filepath?: string } | null;
+};
 
 export type InsightsAccessUser = {
   id: string;
@@ -13,13 +19,19 @@ export type InsightsAccessUser = {
   idOnTheSource?: string | null;
 };
 
+/** What a viewer may read: the scopes, most inclusive first, and the agents they can filter by. */
 export type InsightsAccess = {
+  /** False when Insights is off for this viewer altogether, rather than on without a grant. */
+  enabled: boolean;
+  scopes: InsightsScope[];
   agents: TInsightsAgent[];
   detailAgentIds: string[];
-  tenantWide?: true;
 };
 
 export type InsightsAgentAccessDeps = {
+  /** Whether Insights is on for everyone with agent access (`ENABLE_INSIGHTS`). Administrators
+   *  read it either way. */
+  isInsightsEnabled: () => boolean;
   getAgents: (
     filter: Record<string, unknown>,
     select?: string | Record<string, number>,
@@ -42,28 +54,56 @@ export type InsightsAgentAccessDeps = {
   ) => Promise<Types.ObjectId[]>;
 };
 
+const avatarUrl = ({ avatar }: AgentRecord): string | undefined => {
+  const url = typeof avatar === 'string' ? avatar : avatar?.filepath;
+  return url ? url : undefined;
+};
+
 const toChoice = (agent: AgentRecord): TInsightsAgent => ({
   id: agent.id,
   name: agent.name?.trim() || agent.id,
+  avatar: avatarUrl(agent),
 });
 
 const sortChoices = (agents: AgentRecord[]): TInsightsAgent[] =>
   agents.map(toChoice).sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 
-export function createInsightsAccessResolver(
-  deps: InsightsAgentAccessDeps,
-): (user: InsightsAccessUser) => Promise<InsightsAccess> {
-  return async (user: InsightsAccessUser): Promise<InsightsAccess> => {
+const everything = (agents: AgentRecord[]): InsightsAccess => {
+  const choices = sortChoices(agents);
+  return {
+    enabled: true,
+    scopes: ['all', 'agents'],
+    agents: choices,
+    detailAgentIds: choices.map((agent) => agent.id),
+  };
+};
+
+const disabled: InsightsAccess = { enabled: false, scopes: [], agents: [], detailAgentIds: [] };
+const none: InsightsAccess = { enabled: true, scopes: [], agents: [], detailAgentIds: [] };
+
+export type InsightsAccessOptions = {
+  /** `interface.insights`: whether administrators read Insights without `ENABLE_INSIGHTS`. */
+  adminDefault?: boolean;
+};
+
+export function createInsightsAccessResolver(deps: InsightsAgentAccessDeps) {
+  return async (
+    user: InsightsAccessUser,
+    { adminDefault = true }: InsightsAccessOptions = {},
+  ): Promise<InsightsAccess> => {
     const tenantFilter = user.tenantId
       ? { tenantId: user.tenantId }
       : { tenantId: { $exists: false } };
-    const agentsPromise = deps.getAgents(tenantFilter, '_id id name tenantId');
+    const enabled = deps.isInsightsEnabled();
 
-    if (user.role === SystemRoles.ADMIN) {
-      const agents = sortChoices(await agentsPromise);
-      return { agents, detailAgentIds: agents.map((agent) => agent.id), tenantWide: true };
+    if (user.role === SystemRoles.ADMIN && (adminDefault || enabled)) {
+      return everything(await deps.getAgents(tenantFilter, '_id id name tenantId avatar'));
+    }
+    if (!enabled) {
+      return disabled;
     }
 
+    const agentsPromise = deps.getAgents(tenantFilter, '_id id name tenantId avatar');
     const principals = await deps.getUserPrincipals({
       userId: user.id,
       role: user.role,
@@ -77,20 +117,14 @@ export function createInsightsAccessResolver(
         tenantId: user.tenantId,
       }),
     ]);
-
     if (hasGlobalAccess) {
-      const choices = sortChoices(agents);
-      return {
-        agents: choices,
-        detailAgentIds: choices.map((agent) => agent.id),
-        tenantWide: true,
-      };
+      return everything(agents);
     }
     const privatePrincipals = principals.filter(
       (principal) => principal.principalType !== PrincipalType.PUBLIC,
     );
     if (agents.length === 0 || privatePrincipals.length === 0) {
-      return { agents: [], detailAgentIds: [] };
+      return none;
     }
 
     const candidates = agents.map((agent) => agent._id);
@@ -110,16 +144,20 @@ export function createInsightsAccessResolver(
     ]);
     const detailIds = new Set(detailResources.map(String));
     const editableIds = new Set(editableResources.map(String));
-    const detailAgentIds: string[] = [];
-    const choices = sortChoices(
-      agents.filter((agent) => {
-        if (detailIds.has(String(agent._id))) {
-          detailAgentIds.push(agent.id);
-          return true;
-        }
-        return editableIds.has(String(agent._id));
-      }),
+    const accessible = agents.filter(
+      (agent) => detailIds.has(String(agent._id)) || editableIds.has(String(agent._id)),
     );
-    return { agents: choices, detailAgentIds: detailAgentIds.sort() };
+    if (accessible.length === 0) {
+      return none;
+    }
+    return {
+      enabled: true,
+      scopes: ['agents'],
+      agents: sortChoices(accessible),
+      detailAgentIds: agents
+        .filter((agent) => detailIds.has(String(agent._id)))
+        .map((agent) => agent.id)
+        .sort(),
+    };
   };
 }

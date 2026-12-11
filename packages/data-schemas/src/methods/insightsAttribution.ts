@@ -1,5 +1,5 @@
 import { MongoServerError } from 'mongodb';
-import type { ClientSession, FilterQuery, Model } from 'mongoose';
+import type { ClientSession, Model, QueryFilter } from 'mongoose';
 import type { TenantContext } from '~/config/tenantContext';
 import type { IConversation } from '~/types/convo';
 import type { IMessage } from '~/types/message';
@@ -388,8 +388,8 @@ const exclusionBatchSize = 1000;
 
 export async function clearExcludedRecords(
   mongoose: typeof import('mongoose'),
-  tenant: FilterQuery<IConversation>,
-  reported: Partial<Record<'Message' | 'Transaction', FilterQuery<IMessage>>>,
+  tenant: QueryFilter<IConversation>,
+  reported: Partial<Record<'Message' | 'Transaction', QueryFilter<IMessage>>>,
 ): Promise<ExcludedPair[]> {
   const Exclusion = createInsightsExclusionModel(mongoose);
   if (!(await Exclusion.exists(tenant))) return [];

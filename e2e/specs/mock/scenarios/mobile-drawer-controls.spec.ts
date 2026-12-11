@@ -196,7 +196,7 @@ test.describe('mobile drawer controls', () => {
     expect(after).toEqual(before);
 
     await marketplace.click();
-    await expect(page).toHaveURL(/\/agents/);
+    await expect(page).toHaveURL(/\/workspace\/marketplace/);
     await expect(drawer).toHaveAttribute('inert', '');
   });
 

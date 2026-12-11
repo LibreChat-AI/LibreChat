@@ -5,6 +5,7 @@ import { EmptyState, Spinner } from '@librechat/client';
 import { sidebarPresentationAtom, resolveSidebarPresentation } from '~/store/sidebarPresentation';
 import useUnifiedSidebarLinks from '~/hooks/Nav/useUnifiedSidebarLinks';
 import { useGetStartupConfig } from '~/data-provider';
+import InsightsLink from '~/routes/InsightsLink';
 import { useLocalize } from '~/hooks';
 import WorkspaceShell from './Shell';
 
@@ -26,7 +27,8 @@ export default function Workspace() {
   if (
     resolveSidebarPresentation(preference, config?.interface?.sidebarPresentation) !== 'workspace'
   ) {
-    return <Navigate to="/c/new" replace />;
+    /** Insights opens its panel over a new chat rather than dropping the address. */
+    return section === 'insights' ? <InsightsLink /> : <Navigate to="/c/new" replace />;
   }
   const Component = link?.Component;
   return (

@@ -115,7 +115,7 @@ it('backfills in resumable batches, fixes legacy roots and is idempotent', async
     },
   ]);
   const methods = createInsightsMethods(mongoose);
-  const options = { agentIds: ['agent-a'], showDetails: false as const };
+  const options = { agentIds: ['agent-a'], details: false as const };
   expect((await methods.getInsights(options)).summary.totalMessages).toBe(0);
   const dry = await backfillInsightsAttribution(mongoose, {
     collection: 'conversations',
@@ -194,7 +194,7 @@ it('keeps the spend of a deleted conversation when the backfill runs again', asy
   });
   const { summary } = await createInsightsMethods(mongoose).getInsights({
     agentIds: ['agent-a'],
-    showDetails: false,
+    details: false,
   });
-  expect(summary.spendUSD).toBeGreaterThan(0);
+  expect(summary.totalCost).toBeGreaterThan(0);
 });

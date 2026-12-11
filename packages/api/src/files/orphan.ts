@@ -138,37 +138,7 @@ export function recordAgentUpload<T>({
   });
 }
 
-export type StoredUploadTarget = { source: string; stored: StoredUploadRef };
-
-/**
- * Picks the object an upload failure should remove. Assistants storage lives with the provider
- * and is released through its own file lifecycle, so only an object this process stored itself
- * (a locally stored upload, or the image converted for an Assistants upload) is returned.
- */
-export function resolveStoredUploadTarget({
-  isAssistantUpload,
-  stored,
-  convertedImage,
-  storageMetadata,
-}: {
-  isAssistantUpload: boolean;
-  stored: StoredUploadRef;
-  convertedImage?: StoredUploadRef;
-  storageMetadata?: Partial<StoredUploadRef>;
-}): StoredUploadTarget | undefined {
-  if (!isAssistantUpload) {
-    return { source: stored.source, stored: { ...stored, ...storageMetadata } };
-  }
-  if (convertedImage != null) {
-    return {
-      source: convertedImage.source,
-      stored: { ...convertedImage, ...storageMetadata, recordId: stored.file_id },
-    };
-  }
-  return undefined;
-}
-
-type DeleteStoredFile = (req: never, file: StoredUploadRef) => Promise<unknown>;
+export type DeleteStoredFile = (req: never, file: StoredUploadRef) => Promise<unknown>;
 
 /**
  * Builds the delete for an upload that has no file record yet. A record-driven delete retries

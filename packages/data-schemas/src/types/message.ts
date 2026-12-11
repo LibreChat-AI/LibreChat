@@ -141,7 +141,6 @@ export interface IMessage extends Document {
   };
   plugins?: unknown[];
   content?: unknown[];
-  thread_id?: string;
   iconURL?: string;
   addedConvo?: boolean;
   metadata?: Record<string, unknown>;

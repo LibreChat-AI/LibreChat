@@ -34,6 +34,7 @@ jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string>) =>
     values ? `${key}:${Object.values(values).join(',')}` : key,
   useHasAccess: () => true,
+  useShareScopes: () => ({ canShare: true }),
   useSkillPermissions: () => ({
     isLoading: false,
     canEdit: mockCanEdit,
@@ -141,6 +142,13 @@ describe('SkillPage', () => {
     expect(screen.getByLabelText(/com_ui_description/)).toHaveAttribute('readonly');
     expect(screen.queryByRole('button', { name: 'com_ui_save' })).not.toBeInTheDocument();
     expect(screen.getByRole('status')).toHaveTextContent('com_agents_editor_view_only');
+  });
+
+  it('is read only for an externally managed skill even when the user can edit', () => {
+    mockSkill = { ...skill, source: 'github' };
+    mount('abc');
+    expect(screen.getByLabelText(/com_ui_name/)).toHaveAttribute('readonly');
+    expect(screen.queryByRole('button', { name: 'com_ui_save' })).not.toBeInTheDocument();
   });
 
   it('creates from an empty page and shows required-field errors on the label line', async () => {

@@ -2510,3 +2510,126 @@ describe('clearSamplingControls', () => {
     expect(inherited.modelKwargs).toEqual({ top_logprobs: 2, max_completion_tokens: 100 });
   });
 });
+
+describe('getOpenAILLMConfig prompt cache levers', () => {
+  const build = (overrides: Partial<Parameters<typeof getOpenAILLMConfig>[0]> = {}) =>
+    getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: { model: 'gpt-5.6' },
+      ...overrides,
+    }).llmConfig as Record<string, unknown>;
+
+  it('sends the configured retention to first-party OpenAI but not to a gateway', () => {
+    expect(build({ promptCacheRetention: '24h' }).promptCacheRetention).toBe('24h');
+    expect(
+      build({ promptCacheRetention: '24h', baseURL: 'https://gateway.example.com/v1' })
+        .promptCacheRetention,
+    ).toBeUndefined();
+  });
+
+  it('keeps a hand-set prompt_cache_key from being overwritten by the serializer', () => {
+    const config = build({ addParams: { prompt_cache_key: 'pinned' } });
+    expect(config.promptCacheKey).toBe('pinned');
+    expect(config.modelKwargs).not.toHaveProperty('prompt_cache_key');
+  });
+
+  it('lets an administrator drop retention in either spelling, and an author not set it', () => {
+    expect(
+      build({ promptCacheRetention: '24h', dropParams: ['prompt_cache_retention'] })
+        .promptCacheRetention,
+    ).toBeUndefined();
+    expect(
+      build({
+        modelOptions: { model: 'gpt-5.6', promptCacheRetention: '24h' } as never,
+      }).promptCacheRetention,
+    ).toBeUndefined();
+  });
+
+  it('does not promote a raw cache control past a whole-modelKwargs drop', () => {
+    const config = build({
+      addParams: { prompt_cache_retention: '24h', prompt_cache_key: 'pinned' },
+      dropParams: ['modelKwargs'],
+    });
+    expect(config.promptCacheRetention).toBeUndefined();
+    expect(config.promptCacheKey).toBeUndefined();
+  });
+});
+
+describe('getOpenAILLMConfig prompt cache key policy', () => {
+  const build = (overrides: Partial<Parameters<typeof getOpenAILLMConfig>[0]> = {}) =>
+    getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      promptCacheKeyEnabled: true,
+      modelOptions: { model: 'gpt-5.6' },
+      ...overrides,
+    }).llmConfig as Record<string, unknown>;
+
+  it('allows a synthesized key on first-party OpenAI only', () => {
+    expect(build().promptCacheKeyEnabled).toBe(true);
+    expect(build({ baseURL: 'https://gateway.example.com/v1' }).promptCacheKeyEnabled).toBe(
+      undefined,
+    );
+  });
+
+  it.each([
+    ['the endpoint does not enable the key', { promptCacheKeyEnabled: undefined }],
+    ['an administrator pinned a key', { addParams: { prompt_cache_key: 'pinned' } }],
+    ['an administrator dropped the key', { dropParams: ['prompt_cache_key'] }],
+  ])('leaves the key alone when %s', (_label, overrides) => {
+    expect(build(overrides).promptCacheKeyEnabled).toBeUndefined();
+  });
+
+  it('does not let an agent author widen the scope to every user', () => {
+    const config = build({
+      promptCacheScope: 'user',
+      modelOptions: { model: 'gpt-5.6', promptCacheScope: 'shared' } as never,
+    });
+    expect(config.promptCacheScope).toBe('user');
+  });
+});
+
+describe('getOpenAILLMConfig prompt cache key on xAI', () => {
+  const build = (overrides: Partial<Parameters<typeof getOpenAILLMConfig>[0]> = {}) =>
+    getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: 'xai',
+      baseURL: 'https://api.x.ai/v1',
+      promptCacheKeyEnabled: true,
+      promptCacheScope: 'user',
+      modelOptions: { model: 'grok-4.20-0309-non-reasoning' },
+      ...overrides,
+    }).llmConfig as Record<string, unknown>;
+
+  it('marks the key for synthesis on api.x.ai when the endpoint opts in', () => {
+    const config = build();
+    expect(config.promptCacheKeyEnabled).toBe(true);
+    expect(config.promptCacheScope).toBe('user');
+  });
+
+  it('leaves the default configuration untouched', () => {
+    expect(build({ promptCacheKeyEnabled: undefined }).promptCacheKeyEnabled).toBeUndefined();
+  });
+
+  it.each([
+    ['a gateway in front of xAI', { baseURL: 'https://gateway.example.com/v1' }],
+    ['OpenRouter', { baseURL: 'https://openrouter.ai/api/v1', useOpenRouter: true }],
+    ['a lookalike host', { baseURL: 'https://api.x.ai.evil.example/v1' }],
+  ])('never marks the key for %s', (_label, overrides) => {
+    const config = build(overrides as Partial<Parameters<typeof getOpenAILLMConfig>[0]>);
+    expect(config.promptCacheKeyEnabled).toBeUndefined();
+    expect(config.promptCacheKey).toBeUndefined();
+  });
+
+  it('moves an administrator-pinned key onto the constructor field on api.x.ai only', () => {
+    const addParams = { prompt_cache_key: 'pinned' };
+    expect(build({ addParams }).promptCacheKey).toBe('pinned');
+    expect(build({ addParams, baseURL: 'https://gateway.example.com/v1' }).promptCacheKey).toBe(
+      undefined,
+    );
+  });
+});

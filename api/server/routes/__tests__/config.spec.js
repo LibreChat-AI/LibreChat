@@ -111,6 +111,7 @@ afterEach(() => {
   delete process.env.ALLOW_EMAIL_CHANGE;
   delete process.env.RAG_API_URL;
   delete process.env.ADMIN_PANEL_URL;
+  delete process.env.ENABLE_INSIGHTS;
   delete process.env.ANALYTICS_GTM_ID;
   delete process.env.CUSTOM_FOOTER;
   delete process.env.HELP_AND_FAQ_URL;
@@ -775,8 +776,7 @@ describe('GET /api/config', () => {
       expect(response.body.conversationImportMaxFileSize).toBe(5000000);
     });
 
-    it('advertises Insights using YAML precedence over the legacy environment setting', async () => {
-      delete process.env.ENABLE_INSIGHTS;
+    it('should advertise Insights only when ENABLE_INSIGHTS is enabled', async () => {
       mockGetAppConfig.mockResolvedValue(baseAppConfig);
       const app = createApp(mockUser);
 
@@ -786,47 +786,6 @@ describe('GET /api/config', () => {
       process.env.ENABLE_INSIGHTS = 'true';
       response = await request(app).get('/api/config');
       expect(response.body.insightsEnabled).toBe(true);
-
-      mockGetAppConfig.mockResolvedValue({
-        ...baseAppConfig,
-        interfaceConfig: { ...baseAppConfig.interfaceConfig, insights: { enabled: false } },
-      });
-      response = await request(app).get('/api/config');
-      expect(response.body.insightsEnabled).toBe(false);
-
-      process.env.ENABLE_INSIGHTS = 'false';
-      mockGetAppConfig.mockResolvedValue({
-        ...baseAppConfig,
-        interfaceConfig: { ...baseAppConfig.interfaceConfig, insights: { enabled: true } },
-      });
-      response = await request(app).get('/api/config');
-      expect(response.body.insightsEnabled).toBe(true);
-      delete process.env.ENABLE_INSIGHTS;
-    });
-
-    it('reads Insights from the viewer’s scoped config without another lookup', async () => {
-      mockGetAppConfig.mockImplementation(async (options) => ({
-        ...baseAppConfig,
-        interfaceConfig: {
-          ...baseAppConfig.interfaceConfig,
-          insights: { enabled: options?.userId === 'selected-user', showDetails: false },
-        },
-      }));
-
-      const response = await request(
-        createApp({ ...mockUser, id: 'selected-user', tenantId: 'tenant-a' }),
-      ).get('/api/config');
-
-      expect(response.body.insightsEnabled).toBe(true);
-      expect(mockGetAppConfig.mock.calls.filter(([options]) => options?.userId)).toEqual([
-        [
-          expect.objectContaining({
-            userId: 'selected-user',
-            tenantId: 'tenant-a',
-            failClosed: true,
-          }),
-        ],
-      ]);
     });
 
     describe('pull requests', () => {
@@ -1123,6 +1082,29 @@ describe('GET /api/config', () => {
       expect(response.body.langfusePromptSyncAccess).toBe(true);
       expect(response.body.langfuseConnectionAccess).toBe(false);
       expect(response.body.langfusePromptManageAccess).toBe(false);
+    });
+
+    it('advertises only user-provided archive key slots to signed-in users', async () => {
+      const env = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        ASSISTANTS_API_KEY: 'user_provided',
+        ASSISTANTS_BASE_URL: 'user_provided',
+        AZURE_ASSISTANTS_API_KEY: 'fixture-private-key',
+        AZURE_ASSISTANTS_BASE_URL: 'https://private-archive.example.test/openai',
+      });
+      mockGetAppConfig.mockResolvedValue(baseAppConfig);
+
+      const [guest, owner] = await Promise.all([
+        request(createApp(null)).get('/api/config'),
+        request(createApp(mockUser)).get('/api/config'),
+      ]).finally(() => env.restore());
+
+      expect(guest.status).toBe(200);
+      expect(guest.body).not.toHaveProperty('archiveFileKeys');
+      expect(owner.status).toBe(200);
+      expect(owner.body.archiveFileKeys).toEqual([{ name: 'assistants', userProvideURL: true }]);
+      expect(owner.text).not.toContain('fixture-private-key');
+      expect(owner.text).not.toContain('private-archive.example.test');
     });
 
     it('should include post-login informational fields', async () => {

@@ -15,6 +15,7 @@ on:
       - '.bun-version'
       - 'config/circular-deps.mjs'
       - '.github/workflows/backend-review.yml'
+      - '.github/actions/package-builds/**'
       # The guard spec list, its reader and their test, then every path a backend guard spec
       # reads outside the trees above; guard-specs.test.mjs fails when one is missing here.
       - '.github/guard-specs.json'
@@ -25,6 +26,7 @@ on:
       - 'e2e/setup/fake-model.js'
       - 'vendor/code/**'
       - 'formal/authz/vectors/**'
+      - 'scripts/protection/**'
       - '!**.md'
   pull_request:
     paths:
@@ -35,6 +37,7 @@ on:
       - '.bun-version'
       - 'config/circular-deps.mjs'
       - '.github/workflows/backend-review.yml'
+      - '.github/actions/package-builds/**'
       # The guard spec list, its reader and their test, then every path a backend guard spec
       # reads outside the trees above; guard-specs.test.mjs fails when one is missing here.
       - '.github/guard-specs.json'
@@ -45,6 +48,7 @@ on:
       - 'e2e/setup/fake-model.js'
       - 'vendor/code/**'
       - 'formal/authz/vectors/**'
+      - 'scripts/protection/**'
       - '!**.md'
   # The merge queue tests the commit about to land on dev. It has no path filter and no
   # selection: every job below runs in full.
@@ -72,6 +76,10 @@ env:
   NODE_OPTIONS: '--max-old-space-size=${{ secrets.NODE_MAX_OLD_SPACE_SIZE || 6144 }}'
 
 jobs:
+  # No job waits for this one. Each job below restores or builds the packages it reads
+  # (.github/actions/package-builds), so it takes a runner as soon as the run starts instead of
+  # queueing a second time behind a build job. The name stays because main promotion requires a
+  # green "Build packages" job at the dev commit.
   build:
     name: Build packages
     runs-on: ubuntu-latest
@@ -79,10 +87,10 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Use Node.js 24.22.3
+      - name: Use Node.js 24.24.0
         uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
 
       - name: Restore node_modules cache
         id: cache-node-modules
@@ -94,65 +102,25 @@ jobs:
             packages/api/node_modules
             packages/data-provider/node_modules
             packages/data-schemas/node_modules
-          key: node-modules-backend-${{ runner.os }}-24.22.3-${{ hashFiles('package-lock.json') }}
+          key: node-modules-backend-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}
 
       - name: Install dependencies
         if: steps.cache-node-modules.outputs.cache-hit != 'true'
         run: npm ci
 
-      - name: Restore data-provider build cache
-        id: cache-data-provider
-        uses: actions/cache@v5
+      - name: Restore or build workspace packages
+        uses: ./.github/actions/package-builds
         with:
-          path: packages/data-provider/dist
-          key: build-data-provider-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json', 'packages/data-provider/src/**', 'packages/data-provider/tsconfig*.json', 'packages/data-provider/tsdown.config.mjs', 'packages/data-provider/package.json') }}
+          packages: data-provider data-schemas
 
-      - name: Build data-provider
-        if: steps.cache-data-provider.outputs.cache-hit != 'true'
-        run: npm run build:data-provider
-
-      - name: Restore data-schemas build cache
-        id: cache-data-schemas
-        uses: actions/cache@v5
-        with:
-          path: packages/data-schemas/dist
-          key: build-data-schemas-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json', 'packages/data-schemas/src/**', 'packages/data-schemas/tsconfig*.json', 'packages/data-schemas/tsdown.config.mjs', 'packages/data-schemas/package.json', 'packages/data-provider/src/**', 'packages/data-provider/tsconfig*.json', 'packages/data-provider/tsdown.config.mjs', 'packages/data-provider/package.json') }}
-
-      - name: Build data-schemas
-        if: steps.cache-data-schemas.outputs.cache-hit != 'true'
-        run: npm run build:data-schemas
-
-      - name: Restore api build cache
-        id: cache-api
-        uses: actions/cache@v5
-        with:
-          path: packages/api/dist
-          key: build-api-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json', 'packages/api/src/**', 'packages/api/tsconfig*.json', 'packages/api/tsdown.config.mjs', 'packages/api/package.json', 'packages/data-provider/src/**', 'packages/data-provider/tsconfig*.json', 'packages/data-provider/tsdown.config.mjs', 'packages/data-provider/package.json', 'packages/data-schemas/src/**', 'packages/data-schemas/tsconfig*.json', 'packages/data-schemas/tsdown.config.mjs', 'packages/data-schemas/package.json') }}
-
-      - name: Build api
-        if: steps.cache-api.outputs.cache-hit != 'true'
-        run: npm run build:api
-
-      - name: Upload data-provider build
-        uses: actions/upload-artifact@v6
-        with:
-          name: build-data-provider
-          path: packages/data-provider/dist
-          retention-days: 2
-
-      - name: Upload data-schemas build
-        uses: actions/upload-artifact@v6
-        with:
-          name: build-data-schemas
-          path: packages/data-schemas/dist
-          retention-days: 2
-
-      - name: Upload api build
-        uses: actions/upload-artifact@v6
-        with:
-          name: build-api
-          path: packages/api/dist
-          retention-days: 2
+      - name: Verify managed-sink inventory and loopback egress
+        run: |
+          node --test scripts/protection/sinks.test.mts
+          node scripts/protection/sinks.mts scripts/protection/sinks.fixture.json
+          cd packages/api
+          npm run test:ci -- --coverage=false --runInBand --runTestsByPath \
+            src/telemetry/grpc.spec.ts src/telemetry/stream.spec.ts src/agents/startup.spec.ts \
+            src/langfuse/sdk.http.spec.ts src/langfuse/feedback.http.spec.ts
 
   # Codegraph test selection — the GATE (stage 1: backend jest only).
   #
@@ -310,16 +278,15 @@ jobs:
 
   typecheck:
     name: TypeScript type checks
-    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
 
-      - name: Use Node.js 24.22.3
+      - name: Use Node.js 24.24.0
         uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
 
       - name: Restore node_modules cache
         id: cache-node-modules
@@ -331,29 +298,16 @@ jobs:
             packages/api/node_modules
             packages/data-provider/node_modules
             packages/data-schemas/node_modules
-          key: node-modules-backend-${{ runner.os }}-24.22.3-${{ hashFiles('package-lock.json') }}
+          key: node-modules-backend-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}
 
       - name: Install dependencies
         if: steps.cache-node-modules.outputs.cache-hit != 'true'
         run: npm ci
 
-      - name: Download data-provider build
-        uses: actions/download-artifact@v7
+      - name: Restore or build workspace packages
+        uses: ./.github/actions/package-builds
         with:
-          name: build-data-provider
-          path: packages/data-provider/dist
-
-      - name: Download data-schemas build
-        uses: actions/download-artifact@v7
-        with:
-          name: build-data-schemas
-          path: packages/data-schemas/dist
-
-      - name: Download api build
-        uses: actions/download-artifact@v7
-        with:
-          name: build-api
-          path: packages/api/dist
+          packages: data-provider data-schemas api
 
       - name: Use pinned Bun
         uses: oven-sh/setup-bun@v2
@@ -385,10 +339,10 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Use Node.js 24.22.3
+      - name: Use Node.js 24.24.0
         uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
 
       - name: Restore node_modules cache
         id: cache-node-modules
@@ -400,7 +354,7 @@ jobs:
             packages/api/node_modules
             packages/data-provider/node_modules
             packages/data-schemas/node_modules
-          key: node-modules-backend-${{ runner.os }}-24.22.3-${{ hashFiles('package-lock.json') }}
+          key: node-modules-backend-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}
 
       - name: Install dependencies
         if: steps.cache-node-modules.outputs.cache-hit != 'true'
@@ -416,8 +370,8 @@ jobs:
 
   test-api:
     name: 'Tests: api (shard ${{ matrix.shard }}/3)'
-    needs: [build, codegraph_select]
-    if: ${{ !cancelled() && needs.build.result == 'success' && needs.codegraph_select.outputs.api_run != 'false' }}
+    needs: [codegraph_select]
+    if: ${{ !cancelled() && needs.codegraph_select.outputs.api_run != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -436,10 +390,10 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Use Node.js 24.22.3
+      - name: Use Node.js 24.24.0
         uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
 
       - name: Restore node_modules cache
         id: cache-node-modules
@@ -451,29 +405,16 @@ jobs:
             packages/api/node_modules
             packages/data-provider/node_modules
             packages/data-schemas/node_modules
-          key: node-modules-backend-${{ runner.os }}-24.22.3-${{ hashFiles('package-lock.json') }}
+          key: node-modules-backend-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}
 
       - name: Install dependencies
         if: steps.cache-node-modules.outputs.cache-hit != 'true'
         run: npm ci
 
-      - name: Download data-provider build
-        uses: actions/download-artifact@v7
+      - name: Restore or build workspace packages
+        uses: ./.github/actions/package-builds
         with:
-          name: build-data-provider
-          path: packages/data-provider/dist
-
-      - name: Download data-schemas build
-        uses: actions/download-artifact@v7
-        with:
-          name: build-data-schemas
-          path: packages/data-schemas/dist
-
-      - name: Download api build
-        uses: actions/download-artifact@v7
-        with:
-          name: build-api
-          path: packages/api/dist
+          packages: data-provider data-schemas api
 
       - name: Create empty auth.json file
         run: |
@@ -536,17 +477,17 @@ jobs:
 
   test-data-provider:
     name: 'Tests: data-provider'
-    needs: [build, codegraph_select]
-    if: ${{ !cancelled() && needs.build.result == 'success' && needs.codegraph_select.outputs.dataprovider_run != 'false' }}
+    needs: [codegraph_select]
+    if: ${{ !cancelled() && needs.codegraph_select.outputs.dataprovider_run != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
 
-      - name: Use Node.js 24.22.3
+      - name: Use Node.js 24.24.0
         uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
 
       - name: Restore node_modules cache
         id: cache-node-modules
@@ -558,17 +499,16 @@ jobs:
             packages/api/node_modules
             packages/data-provider/node_modules
             packages/data-schemas/node_modules
-          key: node-modules-backend-${{ runner.os }}-24.22.3-${{ hashFiles('package-lock.json') }}
+          key: node-modules-backend-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}
 
       - name: Install dependencies
         if: steps.cache-node-modules.outputs.cache-hit != 'true'
         run: npm ci
 
-      - name: Download data-provider build
-        uses: actions/download-artifact@v7
+      - name: Restore or build workspace packages
+        uses: ./.github/actions/package-builds
         with:
-          name: build-data-provider
-          path: packages/data-provider/dist
+          packages: data-provider
 
       - name: Run unit tests
         env:
@@ -610,17 +550,17 @@ jobs:
 
   test-data-schemas:
     name: 'Tests: data-schemas'
-    needs: [build, codegraph_select]
-    if: ${{ !cancelled() && needs.build.result == 'success' && needs.codegraph_select.outputs.dataschemas_run != 'false' }}
+    needs: [codegraph_select]
+    if: ${{ !cancelled() && needs.codegraph_select.outputs.dataschemas_run != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
 
-      - name: Use Node.js 24.22.3
+      - name: Use Node.js 24.24.0
         uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
 
       - name: Restore node_modules cache
         id: cache-node-modules
@@ -632,23 +572,16 @@ jobs:
             packages/api/node_modules
             packages/data-provider/node_modules
             packages/data-schemas/node_modules
-          key: node-modules-backend-${{ runner.os }}-24.22.3-${{ hashFiles('package-lock.json') }}
+          key: node-modules-backend-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}
 
       - name: Install dependencies
         if: steps.cache-node-modules.outputs.cache-hit != 'true'
         run: npm ci
 
-      - name: Download data-provider build
-        uses: actions/download-artifact@v7
+      - name: Restore or build workspace packages
+        uses: ./.github/actions/package-builds
         with:
-          name: build-data-provider
-          path: packages/data-provider/dist
-
-      - name: Download data-schemas build
-        uses: actions/download-artifact@v7
-        with:
-          name: build-data-schemas
-          path: packages/data-schemas/dist
+          packages: data-provider data-schemas
 
       # mongodb-memory-server cold-downloads a ~122MB MongoDB binary into
       # ~/.cache/mongodb-binaries on first use — inside a 15s beforeAll hook, which is a
@@ -698,8 +631,8 @@ jobs:
 
   test-packages-api:
     name: 'Tests: @librechat/api (shard ${{ matrix.shard }}/4)'
-    needs: [build, codegraph_select]
-    if: ${{ !cancelled() && needs.build.result == 'success' && needs.codegraph_select.outputs.pkgapi_run != 'false' }}
+    needs: [codegraph_select]
+    if: ${{ !cancelled() && needs.codegraph_select.outputs.pkgapi_run != 'false' }}
     runs-on: ubuntu-latest
     # Suite typically completes in ~5 min on a warm runner, but tail-latency
     # cancellations have started showing up: tests are actively passing right
@@ -713,10 +646,10 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Use Node.js 24.22.3
+      - name: Use Node.js 24.24.0
         uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
 
       - name: Restore node_modules cache
         id: cache-node-modules
@@ -728,29 +661,16 @@ jobs:
             packages/api/node_modules
             packages/data-provider/node_modules
             packages/data-schemas/node_modules
-          key: node-modules-backend-${{ runner.os }}-24.22.3-${{ hashFiles('package-lock.json') }}
+          key: node-modules-backend-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}
 
       - name: Install dependencies
         if: steps.cache-node-modules.outputs.cache-hit != 'true'
         run: npm ci
 
-      - name: Download data-provider build
-        uses: actions/download-artifact@v7
+      - name: Restore or build workspace packages
+        uses: ./.github/actions/package-builds
         with:
-          name: build-data-provider
-          path: packages/data-provider/dist
-
-      - name: Download data-schemas build
-        uses: actions/download-artifact@v7
-        with:
-          name: build-data-schemas
-          path: packages/data-schemas/dist
-
-      - name: Download api build
-        uses: actions/download-artifact@v7
-        with:
-          name: build-api
-          path: packages/api/dist
+          packages: data-provider data-schemas api
 
       # mongodb-memory-server cold-downloads a ~122MB MongoDB binary into
       # ~/.cache/mongodb-binaries on first use — inside a 15s beforeAll hook, which is a

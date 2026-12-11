@@ -13,6 +13,7 @@ on:
       - 'package-lock.json'
       - '.bun-version'
       - '.github/workflows/frontend-review.yml'
+      - '.github/actions/package-builds/**'
       # The guard spec list, its reader and their test, then every path a frontend guard spec
       # reads outside the trees above; guard-specs.test.mjs fails when one is missing here.
       - '.github/guard-specs.json'
@@ -35,6 +36,7 @@ on:
       - 'package-lock.json'
       - '.bun-version'
       - '.github/workflows/frontend-review.yml'
+      - '.github/actions/package-builds/**'
       # The guard spec list, its reader and their test, then every path a frontend guard spec
       # reads outside the trees above; guard-specs.test.mjs fails when one is missing here.
       - '.github/guard-specs.json'
@@ -72,7 +74,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
           cache: npm
       # The full workspace tree, under the E2E workflows' exact key and path
       # list. This job also runs on dev pushes, so it seeds the dev-scoped
@@ -91,7 +93,7 @@ jobs:
             packages/api/node_modules
             packages/channel-gateway/node_modules
             api/node_modules
-          key: node-modules-e2e-${{ runner.os }}-24.22.3-${{ hashFiles('package-lock.json') }}
+          key: node-modules-e2e-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}
       - name: Install dependencies
         id: install-dependencies
         if: steps.cache-node-modules.outputs.cache-hit != 'true'
@@ -248,6 +250,10 @@ jobs:
           note "kill switch: repo variable \`CODEGRAPH_GATING=off\`; full runs remain on PR open and on every dev push"
           exit 0
 
+  # No job waits for this one. Each job below restores or builds the packages it reads
+  # (.github/actions/package-builds), so it takes a runner as soon as the run starts instead of
+  # queueing a second time behind a build job. This one fills the build caches and stays because
+  # main promotion requires a green "Build packages" job at the dev commit.
   build:
     name: Build packages
     runs-on: ubuntu-latest
@@ -255,10 +261,10 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Use Node.js 24.22.3
+      - name: Use Node.js 24.24.0
         uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
 
       - name: Restore node_modules cache
         id: cache-node-modules
@@ -270,72 +276,28 @@ jobs:
             packages/client/node_modules
             packages/chat/node_modules
             packages/data-provider/node_modules
-          key: node-modules-frontend-${{ runner.os }}-24.22.3-${{ hashFiles('package-lock.json') }}
+          key: node-modules-frontend-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}
 
       - name: Install dependencies
         if: steps.cache-node-modules.outputs.cache-hit != 'true'
         run: npm ci
 
-      - name: Restore data-provider build cache
-        id: cache-data-provider
-        uses: actions/cache@v5
+      - name: Restore or build workspace packages
+        uses: ./.github/actions/package-builds
         with:
-          path: packages/data-provider/dist
-          key: build-data-provider-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json', 'packages/data-provider/src/**', 'packages/data-provider/tsconfig*.json', 'packages/data-provider/tsdown.config.mjs', 'packages/data-provider/package.json') }}
-
-      - name: Build data-provider
-        if: steps.cache-data-provider.outputs.cache-hit != 'true'
-        run: npm run build:data-provider
-
-      - name: Restore client-package build cache
-        id: cache-client-package
-        uses: actions/cache@v5
-        with:
-          path: packages/client/dist
-          key: build-client-package-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json', 'packages/client/src/**', 'packages/client/tsconfig*.json', 'packages/client/tsdown.config.mjs', 'packages/client/package.json', 'packages/data-provider/src/**', 'packages/data-provider/tsconfig*.json', 'packages/data-provider/tsdown.config.mjs', 'packages/data-provider/package.json') }}
-
-      - name: Build client-package
-        if: steps.cache-client-package.outputs.cache-hit != 'true'
-        run: npm run build:client-package
-
-      # About a second, so it is not cached. The client imports the package's built entries, so
-      # the type check, unit tests and Vite build below download this output.
-      - name: Build chat package
-        run: npm run build:chat
-
-      - name: Upload data-provider build
-        uses: actions/upload-artifact@v6
-        with:
-          name: build-data-provider
-          path: packages/data-provider/dist
-          retention-days: 2
-
-      - name: Upload client-package build
-        uses: actions/upload-artifact@v6
-        with:
-          name: build-client-package
-          path: packages/client/dist
-          retention-days: 2
-
-      - name: Upload chat-package build
-        uses: actions/upload-artifact@v6
-        with:
-          name: build-chat-package
-          path: packages/chat/dist
-          retention-days: 2
+          packages: data-provider client-package chat
 
   typecheck:
     name: TypeScript type checks (client)
-    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
 
-      - name: Use Node.js 24.22.3
+      - name: Use Node.js 24.24.0
         uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
 
       - name: Restore node_modules cache
         id: cache-node-modules
@@ -347,29 +309,16 @@ jobs:
             packages/client/node_modules
             packages/chat/node_modules
             packages/data-provider/node_modules
-          key: node-modules-frontend-${{ runner.os }}-24.22.3-${{ hashFiles('package-lock.json') }}
+          key: node-modules-frontend-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}
 
       - name: Install dependencies
         if: steps.cache-node-modules.outputs.cache-hit != 'true'
         run: npm ci
 
-      - name: Download data-provider build
-        uses: actions/download-artifact@v7
+      - name: Restore or build workspace packages
+        uses: ./.github/actions/package-builds
         with:
-          name: build-data-provider
-          path: packages/data-provider/dist
-
-      - name: Download client-package build
-        uses: actions/download-artifact@v7
-        with:
-          name: build-client-package
-          path: packages/client/dist
-
-      - name: Download chat-package build
-        uses: actions/download-artifact@v7
-        with:
-          name: build-chat-package
-          path: packages/chat/dist
+          packages: data-provider client-package chat
 
       - name: Use pinned Bun
         uses: oven-sh/setup-bun@v2
@@ -382,17 +331,15 @@ jobs:
 
   test-packages-chat:
     name: 'Tests: @librechat/chat'
-    needs: build
-    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
 
-      - name: Use Node.js 24.22.3
+      - name: Use Node.js 24.24.0
         uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
 
       - name: Restore node_modules cache
         id: cache-node-modules
@@ -404,23 +351,16 @@ jobs:
             packages/client/node_modules
             packages/chat/node_modules
             packages/data-provider/node_modules
-          key: node-modules-frontend-${{ runner.os }}-24.22.3-${{ hashFiles('package-lock.json') }}
+          key: node-modules-frontend-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}
 
       - name: Install dependencies
         if: steps.cache-node-modules.outputs.cache-hit != 'true'
         run: npm ci
 
-      - name: Download data-provider build
-        uses: actions/download-artifact@v7
+      - name: Restore or build workspace packages
+        uses: ./.github/actions/package-builds
         with:
-          name: build-data-provider
-          path: packages/data-provider/dist
-
-      - name: Download client-package build
-        uses: actions/download-artifact@v7
-        with:
-          name: build-client-package
-          path: packages/client/dist
+          packages: data-provider client-package
 
       - name: Use pinned Bun
         uses: oven-sh/setup-bun@v2
@@ -437,19 +377,19 @@ jobs:
 
   test-packages-client:
     name: 'Tests: @librechat/client'
-    needs: [build, codegraph_select]
+    needs: [codegraph_select]
     if: >-
-      !cancelled() && needs.build.result == 'success' &&
+      !cancelled() &&
       needs.codegraph_select.outputs.clientpkg_run != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
 
-      - name: Use Node.js 24.22.3
+      - name: Use Node.js 24.24.0
         uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
 
       - name: Restore node_modules cache
         id: cache-node-modules
@@ -461,17 +401,16 @@ jobs:
             packages/client/node_modules
             packages/chat/node_modules
             packages/data-provider/node_modules
-          key: node-modules-frontend-${{ runner.os }}-24.22.3-${{ hashFiles('package-lock.json') }}
+          key: node-modules-frontend-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}
 
       - name: Install dependencies
         if: steps.cache-node-modules.outputs.cache-hit != 'true'
         run: npm ci
 
-      - name: Download data-provider build
-        uses: actions/download-artifact@v7
+      - name: Restore or build workspace packages
+        uses: ./.github/actions/package-builds
         with:
-          name: build-data-provider
-          path: packages/data-provider/dist
+          packages: data-provider
 
       - name: Run unit tests
         env:
@@ -518,9 +457,9 @@ jobs:
 
   test-ubuntu:
     name: 'Tests: Ubuntu (shard ${{ matrix.shard }}/2)'
-    needs: [build, codegraph_select]
+    needs: [codegraph_select]
     if: >-
-      !cancelled() && needs.build.result == 'success' &&
+      !cancelled() &&
       needs.codegraph_select.outputs.client_run != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -531,10 +470,10 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Use Node.js 24.22.3
+      - name: Use Node.js 24.24.0
         uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
 
       - name: Restore node_modules cache
         id: cache-node-modules
@@ -546,29 +485,16 @@ jobs:
             packages/client/node_modules
             packages/chat/node_modules
             packages/data-provider/node_modules
-          key: node-modules-frontend-${{ runner.os }}-24.22.3-${{ hashFiles('package-lock.json') }}
+          key: node-modules-frontend-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}
 
       - name: Install dependencies
         if: steps.cache-node-modules.outputs.cache-hit != 'true'
         run: npm ci
 
-      - name: Download data-provider build
-        uses: actions/download-artifact@v7
+      - name: Restore or build workspace packages
+        uses: ./.github/actions/package-builds
         with:
-          name: build-data-provider
-          path: packages/data-provider/dist
-
-      - name: Download client-package build
-        uses: actions/download-artifact@v7
-        with:
-          name: build-client-package
-          path: packages/client/dist
-
-      - name: Download chat-package build
-        uses: actions/download-artifact@v7
-        with:
-          name: build-chat-package
-          path: packages/chat/dist
+          packages: data-provider client-package chat
 
       - name: Run unit tests (shard ${{ matrix.shard }}/2)
         env:
@@ -610,16 +536,15 @@ jobs:
 
   build-verify:
     name: Vite build verification
-    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
 
-      - name: Use Node.js 24.22.3
+      - name: Use Node.js 24.24.0
         uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
 
       - name: Restore node_modules cache
         id: cache-node-modules
@@ -631,29 +556,16 @@ jobs:
             packages/client/node_modules
             packages/chat/node_modules
             packages/data-provider/node_modules
-          key: node-modules-frontend-${{ runner.os }}-24.22.3-${{ hashFiles('package-lock.json') }}
+          key: node-modules-frontend-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}
 
       - name: Install dependencies
         if: steps.cache-node-modules.outputs.cache-hit != 'true'
         run: npm ci
 
-      - name: Download data-provider build
-        uses: actions/download-artifact@v7
+      - name: Restore or build workspace packages
+        uses: ./.github/actions/package-builds
         with:
-          name: build-data-provider
-          path: packages/data-provider/dist
-
-      - name: Download client-package build
-        uses: actions/download-artifact@v7
-        with:
-          name: build-client-package
-          path: packages/client/dist
-
-      - name: Download chat-package build
-        uses: actions/download-artifact@v7
-        with:
-          name: build-chat-package
-          path: packages/chat/dist
+          packages: data-provider client-package chat
 
       - name: Build client
         run: cd client && npm run build:ci

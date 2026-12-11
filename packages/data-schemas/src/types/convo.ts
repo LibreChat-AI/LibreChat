@@ -276,6 +276,7 @@ export interface PlaygroundPublication {
 
 // @ts-ignore
 export interface IConversation extends Document {
+  sessionStarted?: boolean;
   generationWriteEpoch?: number;
   playgroundSequence?: number;
   playgroundPublication?: PlaygroundPublication;
@@ -366,7 +367,6 @@ export interface IConversation extends Document {
   agentEventActorLegacyTurn?: IAgentEventActorLegacyTurn;
   /** Private current suspended invocation; see {@link IAgentEventActorSuspension}. */
   agentEventActorSuspension?: IAgentEventActorSuspension;
-  assistant_id?: string;
   instructions?: string;
   stop?: string[];
   isArchived?: boolean;

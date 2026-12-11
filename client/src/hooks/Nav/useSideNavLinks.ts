@@ -1,8 +1,7 @@
 import { useMemo } from 'react';
-import { MCPIcon, OpenAIMinimalIcon } from '@librechat/client';
+import { MCPIcon } from '@librechat/client';
 import {
   Bot,
-  Brain,
   Bookmark,
   Workflow,
   NotebookPen,
@@ -16,7 +15,6 @@ import {
   PermissionTypes,
   isParamEndpoint,
   isAgentsEndpoint,
-  isAssistantsEndpoint,
 } from 'librechat-data-provider';
 import type { TInterfaceConfig, TEndpointsConfig } from 'librechat-data-provider';
 import type { NavLink } from '~/common';
@@ -42,9 +40,7 @@ const AgentPanelSwitch = lazyWithRecovery(
 const BookmarkPanel = lazyWithRecovery(
   () => import('~/components/SidePanel/Bookmarks/BookmarkPanel'),
 );
-const PanelSwitch = lazyWithRecovery(() => import('~/components/SidePanel/Builder/PanelSwitch'));
 const Parameters = lazyWithRecovery(() => import('~/components/SidePanel/Parameters/Panel'));
-const MemoryPanel = lazyWithRecovery(() => import('~/components/SidePanel/Memories/MemoryPanel'));
 const AutomationsPanel = lazyWithRecovery(() => import('~/components/Automations/Panel'));
 
 export default function useSideNavLinks({
@@ -77,14 +73,6 @@ export default function useSideNavLinks({
   const hasAccessToBookmarks = useHasAccess({
     permissionType: PermissionTypes.BOOKMARKS,
     permission: Permissions.USE,
-  });
-  const hasAccessToMemories = useHasAccess({
-    permissionType: PermissionTypes.MEMORIES,
-    permission: Permissions.USE,
-  });
-  const hasAccessToReadMemories = useHasAccess({
-    permissionType: PermissionTypes.MEMORIES,
-    permission: Permissions.READ,
   });
   const hasAccessToAgents = useHasAccess({
     permissionType: PermissionTypes.AGENTS,
@@ -135,25 +123,6 @@ export default function useSideNavLinks({
       });
     }
 
-    if (
-      isAssistantsEndpoint(endpoint) &&
-      ((endpoint === EModelEndpoint.assistants &&
-        endpointsConfig?.[EModelEndpoint.assistants] &&
-        endpointsConfig[EModelEndpoint.assistants].disableBuilder !== true) ||
-        (endpoint === EModelEndpoint.azureAssistants &&
-          endpointsConfig?.[EModelEndpoint.azureAssistants] &&
-          endpointsConfig[EModelEndpoint.azureAssistants].disableBuilder !== true)) &&
-      keyProvided
-    ) {
-      links.push({
-        title: 'com_sidepanel_assistant_builder',
-        label: '',
-        icon: OpenAIMinimalIcon,
-        id: EModelEndpoint.assistants,
-        Component: PanelSwitch,
-      });
-    }
-
     if (hasAccessToSkills && skillsEnabled) {
       links.push({
         title: 'com_ui_skills',
@@ -187,16 +156,6 @@ export default function useSideNavLinks({
         icon: NotebookPen,
         id: 'prompts',
         Component: PromptsPanel,
-      });
-    }
-
-    if (hasAccessToMemories && hasAccessToReadMemories) {
-      links.push({
-        title: 'com_ui_memories',
-        label: '',
-        icon: Brain,
-        id: 'memories',
-        Component: MemoryPanel,
       });
     }
 
@@ -260,8 +219,6 @@ export default function useSideNavLinks({
     hasAccessToPrompts,
     hasAccessToSkills,
     skillsEnabled,
-    hasAccessToMemories,
-    hasAccessToReadMemories,
     hasAccessToSchedules,
     hasAccessToEvents,
     eventsEnabled,

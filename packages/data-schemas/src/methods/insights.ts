@@ -1,50 +1,89 @@
 import _ from 'lodash';
 import {
   FEEDBACK_TAGS,
-  CREDITS_PER_USD,
   INSIGHTS_COMMENT_LIMIT,
   INSIGHTS_MAX_RANGE_DAYS,
   INSIGHTS_SEARCH_MAX_LENGTH,
   INSIGHTS_SEARCH_MIN_LENGTH,
 } from 'librechat-data-provider';
 import type {
-  TInsightsAggregateResponse,
-  TInsightsComment,
+  InsightsScope,
   TFeedbackTagKey,
   TFeedbackRating,
   TInsightsAgent,
-  TInsightsAgentVersion,
-  TInsightsChurnedUser,
-  TInsightsConversation,
-  TInsightsDailyPoint,
-  TInsightsFeedback,
+  TInsightsPoint,
   TInsightsModel,
   TInsightsParams,
-  TInsightsResponse,
-  TInsightsResponseOutcomes,
+  TInsightsReplies,
   TInsightsSummary,
-  TInsightsUser,
+  TInsightsResponse,
+  TInsightsChurnedUser,
+  TInsightsAgentVersion,
+  TInsightsConversation,
+  TInsightsConversationsParams,
+  TInsightsConversationsResponse,
 } from 'librechat-data-provider';
 import type { Model, PipelineStage } from 'mongoose';
 import type { IAgent, IConversation, IMessage, IUser } from '~/types';
 import type { ExcludedPair } from './insightsAttribution';
 import type { ITransaction } from '~/schema/transaction';
+import { SUBAGENT_THREAD_ID_PATTERN } from '~/utils/subagentThreadId';
 import { clearExcludedRecords } from './insightsAttribution';
 
-export type InsightsOptions = TInsightsParams & {
+type Scoped = {
   tenantId?: string;
   agents?: TInsightsAgent[];
-  showDetails?: boolean;
+  /** Rows in each ranking, from `interface.insights.limit`. */
+  limit?: number;
+  details?: boolean;
   commentLimit?: number;
 };
 
-export type InsightsResult = TInsightsResponse;
+export type InsightsOptions = TInsightsParams & Scoped;
+export type InsightsConversationsOptions = TInsightsConversationsParams & Scoped;
 
 export type InsightsMethods = {
-  getInsights: (options?: InsightsOptions) => Promise<InsightsResult>;
+  getInsights: (options?: InsightsOptions) => Promise<TInsightsResponse>;
+  getInsightsConversations: (
+    options?: InsightsConversationsOptions,
+  ) => Promise<TInsightsConversationsResponse>;
 };
 
 type CountResult = { total: number };
+/** A bucket of the timeline, keyed `2026-12-08` or `2026-12-08T14`, and the window it is in:
+ *  a zone with a half-hour offset can split one key across the two windows. */
+type BucketRow = { _id: { date: string; current: boolean } };
+type ConversationBucket = BucketRow & { conversations: number };
+type ReplyCounts = TInsightsReplies & Partial<Record<`feedback_${string}`, number>>;
+type MessageBucket = BucketRow &
+  ReplyCounts & { users: number; messages: number; totalTokens: number; lastUsed: Date };
+type PersonRow = {
+  _id: string;
+  current: number;
+  previous: number;
+  messages: number;
+  conversations: Array<string | null>;
+};
+/** Weekday (1 is Sunday) and hour, as `$dateToString` writes `%w-%H`. */
+type HeatmapCell = { _id: string; messages: number };
+type ResponseModel = { _id: string | null; messages: number; totalTokens: number };
+type UserActivity = { _id: string; messages: number; conversations: number };
+type EndpointCount = { _id: string | null; conversations: number };
+type AgentCount = { _id: string; conversations: number; users: number };
+type SpendRow = {
+  _id: BucketRow['_id'] & { model: string | null };
+  promptTokens: number;
+  completionTokens: number;
+  cost: number;
+  calls: number;
+};
+type ReplyIdentity = { conversationId: string; user: string; messageId: string };
+type ReplyModel = { _id: ReplyIdentity; model: unknown };
+type Reply = ReplyIdentity & {
+  model?: string | null;
+  outcome: 'completed' | 'failed' | 'interrupted';
+  rating?: unknown;
+};
 type CommentRow = {
   agentId: string;
   date: Date;
@@ -52,37 +91,33 @@ type CommentRow = {
   tag?: TFeedbackTagKey;
   text: string;
 };
-type ConversationDay = { date: string; conversations: number };
-type ModelSpend = { date: string; model: unknown; credits: number; usageTokens: number };
-type ReplyIdentity = { conversationId: string; user: string; messageId: string };
-type ReplyModel = { _id: ReplyIdentity; model: unknown };
-type ReplyOutcome = ReplyIdentity & {
-  outcome: 'completed' | 'failed' | 'interrupted';
-  rating?: unknown;
+type VersionSettings = {
+  [setting: string]: unknown;
+  tools?: unknown[];
+  capabilities?: unknown[];
+  updatedAt?: Date | string | null;
 };
-type DailyUsers = { date: string; users: number };
-type UserMessageTotals = { messages: number };
-type RecentConversation = { conversationId: string; agentId: string; date: Date; userId: string };
-type MessageSummary = UserMessageTotals & { _id: string };
+type RecentConversation = {
+  conversationId: string;
+  title?: string;
+  agentId?: string;
+  endpoint?: string;
+  model?: string;
+  date: Date;
+  userId: string;
+};
 type ChurnedUserActivity = { _id: string; lastSeen: Date };
-type ChurnedUserSummary = UserMessageTotals & {
+type ChurnedUserSummary = {
   _id: string;
+  messages: number;
   conversations: number;
   firstSeen: Date;
 };
 type ConversationOwner = { conversationId: string; userId: string };
-type ConversationMessageSummary = UserMessageTotals & {
+type ConversationMessageSummary = {
   _id: ConversationOwner;
-  totalTokens: number;
-};
-type UserConversationCount = { _id: string; conversations: number };
-type MessageDay = TInsightsResponseOutcomes & {
-  date: string;
   messages: number;
   totalTokens: number;
-  responses: number;
-  lastUsed: Date;
-  feedback: TInsightsFeedback;
 };
 type FirstMessage = { _id: ConversationOwner; text: string };
 type UserSummary = {
@@ -95,8 +130,15 @@ type UserSummary = {
 const rangeDays = { '24h': 1, '7d': 7, '30d': 30 };
 const defaultRange = '7d';
 const churnedUserWindowDays = 28;
-const churnedUserLimit = 8;
-const dayMs = 24 * 60 * 60 * 1000;
+const hourMs = 60 * 60 * 1000;
+const dayMs = 24 * hourMs;
+/** Transactions record spend in credits, one million to the US dollar. */
+const creditsPerDollar = 1_000_000;
+/** Rows in each ranking when the deployment sets none, and the most it may ask for. */
+const defaultLimit = 8;
+/** How many conversations without message ids one message query checks at a time. */
+const recoveryBatch = 1000;
+const maxLimit = 50;
 const replyUsageWindowMs = dayMs;
 const replyUsageContexts = ['message', 'abort', 'incomplete', 'reasoning', null];
 
@@ -138,12 +180,6 @@ const responseOutcome = {
     null,
   ],
 };
-const outcomeCount = (outcome: string) => ({
-  $sum: { $cond: [{ $eq: ['$insightsOutcome', outcome] }, 1, 0] },
-});
-const ratingCount = (rating: string) => ({
-  $sum: { $cond: [{ $eq: ['$insightsFeedbackRating', rating] }, 1, 0] },
-});
 
 function tenantMatch(tenantId?: string) {
   return tenantId ? { tenantId } : { tenantId: { $exists: false } };
@@ -237,7 +273,15 @@ function resolveRange(options: InsightsOptions) {
   }
 
   const days = rangeDays[range as keyof typeof rangeDays] ?? rangeDays[defaultRange];
-  return { from: new Date(now.getTime() - days * dayMs), to: now };
+  if (days === 1) {
+    /** Whole hours, the current one included, so no hour straddles the two windows. */
+    const hour = Math.floor(now.getTime() / hourMs) * hourMs;
+    return { from: new Date(hour - 23 * hourMs), to: now };
+  }
+  /** Whole calendar days, today included, so the first day of the chart is not a sliver. */
+  const timeZone = validTimeZone(options.timeZone);
+  const firstKey = addCalendarDaysToKey(dateKey(now, timeZone), -(days - 1));
+  return { from: startOfZonedDate(firstKey, timeZone), to: now };
 }
 
 const isNonEmptyString = (value: unknown): value is string =>
@@ -250,87 +294,104 @@ const conversationOwnerMatch = ({ conversationId, userId }: ConversationOwner) =
   user: userId,
 });
 
-function rootAgentMatch(agentIds: string[]) {
-  return {
-    $or: [
-      { initial_agent_id: { $in: agentIds } },
-      { initial_agent_id: { $exists: false }, agent_id: { $in: agentIds } },
-    ],
-  };
-}
-
-function conversationEligibility(agentIds: string[], tenantId?: string) {
-  return {
-    ...tenantMatch(tenantId),
-    conversationId: { $exists: true, $nin: [null, ''] },
-    user: { $exists: true, $nin: [null, ''] },
-    isTemporary: { $ne: true },
-    subagentThread: { $exists: false },
-    ...rootAgentMatch(agentIds),
-  };
-}
-
-function conversationScope(
-  agentIds: string[],
-  tenantId?: string,
-  createdAt?: { $gte: Date; $lte: Date },
-): PipelineStage[] {
+function conversationScope(match: Record<string, unknown>, agentIds: string[]): PipelineStage[] {
   return [
     {
       $match: {
-        ...conversationEligibility(agentIds, tenantId),
-        ...(createdAt ? { createdAt } : {}),
+        ...match,
+        $or: [
+          { initial_agent_id: { $in: agentIds } },
+          { initial_agent_id: { $exists: false }, agent_id: { $in: agentIds } },
+        ],
       },
     },
     { $addFields: { insightsAgentId: { $ifNull: ['$initial_agent_id', '$agent_id'] } } },
   ];
 }
 
-function messageScope(match: Record<string, unknown>, agentIds: string[]): PipelineStage[] {
-  return [{ $match: { ...match, insightsAgentId: { $in: agentIds } } }];
-}
-
-function transactionScope(
+function scopedRecords(
+  match: Record<string, unknown>,
+  scope: InsightsScope,
   agentIds: string[],
-  tenantId: string | undefined,
-  createdAt: { $gte: Date; $lte: Date },
-  match: Record<string, unknown> = {},
 ): PipelineStage[] {
   return [
-    {
-      $match: {
-        ...tenantMatch(tenantId),
-        insightsAgentId: { $in: agentIds },
-        createdAt,
-        tokenType: { $in: ['prompt', 'completion'] },
-        tokenValue: { $gte: -Number.MAX_VALUE, $lte: 0 },
-        ...match,
-      },
-    },
+    { $match: scope === 'agents' ? { ...match, insightsAgentId: { $in: agentIds } } : match },
   ];
 }
 
-const modelKey = (model: unknown): string | null =>
-  typeof model === 'string' && model.trim() !== '' ? model : null;
+function scopedConversations(
+  match: Record<string, unknown>,
+  scope: InsightsScope,
+  agentIds: string[],
+): PipelineStage[] {
+  if (scope === 'agents') {
+    return conversationScope(match, agentIds);
+  }
+  return [
+    { $match: match },
+    { $addFields: { insightsAgentId: { $ifNull: ['$initial_agent_id', '$agent_id'] } } },
+  ];
+}
 
-const emptyModel = (model: string | null): TInsightsModel => ({
-  model,
+const tokenCount = { $ifNull: ['$tokenCount', 0] };
+/** A saved message joins its conversation's `messages` ids, so a conversation without any is
+ *  usually one nobody wrote in (a placeholder or a fixture) and is left out of every count. */
+const withMessages = { 'messages.0': { $exists: true } };
+const sumWhen = (condition: unknown) => ({ $sum: { $cond: [condition, 1, 0] } });
+const replyCounts = {
+  responses: sumWhen({ $ne: ['$insightsOutcome', null] }),
+  completedResponses: sumWhen({ $eq: ['$insightsOutcome', 'completed'] }),
+  failedResponses: sumWhen({ $eq: ['$insightsOutcome', 'failed'] }),
+  interruptedResponses: sumWhen({ $eq: ['$insightsOutcome', 'interrupted'] }),
+  thumbsUp: sumWhen({ $eq: ['$insightsRating', 'thumbsUp'] }),
+  thumbsDown: sumWhen({ $eq: ['$insightsRating', 'thumbsDown'] }),
+  ...Object.fromEntries(
+    FEEDBACK_TAGS.map(({ key, direction }) => [
+      `feedback_${key}`,
+      sumWhen({
+        $and: [{ $eq: ['$insightsRating', direction] }, { $eq: ['$insightsTag', key] }],
+      }),
+    ]),
+  ),
+};
+const pointCounts = [
+  'users',
+  'messages',
+  'totalTokens',
+  'responses',
+  'completedResponses',
+  'failedResponses',
+  'interruptedResponses',
+  'thumbsUp',
+  'thumbsDown',
+] as const;
+type PointCount = (typeof pointCounts)[number] | 'conversations';
+
+const emptyPoint = (date: string): TInsightsPoint => ({
+  date,
+  conversations: 0,
+  users: 0,
+  messages: 0,
+  totalTokens: 0,
   responses: 0,
   completedResponses: 0,
   failedResponses: 0,
   interruptedResponses: 0,
   thumbsUp: 0,
   thumbsDown: 0,
-  usageTokens: 0,
-  spendUSD: null,
+  cost: null,
 });
 
-type VersionSettings = {
-  [setting: string]: unknown;
-  tools?: unknown[];
-  capabilities?: unknown[];
-  updatedAt?: Date | string | null;
-};
+const emptyReplies = (): TInsightsReplies => ({
+  responses: 0,
+  completedResponses: 0,
+  failedResponses: 0,
+  interruptedResponses: 0,
+  thumbsUp: 0,
+  thumbsDown: 0,
+});
+
+const modelName = (model: unknown): string => (typeof model === 'string' ? model : '');
 
 const sorted = (list?: unknown[]) => list && [...list].sort();
 
@@ -399,97 +460,802 @@ async function getSavedVersions(
   });
 }
 
-const emptyFeedback = (): TInsightsFeedback => ({
-  thumbsUp: 0,
-  thumbsDown: 0,
-  categories: FEEDBACK_TAGS.map(({ key }) => ({ key, count: 0 })),
-});
-
-const addDay = (days: Map<string, TInsightsDailyPoint>, date: string): TInsightsDailyPoint => {
-  const current = days.get(date) ?? {
-    date,
-    conversations: 0,
-    users: 0,
-    messages: 0,
-    totalTokens: 0,
-    responses: 0,
-    completedResponses: 0,
-    failedResponses: 0,
-    interruptedResponses: 0,
-    feedback: emptyFeedback(),
-    spendUSD: null,
-  };
-  days.set(date, current);
-  return current;
-};
-
-const toUser = (
-  userId: string,
-  conversations: number,
-  users: Map<string, UserSummary>,
-  messageSummary: UserMessageTotals | undefined,
-): TInsightsUser => {
-  const user = users.get(userId);
+function bucketExpression(bucket: 'hour' | 'day', timeZone: string) {
   return {
-    userId,
-    name: user?.name || user?.username || '',
-    email: user?.email ?? '',
-    conversations,
-    messages: messageSummary?.messages ?? 0,
+    $dateToString: {
+      format: bucket === 'hour' ? '%Y-%m-%dT%H' : '%Y-%m-%d',
+      date: '$createdAt',
+      timezone: timeZone,
+    },
   };
-};
+}
+
+function hourKey(date: Date, timeZone: string) {
+  const parts = new Map(
+    new Intl.DateTimeFormat('en', {
+      day: '2-digit',
+      hour: '2-digit',
+      hourCycle: 'h23',
+      month: '2-digit',
+      timeZone,
+      year: 'numeric',
+    })
+      .formatToParts(date)
+      .map((part) => [part.type, part.value]),
+  );
+  return `${parts.get('year')}-${parts.get('month')}-${parts.get('day')}T${parts.get('hour')}`;
+}
+
+function emptyTimeline(from: Date, to: Date, bucket: 'hour' | 'day', timeZone: string) {
+  const points = new Map<string, TInsightsPoint>();
+  const add = (date: string) => {
+    if (!points.has(date)) {
+      points.set(date, emptyPoint(date));
+    }
+  };
+  if (bucket === 'hour') {
+    /** Quarter-hour steps meet every local hour the window touches, in zones offset by 30 or
+     *  45 minutes as well as whole hours; the end's own hour closes the line. */
+    for (let instant = from.getTime(); instant < to.getTime(); instant += hourMs / 4) {
+      add(hourKey(new Date(instant), timeZone));
+    }
+    add(hourKey(to, timeZone));
+    return points;
+  }
+  const lastDay = dateKey(to, timeZone);
+  for (let key = dateKey(from, timeZone); key <= lastDay; key = addCalendarDaysToKey(key, 1)) {
+    add(key);
+  }
+  return points;
+}
+
+const userName = (user?: UserSummary) => user?.name || user?.username || '';
+
+async function findUsers(
+  User: Model<IUser>,
+  tenant: Record<string, unknown>,
+  ids: Iterable<string>,
+): Promise<Map<string, UserSummary>> {
+  const userIds = [...new Set(ids)].filter(isNonEmptyString);
+  if (userIds.length === 0) {
+    return new Map();
+  }
+  const rows = await User.find({ ...tenant, _id: { $in: userIds } })
+    .select('_id name username email')
+    .lean<UserSummary[]>();
+  return new Map(rows.map((user) => [user._id.toString(), user]));
+}
+
+/** A conversation as its owner sees it: ids are unique per owner, not per tenant. */
+type OwnedConversation = { _id: { conversationId: string; user: string } };
+
+function resolveScope(options: Scoped & { scope?: InsightsScope; agentIds?: string[] }) {
+  const scope: InsightsScope = options.scope === 'all' ? 'all' : 'agents';
+  const agentIds = [...new Set(options.agentIds ?? [])].sort((a, b) => a.localeCompare(b));
+  return { scope, agentIds };
+}
 
 export function createInsightsMethods(mongoose: typeof import('mongoose')): InsightsMethods {
+  const models = () => ({
+    Conversation: mongoose.models.Conversation as Model<IConversation>,
+    Message: mongoose.models.Message as Model<IMessage>,
+    Transaction: mongoose.models.Transaction as Model<ITransaction>,
+    User: mongoose.models.User as Model<IUser>,
+  });
+
+  /**
+   * Narrows `match` to conversations someone wrote in. Most carry their message ids; imports,
+   * forks and duplicates save their messages without them, so the conversations with no ids are
+   * checked against the messages themselves, and only the real placeholders drop out.
+   *
+   * A conversation id is unique per owner, not per tenant, so conversations are read as pairs.
+   * Only the ones this request could count are read (its window, tenant and agents), streamed in
+   * batches so no query or result grows with the number of imports, and each batch is checked
+   * with one message query that returns every owner of its ids. The match then names the
+   * recovered ids with a single `$in`, and only the rare placeholder that shares a recovered id
+   * under another owner as a pair.
+   */
+  async function written(
+    match: Record<string, unknown>,
+    scope: InsightsScope,
+    agentIds: string[],
+    tenantId?: string,
+  ) {
+    const { Conversation, Message } = models();
+    const byPair = { $group: { _id: { conversationId: '$conversationId', user: '$user' } } };
+    const key = ({ conversationId, user }: OwnedConversation['_id']) =>
+      `${conversationId}\n${user}`;
+    const recovered = new Set<string>();
+    const collisions: OwnedConversation['_id'][] = [];
+    const check = async (batch: OwnedConversation['_id'][]) => {
+      const pairs: OwnedConversation[] = await Message.aggregate([
+        {
+          $match: {
+            ...tenantMatch(tenantId),
+            conversationId: { $in: [...new Set(batch.map((pair) => pair.conversationId))] },
+          },
+        },
+        byPair,
+      ]);
+      const owners = new Set(pairs.map(({ _id }) => key(_id)));
+      const answered = new Set(pairs.map(({ _id }) => _id.conversationId));
+      for (const pair of batch) {
+        if (owners.has(key(pair))) {
+          recovered.add(pair.conversationId);
+        } else if (answered.has(pair.conversationId)) {
+          collisions.push(pair);
+        }
+      }
+    };
+    const bare = Conversation.aggregate<OwnedConversation>([
+      ...scopedConversations({ ...match, 'messages.0': { $exists: false } }, scope, agentIds),
+      byPair,
+    ]).cursor({ batchSize: recoveryBatch });
+    let batch: OwnedConversation['_id'][] = [];
+    for await (const { _id } of bare) {
+      batch.push(_id);
+      if (batch.length === recoveryBatch) {
+        await check(batch);
+        batch = [];
+      }
+    }
+    if (batch.length > 0) {
+      await check(batch);
+    }
+    if (recovered.size === 0) {
+      return { ...match, ...withMessages };
+    }
+    const recoveredMatch = {
+      conversationId: { $in: [...recovered] },
+      ...(collisions.length > 0 ? { $nor: collisions } : {}),
+    };
+    /* In `$and`, since the agents scope adds an `$or` of its own to the same match. */
+    return { ...match, $and: [{ $or: [withMessages, recoveredMatch] }] };
+  }
+
   async function buildInsights(
     options: InsightsOptions,
-  ): Promise<{ result: InsightsResult; converting: ExcludedPair[] }> {
-    const Conversation = mongoose.models.Conversation as Model<IConversation>;
-    const User = mongoose.models.User as Model<IUser>;
-    const Message = mongoose.models.Message as Model<IMessage>;
-    const Transaction = mongoose.models.Transaction as Model<ITransaction>;
-    const showDetails = options.showDetails !== false;
-    const page = Math.max(1, Math.floor(options.page ?? 1));
-    const pageSize = Math.min(50, Math.max(5, Math.floor(options.pageSize ?? 10)));
-    const agentIds = [...new Set(options.agentIds ?? [])].sort((a, b) => a.localeCompare(b));
+  ): Promise<{ result: TInsightsResponse; converting: ExcludedPair[] }> {
+    const { Conversation, Message, Transaction, User } = models();
+    const { scope, agentIds } = resolveScope(options);
     const { from, to } = resolveRange(options);
     const timeZone = validTimeZone(options.timeZone);
-    const createdDay = {
-      $dateToString: { format: '%Y-%m-%d', date: '$createdAt', timezone: timeZone },
-    };
+    const limit = Math.min(maxLimit, Math.max(1, Math.floor(options.limit ?? defaultLimit)));
+    const details = options.details !== false;
+    const bucket = options.range === '24h' ? 'hour' : 'day';
+    /** The comparison window is the same length, ending where this one starts. */
+    const previousFrom = new Date(from.getTime() - (to.getTime() - from.getTime()));
+    const tenant = tenantMatch(options.tenantId);
+    const both = { $gte: previousFrom, $lte: to };
+    const current = { $gte: from, $lte: to };
+    const isCurrent = { $gte: ['$createdAt', from] };
+    const bucketKey = bucketExpression(bucket, timeZone);
     const churnedCutoff = new Date(to.getTime() - churnedUserWindowDays * dayMs);
     const churnedActivityFrom = new Date(from.getTime() - churnedUserWindowDays * dayMs);
-    const tenant = tenantMatch(options.tenantId);
+    const earliest = details
+      ? new Date(Math.min(previousFrom.getTime(), churnedActivityFrom.getTime()))
+      : previousFrom;
     const reported = { ...tenant, insightsAgentId: { $in: agentIds } };
-    const converting = await clearExcludedRecords(mongoose, tenant, {
-      Message: {
-        ...reported,
-        createdAt: { $gte: showDetails ? churnedActivityFrom : from, $lte: to },
-      },
-      Transaction: {
-        ...reported,
-        createdAt: {
-          $gte: new Date(from.getTime() - replyUsageWindowMs),
-          $lte: new Date(to.getTime() + replyUsageWindowMs),
+
+    const [converting, conversationMatch] = await Promise.all([
+      scope === 'agents'
+        ? clearExcludedRecords(mongoose, tenant, {
+            Message: { ...reported, createdAt: { $gte: earliest, $lte: to } },
+            Transaction: {
+              ...reported,
+              createdAt: {
+                $gte: new Date(previousFrom.getTime() - replyUsageWindowMs),
+                $lte: new Date(to.getTime() + replyUsageWindowMs),
+              },
+            },
+          })
+        : Promise.resolve([] as ExcludedPair[]),
+      written(
+        {
+          ...tenant,
+          isTemporary: { $ne: true },
+          subagentThread: { $exists: false },
+          user: { $nin: [null, ''] },
+          createdAt: both,
         },
-      },
-    });
+        scope,
+        agentIds,
+        options.tenantId,
+      ),
+    ]);
+    /** The agents scope drops subagent threads through its stored agent; the whole
+     *  deployment reads messages directly, so it tells threads apart by their reserved ids.
+     *  Their spend still counts: that work was paid for. */
     const messageMatch = {
       ...tenant,
       user: { $nin: [null, ''] },
       isTemporary: { $ne: true },
-      createdAt: { $gte: from, $lte: to },
+      ...(scope === 'all' ? { conversationId: { $not: SUBAGENT_THREAD_ID_PATTERN } } : {}),
     };
-    const conversationPipeline = conversationScope(agentIds, options.tenantId, {
-      $gte: from,
-      $lte: to,
-    });
-    const messagePipeline = messageScope(messageMatch, agentIds);
+    const conversations = (createdAt: Record<string, Date>) =>
+      scopedConversations({ ...conversationMatch, createdAt }, scope, agentIds);
+    const messages = (match: Record<string, unknown>) =>
+      scopedRecords({ ...messageMatch, ...match }, scope, agentIds);
+    const transactions = (match: Record<string, unknown>) =>
+      scopedRecords({ ...tenant, ...match }, scope, agentIds);
 
+    /** Each question is its own pipeline rather than one `$facet`, which DocumentDB lacks;
+     *  they run together, so the wait is the slowest of them. */
+    const [
+      conversationBuckets,
+      endpointRows,
+      agentRows,
+      messageBuckets,
+      heatmapCells,
+      responseModels,
+      people,
+      spendRows,
+      newUsers,
+      churnedRows,
+      replyRows,
+      replyModelRows,
+      commentRows,
+      agentVersions,
+    ] = await Promise.all([
+      Conversation.aggregate<ConversationBucket>([
+        ...conversations(both),
+        {
+          $group: { _id: { date: bucketKey, current: isCurrent }, conversations: { $sum: 1 } },
+        },
+      ]),
+      scope === 'all'
+        ? Conversation.aggregate<EndpointCount>([
+            ...conversations(current),
+            { $group: { _id: '$endpoint', conversations: { $sum: 1 } } },
+            { $sort: { conversations: -1, _id: 1 } },
+          ])
+        : Promise.resolve([] as EndpointCount[]),
+      Conversation.aggregate<AgentCount>([
+        ...conversations(current),
+        { $match: { insightsAgentId: { $nin: [null, ''] } } },
+        {
+          $group: {
+            _id: '$insightsAgentId',
+            conversations: { $sum: 1 },
+            users: { $addToSet: '$user' },
+          },
+        },
+        { $project: { conversations: 1, users: { $size: '$users' } } },
+        { $sort: { conversations: -1, _id: 1 } },
+        { $limit: limit },
+      ]),
+      Message.aggregate<MessageBucket>([
+        ...messages({ createdAt: both }),
+        {
+          $addFields: {
+            insightsOutcome: responseOutcome,
+            insightsRating: responseRating,
+            insightsTag: { $ifNull: ['$feedback.tag.key', '$feedback.tag'] },
+          },
+        },
+        {
+          $group: {
+            _id: { date: bucketKey, current: isCurrent, user: '$user' },
+            messages: { $sum: 1 },
+            totalTokens: { $sum: tokenCount },
+            lastUsed: { $max: '$createdAt' },
+            ...replyCounts,
+          },
+        },
+        {
+          $group: {
+            _id: { date: '$_id.date', current: '$_id.current' },
+            users: { $sum: 1 },
+            messages: { $sum: '$messages' },
+            totalTokens: { $sum: '$totalTokens' },
+            lastUsed: { $max: '$lastUsed' },
+            ...Object.fromEntries(
+              Object.keys(replyCounts).map((field) => [field, { $sum: `$${field}` }]),
+            ),
+          },
+        },
+      ]),
+      Message.aggregate<HeatmapCell>([
+        ...messages({ createdAt: current, isCreatedByUser: true }),
+        {
+          $group: {
+            _id: { $dateToString: { format: '%w-%H', date: '$createdAt', timezone: timeZone } },
+            messages: { $sum: 1 },
+          },
+        },
+      ]),
+      Message.aggregate<ResponseModel>([
+        ...messages({ createdAt: current, isCreatedByUser: { $ne: true } }),
+        {
+          $group: {
+            _id: '$model',
+            messages: { $sum: 1 },
+            totalTokens: { $sum: tokenCount },
+          },
+        },
+        { $sort: { messages: -1, _id: 1 } },
+      ]),
+      /** One pass over people answers both who was active in each window and who led. */
+      Message.aggregate<PersonRow>([
+        ...messages({ createdAt: both }),
+        {
+          $group: {
+            _id: '$user',
+            current: { $max: { $cond: [isCurrent, 1, 0] } },
+            previous: { $max: { $cond: [isCurrent, 0, 1] } },
+            messages: { $sum: { $cond: [isCurrent, 1, 0] } },
+            conversations: { $addToSet: { $cond: [isCurrent, '$conversationId', null] } },
+          },
+        },
+      ]),
+      Transaction.aggregate<SpendRow>([
+        ...transactions({ tokenType: { $in: ['prompt', 'completion'] }, createdAt: both }),
+        {
+          $group: {
+            _id: { model: '$model', current: isCurrent, date: bucketKey },
+            promptTokens: {
+              $sum: {
+                $cond: [
+                  { $eq: ['$tokenType', 'prompt'] },
+                  { $abs: { $ifNull: ['$rawAmount', 0] } },
+                  0,
+                ],
+              },
+            },
+            completionTokens: {
+              $sum: {
+                $cond: [
+                  { $eq: ['$tokenType', 'completion'] },
+                  { $abs: { $ifNull: ['$rawAmount', 0] } },
+                  0,
+                ],
+              },
+            },
+            cost: { $sum: { $abs: { $ifNull: ['$tokenValue', 0] } } },
+            calls: sumWhen({ $eq: ['$tokenType', 'completion'] }),
+          },
+        },
+      ]),
+      scope === 'all'
+        ? Promise.all([
+            User.countDocuments({ ...tenant, createdAt: current }),
+            User.countDocuments({ ...tenant, createdAt: { $gte: previousFrom, $lt: from } }),
+          ])
+        : Promise.resolve(null),
+      details
+        ? Message.aggregate<ChurnedUserActivity>([
+            ...messages({
+              isCreatedByUser: true,
+              createdAt: { $gte: churnedActivityFrom, $lte: to },
+            }),
+            { $group: { _id: '$user', lastSeen: { $max: '$createdAt' } } },
+            { $match: { lastSeen: { $gte: churnedActivityFrom, $lte: churnedCutoff } } },
+            { $sort: { lastSeen: -1, _id: 1 } },
+            { $limit: limit },
+          ])
+        : Promise.resolve([] as ChurnedUserActivity[]),
+      scope === 'agents'
+        ? Message.aggregate<Reply>([
+            ...messages({ createdAt: current, isCreatedByUser: false }),
+            {
+              $project: {
+                _id: 0,
+                conversationId: 1,
+                user: 1,
+                messageId: 1,
+                model: 1,
+                outcome: responseOutcome,
+                rating: responseRating,
+              },
+            },
+            { $match: { outcome: { $ne: null } } },
+          ])
+        : Promise.resolve([] as Reply[]),
+      scope === 'agents'
+        ? Transaction.aggregate<ReplyModel>([
+            ...transactions({
+              tokenType: 'completion',
+              context: { $in: replyUsageContexts },
+              messageId: { $exists: true, $nin: [null, ''] },
+              createdAt: {
+                $gte: new Date(from.getTime() - replyUsageWindowMs),
+                $lte: new Date(to.getTime() + replyUsageWindowMs),
+              },
+            }),
+            { $sort: { createdAt: 1, _id: 1 } },
+            {
+              $group: {
+                _id: {
+                  conversationId: '$conversationId',
+                  user: { $convert: { input: '$user', to: 'string', onError: null, onNull: null } },
+                  messageId: '$messageId',
+                },
+                model: { $last: '$model' },
+              },
+            },
+          ])
+        : Promise.resolve([] as ReplyModel[]),
+      Message.aggregate<CommentRow>([
+        ...messages({
+          createdAt: current,
+          isCreatedByUser: false,
+          'feedback.text': { $regex: /\S/ },
+        }),
+        { $sort: { createdAt: -1, _id: -1 } },
+        {
+          $lookup: {
+            from: 'conversations',
+            localField: 'conversationId',
+            foreignField: 'conversationId',
+            as: 'chats',
+          },
+        },
+        {
+          $addFields: {
+            insightsLive: {
+              $in: [
+                '$user',
+                {
+                  $map: {
+                    input: {
+                      $filter: {
+                        input: '$chats',
+                        cond: {
+                          $and: [
+                            { $ne: ['$$this.isTemporary', true] },
+                            {
+                              $eq: [
+                                { $ifNull: ['$$this.tenantId', null] },
+                                { $ifNull: ['$tenantId', null] },
+                              ],
+                            },
+                          ],
+                        },
+                      },
+                    },
+                    in: '$$this.user',
+                  },
+                },
+              ],
+            },
+          },
+        },
+        { $match: { insightsLive: true } },
+        { $limit: options.commentLimit ?? INSIGHTS_COMMENT_LIMIT },
+        {
+          $project: {
+            _id: 0,
+            agentId: { $ifNull: ['$insightsAgentId', ''] },
+            date: '$createdAt',
+            rating: '$feedback.rating',
+            tag: { $ifNull: ['$feedback.tag.key', '$feedback.tag'] },
+            text: '$feedback.text',
+          },
+        },
+      ]),
+      scope === 'agents' && agentIds.length === 1
+        ? getSavedVersions(mongoose, agentIds[0], options.tenantId)
+        : Promise.resolve(null),
+    ]);
+
+    const userRows: UserActivity[] = details
+      ? people
+          .filter((row) => row.current === 1)
+          .map((row) => ({
+            _id: row._id,
+            messages: row.messages,
+            conversations: row.conversations.filter((id) => id != null).length,
+          }))
+          .sort((a, b) => b.messages - a.messages || a._id.localeCompare(b._id))
+          .slice(0, limit)
+      : [];
+    const churnedIds = churnedRows.map(({ _id }) => _id);
+    const churnConverting =
+      scope === 'agents' && churnedIds.length > 0
+        ? await clearExcludedRecords(mongoose, tenant, {
+            Message: { ...reported, user: { $in: churnedIds }, createdAt: { $lte: to } },
+          })
+        : [];
+    const [churnedSummaries, users] = await Promise.all([
+      churnedIds.length === 0
+        ? Promise.resolve([] as ChurnedUserSummary[])
+        : Message.aggregate<ChurnedUserSummary>([
+            ...messages({
+              isCreatedByUser: true,
+              user: { $in: churnedIds },
+              createdAt: { $lte: to },
+            }),
+            {
+              $group: {
+                _id: { user: '$user', conversationId: '$conversationId' },
+                messages: { $sum: 1 },
+                firstSeen: { $min: '$createdAt' },
+              },
+            },
+            {
+              $group: {
+                _id: '$_id.user',
+                conversations: { $sum: 1 },
+                messages: { $sum: '$messages' },
+                firstSeen: { $min: '$firstSeen' },
+              },
+            },
+          ]),
+      findUsers(User, tenant, [...userRows.map(({ _id }) => _id), ...churnedIds]),
+    ]);
+
+    const timeline = emptyTimeline(from, to, bucket, timeZone);
+    const previousLine = emptyTimeline(
+      previousFrom,
+      new Date(from.getTime() - 1),
+      bucket,
+      timeZone,
+    );
+    /** A key the empty line lacks (a DST hour) is still counted in its window's totals. */
+    const into = ({ date: key, current: inCurrent }: BucketRow['_id']) => {
+      const line = inCurrent ? timeline : previousLine;
+      const existing = line.get(key);
+      if (existing) {
+        return existing;
+      }
+      const created = emptyPoint(key);
+      line.set(key, created);
+      return created;
+    };
+    const tallies = new Map(
+      [true, false].map((window) => [
+        window,
+        { lastUsed: null as Date | null, categories: FEEDBACK_TAGS.map(() => 0) },
+      ]),
+    );
+    for (const row of conversationBuckets) {
+      into(row._id).conversations = row.conversations;
+    }
+    for (const row of messageBuckets) {
+      const point = into(row._id);
+      for (const field of pointCounts) {
+        point[field] = row[field];
+      }
+      const tally = tallies.get(row._id.current);
+      if (!tally) {
+        continue;
+      }
+      if (tally.lastUsed == null || row.lastUsed > tally.lastUsed) {
+        tally.lastUsed = row.lastUsed;
+      }
+      FEEDBACK_TAGS.forEach(({ key }, index) => {
+        tally.categories[index] += row[`feedback_${key}`] ?? 0;
+      });
+    }
+    for (const row of spendRows) {
+      const point = into(row._id);
+      point.cost = (point.cost ?? 0) + row.cost / creditsPerDollar;
+    }
+    const ordered = (line: Map<string, TInsightsPoint>) =>
+      [...line.values()].sort((a, b) => a.date.localeCompare(b.date));
+    const points = ordered(timeline);
+    const previousPoints = ordered(previousLine);
+    const total = (line: TInsightsPoint[], key: PointCount) =>
+      line.reduce((sum, row) => sum + row[key], 0);
+
+    const spend = (wanted: boolean) => {
+      const rows = spendRows.filter(({ _id }) => _id.current === wanted);
+      return rows.length > 0
+        ? rows.reduce((total, row) => total + row.cost, 0) / creditsPerDollar
+        : null;
+    };
+    const summarize = (line: TInsightsPoint[], wanted: boolean): TInsightsSummary => {
+      const tally = tallies.get(wanted);
+      return {
+        totalUsers: people.reduce((total, row) => total + (wanted ? row.current : row.previous), 0),
+        totalConversations: total(line, 'conversations'),
+        totalMessages: total(line, 'messages'),
+        totalTokens: total(line, 'totalTokens'),
+        totalResponses: total(line, 'responses'),
+        completedResponses: total(line, 'completedResponses'),
+        failedResponses: total(line, 'failedResponses'),
+        interruptedResponses: total(line, 'interruptedResponses'),
+        totalCost: spend(wanted),
+        newUsers: newUsers?.[wanted ? 0 : 1] ?? null,
+        lastUsed: tally?.lastUsed?.toISOString() ?? null,
+        feedback: {
+          thumbsUp: total(line, 'thumbsUp'),
+          thumbsDown: total(line, 'thumbsDown'),
+          categories: FEEDBACK_TAGS.map(({ key }, index) => ({
+            key,
+            count: tally?.categories[index] ?? 0,
+          })),
+        },
+      };
+    };
+
+    const agentNames = new Map((options.agents ?? []).map((agent) => [agent.id, agent.name]));
+    const listed = new Map<string, TInsightsModel>();
+    const modelRow = (model: string) => {
+      const existing = listed.get(model);
+      if (existing) {
+        return existing;
+      }
+      const created: TInsightsModel = {
+        model,
+        messages: 0,
+        promptTokens: 0,
+        completionTokens: 0,
+        totalTokens: 0,
+        cost: null,
+      };
+      listed.set(model, created);
+      return created;
+    };
+    const spent = spendRows.filter(({ _id }) => _id.current);
+    /** Recorded spend names the model that ran; without transactions, fall back to the
+     *  responses, whose model is the agent id for agent conversations. */
+    for (const row of spent) {
+      const target = modelRow(row._id.model ?? '');
+      target.messages += row.calls;
+      target.promptTokens += row.promptTokens;
+      target.completionTokens += row.completionTokens;
+      target.totalTokens += row.promptTokens + row.completionTokens;
+      target.cost = (target.cost ?? 0) + row.cost / creditsPerDollar;
+    }
+    if (spent.length === 0) {
+      for (const row of responseModels) {
+        Object.assign(modelRow(row._id ?? ''), {
+          messages: row.messages,
+          completionTokens: row.totalTokens,
+          totalTokens: row.totalTokens,
+        });
+      }
+    }
+    const replyKey = ({ conversationId, user, messageId }: ReplyIdentity) =>
+      JSON.stringify([conversationId, user, messageId]);
+    const replyModels = new Map(replyModelRows.map((row) => [replyKey(row._id), row.model]));
+    for (const reply of replyRows) {
+      const target = modelRow(
+        modelName(spent.length > 0 ? replyModels.get(replyKey(reply)) : reply.model),
+      );
+      const replies = target.replies ?? emptyReplies();
+      target.replies = replies;
+      replies.responses += 1;
+      if (reply.outcome === 'completed') replies.completedResponses += 1;
+      if (reply.outcome === 'failed') replies.failedResponses += 1;
+      if (reply.outcome === 'interrupted') replies.interruptedResponses += 1;
+      if (reply.rating === 'thumbsUp') replies.thumbsUp += 1;
+      if (reply.rating === 'thumbsDown') replies.thumbsDown += 1;
+    }
+    const modelRows = [...listed.values()]
+      .sort(
+        (a, b) =>
+          (b.cost ?? 0) - (a.cost ?? 0) ||
+          b.promptTokens - a.promptTokens ||
+          b.messages - a.messages ||
+          (b.replies?.responses ?? 0) - (a.replies?.responses ?? 0) ||
+          a.model.localeCompare(b.model),
+      )
+      .slice(0, limit)
+      .map(
+        (row): TInsightsModel => ({
+          ...row,
+          model: spent.length > 0 ? row.model : (agentNames.get(row.model) ?? row.model),
+          ...(scope === 'agents' && { replies: row.replies ?? emptyReplies() }),
+        }),
+      );
+
+    const heatmap = Array.from({ length: 7 }, () => Array<number>(24).fill(0));
+    for (const cell of heatmapCells) {
+      const [day, hour] = cell._id.split('-').map(Number);
+      if (day >= 1 && day <= 7 && hour >= 0 && hour < 24) {
+        heatmap[day - 1][hour] = cell.messages;
+      }
+    }
+
+    const toUser = (row: UserActivity) => ({
+      userId: row._id,
+      name: userName(users.get(row._id)),
+      email: users.get(row._id)?.email ?? '',
+      conversations: row.conversations,
+      messages: row.messages,
+    });
+    const churnedById = new Map(churnedSummaries.map((row) => [row._id, row]));
+    const summary = summarize(points, true);
+
+    return {
+      converting: [...converting, ...churnConverting],
+      result: {
+        scope,
+        agents: options.agents ?? [],
+        range: { from: from.toISOString(), to: to.toISOString(), bucket },
+        details,
+        summary,
+        previous: summarize(previousPoints, false),
+        timeline: points,
+        previousTimeline: previousPoints,
+        models: modelRows,
+        endpoints: endpointRows.map((row) => ({
+          endpoint: row._id ?? '',
+          conversations: row.conversations,
+        })),
+        topAgents: agentRows.map((row) => ({
+          id: row._id,
+          name: agentNames.get(row._id) ?? row._id,
+          conversations: row.conversations,
+          users: row.users,
+        })),
+        heatmap,
+        quality: {
+          responses: summary.totalResponses,
+          errors: summary.failedResponses,
+          positive: summary.feedback.thumbsUp,
+          negative: summary.feedback.thumbsDown,
+        },
+        comments: commentRows.map((row) => ({
+          agentId: row.agentId,
+          agentName: row.agentId ? (agentNames.get(row.agentId) ?? row.agentId) : '',
+          date: row.date.toISOString(),
+          rating: row.rating,
+          tag: row.tag ?? null,
+          text: row.text,
+        })),
+        ...(agentVersions != null && { agentVersions }),
+        topUsers: userRows.map(toUser),
+        churnedUsers: churnedRows.map((row): TInsightsChurnedUser => {
+          const summaryRow = churnedById.get(row._id);
+          return {
+            ...toUser({
+              _id: row._id,
+              messages: summaryRow?.messages ?? 0,
+              conversations: summaryRow?.conversations ?? 0,
+            }),
+            firstSeen: summaryRow?.firstSeen.toISOString() ?? row.lastSeen.toISOString(),
+            lastSeen: row.lastSeen.toISOString(),
+          };
+        }),
+      },
+    };
+  }
+
+  async function getInsights(options: InsightsOptions = {}): Promise<TInsightsResponse> {
+    const { result, converting } = await buildInsights(options);
+    if (converting.length === 0) {
+      return result;
+    }
+    const committed = await models().Conversation.exists({
+      ...tenantMatch(options.tenantId),
+      isTemporary: true,
+      $or: converting,
+    });
+    return committed ? (await buildInsights(options)).result : result;
+  }
+
+  async function getInsightsConversations(
+    options: InsightsConversationsOptions = {},
+  ): Promise<TInsightsConversationsResponse> {
+    const { Conversation, Message, User } = models();
+    const { scope, agentIds } = resolveScope(options);
+    const page = Math.max(1, Math.floor(options.page ?? 1));
+    const pageSize = Math.min(50, Math.max(5, Math.floor(options.pageSize ?? 10)));
+    const { from, to } = resolveRange(options);
+    const tenant = tenantMatch(options.tenantId);
+    const conversationPipeline = scopedConversations(
+      await written(
+        {
+          ...tenant,
+          isTemporary: { $ne: true },
+          subagentThread: { $exists: false },
+          user: { $nin: [null, ''] },
+          createdAt: { $gte: from, $lte: to },
+        },
+        scope,
+        agentIds,
+        options.tenantId,
+      ),
+      scope,
+      agentIds,
+    );
     const requestedSearch = options.search?.trim().slice(0, INSIGHTS_SEARCH_MAX_LENGTH) ?? '';
-    const search =
-      showDetails && requestedSearch.length >= INSIGHTS_SEARCH_MIN_LENGTH ? requestedSearch : '';
+    const search = requestedSearch.length >= INSIGHTS_SEARCH_MIN_LENGTH ? requestedSearch : '';
     const searchRegex = search ? new RegExp(escapeRegex(search), 'i') : undefined;
-    const searchedConversationPipeline: PipelineStage[] = searchRegex
+    const pipeline: PipelineStage[] = searchRegex
       ? [
           ...conversationPipeline,
           {
@@ -530,451 +1296,69 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
         ]
       : conversationPipeline;
 
-    const [
-      conversationDays,
-      latestRows,
-      searchedConversationCount,
-      messageDays,
-      userCount,
-      dailyUsers,
-      topMessageUsers,
-      churnedUserRows,
-      spendRows,
-      replyModelRows,
-      replyRows,
-      commentRows,
-      agentVersions,
-    ] = await Promise.all([
-      Conversation.aggregate<ConversationDay>([
-        ...conversationPipeline,
-        {
-          $group: {
-            _id: createdDay,
-            conversations: { $sum: 1 },
-          },
-        },
-        { $project: { _id: 0, date: '$_id', conversations: 1 } },
-        { $sort: { date: 1 } },
-      ]),
-      showDetails
-        ? Conversation.aggregate<RecentConversation>([
-            ...searchedConversationPipeline,
-            { $sort: { createdAt: -1, _id: -1 } },
-            { $skip: (page - 1) * pageSize },
-            { $limit: pageSize },
-            {
-              $project: {
-                _id: 0,
-                conversationId: 1,
-                agentId: '$insightsAgentId',
-                date: '$createdAt',
-                userId: '$user',
-              },
-            },
-          ])
-        : Promise.resolve([] as RecentConversation[]),
-      searchRegex
-        ? Conversation.aggregate<CountResult>([
-            ...searchedConversationPipeline,
-            { $count: 'total' },
-          ])
-        : Promise.resolve([] as CountResult[]),
-      Message.aggregate<MessageDay>([
-        ...messagePipeline,
-        {
-          $addFields: {
-            insightsFeedbackRating: responseRating,
-            insightsFeedbackTag: { $ifNull: ['$feedback.tag.key', '$feedback.tag'] },
-            insightsOutcome: responseOutcome,
-          },
-        },
-        {
-          $group: {
-            _id: createdDay,
-            messages: { $sum: 1 },
-            totalTokens: { $sum: { $ifNull: ['$tokenCount', 0] } },
-            responses: { $sum: { $cond: [{ $ne: ['$insightsOutcome', null] }, 1, 0] } },
-            completedResponses: outcomeCount('completed'),
-            failedResponses: outcomeCount('failed'),
-            interruptedResponses: outcomeCount('interrupted'),
-            lastUsed: { $max: '$createdAt' },
-            feedbackThumbsUp: ratingCount('thumbsUp'),
-            feedbackThumbsDown: ratingCount('thumbsDown'),
-            ...Object.fromEntries(
-              FEEDBACK_TAGS.map(({ key, direction }) => [
-                `feedback_${key}`,
-                {
-                  $sum: {
-                    $cond: [
-                      {
-                        $and: [
-                          { $eq: ['$insightsFeedbackRating', direction] },
-                          { $eq: ['$insightsFeedbackTag', key] },
-                        ],
-                      },
-                      1,
-                      0,
-                    ],
-                  },
-                },
-              ]),
-            ),
-          },
-        },
-        {
-          $project: {
-            _id: 0,
-            date: '$_id',
-            messages: 1,
-            totalTokens: 1,
-            responses: 1,
-            completedResponses: 1,
-            failedResponses: 1,
-            interruptedResponses: 1,
-            lastUsed: 1,
-            feedback: {
-              thumbsUp: '$feedbackThumbsUp',
-              thumbsDown: '$feedbackThumbsDown',
-              categories: FEEDBACK_TAGS.map(({ key }) => ({ key, count: `$feedback_${key}` })),
-            },
-          },
-        },
-        { $sort: { date: 1 } },
-      ]),
-      Message.aggregate<CountResult>([
-        ...messagePipeline,
-        { $group: { _id: '$user' } },
-        { $count: 'total' },
-      ]),
-      Message.aggregate<DailyUsers>([
-        ...messagePipeline,
-        {
-          $group: {
-            _id: {
-              date: createdDay,
-              user: '$user',
-            },
-          },
-        },
-        { $group: { _id: '$_id.date', users: { $sum: 1 } } },
-        { $project: { _id: 0, date: '$_id', users: 1 } },
-        { $sort: { date: 1 } },
-      ]),
-      showDetails
-        ? Message.aggregate<MessageSummary>([
-            ...messagePipeline,
-            { $group: { _id: '$user', messages: { $sum: 1 } } },
-            { $sort: { messages: -1, _id: 1 } },
-            { $limit: 8 },
-          ])
-        : Promise.resolve([] as MessageSummary[]),
-      showDetails
-        ? Message.aggregate<ChurnedUserActivity>([
-            ...messageScope(
-              {
-                ...tenant,
-                isTemporary: { $ne: true },
-                isCreatedByUser: true,
-                user: { $nin: [null, ''] },
-                createdAt: { $gte: churnedActivityFrom, $lte: to },
-              },
-              agentIds,
-            ),
-            { $group: { _id: '$user', lastSeen: { $max: '$createdAt' } } },
-            { $match: { lastSeen: { $gte: churnedActivityFrom, $lte: churnedCutoff } } },
-            { $sort: { lastSeen: -1, _id: 1 } },
-            { $limit: churnedUserLimit },
-          ])
-        : Promise.resolve([] as ChurnedUserActivity[]),
-      Transaction.aggregate<ModelSpend>([
-        ...transactionScope(agentIds, options.tenantId, { $gte: from, $lte: to }),
-        {
-          $group: {
-            _id: {
-              date: createdDay,
-              model: { $ifNull: ['$model', null] },
-            },
-            credits: { $sum: { $multiply: ['$tokenValue', -1] } },
-            usageTokens: { $sum: { $abs: { $ifNull: ['$rawAmount', 0] } } },
-          },
-        },
-        {
-          $project: {
-            _id: 0,
-            date: '$_id.date',
-            model: '$_id.model',
-            credits: 1,
-            usageTokens: 1,
-          },
-        },
-        { $sort: { date: 1, model: 1 } },
-      ]),
-      Transaction.aggregate<ReplyModel>([
-        ...transactionScope(
-          agentIds,
-          options.tenantId,
-          {
-            $gte: new Date(from.getTime() - replyUsageWindowMs),
-            $lte: new Date(to.getTime() + replyUsageWindowMs),
-          },
-          {
-            tokenType: 'completion',
-            context: { $in: replyUsageContexts },
-            messageId: { $exists: true, $nin: [null, ''] },
-          },
-        ),
-        { $sort: { createdAt: 1, _id: 1 } },
-        {
-          $group: {
-            _id: {
-              conversationId: '$conversationId',
-              user: { $convert: { input: '$user', to: 'string', onError: null, onNull: null } },
-              messageId: '$messageId',
-            },
-            model: { $last: '$model' },
-          },
-        },
-      ]),
-      Message.aggregate<ReplyOutcome>([
-        ...messagePipeline,
+    /** The page and its count are separate pipelines rather than one `$facet`, which
+     *  DocumentDB lacks. */
+    const [rows, counted] = await Promise.all([
+      Conversation.aggregate<RecentConversation>([
+        ...pipeline,
+        { $sort: { createdAt: -1, _id: -1 } },
+        { $skip: (page - 1) * pageSize },
+        { $limit: pageSize },
         {
           $project: {
             _id: 0,
             conversationId: 1,
-            user: 1,
-            messageId: 1,
-            outcome: responseOutcome,
-            rating: responseRating,
-          },
-        },
-        { $match: { outcome: { $ne: null } } },
-      ]),
-      Message.aggregate<CommentRow>([
-        ...messageScope(
-          { ...messageMatch, isCreatedByUser: false, 'feedback.text': { $regex: /\S/ } },
-          agentIds,
-        ),
-        { $sort: { createdAt: -1, _id: -1 } },
-        {
-          $lookup: {
-            from: 'conversations',
-            localField: 'conversationId',
-            foreignField: 'conversationId',
-            as: 'chats',
-          },
-        },
-        {
-          $addFields: {
-            insightsLive: {
-              $in: [
-                '$user',
-                {
-                  $map: {
-                    input: {
-                      $filter: { input: '$chats', cond: { $ne: ['$$this.isTemporary', true] } },
-                    },
-                    in: '$$this.user',
-                  },
-                },
-              ],
-            },
-          },
-        },
-        { $match: { insightsLive: true } },
-        { $limit: options.commentLimit ?? INSIGHTS_COMMENT_LIMIT },
-        {
-          $project: {
-            _id: 0,
+            title: 1,
             agentId: '$insightsAgentId',
+            endpoint: 1,
+            model: 1,
             date: '$createdAt',
-            rating: '$feedback.rating',
-            tag: { $ifNull: ['$feedback.tag.key', '$feedback.tag'] },
-            text: '$feedback.text',
+            userId: '$user',
           },
         },
       ]),
-      agentIds.length === 1
-        ? getSavedVersions(mongoose, agentIds[0], options.tenantId)
-        : Promise.resolve(undefined),
+      Conversation.aggregate<CountResult>([...pipeline, { $count: 'total' }]),
     ]);
-
-    const days = new Map<string, TInsightsDailyPoint>();
-    const firstDay = dateKey(from, timeZone);
-    const lastDay = dateKey(to, timeZone);
-    for (let key = firstDay; key <= lastDay; key = addCalendarDaysToKey(key, 1)) {
-      addDay(days, key);
-    }
-    for (const row of conversationDays) addDay(days, row.date).conversations = row.conversations;
-    const summary: TInsightsSummary = {
-      totalUsers: userCount[0]?.total ?? 0,
-      totalConversations: conversationDays.reduce((total, row) => total + row.conversations, 0),
-      totalMessages: 0,
-      totalTokens: 0,
-      totalResponses: 0,
-      completedResponses: 0,
-      failedResponses: 0,
-      interruptedResponses: 0,
-      lastUsed: null,
-      feedback: emptyFeedback(),
-      spendUSD: null,
-    };
-    let lastUsed: Date | null = null;
-    for (const row of messageDays) {
-      const day = addDay(days, row.date);
-      day.messages = row.messages;
-      day.totalTokens = row.totalTokens;
-      day.responses = row.responses;
-      day.completedResponses = row.completedResponses;
-      day.failedResponses = row.failedResponses;
-      day.interruptedResponses = row.interruptedResponses;
-      day.feedback = row.feedback;
-      summary.totalMessages += row.messages;
-      summary.totalTokens += row.totalTokens;
-      summary.totalResponses += row.responses;
-      summary.completedResponses += row.completedResponses;
-      summary.failedResponses += row.failedResponses;
-      summary.interruptedResponses += row.interruptedResponses;
-      summary.feedback.thumbsUp += row.feedback.thumbsUp;
-      summary.feedback.thumbsDown += row.feedback.thumbsDown;
-      for (const [index, category] of row.feedback.categories.entries()) {
-        summary.feedback.categories[index].count += category.count;
-      }
-      if (lastUsed == null || row.lastUsed > lastUsed) lastUsed = row.lastUsed;
-    }
-    summary.lastUsed = lastUsed?.toISOString() ?? null;
-    const creditsByDay = new Map<string, number>();
-    const models = new Map<string | null, TInsightsModel>();
-    const creditsByModel = new Map<string | null, number>();
-    const modelRow = (model: unknown) => {
-      const key = modelKey(model);
-      const current = models.get(key) ?? emptyModel(key);
-      models.set(key, current);
-      return current;
-    };
-    for (const row of spendRows) {
-      creditsByDay.set(row.date, (creditsByDay.get(row.date) ?? 0) + row.credits);
-      const model = modelRow(row.model);
-      model.usageTokens += row.usageTokens;
-      creditsByModel.set(model.model, (creditsByModel.get(model.model) ?? 0) + row.credits);
-    }
-    for (const [date, credits] of creditsByDay) {
-      const spendUSD = credits / CREDITS_PER_USD;
-      addDay(days, date).spendUSD = spendUSD;
-      summary.spendUSD = (summary.spendUSD ?? 0) + spendUSD;
-    }
-    for (const [key, credits] of creditsByModel) {
-      const model = models.get(key);
-      if (model) model.spendUSD = credits / CREDITS_PER_USD;
-    }
-    const replyKey = ({ conversationId, user, messageId }: ReplyIdentity) =>
-      JSON.stringify([conversationId, user, messageId]);
-    const replyModels = new Map(replyModelRows.map((row) => [replyKey(row._id), row.model]));
-    for (const reply of replyRows) {
-      const target = modelRow(replyModels.get(replyKey(reply)));
-      target.responses += 1;
-      if (reply.outcome === 'completed') target.completedResponses += 1;
-      if (reply.outcome === 'failed') target.failedResponses += 1;
-      if (reply.outcome === 'interrupted') target.interruptedResponses += 1;
-      if (reply.rating === 'thumbsUp') target.thumbsUp += 1;
-      if (reply.rating === 'thumbsDown') target.thumbsDown += 1;
-    }
-    for (const row of dailyUsers) addDay(days, row.date).users = row.users;
-    const agentNames = new Map((options.agents ?? []).map((agent) => [agent.id, agent.name]));
-    const aggregate: TInsightsAggregateResponse = {
-      agents: options.agents ?? [],
-      summary,
-      daily: [...days.values()].sort((left, right) => left.date.localeCompare(right.date)),
-      ...(agentVersions !== undefined && { agentVersions }),
-      models: [...models.values()].sort(
-        (left, right) =>
-          Number(left.model == null) - Number(right.model == null) ||
-          right.responses - left.responses ||
-          (right.spendUSD ?? 0) - (left.spendUSD ?? 0) ||
-          (left.model ?? '').localeCompare(right.model ?? ''),
-      ),
-      comments: commentRows.map(
-        ({ agentId, date, rating, tag, text }): TInsightsComment => ({
-          agentId,
-          agentName: agentNames.get(agentId) ?? agentId,
-          date: date.toISOString(),
-          rating,
-          tag: tag ?? null,
-          text,
-        }),
-      ),
-    };
-    if (!showDetails) {
-      return { result: aggregate, converting };
-    }
-
-    const latestConversationOwners = latestRows
+    const total = counted[0]?.total ?? 0;
+    const owners = rows
       .filter(
         (row): row is RecentConversation & { userId: string } =>
           isNonEmptyString(row.conversationId) && isNonEmptyString(row.userId),
       )
       .map(({ conversationId, userId }) => ({ conversationId, userId }));
-    const latestConversationIds = [
-      ...new Set(latestConversationOwners.map(({ conversationId }) => conversationId)),
-    ];
-    const latestConversationMatches = latestConversationOwners.map(conversationOwnerMatch);
-    const topUserIds = topMessageUsers.map(({ _id }) => _id);
-    const churnedUserIds = churnedUserRows.map(({ _id }) => _id);
-    const churnConverting =
-      churnedUserIds.length === 0
-        ? []
-        : await clearExcludedRecords(mongoose, tenant, {
-            Message: {
-              ...tenant,
-              user: { $in: churnedUserIds },
-              insightsAgentId: { $in: agentIds },
-              createdAt: { $lte: to },
-            },
-          });
-    const userIds = new Set<string>([
-      ...topUserIds,
-      ...churnedUserIds,
-      ...latestRows.map(({ userId }) => userId).filter(isNonEmptyString),
-    ]);
+    const conversationIds = [...new Set(owners.map(({ conversationId }) => conversationId))];
+    const ownerMatches = owners.map(conversationOwnerMatch);
+    const messageMatch = {
+      ...tenant,
+      isTemporary: { $ne: true },
+      user: { $nin: [null, ''] },
+      conversationId: { $in: conversationIds },
+      $or: ownerMatches,
+    };
 
-    const [
-      latestMessageSummaries,
-      firstMessages,
-      topConversationCounts,
-      churnedUserSummaries,
-      userRows,
-    ] = await Promise.all([
-      latestConversationMatches.length === 0
+    const [summaries, firstMessages, users] = await Promise.all([
+      owners.length === 0
         ? Promise.resolve([] as ConversationMessageSummary[])
         : Message.aggregate<ConversationMessageSummary>([
-            ...messageScope(
-              {
-                ...messageMatch,
-                conversationId: { $in: latestConversationIds },
-                $or: latestConversationMatches,
-              },
+            /** The counts cover the window; the first prompt below may predate it, as in an
+             *  imported conversation. */
+            ...scopedRecords(
+              { ...messageMatch, createdAt: { $gte: from, $lte: to } },
+              scope,
               agentIds,
             ),
             {
               $group: {
                 _id: { conversationId: '$conversationId', userId: '$user' },
                 messages: { $sum: 1 },
-                totalTokens: { $sum: { $ifNull: ['$tokenCount', 0] } },
+                totalTokens: { $sum: tokenCount },
               },
             },
           ]),
-      latestConversationMatches.length === 0
+      owners.length === 0
         ? Promise.resolve([] as FirstMessage[])
         : Message.aggregate<FirstMessage>([
-            ...messageScope(
-              {
-                ...tenant,
-                isTemporary: { $ne: true },
-                isCreatedByUser: true,
-                conversationId: { $in: latestConversationIds },
-                $or: latestConversationMatches,
-              },
-              agentIds,
-            ),
+            ...scopedRecords({ ...messageMatch, isCreatedByUser: true }, scope, agentIds),
             { $sort: { createdAt: 1, _id: 1 } },
             {
               $group: {
@@ -983,120 +1367,50 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
               },
             },
           ]),
-      topUserIds.length === 0
-        ? Promise.resolve([] as UserConversationCount[])
-        : Message.aggregate<UserConversationCount>([
-            ...messageScope({ ...messageMatch, user: { $in: topUserIds } }, agentIds),
-            { $group: { _id: { user: '$user', conversationId: '$conversationId' } } },
-            { $group: { _id: '$_id.user', conversations: { $sum: 1 } } },
-          ]),
-      churnedUserIds.length === 0
-        ? Promise.resolve([] as ChurnedUserSummary[])
-        : Message.aggregate<ChurnedUserSummary>([
-            ...messageScope(
-              {
-                ...tenant,
-                isTemporary: { $ne: true },
-                isCreatedByUser: true,
-                user: { $in: churnedUserIds },
-                createdAt: { $lte: to },
-              },
-              agentIds,
-            ),
-            {
-              $group: {
-                _id: { user: '$user', conversationId: '$conversationId' },
-                messages: { $sum: 1 },
-                firstSeen: { $min: '$createdAt' },
-              },
-            },
-            {
-              $group: {
-                _id: '$_id.user',
-                conversations: { $sum: 1 },
-                messages: { $sum: '$messages' },
-                firstSeen: { $min: '$firstSeen' },
-              },
-            },
-          ]),
-      userIds.size === 0
-        ? Promise.resolve([] as UserSummary[])
-        : User.find({ ...tenant, _id: { $in: [...userIds] } })
-            .select('_id name username email')
-            .lean<UserSummary[]>(),
+      findUsers(
+        User,
+        tenant,
+        rows.map(({ userId }) => userId),
+      ),
     ]);
 
-    const users = new Map(userRows.map((user) => [user._id.toString(), user]));
-    const latestSummaries = new Map(
-      latestMessageSummaries.map((summary) => [conversationOwnerKey(summary._id), summary]),
+    const agentNames = new Map((options.agents ?? []).map((agent) => [agent.id, agent.name]));
+    const summaryByOwner = new Map(
+      summaries.map((summary) => [conversationOwnerKey(summary._id), summary]),
     );
-    const firstByConversation = new Map(
+    const firstByOwner = new Map(
       firstMessages.map((message) => [conversationOwnerKey(message._id), message.text]),
     );
-    const matchingConversations = searchRegex
-      ? (searchedConversationCount[0]?.total ?? 0)
-      : summary.totalConversations;
-    const topConversationCountsByUser = new Map(
-      topConversationCounts.map((summary) => [summary._id, summary.conversations]),
-    );
-    const churnedSummariesByUser = new Map(
-      churnedUserSummaries.map((summary) => [summary._id, summary]),
-    );
 
-    const detailed: InsightsResult = {
-      ...aggregate,
-      topUsers: topMessageUsers.map((row) =>
-        toUser(row._id, topConversationCountsByUser.get(row._id) ?? 0, users, row),
-      ),
-      churnedUsers: churnedUserRows.map((row): TInsightsChurnedUser => {
-        const user = users.get(row._id);
-        const summary = churnedSummariesByUser.get(row._id);
+    return {
+      conversations: rows.map((row): TInsightsConversation => {
+        const userId = isNonEmptyString(row.userId) ? row.userId : '';
+        const user = userId ? users.get(userId) : undefined;
+        const ownerKey = conversationOwnerKey({ conversationId: row.conversationId, userId });
+        const summary = summaryByOwner.get(ownerKey);
+        const agentId = row.agentId ?? '';
         return {
-          userId: row._id,
-          name: user?.name || user?.username || '',
+          conversationId: row.conversationId,
+          title: row.title ?? '',
+          agentId,
+          agentName: agentId ? (agentNames.get(agentId) ?? agentId) : '',
+          endpoint: row.endpoint ?? '',
+          model: row.model ?? '',
+          userId,
+          date: row.date.toISOString(),
+          name: userName(user),
           email: user?.email ?? '',
-          conversations: summary?.conversations ?? 0,
+          firstMessage: firstByOwner.get(ownerKey) ?? '',
           messages: summary?.messages ?? 0,
-          firstSeen: summary?.firstSeen.toISOString() ?? row.lastSeen.toISOString(),
-          lastSeen: row.lastSeen.toISOString(),
+          totalTokens: summary?.totalTokens ?? 0,
         };
       }),
-      latest: {
-        conversations: latestRows.map((row): TInsightsConversation => {
-          const userId = isNonEmptyString(row.userId) ? row.userId : '';
-          const user = userId ? users.get(userId) : undefined;
-          const ownerKey = conversationOwnerKey({ conversationId: row.conversationId, userId });
-          const summary = latestSummaries.get(ownerKey);
-          return {
-            ...row,
-            agentName: agentNames.get(row.agentId) ?? row.agentId,
-            userId,
-            date: row.date.toISOString(),
-            name: user?.name || user?.username || '',
-            email: user?.email ?? '',
-            firstMessage: firstByConversation.get(ownerKey) ?? '',
-            messages: summary?.messages ?? 0,
-            totalTokens: summary?.totalTokens ?? 0,
-          };
-        }),
-        page,
-        pageSize,
-        pages: Math.max(1, Math.ceil(matchingConversations / pageSize)),
-      },
+      page,
+      pageSize,
+      pages: Math.max(1, Math.ceil(total / pageSize)),
+      total,
     };
-    return { result: detailed, converting: [...converting, ...churnConverting] };
   }
 
-  async function getInsights(options: InsightsOptions = {}): Promise<InsightsResult> {
-    const { result, converting } = await buildInsights(options);
-    if (converting.length === 0) return result;
-    const committed = await (mongoose.models.Conversation as Model<IConversation>).exists({
-      ...tenantMatch(options.tenantId),
-      isTemporary: true,
-      $or: converting,
-    });
-    return committed ? (await buildInsights(options)).result : result;
-  }
-
-  return { getInsights };
+  return { getInsights, getInsightsConversations };
 }

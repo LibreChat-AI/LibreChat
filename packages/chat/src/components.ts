@@ -381,7 +381,6 @@ export { default as ThreadMessage } from './components/messages/thread/Message';
 export { default as MessageContent } from './components/messages/MessageContent';
 export { default as ContentRender } from './components/messages/ContentRender';
 export { default as MessageRender } from './components/messages/MessageRender';
-export { default as MessageParts } from './components/messages/MessageParts';
 export { default as Message } from './components/messages/Message';
 export { default as useMessageActions } from './components/messages/useMessageActions';
 export type { TMessageActions, MessageActions } from './components/messages/useMessageActions';
@@ -483,6 +482,8 @@ export type {
   ToolApprovalDecisionDraft,
 } from './components/approval/context';
 export { default as ToolApproval } from './components/approval/ToolApproval';
+export { default as ApprovalCard } from './components/approval/Card';
+export type { ApprovalCardProps } from './components/approval/Card';
 export { PendingToolApprovalButton, PendingToolApprovalPanel } from './components/approval/Review';
 export type {
   ApprovalRequestRenderProps,
@@ -537,3 +538,6 @@ export type { LiveActivity } from './components/parts/phase/activity';
 export { recordFold, useFoldParts, foldHolds } from './components/parts/fold';
 export { HeaderActionSlotContext } from './components/parts/slot';
 export { default as SearchVerticals } from './components/parts/verticals';
+
+export { default as ResourceCarousel } from './components/parts/ResourceCarousel';
+export type { ResourceCarouselProps } from './components/parts/ResourceCarousel';

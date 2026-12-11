@@ -9,6 +9,7 @@ const {
   isLangfuseFanoutEnabled,
   getBalanceConfig,
   getCloudFrontConfig,
+  getArchiveFileKeys,
   getAppConfigOptionsFromUser,
   resolveBuildInfo,
   resolveTitleTiming,
@@ -40,7 +41,6 @@ const {
   defaultSocialLogins,
   nameChangeEnabled,
   resolveMCPAppsPolicy,
-  resolveInsightsConfig,
 } = require('librechat-data-provider');
 const { logger, SystemCapabilities, configCapability } = require('@librechat/data-schemas');
 const { hasCapability, getHeldCapabilities } = require('~/server/middleware/roles/capabilities');
@@ -172,6 +172,7 @@ function buildPostLoginPayload(appConfig) {
     sharedLinksEnabled,
     publicSharedLinksEnabled,
     openidReuseTokens,
+    archiveFileKeys: getArchiveFileKeys(process.env),
     ragEnabled: isRagEnabled(process.env.RAG_API_URL),
     /** Read inline (not module-level) for per-request evaluation and test isolation */
     allowAccountDeletion:
@@ -352,10 +353,7 @@ router.get('/', async function (req, res) {
       langfuseFanoutEnabled,
       ...getLangfuseSettingsAccess(canManageLangfuse),
       langfusePromptManageAccess,
-      insightsEnabled: resolveInsightsConfig(
-        appConfig?.interfaceConfig?.insights,
-        isEnabled(process.env.ENABLE_INSIGHTS),
-      ).enabled,
+      insightsEnabled: isEnabled(process.env.ENABLE_INSIGHTS),
       /** Lets the client skip the pull request lookup entirely when the feature is off. */
       ...resolvePullRequestCapabilities(appConfig, process.env),
       /** Lets the client skip asking who may set agent events up when they are off. */

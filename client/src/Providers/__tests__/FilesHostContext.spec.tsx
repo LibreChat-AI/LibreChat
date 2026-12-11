@@ -32,7 +32,6 @@ jest.mock('@librechat/client', () => ({
 
 const scope = {
   agent_id: 'agent-1',
-  assistant_id: 'asst-1',
   tool_resource: EToolResources.file_search,
   index: 1,
 };
@@ -93,7 +92,6 @@ describe('appFilesHost.useDeleteFile', () => {
         },
       ],
       agent_id: 'agent-1',
-      assistant_id: 'asst-1',
       tool_resource: EToolResources.file_search,
     });
   });

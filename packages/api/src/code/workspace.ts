@@ -18,6 +18,7 @@ import type { CodeEnvironmentUserConfigSchema } from 'librechat-data-provider';
 import type { WorkspaceEditMatch, WorkspaceEditMatching } from './edits';
 import type { CodeBridgeFetch } from './bridge';
 import { executeDurableWorkspaceRequest, WorkspaceResponseTransportError } from './requests';
+import { canDispatchWorkspaceRequest } from '~/stream/internal/providerLease';
 import { CODE_API_RATE_LIMIT_WAIT_DEFAULT_MS } from './limits';
 import { WORKSPACE_EDIT_MATCH_STRATEGIES } from './edits';
 import { recordPayload } from '~/telemetry/memory';
@@ -400,7 +401,13 @@ export class WorkspaceToolHttpError extends Error {
   public readonly upstreamCode?: string;
 
   constructor(
-    public readonly reason: 'rejected' | 'invalid' | 'timeout' | 'failed' | 'insufficient_time',
+    public readonly reason:
+      | 'rejected'
+      | 'invalid'
+      | 'timeout'
+      | 'failed'
+      | 'insufficient_time'
+      | 'generation_lease_unavailable',
     public readonly upstreamStatus?: number,
     public readonly upstreamBody?: string,
     public readonly upstreamBodyTruncated = false,
@@ -422,6 +429,9 @@ export class WorkspaceToolHttpError extends Error {
     if (reason === 'insufficient_time') {
       message =
         'Workspace execution cannot fit within the remaining HTTP budget. The operation was not started.';
+    }
+    if (reason === 'generation_lease_unavailable') {
+      message = 'Workspace submission paused because generation ownership could not be verified.';
     }
     const notice =
       reason === 'rejected' ? workspaceNotice(upstreamStatus, parsed?.code) : undefined;
@@ -1377,6 +1387,12 @@ export function resolveAttachedWorkspaceReadFileLines(
     : CODE_ENVIRONMENT_READ_FILE_DEFAULT_LINES;
 }
 
+function assertWorkspaceDispatchLease(): void {
+  if (!canDispatchWorkspaceRequest()) {
+    throw new WorkspaceToolHttpError('generation_lease_unavailable');
+  }
+}
+
 export async function executeWorkspaceTool({
   baseURL,
   authHeaders,
@@ -1575,6 +1591,7 @@ export async function executeWorkspaceTool({
           rateLimitWaitedMs += waitMs;
           retryWaitMs += waitMs;
         },
+        beforeSubmit: assertWorkspaceDispatchLease,
         onRequest: (method) => {
           httpRequests++;
           if (method === 'POST') attempts++;
@@ -1655,6 +1672,7 @@ export async function executeWorkspaceTool({
       if (queueAllowanceMs < 1) {
         throw lastAdmissionRejection ?? new WorkspaceToolHttpError('insufficient_time');
       }
+      assertWorkspaceDispatchLease();
       attempts++;
       httpRequests++;
       const response = await fetchImpl(

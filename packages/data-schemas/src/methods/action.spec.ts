@@ -125,11 +125,11 @@ describe('action criteria', () => {
 });
 
 describe('action indexes', () => {
-  it.each(['agent_id', 'assistant_id'])('loads actions by %s through an index', async (field) => {
+  it('loads actions by agent_id through an index', async () => {
     await Action.syncIndexes();
-    await seed({ action_id: 'act-1', [field]: 'owner-1' });
+    await seed({ action_id: 'act-1', agent_id: 'owner-1' });
 
-    const plan = await Action.find({ [field]: 'owner-1' }).explain();
+    const plan = await Action.find({ agent_id: 'owner-1' }).explain();
 
     expect(JSON.stringify(plan)).toContain('"IXSCAN"');
   });

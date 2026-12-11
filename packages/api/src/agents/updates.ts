@@ -11,8 +11,14 @@ import {
   removeNullishValues,
   removeCodeExecutionCaller,
 } from 'librechat-data-provider';
+import type {
+  AppConfig,
+  IRole,
+  IUser,
+  SystemCapability,
+  AgentMCPGrant,
+} from '@librechat/data-schemas';
 import type { GraphEdge, PermissionBits, AgentInstructionsPrompt } from 'librechat-data-provider';
-import type { AppConfig, IRole, IUser, SystemCapability } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type {
   InstructionsPromptAccess,
@@ -138,6 +144,7 @@ type AgentUpdateInput = z.infer<typeof agentUpdateSchema>;
 /** The partial write built from the request; `$unset` and `mcpServerNames` are added here. */
 type AgentUpdateData = Partial<AgentUpdateInput> & {
   mcpServerNames?: string[];
+  mcpServerGrants?: AgentMCPGrant[];
   $unset?: Record<string, 1>;
   [key: string]: unknown;
 };
@@ -218,6 +225,7 @@ async function applyMCPToolAccess(
       updateData.tools = effectiveTools.filter((tool) => !isMCPTool(tool));
       /** Every MCP tool just went away, so nothing should stay indexed. */
       updateData.mcpServerNames = [];
+      updateData.mcpServerGrants = [];
     } else if (hasToolUpdate) {
       const existingMCPToolSet = new Set(existingMCPTools);
       const nextTools = (updateData.tools ?? []).filter(
@@ -232,6 +240,7 @@ async function applyMCPToolAccess(
       updateData.tools = nextTools;
       /** Retained strings alone cannot authorize a previously unindexed server. */
       updateData.mcpServerNames = existingAgent.mcpServerNames ?? [];
+      updateData.mcpServerGrants = existingAgent.mcpServerGrants ?? [];
     }
     return;
   }
@@ -248,6 +257,7 @@ async function applyMCPToolAccess(
   });
   /** Names resolved during authorization of the newly added tools. */
   const resolvedServerNames = new Set<string>();
+  const resolvedServerGrants = new Map<string, AgentMCPGrant>();
 
   if (newMCPTools.length > 0) {
     const [availableTools, configServers] = await Promise.all([
@@ -259,6 +269,7 @@ async function applyMCPToolAccess(
       availableTools,
       configServers,
       resolvedServerNames,
+      resolvedServerGrants,
     });
     const rejectedSet = new Set(newMCPTools.filter((tool) => !approvedNew.includes(tool)));
     if (rejectedSet.size > 0) {
@@ -284,6 +295,13 @@ async function applyMCPToolAccess(
     }
   }
   updateData.mcpServerNames = Array.from(resolvedServerNames);
+  const priorGrants = new Map(
+    (existingAgent.mcpServerGrants ?? []).map((grant) => [grant.name, grant]),
+  );
+  updateData.mcpServerGrants = Array.from(
+    resolvedServerNames,
+    (name) => resolvedServerGrants.get(name) ?? priorGrants.get(name),
+  ).filter((grant): grant is AgentMCPGrant => grant != null);
 }
 
 /**

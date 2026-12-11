@@ -2,14 +2,16 @@ import type { Request, RequestHandler, Response } from 'express';
 import type { ScheduleMethods } from '@librechat/data-schemas';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { ResumeSubscription, ResumeState } from '~/types/stream';
+import type { FixedPauseTarget, FixedStopTarget } from './reference';
 import type { ServerSentEvent } from '~/types/events';
-import type { FixedPauseTarget } from './reference';
 import type { ServerRequest } from '~/types/http';
 import { TERMINAL_PUBLICATION_RECONNECT_ERROR } from '~/stream/GenerationJobManager';
 import { FIXED_STOP_HEADER, isPrivateScheduleStream } from './private';
+import { bindProtectedTelemetry } from '~/protection/telemetry';
 import { createSseStreamTelemetry } from '~/telemetry/stream';
 import { createFixedPauseReferences } from './reference';
 import { startSseKeepalive } from '~/stream/keepalive';
+import { loadFixedStopTarget } from './occurrence';
 import { FIXED_APPROVAL_HEADER } from './resume';
 
 export const FIXED_STREAM_HEADER = 'x-librechat-fixed-stream-token' as const;
@@ -89,6 +91,10 @@ function projectSync(state: ResumeState | null, conversationId: string): object 
 
 export function createFixedStreamHandler(deps: {
   getKey: () => string | undefined;
+  reattach?: {
+    find: ScheduleMethods['findFixedScheduleOccurrence'];
+    canAccess: (target: FixedStopTarget) => Promise<boolean>;
+  };
   canAccess: (target: FixedPauseTarget) => Promise<boolean>;
   registry: Pick<ScheduleMethods, 'getFixedScheduleJob'>;
   jobs: Pick<GenerationJobManagerClass, 'getJobStore' | 'subscribeWithResume' | 'markSyncSent'>;
@@ -99,46 +105,81 @@ export function createFixedStreamHandler(deps: {
     res.set('Cache-Control', 'no-store');
     const request = req as ServerRequest;
     const reference = req.headers[FIXED_STREAM_HEADER];
-    const { conversationId } = req.params;
+    const { runId } = req.params;
     const user = request.user;
-    const key = deps.getKey();
+    const reattach = deps.reattach;
+    const key = reattach ? undefined : deps.getKey();
+    const schedules = request.config?.interfaceConfig?.schedules;
     if (
-      typeof reference !== 'string' ||
-      typeof conversationId !== 'string' ||
-      !conversationId ||
-      isPrivateScheduleStream(conversationId) ||
       !user?.id ||
-      !key
-    ) {
+      (reattach
+        ? typeof runId !== 'string' ||
+          typeof schedules !== 'object' ||
+          schedules?.use === false ||
+          schedules?.fixed !== true ||
+          schedules?.fixedDispatch !== true
+        : typeof reference !== 'string' || !key)
+    )
       return notFound(res);
-    }
 
     const abort = new AbortController();
     let subscription: ResumeSubscription | null = null;
     let active = false;
-    res.once('close', () => {
-      abort.abort();
-      subscription?.unsubscribe();
-    });
+    res.once(
+      'close',
+      bindProtectedTelemetry(() => {
+        abort.abort();
+        subscription?.unsubscribe();
+      }),
+    );
     try {
-      const scope = { userId: user.id, tenantId: user.tenantId, conversationId };
       const store = deps.jobs.getJobStore();
-      const refs = createFixedPauseReferences({ key, registry: deps.registry, store });
-      const resolved = await refs.resolve('stream', scope, reference);
+      const owner = { userId: user.id, tenantId: user.tenantId };
+      const resolve = async () => {
+        if (reattach && typeof runId === 'string') {
+          const ref = await reattach.find(runId, owner, 'stop');
+          if (!ref) return null;
+          const target = await loadFixedStopTarget(ref, deps.registry, store);
+          if (!target || target.identity.actionId || !(await reattach.canAccess(target)))
+            return null;
+          return {
+            ...target.identity,
+            provider: target.identity.providerExecutionId,
+            protocol: target.generationProtocolVersion,
+          };
+        }
+        const { conversationId } = req.params;
+        if (
+          !key ||
+          typeof conversationId !== 'string' ||
+          !conversationId ||
+          isPrivateScheduleStream(conversationId)
+        )
+          return null;
+        const refs = createFixedPauseReferences({ key, registry: deps.registry, store });
+        const resolved = await refs.resolve('stream', { ...owner, conversationId }, reference);
+        if (!resolved || !(await deps.canAccess(resolved.target))) return null;
+        return {
+          ...resolved.target.pause,
+          provider: resolved.target.pause.providerExecutionId,
+          protocol: resolved.target.generationProtocolVersion,
+        };
+      };
+      const target = await resolve();
       if (abort.signal.aborted) return;
-      if (!resolved || !(await deps.canAccess(resolved.target))) return notFound(res);
-      if (abort.signal.aborted) return;
-
-      const { streamId, createdAt, actionId } = resolved.target.pause;
+      if (!target) return notFound(res);
+      const { streamId, conversationId, createdAt, actionId } = target;
       const protocol = deps.getProtocol(req, {
-        metadata: { generationProtocolVersion: resolved.target.generationProtocolVersion },
+        metadata: { generationProtocolVersion: target.protocol },
       });
       const sse = createSseStreamTelemetry({
         req: request,
         res,
         streamId: conversationId,
         isResume: true,
-        route: '/api/agents/chat/fixed/stream/:conversationId',
+        route: reattach
+          ? '/api/schedules/runs/:runId/stream'
+          : '/api/agents/chat/fixed/stream/:conversationId',
       });
       const write = (event: object, name = 'message', final = false) => {
         if (!active || res.writableEnded || abort.signal.aborted) return;
@@ -203,10 +244,15 @@ export function createFixedStreamHandler(deps: {
       if (abort.signal.aborted) return;
       // Normal replay waits for activation. Revalidate the occurrence and pause after
       // that asynchronous work, before emitting even the initial snapshot.
-      const allowed = subscription && (await deps.canAccess(resolved.target));
-      const current = allowed && (await refs.resolve('stream', scope, reference));
+      const current = subscription && (await resolve());
       if (abort.signal.aborted) return;
-      if (!current) {
+      if (
+        !current ||
+        current.streamId !== streamId ||
+        current.createdAt !== createdAt ||
+        current.provider !== target.provider ||
+        current.actionId !== actionId
+      ) {
         sse.recordSubscribeFailed();
         return notFound(res);
       }

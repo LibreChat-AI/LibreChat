@@ -1,5 +1,10 @@
 import { logger } from '@librechat/data-schemas';
-import { EModelEndpoint, anthropicSettings, openAISettings } from 'librechat-data-provider';
+import {
+  EModelEndpoint,
+  anthropicSettings,
+  openAISettings,
+  isRetiredEndpoint,
+} from 'librechat-data-provider';
 import type { TEndpointsConfig, TModelsConfig } from 'librechat-data-provider';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
@@ -45,19 +50,6 @@ const DEFAULT_ENDPOINT_PREFERENCE: readonly string[] = [
   EModelEndpoint.azureOpenAI,
   EModelEndpoint.bedrock,
 ];
-
-/**
- * Endpoints excluded as fork targets because they are stateful: each
- * conversation needs an assistant_id and thread_id that a cloned conversation
- * never creates, so the assistants chat controller rejects the first follow-up
- * ("Missing thread_id for existing conversation"). A fork must land on a
- * stateless chat endpoint. These can still surface in the runtime models config
- * (e.g. a deployment exposing only assistant models), so filter them out.
- */
-const EXCLUDED_FORK_ENDPOINTS: ReadonlySet<string> = new Set([
-  EModelEndpoint.assistants,
-  EModelEndpoint.azureAssistants,
-]);
 
 export function createImportDefaults({
   getModelsConfig,
@@ -119,8 +111,7 @@ export function createImportDefaults({
    * conversations cloned without a known source endpoint (shared forks, whose
    * original endpoint is stripped from the sanitized payload). Picks the first
    * preferred endpoint that the deployment serves to the user and that lists
-   * models, then any other such endpoint (excluding stateful assistant endpoints,
-   * which a fork cannot resume), so a deployment that doesn't serve OpenAI doesn't
+   * models, then any other such endpoint (excluding retired endpoints), so a deployment that doesn't serve OpenAI doesn't
    * produce a conversation on an endpoint it does not offer. Falls back to OpenAI
    * defaults only when the runtime models config is unavailable or lists no model
    * for a served endpoint.
@@ -139,7 +130,7 @@ export function createImportDefaults({
           ),
         ];
         for (const endpoint of ordered) {
-          if (EXCLUDED_FORK_ENDPOINTS.has(endpoint) || !isServed(endpoint)) {
+          if (isRetiredEndpoint(endpoint) || !isServed(endpoint)) {
             continue;
           }
           const model = pickFirstConfiguredModel(endpoint, models);

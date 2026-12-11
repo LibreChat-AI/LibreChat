@@ -1,7 +1,7 @@
 import { Types } from 'mongoose';
 import { CacheKeys, PrincipalType, SystemRoles } from 'librechat-data-provider';
+import type { Model, ClientSession, QueryFilter, UpdateWithAggregationPipeline } from 'mongoose';
 import type { TPrincipalSearchResult } from 'librechat-data-provider';
-import type { Model, ClientSession, FilterQuery } from 'mongoose';
 import type { CacheStore, IGroup, IRole, IUser } from '~/types';
 import {
   scoreSearchMatch,
@@ -40,12 +40,14 @@ const DEFAULT_STALE_EVICTION_DELAY_MS = 3000;
 const isCachedGroupId = (value: unknown): value is string =>
   typeof value === 'string' && isValidObjectIdString(value);
 
-const TENANTLESS_GROUP_FILTER: FilterQuery<IGroup> = {
+const TENANTLESS_GROUP_FILTER: QueryFilter<IGroup> = {
   $or: [{ tenantId: { $exists: false } }, { tenantId: { $in: [null, ''] } }],
 };
 
+type GroupUpdate = Record<string, unknown> | UpdateWithAggregationPipeline;
+
 /** Extracts member ids referenced by a group update; indeterminate when they cannot be enumerated. */
-function collectMemberIdsFromGroupUpdate(update: Record<string, unknown>): {
+function collectMemberIdsFromGroupUpdate(update: GroupUpdate): {
   memberIds: string[];
   indeterminate: boolean;
 } {
@@ -164,7 +166,7 @@ export function createUserGroupMethods(
   ) => Promise<IGroup | null>;
   bulkUpdateGroups: (
     filter: Record<string, unknown>,
-    update: Record<string, unknown>,
+    update: GroupUpdate,
     options?: { session?: ClientSession },
   ) => Promise<import('mongoose').UpdateWriteOpResult>;
   getUserPrincipals: (
@@ -1214,11 +1216,15 @@ export function createUserGroupMethods(
    */
   async function bulkUpdateGroups(
     filter: Record<string, unknown>,
-    update: Record<string, unknown>,
+    update: GroupUpdate,
     options?: { session?: ClientSession },
   ): Promise<import('mongoose').UpdateWriteOpResult> {
     const Group = mongoose.models.Group as Model<IGroup>;
-    const result = await Group.updateMany(filter, update, options || {});
+    const result = await Group.updateMany(
+      filter,
+      update,
+      Array.isArray(update) ? { ...options, updatePipeline: true } : options,
+    );
     if (result.modifiedCount === 0 && result.upsertedCount === 0) {
       return result;
     }
@@ -1234,8 +1240,8 @@ export function createUserGroupMethods(
   function buildGroupQuery(filter: {
     source?: 'local' | 'entra';
     search?: string;
-  }): FilterQuery<IGroup> {
-    const query: FilterQuery<IGroup> = {};
+  }): QueryFilter<IGroup> {
+    const query: QueryFilter<IGroup> = {};
     if (filter.source) {
       query.source = filter.source;
     }

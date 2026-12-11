@@ -35,6 +35,7 @@ import { getOpenAIConfig } from '~/endpoints/openai/config';
 // dist module-load completes cleanly; see api/test/__mocks__/logger.js.
 jest.mock('winston', () => ({
   createLogger: jest.fn(() => ({
+    write: jest.fn(),
     debug: jest.fn(),
     warn: jest.fn(),
     error: jest.fn(),
@@ -2643,6 +2644,34 @@ describe('Azure deployment alias', () => {
       expect(requests).toHaveLength(0);
     },
   );
+
+  it("withholds the agent's synthesized cache key from a different summary model", async () => {
+    const { llmConfig, configOptions } = getOpenAIConfig(
+      'test-openai-key',
+      {
+        modelOptions: { model: 'gpt-5.6' },
+        promptCacheKeyEnabled: true,
+      },
+      EModelEndpoint.openAI,
+    );
+    expect(llmConfig.promptCacheKeyEnabled).toBe(true);
+    const agents = await callAndCapture({
+      agents: [
+        makeReasoningAgent({
+          provider: EModelEndpoint.openAI,
+          endpoint: EModelEndpoint.openAI,
+          model: 'gpt-5.6',
+          model_parameters: { ...llmConfig, configuration: configOptions },
+        }),
+      ],
+      summarizationConfig: { model: 'gpt-4o', parameters: { streaming: false } },
+    });
+
+    const summaryConfig = agents[0].summarizationConfig as Record<string, unknown>;
+    const parameters = summaryConfig.parameters as Record<string, unknown>;
+    /** The key names the agent's stable prefix, which a summary request does not send. */
+    expect(parameters).toHaveProperty('promptCacheKey', undefined);
+  });
 
   it('keeps the deployment alias when the summarizer runs the agent model', async () => {
     const agents = await callAndCapture({ agents: [azureAstraAgent()] });

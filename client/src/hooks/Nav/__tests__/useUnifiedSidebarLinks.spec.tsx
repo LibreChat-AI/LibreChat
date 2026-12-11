@@ -5,6 +5,8 @@ import useUnifiedSidebarLinks from '../useUnifiedSidebarLinks';
 
 let mockCanUse = true;
 let mockPresentation: 'panel' | 'workspace' = 'panel';
+let mockRole = 'USER';
+let mockConfig: Record<string, unknown> = {};
 
 jest.mock('recoil', () => ({
   ...jest.requireActual('recoil'),
@@ -13,16 +15,36 @@ jest.mock('recoil', () => ({
 jest.mock('librechat-data-provider/react-query', () => ({
   useUserKeyQuery: () => ({ data: { expiresAt: undefined } }),
 }));
+let mockAccessStatus: number | null = null;
 jest.mock('~/data-provider', () => ({
   useGetEndpointsQuery: () => ({ data: {} }),
-  useInsightsAccessQuery: () => ({ data: undefined, isLoading: false }),
+  /** The server grants whoever the client asks for, so the link shows what the client asks. */
+  useInsightsAccessQuery: (_userId: string, config?: { enabled?: boolean }) =>
+    mockAccessStatus != null
+      ? {
+          data: undefined,
+          error: { response: { status: mockAccessStatus } },
+          isLoading: false,
+          isError: true,
+        }
+      : {
+          data: config?.enabled ? { access: true, scopes: ['agents'] } : undefined,
+          isLoading: false,
+          isError: false,
+        },
   useGetStartupConfig: () => ({
-    data: { interface: { sidebarPresentation: mockPresentation } },
+    data: {
+      ...mockConfig,
+      interface: {
+        sidebarPresentation: mockPresentation,
+        ...(mockConfig.interface as Record<string, unknown>),
+      },
+    },
     isSuccess: true,
   }),
 }));
 jest.mock('~/hooks', () => ({
-  useAuthContext: () => ({ user: { id: 'user' } }),
+  useAuthContext: () => ({ user: { id: 'user', role: mockRole } }),
   useProjectsAccess: () => ({ loaded: true, canUse: mockCanUse, canCreate: mockCanUse }),
 }));
 jest.mock('~/hooks/Nav/useSideNavLinks', () => ({
@@ -85,5 +107,40 @@ describe('Projects sidebar link', () => {
     mockCanUse = false;
     const { result } = render();
     expect(result.current.links.map((link) => link.id)).toEqual(['conversations', 'agents']);
+  });
+});
+
+describe('Insights sidebar link', () => {
+  beforeEach(() => {
+    mockCanUse = true;
+    mockPresentation = 'panel';
+    mockRole = 'USER';
+    mockConfig = {};
+  });
+
+  const ids = () => render().result.current.links.map((link) => link.id);
+
+  it('shows for an administrator without ENABLE_INSIGHTS, unless interface.insights is false', () => {
+    mockRole = 'ADMIN';
+    expect(ids()).toContain('insights');
+
+    mockConfig = { interface: { insights: false } };
+    expect(ids()).not.toContain('insights');
+  });
+
+  it('keeps the section when the access lookup fails, but not when it is refused', () => {
+    mockRole = 'ADMIN';
+    mockAccessStatus = 500;
+    expect(ids()).toContain('insights');
+    mockAccessStatus = 403;
+    expect(ids()).not.toContain('insights');
+    mockAccessStatus = null;
+  });
+
+  it('stays off for everyone else until ENABLE_INSIGHTS is on', () => {
+    expect(ids()).not.toContain('insights');
+
+    mockConfig = { insightsEnabled: true };
+    expect(ids()).toContain('insights');
   });
 });

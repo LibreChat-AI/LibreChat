@@ -110,6 +110,21 @@ describe('getChatPaneChrome', () => {
   const landingView: ChatPaneView = { isLanding: true, column: 'landing' };
   const base = { landingFooter: true, configuredFooter: false };
 
+  it.each(['assistants', 'azureAssistants'] as const)(
+    'makes a saved %s chat read-only',
+    (endpoint) => {
+      const conversation = { conversationId: 'c1', title: 'Saved chat', endpoint } as TConversation;
+      const view = { ...base, view: conversationView, conversation };
+
+      expect(getChatPaneChrome({ ...view, conversationId: 'c1' })).toMatchObject({
+        title: 'Saved chat',
+        readOnly: true,
+        parentConversationId: undefined,
+      });
+      expect(getChatPaneChrome({ ...view, conversationId: 'c2' }).readOnly).toBe(false);
+    },
+  );
+
   it.each([
     ['the routed conversation names the heading, trimmed', conversations[2], 'c1', 'Plans'],
     ['a blank title falls back to the new-chat label', conversations[3], 'c1', null],

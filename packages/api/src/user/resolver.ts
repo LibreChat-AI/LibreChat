@@ -102,10 +102,6 @@ export function createErasureResolver(deps: ErasureResolverDeps) {
     const oauth = deps.mcpOAuth;
     const fileRequest = {
       user: { ...profile, id, _id: id, role, tenantId },
-      /** Assistants client setup reads these Express request fields. */
-      baseUrl: '',
-      query: {},
-      body: {},
       config: appConfig,
     };
     return {
@@ -128,6 +124,8 @@ export function createErasureResolver(deps: ErasureResolverDeps) {
           inTargetTenant(async () =>
             deps.db.cancelUserToolFavoriteDeletion?.(userId, deletionAttemptId),
           ),
+        deleteLegacyAssistants: (userId) =>
+          inTargetTenant(async () => deps.db.deleteLegacyAssistants(userId)),
         deleteUserAgents: (userId) => inTargetTenant(async () => deps.db.deleteUserAgents(userId)),
         findMCPServerOAuthTokenUserIds: (serverName) =>
           inTargetTenant(async () => deps.db.findMCPServerOAuthTokenUserIds(serverName)),

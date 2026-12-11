@@ -28,12 +28,15 @@ const PRODUCT_HEADERS = new Set(
 );
 const BODY_SPAN_ATTRIBUTE = /^http\.(?:request|response)\.body$/i;
 const CREDENTIAL_ROUTES = [
-  /\/api\/schedules\/runs\/[^/]+\/(?:pause|stop)\/?$/i,
+  /\/api\/schedules\/runs\/[^/]+\/(?:pause|stop|stream)\/?$/i,
   // Private fixed-run replay carries owner-only text even with network body capture enabled.
   /\/api\/agents\/chat\/fixed\/dispatch\/?$/i,
   /\/api\/agents\/chat\/fixed\/stream\/[^/]+\/?$/i,
   /\/oauth\/(?:google|facebook|openid|github|discord|apple|saml)(?:\/callback)?\/?$/i,
   /\/api\/(?:auth|keys|api-keys)(?:\/|$)/i,
+  // The current user's profile: email, name, username and provider ids.
+  // Express also serves it with a doubled trailing slash, as /api/user//.
+  /\/api\/user\/{0,2}$/i,
   /\/api\/user\/(?:verify|email)(?:\/|$)/i,
   /\/api\/user\/(?:plugins|delete)\/?$/i,
   /\/api\/admin\/(?:login|oauth|config)(?:\/|$)/i,
@@ -50,10 +53,11 @@ const CREDENTIAL_ROUTES = [
   /\/api\/mcp\/(?:oauth|servers)(?:\/|$)/i,
   /\/api\/mcp\/[^/]+\/oauth(?:\/|$)/i,
   /\/api\/actions\/[^/]+\/oauth(?:\/|$)/i,
-  /\/api\/(?:agents|assistants\/v[12])\/actions(?:\/|$)/i,
+  /\/api\/agents\/actions(?:\/|$)/i,
   /\/api\/pull-requests\/oauth(?:\/|$)/i,
   /\/api\/code-environments\/pairings\/?$/i,
   /\/api\/code-environments\/setup\/(?:start|poll|cancel|complete)\/?$/i,
+  /\/api\/channels\/discord\/(?:apps|connect|oauth\/callback|control\/\d+\/interaction)\/?$/i,
   /\/api\/channels\/workspaces\/(?:apps|oauth)(?:\/|$)/i,
   /\/api\/channels\/workspaces\/connect\/?$/i,
   /\/api\/channels\/links\/(?:preview|accept)\/?$/i,

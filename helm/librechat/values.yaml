@@ -86,7 +86,6 @@ librechat:
   #      # Endpoint-level configuration
   #      titleModel: "gpt-4o"
   #      plugins: true
-  #      assistants: true
   #      groups:
   #           Group-level configuration
   #         - group: "my-resource-sweden"
@@ -94,7 +93,6 @@ librechat:
   #           instanceName: "my-resource-sweden"
   #           deploymentName: gpt-4-1106-preview
   #           version: "2024-03-01-preview"
-  #           assistants: true
   #           # Model-level configuration
   #           models:
   #             gpt-4o: true
@@ -347,6 +345,7 @@ channelGateway:
 
 langfuseFanout:
   enabled: false
+  mediaUploadV2Enabled: false
   replicaCount: 1
   image:
     repository: librechat-langfuse-fanout

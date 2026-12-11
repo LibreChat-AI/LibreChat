@@ -5,6 +5,7 @@ import type { ScheduleEngineDeps, JobState } from './types';
 import { hasAbortInFlight, hasResumeHandoffInFlight, retainedOutcome } from './types';
 import { isShutdownInProgress, registerShutdownTask } from '~/app/shutdown';
 import { fireSchedule, BALANCE_SKIP_DISABLE_THRESHOLD } from './fire';
+import { withDetachedTelemetry } from '~/protection/detached';
 import { cancelUnstartedFixedOccurrence } from './occurrence';
 import { computeNextRunAt } from './cadence';
 
@@ -55,7 +56,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
    * `interrupted`; runs resumed elsewhere become `success` when the job store
    * still shows completion. Long-running generations are left alone.
    */
-  async function reconcile() {
+  const reconcile = withDetachedTelemetry(async (): Promise<void> => {
     try {
       await runAsSystem(async () => deps.reconcileRetainedJobs?.()).catch((error) =>
         logger.warn('[schedules] retained job recovery deferred:', error),
@@ -473,7 +474,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
     } catch (error) {
       logger.error('[schedules] run reconciliation failed:', error);
     }
-  }
+  }, 'schedule');
 
   /**
    * One claim/fire pass. Claims and cross-tenant reconciliation run in a system
@@ -481,7 +482,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
    * otherwise throw on the unscoped query). The fire itself re-enters the
    * owner's context via `runInTenantContext`.
    */
-  async function runTick(): Promise<number> {
+  const runTick = withDetachedTelemetry(async (): Promise<number> => {
     // GLOBAL kill switch: stop claiming entirely. This is the operator's hard stop
     // (SCHEDULES_DISABLED, or `interface.schedules: false` in the BASE config), which
     // no principal override can widen — distinct from per-principal availability below.
@@ -650,7 +651,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
       throw rejected.reason;
     }
     return fired;
-  }
+  }, 'schedule');
 
   const scheduleNext = () => {
     if (stopped) {
@@ -662,7 +663,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
 
   let activePass: Promise<void> | null = null;
 
-  async function tick() {
+  const tick = withDetachedTelemetry(async (): Promise<void> => {
     if (stopped) {
       return;
     }
@@ -682,7 +683,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
     activePass = pass;
     await pass;
     scheduleNext();
-  }
+  }, 'schedule');
 
   void reconcile();
   scheduleNext();

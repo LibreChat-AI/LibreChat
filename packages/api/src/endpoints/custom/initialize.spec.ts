@@ -1134,3 +1134,35 @@ describe('initializeCustom: stored reasoning effort', () => {
     );
   });
 });
+
+describe('initializeCustom – prompt cache key opt-in', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('forwards the endpoint promptCacheKey and promptCacheScope settings', async () => {
+    const params = createParams({ baseURL: 'https://api.x.ai/v1' });
+    mockGetCustomEndpointConfig.mockReturnValue({
+      apiKey: 'sk-test-key',
+      baseURL: 'https://api.x.ai/v1',
+      models: {},
+      promptCacheKey: true,
+      promptCacheScope: 'shared',
+    });
+
+    await initializeCustom(params);
+
+    expect(mockGetOpenAIConfig.mock.calls[0][1]).toMatchObject({
+      promptCacheKeyEnabled: true,
+      promptCacheScope: 'shared',
+    });
+  });
+
+  it('sends no opt-in by default', async () => {
+    await initializeCustom(createParams({ baseURL: 'https://api.x.ai/v1' }));
+
+    expect(mockGetOpenAIConfig.mock.calls[0][1]).toMatchObject({
+      promptCacheKeyEnabled: undefined,
+    });
+  });
+});

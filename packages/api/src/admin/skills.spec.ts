@@ -462,9 +462,13 @@ describe('createAdminSkillsSyncAccess', () => {
 
   it('marks credential metadata hidden for tenant-scoped status reads', async () => {
     const hasCapability = jest.fn(
-      async (user: { tenantId?: string }, capability: string): Promise<boolean> => {
+      async (
+        user: { tenantId?: string },
+        capability: string,
+        options?: { platformOnly?: boolean },
+      ): Promise<boolean> => {
         if (capability === SystemCapabilities.READ_SKILLS) {
-          return Boolean(user.tenantId);
+          return Boolean(user.tenantId) && !options?.platformOnly;
         }
         return true;
       },
@@ -484,10 +488,12 @@ describe('createAdminSkillsSyncAccess', () => {
     expect(hasCapability).toHaveBeenCalledWith(
       { id: 'user-1', role: 'ADMIN', tenantId: 'tenant-a' },
       SystemCapabilities.READ_SKILLS,
+      { platformOnly: false },
     );
     expect(hasCapability).toHaveBeenCalledWith(
-      { id: 'user-1', role: 'ADMIN' },
+      { id: 'user-1', role: 'ADMIN', tenantId: 'tenant-a' },
       SystemCapabilities.READ_SKILLS,
+      { platformOnly: true },
     );
   });
 
@@ -510,9 +516,13 @@ describe('createAdminSkillsSyncAccess', () => {
       },
     };
     const hasCapability = jest.fn(
-      async (user: { tenantId?: string }, capability: string): Promise<boolean> => {
+      async (
+        user: { tenantId?: string },
+        capability: string,
+        options?: { platformOnly?: boolean },
+      ): Promise<boolean> => {
         if (capability === SystemCapabilities.MANAGE_SKILLS) {
-          return Boolean(user.tenantId);
+          return Boolean(user.tenantId) && !options?.platformOnly;
         }
         return true;
       },
@@ -536,9 +546,13 @@ describe('createAdminSkillsSyncAccess', () => {
 
   it('prevents tenant admins from manually running base skill sync config', async () => {
     const hasCapability = jest.fn(
-      async (user: { tenantId?: string }, capability: string): Promise<boolean> => {
+      async (
+        user: { tenantId?: string },
+        capability: string,
+        options?: { platformOnly?: boolean },
+      ): Promise<boolean> => {
         if (capability === SystemCapabilities.MANAGE_SKILLS) {
-          return Boolean(user.tenantId);
+          return Boolean(user.tenantId) && !options?.platformOnly;
         }
         return true;
       },

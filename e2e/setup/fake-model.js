@@ -78,6 +78,9 @@ const EMPTY_REPLY_MARKER = 'E2E_EMPTY_REPLY:';
 const SLOW_COUNTED_REPLY_MARKER = 'E2E_SLOW_COUNTED_REPLY:';
 const STEER_TOOL_REPLY_MARKER = 'E2E_STEER_TOOL_REPLY:';
 const INTERRUPT_TOOL_REPLY_MARKER = 'E2E_INTERRUPT_TOOL_REPLY:';
+/** `E2E_INTERRUPT_SLOW_MS:<ms>` beside the interrupt marker: how long its slow call runs. */
+const INTERRUPT_SLOW_MS_MARKER = 'E2E_INTERRUPT_SLOW_MS:';
+const INTERRUPT_SLOW_DEFAULT_MS = 5000;
 const MCP_APP_MARKER = 'E2E_MCP_APP:';
 const MCP_APP_PHASE_MARKER = 'E2E_MCP_APP_PHASE:';
 /** `E2E_TOOL_LIMIT_PADDED:<spaces>`: call `padded_echo` on every model step, so the
@@ -1152,6 +1155,7 @@ class UsageEmittingFakeChatModel extends FakeChatModel {
     toolCalls,
     textDeltaBlocks,
     beforeToolsDelayMs,
+    beforeTools,
     runManager,
   }) {
     if (this.emitCustomEvent) {
@@ -1176,6 +1180,7 @@ class UsageEmittingFakeChatModel extends FakeChatModel {
     }
 
     if (toolCalls?.length) {
+      await beforeTools?.();
       await new Promise((resolve) => setTimeout(resolve, beforeToolsDelayMs ?? this.streamSleep));
       if (!toolCalls.some((toolCall) => toolCall.streamArgs)) {
         const toolCallChunks = toolCalls.map((toolCall, index) => ({
@@ -1257,6 +1262,7 @@ class UsageEmittingFakeChatModel extends FakeChatModel {
         toolCalls: scriptedResponse.toolCalls,
         textDeltaBlocks: scriptedResponse.textDeltaBlocks === true,
         beforeToolsDelayMs: scriptedResponse.beforeToolsDelayMs,
+        beforeTools: scriptedResponse.beforeTools,
         runManager,
       });
     } else if (dynamicResponse) {
@@ -2190,7 +2196,7 @@ function activityProseReplyResponses(label, toolNames) {
   };
 }
 
-function interruptToolReplyResponses(label, toolNames) {
+function interruptToolReplyResponses(label, toolNames, slowMs = INTERRUPT_SLOW_DEFAULT_MS) {
   const remember = Array.from(toolNames).find((name) => name.startsWith(STEER_TOOL_NAME_PREFIX));
   const slow = Array.from(toolNames).find((name) => name.startsWith(SLOW_ECHO_TOOL_NAME_PREFIX));
   if (!remember || !slow) return { responses: ['E2E interrupt tools unavailable'] };
@@ -2212,7 +2218,7 @@ function interruptToolReplyResponses(label, toolNames) {
             {
               id: `call_interrupt_slow_${label}`,
               name: slow,
-              args: { text: `late ${label}`, delay_ms: 5000 },
+              args: { text: `late ${label}`, delay_ms: slowMs },
               type: 'tool_call',
             },
           ],
@@ -4089,7 +4095,88 @@ function codeExecResponses({ filename, toolCallId, finalText, code }, toolNames)
   };
 }
 
+function sessionResponses(text) {
+  if (text.startsWith('E2E_SESSION_TOOL:')) {
+    const { id, tool, args } = JSON.parse(text.slice('E2E_SESSION_TOOL:'.length));
+    return {
+      responses: [''],
+      toolCalls: [{ id: `call_e2e_session_${id}`, name: tool, args, type: 'tool_call' }],
+    };
+  }
+  const id = /^E2E_SESSION_TARGET:([a-f0-9-]{36})$/.exec(text)?.[1];
+  if (!id) return;
+  const release = path.resolve(__dirname, '../.generated', `session-target-${id}.release`);
+  let started = false;
+  return {
+    responses: [''],
+    resolveInvocation: async (messages, options) => {
+      if (started) {
+        return { response: `Session target complete ${id} ${steerEchoSuffix(messages)}` };
+      }
+      started = true;
+      return {
+        response: `Session target ready ${id}`,
+        toolCalls: [
+          { id: `call_e2e_session_boundary_${id}`, name: 'calculator', args: { input: '2+2' } },
+        ],
+        // Keep the provider in flight until the browser has approved and replayed the decision.
+        beforeTools: async () => {
+          const deadline = Date.now() + 90_000;
+          while (!fs.existsSync(release)) {
+            options?.signal?.throwIfAborted();
+            if (Date.now() >= deadline) throw new Error('Session target gate timed out');
+            await new Promise((resolve) => setTimeout(resolve, 100));
+          }
+        },
+      };
+    },
+  };
+}
+
+function sessionOutcome(messages) {
+  for (let index = (messages?.length ?? 0) - 1; index >= 0; index--) {
+    const message = messages[index];
+    const type = messageType(message);
+    if (type === 'human' || type === 'user') return;
+    if (
+      type === 'tool' &&
+      message.tool_call_id?.startsWith('call_e2e_session_') &&
+      !message.tool_call_id.startsWith('call_e2e_session_boundary_')
+    ) {
+      return { responses: [`E2E session outcome: ${getContentText(message.content)}`] };
+    }
+  }
+}
+
+function fixedChatRace(text) {
+  const match = /^E2E_FIXED_CHAT_RACE:([a-f0-9-]{36}):(fixed|ordinary)$/.exec(text);
+  if (!match) return;
+  const [, id, turn] = match;
+  const artifact = (suffix) =>
+    path.resolve(__dirname, '../.generated', `fixed-chat-${id}.${suffix}`);
+  return {
+    responses: [''],
+    resolveInvocation: async (_messages, options) => {
+      fs.appendFileSync(artifact('calls'), `${turn}:${process.env.E2E_REPLICA_INDEX}\n`);
+      if (turn === 'fixed' || fs.existsSync(artifact('hold-both'))) {
+        const deadline = Date.now() + 60_000;
+        while (!fs.existsSync(artifact('release'))) {
+          options?.signal?.throwIfAborted();
+          if (Date.now() >= deadline) throw new Error('Fixed chat race gate timed out');
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+      }
+      return { response: `${turn} race reply ${id}` };
+    },
+  };
+}
+
 function resolveResponses({ graph, messages, text, toolNames }) {
+  const race = fixedChatRace(text);
+  if (race) return race;
+  const session = sessionResponses(text);
+  if (session) return session;
+
   if (text.startsWith('E2E_STORED_CLIENT_TOOLS:')) {
     const results = messages.filter((message) => messageType(message) === 'tool');
     if (results.length) {
@@ -4104,13 +4191,17 @@ function resolveResponses({ graph, messages, text, toolNames }) {
         ],
       };
     }
-    const ids = text.includes(':parallel') ? ['call_a', 'call_b'] : ['call_a'];
+    const parallel = text.includes(':parallel');
+    const ids = parallel ? ['call_a', 'call_b'] : ['call_a'];
     return {
       responses: [''],
       toolCalls: ids.map((id) => ({
         id,
         name: 'client_lookup',
-        args: { key: id },
+        /* A parallel batch streams the way a provider sends it: the arguments are long enough
+           to continue past each call's opening chunk, so every later call opens on its own. */
+        args: parallel ? { key: id, note: 'x'.repeat(100) } : { key: id },
+        streamArgs: parallel,
       })),
     };
   }
@@ -4209,7 +4300,14 @@ function resolveResponses({ graph, messages, text, toolNames }) {
   }
 
   const interruptToolLabel = getMarkerValue(text, INTERRUPT_TOOL_REPLY_MARKER);
-  if (interruptToolLabel) return interruptToolReplyResponses(interruptToolLabel, toolNames);
+  if (interruptToolLabel) {
+    const slowMs = Number(getMarkerValue(text, INTERRUPT_SLOW_MS_MARKER));
+    return interruptToolReplyResponses(
+      interruptToolLabel,
+      toolNames,
+      slowMs > 0 ? slowMs : INTERRUPT_SLOW_DEFAULT_MS,
+    );
+  }
 
   const steerToolLabel = getMarkerValue(text, STEER_TOOL_REPLY_MARKER);
   if (steerToolLabel) {
@@ -4575,6 +4673,7 @@ module.exports = function fakeModelHook(run, context) {
       resolveInvocation?.(streamMessages, streamOptions, runManager) ??
       null,
     resolveOnStream: (streamMessages, streamOptions, runManager) =>
+      sessionOutcome(streamMessages) ??
       approvalOutcomeResponses(streamMessages) ??
       resolveOnStream?.(streamMessages, streamOptions, runManager) ??
       null,

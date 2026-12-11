@@ -8,7 +8,7 @@ import {
 import type {
   AnyBulkWriteOperation,
   DeleteResult,
-  FilterQuery,
+  QueryFilter,
   Model,
   Types,
   UpdateQuery,
@@ -272,7 +272,7 @@ const subagentThreadReadRecord = (conversation: IConversation): SubagentThreadRe
 
 async function discoverProjectIds(
   Conversation: Model<IConversation>,
-  filter: FilterQuery<IConversation>,
+  filter: QueryFilter<IConversation>,
 ): Promise<string[]> {
   let lastError: unknown;
   for (let attempt = 0; attempt < PROJECT_DISCOVERY_MAX_ATTEMPTS; attempt++) {
@@ -339,7 +339,7 @@ type ArchiveRetention = { temporary: boolean; deadline: Date };
 /** What every batch of one archive-all sweep shares. */
 type ArchiveSweep = {
   user: string;
-  filter: FilterQuery<IConversation>;
+  filter: QueryFilter<IConversation>;
   archivedAt: Date;
   retention: ArchiveRetention | null;
 };
@@ -404,6 +404,8 @@ type SaveConversationContext = {
   isTemporary?: boolean;
   expiredAt?: Date;
   interfaceConfig?: AppConfig['interfaceConfig'];
+  /** Approved title for this exact new session, including an error-only first turn. */
+  initialSession?: { conversationId: string; title: string };
   /** A subscription fire must still be current at the first write, with this destination. */
   initialProject?: {
     id: string | null;
@@ -607,6 +609,10 @@ export interface ConversationMethods {
     conversationId: string,
     options?: ConversationProjection,
   ): Promise<IConversation | null>;
+  getSessionStartState(
+    user: string,
+    conversationId: string,
+  ): Promise<Pick<IConversation, 'sessionStarted' | 'isTemporary' | 'expiredAt'> | null>;
   getConvoForDisplay(
     user: string,
     conversationId: string,
@@ -824,7 +830,7 @@ export interface ConversationMethods {
   ): Promise<{ lastResponseAt: Date; lastResponseMessageId: string; updatedAt?: Date } | null>;
   deleteConvos(
     user: string,
-    filter: FilterQuery<IConversation>,
+    filter: QueryFilter<IConversation>,
     options?: {
       beforeDelete?: (conversationIds: string[]) => Promise<void>;
       allowEmpty?: boolean;
@@ -883,7 +889,7 @@ export function createConversationMethods(
    */
   async function stampReplyWithCas(
     Conversation: Model<IConversation>,
-    filter: FilterQuery<IConversation>,
+    filter: QueryFilter<IConversation>,
     responseMessageId: string,
     projection?: Record<string, 0 | 1>,
   ): Promise<{ stamp: Date; conversation: Partial<IConversation> } | null> {
@@ -901,7 +907,7 @@ export function createConversationMethods(
           ? current.updatedAt
           : previous;
       const stamp = nextMonotonicStamp(latestActivity);
-      const casFilter: FilterQuery<IConversation> =
+      const casFilter: QueryFilter<IConversation> =
         previous == null
           ? {
               ...replyFilter,
@@ -931,8 +937,11 @@ export function createConversationMethods(
   async function generationFilter(user: string, conversationId: string) {
     const fence = getGenerationWrites();
     if (!fence || fence.user !== user || fence.conversationId !== conversationId) return {};
-    const id = await createGenerationFenceStorage(mongoose).reserveConversation(fence, fence.epoch);
-    return id ? { _id: id, generationWriteEpoch: fence.epoch } : null;
+    const target = await createGenerationFenceStorage(mongoose).reserveConversation(
+      fence,
+      fence.epoch,
+    );
+    return target ? { _id: target.id, generationWriteEpoch: fence.epoch } : null;
   }
 
   function getMessageMethods() {
@@ -942,13 +951,13 @@ export function createConversationMethods(
     return deps;
   }
 
-  function getVisibleConversationRetentionFilter(): FilterQuery<IConversation> {
+  function getVisibleConversationRetentionFilter(): QueryFilter<IConversation> {
     return buildRetentionVisibilityFilter<IConversation>();
   }
 
   /** Child threads are durable execution records, not user-navigable conversations. */
-  function getHumanConversationFilter(): FilterQuery<IConversation> {
-    return { subagentThread: { $exists: false } } as FilterQuery<IConversation>;
+  function getHumanConversationFilter(): QueryFilter<IConversation> {
+    return { subagentThread: { $exists: false } };
   }
 
   /**
@@ -986,13 +995,20 @@ export function createConversationMethods(
           { user, conversationId },
           options?.omitMessages ? { messages: 0 } : undefined,
         )
-          .select('+initial_agent_id +insightsRepair')
+          .select('+initial_agent_id +insightsRepair +sessionStarted')
           .lean<IConversation>(),
       );
     } catch (error) {
       logger.error('[getConvo] Error getting single conversation', error);
       throw new Error('Error getting single conversation');
     }
+  }
+
+  async function getSessionStartState(user: string, conversationId: string) {
+    const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    return Conversation.findOne({ user, conversationId })
+      .select('sessionStarted isTemporary expiredAt -_id')
+      .lean<Pick<IConversation, 'sessionStarted' | 'isTemporary' | 'expiredAt'>>();
   }
 
   /** Expose the history-edit capability without returning private actor state to the browser. */
@@ -1180,7 +1196,7 @@ export function createConversationMethods(
       input.previous,
     );
     const Conversation = mongoose.models.Conversation as Model<IConversation>;
-    const predecessor: FilterQuery<IConversation> =
+    const predecessor: QueryFilter<IConversation> =
       input.previous == null
         ? {
             $or: [
@@ -1392,7 +1408,7 @@ export function createConversationMethods(
     claimedResumeAttemptId?: string;
   }): Promise<{ status: 'cancelled' | 'stale' }> {
     const Conversation = mongoose.models.Conversation as Model<IConversation>;
-    const suspensionOwner =
+    const suspensionOwner: QueryFilter<IConversation> =
       input.claimedResumeAttemptId == null
         ? { 'agentEventActorSuspension.status': { $in: ['pending', 'pending_owned'] } }
         : {
@@ -1526,7 +1542,7 @@ export function createConversationMethods(
      * the head fields unchanged, so the CAS must also require the invalidation
      * epoch observed at preparation. `null` matches a document that has never
      * been invalidated. */
-    const expectedFilter: FilterQuery<IConversation> = {
+    const expectedFilter: QueryFilter<IConversation> = {
       messageDeletionInProgress: null,
       playgroundPublication: null,
       agentEventActorEpoch: input.expectedEpoch === 0 ? null : input.expectedEpoch,
@@ -1575,7 +1591,7 @@ export function createConversationMethods(
               input.expected.requiresColdStart === true ? true : { $ne: true },
           }),
     };
-    const settlementFilter: FilterQuery<IConversation> =
+    const settlementFilter: QueryFilter<IConversation> =
       input.settlementAuthority == null
         ? {}
         : {
@@ -1739,7 +1755,7 @@ export function createConversationMethods(
     token: string;
   }): Promise<boolean> {
     const Conversation = mongoose.models.Conversation as Model<IConversation>;
-    const ownership: FilterQuery<IConversation> = {
+    const ownership: QueryFilter<IConversation> = {
       user: input.user,
       conversationId: input.conversationId,
       subagentThread: { $exists: true },
@@ -2382,7 +2398,7 @@ export function createConversationMethods(
     }
   }
 
-  function subagentLeaseTenantFilter(tenantId?: string): FilterQuery<IConversation> {
+  function subagentLeaseTenantFilter(tenantId?: string): QueryFilter<IConversation> {
     return tenantId == null ? { tenantId: { $exists: false } } : { tenantId };
   }
 
@@ -2589,7 +2605,14 @@ export function createConversationMethods(
    * Saves a conversation to the database.
    */
   async function saveConvo(
-    { userId, isTemporary, expiredAt, interfaceConfig, initialProject }: SaveConversationContext,
+    {
+      userId,
+      isTemporary,
+      expiredAt,
+      interfaceConfig,
+      initialProject,
+      initialSession,
+    }: SaveConversationContext,
     {
       conversationId,
       newConversationId,
@@ -2604,10 +2627,11 @@ export function createConversationMethods(
     const claim = fixedScheduleClaim(deps);
     const fence = getGenerationWrites();
     const fenced = fence?.user === userId && fence.conversationId === conversationId;
-    const target = fenced
+    const reserved = fenced
       ? await createGenerationFenceStorage(mongoose).reserveConversation(fence, fence.epoch)
       : undefined;
-    if (target === null) return null;
+    if (reserved === null) return null;
+    const target = reserved?.id;
     const strictProject =
       initialProject?.conversationId === (newConversationId ?? conversationId) &&
       metadata?.noUpsert !== true
@@ -2636,6 +2660,7 @@ export function createConversationMethods(
       delete update.insightsRepair;
       if (isUnmigratedInsightsChat(conversationId, userId)) update.insightsRepair = true;
       delete update.titleSetByUser;
+      delete update.sessionStarted;
       delete update.titleRevision;
       if (metadata?.titleSource === 'manual') {
         update.titleSetByUser = true;
@@ -2678,6 +2703,7 @@ export function createConversationMethods(
       delete unsetFields.lastResponseAt;
       delete unsetFields.initial_agent_id;
       delete unsetFields.titleSetByUser;
+      delete unsetFields.sessionStarted;
       delete unsetFields.titleRevision;
       delete unsetFields.toolApprovalAllows;
       delete unsetFields.excludedFiles;
@@ -2875,6 +2901,15 @@ export function createConversationMethods(
           ? metadata.initialAgentId
           : null;
 
+      const titleOnInsert =
+        canUpsert && initialSession?.conversationId === (newConversationId ?? conversationId)
+          ? initialSession.title
+          : undefined;
+      if (titleOnInsert) {
+        delete update.title;
+        delete unsetFields.title;
+      }
+
       const buildOperation = (setFields: Record<string, unknown>) => {
         const operation: Record<string, unknown> = {
           $set: target ? { ...setFields, conversationId } : setFields,
@@ -2910,6 +2945,11 @@ export function createConversationMethods(
           : createdAtOnInsert;
         operation.$setOnInsert = {
           initial_agent_id: initialAgentId,
+          ...(titleOnInsert && {
+            title: titleOnInsert,
+            titleSetByUser: true,
+            sessionStarted: true,
+          }),
           ...decisionOnInsert,
           ...retentionOnInsert,
           ...(chatProjectIdOnInsert ? { chatProjectId: chatProjectIdOnInsert } : {}),
@@ -2955,14 +2995,25 @@ export function createConversationMethods(
             }),
           }) as unknown as Promise<ConversationUpdateResult>;
         if (!target) return write(filter, operation, upsert);
-        if (!upsert) return write({ ...filter, conversationId, user: userId }, operation, false);
+        const stored = { ...filter, conversationId, user: userId };
+        // A row this generation already stored is no longer a placeholder.
+        if (!upsert || reserved?.fresh === false) return write(stored, operation, false);
         return (async () => {
           const { $setOnInsert, $set, ...rest } = operation;
+          const unset = rest.$unset;
           const fresh = await write(
             { ...filter, conversationId: `generation-reservation:${target}` },
             {
               ...rest,
-              $set: { createdAt: new Date(), ...($setOnInsert as object), ...($set as object) },
+              $set: {
+                createdAt: new Date(),
+                // The placeholder's own expiry must not outlive it into the conversation.
+                ...(!(unset && typeof unset === 'object' && 'expiredAt' in unset) && {
+                  expiredAt: null,
+                }),
+                ...($setOnInsert as object),
+                ...($set as object),
+              },
             },
             false,
             true,
@@ -2971,7 +3022,7 @@ export function createConversationMethods(
             fresh.lastErrorObject = { ...fresh.lastErrorObject, updatedExisting: false };
             return fresh;
           }
-          return write({ ...filter, conversationId, user: userId }, operation, false);
+          return write(stored, operation, false);
         })();
       };
 
@@ -3070,6 +3121,7 @@ export function createConversationMethods(
         logger.debug('[saveConvo] Conversation not found, skipping update');
         return null;
       }
+      if (reserved) reserved.fresh = false;
 
       if (forcedTemporary) {
         const deadline = await stampForcedRetention(
@@ -3691,7 +3743,7 @@ export function createConversationMethods(
                   ? []
                   : [
                       {
-                        codeEnvironmentMode: { $ne: 'without_attached' },
+                        codeEnvironmentMode: { $ne: 'without_attached' as const },
                         $or: [
                           { codeWorkspaces: { $exists: false } },
                           { codeWorkspaces: null },
@@ -3702,7 +3754,7 @@ export function createConversationMethods(
               ],
             },
           ];
-    const fences: FilterQuery<IConversation>[] = [
+    const fences: QueryFilter<IConversation>[] = [
       {
         $or: [
           { 'laneGit.seq': { $exists: false } },
@@ -3713,7 +3765,7 @@ export function createConversationMethods(
       ...workspaceFence,
     ];
     const write = async (
-      lane: FilterQuery<IConversation> | null,
+      lane: QueryFilter<IConversation> | null,
       update: UpdateQuery<IConversation>,
     ): Promise<boolean> => {
       const result = await withoutMeiliIndexing(
@@ -4165,9 +4217,9 @@ export function createConversationMethods(
     const pageSize = Number.isFinite(limit)
       ? Math.min(Math.max(Math.trunc(limit), 1), MAX_CONVO_PAGE_SIZE)
       : DEFAULT_CONVO_PAGE_SIZE;
-    const filters: FilterQuery<IConversation>[] = [{ user } as FilterQuery<IConversation>];
+    const filters: QueryFilter<IConversation>[] = [{ user }];
     if (isArchived) {
-      filters.push({ isArchived: true } as FilterQuery<IConversation>);
+      filters.push({ isArchived: true });
     } else {
       /* `false` or missing, as two index points: a sorted list then merges two index-only
          scans. An `$exists: false` branch had to fetch its rows, and the merge ordered a
@@ -4176,11 +4228,11 @@ export function createConversationMethods(
          out, as before, and is checked after the merge. */
       filters.push({
         isArchived: { $in: [false, null], $not: { $type: 'null' } },
-      } as FilterQuery<IConversation>);
+      });
     }
 
     if (pinned) {
-      filters.push({ pinned: true } as FilterQuery<IConversation>);
+      filters.push({ pinned: true });
     }
 
     if (Array.isArray(tags) && tags.length > 0) {
@@ -4188,28 +4240,28 @@ export function createConversationMethods(
       filters.push({
         tags: { $in: tags },
         'tags.0': { $exists: true },
-      } as FilterQuery<IConversation>);
+      });
     }
 
     if (projectId === 'unassigned') {
       /* `null` already matches a missing field; the `$exists` branch only made the planner
          fetch every row twice. */
-      filters.push({ chatProjectId: null } as FilterQuery<IConversation>);
+      filters.push({ chatProjectId: null });
     } else if (projectId) {
-      filters.push({ chatProjectId: projectId } as FilterQuery<IConversation>);
+      filters.push({ chatProjectId: projectId });
     }
 
     /* Ranges are half-open on purpose: the caller sends the start of the window it
        means, and "since midnight" must not depend on how the clock rounds. */
     if (updatedAfter instanceof Date && !Number.isNaN(updatedAfter.getTime())) {
-      filters.push({ updatedAt: { $gte: updatedAfter } } as FilterQuery<IConversation>);
+      filters.push({ updatedAt: { $gte: updatedAfter } });
     }
     if (createdAfter instanceof Date && !Number.isNaN(createdAfter.getTime())) {
-      filters.push({ createdAt: { $gte: createdAfter } } as FilterQuery<IConversation>);
+      filters.push({ createdAt: { $gte: createdAfter } });
     }
 
     if (Array.isArray(endpoints) && endpoints.length > 0) {
-      filters.push({ endpoint: { $in: endpoints } } as FilterQuery<IConversation>);
+      filters.push({ endpoint: { $in: endpoints } });
     }
 
     const SharedLink = mongoose.models.SharedLink;
@@ -4258,7 +4310,7 @@ export function createConversationMethods(
         }
         filters.push({
           conversationId: { $in: [...matchingIds] },
-        } as FilterQuery<IConversation>);
+        });
       } catch (error) {
         logger.error('[getConvosByCursor] Error during meiliSearch', error);
         throw new Error('Error during meiliSearch');
@@ -4282,7 +4334,7 @@ export function createConversationMethods(
        shows rather than by last activity, or its dates read out of order. */
     const secondaryField = finalSortBy === 'archivedAt' ? 'createdAt' : 'updatedAt';
 
-    let cursorFilter: FilterQuery<IConversation> | null = null;
+    let cursorFilter: QueryFilter<IConversation> | null = null;
     if (cursor) {
       try {
         const decoded = JSON.parse(Buffer.from(cursor, 'base64').toString());
@@ -4316,7 +4368,7 @@ export function createConversationMethods(
            timestamps both repeat; `_id` is the only field guaranteed to break the
            tie, and without that last clause every row sharing the boundary's
            (sort field, updatedAt) pair is skipped instead of returned. */
-        const clauses: FilterQuery<IConversation>[] = [];
+        const clauses: QueryFilter<IConversation>[] = [];
 
         /* A title or an archive stamp can be absent, and BSON orders a missing field
            before every string and date while `$lt`/`$gt` never cross that type
@@ -4355,13 +4407,13 @@ export function createConversationMethods(
           }
         }
 
-        cursorFilter = { $or: clauses } as FilterQuery<IConversation>;
+        cursorFilter = { $or: clauses };
         /* A disjunction yields no index bounds, so without this every later page rescanned
            the list from its top and discarded the rows already shown. Each clause above lies
            on one side of the boundary's sort value; stating that side as a plain range lets
            the scan start at the boundary. The descending missing-value group stays reachable. */
         const inclusive = descending ? '$lte' : '$gte';
-        let range: FilterQuery<IConversation> | null = null;
+        let range: QueryFilter<IConversation> | null = null;
         if (primary != null && (!descending || !sortFieldIsNullable)) {
           range = { [finalSortBy]: { [inclusive]: primaryValue } };
         } else if (primary != null) {
@@ -4372,7 +4424,7 @@ export function createConversationMethods(
           range = { [finalSortBy]: null, [secondaryField]: { [inclusive]: secondaryValue } };
         }
         if (range) {
-          cursorFilter = { $and: [cursorFilter, range] } as FilterQuery<IConversation>;
+          cursorFilter = { $and: [cursorFilter, range] };
         }
       } catch {
         logger.warn('[getConvosByCursor] Invalid cursor format, starting from beginning');
@@ -4382,8 +4434,7 @@ export function createConversationMethods(
       }
     }
 
-    const query: FilterQuery<IConversation> =
-      filters.length === 1 ? filters[0] : ({ $and: filters } as FilterQuery<IConversation>);
+    const query: QueryFilter<IConversation> = filters.length === 1 ? filters[0] : { $and: filters };
 
     try {
       const sortOrder: 1 | -1 = finalSortDirection === 'asc' ? 1 : -1;
@@ -4395,7 +4446,7 @@ export function createConversationMethods(
       sortObj._id = sortOrder;
 
       const fields =
-        'conversationId endpoint title expiredAt retentionDeadline titleSetByUser titleRevision createdAt updatedAt archivedAt isArchived user model agent_id assistant_id spec iconURL chatProjectId pinned lastResponseAt lastResponseMessageId lastResponseIsManual isMarkedUnread lastSeenAt codeEnvironmentMode codeWorkspaces';
+        'conversationId endpoint title expiredAt retentionDeadline titleSetByUser titleRevision createdAt updatedAt archivedAt isArchived user model agent_id spec iconURL chatProjectId pinned lastResponseAt lastResponseMessageId lastResponseIsManual isMarkedUnread lastSeenAt codeEnvironmentMode codeWorkspaces';
       let convos: IConversation[];
       if (sharedOnly || hasFiles) {
         // DocumentDB 5.0 cannot correlate a lookup. Stream the sorted candidates and
@@ -4558,7 +4609,7 @@ export function createConversationMethods(
           getVisibleConversationRetentionFilter(),
           getHumanConversationFilter(),
         ],
-      } as FilterQuery<IConversation>)
+      })
         /* Search only needs conversation metadata; the embedded `messages` id array can hold
            thousands of entries per conversation and is never read from these rows. */
         .select('-messages')
@@ -4617,7 +4668,7 @@ export function createConversationMethods(
    */
   async function deleteConvos(
     user: string,
-    filter: FilterQuery<IConversation>,
+    filter: QueryFilter<IConversation>,
     options?: {
       beforeDelete?: (conversationIds: string[]) => Promise<void>;
       /** Idempotent destructive-recovery mode. An empty selection is success, while
@@ -5027,7 +5078,7 @@ export function createConversationMethods(
           getVisibleConversationRetentionFilter(),
           getHumanConversationFilter(),
         ],
-      } as FilterQuery<IConversation>;
+      };
 
       const snapshotBoundary = await Conversation.findOne(filter)
         .select('_id')
@@ -5142,7 +5193,7 @@ export function createConversationMethods(
   async function markConvoSeen(user: string, conversationId: string, observedResponseAt?: Date) {
     try {
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
-      const filter: FilterQuery<IConversation> = { conversationId, user };
+      const filter: QueryFilter<IConversation> = { conversationId, user };
       if (observedResponseAt) {
         filter.lastResponseAt = { $lte: observedResponseAt };
       }
@@ -5244,7 +5295,7 @@ export function createConversationMethods(
 
   /**
    * Stamps a persisted assistant reply for paths that save the message directly
-   * (assistants threads, resumed runs, terminal abort re-saves) rather than through
+   * (resumed runs and terminal abort re-saves) rather than through
    * BaseClient's saveConvo payload.
    *
    * The same compare-and-set write `saveConvo` uses advances the reply version and clears the
@@ -5338,6 +5389,7 @@ export function createConversationMethods(
     getConvosByCursor,
     getConvosQueried,
     getConvo,
+    getSessionStartState,
     getConvoTitleState,
     getConvoForDisplay,
     getSubagentThreadForParent,

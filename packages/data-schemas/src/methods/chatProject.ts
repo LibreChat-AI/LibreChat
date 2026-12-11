@@ -8,7 +8,7 @@ import {
   MAX_CHAT_PROJECT_NAME_LENGTH,
   MAX_CHAT_PROJECT_DESCRIPTION_LENGTH,
 } from 'librechat-data-provider';
-import type { FilterQuery, Model, SortOrder, Types } from 'mongoose';
+import type { QueryFilter, Model, SortOrder, Types } from 'mongoose';
 import type { TChatProjectsConfig } from 'librechat-data-provider';
 import type { IChatProject, IChatProjectDocument, IConversation, IMongoFile } from '~/types';
 import { buildRetentionVisibilityFilter } from '~/utils/retention';
@@ -189,7 +189,7 @@ function validateProjectInstructions(
 function sanitizeProjectInput(
   input: CreateChatProjectInput,
   limits?: Partial<ChatProjectLimits>,
-): CreateChatProjectInput {
+): { name: string; description: string; instructions: string } {
   const { maxDescriptionLength } = resolveChatProjectLimits(limits);
   return {
     name: input.name.trim().slice(0, MAX_CHAT_PROJECT_NAME_LENGTH),
@@ -250,7 +250,7 @@ function createCursorFilter(
   cursor: ProjectCursor | null,
   sortBy: ChatProjectSortBy,
   sortDirection: ChatProjectSortDirection,
-): FilterQuery<IChatProjectDocument> | null {
+): QueryFilter<IChatProjectDocument> | null {
   if (!cursor) {
     return null;
   }
@@ -264,7 +264,7 @@ function createCursorFilter(
     return null;
   }
 
-  const branches: FilterQuery<IChatProjectDocument>[] = [
+  const branches: QueryFilter<IChatProjectDocument>[] = [
     { [sortBy]: { [op]: primary } },
     { [sortBy]: primary, _id: { [op]: id } },
   ];
@@ -276,28 +276,28 @@ function createCursorFilter(
    * include the null bucket explicitly, otherwise empty projects never paginate.
    */
   if (sortBy === 'lastConversationAt' && sortDirection === 'desc' && primary instanceof Date) {
-    branches.push({ lastConversationAt: null } as FilterQuery<IChatProjectDocument>);
+    branches.push({ lastConversationAt: null });
   }
 
-  return { $or: branches } as FilterQuery<IChatProjectDocument>;
+  return { $or: branches };
 }
 
 function visibleProjectConversationFilter(
   user: string,
   projectId: string,
-): FilterQuery<IConversation> {
+): QueryFilter<IConversation> {
   return {
     $and: [
       { user, chatProjectId: projectId },
       { $or: [{ isArchived: false }, { isArchived: { $exists: false } }] },
       buildRetentionVisibilityFilter<IConversation>(),
     ],
-  } as FilterQuery<IConversation>;
+  };
 }
 
 function projectStatsSnapshotFilter(
   snapshot: ProjectStatsSnapshot,
-): FilterQuery<IChatProjectDocument> {
+): QueryFilter<IChatProjectDocument> {
   return {
     conversationCount:
       snapshot.conversationCount === undefined ? { $exists: false } : snapshot.conversationCount,
@@ -460,7 +460,7 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
     const cap = limits?.maxProjectsPerUser;
     if (cap == null) {
       const project = await ChatProject.create(fields);
-      return project.toObject() as IChatProject;
+      return project.toObject<IChatProject>();
     }
     await ensureSlotIndex();
     /* Every project counts against the cap, including ones created before it was set (which
@@ -485,8 +485,11 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
         throw projectLimitReached();
       }
       try {
-        const project = await ChatProject.create({ ...fields, slot });
-        return project.toObject() as IChatProject;
+        const project = await ChatProject.create({
+          ...fields,
+          slot,
+        });
+        return project.toObject<IChatProject>();
       } catch (error) {
         if (!isSlotConflict(error)) {
           throw error;
@@ -517,7 +520,7 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
     const sortBy = normalizeSortBy(options.sortBy);
     const sortDirection = normalizeSortDirection(options.sortDirection);
     const sortOrder: SortOrder = sortDirection === 'asc' ? 1 : -1;
-    const filters: FilterQuery<IChatProjectDocument>[] = [{ user }];
+    const filters: QueryFilter<IChatProjectDocument>[] = [{ user }];
 
     if (options.search?.trim()) {
       const searchRegex = { $regex: escapeRegExp(options.search.trim()), $options: 'i' };
@@ -534,8 +537,7 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
       filters.push(cursorFilter);
     }
 
-    const query =
-      filters.length === 1 ? filters[0] : ({ $and: filters } as FilterQuery<IChatProjectDocument>);
+    const query = filters.length === 1 ? filters[0] : { $and: filters };
     const projects = await ChatProject.aggregate<ProjectLean>([
       { $match: query },
       { $sort: { [sortBy]: sortOrder, _id: sortOrder } },

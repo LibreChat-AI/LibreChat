@@ -86,7 +86,18 @@ function parseErrorBody(body: unknown, status?: number): ChatErrorData | undefin
  * retry on a 401. A frame that is not JSON is logged and skipped, so the
  * frames behind it in the same chunk still dispatch.
  */
-export function createSSETransport({ token }: { token?: string }): ChatTransport {
+export function createSSETransport({
+  token,
+  headers,
+}: {
+  token?: string;
+  headers?: () => Record<string, string>;
+}): ChatTransport {
+  const hostHeaders = (owned: Record<string, string>): Record<string, string> => {
+    const fields = new Headers(headers?.());
+    for (const [name, value] of Object.entries(owned)) fields.set(name, value);
+    return Object.fromEntries(fields);
+  };
   return {
     send({ server, payload }, { signal, onEvent }) {
       if (signal.aborted) {
@@ -95,7 +106,7 @@ export function createSSETransport({ token }: { token?: string }): ChatTransport
 
       const sse = new SSE(server, {
         payload: JSON.stringify(payload),
-        headers: jsonHeaders(token),
+        headers: headers ? hostHeaders({ 'Content-Type': 'application/json' }) : jsonHeaders(token),
       });
 
       sse.addEventListener('open', () => {
@@ -117,10 +128,10 @@ export function createSSETransport({ token }: { token?: string }): ChatTransport
        * live until the retry settles, so an abort meanwhile must still cancel. */
       let refreshing = false;
       sse.addEventListener('error', async (e: StreamErrorEvent) => {
-        if (isTwoFactorSetupRefusal(e)) {
+        if (!headers && isTwoFactorSetupRefusal(e)) {
           return;
         }
-        if (e.responseCode === 401 && !refreshed) {
+        if (!headers && e.responseCode === 401 && !refreshed) {
           refreshed = true;
           refreshing = true;
           const refreshedToken = await refreshToken();
@@ -166,13 +177,15 @@ export function createSSETransport({ token }: { token?: string }): ChatTransport
       sse.stream();
     },
 
-    reconnectToStream({ url, headers }, { signal, onEvent }): ChatStreamConnection {
+    reconnectToStream({ url, headers: protocol }, { signal, onEvent }): ChatStreamConnection {
       if (signal.aborted) {
         return { closed: true };
       }
 
       const sse = new SSE(url, {
-        headers: { Authorization: `Bearer ${token}`, ...headers },
+        headers: headers
+          ? hostHeaders(protocol ?? {})
+          : { ...(token && { Authorization: `Bearer ${token}` }), ...protocol },
         method: 'GET',
       });
 
@@ -211,10 +224,10 @@ export function createSSETransport({ token }: { token?: string }): ChatTransport
       let refreshed = false;
       sse.addEventListener('error', async (e: StreamErrorEvent) => {
         failureSeen = true;
-        if (isTwoFactorSetupRefusal(e)) {
+        if (!headers && isTwoFactorSetupRefusal(e)) {
           return;
         }
-        if (e.responseCode === 401 && !refreshed) {
+        if (!headers && e.responseCode === 401 && !refreshed) {
           refreshed = true;
           const refreshedToken = await refreshToken();
           if (signal.aborted || refreshedToken === false) {

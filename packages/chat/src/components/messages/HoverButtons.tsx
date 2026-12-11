@@ -4,7 +4,7 @@ import {
   getSpeechText,
   findMessageById,
   isUserInitiatedCompaction,
-  isAssistantsEndpoint,
+  isRetiredEndpoint,
 } from 'librechat-data-provider';
 import {
   Button,
@@ -236,8 +236,18 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
   const getMessages = useGetMessages();
   const hasPendingTurn = useHasPendingTurn(conversation?.conversationId ?? '');
 
+  const retired =
+    isRetiredEndpoint(conversation?.endpoint) ||
+    isRetiredEndpoint(conversation?.endpointType) ||
+    isRetiredEndpoint(message.endpoint);
+
   const eligible =
-    renderDeleteDialog && !editingPlayground && !readOnly && !isSubmitting && !hasPendingTurn;
+    renderDeleteDialog &&
+    !retired &&
+    !editingPlayground &&
+    !readOnly &&
+    !isSubmitting &&
+    !hasPendingTurn;
   const covered = useIsCompactionCovered(
     eligible ? conversation?.conversationId : undefined,
     message.messageId,
@@ -246,11 +256,11 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
   React.useEffect(() => {
     if (
       confirmDelete &&
-      (editingPlayground || isSubmitting || hasPendingTurn || readOnly || covered)
+      (editingPlayground || isSubmitting || hasPendingTurn || readOnly || retired || covered)
     ) {
       setConfirmDelete(false);
     }
-  }, [confirmDelete, editingPlayground, isSubmitting, hasPendingTurn, readOnly, covered]);
+  }, [confirmDelete, editingPlayground, isSubmitting, hasPendingTurn, readOnly, retired, covered]);
 
   const endpoint = useMemo(() => {
     if (!conversation) {
@@ -332,21 +342,22 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
   let deleteReason: string | undefined;
   if (isSubagentThreadReadOnly || conversation.messageDeletionLocked)
     deleteReason = localize('com_ui_delete_message_agent_thread');
-  else if (
-    isAssistantsEndpoint(conversation.endpointType ?? conversation.endpoint) ||
-    isAssistantsEndpoint(message.endpoint)
-  )
-    deleteReason = localize('com_ui_delete_message_assistants_unavailable');
   else if (covered) deleteReason = localize('com_ui_delete_message_compacted');
+  const threadReadOnly = isSubagentThreadReadOnly || readOnly || retired;
   const icons = getToolbarIcons();
   const canFork =
-    !isActiveStreamingMessage && !error && forkingSupported && Boolean(conversation.conversationId);
+    !retired &&
+    !isActiveStreamingMessage &&
+    !error &&
+    forkingSupported &&
+    Boolean(conversation.conversationId);
   const canRate = !isActiveStreamingMessage && !error && !isCreatedByUser && handleFeedback != null;
   const canDelete =
     renderDeleteDialog &&
     !editingPlayground &&
     conversation.conversationId &&
     !message.searchResult &&
+    !retired &&
     (!readOnly || isSubagentThreadReadOnly) &&
     !isSubmitting &&
     !hasPendingTurn;
@@ -433,7 +444,7 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
       )}
 
       {/* Edit Button */}
-      {!isSubagentThreadReadOnly && isEditableEndpoint && !hideEditButton && (
+      {!threadReadOnly && isEditableEndpoint && !hideEditButton && (
         <HoverButton
           id={`edit-${message.messageId}`}
           disabledReason={
@@ -466,7 +477,7 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
           whole thread at exactly the two moments the reader is waiting on. The reply being
           written is the one row that offers nothing at all, so it mounts none. */}
       {!renderPlaygroundGap &&
-        !isSubagentThreadReadOnly &&
+        !threadReadOnly &&
         regenerateOffered &&
         !isActiveStreamingMessage && (
           <HoverButton
@@ -480,7 +491,7 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
         )}
 
       {/* Continue Button */}
-      {!renderPlaygroundGap && !isSubagentThreadReadOnly && continueSupported && (
+      {!renderPlaygroundGap && !threadReadOnly && continueSupported && (
         <HoverButton
           onClick={onContinue}
           title={localize('com_ui_continue')}

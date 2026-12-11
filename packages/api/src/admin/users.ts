@@ -10,7 +10,7 @@ import type {
   AllMethods,
 } from '@librechat/data-schemas';
 import type { TCheckpointerConfig } from 'librechat-data-provider';
-import type { FilterQuery } from 'mongoose';
+import type { QueryFilter } from 'mongoose';
 import type { Response } from 'express';
 import type { UserErasureDeps, UserErasureParams } from '~/user/erasure';
 import type { UserGenerationControl } from '~/user/generations';
@@ -69,11 +69,11 @@ export interface AdminErasureContext {
 
 export interface AdminUsersDeps {
   findUsers: (
-    searchCriteria: FilterQuery<IUser>,
+    searchCriteria: QueryFilter<IUser>,
     fieldsToSelect?: string | string[] | null,
     options?: { limit?: number; offset?: number; sort?: Record<string, 1 | -1> },
   ) => Promise<IUser[]>;
-  countUsers: (filter?: FilterQuery<IUser>) => Promise<number>;
+  countUsers: (filter?: QueryFilter<IUser>) => Promise<number>;
   beginAgentTriggerUserDeletion: (
     userId: string,
     startedAt: Date,

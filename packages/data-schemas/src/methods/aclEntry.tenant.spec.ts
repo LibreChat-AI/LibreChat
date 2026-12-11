@@ -1,6 +1,11 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { PrincipalType, PrincipalModel, PermissionBits } from 'librechat-data-provider';
+import {
+  PrincipalType,
+  PrincipalModel,
+  PermissionBits,
+  ResourceType,
+} from 'librechat-data-provider';
 import type { IAclEntry } from '..';
 import { tenantStorage } from '../config/tenantContext';
 import { createAclEntryMethods } from './aclEntry';
@@ -15,7 +20,7 @@ jest.mock('~/config/winston', () => ({
 
 const TENANT_A = 'tenant-aaaaaaaaaaaaaaaaaaaa';
 const TENANT_B = 'tenant-bbbbbbbbbbbbbbbbbbbb';
-const RESOURCE_TYPE = 'agent';
+const RESOURCE_TYPE = ResourceType.AGENT;
 
 let mongoServer: MongoMemoryServer;
 let AclEntry: mongoose.Model<IAclEntry>;

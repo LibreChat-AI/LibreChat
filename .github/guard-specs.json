@@ -84,6 +84,10 @@
     "packages/api/src/files/documents/libreoffice.spec.ts": ["packages/api/src/files/documents/"],
     "packages/api/src/files/documents/spreadsheet.spec.ts": ["packages/api/src/files/documents/"],
     "packages/api/src/mcp/__tests__/sandbox.test.ts": ["client/public/mcp-sandbox.html"],
+    "packages/api/src/search/live.spec.ts": [
+      "packages/data-schemas/src/postgres/search.sql",
+      "packages/data-schemas/src/postgres/searchOwners.sql"
+    ],
     "packages/api/src/shared-links/access.model.test.ts": ["formal/authz/vectors/"],
     "packages/client/src/components/AnimatedTabs.spec.tsx": [
       "packages/client/src/components/AnimatedTabs.css"

@@ -6,6 +6,8 @@ process.env.CREDS_KEY =
 jest.mock(
   '@librechat/data-schemas',
   () => ({
+    getProtectedTelemetryScope:
+      jest.requireActual('@librechat/data-schemas').getProtectedTelemetryScope,
     logger: {
       debug: jest.fn(),
       error: jest.fn(),
@@ -119,6 +121,32 @@ describe('Langfuse feedback scores', () => {
     clearLangfuseEnv();
     fetchMock.mockRestore();
     jest.clearAllMocks();
+  });
+
+  it('does not dispatch audit-only feedback to central or tenant sinks, and a later unprotected write succeeds', async () => {
+    enableTenantFanout();
+    const { sendFeedbackScore } = await loadFeedback();
+    const tenant = appConfigWithLangfuse({
+      publicKey: 'tenant-public-key',
+      secretKey: encryptedTenantSecret(),
+      destination: 'us',
+    });
+    const input = {
+      traceId: 'trace-id',
+      sampled: true,
+      feedback: { rating: 'thumbsUp' as const, text: 'protected-feedback-canary' },
+    };
+    await sendFeedbackScore({
+      ...input,
+      appConfig: { ...tenant, filters: { feedback: { pii: { action: 'audit' } } } },
+    });
+    expect(getFetchMock()).not.toHaveBeenCalled();
+
+    await sendFeedbackScore({ ...input, appConfig: tenant });
+    expect(getFetchMock()).toHaveBeenCalledTimes(2);
+    for (const [, init] of getFetchMock().mock.calls) {
+      expect(init?.body).toEqual(expect.stringContaining('protected-feedback-canary'));
+    }
   });
 
   it('posts feedback scores when Langfuse tracing is enabled by default', async () => {
@@ -1502,7 +1530,7 @@ describe('Langfuse feedback scores', () => {
     expect(init.redirect).toBe('error');
   });
 
-  it('keeps default redirect handling when no custom headers are configured', async () => {
+  it('refuses redirects even without custom headers', async () => {
     const { sendFeedbackScore } = await loadFeedback();
 
     await sendFeedbackScore({
@@ -1512,7 +1540,7 @@ describe('Langfuse feedback scores', () => {
     });
 
     const [, init] = getFetchMock().mock.calls[0] as [string, RequestInit];
-    expect(init.redirect).toBeUndefined();
+    expect(init.redirect).toBe('error');
   });
 
   it('withholds configured headers from an unconfigured origin', async () => {

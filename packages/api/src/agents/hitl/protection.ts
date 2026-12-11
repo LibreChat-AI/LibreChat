@@ -31,7 +31,7 @@ import type { AppConfig, IUser } from '@librechat/data-schemas';
 import type {
   AgentContentInput,
   MemoryContentInput,
-  AssistantActionContentInput,
+  ActionContentInput,
 } from '~/protection/adapters/submissions';
 import type {
   ResumeContentInspection,
@@ -137,7 +137,7 @@ interface ResumeCheckpointer {
   >;
 }
 
-type ResumeAction = Action & AssistantActionContentInput;
+type ResumeAction = Action & ActionContentInput;
 
 interface ResumeEndpointOption
   extends Pick<Partial<TEndpointOption>, 'agent' | 'model_parameters'> {

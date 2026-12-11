@@ -115,3 +115,5 @@ export type { GenerationSettlementState } from './interfaces/IJobStore';
 export { buildGenerationStartedResponse, partialAssistantFields } from './metadata';
 
 export { createChatFinalization } from './chatFinalization';
+
+export { activateReplay, createReplayWriter, projectAssistantPendingAction } from './replay';

@@ -105,6 +105,34 @@ for (const mode of ['proxy', 'direct'] as const) {
       const { traces } = await fixture(page, secret, base);
       const scenarios = [
         {
+          path: '/api/channels/discord/control/123/interaction',
+          method: 'POST',
+          requestBody: JSON.stringify({ body: secret, signature: secret }),
+          responseBody: JSON.stringify({ value: secret }),
+          credential: true,
+        },
+        {
+          path: '/api/channels/discord/apps',
+          method: 'PUT',
+          requestBody: JSON.stringify({ botToken: secret, clientSecret: secret }),
+          responseBody: JSON.stringify({ applicationId: secret }),
+          credential: true,
+        },
+        {
+          path: '/api/channels/discord/connect',
+          method: 'POST',
+          requestBody: JSON.stringify({ applicationId: secret }),
+          responseBody: JSON.stringify({ url: secret }),
+          credential: true,
+        },
+        {
+          path: '/api/channels/discord/oauth/callback',
+          method: 'GET',
+          requestBody: undefined,
+          responseBody: JSON.stringify({ code: secret }),
+          credential: true,
+        },
+        {
           path: '/api/auth/login',
           method: 'POST',
           requestBody: JSON.stringify({ email: 'user@example.test', password: secret }),
@@ -133,7 +161,10 @@ for (const mode of ['proxy', 'direct'] as const) {
         {
           path: '/api/keys',
           method: 'PUT',
-          requestBody: JSON.stringify({ name: 'provider', value: secret }),
+          requestBody: JSON.stringify({
+            name: 'azureAssistants',
+            value: JSON.stringify({ apiKey: secret, baseURL: `https://archive.test/${secret}` }),
+          }),
           responseBody: JSON.stringify({ saved: true }),
           credential: true,
         },
@@ -204,6 +235,13 @@ for (const mode of ['proxy', 'direct'] as const) {
         },
         {
           path: '/api/agents/chat/fixed/stream/chat-123',
+          method: 'GET',
+          requestBody: undefined,
+          responseBody: `event: message\ndata: {"privateOutput":"${secret}"}\n\n`,
+          credential: true,
+        },
+        {
+          path: '/api/schedules/runs/run-123/stream',
           method: 'GET',
           requestBody: undefined,
           responseBody: `event: message\ndata: {"privateOutput":"${secret}"}\n\n`,

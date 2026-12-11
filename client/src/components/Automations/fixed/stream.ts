@@ -4,6 +4,7 @@ import {
   StepEvents,
   EModelEndpoint,
   fixedScheduleStream,
+  fixedScheduleRunStream,
 } from 'librechat-data-provider';
 import type { Agents, ChatEvent, TFixedSchedulePause } from 'librechat-data-provider';
 import { postGenerationRequest } from '../../../data-provider/SSE/protocol';
@@ -165,4 +166,68 @@ export async function followFixedPause({
   } finally {
     clearTimeout(timeout);
   }
+}
+
+/** Read-only attachment to an occurrence. A fresh sync replaces previously displayed text. */
+export function followFixedRun({
+  run,
+  conversationId,
+  token,
+  controller,
+  onText,
+  onEnd,
+}: {
+  run: string;
+  conversationId: string;
+  token: string;
+  controller: AbortController;
+  onText: (text: string) => void;
+  onEnd: (state: FixedStreamState) => void;
+}): void {
+  const { signal } = controller;
+  let output = '';
+  let synced = false;
+  const end = (state: FixedStreamState) => {
+    if (signal.aborted) return;
+    controller.abort();
+    onEnd(state);
+  };
+  const append = (event: ChatEvent) => {
+    if (event.type === 'step' && event.data.event === StepEvents.ON_MESSAGE_DELTA)
+      output += text(event.data.data.delta.content);
+  };
+  const timeout = setTimeout(() => end('interrupted'), 15_000);
+  signal.addEventListener('abort', () => clearTimeout(timeout), { once: true });
+  createSSETransport({ token }).reconnectToStream(
+    { url: fixedScheduleRunStream(run), headers: generationProtocolHeaders() },
+    {
+      signal,
+      onEvent: (event) => {
+        if (signal.aborted) return;
+        if (event.type === 'sync') {
+          const state = event.data.resumeState;
+          if (state?.conversationId !== conversationId) return end('reconcile');
+          clearTimeout(timeout);
+          synced = true;
+          output = text(state.aggregatedContent);
+          for (const frame of event.data.pendingEvents ?? []) {
+            const replay = normalizeFrame(frame);
+            if (replay) append(replay);
+          }
+          onText(output);
+        } else if (event.type === 'final' && synced) {
+          const { responseMessage, reconcile, aborted } = event.data;
+          if (responseMessage) onText(text(responseMessage.content) || responseMessage.text || '');
+          if (reconcile) return end('reconcile');
+          end(aborted || responseMessage?.unfinished ? 'interrupted' : 'complete');
+        } else if (event.type === 'error') {
+          end(event.status === 404 ? 'reconcile' : 'interrupted');
+        } else if (synced) {
+          const previous = output;
+          append(event);
+          if (output !== previous) onText(output);
+        }
+      },
+    },
+  );
 }

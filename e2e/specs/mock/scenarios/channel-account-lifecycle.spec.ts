@@ -40,20 +40,57 @@ for (const mode of ['light', 'dark'] as const) {
       await new Promise((resolve) => setTimeout(resolve, 700));
       await route.continue();
     });
+    /** The provider-grouped row for this link, in the shape the Settings dialog reads. */
+    const item = () => ({
+      linkId: 'link-browser',
+      revision: state === 'revoked' ? 'revision-revoked' : 'revision-browser',
+      scopeType: 'agent',
+      agentId: 'Agent browser',
+      actorHandle: 'U1',
+      state,
+      ...(state === 'unavailable' && { reason: 'unknown' }),
+      expiresAtMs: Date.now() + 600_000,
+    });
     await page.route('**/api/channels/links**', async (route) => {
       const url = new URL(route.request().url());
+      const parts = url.pathname.split('/links')[1].split('/').filter(Boolean);
+      const method = route.request().method();
       if (url.pathname.endsWith('/accept')) {
         expect(route.request().postDataJSON()).toEqual({ ticket, revision: 'revision-browser' });
         accepts++;
         state = 'accepted';
       }
-      if (route.request().method() === 'DELETE') {
+      if (method === 'GET' && parts[0] === 'summary') {
+        const attention = state === 'unavailable' ? 1 : 0;
+        const active = state === 'revoked' ? 0 : 1;
+        let status = 'inactive';
+        if (attention) status = 'attention';
+        else if (active) status = 'active';
+        return route.fulfill({
+          json: {
+            providers: [
+              {
+                provider: 'slack',
+                activeCount: active,
+                attentionCount: attention,
+                totalCount: 1,
+                status,
+              },
+            ],
+          },
+        });
+      }
+      if (method === 'GET' && parts[0] === 'slack')
+        return route.fulfill({ json: { provider: 'slack', items: [item()], nextCursor: null } });
+      if (method === 'DELETE' && parts[0] === 'slack') {
+        expect(route.request().postDataJSON()).toEqual({ revision: 'revision-browser' });
         revokes++;
         state = 'revoked';
+        return route.fulfill({
+          json: { provider: 'slack', linkId: parts[1], state, revision: 'revision-revoked' },
+        });
       }
-      await route.fulfill({
-        json: url.pathname.endsWith('/api/channels/links') ? [view()] : { ok: true, value: view() },
-      });
+      await route.fulfill({ json: { ok: true, value: view() } });
     });
     await page.goto(`${appURL(baseURL, 'channels/link')}#${ticket}`);
     await page.waitForTimeout(400);
@@ -85,24 +122,27 @@ for (const mode of ['light', 'dark'] as const) {
     await page.getByRole('menuitem', { name: 'Settings', exact: true }).click();
     const settings = page.getByRole('dialog');
     await settings.getByRole('tab', { name: 'Account', exact: true }).click();
-    const links = settings.getByRole('region', { name: 'Your channel account links' });
-    await expect(links.getByRole('status')).toHaveText('Unavailable');
+    const section = settings.getByTestId('channel-provider-links');
+    await expect(section.getByText('Needs attention', { exact: true })).toBeVisible();
+    await section.getByRole('button', { name: 'Manage Slack connections' }).click();
+    const manage = page.getByRole('dialog', { name: 'Slack connections' });
+    const row = manage.getByRole('listitem');
+    await expect(row).toContainText('Unavailable');
     if (process.env.E2E_CHANNEL_VISUAL_PREFIX) {
       await page.screenshot({
         path: `${process.env.E2E_CHANNEL_VISUAL_PREFIX}-settings-${mode}.png`,
       });
     }
-    await settings.getByRole('button', { name: /^Disconnect from agent / }).click();
+    await row.getByRole('button', { name: /^Disconnect Agent browser/ }).click();
     expect(revokes).toBe(0);
-    const confirmation = page.getByRole('dialog', {
-      name: 'Disconnect this account?',
-      exact: true,
-    });
-    await expect(confirmation.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
-    await confirmation.getByRole('button', { name: 'Disconnect', exact: true }).click();
-    await expect(confirmation).not.toBeVisible();
-    await expect(settings.getByRole('status')).toHaveText('Revoked');
+    const confirm = row.getByRole('button', { name: /^Confirm disconnecting Agent browser/ });
+    await expect(confirm).toBeFocused();
+    await confirm.click();
+    await expect(row.getByText('Revoked', { exact: true })).toBeVisible();
     expect(revokes).toBe(1);
+    await page.keyboard.press('Escape');
+    await expect(manage).not.toBeVisible();
+    await expect(section.getByText('Inactive', { exact: true })).toBeVisible();
     await page.keyboard.press('Escape');
     await page.route('**/api/endpoints', async (route) => {
       const response = await route.fetch();

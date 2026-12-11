@@ -362,3 +362,34 @@ describe('hasSampledTraceMessage', () => {
     ).resolves.toBe(false);
   });
 });
+
+describe('feedback update routing', () => {
+  it('returns the original score route only to the feedback write caller', async () => {
+    const expiredAt = new Date(Date.now() + 60_000);
+    const route = {
+      langfuseCentralTraceExportEnabled: false,
+      langfuseSampled: true,
+      langfuseDestinationIds: ['original-project'],
+      langfuseRunId: 'original-run',
+    };
+    await seed([
+      { messageId: 'response', conversationId: 'convo', user: 'owner', expiredAt, ...route },
+    ]);
+    const feedback: NonNullable<IMessage['feedback']> = { rating: 'thumbsUp', tag: undefined };
+    const update = { messageId: 'response', feedback };
+
+    await expect(
+      methods.updateMessage('owner', update, { context: 'updateFeedback' }),
+    ).resolves.toMatchObject({
+      feedback: { rating: feedback.rating },
+      expiredAt,
+      ...route,
+    });
+    const ordinary = await methods.updateMessage('owner', {
+      messageId: 'response',
+      text: 'edited',
+    });
+    expect(ordinary).not.toHaveProperty('langfuseCentralTraceExportEnabled');
+    expect(ordinary).not.toHaveProperty('expiredAt');
+  });
+});

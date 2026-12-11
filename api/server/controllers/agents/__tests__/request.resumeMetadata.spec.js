@@ -72,6 +72,7 @@ const mockGetFiles = jest.fn();
 const mockGetMessages = jest.fn();
 const mockStampConvoLastResponse = jest.fn().mockResolvedValue(undefined);
 const mockSaveMessage = jest.fn();
+const mockGetPersistedPrivateTextId = jest.fn();
 const mockSaveConvo = jest.fn();
 const mockAppendConvoMessageReference = jest.fn();
 const mockIsAgentTriggerPrincipalActive = jest.fn();
@@ -267,7 +268,6 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').canSettleScheduleInitialization,
   loadFixedOccurrence: jest.requireActual('@librechat/api').loadFixedOccurrence,
   beginOrdinaryTurn: jest.requireActual('@librechat/api').beginOrdinaryTurn,
-  prepareBoundedSteerTurn: jest.requireActual('@librechat/api').prepareBoundedSteerTurn,
   sendEarlyGenerationStarted: jest.requireActual('@librechat/api').sendEarlyGenerationStarted,
   publishHandoffTerminal: jest.requireActual('@librechat/api').publishHandoffTerminal,
   checkHandoffRequest: (...args) =>
@@ -292,6 +292,11 @@ jest.mock('@librechat/api', () => ({
     '../../../../../packages/api/src/utils/message',
   ).getPreliminaryResponseMessageId,
   savePrivateTextMessage: (save, _req, ...args) => save(...args),
+  authorizeAssistantFailureContent: (...args) =>
+    jest.requireActual('@librechat/api').authorizeAssistantFailureContent(...args),
+  persistPausedUserMessage: (...args) =>
+    jest.requireActual('@librechat/api').persistPausedUserMessage(...args),
+  saveTerminalUserMessage: ({ saveMessage }, _req, _edited, ...args) => saveMessage(...args),
   getTurnSaveMetadata: jest.requireActual('@librechat/api').getTurnSaveMetadata,
   savePrivateTextErrorTurn: (...args) =>
     jest.requireActual('@librechat/api').savePrivateTextErrorTurn(...args),
@@ -467,6 +472,7 @@ jest.mock('~/cache', () => ({
 }));
 
 jest.mock('~/models', () => ({
+  getPersistedPrivateTextId: (...args) => mockGetPersistedPrivateTextId(...args),
   saveMessage: (...args) => mockSaveMessage(...args),
   saveConvo: (...args) => mockSaveConvo(...args),
   appendConvoMessageReference: (...args) => mockAppendConvoMessageReference(...args),
@@ -4379,6 +4385,70 @@ describe('ResumableAgentController resume metadata', () => {
       expect(mockGenerationJobManager.completeJob).not.toHaveBeenCalled();
     },
   );
+
+  it('verifies a reused protected parent without rewriting it when an edited reply pauses', async () => {
+    const userMessage = {
+      messageId: 'existing-user-message',
+      parentMessageId: 'previous-response',
+      conversationId: 'conversation-123',
+      text: 'Canonical user text',
+      isCreatedByUser: true,
+      privacyRevision: 'revision',
+    };
+    mockGetPersistedPrivateTextId.mockResolvedValueOnce('protected-row-id');
+    const client = {
+      options: {},
+      pendingApproval: { actionId: 'edited-pause' },
+      skipSaveUserMessage: false,
+      getSaveOptions: jest.fn(() => ({})),
+      saveMessageToDatabase: jest.fn(),
+      sendMessage: jest.fn(async (_text, options) => {
+        options.onStart(userMessage, 'response-msg');
+        return { messageId: 'response-msg', conversationId: userMessage.conversationId };
+      }),
+    };
+    await AgentController(
+      {
+        user: { id: 'user-123' },
+        config: {},
+        body: {
+          text: 'Edited response.',
+          messageId: userMessage.messageId,
+          responseMessageId: 'old-response',
+          parentMessageId: userMessage.parentMessageId,
+          overrideParentMessageId: userMessage.messageId,
+          editedContent: { index: 0, type: 'text', text: 'Edited response.' },
+          conversationId: userMessage.conversationId,
+          endpointOption: { endpoint: 'agents', modelOptions: { model: 'gpt-4.1' } },
+        },
+      },
+      createResumableResponse(),
+      jest.fn(),
+      jest.fn().mockResolvedValue({ client }),
+      null,
+    );
+    await nextTick();
+    await nextTick();
+    expect(mockGetPersistedPrivateTextId).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: 'user-123',
+        messageId: userMessage.messageId,
+        text: userMessage.text,
+        privacyRevision: userMessage.privacyRevision,
+      }),
+    );
+    expect(client.saveMessageToDatabase).not.toHaveBeenCalled();
+    expect(mockSaveMessage).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        messageId: 'response-msg',
+        unfinished: true,
+      }),
+      expect.anything(),
+    );
+    expect(mockGenerationJobManager.approvals.finishPausePersistence).toHaveBeenCalled();
+    expect(mockGenerationJobManager.failPausePersistence).not.toHaveBeenCalled();
+  });
 
   it('does not let generic cleanup touch a newer generation after paused persistence loses ownership', async () => {
     let signalPauseFailed;

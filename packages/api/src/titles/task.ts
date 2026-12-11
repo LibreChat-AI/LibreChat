@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { withGenerationWrites } from '@librechat/data-schemas';
 import type { ConversationMethods } from '@librechat/data-schemas';
 import type {
   TitleOwner,
@@ -112,17 +113,19 @@ export function createTitleTasks(deps: TitleTaskDependencies): TitleTasks {
     ctx: ConversationWriteContext,
     title: string,
   ): Promise<TitleResult | undefined> => {
-    const saved = await deps.saveConvo(
-      ctx,
-      { conversationId: owner.conversationId, title },
-      {
-        context: 'titleTask',
-        titleSource: 'generated',
-        noUpsert: true,
-        preserveUpdatedAt: true,
-        appendMessageIds: [],
-        omitMessages: true,
-      },
+    const saved = await withGenerationWrites(() =>
+      deps.saveConvo(
+        ctx,
+        { conversationId: owner.conversationId, title },
+        {
+          context: 'titleTask',
+          titleSource: 'generated',
+          noUpsert: true,
+          preserveUpdatedAt: true,
+          appendMessageIds: [],
+          omitMessages: true,
+        },
+      ),
     );
     if (saved != null && 'message' in saved) {
       throw new Error('Conversation title persistence failed');

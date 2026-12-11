@@ -16,6 +16,8 @@ function renderAt(path: string) {
           path="/projects/:projectId"
           element={<Moved to="/workspace/projects/:projectId" />}
         />
+        <Route path="/agents/:category" element={<Moved to="/workspace/marketplace/:category" />} />
+        <Route path="/workspace/marketplace/:category" element={<Landed />} />
         <Route path="/workspace/projects" element={<Landed />} />
         <Route path="/workspace/projects/:projectId" element={<Landed />} />
       </Routes>
@@ -33,6 +35,13 @@ describe('Moved', () => {
     renderAt('/projects/abc123?file=notes.md#chats');
     expect(screen.getByTestId('landed')).toHaveTextContent(
       '/workspace/projects/abc123?file=notes.md#chats',
+    );
+  });
+
+  it('keeps the category and filters of an old marketplace link', () => {
+    renderAt('/agents/all?q=invoice&mine=1');
+    expect(screen.getByTestId('landed')).toHaveTextContent(
+      '/workspace/marketplace/all?q=invoice&mine=1',
     );
   });
 });

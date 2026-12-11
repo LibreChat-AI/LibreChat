@@ -177,6 +177,26 @@ describe('buildLangfuseConfig', () => {
     });
   });
 
+  it('builds no exporter or data-derived attributes for an input-protected run', async () => {
+    process.env.LANGFUSE_PUBLIC_KEY = 'pk-env';
+    process.env.LANGFUSE_SECRET_KEY = 'sk-env';
+    process.env.LANGFUSE_FANOUT_ENABLED = 'true';
+    process.env.LANGFUSE_FANOUT_COLLECTOR_URL = 'http://collector-from-env:4318';
+    const { buildLangfuseConfig } = await import('./config');
+    const input = {
+      tenantId: 'tenant-1',
+      runId: 'run-1',
+      appConfig: {
+        langfuse: { trace: { temporaryChats: true } },
+        filters: { messages: { pii: { action: 'audit' } } },
+      } as AppConfig,
+    };
+    expect(buildLangfuseConfig(input)).toEqual({ deterministicTraceId: true, enabled: false });
+    expect(buildLangfuseConfig({ ...input, appConfig: undefined })).toMatchObject({
+      baseUrl: 'http://collector-from-env:4318',
+    });
+  });
+
   it('does not trace a temporary chat to any destination', async () => {
     process.env.LANGFUSE_PUBLIC_KEY = 'pk-env';
     process.env.LANGFUSE_SECRET_KEY = 'sk-env';

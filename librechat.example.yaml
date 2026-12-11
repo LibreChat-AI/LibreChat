@@ -7,6 +7,15 @@ version: 1.3.19
 # Cache settings: Set to true to enable caching
 cache: true
 
+# Readiness checks used by /readyz in addition to mandatory server startup checks.
+# Redis is checked by default; set false to opt out. OIDC is opt-in and only gates
+# readiness after OpenID login is configured.
+# server:
+#   readiness:
+#     checks:
+#       redis: true
+#       oidc: true
+
 # Upgrade every replica before enabling regional role caching, then restart all
 # replicas together with the same setting. Mixed settings use different cache keys.
 # To disable it again, stop all replicas, clear the ROLES namespace in each backing
@@ -257,21 +266,6 @@ projects:
 
 # Custom interface configuration
 interface:
-  # Agent statistics in Insights (default: disabled). The legacy ENABLE_INSIGHTS environment
-  # variable is used only when enabled is omitted; this YAML setting takes precedence.
-  # showDetails also shows user names, emails and message content (default: false).
-  # insights:
-  #   enabled: false
-  #   showDetails: false
-  #   # Set true to load every agent when an administrator (or a holder of the global
-  #   # READ_INSIGHTS capability) opens Insights (default: false). When false, they choose
-  #   # agents first; All agents can still be selected explicitly.
-  #   adminAutoSelectAllAgents: false
-  #   # Number of the latest written feedback comments to list (default: 20, max: 100).
-  #   commentLimit: 20
-  #   # Number of agent version markers shown on the charts of one period (default: 5, max: 30).
-  #   versionMarkerLimit: 5
-
   # Force desktop sidebar labels (true) or icons only (false) for every user.
   # The yaml value always wins over a saved browser choice, and the user's switch in
   # Settings > General > Layout is disabled with a note. Omit it to let users choose.
@@ -426,6 +420,10 @@ interface:
   # Ask each viewer before loading Google Tag Manager (ANALYTICS_GTM_ID).
   # Set false when the deployment settles consent itself, e.g. internal use. Default: true.
   # analyticsConsent: true
+  # Sharing has three scopes, each turned on per resource (agents, prompts, mcpServers,
+  # remoteAgents, skills): `share` (specific people), `shareGroups` (groups and roles;
+  # follows `share` when left out) and `public` (everyone in the org). A scope needs the
+  # matching peoplePicker lookup (users; groups and roles), which the admin UI turns on with it.
   agents:
     use: true
     create: true
@@ -443,6 +441,19 @@ interface:
   # schedules:
   #   use: true
   #   create: true
+  #   # Fixed-chat schedules are off by default. `fixed` allows an owner to choose
+  #   # an existing chat at creation; `fixedDispatch` also needs deployment-wide opt-in.
+  #   # The destination is immutable. Choose an owned, retained agent chat with
+  #   # the same saved agent and project, and a committed assistant reply. Temporary,
+  #   # expiring, subagent, and event-bound chats are not eligible.
+  #   # Upgrade and drain old scheduler and chat-writer replicas and their in-flight
+  #   # work before enabling fixedDispatch. Use shared Redis streams on multiple
+  #   # replicas and a durable shared checkpointer for runs that can pause.
+  #   # Rollback: stop new scheduled runs (for example, SCHEDULES_DISABLED=true),
+  #   # then settle or stop active fixed runs and drain their writes before turning
+  #   # off fixedDispatch or downgrading. Keep the conversation write fence on until drained.
+  #   fixed: false
+  #   fixedDispatch: false
   #   maxPerUser: 10
   #   minIntervalMinutes: 60
   #   autoDisableAfterFailures: 5
@@ -470,6 +481,18 @@ interface:
   fileCitations: true
   # Show the thumbs up/thumbs down feedback buttons on responses (default: true)
   feedback: true
+  # Show administrators the Insights dashboard (default: true). false leaves Insights to the
+  # ENABLE_INSIGHTS environment variable, which opens it to everyone with agent access.
+  # The object form also sets how many rows each ranking (models, agents, people) returns, whether
+  # user names, emails and message content are shown (showDetails), how many of the latest written
+  # feedback comments are listed (1-100), and how many agent version markers one chart draws (1-30):
+  # insights:
+  #   enabled: true
+  #   limit: 8
+  #   showDetails: true
+  #   commentLimit: 20
+  #   versionMarkerLimit: 5
+  insights: true
   # Unseen-reply alerts: what this deployment lets a reader turn on. Each field gates a
   # capability; the preference itself stays per device, because notification permission and
   # audio output belong to the machine the reader is sitting at. Sidebar unread dots and
@@ -793,6 +816,7 @@ registration:
 # SECURITY: Private destinations are blocked even when a domain rule matches.
 # To permit an internal target, add its exact host:port to allowedAddresses.
 # If allowedDomains is set, the target must also match a domain rule.
+# An action's OAuth authorization and token URLs are checked the same way.
 # Supports wildcards: '*.example.com' and protocol/port restrictions: 'https://api.example.com:8443'
 actions:
   # Decoded response bytes accepted from an Action (defaults to 8 MiB, maximum 64 MiB).
@@ -976,20 +1000,18 @@ endpoints:
   # hour); 0 resolves them on every read (a fetched list may still come from the two-minute
   # model-list cache). Only librechat.yaml sets it.
   # catalogModelsTtlMs: 120000
-  # assistants:
-  #   disableBuilder: false # Disable Assistants Builder Interface by setting to `true`
-  #   pollIntervalMs: 3000  # Polling interval for checking assistant updates
-  #   timeoutMs: 180000  # Timeout for assistant operations
-  #   # Should only be one or the other, either `supportedIds` or `excludedIds`
-  #   supportedIds: ["asst_supportedAssistantId1", "asst_supportedAssistantId2"]
-  #   # excludedIds: ["asst_excludedAssistantId"]
-  #   # Only show assistants that the user created or that were created externally (e.g. in Assistants playground).
-  #   # privateAssistants: false # Does not work with `supportedIds` or `excludedIds`
-  #   # (optional) Models that support retrieval, will default to latest known OpenAI models that support the feature
-  #   retrievalModels: ["gpt-4-turbo-preview"]
-  #   # (optional) Assistant Capabilities available to all users. Omit the ones you wish to exclude. Defaults to list below.
-  #   capabilities: ["code_interpreter", "retrieval", "actions", "tools", "image_vision"]
   # agents:
+  #   # Limits across all client function tool parameter schemas in one Responses request.
+  #   # Deployment-only. maxValues is capped at 100000 and maxDepth at 96.
+  #   responsesToolSchemaLimits:
+  #     maxValues: 50000
+  #     maxDepth: 64
+  #   # Discord is off by default. Enabling Discord channels enables /link, /status and /ask.
+  #   # A bound agent can answer /ask only for a user linked to that channel with agent access.
+  #   channels:
+  #     enabled: false
+  #     discord:
+  #       enabled: false
   #   # Optional primary-model execution for remote SDK agents. Budgets are per process.
   #   # Restart to change budgets; workers must support builderModel: 1.
   #   # Initial protected-chat admission also requires modelAdmission: 1 on workers.
@@ -1519,6 +1541,30 @@ endpoints:
   #     - 'gpt-4o'
   #     - name: 'gpt-3.5-turbo'
   #       vision: false
+  #   # (optional) Prompt caching on first-party OpenAI. The same four options are
+  #   # available under `azureOpenAI` and, as a global default, under `endpoints.all`.
+  #   # A gateway or `custom` OpenAI-compatible endpoint ignores them: it shares the
+  #   # request shape but not the caching contract.
+  #   #
+  #   # Send a deterministic `prompt_cache_key` derived from everything that decides
+  #   # what the model reads before the conversation, the stable instruction prefix,
+  #   # the bound tool schemas, the delegation and handoff tools an agent generates,
+  #   # the output schema and the API mode. Changing an agent's instructions or tools
+  #   # yields a new key, so nothing needs invalidating, and models before GPT-5.6 get
+  #   # a stable key to route cache lookups on. What varies per conversation stays out,
+  #   # so a new chat reuses the prefix the last one wrote.
+  #   # Disabled unless set to true.
+  #   # promptCacheKey: true
+  #   # What that key partitions by. `user` (the default) gives every user their own
+  #   # cache accounting, matching the per-user split the `user` field already
+  #   # produces. `shared` drops the user from the key so everyone running the same
+  #   # agent reuses one cached prefix, one cache write instead of one per user ,
+  #   # at the cost of shared accounting, and of letting a user learn from a cache
+  #   # hit that someone else already sent a prompt they can guess.
+  #   # promptCacheScope: user
+  #   # `prompt_cache_retention`. Omit for the provider's own in-memory lifetime;
+  #   # `24h` opts into extended retention and is billed for it.
+  #   # promptCacheRetention: 24h
   # google:
   #   # (optional) List the Gemini chat models your server GOOGLE_KEY can access,
   #   # so new releases appear without a config change. GOOGLE_MODELS still wins.
@@ -1535,7 +1581,7 @@ endpoints:
   # anthropic:
   #   # (optional) Override the adaptive stream-smoothing cadence in milliseconds.
   #   # Agents SDK-backed providers smooth at 25ms by default; set 0 to disable
-  #   # smoothing. (Legacy Assistants/Ollama paths sleep this long per chunk instead.)
+  #   # smoothing. (The legacy Ollama path sleeps this long per chunk instead.)
   #   streamRate: 20
   #   # (optional) Title model for conversation titles
   #   titleModel: claude-3.5-haiku  # Use the visible model name (key from models config)
@@ -1852,8 +1898,8 @@ endpoints:
 #     - name: "coding-assistant"
 #       label: "Coding Assistant"
 #       description: "Specialized for coding tasks"
-#       group: "my-assistants"  # Custom string - doesn't match any endpoint, so creates its own group
-#       groupIcon: "https://example.com/icons/assistants.png"  # Icon URL for the group
+#       group: "my-specialists"  # Custom string - doesn't match any endpoint, so creates its own group
+#       groupIcon: "https://example.com/icons/specialists.png"  # Icon URL for the group
 #       preset:
 #         endpoint: "openAI"
 #         model: "gpt-4o"
@@ -1863,7 +1909,7 @@ endpoints:
 #     - name: "writing-assistant"
 #       label: "Writing Assistant"
 #       description: "Specialized for creative writing"
-#       group: "my-assistants"  # Same custom group name - both specs appear in same section
+#       group: "my-specialists"  # Same custom group name - both specs appear in same section
 #       # No need to set groupIcon again - the first spec's icon is used
 #       preset:
 #         endpoint: "anthropic"
@@ -1970,13 +2016,6 @@ endpoints:
 #   endpoints:
 #     agents:
 #       fileLimit: 10
-#     assistants:
-#       fileLimit: 5
-#       fileSizeLimit: 10  # Maximum size for an individual file in MB
-#       totalSizeLimit: 50  # Maximum total size for all files in a single request in MB
-#       supportedMimeTypes:
-#         - "image/.*"
-#         - "application/pdf"
 #     openAI:
 #       disabled: true  # Disables file uploading to the OpenAI endpoint
 #     default:
@@ -1997,9 +2036,6 @@ endpoints:
 #     maxWidth: 1900  # Maximum width for resized images (default: 1900)
 #     maxHeight: 1900  # Maximum height for resized images (default: 1900)
 #     quality: 0.92  # JPEG quality for compression (0.0-1.0, default: 0.92)
-# # See the Custom Configuration Guide for more information on Assistants Config:
-# # https://www.librechat.ai/docs/configuration/librechat_yaml/object_structure/assistants_endpoint
-
 # Web Search Configuration (optional)
 # Keys and URLs are usually `${ENV_VAR}` references. A literal value, or a key saved
 # through the admin config API (encrypted at rest), is used as a system credential.

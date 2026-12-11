@@ -23,22 +23,35 @@ const feedbackCounts = (
   thumbsDown,
   categories: FEEDBACK_TAGS.map(({ key }) => ({ key, count: counts[key] ?? 0 })),
 });
-const noResponses = {
+
+const quiet = {
+  conversations: 0,
+  users: 0,
+  messages: 0,
+  totalTokens: 0,
   responses: 0,
   completedResponses: 0,
   failedResponses: 0,
   interruptedResponses: 0,
-  feedback: feedbackCounts(),
-  spendUSD: null,
+  thumbsUp: 0,
+  thumbsDown: 0,
+  cost: null,
 };
+
+/** A saved conversation lists its messages' ids; one without any is left out of Insights. */
+const written = () => ({ messages: [new mongoose.Types.ObjectId()] });
 
 const fixtures = {
   conversations: {
     insertOne: (document: Record<string, unknown>) =>
-      mongoose.models.Conversation.collection.insertOne({ agent_id: 'agent-a', ...document }),
+      mongoose.models.Conversation.collection.insertOne({
+        agent_id: 'agent-a',
+        ...written(),
+        ...document,
+      }),
     insertMany: (documents: Array<Record<string, unknown>>) =>
       mongoose.models.Conversation.collection.insertMany(
-        documents.map((document) => ({ agent_id: 'agent-a', ...document })),
+        documents.map((document) => ({ agent_id: 'agent-a', ...written(), ...document })),
       ),
   },
   messages: {
@@ -59,26 +72,33 @@ const fixtures = {
 
 async function migrateInsightsAttribution() {
   for (const collection of ['conversations', 'messages', 'transactions'] as const) {
-    let after: string | undefined;
+    let after: string | null = null;
     do {
       const result = await backfillInsightsAttribution(mongoose, {
         collection,
         batchSize: 1000,
-        after,
+        ...(after != null && { after }),
         apply: true,
       });
-      after = result.nextAfter;
+      after = result.nextAfter ?? null;
     } while (after);
   }
 }
 
 function createInsightsMethods(connection: typeof mongoose) {
   const methods = createIndexedInsightsMethods(connection);
-  const getInsights = async (options?: Parameters<typeof methods.getInsights>[0]) => {
-    await migrateInsightsAttribution();
-    return methods.getInsights(options);
+  return {
+    getInsights: async (options?: Parameters<typeof methods.getInsights>[0]) => {
+      await migrateInsightsAttribution();
+      return methods.getInsights(options);
+    },
+    getInsightsConversations: async (
+      options?: Parameters<typeof methods.getInsightsConversations>[0],
+    ) => {
+      await migrateInsightsAttribution();
+      return methods.getInsightsConversations(options);
+    },
   };
-  return { ...methods, getInsights };
 }
 
 function createScopedInsightsMethods() {
@@ -86,6 +106,12 @@ function createScopedInsightsMethods() {
   return {
     getInsights: (options: Parameters<typeof methods.getInsights>[0]) =>
       methods.getInsights({ ...options, agents: selectedAgents, agentIds: ['agent-a'] }),
+    getInsightsConversations: (options: Parameters<typeof methods.getInsightsConversations>[0]) =>
+      methods.getInsightsConversations({
+        ...options,
+        agents: selectedAgents,
+        agentIds: ['agent-a'],
+      }),
   };
 }
 
@@ -143,14 +169,14 @@ describe('Insights methods', () => {
     ]);
     const findAgent = jest.spyOn(mongoose.models.Agent, 'findOne');
     const methods = createInsightsMethods(mongoose);
-    const options = {
-      tenantId: 'tenant-a',
+    const untenanted = {
       agentIds: ['agent-a'],
-      showDetails: false as const,
+      details: false as const,
       range: 'custom' as const,
       fromTimestamp: '2026-10-01T00:00:00Z',
       toTimestamp: '2026-10-07T23:59:59Z',
     };
+    const options = { ...untenanted, tenantId: 'tenant-a' };
     const result = await methods.getInsights(options);
     expect(result.agentVersions).toEqual([
       { agentId: 'agent-a', version: 1, savedAt: '2026-09-01T12:00:00.000Z', active: false },
@@ -166,9 +192,7 @@ describe('Insights methods', () => {
     expect(
       (await methods.getInsights({ ...options, agentIds: ['agent-b'] })).agentVersions,
     ).toEqual([]);
-    expect((await methods.getInsights({ ...options, tenantId: undefined })).agentVersions).toEqual(
-      [],
-    );
+    expect((await methods.getInsights(untenanted)).agentVersions).toEqual([]);
     findAgent.mockClear();
     for (const agentIds of [['agent-a', 'agent-b'], []]) {
       expect(await methods.getInsights({ ...options, agentIds })).not.toHaveProperty(
@@ -198,7 +222,7 @@ describe('Insights methods', () => {
     const active = async () => {
       const { agentVersions } = await createInsightsMethods(mongoose).getInsights({
         agentIds: ['agent-a'],
-        showDetails: false,
+        details: false,
       });
       return agentVersions?.filter((version) => version.active).map(({ version }) => version);
     };
@@ -241,7 +265,7 @@ describe('Insights methods', () => {
     await agents.revertAgentVersion({ id: 'agent-a' }, 0);
     const { agentVersions } = await createInsightsMethods(mongoose).getInsights({
       agentIds: ['agent-a'],
-      showDetails: false,
+      details: false,
     });
     expect(agentVersions?.filter(({ active }) => active)).toEqual([]);
   });
@@ -264,7 +288,7 @@ describe('Insights methods', () => {
     await agents.updateAgent({ id: 'agent-a' }, { model: 'model-new' }, { skipVersioning: true });
     const { agentVersions } = await createInsightsMethods(mongoose).getInsights({
       agentIds: ['agent-a'],
-      showDetails: false,
+      details: false,
     });
     expect(agentVersions?.map(({ version, active }) => [version, active])).toEqual([[1, false]]);
   });
@@ -324,7 +348,7 @@ describe('Insights methods', () => {
       const result = await createInsightsMethods(mongoose).getInsights({
         tenantId: 'tenant-a',
         agentIds: ['agent-a'],
-        showDetails: false,
+        details: false,
         range: 'custom',
         fromTimestamp: '2026-10-01T00:00:00Z',
         toTimestamp: '2026-10-07T23:59:59Z',
@@ -338,11 +362,12 @@ describe('Insights methods', () => {
         completedResponses: 0,
         failedResponses: activityCount,
         interruptedResponses: 0,
+        totalCost: activityCount ? 0.25 : null,
+        newUsers: null,
         lastUsed: activityCount ? activity.toISOString() : null,
         feedback: feedbackCounts(0, activityCount, { inaccurate: activityCount }),
-        spendUSD: activityCount ? 0.25 : null,
       });
-      expect(result.daily.find((day) => day.date === '2026-10-03')).toEqual({
+      expect(result.timeline.find((point) => point.date === '2026-10-03')).toEqual({
         date: '2026-10-03',
         conversations,
         messages: activityCount * 2,
@@ -352,17 +377,13 @@ describe('Insights methods', () => {
         completedResponses: 0,
         failedResponses: activityCount,
         interruptedResponses: 0,
-        feedback: feedbackCounts(0, activityCount, { inaccurate: activityCount }),
-        spendUSD: activityCount ? 0.25 : null,
+        thumbsUp: 0,
+        thumbsDown: activityCount,
+        cost: activityCount ? 0.25 : null,
       });
-      expect(Object.keys(result).sort()).toEqual([
-        'agentVersions',
-        'agents',
-        'comments',
-        'daily',
-        'models',
-        'summary',
-      ]);
+      expect(result).toEqual(
+        expect.objectContaining({ details: false, topUsers: [], churnedUsers: [] }),
+      );
     },
   );
 
@@ -437,20 +458,13 @@ describe('Insights methods', () => {
     const conversationAggregate = jest.spyOn(mongoose.models.Conversation, 'aggregate');
     const messageAggregate = jest.spyOn(mongoose.models.Message, 'aggregate');
     const transactionAggregate = jest.spyOn(mongoose.models.Transaction, 'aggregate');
-    const aggregate = await methods.getInsights({
-      ...options,
-      showDetails: false,
-      search: privateValue,
-      page: 50,
-      pageSize: 50,
-    });
-    expect(aggregate).toEqual({
-      agents: detailed.agents,
-      summary: detailed.summary,
-      comments: detailed.comments,
-      daily: detailed.daily,
-      models: detailed.models,
-      agentVersions: detailed.agentVersions,
+    const aggregate = await methods.getInsights({ ...options, details: false });
+    expect(detailed.topUsers).toHaveLength(1);
+    expect({ ...aggregate, range: detailed.range }).toEqual({
+      ...detailed,
+      details: false,
+      topUsers: [],
+      churnedUsers: [],
     });
     expect(aggregate.summary).toEqual({
       totalUsers: 1,
@@ -461,49 +475,36 @@ describe('Insights methods', () => {
       completedResponses: 1,
       failedResponses: 0,
       interruptedResponses: 0,
+      totalCost: 1.25,
+      newUsers: null,
       lastUsed: now.toISOString(),
       feedback: feedbackCounts(0, 1, { inaccurate: 1 }),
-      spendUSD: 1.25,
     });
+    const none = {
+      responses: 0,
+      completedResponses: 0,
+      failedResponses: 0,
+      interruptedResponses: 0,
+      thumbsUp: 0,
+      thumbsDown: 0,
+    };
+    const tokens = { messages: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0 };
     expect(aggregate.models).toEqual([
+      { model: 'model-x', ...tokens, cost: 1.25, replies: none },
       {
-        model: 'model-x',
-        responses: 0,
-        completedResponses: 0,
-        failedResponses: 0,
-        interruptedResponses: 0,
-        thumbsUp: 0,
-        thumbsDown: 0,
-        usageTokens: 0,
-        spendUSD: 1.25,
+        model: '',
+        ...tokens,
+        cost: null,
+        replies: { ...none, responses: 1, completedResponses: 1, thumbsDown: 1 },
       },
-      {
-        model: null,
-        responses: 1,
-        completedResponses: 1,
-        failedResponses: 0,
-        interruptedResponses: 0,
-        thumbsUp: 0,
-        thumbsDown: 1,
-        usageTokens: 0,
-        spendUSD: null,
-      },
-    ]);
-    expect(Object.keys(aggregate).sort()).toEqual([
-      'agentVersions',
-      'agents',
-      'comments',
-      'daily',
-      'models',
-      'summary',
     ]);
     expect(aggregate.comments?.map(({ text, tag }) => [text, tag])).toEqual([
       ['A comment for the agent owners', 'inaccurate'],
     ]);
     expect(JSON.stringify(aggregate)).not.toContain(privateValue);
     expect(userFind).not.toHaveBeenCalled();
-    expect(conversationAggregate).toHaveBeenCalledTimes(1);
-    expect(messageAggregate).toHaveBeenCalledTimes(5);
+    expect(conversationAggregate).toHaveBeenCalledTimes(3);
+    expect(messageAggregate).toHaveBeenCalledTimes(6);
     const pipelines = [
       ...conversationAggregate.mock.calls,
       ...messageAggregate.mock.calls,
@@ -517,7 +518,7 @@ describe('Insights methods', () => {
     expect(serialized).not.toContain('matchedIdentity');
     expect(serialized).not.toContain('firstMessage');
     expect(serialized).not.toContain('"$first"');
-    expect(serialized).not.toContain('"$limit"');
+    expect(serialized).not.toContain('lastSeen');
   });
 
   it('lists the latest written feedback of the selected agents, newest first', async () => {
@@ -588,7 +589,7 @@ describe('Insights methods', () => {
       },
     ]);
 
-    const { comments } = await createScopedInsightsMethods().getInsights({ showDetails: false });
+    const { comments } = await createScopedInsightsMethods().getInsights({ details: false });
 
     expect(comments).toHaveLength(20);
     expect(comments?.slice(0, 3)).toEqual([
@@ -620,7 +621,7 @@ describe('Insights methods', () => {
     expect(comments?.[19]?.text).toBe('Older 17');
 
     const limited = await createScopedInsightsMethods().getInsights({
-      showDetails: false,
+      details: false,
       commentLimit: 2,
     });
     expect(limited.comments?.map(({ text }) => text)).toEqual(['Great answer', 'No category']);
@@ -664,7 +665,7 @@ describe('Insights methods', () => {
     ]);
 
     const { summary, models } = await createScopedInsightsMethods().getInsights({
-      showDetails: false,
+      details: false,
     });
 
     expect(summary).toEqual(
@@ -676,7 +677,7 @@ describe('Insights methods', () => {
         feedback: feedbackCounts(4),
       }),
     );
-    expect(models.map(({ responses }) => responses)).toEqual([4]);
+    expect(models.map(({ replies }) => replies?.responses)).toEqual([4]);
   });
 
   it('isolates spend by conversation owner, tenant and eligibility before combining agents', async () => {
@@ -749,31 +750,30 @@ describe('Insights methods', () => {
       },
     ]);
     const methods = createInsightsMethods(mongoose);
-    const options = { tenantId: 'tenant-a', showDetails: false as const };
+    const options = { tenantId: 'tenant-a', details: false as const };
     expect(
-      (await methods.getInsights({ ...options, agentIds: ['agent-a'] })).summary.spendUSD,
+      (await methods.getInsights({ ...options, agentIds: ['agent-a'] })).summary.totalCost,
     ).toBe(1);
     expect(
-      (await methods.getInsights({ ...options, agentIds: ['agent-b'] })).summary.spendUSD,
+      (await methods.getInsights({ ...options, agentIds: ['agent-b'] })).summary.totalCost,
     ).toBe(2);
     expect(
       (await methods.getInsights({ ...options, agentIds: ['agent-a', 'agent-b'] })).summary
-        .spendUSD,
+        .totalCost,
     ).toBe(3);
     expect(
       (
         await methods.getInsights({
           tenantId: 'tenant-b',
           agentIds: ['agent-a'],
-          showDetails: false,
+          details: false,
         })
-      ).summary.spendUSD,
+      ).summary.totalCost,
     ).toBe(50);
     expect(
-      (await methods.getInsights({ agentIds: ['agent-a'], showDetails: false })).summary.spendUSD,
+      (await methods.getInsights({ agentIds: ['agent-a'], details: false })).summary.totalCost,
     ).toBe(0.5);
   });
-
   it('counts active users from prompts and all messages for top users within the tenant', async () => {
     const now = new Date();
     const activeAt = new Date(now.getTime() - 24 * 60 * 60 * 1000);
@@ -891,7 +891,7 @@ describe('Insights methods', () => {
         totalTokens: 40,
       }),
     );
-    expect(result.daily).toContainEqual(
+    expect(result.timeline).toContainEqual(
       expect.objectContaining({ conversations: 1, users: 2, messages: 4, totalTokens: 40 }),
     );
     expect(result.topUsers).toEqual(
@@ -1076,46 +1076,6 @@ describe('Insights methods', () => {
     expect(result.summary).not.toHaveProperty('churnedUsers');
   });
 
-  it('leaves an excluded chat out of the full history of an inactive user', async () => {
-    const now = Date.now();
-    const daysAgo = (days: number) => new Date(now - days * 24 * 60 * 60 * 1000);
-    const user = new mongoose.Types.ObjectId().toString();
-    await fixtures.conversations.insertOne({
-      conversationId: 'kept',
-      user,
-      initial_agent_id: 'agent-a',
-      createdAt: daysAgo(29),
-    });
-    await fixtures.messages.insertMany([
-      {
-        messageId: 'kept-prompt',
-        conversationId: 'kept',
-        user,
-        createdAt: daysAgo(29),
-        isCreatedByUser: true,
-      },
-      ...['converted-first', 'converted-second'].map((messageId) => ({
-        messageId,
-        conversationId: 'converted',
-        user,
-        createdAt: daysAgo(60),
-        isCreatedByUser: true,
-        insightsAgentId: 'agent-a',
-      })),
-    ]);
-    await createInsightsExclusionModel(mongoose).create({
-      conversationId: 'converted',
-      user,
-      createdAt: daysAgo(59),
-    });
-
-    const { churnedUsers } = await createScopedInsightsMethods().getInsights({ range: '7d' });
-
-    expect(churnedUsers?.map(({ conversations, messages }) => [conversations, messages])).toEqual([
-      [1, 1],
-    ]);
-  });
-
   it('keeps duplicate conversation IDs isolated by owner', async () => {
     const now = new Date();
     const firstUserId = new mongoose.Types.ObjectId();
@@ -1210,8 +1170,8 @@ describe('Insights methods', () => {
     ]);
 
     const methods = createScopedInsightsMethods();
-    const insights = await methods.getInsights({ tenantId: 'tenant-a', range: '7d' });
-    const byUser = new Map(insights.latest!.conversations.map((row) => [row.userId, row]));
+    const latest = await methods.getInsightsConversations({ tenantId: 'tenant-a', range: '7d' });
+    const byUser = new Map(latest.conversations.map((row) => [row.userId, row]));
 
     expect(byUser.get(firstUserId.toString())).toEqual(
       expect.objectContaining({
@@ -1228,12 +1188,12 @@ describe('Insights methods', () => {
       }),
     );
 
-    const search = await methods.getInsights({
+    const search = await methods.getInsightsConversations({
       tenantId: 'tenant-a',
       range: '7d',
       search: 'first@example.com',
     });
-    expect(search.latest!.conversations).toEqual([
+    expect(search.conversations).toEqual([
       expect.objectContaining({ userId: firstUserId.toString() }),
     ]);
   });
@@ -1373,7 +1333,7 @@ describe('Insights methods', () => {
       }),
     );
     expect(
-      agentAInsights.daily.find((point) => point.date === now.toISOString().slice(0, 10)),
+      agentAInsights.timeline.find((point) => point.date === now.toISOString().slice(0, 10)),
     ).toEqual({
       date: now.toISOString().slice(0, 10),
       conversations: 2,
@@ -1384,8 +1344,9 @@ describe('Insights methods', () => {
       completedResponses: 1,
       failedResponses: 0,
       interruptedResponses: 0,
-      feedback: feedbackCounts(),
-      spendUSD: null,
+      thumbsUp: 0,
+      thumbsDown: 0,
+      cost: null,
     });
     expect(agentAInsights.topUsers).toEqual([
       expect.objectContaining({
@@ -1394,7 +1355,10 @@ describe('Insights methods', () => {
         messages: 2,
       }),
     ]);
-    expect(agentAInsights.latest!.conversations).toEqual(
+    const listed = async (agentIds: string[]) =>
+      (await methods.getInsightsConversations({ tenantId: 'tenant-a', range: '7d', agentIds }))
+        .conversations;
+    expect(await listed(['agent-a'])).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
           conversationId: 'primary-agent-a',
@@ -1404,7 +1368,7 @@ describe('Insights methods', () => {
         }),
       ]),
     );
-    expect(agentBInsights.latest!.conversations).toEqual([]);
+    expect(await listed(['agent-b'])).toEqual([]);
     const combined = await methods.getInsights({
       tenantId: 'tenant-a',
       range: '7d',
@@ -1487,20 +1451,98 @@ describe('Insights methods', () => {
       },
     ]);
 
-    const result = await createScopedInsightsMethods().getInsights({
+    const result = await createScopedInsightsMethods().getInsightsConversations({
       tenantId: 'tenant-a',
       range: 'custom',
       fromTimestamp: from.toISOString(),
       toTimestamp: to.toISOString(),
     });
 
-    expect(result.latest!.conversations).toEqual([
+    expect(result.conversations).toEqual([
       expect.objectContaining({
         conversationId: 'historical-conversation',
         firstMessage: 'Historical prompt',
         messages: 2,
         totalTokens: 30,
       }),
+    ]);
+  });
+
+  it("charges an agent only for spend in its own tenant's conversations", async () => {
+    const user = new mongoose.Types.ObjectId();
+    const at = new Date();
+    await mongoose.models.Conversation.collection.insertMany([
+      {
+        conversationId: 'shared',
+        tenantId: 'tenant-a',
+        user: user.toString(),
+        agent_id: 'agent-x',
+        createdAt: at,
+        ...written(),
+      },
+      {
+        conversationId: 'shared',
+        tenantId: 'tenant-b',
+        user: user.toString(),
+        agent_id: 'agent-a',
+        createdAt: at,
+        ...written(),
+      },
+    ]);
+    await mongoose.models.Transaction.collection.insertOne({
+      user,
+      tenantId: 'tenant-a',
+      conversationId: 'shared',
+      model: 'gpt-4.1',
+      tokenType: 'completion',
+      rawAmount: -100,
+      tokenValue: -1000,
+      createdAt: at,
+    });
+
+    const result = await createScopedInsightsMethods().getInsights({
+      tenantId: 'tenant-a',
+      range: '7d',
+    });
+
+    expect(result.summary.totalCost).toBeNull();
+    expect(result.models).toEqual([]);
+  });
+
+  it('shows the first prompt of a conversation even when it predates the window', async () => {
+    const user = new mongoose.Types.ObjectId().toString();
+    await fixtures.conversations.insertOne({
+      conversationId: 'imported',
+      user,
+      createdAt: new Date('2026-01-03T00:00:00.000Z'),
+    });
+    await fixtures.messages.insertMany([
+      {
+        messageId: 'original',
+        conversationId: 'imported',
+        user,
+        isCreatedByUser: true,
+        text: 'Original prompt',
+        createdAt: new Date('2025-06-01T00:00:00.000Z'),
+      },
+      {
+        messageId: 'later',
+        conversationId: 'imported',
+        user,
+        isCreatedByUser: true,
+        text: 'Later prompt',
+        createdAt: new Date('2026-01-03T00:00:00.000Z'),
+      },
+    ]);
+
+    const result = await createScopedInsightsMethods().getInsightsConversations({
+      range: 'custom',
+      fromTimestamp: '2026-01-01T00:00:00.000Z',
+      toTimestamp: '2026-01-07T23:59:59.999Z',
+    });
+
+    expect(result.conversations).toEqual([
+      expect.objectContaining({ firstMessage: 'Original prompt', messages: 1 }),
     ]);
   });
 
@@ -1546,31 +1588,10 @@ describe('Insights methods', () => {
       timeZone: 'America/Los_Angeles',
     });
 
-    expect(result.daily).toEqual([
-      {
-        ...noResponses,
-        date: '2026-08-01',
-        conversations: 1,
-        messages: 1,
-        totalTokens: 0,
-        users: 1,
-      },
-      {
-        ...noResponses,
-        date: '2026-08-02',
-        conversations: 0,
-        messages: 0,
-        totalTokens: 0,
-        users: 0,
-      },
-      {
-        ...noResponses,
-        date: '2026-08-03',
-        conversations: 1,
-        messages: 1,
-        totalTokens: 0,
-        users: 1,
-      },
+    expect(result.timeline).toEqual([
+      { ...quiet, date: '2026-08-01', conversations: 1, messages: 1, users: 1 },
+      { ...quiet, date: '2026-08-02' },
+      { ...quiet, date: '2026-08-03', conversations: 1, messages: 1, users: 1 },
     ]);
   });
 
@@ -1614,8 +1635,8 @@ describe('Insights methods', () => {
 
     expect(result.summary.totalConversations).toBe(1);
     expect(result.summary.totalMessages).toBe(1);
-    expect(result.daily).toHaveLength(30);
-    expect(result.daily[0]).toEqual(
+    expect(result.timeline).toHaveLength(30);
+    expect(result.timeline[0]).toEqual(
       expect.objectContaining({ date: '2026-10-04', conversations: 1, messages: 1 }),
     );
   });
@@ -1629,31 +1650,10 @@ describe('Insights methods', () => {
       timeZone: 'America/New_York',
     });
 
-    expect(result.daily).toEqual([
-      {
-        ...noResponses,
-        date: '2026-03-07',
-        conversations: 0,
-        messages: 0,
-        totalTokens: 0,
-        users: 0,
-      },
-      {
-        ...noResponses,
-        date: '2026-03-08',
-        conversations: 0,
-        messages: 0,
-        totalTokens: 0,
-        users: 0,
-      },
-      {
-        ...noResponses,
-        date: '2026-03-09',
-        conversations: 0,
-        messages: 0,
-        totalTokens: 0,
-        users: 0,
-      },
+    expect(result.timeline).toEqual([
+      { ...quiet, date: '2026-03-07' },
+      { ...quiet, date: '2026-03-08' },
+      { ...quiet, date: '2026-03-09' },
     ]);
   });
 
@@ -1746,45 +1746,41 @@ describe('Insights methods', () => {
     ]);
 
     const methods = createScopedInsightsMethods();
-    const byConversationId = await methods.getInsights({
+    const byConversationId = await methods.getInsightsConversations({
       tenantId: 'tenant-a',
       range: '7d',
       search: 'review-123',
     });
-    const byUser = await methods.getInsights({
+    const byUser = await methods.getInsightsConversations({
       tenantId: 'tenant-a',
       range: '7d',
       search: 'alice@example.com',
     });
-    const byMessage = await methods.getInsights({
+    const byMessage = await methods.getInsightsConversations({
       tenantId: 'tenant-a',
       range: '7d',
       search: 'SAPPHIRE CLUSTER',
     });
-    const crossTenant = await methods.getInsights({
+    const crossTenant = await methods.getInsightsConversations({
       tenantId: 'tenant-a',
       range: '7d',
       search: 'secret phrase',
     });
 
-    expect(byConversationId.summary.totalConversations).toBe(2);
-    expect(byConversationId.latest!.conversations.map((row) => row.conversationId)).toEqual([
+    expect(byConversationId.conversations.map((row) => row.conversationId)).toEqual([
       'incident-review-123',
     ]);
-    expect(byUser.latest!.conversations.map((row) => row.conversationId)).toEqual([
-      'incident-review-123',
-    ]);
-    expect(byMessage.latest!.conversations).toEqual([]);
-    expect(crossTenant.latest).toEqual(expect.objectContaining({ conversations: [], pages: 1 }));
+    expect(byUser.conversations.map((row) => row.conversationId)).toEqual(['incident-review-123']);
+    expect(byMessage.conversations).toEqual([]);
+    expect(crossTenant).toEqual(expect.objectContaining({ conversations: [], pages: 1 }));
   });
 
   it('uses focused DocumentDB-compatible aggregations during searches', async () => {
     const conversationAggregateSpy = jest.spyOn(mongoose.models.Conversation, 'aggregate');
     const messageAggregateSpy = jest.spyOn(mongoose.models.Message, 'aggregate');
-    const transactionAggregateSpy = jest.spyOn(mongoose.models.Transaction, 'aggregate');
 
     try {
-      await createScopedInsightsMethods().getInsights({
+      await createScopedInsightsMethods().getInsightsConversations({
         tenantId: 'tenant-a',
         range: '7d',
         search: 'conversation-id',
@@ -1805,12 +1801,9 @@ describe('Insights methods', () => {
       const allStages = [
         ...conversationPipelines.flat(),
         ...messageAggregateSpy.mock.calls.flatMap(([pipeline]) => pipeline as AggregationStage[]),
-        ...transactionAggregateSpy.mock.calls.flatMap(
-          ([pipeline]) => pipeline as AggregationStage[],
-        ),
       ];
       const searchedPipelines = conversationPipelines.filter((pipeline) =>
-        pipeline.some((stage) => stage.$lookup?.from === 'users'),
+        pipeline.some((stage) => stage.$lookup),
       );
       const unfilteredRecentPipelines = conversationPipelines.filter(
         (pipeline) =>
@@ -1825,13 +1818,6 @@ describe('Insights methods', () => {
       ).toBe(true);
       expect(JSON.stringify(allStages)).not.toContain('"$expr"');
       expect(JSON.stringify(allStages)).not.toContain('"$type"');
-      expect(
-        allStages.every(
-          (stage) =>
-            stage.$lookup == null || (!('let' in stage.$lookup) && !('pipeline' in stage.$lookup)),
-        ),
-      ).toBe(true);
-      expect(messageAggregateSpy).toHaveBeenCalled();
       expect(
         conversationPipelines.every((pipeline) => {
           const firstMatch = pipeline.find((stage) => stage.$match)?.$match;
@@ -1849,7 +1835,6 @@ describe('Insights methods', () => {
     } finally {
       conversationAggregateSpy.mockRestore();
       messageAggregateSpy.mockRestore();
-      transactionAggregateSpy.mockRestore();
     }
   });
 
@@ -1857,7 +1842,7 @@ describe('Insights methods', () => {
     const aggregateSpy = jest.spyOn(mongoose.models.Conversation, 'aggregate');
 
     try {
-      await createScopedInsightsMethods().getInsights({
+      await createScopedInsightsMethods().getInsightsConversations({
         tenantId: 'tenant-a',
         range: '7d',
         search: 'alice@example.com',
@@ -1869,7 +1854,7 @@ describe('Insights methods', () => {
       };
       const searchedPipeline = aggregateSpy.mock.calls
         .map(([pipeline]) => pipeline as SearchStage[])
-        .find((pipeline) => pipeline.some((stage) => stage.$lookup?.from === 'users'));
+        .find((pipeline) => pipeline.some((stage) => stage.$lookup));
       const identityLookup = searchedPipeline?.find((stage) => stage.$lookup)?.$lookup;
       const ownerConversion = searchedPipeline?.find(
         (stage) => stage.$addFields?.insightsUserId,
@@ -1891,5 +1876,390 @@ describe('Insights methods', () => {
     } finally {
       aggregateSpy.mockRestore();
     }
+  });
+
+  it('reports the whole deployment against the previous window of the same length', async () => {
+    const at = (iso: string) => new Date(iso);
+    const [recent, earlier, veteran] = [0, 1, 2].map(() => new mongoose.Types.ObjectId());
+    await mongoose.models.User.collection.insertMany([
+      {
+        _id: recent,
+        name: 'Recent',
+        email: 'recent@example.com',
+        createdAt: at('2026-02-09T08:00:00Z'),
+      },
+      {
+        _id: earlier,
+        name: 'Earlier',
+        email: 'earlier@example.com',
+        createdAt: at('2026-02-03T08:00:00Z'),
+      },
+      {
+        _id: veteran,
+        name: 'Veteran',
+        email: 'veteran@example.com',
+        createdAt: at('2025-01-01T08:00:00Z'),
+      },
+    ]);
+    await mongoose.models.Conversation.collection.insertMany(
+      [
+        {
+          conversationId: 'direct',
+          user: recent.toString(),
+          endpoint: 'openAI',
+          createdAt: at('2026-02-10T09:00:00Z'),
+        },
+        {
+          conversationId: 'agent',
+          user: earlier.toString(),
+          endpoint: 'agents',
+          agent_id: 'agent-a',
+          createdAt: at('2026-02-10T09:30:00Z'),
+        },
+        {
+          /** Imported, so its messages were saved without the conversation's message ids. */
+          conversationId: 'before',
+          user: veteran.toString(),
+          endpoint: 'openAI',
+          createdAt: at('2026-02-04T09:00:00Z'),
+          imported: true,
+        },
+        {
+          conversationId: 'scratch',
+          user: veteran.toString(),
+          endpoint: 'openAI',
+          isTemporary: true,
+          createdAt: at('2026-02-10T09:00:00Z'),
+        },
+        {
+          /** A thread's reserved id, opened long before both windows and still written in them. */
+          conversationId: '0b5e4c1a-2f3d-8a4b-b1c2-3d4e5f6a7b8c',
+          user: recent.toString(),
+          endpoint: 'agents',
+          subagentThread: { parentConversationId: 'direct' },
+          createdAt: at('2025-10-30T09:20:00Z'),
+        },
+      ].map(({ imported, ...conversation }) => ({
+        ...conversation,
+        ...(imported ? {} : written()),
+      })),
+    );
+    /** Nobody wrote in these, so they are no conversations at all; the second shares the
+     *  import's id, which only its owner's messages may vouch for. */
+    await mongoose.models.Conversation.collection.insertMany([
+      {
+        conversationId: 'empty',
+        user: recent.toString(),
+        endpoint: 'google',
+        createdAt: at('2026-02-11T09:00:00Z'),
+      },
+      {
+        conversationId: 'before',
+        user: earlier.toString(),
+        endpoint: 'google',
+        createdAt: at('2026-02-04T10:00:00Z'),
+      },
+    ]);
+    const message = (
+      id: string,
+      conversationId: string,
+      user: mongoose.Types.ObjectId,
+      createdAt: string,
+      extra: Record<string, unknown>,
+    ) => ({
+      messageId: id,
+      conversationId,
+      user: user.toString(),
+      createdAt: at(createdAt),
+      ...extra,
+    });
+    await mongoose.models.Message.collection.insertMany([
+      message('d1', 'direct', recent, '2026-02-10T09:15:00Z', {
+        isCreatedByUser: true,
+        tokenCount: 10,
+      }),
+      message('d2', 'direct', recent, '2026-02-10T09:16:00Z', {
+        isCreatedByUser: false,
+        model: 'gpt-4.1',
+        tokenCount: 100,
+        feedback: { rating: 'thumbsUp' },
+      }),
+      message('a1', 'agent', earlier, '2026-02-10T09:40:00Z', {
+        isCreatedByUser: true,
+        tokenCount: 10,
+      }),
+      message('a2', 'agent', earlier, '2026-02-10T09:41:00Z', {
+        isCreatedByUser: false,
+        model: 'agent-a',
+        tokenCount: 50,
+        error: true,
+        feedback: { rating: 'thumbsDown' },
+      }),
+      message('b1', 'before', veteran, '2026-02-04T09:10:00Z', {
+        isCreatedByUser: true,
+        tokenCount: 5,
+      }),
+      message('b2', 'before', veteran, '2026-02-04T09:11:00Z', {
+        isCreatedByUser: false,
+        model: 'gpt-4.1',
+        tokenCount: 5,
+      }),
+      message('t1', '0b5e4c1a-2f3d-8a4b-b1c2-3d4e5f6a7b8c', recent, '2026-02-10T09:21:00Z', {
+        isCreatedByUser: true,
+        tokenCount: 500,
+      }),
+      message('s1', 'scratch', veteran, '2026-02-10T09:05:00Z', {
+        isCreatedByUser: true,
+        isTemporary: true,
+        tokenCount: 999,
+      }),
+    ]);
+    await mongoose.models.Transaction.collection.insertMany([
+      {
+        user: recent,
+        conversationId: 'direct',
+        model: 'gpt-4.1',
+        tokenType: 'prompt',
+        rawAmount: -1000,
+        tokenValue: -2000,
+        createdAt: at('2026-02-10T09:16:00Z'),
+      },
+      {
+        user: recent,
+        conversationId: 'direct',
+        model: 'gpt-4.1',
+        tokenType: 'completion',
+        rawAmount: -100,
+        tokenValue: -800,
+        createdAt: at('2026-02-10T09:16:00Z'),
+      },
+      {
+        user: recent,
+        model: 'gpt-4.1',
+        tokenType: 'credits',
+        rawAmount: 5000,
+        tokenValue: 5000,
+        createdAt: at('2026-02-10T09:20:00Z'),
+      },
+      {
+        user: veteran,
+        conversationId: 'before',
+        model: 'gpt-4.1',
+        tokenType: 'prompt',
+        rawAmount: -500,
+        tokenValue: -1000,
+        createdAt: at('2026-02-04T09:11:00Z'),
+      },
+    ]);
+
+    const result = await createInsightsMethods(mongoose).getInsights({
+      scope: 'all',
+      agents: selectedAgents,
+      range: 'custom',
+      fromTimestamp: '2026-02-08T00:00:00.000Z',
+      toTimestamp: '2026-02-14T23:59:59.999Z',
+      timeZone: 'UTC',
+    });
+
+    expect(result.summary).toEqual({
+      totalUsers: 2,
+      totalConversations: 2,
+      totalMessages: 4,
+      totalTokens: 170,
+      totalResponses: 2,
+      completedResponses: 1,
+      failedResponses: 1,
+      interruptedResponses: 0,
+      totalCost: 0.0028,
+      newUsers: 1,
+      lastUsed: '2026-02-10T09:41:00.000Z',
+      feedback: feedbackCounts(1, 1),
+    });
+    expect(result.previous).toEqual({
+      totalUsers: 1,
+      totalConversations: 1,
+      totalMessages: 2,
+      totalTokens: 10,
+      totalResponses: 1,
+      completedResponses: 1,
+      failedResponses: 0,
+      interruptedResponses: 0,
+      totalCost: 0.001,
+      newUsers: 1,
+      lastUsed: '2026-02-04T09:11:00.000Z',
+      feedback: feedbackCounts(),
+    });
+    expect(result.endpoints).toEqual([
+      { endpoint: 'agents', conversations: 1 },
+      { endpoint: 'openAI', conversations: 1 },
+    ]);
+    expect(result.models).toEqual([
+      {
+        model: 'gpt-4.1',
+        messages: 1,
+        promptTokens: 1000,
+        completionTokens: 100,
+        totalTokens: 1100,
+        cost: 0.0028,
+      },
+    ]);
+    expect(result.topAgents).toEqual([
+      { id: 'agent-a', name: 'Agent A', conversations: 1, users: 1 },
+    ]);
+    /** 2026-02-10 was a Tuesday: row 2 counting from Sunday. */
+    expect(result.heatmap[2][9]).toBe(2);
+    expect(result.heatmap.flat().reduce((sum, value) => sum + value, 0)).toBe(2);
+    expect(result.quality).toEqual({ responses: 2, errors: 1, positive: 1, negative: 1 });
+    expect(result.timeline).toHaveLength(7);
+    const trimmed = await createInsightsMethods(mongoose).getInsights({
+      scope: 'all',
+      range: 'custom',
+      fromTimestamp: '2026-02-08T00:00:00.000Z',
+      toTimestamp: '2026-02-14T23:59:59.999Z',
+      timeZone: 'UTC',
+      limit: 1,
+    });
+    expect(trimmed.topUsers).toHaveLength(1);
+    expect(trimmed.summary).toEqual(result.summary);
+    const list = await createInsightsMethods(mongoose).getInsightsConversations({
+      scope: 'all',
+      range: 'custom',
+      fromTimestamp: '2026-02-08T00:00:00.000Z',
+      toTimestamp: '2026-02-14T23:59:59.999Z',
+    });
+    expect(list.conversations.map((row) => row.conversationId).sort()).toEqual(['agent', 'direct']);
+    /** The comparison window pairs day for day: 2026-02-04 is its fourth day. */
+    expect(result.previousTimeline).toHaveLength(7);
+    expect(result.previousTimeline[3]).toEqual(
+      expect.objectContaining({ date: '2026-02-04', conversations: 1, messages: 2, users: 1 }),
+    );
+  });
+
+  it('builds the overview without stages DocumentDB lacks, in either scope', async () => {
+    const spies = [
+      mongoose.models.Conversation,
+      mongoose.models.Message,
+      mongoose.models.Transaction,
+    ].map((model) => jest.spyOn(model, 'aggregate'));
+
+    try {
+      const methods = createInsightsMethods(mongoose);
+      await methods.getInsights({ scope: 'all', range: '7d' });
+      await createScopedInsightsMethods().getInsights({ tenantId: 'tenant-a', range: '30d' });
+
+      const stages = JSON.stringify(
+        spies.flatMap((spy) => spy.mock.calls.map(([pipeline]) => pipeline)),
+      );
+      expect(spies.every((spy) => spy.mock.calls.length > 0)).toBe(true);
+      for (const operator of ['$facet', '$setWindowFields', '$unionWith', '$expr', '$type']) {
+        expect(stages).not.toContain(`"${operator}"`);
+      }
+    } finally {
+      spies.forEach((spy) => spy.mockRestore());
+    }
+  });
+
+  it('keeps the two 24 hour windows apart in a zone with a half-hour offset', async () => {
+    const now = new Date('2026-03-10T12:20:00.000Z');
+    jest.useFakeTimers({
+      now,
+      doNotFake: [
+        'hrtime',
+        'nextTick',
+        'performance',
+        'queueMicrotask',
+        'setImmediate',
+        'clearImmediate',
+        'setInterval',
+        'clearInterval',
+        'setTimeout',
+        'clearTimeout',
+      ],
+    });
+    try {
+      /** The window opens on the UTC hour, 13:00 UTC yesterday, which is half past the hour in
+       *  Kolkata: these two messages share a local hour but not a window. */
+      const before = new Date('2026-03-09T12:50:00.000Z');
+      const after = new Date('2026-03-09T13:10:00.000Z');
+      const user = new mongoose.Types.ObjectId().toString();
+      await mongoose.models.Conversation.collection.insertOne({
+        conversationId: 'kolkata',
+        user,
+        endpoint: 'openAI',
+        createdAt: before,
+        ...written(),
+      });
+      await mongoose.models.Message.collection.insertMany([
+        {
+          messageId: 'k1',
+          conversationId: 'kolkata',
+          user,
+          isCreatedByUser: true,
+          createdAt: before,
+        },
+        {
+          messageId: 'k2',
+          conversationId: 'kolkata',
+          user,
+          isCreatedByUser: true,
+          createdAt: after,
+        },
+      ]);
+
+      const result = await createInsightsMethods(mongoose).getInsights({
+        scope: 'all',
+        range: '24h',
+        timeZone: 'Asia/Kolkata',
+      });
+
+      expect(result.summary.totalMessages).toBe(1);
+      expect(result.previous.totalMessages).toBe(1);
+      expect(result.timeline.reduce((sum, point) => sum + point.messages, 0)).toBe(1);
+      /** 18:30 yesterday to 17:50 today in Kolkata: every local hour, the last one included. */
+      expect(result.timeline.map((point) => point.date)).toHaveLength(24);
+      expect(result.timeline[result.timeline.length - 1]?.date).toBe('2026-03-10T17');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('leaves an excluded chat out of the full history of an inactive user', async () => {
+    const now = Date.now();
+    const daysAgo = (days: number) => new Date(now - days * 24 * 60 * 60 * 1000);
+    const user = new mongoose.Types.ObjectId().toString();
+    await fixtures.conversations.insertOne({
+      conversationId: 'kept',
+      user,
+      initial_agent_id: 'agent-a',
+      createdAt: daysAgo(29),
+    });
+    await fixtures.messages.insertMany([
+      {
+        messageId: 'kept-prompt',
+        conversationId: 'kept',
+        user,
+        createdAt: daysAgo(29),
+        isCreatedByUser: true,
+      },
+      ...['converted-first', 'converted-second'].map((messageId) => ({
+        messageId,
+        conversationId: 'converted',
+        user,
+        createdAt: daysAgo(60),
+        isCreatedByUser: true,
+        insightsAgentId: 'agent-a',
+      })),
+    ]);
+    await createInsightsExclusionModel(mongoose).create({
+      conversationId: 'converted',
+      user,
+      createdAt: daysAgo(59),
+    });
+
+    const { churnedUsers } = await createScopedInsightsMethods().getInsights({ range: '7d' });
+
+    expect(churnedUsers?.map(({ conversations, messages }) => [conversations, messages])).toEqual([
+      [1, 1],
+    ]);
   });
 });

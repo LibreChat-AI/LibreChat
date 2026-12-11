@@ -49,6 +49,7 @@ import { FieldLabel } from '~/components/Workspace/Page/Field';
 import Consent from '~/components/SidePanel/Schedules/Consent';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
+import { activityHref } from '~/components/Workspace/paths';
 import BackButton from '~/components/SidePanel/BackButton';
 import Status from '~/components/Workspace/Page/Status';
 import Leave from '~/components/Workspace/Page/Leave';
@@ -354,7 +355,7 @@ function SchedulePanelBody({
     const targetId = savedSchedule?.id ?? (current != null && !isNew ? current.id : 'new');
     askOtherLeaveGuards(() => {
       onBack();
-      navigateMain(`/automations?schedule=${encodeURIComponent(targetId)}`);
+      navigateMain(activityHref(`schedule=${encodeURIComponent(targetId)}`));
     });
   };
   const cronProblem = cadence.cronIsValid ? null : localize('com_ui_schedule_cron_invalid');
@@ -918,7 +919,7 @@ function SchedulePanelBody({
                     onClick={() =>
                       askBeforeLeaving(() =>
                         navigateMain(
-                          `/automations?automation=schedule:${encodeURIComponent(current.id)}`,
+                          activityHref(`automation=schedule:${encodeURIComponent(current.id)}`),
                         ),
                       )
                     }

@@ -91,14 +91,13 @@ it('derives immutable root hints for writes, ignores forged hints, and keeps spe
   ).toBe('agent-a');
   const methods = createInsightsMethods(mongoose);
   expect(
-    (await methods.getInsights({ agentIds: ['agent-a'], showDetails: false })).summary
-      .totalResponses,
+    (await methods.getInsights({ agentIds: ['agent-a'], details: false })).summary.totalResponses,
   ).toBe(1);
   await mongoose.models.Conversation.deleteMany({});
   await mongoose.models.Message.deleteMany({ conversationId });
-  const deleted = await methods.getInsights({ agentIds: ['agent-a'], showDetails: false });
+  const deleted = await methods.getInsights({ agentIds: ['agent-a'], details: false });
   expect(deleted.summary.totalResponses).toBe(0);
-  expect(deleted.summary.spendUSD).toBeGreaterThan(0);
+  expect(deleted.summary.totalCost).toBeGreaterThan(0);
 });
 
 it('gives records saved before their conversation the hint once the conversation is created', async () => {
@@ -438,10 +437,10 @@ describe('within a turn', () => {
     const insights = createInsightsMethods(mongoose);
     const { summary } = await insights.getInsights({
       agentIds: ['agent-a'],
-      showDetails: false,
+      details: false,
       ...range,
     });
-    return { messages: summary.totalMessages, spend: summary.spendUSD };
+    return { messages: summary.totalMessages, spend: summary.totalCost };
   };
   const throughNextHour = (): InsightsOptions => ({
     range: 'custom',
@@ -452,11 +451,11 @@ describe('within a turn', () => {
   const exclusions = () => createInsightsExclusionModel(mongoose);
   const report = async () => {
     const insights = createInsightsMethods(mongoose);
-    const { summary } = await insights.getInsights({ agentIds: ['agent-a'], showDetails: false });
+    const { summary } = await insights.getInsights({ agentIds: ['agent-a'], details: false });
     return {
       conversations: summary.totalConversations,
       messages: summary.totalMessages,
-      counted: summary.spendUSD != null,
+      counted: summary.totalCost != null,
     };
   };
   const expire = () =>
@@ -626,10 +625,10 @@ describe('within a turn', () => {
     const insights = createInsightsMethods(mongoose);
     const { summary } = await insights.getInsights({
       agentIds: ['agent-a'],
-      showDetails: false,
+      details: false,
       range: '24h',
     });
-    expect(summary.spendUSD).toBeNull();
+    expect(summary.totalCost).toBeNull();
   });
 
   it('treats a concurrent conversion of the same chat as already excluded', async () => {
@@ -884,6 +883,42 @@ describe('within a turn', () => {
     },
   );
 
+  it.each([
+    [
+      'an import',
+      'Message',
+      'bulkWrite',
+      2,
+      () => messages.bulkSaveMessages([{ conversationId, messageId: 'late', user: userId }]),
+    ],
+    [
+      'a batch of charges',
+      'Transaction',
+      'insertMany',
+      1,
+      () => transactions.bulkInsertTransactions([charge]),
+    ],
+  ] as const)(
+    'clears %s that partly landed before its bulk write failed in a converted chat',
+    async (_write, name, method, landed, write) => {
+      const model = mongoose.models[name];
+      const original = model[method].bind(model) as (...args: unknown[]) => Promise<unknown>;
+      const failure = new Error('write failed');
+      const spy = jest.spyOn(model, method).mockImplementationOnce((async (...args: unknown[]) => {
+        await original(...args);
+        throw failure;
+      }) as never);
+      await runTurn(async () => {
+        await reply('reply');
+        await runTurn(convert);
+        await expect(write()).rejects.toBe(failure);
+      });
+      spy.mockRestore();
+      expect(await model.countDocuments()).toBe(landed);
+      expect(await model.countDocuments({ insightsAgentId: { $nin: ['', null] } })).toBe(0);
+    },
+  );
+
   it('leaves out what a running turn saves after the report cleared its temporary chat', async () => {
     await runTurn(async () => {
       await reply('reply');
@@ -932,7 +967,7 @@ describe('within a turn', () => {
     });
     const { comments } = await createInsightsMethods(mongoose).getInsights({
       agentIds: ['agent-a'],
-      showDetails: false,
+      details: false,
       ...throughNextHour(),
     });
     restore();
@@ -1336,7 +1371,7 @@ it('uses the root-period index without reading unrelated agents or old messages'
   const spy = jest.spyOn(mongoose.models.Message, 'aggregate');
   const result = await createInsightsMethods(mongoose).getInsights({
     agentIds: ['agent-a'],
-    showDetails: false,
+    details: false,
   });
   expect(result.summary.totalMessages).toBe(1);
   const pipeline = spy.mock.calls[0][0];

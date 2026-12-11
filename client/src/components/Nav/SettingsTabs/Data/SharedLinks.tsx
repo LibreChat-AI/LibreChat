@@ -236,7 +236,7 @@ export default function SharedLinks() {
       },
       {
         id: 'actions',
-        header: localize('com_assistants_actions'),
+        header: localize('com_ui_tools_kind_actions'),
         enableSorting: false,
         meta: {
           width: 20,

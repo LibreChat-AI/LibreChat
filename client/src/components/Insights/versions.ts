@@ -1,9 +1,10 @@
 import { INSIGHTS_VERSION_MARKER_LIMIT } from 'librechat-data-provider';
 import type { TInsightsAgentVersion } from 'librechat-data-provider';
+import type { BarNote } from '@librechat/client';
 import type { useLocalize } from '~/hooks';
 import { parseValidDate } from './dates';
 
-type VersionDay = {
+type VersionBucket = {
   inUse: number | null;
   lastSaved: number | null;
   earlierSaved: number;
@@ -11,97 +12,67 @@ type VersionDay = {
   restored: boolean;
 };
 
-export type VersionMark = { label: string | null; marked: boolean; tag?: string };
-
-function dayKey(instant: Date, timeZone: string): string {
+function bucketKey(instant: Date, timeZone: string, hourly: boolean): string {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone,
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
+    hour: '2-digit',
+    hourCycle: 'h23',
   }).formatToParts(instant);
   const part = (type: string) => parts.find((entry) => entry.type === type)?.value ?? '';
-  return `${part('year')}-${part('month')}-${part('day')}`;
+  const day = `${part('year')}-${part('month')}-${part('day')}`;
+  return hourly ? `${day}T${part('hour')}` : day;
 }
 
-/** A restore has no saved date, so a restored older version only shows on today's point. */
-export function getVersionDays(
-  days: Array<{ date: string }>,
+/** A restore has no saved date, so a restored older version only shows on the current bucket. */
+export function getVersionBuckets(
+  timeline: Array<{ date: string }>,
   versions: TInsightsAgentVersion[],
   timeZone: string,
   now: Date = new Date(),
   limit: number = INSIGHTS_VERSION_MARKER_LIMIT,
-): VersionDay[] {
+): VersionBucket[] {
+  const hourly = timeline.some(({ date }) => date.includes('T'));
   const dated = versions
     .flatMap((version) => {
       const saved = parseValidDate(version.savedAt);
-      return saved ? [{ version: version.version, day: dayKey(saved, timeZone) }] : [];
+      return saved
+        ? [{ version: version.version, bucket: bucketKey(saved, timeZone, hourly) }]
+        : [];
     })
     .sort((left, right) => left.version - right.version);
   const latest = dated.at(-1)?.version ?? null;
   const active = versions.find((version) => version.active)?.version ?? null;
-  const today = dayKey(now, timeZone);
+  const current = bucketKey(now, timeZone, hourly);
   const marked = new Set(
-    days
+    timeline
       .map(({ date }) => date)
-      .filter((date) => dated.some((version) => version.day === date))
+      .filter((date) => dated.some((version) => version.bucket === date))
       .slice(-limit),
   );
-  return days.map(({ date }) => {
-    const restored = date === today && active != null && latest != null && active !== latest;
-    const savedBy = dated.filter((version) => version.day <= date);
-    const savedThatDay = dated.filter((version) => version.day === date);
+  return timeline.map(({ date }) => {
+    const restored = date === current && active != null && latest != null && active !== latest;
+    const savedBy = dated.filter((version) => version.bucket <= date);
+    const savedThen = dated.filter((version) => version.bucket === date);
     return {
       inUse: restored ? active : (savedBy.at(-1)?.version ?? null),
-      lastSaved: savedThatDay.at(-1)?.version ?? null,
-      earlierSaved: Math.max(0, savedThatDay.length - 1),
+      lastSaved: savedThen.at(-1)?.version ?? null,
+      earlierSaved: Math.max(0, savedThen.length - 1),
       marked: marked.has(date),
       restored,
     };
   });
 }
 
-export function tagAnchor(position: number): 'start' | 'center' | 'end' {
-  if (position < 8) return 'start';
-  if (position > 92) return 'end';
-  return 'center';
-}
-
-const tagCharPx = 7;
-const tagGapPx = 6;
-
-/** Indexes of the tags that fit, newest first; all of them until the chart has been measured. */
-export function visibleTags(tags: Array<{ position: number; text: string }>, widthPx: number) {
-  const visible = new Set<number>();
-  if (widthPx <= 0) {
-    tags.forEach((_, index) => visible.add(index));
-    return visible;
-  }
-  let nextStart = Number.POSITIVE_INFINITY;
-  for (let index = tags.length - 1; index >= 0; index--) {
-    const { position, text } = tags[index];
-    const width = text.length * tagCharPx;
-    const at = (position / 100) * widthPx;
-    const anchor = tagAnchor(position);
-    let start = at - width / 2;
-    if (anchor === 'start') start = at;
-    if (anchor === 'end') start = at - width;
-    if (start + width + tagGapPx <= nextStart) {
-      visible.add(index);
-      nextStart = start;
-    }
-  }
-  return visible;
-}
-
-export function getVersionMarks(
-  days: VersionDay[],
+export function getVersionNotes(
+  buckets: VersionBucket[],
   localize: ReturnType<typeof useLocalize>,
-): VersionMark[] {
-  return days.map(({ inUse, lastSaved, earlierSaved, marked, restored }) => {
+): Array<BarNote | null> {
+  return buckets.map(({ inUse, lastSaved, earlierSaved, marked, restored }) => {
     if (lastSaved != null) {
       return {
-        marked,
         label:
           earlierSaved > 0
             ? localize('com_insights_version_saved_earlier', {
@@ -109,12 +80,11 @@ export function getVersionMarks(
                 earlier: earlierSaved,
               })
             : localize('com_insights_version_saved_marker', { versionNumber: lastSaved }),
-        tag: localize('com_insights_version_tag', { versionNumber: lastSaved }),
+        ...(marked && { tag: localize('com_insights_version_tag', { versionNumber: lastSaved }) }),
       };
     }
-    if (inUse == null) return { marked: false, label: null };
+    if (inUse == null) return null;
     return {
-      marked: false,
       label: restored
         ? localize('com_insights_version_restored', { versionNumber: inUse })
         : localize('com_ui_agent_version_title', { versionNumber: inUse }),

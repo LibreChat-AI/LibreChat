@@ -1,6 +1,5 @@
 import type { StartupConfigContext } from './config';
 import type { DeadLetterParams } from './types/dead';
-import type { AssistantsEndpoint } from './schemas';
 import type * as t from './types';
 import { ResourceType } from './accessPermissions';
 import * as q from './types/queries';
@@ -30,6 +29,23 @@ export const responseReview = (responseId: string): string =>
   `${BASE_URL}/api/agents/responses/${encodeURIComponent(responseId)}/review`;
 export const responseCancel = (responseId: string): string =>
   `${BASE_URL}/api/agents/responses/${encodeURIComponent(responseId)}/cancel`;
+
+export const discordApplications = (): string => `${apiBaseUrl()}/api/channels/discord/apps`;
+export const discordCommands = (applicationId: string): string =>
+  discordApplications() + '/' + encodeURIComponent(applicationId) + '/commands';
+export const discordGuilds = (installationId?: string): string =>
+  `${apiBaseUrl()}/api/channels/discord/guilds${installationId ? '/' + encodeURIComponent(installationId) : ''}`;
+
+export const discordAgentBindings = (agentId: string): string =>
+  `${apiBaseUrl()}/api/channels/discord/agents/${encodeURIComponent(agentId)}/bindings`;
+export const discordBinding = (agentId: string): string =>
+  `${apiBaseUrl()}/api/channels/discord/agents/${encodeURIComponent(agentId)}/binding`;
+
+export const discordConnect = (): string => `${apiBaseUrl()}/api/channels/discord/connect`;
+
+export const channelLinksSummary = (): string => `${apiBaseUrl()}/api/channels/links/summary`;
+export const channelProviderLinks = (provider: string, linkId?: string): string =>
+  `${apiBaseUrl()}/api/channels/links/${encodeURIComponent(provider)}${linkId ? '/' + encodeURIComponent(linkId) : ''}`;
 
 export const slackWorkspaces = (workspaceId?: string): string =>
   `${apiBaseUrl()}/api/channels/workspaces${workspaceId ? `/${encodeURIComponent(workspaceId)}` : ''}`;
@@ -124,9 +140,9 @@ const withToolCallIdentity = (
   return query === '' ? path : `${path}?${query}`;
 };
 
-export const messageToolCallPart = (params: q.ToolCallPartParams) =>
+export const messageToolCallPart = (params: q.ToolCallPartParams, baseUrl = BASE_URL) =>
   withToolCallIdentity(
-    `${messagesRoot}/${encodeURIComponent(params.conversationId)}/${encodeURIComponent(params.messageId)}/parts/${params.partIndex}`,
+    `${baseUrl}/api/messages/${encodeURIComponent(params.conversationId)}/${encodeURIComponent(params.messageId)}/parts/${params.partIndex}`,
     params,
   );
 
@@ -419,40 +435,6 @@ export const prompts = () => `${BASE_URL}/api/prompts`;
 export const addPromptToGroup = (groupId: string) =>
   `${BASE_URL}/api/prompts/groups/${groupId}/prompts`;
 
-export const assistants = ({
-  path = '',
-  options,
-  version,
-  endpoint,
-  isAvatar,
-}: {
-  path?: string;
-  options?: object;
-  endpoint?: AssistantsEndpoint;
-  version: number | string;
-  isAvatar?: boolean;
-}) => {
-  let url = isAvatar === true ? `${images()}/assistants` : `${BASE_URL}/api/assistants/v${version}`;
-
-  if (path && path !== '') {
-    url += `/${path}`;
-  }
-
-  if (endpoint) {
-    options = {
-      ...(options ?? {}),
-      endpoint,
-    };
-  }
-
-  if (options && Object.keys(options).length > 0) {
-    const queryParams = new URLSearchParams(options as Record<string, string>).toString();
-    url += `?${queryParams}`;
-  }
-
-  return url;
-};
-
 export const agents = ({ path = '', options }: { path?: string; options?: object }) => {
   let url = `${BASE_URL}/api/agents`;
 
@@ -468,7 +450,9 @@ export const agents = ({ path = '', options }: { path?: string; options?: object
   return url;
 };
 
-export const chatResume = () => `${BASE_URL}/api/agents/chat/resume`;
+export const chatResume = (base = BASE_URL) => `${base}/api/agents/chat/resume`;
+export const fixedScheduleRunStream = (runId: string) =>
+  `${BASE_URL}/api/schedules/runs/${encodeURIComponent(runId)}/stream`;
 export const fixedScheduleStream = (conversationId: string) =>
   `${BASE_URL}/api/agents/chat/fixed/stream/${encodeURIComponent(conversationId)}`;
 
@@ -510,13 +494,23 @@ export const restoreTrashedFiles = () => `${fileTrash()}/actions/restore`;
 export const restoreFile = (id: string) => `${trashedFile(id)}/restore`;
 export const fileUpload = () => `${BASE_URL}/api/files`;
 export const fileDelete = () => `${BASE_URL}/api/files`;
-export const fileDownload = (userId: string, fileId: string) =>
-  `${BASE_URL}/api/files/download/${userId}/${fileId}`;
+/** Resolve only server-authored, backend-relative code output download routes. */
+export function codeOutputDownload(target: string, base: string): string | undefined {
+  const prefix = new URL(base || '/', 'https://relative.invalid').pathname.replace(/\/+$/, '');
+  const path = prefix && target.startsWith(`${prefix}/`) ? target.slice(prefix.length) : target;
+  if (!/^\/api\/files\/code\/download\/[\w-]{21}\/[\w-]{21}(?:\?[^#\s]*)?$/.test(path)) {
+    return undefined;
+  }
+  return `${base}${path}`;
+}
+
+export const fileDownload = (userId: string, fileId: string, base = BASE_URL) =>
+  `${base}/api/files/download/${encodeURIComponent(userId)}/${encodeURIComponent(fileId)}`;
 /* Deferred-preview lifecycle endpoint. Returns
  * `{ status, text?, textFormat?, previewError? }` so the frontend can
  * poll while background HTML extraction is in flight. See PR #12957. */
-export const filePreview = (fileId: string) =>
-  `${BASE_URL}/api/files/${encodeURIComponent(fileId)}/preview`;
+export const filePreview = (fileId: string, base = BASE_URL) =>
+  `${base}/api/files/${encodeURIComponent(fileId)}/preview`;
 export const fileConfig = () => `${BASE_URL}/api/files/config`;
 /** Owner-scoped usage touch so queued attachments outlive the upload-window TTL. */
 export const fileUsage = () => `${BASE_URL}/api/files/usage`;
@@ -689,6 +683,7 @@ export const skillFile = (id: string, relativePath: string) =>
 
 export const insights = () => `${BASE_URL}/api/insights`;
 export const insightsAccess = () => `${insights()}/access`;
+export const insightsConversations = () => `${insights()}/conversations`;
 
 /* Conversation traces */
 export const conversationTrace = (conversationId: string) =>

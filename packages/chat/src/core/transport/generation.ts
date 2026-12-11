@@ -40,13 +40,14 @@ import {
 
 /** What the generation routes need from the app that calls them. */
 export type GenerationTransportInit = {
+  baseUrl?: string;
   /**
    * The wire that opens a stream, bound to the signed-in user. Read on every attachment, so a
    * refreshed token is the one the next attachment sends.
    */
   wire: () => WireTransport;
   /** Reads a conversation's generation state from the status route. */
-  getStatus: (conversationId: string) => Promise<ChatStreamStatus>;
+  getStatus: (conversationId: string, signal?: AbortSignal) => Promise<ChatStreamStatus>;
   /**
    * POSTs a turn to the generation route and resolves to the server's start response, the way
    * the app's transport does for main chat (auth refresh included). With it the transport starts
@@ -82,11 +83,13 @@ const isTerminal = (event: ChatEvent): boolean =>
  */
 function openStream(
   wire: WireTransport,
+  baseUrl: string,
   target: {
     streamId: string;
     generationCreatedAt?: number;
     generationProtocolVersion?: number;
     signal?: AbortSignal;
+    reportReplacement?: boolean;
     /** Replay the generation so far before live events; false for a turn this client started. */
     resume: boolean;
   },
@@ -153,6 +156,16 @@ function openStream(
       }
       if (!opened && event.type === 'error') {
         finish();
+        const replacement =
+          target.reportReplacement &&
+          event.status === 409 &&
+          event.data != null &&
+          typeof event.data === 'object' &&
+          event.data.code === 'GENERATION_REPLACED';
+        if (replacement) {
+          reject(transportError('The generation was replaced', 'GENERATION_REPLACED'));
+          return;
+        }
         if (isGone(event.status)) {
           resolve(null);
           return;
@@ -177,7 +190,7 @@ function openStream(
     };
     const connection = wire.reconnectToStream(
       {
-        url: generationStreamUrl(apiBaseUrl(), {
+        url: generationStreamUrl(baseUrl, {
           streamId: target.streamId,
           resume: target.resume,
           generationCreatedAt: target.generationCreatedAt,
@@ -256,6 +269,7 @@ const unopened = (target: {
 async function startTurn(
   start: NonNullable<GenerationTransportInit['start']>,
   wire: () => WireTransport,
+  baseUrl: string,
   request: ChatSendRequest,
 ): Promise<ChatSendResult> {
   const { payload, abortSignal } = request;
@@ -322,8 +336,14 @@ async function startTurn(
    * reported as one, a running turn would be shown as failed, and put back in a queue it was
    * sent from to be sent twice.
    */
-  const stream = await openStream(wire(), { ...target, signal: abortSignal }).catch(() => null);
-  return { status: 'stream', stream: stream ?? unopened(target) };
+  const stream = await openStream(wire(), baseUrl, { ...target, signal: abortSignal }).catch(
+    () => null,
+  );
+  return {
+    status: 'stream',
+    stream: stream ?? unopened(target),
+    ...(conversationId != null && { conversationId }),
+  };
 }
 
 /**
@@ -332,6 +352,7 @@ async function startTurn(
  * that joins late holds what one that watched from the first frame holds.
  */
 export function createGenerationTransport(init: GenerationTransportInit): ChatTransport {
+  const baseUrl = init.baseUrl ?? apiBaseUrl();
   return {
     sendMessages(request) {
       if (init.sendMessages != null) {
@@ -342,28 +363,57 @@ export function createGenerationTransport(init: GenerationTransportInit): ChatTr
           transportError('This transport only follows running generations', 'ERR_VIEW_ONLY'),
         );
       }
-      return startTurn(init.start, init.wire, request);
+      return startTurn(init.start, init.wire, baseUrl, request);
     },
     async reconnectToStream(request: ChatReconnectRequest) {
-      const status = await init.getStatus(request.chatId);
-      if (!status.active || request.abortSignal?.aborted === true) {
-        return null;
+      const followLatest = request.generationCreatedAt == null && request.streamId == null;
+      let retried = false;
+      while (!request.abortSignal?.aborted) {
+        let status: ChatStreamStatus;
+        try {
+          status = await init.getStatus(request.chatId, request.abortSignal);
+        } catch (error) {
+          if (request.abortSignal?.aborted) return null;
+          throw error;
+        }
+        if (!status.active || request.abortSignal?.aborted === true) {
+          return null;
+        }
+        /** The caller named a generation; a different one running is not the one it asked for. */
+        if (
+          request.generationCreatedAt != null &&
+          status.createdAt != null &&
+          status.createdAt !== request.generationCreatedAt
+        ) {
+          return null;
+        }
+        const target = {
+          streamId: request.streamId ?? status.streamId ?? request.chatId,
+          generationCreatedAt: request.generationCreatedAt ?? status.createdAt,
+          generationProtocolVersion: status.generationProtocolVersion,
+        };
+        request.onGeneration?.(target);
+        try {
+          return await openStream(init.wire(), baseUrl, {
+            ...target,
+            signal: request.abortSignal,
+            resume: true,
+            reportReplacement: followLatest,
+          });
+        } catch (error) {
+          if (request.abortSignal?.aborted) return null;
+          if (
+            !(error instanceof Error) ||
+            !('code' in error) ||
+            error.code !== 'GENERATION_REPLACED'
+          ) {
+            throw error;
+          }
+          if (retried) throw error;
+          retried = true;
+        }
       }
-      /** The caller named a generation; a different one running is not the one it asked for. */
-      if (
-        request.generationCreatedAt != null &&
-        status.createdAt != null &&
-        status.createdAt !== request.generationCreatedAt
-      ) {
-        return null;
-      }
-      const target = {
-        streamId: request.streamId ?? status.streamId ?? request.chatId,
-        generationCreatedAt: request.generationCreatedAt ?? status.createdAt,
-        generationProtocolVersion: status.generationProtocolVersion,
-      };
-      request.onGeneration?.(target);
-      return openStream(init.wire(), { ...target, signal: request.abortSignal, resume: true });
+      return null;
     },
     abort(request) {
       if (init.abort == null) {

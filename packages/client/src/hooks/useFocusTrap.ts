@@ -3,6 +3,23 @@ import { useEffect, useRef, type RefObject } from 'react';
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
+/**
+ * A popup open inside the container, or the trigger of one. It answers Escape on its own, so the
+ * first Escape closes it and the container stays open (WCAG 2.1.1), as `OGDialog` does. An
+ * expanded disclosure declares no popup, so the container still closes on Escape from one.
+ */
+const POPUP_SELECTOR =
+  '[role="menu"], [role="listbox"], [role="combobox"][aria-expanded="true"], [aria-haspopup]:not([aria-haspopup="false"])[aria-expanded="true"]';
+
+/**
+ * Whether this Escape belongs to a popup rather than the container. Ariakit hides a popover from a
+ * capture listener on the document, and React may re-render before this listener runs, so the
+ * popup can already be gone from the page. The target keeps its own ancestors, so it is read
+ * rather than whatever is open now.
+ */
+const belongsToPopup = (target: EventTarget | null): boolean =>
+  target instanceof Element && target.closest(POPUP_SELECTOR) != null;
+
 export default function useFocusTrap(
   containerRef: RefObject<HTMLElement | null>,
   active: boolean,
@@ -41,7 +58,7 @@ export default function useFocusTrap(
          *  every React handler rendered inside it — a trap that swallowed the
          *  key without answering it would leave the host unable to close on
          *  Escape at all, and nothing within able to claim the key either. */
-        if (onEscapeRef.current == null) {
+        if (onEscapeRef.current == null || belongsToPopup(e.target)) {
           return;
         }
         e.preventDefault();

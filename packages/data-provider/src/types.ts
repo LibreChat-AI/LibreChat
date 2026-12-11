@@ -64,7 +64,6 @@ export type TEndpointOption = Pick<
   | 'verbosity'
   | 'instructions'
   | 'additional_instructions'
-  | 'append_current_datetime'
   | 'tools'
   | 'stop'
   | 'region'
@@ -77,8 +76,7 @@ export type TEndpointOption = Pick<
   | 'thinkingLevel'
   | 'effort'
   | 'thinkingDisplay'
-  // Assistant/Agent fields
-  | 'assistant_id'
+  // Agent fields
   | 'agent_id'
   // UI/Display fields
   | 'iconURL'
@@ -99,8 +97,6 @@ export type TEndpointOption = Pick<
   // Fields specific to endpoint options that don't exist on TConversation
   modelDisplayLabel?: string;
   key?: string | null;
-  /** @deprecated Assistants API */
-  thread_id?: string;
   // Conversation identifiers for multi-response streams
   overrideConvoId?: string;
   overrideUserMessageId?: string;
@@ -463,7 +459,6 @@ export type TAssignConversationToProjectResponse = {
 
 export type TDeleteConversationRequest = {
   conversationId?: string;
-  thread_id?: string;
   endpoint?: string;
   source?: string;
 };
@@ -1142,7 +1137,7 @@ export type TRefreshTokenResponse = {
 };
 
 export type TCheckUserKeyResponse = {
-  expiresAt: string;
+  expiresAt: string | null;
 };
 
 export type TRequestPasswordResetResponse = {

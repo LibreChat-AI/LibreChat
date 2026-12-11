@@ -1,73 +1,85 @@
-import type { TInsightsModel } from 'librechat-data-provider';
-import type { TranslationKeys, useLocalize } from '~/hooks';
-import { EmptyState, TablePanel } from './Panel';
-import { formatMetric } from './format';
+import { Table, TableRow, TableBody, TableCell, TableHead, TableHeader } from '@librechat/client';
+import type { TInsightsModel, TInsightsReplies, TInsightsResponse } from 'librechat-data-provider';
+import type { TranslationKeys } from '~/hooks';
+import { currency, exact } from './format';
+import { useLocalize } from '~/hooks';
+import Card, { Quiet } from './Card';
+import Truncated from './Truncated';
 
-const modelColumns: Array<{
-  labelKey: TranslationKeys;
-  value: (row: TInsightsModel) => number;
-  format?: 'currency';
-}> = [
-  { labelKey: 'com_insights_responses', value: (row) => row.responses },
-  { labelKey: 'com_insights_completed', value: (row) => row.completedResponses },
-  { labelKey: 'com_insights_failed', value: (row) => row.failedResponses },
-  { labelKey: 'com_insights_interrupted', value: (row) => row.interruptedResponses },
-  { labelKey: 'com_insights_thumbs_up', value: (row) => row.thumbsUp },
-  { labelKey: 'com_insights_thumbs_down', value: (row) => row.thumbsDown },
-  { labelKey: 'com_insights_usage_tokens', value: (row) => row.usageTokens },
-  { labelKey: 'com_insights_spend', value: (row) => row.spendUSD ?? 0, format: 'currency' },
+const columns: Array<{ label: TranslationKeys; field: keyof TInsightsReplies }> = [
+  { label: 'com_insights_responses', field: 'responses' },
+  { label: 'com_insights_completed', field: 'completedResponses' },
+  { label: 'com_insights_failed', field: 'failedResponses' },
+  { label: 'com_insights_interrupted', field: 'interruptedResponses' },
+  { label: 'com_insights_thumbs_up', field: 'thumbsUp' },
+  { label: 'com_insights_thumbs_down', field: 'thumbsDown' },
 ];
 
-export default function ModelsTable({
-  rows,
-  localize,
-  locale,
-}: {
-  rows: TInsightsModel[];
-  localize: ReturnType<typeof useLocalize>;
-  locale: string;
-}) {
+function Figure({ children }: { children: string }) {
   return (
-    <TablePanel title={localize('com_insights_models')}>
-      <p className="text-text-secondary -mt-1 mb-3 text-sm">
-        {localize('com_insights_models_definition')}
-      </p>
-      {rows.length === 0 ? (
-        <EmptyState message={localize('com_insights_no_data')} />
+    <TableCell size="dense" className="text-end">
+      <span className="tabular-nums">{children}</span>
+    </TableCell>
+  );
+}
+
+function Row({ model, locale }: { model: TInsightsModel; locale: string }) {
+  const localize = useLocalize();
+  return (
+    <TableRow>
+      <TableCell size="dense">
+        <Truncated
+          text={model.model || localize('com_insights_unknown')}
+          className="text-text-primary"
+        />
+      </TableCell>
+      {columns.map(({ field }) => (
+        <Figure key={field}>{exact(model.replies?.[field] ?? 0, locale)}</Figure>
+      ))}
+      <Figure>{exact(model.totalTokens, locale)}</Figure>
+      <Figure>{model.cost == null ? '–' : currency(model.cost, locale)}</Figure>
+    </TableRow>
+  );
+}
+
+export default function Models({ data, locale }: { data: TInsightsResponse; locale: string }) {
+  const localize = useLocalize();
+  const labels = [
+    ...columns.map(({ label }) => label),
+    'com_insights_total_tokens' as const,
+    'com_insights_cost' as const,
+  ];
+
+  return (
+    <Card
+      title={localize('com_insights_models')}
+      description={localize('com_insights_models_definition')}
+    >
+      {data.models.length === 0 ? (
+        <Quiet>{localize('com_insights_empty_period')}</Quiet>
       ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[50rem] text-start text-sm">
-            <thead className="border-border-medium text-text-secondary border-b text-xs">
-              <tr>
-                <th className="px-2 py-2 font-medium">{localize('com_insights_model')}</th>
-                {modelColumns.map(({ labelKey }) => (
-                  <th key={labelKey} className="px-2 py-2 text-end font-medium">
-                    {localize(labelKey)}
-                  </th>
+        <div className="-mx-4 -mb-4 overflow-x-auto @xl/insights:-mx-5 @xl/insights:-mb-5">
+          <Table unwrapped className="min-w-[64rem] table-fixed">
+            <TableHeader filled={false}>
+              <TableRow>
+                <TableHead size="compact" className="w-56">
+                  {localize('com_insights_model')}
+                </TableHead>
+                {labels.map((label) => (
+                  <TableHead key={label} size="compact" className="text-end">
+                    {localize(label)}
+                  </TableHead>
                 ))}
-              </tr>
-            </thead>
-            <tbody className="divide-border-light divide-y">
-              {rows.map((row, index) => (
-                <tr key={row.model ?? `unknown-${index}`} className="hover:bg-surface-hover">
-                  <td className="max-w-[16rem] truncate px-2 py-3" title={row.model ?? undefined}>
-                    {row.model ?? (
-                      <span className="text-text-secondary">
-                        {localize('com_insights_unknown_model')}
-                      </span>
-                    )}
-                  </td>
-                  {modelColumns.map(({ labelKey, value, format }) => (
-                    <td key={labelKey} className="px-2 py-3 text-end tabular-nums">
-                      {formatMetric(value(row), locale, format)}
-                    </td>
-                  ))}
-                </tr>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {data.models.map((model) => (
+                <Row key={model.model} model={model} locale={locale} />
               ))}
-            </tbody>
-          </table>
+            </TableBody>
+          </Table>
         </div>
       )}
-    </TablePanel>
+    </Card>
   );
 }

@@ -579,9 +579,9 @@ describe('queued turns in a model-only chat', () => {
     tools: ['web_search'],
   };
   const RUN_CREATED_AT = 1_000;
-  const setup = (job: unknown, endpoint = 'openAI') => {
+  const setup = (job: unknown, endpoint = 'openAI', endpointType?: string) => {
     const saved = { ...turn('queued'), agentId: 'ephemeral', ephemeralRun };
-    const getConvo = jest.fn(async () => ({ endpoint }));
+    const getConvo = jest.fn(async () => ({ endpoint, endpointType }));
     const enqueueAgentQueuedTurn = jest.fn(async () => ({ turn: saved, replayed: false }));
     const methods = {
       getConvo,
@@ -638,7 +638,7 @@ describe('queued turns in a model-only chat', () => {
     expect(enqueueAgentQueuedTurn).not.toHaveBeenCalled();
   });
 
-  it('lists the turns of a model-only chat but not of an Assistants one', async () => {
+  it('lists the turns of a model-only chat but not of a retired conversation', async () => {
     await expect(
       handleAgentQueuedTurnList({ id: USER_ID }, 'conversation-1', setup(null).deps),
     ).resolves.toMatchObject({
@@ -647,6 +647,13 @@ describe('queued turns in a model-only chat', () => {
     });
     await expect(
       handleAgentQueuedTurnList({ id: USER_ID }, 'conversation-1', setup(null, 'assistants').deps),
+    ).resolves.toMatchObject({ status: 501 });
+    await expect(
+      handleAgentQueuedTurnList(
+        { id: USER_ID },
+        'conversation-1',
+        setup(null, 'openAI', 'azureAssistants').deps,
+      ),
     ).resolves.toMatchObject({ status: 501 });
   });
 });

@@ -105,7 +105,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
       - run: npm ci
       - run: npm run build:data-provider
       - run: npm run build:data-schemas
