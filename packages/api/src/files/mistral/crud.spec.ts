@@ -1706,20 +1706,47 @@ describe('MistralOCR Service', () => {
         expect(sentAuthorizations()[0]).toBe('Bearer deployment-ocr-key');
       });
 
-      it('never fills an empty key from OCR_API_KEY for a base URL in another variable', async () => {
+      it('keeps a stored nondefault URL when the API key is blank', async () => {
         mockOCRFlow();
-        mockLoadAuthValues.mockResolvedValue({
-          OCR_API_KEY: 'deployment-ocr-key',
-          OPENAI_REVERSE_PROXY: 'https://proxy.elsewhere.example/v1',
+        const url = 'https://stored.example.test/v1';
+        mockLoadOCRAuthValues.mockResolvedValueOnce({
+          values: { CUSTOM_OCR_URL: { value: url, source: 'user' } },
+          trustedBaseURL: 'https://trusted.example.test/v1',
         });
 
-        await upload({ apiKey: '', baseURL: '${OPENAI_REVERSE_PROXY}' });
+        await upload({ apiKey: '', baseURL: '${CUSTOM_OCR_URL}' });
 
-        expect(mockLoadAuthValues).toHaveBeenCalledWith(
-          expect.objectContaining({ authFields: ['OPENAI_REVERSE_PROXY'] }),
+        expect(mockLoadOCRAuthValues).toHaveBeenCalledWith(
+          expect.objectContaining({ authFields: ['CUSTOM_OCR_URL'] }),
         );
-        expect(mockAxios.post!.mock.calls[0][0]).toBe('https://api.mistral.ai/v1/files');
-        expect(sentAuthorizations().join(' ')).not.toContain('deployment-ocr-key');
+        expect(mockAxios.post!.mock.calls.map(([target]) => target)).toEqual([
+          `${url}/files`,
+          `${url}/ocr`,
+        ]);
+        expect(sentAuthorizations()).toEqual(['Bearer ', 'Bearer ']);
+      });
+
+      it('uses the trusted URL when a stored nondefault URL is paired with a deployment key', async () => {
+        mockOCRFlow();
+        const url = 'https://trusted.example.test/v1';
+        mockLoadOCRAuthValues.mockResolvedValueOnce({
+          values: {
+            CUSTOM_OCR_URL: { value: 'https://stored.example.test/v1', source: 'user' },
+            CUSTOM_OCR_KEY: { value: 'deployment-ocr-key', source: 'deployment' },
+          },
+          trustedBaseURL: url,
+        });
+
+        await upload({ apiKey: '${CUSTOM_OCR_KEY}', baseURL: '${CUSTOM_OCR_URL}' });
+
+        expect(mockAxios.post!.mock.calls.map(([target]) => target)).toEqual([
+          `${url}/files`,
+          `${url}/ocr`,
+        ]);
+        expect(sentAuthorizations()).toEqual([
+          'Bearer deployment-ocr-key',
+          'Bearer deployment-ocr-key',
+        ]);
       });
 
       it('fills an empty key from OCR_API_KEY with the default base URL variable', async () => {
