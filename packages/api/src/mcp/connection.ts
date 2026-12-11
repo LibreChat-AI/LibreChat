@@ -163,6 +163,7 @@ const DEFAULT_INIT_TIMEOUT = 30000;
 const SESSION_TERMINATION_TIMEOUT = 5000;
 const TOOL_LIST_REFRESH_RETRY_BASE_MS = 250;
 const TOOL_LIST_REFRESH_RETRY_MAX_MS = 30_000;
+/** Consecutive failed refreshes tolerated before pausing until the next trigger. */
 const TOOL_LIST_REFRESH_MAX_RETRIES = 10;
 /** Max 307/308 redirects to follow per request (prevents redirect loops) */
 const MAX_REDIRECTS = 5;
@@ -2050,7 +2051,6 @@ export class MCPConnection extends EventEmitter {
          * old `tools/list` request settles, so checking connectionState alone is not sufficient. */
         this.toolListRefreshEpoch++;
         this.toolListRefreshSuspended = true;
-        this.toolListRefreshRetryExhausted = false;
         this.clearToolListRefreshRetry();
       }
 
@@ -2166,7 +2166,6 @@ export class MCPConnection extends EventEmitter {
     signal?.throwIfAborted();
     if (this.toolListRefreshRetryExhausted) {
       this.toolListRefreshRetryExhausted = false;
-      this.toolListRefreshSuspended = false;
       this.toolListRefreshFailures = 0;
     }
     this.toolListChangeGeneration++;
@@ -2213,6 +2212,7 @@ export class MCPConnection extends EventEmitter {
     if (
       this.isDisposed ||
       this.toolListRefreshSuspended ||
+      this.toolListRefreshRetryExhausted ||
       this.connectionState !== 'connected' ||
       this.toolListRefreshPromise
     ) {
@@ -2267,10 +2267,9 @@ export class MCPConnection extends EventEmitter {
         }
         this.toolListRefreshFailures++;
         if (this.toolListRefreshFailures > TOOL_LIST_REFRESH_MAX_RETRIES) {
-          this.toolListRefreshSuspended = true;
           this.toolListRefreshRetryExhausted = true;
           logger.warn(
-            `${this.getLogPrefix()} Tool list refresh paused after ${TOOL_LIST_REFRESH_MAX_RETRIES} retries`,
+            `${this.getLogPrefix()} Tool list refresh for ${this.serverName} paused after ${TOOL_LIST_REFRESH_MAX_RETRIES} retries`,
           );
           return;
         }
@@ -2799,7 +2798,6 @@ export class MCPConnection extends EventEmitter {
     this.toolListRefreshEpoch++;
     this.suspendedToolListSnapshot = undefined;
     this.toolListRefreshSuspended = true;
-    this.toolListRefreshRetryExhausted = false;
     this.clearToolListRefreshRetry();
     try {
       if (this.transport) {

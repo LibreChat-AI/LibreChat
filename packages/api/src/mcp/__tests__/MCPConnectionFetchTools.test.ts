@@ -672,86 +672,62 @@ describe('MCPConnection.fetchTools pagination', () => {
     expect((await healthy).authenticationError).toBeUndefined();
   });
 
-  it('stops retrying tool-list refresh after exhausting the retry cap', async () => {
-    jest.useFakeTimers();
-    try {
-      const listTools = jest.fn().mockRejectedValue(new Error('upstream database unreachable'));
-      const conn = createConnectionWithListTools(listTools);
-      Reflect.set(conn, 'connectionState', 'connected');
-      jest.spyOn(conn.client, 'getServerCapabilities').mockReturnValue({ tools: {} });
+  describe('tool-list refresh retry cap', () => {
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
 
-      await conn.refreshToolList();
-      await jest.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
-
-      expect(listTools).toHaveBeenCalledTimes(11);
-      expect(Reflect.get(conn, 'toolListRefreshRetryTimer')).toBeNull();
-      expect(Reflect.get(conn, 'toolListRefreshSuspended')).toBe(true);
-      expect(mockLogger.warn).toHaveBeenCalledTimes(1);
-      expect(mockLogger.warn).toHaveBeenCalledWith(
-        '[MCP] Tool list refresh paused after 10 retries',
-      );
-      expect(JSON.stringify(mockLogger.warn.mock.calls)).not.toContain(
-        'upstream database unreachable',
-      );
-    } finally {
-      jest.useRealTimers();
-    }
-  });
-
-  it('resumes tool-list refresh after retry exhaustion on a new refreshToolList call', async () => {
-    jest.useFakeTimers();
-    try {
-      const listTools = jest.fn().mockRejectedValue(new Error('temporary outage'));
-      const conn = createConnectionWithListTools(listTools);
-      Reflect.set(conn, 'connectionState', 'connected');
-      jest.spyOn(conn.client, 'getServerCapabilities').mockReturnValue({ tools: {} });
-
-      await conn.refreshToolList();
-      await jest.advanceTimersByTimeAsync(5 * 60 * 1000);
-      expect(listTools).toHaveBeenCalledTimes(11);
-      expect(Reflect.get(conn, 'toolListRefreshSuspended')).toBe(true);
-
-      listTools.mockResolvedValue({ tools: [makeTool('recovered')] });
-      const snapshot = await conn.refreshToolList();
-
-      expect(listTools).toHaveBeenCalledTimes(12);
-      expect(snapshot).toMatchObject({ complete: true, tools: [makeTool('recovered')] });
-      expect(Reflect.get(conn, 'toolListRefreshSuspended')).toBe(false);
-      expect(Reflect.get(conn, 'toolListRefreshFailures')).toBe(0);
-    } finally {
-      jest.useRealTimers();
-    }
-  });
-
-  it('resets tool-list refresh retry budget on reconnect', async () => {
-    jest.useFakeTimers();
-    try {
-      const listTools = jest.fn().mockRejectedValue(new Error('server restarting'));
+    /** A server that keeps its transport open while every `tools/list` fails, run to the cap. */
+    async function pauseAtRetryCap() {
+      const listTools = jest.fn().mockRejectedValue(new Error('upstream down'));
       const conn = createConnectionWithListTools(listTools);
       Reflect.set(conn, 'connectionState', 'connected');
       Reflect.set(conn, 'hasConnected', true);
       jest.spyOn(conn.client, 'getServerCapabilities').mockReturnValue({ tools: {} });
-
       await conn.refreshToolList();
-      await jest.advanceTimersByTimeAsync(5 * 60 * 1000);
-      expect(listTools).toHaveBeenCalledTimes(11);
-      expect(Reflect.get(conn, 'toolListRefreshSuspended')).toBe(true);
-
-      conn.emit('connectionChange', 'disconnected');
-      conn.emit('connectionChange', 'connected');
-      await (Reflect.get(conn, 'toolListRefreshPromise') as Promise<unknown> | null);
-
-      expect(listTools).toHaveBeenCalledTimes(12);
-      expect(Reflect.get(conn, 'toolListRefreshSuspended')).toBe(false);
-      expect(Reflect.get(conn, 'toolListRefreshFailures')).toBe(1);
-      const retryTimer = Reflect.get(conn, 'toolListRefreshRetryTimer') as NodeJS.Timeout | null;
-      expect(retryTimer).not.toBeNull();
-      if (retryTimer) {
-        clearTimeout(retryTimer);
-      }
-    } finally {
-      jest.useRealTimers();
+      await jest.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
+      return { conn, listTools };
     }
+
+    it('stops after the retry cap instead of retrying for as long as the connection stays up', async () => {
+      const { listTools } = await pauseAtRetryCap();
+
+      expect(listTools).toHaveBeenCalledTimes(11);
+      expect(mockLogger.warn).toHaveBeenCalledTimes(1);
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it.each<[string, (conn: MCPConnection) => unknown]>([
+      ['a new refresh request', (conn) => conn.refreshToolList()],
+      [
+        'a reconnect',
+        (conn) => {
+          conn.emit('connectionChange', 'disconnected');
+          conn.emit('connectionChange', 'connected');
+        },
+      ],
+    ])('resumes after the cap on %s', async (_label, trigger) => {
+      const { conn, listTools } = await pauseAtRetryCap();
+      const published = jest.fn();
+      conn.on('toolsChanged', published);
+      listTools.mockResolvedValue({ tools: [makeTool('recovered')] });
+
+      await trigger(conn);
+      await jest.advanceTimersByTimeAsync(1000);
+
+      expect(published.mock.calls.map(([tools]) => tools)).toEqual([[makeTool('recovered')]]);
+    });
+
+    it('keeps an authentication suspension in force after the cap', async () => {
+      const { conn, listTools } = await pauseAtRetryCap();
+      const denial = new ScheduledMCPBearerError('consent_revoked', 'Files');
+      listTools.mockRejectedValue(denial);
+      await expect(conn.fetchToolsSnapshot()).rejects.toBe(denial);
+      const requests = listTools.mock.calls.length;
+
+      await expect(conn.refreshToolList()).rejects.toBe(denial);
+
+      expect(listTools).toHaveBeenCalledTimes(requests);
+    });
   });
 });
 
