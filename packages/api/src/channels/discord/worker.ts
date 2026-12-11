@@ -69,7 +69,7 @@ export function createDiscordCommandWorker(deps: {
   now?: () => number;
 }) {
   let cursor: string | undefined;
-  const now = deps.now ?? Date.now;
+  const wall = deps.now ?? Date.now;
   return async (): Promise<boolean> => {
     const next =
       (await deps.effects.discover(cursor)) ?? (cursor && (await deps.effects.discover()));
@@ -91,6 +91,10 @@ export function createDiscordCommandWorker(deps: {
       // A due row may be behind a leased lane head. Continue to the next app
       // immediately, then idle after one sweep if every candidate was blocked.
       if (!job) return (await deps.effects.discover(next.applicationId)) !== null;
+      const sample = job.clock;
+      const now = sample ? () => sample.serverMs + performance.now() - sample.monotonicMs : wall;
+      // Webhook clients take wall-clock dates; lease and retry storage use database time.
+      const offset = Math.round(wall() - now());
       // Stored payloads and replies open only for the interaction they were sealed for.
       const bound = discordInboxScope(next.tenantId, job.applicationId, job.eventId);
       const open = (value: string) => deps.keys.open('inbox', value, bound);
@@ -173,12 +177,12 @@ export function createDiscordCommandWorker(deps: {
           const outcome = await deps.webhook({
             applicationId: job.applicationId,
             token: event.token,
-            expiresAt: job.expiresAt,
+            expiresAt: new Date(+job.expiresAt + offset),
             attempts: job.attempts,
             timeoutMs: Math.min(timeout, remaining),
             reply,
             ...(revokePublic && { revokePublic }),
-            ackDeadline: job.ackDeadline,
+            ackDeadline: job.ackDeadline && new Date(+job.ackDeadline + offset),
             report: (call) =>
               deps.telemetry?.delivery({
                 ...call,
@@ -195,7 +199,7 @@ export function createDiscordCommandWorker(deps: {
           }
           if (outcome.state === 'retry') {
             decide('deferred', 'delivery_retry');
-            await effects.defer(job, outcome.at, outcome.consumedAckRetry);
+            await effects.defer(job, new Date(+outcome.at - offset), outcome.consumedAckRetry);
             return false;
           }
           return true;

@@ -146,7 +146,7 @@ export function createDiscordInboxStorage(
       const limits = discordChannelConfigSchema.shape.inbox.parse(await readPolicy());
       const key = { tenantId: tenant() ?? null, applicationId, eventId, fingerprint };
       const now = await readServerTime(db);
-      const received = +now - Math.max(0, 3000 - remainingMs());
+      const arrived = +now - Math.max(0, 3000 - remainingMs());
       const row = await model.updateOne(
         // A redelivery supplies a fresh sealed payload even if the original execution lease ended.
         // Recovery and deferral race on the same state and only one can release or queue its permit.
@@ -161,8 +161,8 @@ export function createDiscordInboxStorage(
           $set: {
             state: 'queued',
             encryptedPayload: discordInboxCiphertext.parse(payload),
-            replyReadyAt: new Date(+received + limits.receiptFallbackMs),
-            ackDeadline: new Date(+received + 3000),
+            replyReadyAt: new Date(arrived + limits.receiptFallbackMs),
+            ackDeadline: new Date(arrived + 3000),
           },
           $unset: { direct: '', leaseUntil: '' },
         },
@@ -229,6 +229,7 @@ export function createDiscordInboxStorage(
           .read('primary')
           .lean();
       const [initialRow, databaseNow] = await Promise.all([readOwn(), readServerTime(db)]);
+      const arrived = +databaseNow + (time - Date.now());
       const evaluate = (
         row: {
           fingerprint?: string;
@@ -385,12 +386,14 @@ export function createDiscordInboxStorage(
           : { encryptedPayload: parsed.encryptedPayload }),
         ...(parsed.awaitFlush
           ? {
-              replyReadyAt: new Date(time + limits.receiptFallbackMs),
-              ackDeadline: new Date(time + 3000),
+              replyReadyAt: new Date(arrived + limits.receiptFallbackMs),
+              ackDeadline: new Date(arrived + 3000),
             }
           : {}),
         ...(parsed.publicReply ? { publicReply: true } : {}),
-        ...(parsed.confirmation ? { ackReadyAt: new Date(time + limits.receiptFallbackMs) } : {}),
+        ...(parsed.confirmation
+          ? { ackReadyAt: new Date(arrived + limits.receiptFallbackMs) }
+          : {}),
         expiresAt: parsed.expiresAt,
         purgeAt: new Date(time + limits.retentionMs),
       };

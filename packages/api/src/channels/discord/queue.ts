@@ -3,6 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { discordChannelConfigSchema } from 'librechat-data-provider';
 import type { DiscordChannelConfig } from 'librechat-data-provider';
 import type { Cluster, Redis } from 'ioredis';
+import { duplicateIoRedisClient } from '~/cache/redisUtils';
 
 type RedisClient = Redis | Cluster;
 type Settings = Pick<DiscordChannelConfig, 'enabled' | 'worker'>;
@@ -48,7 +49,16 @@ export function createDiscordQueue(deps: {
   async function read(policy: Settings['worker'], wait: number, drain: boolean): Promise<string[]> {
     if (!deps.redis || deps.redis.status !== 'ready')
       throw new Error('Discord worker stream unavailable');
-    const client = (reader ??= deps.redis.duplicate());
+    if (!reader) {
+      const connection = duplicateIoRedisClient(deps.redis, {
+        lazyConnect: true,
+        enableOfflineQueue: false,
+      });
+      reader = connection;
+      await connection.connect();
+      if (reader !== connection) throw new Error('Discord worker stream closed');
+    }
+    const client = reader;
     if (!initialized) {
       try {
         await client.xgroup('CREATE', stream, group, '0', 'MKSTREAM');
