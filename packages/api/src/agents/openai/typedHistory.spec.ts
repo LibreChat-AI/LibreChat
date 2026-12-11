@@ -1,7 +1,12 @@
 import { initializeModel, Providers } from '@librechat/agents';
 import type { ChatMessage } from './types';
+import {
+  buildNonStreamingResponse,
+  convertMessages,
+  mergeLeadingSystemMessages,
+  validateRequest,
+} from './service';
 import { extractMessageContent, snapshotExternalMessages } from '~/protection/adapters/messages';
-import { convertMessages, mergeLeadingSystemMessages, validateRequest } from './service';
 import { prepareOpenAIRunPrompt } from '../remote/prompt';
 
 const typed = [
@@ -147,6 +152,36 @@ it('accepts plain and typed developer instructions and null or omitted content o
       }),
     ).toMatchObject({ valid: true });
   }
+});
+
+it.each(['', 'Reasoning without a visible answer'])(
+  'accepts its own empty assistant message with reasoning %j',
+  (reasoning) => {
+    const { choices } = buildNonStreamingResponse(
+      { requestId: 'response', model: 'agent', created: 1 },
+      '',
+      reasoning,
+      new Map(),
+      { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+    );
+    const message = choices[0].message;
+    expect(message.content).toBeNull();
+    expect(message.tool_calls).toBeUndefined();
+    const history = [message, { role: 'user', content: 'Continue.' }] satisfies ChatMessage[];
+    expect(validateRequest({ model: 'agent', messages: history }).valid).toBe(true);
+    expect(convertMessages(history)).toEqual([{ role: 'assistant', content: '' }, history[1]]);
+  },
+);
+
+it.each([
+  { role: 'assistant' },
+  { role: 'assistant', tool_calls: [] },
+  ...['user', 'system', 'developer', 'tool'].map((role) => ({ role, content: null })),
+])('rejects invalid empty content in %j', (message) => {
+  expect(validateRequest({ model: 'agent', messages: [message] })).toEqual({
+    valid: false,
+    error: 'messages[0].content must be a string or an array of content parts',
+  });
 });
 
 it('protects each direct refusal exactly once while scanning other submitted text', () => {

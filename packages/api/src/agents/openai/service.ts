@@ -632,13 +632,11 @@ export function validateRequest(body: unknown): ChatCompletionValidationResult {
         error: `messages[${i}].role must be one of: system, developer, user, assistant, tool`,
       };
     }
-    const hasAssistantCalls =
-      msg.role === 'assistant' && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0;
-    if (
-      typeof msg.content !== 'string' &&
-      !Array.isArray(msg.content) &&
-      !(msg.content == null && hasAssistantCalls)
-    ) {
+    const validEmptyContent =
+      msg.role === 'assistant' &&
+      (msg.content === null ||
+        (msg.content === undefined && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0));
+    if (typeof msg.content !== 'string' && !Array.isArray(msg.content) && !validEmptyContent) {
       return {
         valid: false,
         error: `messages[${i}].content must be a string or an array of content parts`,

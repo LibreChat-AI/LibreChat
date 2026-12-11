@@ -11,6 +11,7 @@ import {
   crossedToolResultBoundaries,
   restoreSignedToolTurns,
 } from './replayTurn';
+import { formattedResponseItems, indexSubmittedItems, isResponseItemId } from './replayItem';
 import { getOpenAITransportTarget } from '~/endpoints/openai/transportIdentity';
 import { createPrivateTextCipher } from '~/protection/private/crypto';
 import { responsePrivateReasoning } from './types';
@@ -52,6 +53,7 @@ const nativeState = z.discriminatedUnion('kind', [
 type NativeState = z.infer<typeof nativeState>;
 const record = z.object({
   anchor: z.string().length(64),
+  itemId: z.string().min(1).max(512).optional(),
   callIds: z.array(nonempty).min(1).max(256).optional(),
   expires: z.number().int(),
   state: nativeState,
@@ -379,7 +381,8 @@ export function createResponseReasoning(
     allowed && target && key && /^[a-f\d]{64}$/i.test(key)
       ? createPrivateTextCipher(key)
       : undefined;
-  let issued: ReasoningItem[] | undefined = [];
+  let captured: Array<z.infer<typeof record>> | undefined = [];
+  const textTurns = new Map<string, number>();
   let bytes = 0;
   return {
     hideSignedDeltas: ['anthropic', 'bedrock'].includes(provider),
@@ -388,7 +391,7 @@ export function createResponseReasoning(
     },
     capture(raw, metadata) {
       if (
-        !issued ||
+        !captured ||
         (!policy.includeEncrypted && !policy.store) ||
         !cipher ||
         !raw ||
@@ -407,7 +410,7 @@ export function createResponseReasoning(
       const states = nativeReasoning(output, provider);
       // Provider metadata is optional. A partial set cannot reproduce the original generation.
       if (!states) {
-        issued = undefined;
+        captured = undefined;
         return;
       }
       const calls = output.tool_calls;
@@ -418,28 +421,23 @@ export function createResponseReasoning(
         calls.every(
           (call) => typeof call?.id === 'string' && call.id.length > 0 && call.id.length <= 512,
         )
-          ? calls.map((call) => object(call).id)
+          ? calls.map((call) => call.id as string)
           : undefined;
+      if (states.length && (!Array.isArray(calls) || !calls.length))
+        textTurns.set(anchor, (textTurns.get(anchor) ?? 0) + 1);
       for (const state of states) {
-        const body = JSON.stringify({
+        const draft = {
           anchor,
           callIds,
           expires: Math.floor(Date.now() / 1000) + ttlSeconds,
           state,
-        });
-        bytes += Buffer.byteLength(body);
-        if (bytes > LIMIT || issued.length >= 64) {
-          issued = undefined;
+        };
+        bytes += Buffer.byteLength(JSON.stringify(draft));
+        if (bytes > LIMIT || captured.length >= 64) {
+          captured = undefined;
           return;
         }
-        const id = `rs_${randomUUID().replaceAll('-', '')}`;
-        issued.push({
-          type: 'reasoning',
-          id,
-          status: 'completed',
-          summary: [],
-          encrypted_content: marker + cipher.seal(body, binding(id)),
-        });
+        captured.push(draft);
       }
     },
     prepareProviderPrompt(messages, history, input, previousResponseId, allowPrevious) {
@@ -533,6 +531,21 @@ export function createResponseReasoning(
         }
         verified.push({ receipt, decoded });
       }
+      const wantedIds = new Set<string>();
+      const storedAnchors = new Map<string, Map<string, BaseMessage | null | undefined>>();
+      for (const { receipt, decoded } of verified) {
+        if (receipt.source) {
+          const sources = storedAnchors.get(decoded.anchor) ?? new Map();
+          sources.set(receipt.source, undefined);
+          storedAnchors.set(decoded.anchor, sources);
+        }
+        if (decoded.itemId && submittedIds.has(receipt.id)) {
+          wantedIds.add(receipt.id);
+          wantedIds.add(decoded.itemId);
+        }
+      }
+      const presented =
+        wantedIds.size && Array.isArray(input) ? indexSubmittedItems(input, wantedIds) : undefined;
       if (
         !restoreSignedToolTurns(
           messages,
@@ -545,28 +558,38 @@ export function createResponseReasoning(
       )
         throw new ResponseReasoningError();
       const assistants = messages.filter((message) => message.getType() === 'ai');
-      const anchors = new Map<string, BaseMessage[]>();
+      const anchors = new Map<string, BaseMessage | null>();
+      const byItem = new Map<string, { message: BaseMessage; anchor: string } | null>();
       for (const message of assistants) {
+        const itemId = formattedResponseItems.get(message);
         const anchor = visibleAnchor(message);
-        if (anchor) {
-          const prior = anchors.get(anchor);
-          if (prior) prior.push(message);
-          else anchors.set(anchor, [message]);
-        }
+        if (itemId && wantedIds.has(itemId))
+          byItem.set(itemId, anchor && !byItem.has(itemId) ? { message, anchor } : null);
+        if (!anchor) continue;
+        anchors.set(anchor, anchors.has(anchor) ? null : message);
+        const sources = storedAnchors.get(anchor);
+        if (!sources) continue;
+        const ids = inspectProviderSourceMessageIds(message);
+        if (ids.status === 'valid')
+          for (const source of ids.sourceMessageIds) {
+            if (sources.has(source))
+              sources.set(source, sources.get(source) === undefined ? message : null);
+          }
       }
       const crossed =
         submitted.length && Array.isArray(input) ? crossedToolResultBoundaries(input) : undefined;
       let previous: { previousResponseId: string; anchor: BaseMessage } | undefined;
       for (const { receipt, decoded } of verified) {
-        const candidates = anchors.get(decoded.anchor);
-        const matches = receipt.source
-          ? candidates?.filter((candidate) => {
-              const ids = inspectProviderSourceMessageIds(candidate);
-              return ids.status === 'valid' && ids.sourceMessageIds.includes(receipt.source!);
-            })
-          : candidates;
-        if (matches?.length !== 1) throw new ResponseReasoningError();
-        const message = matches[0];
+        const identified = decoded.itemId ? byItem.get(decoded.itemId) : undefined;
+        if (
+          decoded.itemId &&
+          submittedIds.has(receipt.id) &&
+          (!presented?.(decoded.itemId, receipt.id) || identified?.anchor !== decoded.anchor)
+        )
+          throw new ResponseReasoningError();
+        let message = decoded.itemId ? identified?.message : anchors.get(decoded.anchor);
+        if (receipt.source) message = storedAnchors.get(decoded.anchor)?.get(receipt.source);
+        if (!message) throw new ResponseReasoningError();
         if (
           submittedIds.has(receipt.id) &&
           crossed?.size &&
@@ -640,9 +663,44 @@ export function createResponseReasoning(
         };
     },
     append(response, stream) {
-      if (!issued) {
+      if (!captured) {
         response[responsePrivateReasoning] = null;
         return;
+      }
+      if (!cipher || !captured.length) return;
+      // IDs are assigned independently by the streaming and aggregated public formatters.
+      const outputIds = new Map<string, string | null>();
+      if (textTurns.size) {
+        for (const item of response.output) {
+          if (
+            item.type !== 'message' ||
+            !isResponseItemId(item.id) ||
+            !item.content.every((part) => part.type === 'output_text')
+          )
+            continue;
+          const anchor = digest(item.content.map((part) => part.text).join(''));
+          if (textTurns.has(anchor)) outputIds.set(anchor, outputIds.has(anchor) ? null : item.id);
+        }
+      }
+      const issued: ReasoningItem[] = [];
+      let sealedBytes = 0;
+      for (const draft of captured) {
+        const itemId = !draft.callIds && outputIds.get(draft.anchor);
+        if (!draft.callIds && (!itemId || textTurns.get(draft.anchor) !== 1)) continue;
+        const body = JSON.stringify(itemId ? { ...draft, itemId } : draft);
+        sealedBytes += Buffer.byteLength(body);
+        if (sealedBytes > LIMIT) {
+          response[responsePrivateReasoning] = null;
+          return;
+        }
+        const id = `rs_${randomUUID().replaceAll('-', '')}`;
+        issued.push({
+          type: 'reasoning',
+          id,
+          status: 'completed',
+          summary: [],
+          encrypted_content: marker + cipher.seal(body, binding(id)),
+        });
       }
       if (!policy.includeEncrypted) {
         if (policy.store && issued.length)
