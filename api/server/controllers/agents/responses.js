@@ -146,6 +146,7 @@ const {
   getLinkedInstructionsResolver,
 } = require('~/server/services/Endpoints/agents/linkedInstructions');
 const { getEndpointModelsConfig } = require('~/server/controllers/ModelController');
+const agentRunBalance = require('~/server/services/Agents/balance');
 const { filterFilesByAgentAccess } = require('~/server/services/Files/permissions');
 const { resolveConfigServers, getAccessibleMcpServerNames } = require('~/server/services/MCP');
 const { resolveConversationTitle } = require('~/server/services/Endpoints/titlePolicy');
@@ -178,7 +179,9 @@ function handleExecutionError({ error, res, appConfig }) {
   }
   const errorMetadata = getAgentErrorMetadata(error, protectionEnabled);
   const statusCode = errorMetadata?.status ?? 500;
-  const errorType = statusCode >= 400 && statusCode < 500 ? 'invalid_request' : 'server_error';
+  const errorType =
+    errorMetadata?.type ??
+    (statusCode >= 400 && statusCode < 500 ? 'invalid_request' : 'server_error');
   const errorCode = errorMetadata?.code;
   if (errorCode === undefined) {
     sendResponsesErrorResponse(res, statusCode, errorMessage, errorType);
@@ -500,7 +503,8 @@ const executeResponse = async (envelope, { req, res }) => {
       terminalRunError.log(error, signal);
       return handleExecutionError({ error, res, appConfig });
     },
-    execute: async (execution) => {
+    balance: agentRunBalance,
+    execute: async (execution, scope) => {
       const agentPromise = db.getAgent({ id: agentId });
       // Validation may return before this promise is awaited; preserve the original
       // promise for the later await while avoiding an unhandled speculative rejection.
@@ -955,6 +959,15 @@ const executeResponse = async (envelope, { req, res }) => {
           });
         }),
       );
+
+      await scope.admitBalance({
+        req,
+        res,
+        user: principal.userId,
+        appConfig,
+        agent: primaryConfig,
+        prompt: [request.instructions, request.input],
+      });
 
       // Determine if streaming is enabled (check both request and agent config)
       const streamingDisabled = !!primaryConfig.model_parameters?.disableStreaming;

@@ -50,6 +50,9 @@ jest.mock('~/server/services/Agents/triggers', () => ({
   enqueueAgentTrigger: jest.fn(),
   getAgentTriggerDeliveryStatus: jest.fn(),
 }));
+jest.mock('~/server/services/Agents/balance', () => ({
+  admitBackground: (_req, _res, next) => next(),
+}));
 jest.mock('~/server/services/Responses', () => ({
   createBackgroundResponseHandlers: mockCreateBackgroundHandlers,
   authenticateBackgroundResponses: (auth) => auth,

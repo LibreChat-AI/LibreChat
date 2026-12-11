@@ -68,6 +68,7 @@ export * from './guard';
 export * from './grants';
 export * from './harvest';
 export * from './backgroundCompletion';
+export * from './balance';
 export * from './backgroundClaims';
 export * from './backgroundCompletionWakeup';
 export * from './completionBranch';
