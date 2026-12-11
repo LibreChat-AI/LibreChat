@@ -144,7 +144,7 @@ export function createDiscordPacer(deps: {
   const rates = deps.mongo;
   const metrics = rateStore(deps.redis, deps.mongo);
   const instance = randomUUID();
-  let policyTimeout = discordChannelConfigSchema.shape.pacer.parse({}).timeoutMs;
+  const policyTimeout = discordChannelConfigSchema.shape.pacer.parse({}).timeoutMs;
   return async (url: string, init: RequestInit = {}, applicationId?: string): Promise<Response> => {
     init.signal?.throwIfAborted();
     const scope = route(url, init);
@@ -154,7 +154,6 @@ export function createDiscordPacer(deps: {
       ? AbortSignal.any([init.signal, settingsTimeout])
       : settingsTimeout;
     const { pacer } = await detachOnAbort(deps.policy(), settingsSignal);
-    policyTimeout = pacer.timeoutMs;
     const backoff = (openings: number) =>
       Math.min(pacer.maxProbeDelayMs, pacer.probeDelayMs * 2 ** Math.min(20, openings - 1));
     const deadline = started + pacer.timeoutMs;
@@ -299,11 +298,14 @@ export function createDiscordPacer(deps: {
                   response.ok)),
           );
           update = { failures, openings, pausedUntil: now + pauseMs };
-          const accepted = await change(deps.mongo, lease, (row) =>
-            row.permit !== permit
-              ? null
-              : { ...row, ...update, ...(report && { healthPending: true }) },
-          );
+          const persist = report || status === 401 || Boolean(before?.failures || before?.openings);
+          const accepted =
+            persist &&
+            (await change(deps.mongo, lease, (row) =>
+              row.permit !== permit
+                ? null
+                : { ...row, ...update, ...(report && { healthPending: true }) },
+            ));
           if (accepted && report && scope.auth)
             health = { token: scope.auth.slice(4), invalid: opens };
         }
