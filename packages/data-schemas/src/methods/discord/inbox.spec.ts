@@ -270,6 +270,46 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
       expect((await rotated.submit(next, now)).ok).toBe(true);
     }));
 
+  it('keeps the original direct authority until settlement and replays its saved bytes', () =>
+    scope(async () => {
+      const now = new Date();
+      const { encryptedPayload, ...common } = make(now);
+      const store = createDiscordInboxStorage(db, routingKey);
+      const original = 'ac'.repeat(32);
+      const changed = 'bd'.repeat(32);
+      const item = { ...common, applicationId: '73745', direct: true, directAuthority: original };
+      const admitted = await store.submit(item, now);
+      if (!admitted.ok || !admitted.direct) throw new Error('expected direct admission');
+      expect(await store.submit({ ...item, directAuthority: changed }, now)).toEqual({
+        ok: false,
+        code: 'event_conflict',
+      });
+      expect(
+        await store.deferDirect(
+          item.applicationId,
+          item.eventId,
+          admitted.direct,
+          encryptedPayload,
+          now,
+          changed,
+        ),
+      ).toBeNull();
+      expect(
+        await store.finishDirect(
+          item.applicationId,
+          item.eventId,
+          admitted.direct,
+          encryptedPayload,
+          original,
+        ),
+      ).toMatchObject({ state: 'direct' });
+      expect(await store.submit({ ...item, directAuthority: changed }, now)).toMatchObject({
+        ok: true,
+        duplicate: true,
+        reply: encryptedPayload,
+      });
+    }));
+
   it('releases pending capacity on settlement while keeping the minute charge', async () => {
     const now = new Date((Math.floor(Date.now() / 60_000) + 1) * 60_000);
     const sample = jest.spyOn(clock, 'readServerTime').mockResolvedValue(now);

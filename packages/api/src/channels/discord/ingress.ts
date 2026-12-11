@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { createPrivateKey, sign } from 'node:crypto';
 import { tenantStorage } from '@librechat/data-schemas';
 import { discordKeyManifest } from 'librechat-data-provider';
@@ -177,7 +178,21 @@ export function createDiscordIngressRuntime(deps: {
             }),
             discordInboxScope(security.tenantId, event.applicationId, event.eventId),
           );
+        const directAuthority = createHash('sha256')
+          .update(
+            JSON.stringify([
+              security.revision,
+              admission.applicationOwner,
+              admission.installationOwner,
+              admission.installationId,
+              admission.installationRevision,
+              admission.registrationGeneration,
+              admission.bindingRevision,
+            ]),
+          )
+          .digest('hex');
         const submission = {
+          directAuthority,
           applicationId: event.applicationId,
           guildId: event.guildId,
           actorId: event.actorId,
@@ -226,6 +241,7 @@ export function createDiscordIngressRuntime(deps: {
                 {
                   eventId: event.eventId,
                   fingerprint,
+                  authority: directAuthority,
                   remainingMs: () => publicCheckDeadline - clock(),
                 },
                 security,
@@ -241,6 +257,7 @@ export function createDiscordIngressRuntime(deps: {
                 event.eventId,
                 fingerprint,
                 sealed,
+                directAuthority,
               );
               if (finished?.state === 'queued') return 'duplicate' as const;
               if (finished?.state === 'direct') {
@@ -272,6 +289,7 @@ export function createDiscordIngressRuntime(deps: {
               result.direct,
               seal(),
               new Date(+now + 3000),
+              directAuthority,
             );
             if (!queued) return 'unavailable';
             return queued.state === 'direct' ? replay(queued.reply) : 'accepted';

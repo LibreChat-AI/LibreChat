@@ -24,6 +24,7 @@ export interface DiscordInboxSubmission {
   publicReply?: boolean;
   encryptedPayload?: string;
   direct?: true;
+  directAuthority?: string;
   expiresAt: Date;
 }
 
@@ -46,6 +47,10 @@ const admission: z.ZodType<DiscordInboxSubmission> = z
     bodyHash: z.string().regex(/^[a-f0-9]{64}$/),
     encryptedPayload: discordInboxCiphertext.optional(),
     direct: z.literal(true).optional(),
+    directAuthority: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
     expiresAt: z.date(),
   })
   .refine((value) =>
@@ -115,7 +120,7 @@ export function createDiscordInboxStorage(
   }): Promise<Settlement> {
     const row = await model
       .findOne(key)
-      .select('direct state reservation +encryptedReply')
+      .select('direct state reservation +encryptedReply +directAuthority')
       .read('primary')
       .lean();
     if (row?.direct && row.state === 'completed' && row.encryptedReply)
@@ -136,12 +141,19 @@ export function createDiscordInboxStorage(
       fingerprint: string,
       payload: string,
       ack: Date,
+      authority?: string,
     ): Promise<Settlement> {
       const key = { tenantId: tenant() ?? null, applicationId, eventId, fingerprint };
       const row = await model.updateOne(
         // A redelivery supplies a fresh sealed payload even if the original execution lease ended.
         // Recovery and deferral race on the same state and only one can release or queue its permit.
-        { ...key, direct: true, state: 'direct', expiresAt: { $gt: await readServerTime(db) } },
+        {
+          ...key,
+          directAuthority: authority ?? { $exists: false },
+          direct: true,
+          state: 'direct',
+          expiresAt: { $gt: await readServerTime(db) },
+        },
         {
           $set: {
             state: 'queued',
@@ -159,6 +171,7 @@ export function createDiscordInboxStorage(
       eventId: string,
       fingerprint: string,
       reply: string,
+      authority?: string,
     ): Promise<Settlement> {
       const key = { tenantId: tenant() ?? null, applicationId, eventId, fingerprint };
       const { encryptedReply: _reply, ...release } = discordInboxRelease;
@@ -166,6 +179,7 @@ export function createDiscordInboxStorage(
         .findOneAndUpdate(
           {
             ...key,
+            directAuthority: authority ?? { $exists: false },
             state: 'direct',
             ...(await liveDirect()),
             direct: true,
@@ -205,7 +219,9 @@ export function createDiscordInboxStorage(
       const readOwn = () =>
         model
           .findOne(key)
-          .select('+fingerprint expiresAt publicReply direct state reservation +encryptedReply')
+          .select(
+            '+fingerprint expiresAt publicReply direct state reservation +encryptedReply +directAuthority',
+          )
           .readConcern('majority')
           .read('primary')
           .lean();
@@ -217,14 +233,17 @@ export function createDiscordInboxStorage(
           publicReply?: boolean;
           state?: string;
           direct?: boolean;
+          directAuthority?: string;
           encryptedReply?: string;
         } | null,
       ): Outcome | null => {
         if (!row) return null;
         if (!row.fingerprint || !known.has(row.fingerprint))
           return { ok: false, code: 'event_conflict' };
+        if (row.direct && row.state === 'direct' && row.directAuthority !== parsed.directAuthority)
+          return { ok: false, code: 'event_conflict' };
         if (row.state === 'admitting' || row.state === 'refused') return null;
-        if (row.state === 'expired' || row.expiresAt <= databaseNow)
+        if (row.expiresAt <= databaseNow || (row.direct && row.state === 'expired'))
           return { ok: false, code: 'expired' };
         return {
           ok: true,
@@ -360,6 +379,7 @@ export function createDiscordInboxStorage(
         ...(parsed.direct
           ? {
               direct: true as const,
+              directAuthority: parsed.directAuthority,
               leaseUntil: new Date(Math.min(+parsed.expiresAt, +databaseNow + limits.leaseMs)),
             }
           : { encryptedPayload: parsed.encryptedPayload }),

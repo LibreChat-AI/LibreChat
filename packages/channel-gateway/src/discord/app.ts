@@ -191,7 +191,7 @@ export class DiscordGatewayApp {
             }
             const response = await request(base + '/' + id + '/interaction', {
               method: 'POST',
-              headers: keys ? { ...traced, 'X-Discord-Direct': '1' } : traced,
+              headers: keys?.ready ? { ...traced, 'X-Discord-Direct': '1' } : traced,
               redirect: 'error',
               signal: AbortSignal.any([signal, deadline]),
               body: JSON.stringify({

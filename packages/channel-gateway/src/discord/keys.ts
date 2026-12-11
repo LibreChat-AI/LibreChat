@@ -76,6 +76,10 @@ export class DiscordEdgeKeys {
     return this.pending;
   }
 
+  get ready(): boolean {
+    return Date.now() < this.expiresAt;
+  }
+
   async inspect(
     id: string,
     raw: Buffer,
