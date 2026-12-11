@@ -161,7 +161,9 @@ async function maybeStartMemoryMongo() {
 async function exposeScheduleTick() {
   if (process.env.NODE_ENV !== 'CI' || process.env.E2E_SCHEDULE_TICK !== 'true') return;
   const api = path.resolve(__dirname, '../../api');
-  require('module-alias')({ base: api });
+  // The server registers `~` from api/package.json; doing that here too would make it join an
+  // already-absolute target onto the base on Windows, so only add the alias itself.
+  require('module-alias').addAlias('~', api);
   const schedules = require(path.join(api, 'server/services/Schedules'));
   const initialize = schedules.initializeScheduleEngine;
   let engine;
