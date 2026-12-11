@@ -214,7 +214,7 @@ export function createDiscordInboxStorage(
       if (limits.admissionsPerMinute) {
         if (parsed.expiresAt <= databaseNow) return { ok: false, code: 'expired' };
         if (initialRow?.state === 'admitting' || initialRow?.state === 'refused') {
-          await reservations.recover(scope, databaseNow);
+          await reservations.recover(key, databaseNow);
         }
         try {
           const outcome = await reservations.admit(
