@@ -147,6 +147,6 @@ module.exports = {
     metrics: discordMetricsSink,
   }),
   work,
-  startWorker: () => queue.start(work.run, process.env.DISCORD_WORKER_ROLE),
+  startWorker: (role) => queue.start(work.run, role),
   stopWorker: queue.stop,
 };

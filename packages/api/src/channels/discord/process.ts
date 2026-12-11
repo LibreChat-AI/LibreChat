@@ -19,7 +19,7 @@ export async function runDiscordWorker(deps: {
   connect: () => Promise<unknown>;
   disconnect: () => Promise<void>;
   bindDispatch: (address: AgentTriggerServiceOptions['address']) => void;
-  start: () => void;
+  start: (role: 'worker') => void;
   stop: () => Promise<void>;
   port: number;
 }): Promise<void> {
@@ -34,7 +34,7 @@ export async function runDiscordWorker(deps: {
     GenerationJobManager.configure(streams);
     registerShutdownTask('Discord generation jobs', () => GenerationJobManager.destroy());
     deps.bindDispatch({ address: '127.0.0.1', port: deps.port });
-    if (!getShutdownSignal().aborted) deps.start();
+    if (!getShutdownSignal().aborted) deps.start('worker');
   } catch (error) {
     logger.error(
       error instanceof Error && error.message === sharedStreamsRequired
