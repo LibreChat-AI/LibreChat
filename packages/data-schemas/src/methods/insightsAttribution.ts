@@ -23,8 +23,13 @@ type ConversationRoot = {
   initial_agent_id?: string | null;
   subagentThread?: object | null;
   isTemporary?: boolean | null;
+  insightsRepair?: boolean;
   agent_id?: unknown;
 };
+
+type Root = { hint: string | null; repair: boolean };
+
+type RootOptions = { preview?: boolean; session?: ClientSession; maxTimeMS?: number };
 
 export function insightsIdentityKey(record: InsightsRecordIdentity): string {
   return JSON.stringify([record.tenantId ?? null, record.conversationId, record.user?.toString()]);
@@ -48,15 +53,15 @@ function hintFor(
 async function readRoots(
   mongoose: typeof import('mongoose'),
   records: readonly InsightsRecordIdentity[],
-  { preview = false, session }: { preview?: boolean; session?: ClientSession } = {},
-): Promise<Map<string, string | null>> {
+  { preview = false, session, maxTimeMS }: RootOptions = {},
+): Promise<Map<string, Root>> {
   const Conversation = mongoose.models.Conversation as Model<IConversation> | undefined;
   const identities = new Map<string, InsightsRecordIdentity>();
   for (const record of records) {
     if (!record.conversationId || !record.user?.toString()) continue;
     identities.set(insightsIdentityKey(record), record);
   }
-  const roots = new Map<string, string | null>();
+  const roots = new Map<string, Root>();
   if (!Conversation || identities.size === 0) return roots;
   const conversations = await Conversation.find(
     {
@@ -74,18 +79,20 @@ async function readRoots(
       initial_agent_id: 1,
       subagentThread: 1,
       isTemporary: 1,
+      insightsRepair: 1,
       agent_id: 1,
     },
+    { ...(maxTimeMS != null && { maxTimeMS }) },
   )
     .session(session ?? null)
     .lean<ConversationRoot[]>();
   for (const conversation of conversations) {
     const { agent_id } = conversation;
     const legacy = typeof agent_id === 'string' && agent_id.trim() !== '' ? agent_id : null;
-    roots.set(
-      insightsIdentityKey(conversation),
-      hintFor(conversation) ?? (preview ? legacy : null),
-    );
+    roots.set(insightsIdentityKey(conversation), {
+      hint: hintFor(conversation) ?? (preview ? legacy : null),
+      repair: conversation.insightsRepair === true,
+    });
   }
   return roots;
 }
@@ -93,10 +100,10 @@ async function readRoots(
 export async function resolveInsightsAttributions(
   mongoose: typeof import('mongoose'),
   records: readonly InsightsRecordIdentity[],
-  options: { preview?: boolean } = {},
+  options: Omit<RootOptions, 'session'> = {},
 ): Promise<Map<string, string>> {
   const result = new Map<string, string>();
-  for (const [key, hint] of await readRoots(mongoose, records, options)) {
+  for (const [key, { hint }] of await readRoots(mongoose, records, options)) {
     if (hint != null) result.set(key, hint);
   }
   return result;
@@ -123,18 +130,21 @@ function getTurn(): Turn {
   return turn;
 }
 
-function remember({ hints, legacy }: Turn, key: string, hint: string | null): void {
-  if (hint == null) legacy.add(key);
-  else if (!hints.has(key)) hints.set(key, hint);
+function remember(turn: Turn, key: string, { hint, repair }: Root): void {
+  if (hint == null) {
+    turn.legacy.add(key);
+    return;
+  }
+  if (!turn.hints.has(key)) turn.hints.set(key, hint);
+  if (repair) turn.repair.set(key, hint);
 }
 
 export function rememberInsightsRoot(conversation: IConversation | null): IConversation | null {
   if (!conversation) return conversation;
-  const turn = getTurn();
-  const key = insightsIdentityKey(conversation);
-  const hint = hintFor(conversation);
-  remember(turn, key, hint);
-  if (conversation.insightsRepair === true && hint != null) turn.repair.set(key, hint);
+  remember(getTurn(), insightsIdentityKey(conversation), {
+    hint: hintFor(conversation),
+    repair: conversation.insightsRepair === true,
+  });
   delete conversation.initial_agent_id;
   delete conversation.insightsRepair;
   return conversation;
@@ -164,13 +174,14 @@ export async function lookupInsightsAttributions(
 ): Promise<{ fresh: boolean; hints: Map<string, string> }> {
   const turn = getTurn();
   const { hints, legacy } = turn;
+  const isLegacy = (record: InsightsRecordIdentity) => legacy.has(insightsIdentityKey(record));
   const missing = records.filter((record) => !hints.has(insightsIdentityKey(record)));
-  const unread = missing.filter((record) => !legacy.has(insightsIdentityKey(record)));
+  const unread = missing.filter((record) => !isLegacy(record));
   try {
-    for (const [key, hint] of await readRoots(mongoose, unread, { session })) {
-      remember(turn, key, hint);
+    for (const [key, root] of await readRoots(mongoose, unread, { session })) {
+      remember(turn, key, root);
     }
-    return { fresh: unread.length === missing.length, hints };
+    return { fresh: !missing.some(isLegacy), hints };
   } catch (error) {
     logger.error('[lookupInsightsAttributions] Failed to read Insights attribution', error);
     await markForRepair(mongoose, unread);
@@ -313,19 +324,17 @@ export async function excludeFromInsights(
   session?: ClientSession,
 ): Promise<boolean> {
   const Exclusion = createInsightsExclusionModel(mongoose);
-  const hold = { $inc: { holders: 1 } };
-  try {
-    const { upsertedCount } = await Exclusion.updateOne(
+  const hold = async () =>
+    Exclusion.updateOne(
       exclusionOf(chat),
-      { ...hold, $setOnInsert: { createdAt: new Date(), unfinished: true } },
+      { $inc: { holders: 1 }, $setOnInsert: { createdAt: new Date(), unfinished: true } },
       { upsert: true, session },
     );
-    return upsertedCount > 0;
-  } catch (error) {
+  const { upsertedCount } = await hold().catch((error: unknown) => {
     if (!(error instanceof MongoServerError) || error.code !== 11000) throw error;
-    await Exclusion.updateOne(exclusionOf(chat), hold, { session });
-    return false;
-  }
+    return hold();
+  });
+  return upsertedCount > 0;
 }
 
 export async function confirmExclusion(

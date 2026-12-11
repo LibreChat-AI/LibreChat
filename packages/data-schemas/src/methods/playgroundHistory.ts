@@ -96,7 +96,11 @@ export function playgroundHistory(
     // Fixed-schedule acquisition excludes the publication until it is released.
     // Existing public branches must be pinned before private child edges move.
     const pending = { ...scope, 'playgroundSnapshot.operation': operation };
-    const snapshots = await shares.find(pending).select('+playgroundSnapshot').lean();
+    const inserted = turn.action === 'insert' ? [{ ...scope, tenantId: getTenantId() }] : [];
+    const [snapshots, [record]] = await Promise.all([
+      shares.find(pending).select('+playgroundSnapshot').lean(),
+      withInsightsAttribution(Message.base, inserted),
+    ]);
     for (const link of snapshots) {
       if (!link.playgroundSnapshot) continue;
       await shares.updateOne(
@@ -109,8 +113,6 @@ export function playgroundHistory(
         { timestamps: false },
       );
     }
-    const inserted = turn.action === 'insert' ? [{ ...scope, tenantId: getTenantId() }] : [];
-    const [record] = await withInsightsAttribution(Message.base, inserted);
     if (!(await rows.materialize(scope, operation, turn, record?.insightsAgentId))) {
       // A retention cleanup can remove a reserved row. Preserve surviving
       // edges and finish the operation without recreating expired content.

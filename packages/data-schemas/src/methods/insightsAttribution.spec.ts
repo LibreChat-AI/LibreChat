@@ -333,6 +333,26 @@ describe('within a turn', () => {
     expect(await storedHints('Message')).toEqual(['agent-a']);
   });
 
+  it('keeps what the migration stored on a reply whose chat was read before it', async () => {
+    const { Conversation, Message } = mongoose.models;
+    await Conversation.collection.updateOne(
+      { conversationId },
+      { $unset: { initial_agent_id: 1 }, $set: { agent_id: 'agent-a' } },
+    );
+    const record = { conversationId, user: userId, insightsAgentId: 'agent-a' };
+    await Message.collection.insertMany([
+      { ...record, messageId: 'reply' },
+      { ...record, messageId: 'bulk' },
+    ]);
+    await runTurn(async () => {
+      await reply('reply');
+    });
+    await runTurn(async () => {
+      await messages.bulkSaveMessages([{ messageId: 'bulk', conversationId, user: userId }]);
+    });
+    expect(await Message.countDocuments({ insightsAgentId: 'agent-a' })).toBe(2);
+  });
+
   it('marks an unmigrated chat for repair and fills in what the migration missed on its next turn', async () => {
     const { Conversation, Message } = mongoose.models;
     await Conversation.collection.updateOne(
@@ -724,7 +744,7 @@ describe('within a turn', () => {
     expect(summary.totalCost).toBeNull();
   });
 
-  it('treats a concurrent conversion of the same chat as already excluded', async () => {
+  it('excludes a chat whose concurrent conversion let go of the exclusion first', async () => {
     const race = jest
       .spyOn(exclusions(), 'updateOne')
       .mockRejectedValueOnce(
@@ -734,6 +754,7 @@ describe('within a turn', () => {
     race.mockRestore();
     const stored = await mongoose.models.Conversation.collection.findOne({ conversationId });
     expect(stored?.isTemporary).toBe(true);
+    expect(await exclusions().countDocuments({ conversationId, user: userId })).toBe(1);
   });
 
   const temporary = async () =>
@@ -1370,6 +1391,17 @@ describe('a Responses turn saved in a transaction', () => {
       },
     });
     expect(await counted()).toEqual([2, 1]);
+  });
+
+  it('fills in the usage an earlier turn could not attribute', async () => {
+    const { Conversation, Transaction } = mongoose.models;
+    await commit();
+    await Transaction.collection.insertOne({ user: owner, conversationId, messageId: 'late' });
+    await Conversation.collection.updateOne({ conversationId }, { $set: { insightsRepair: true } });
+    await tenantStorage.run({ userId }, async () => commit());
+    expect(await counted()).toEqual([2, 1]);
+    const chat = await Conversation.collection.findOne({ conversationId });
+    expect(chat).not.toHaveProperty('insightsRepair');
   });
 
   it('is cleared inside the transaction that makes its chat temporary', async () => {
