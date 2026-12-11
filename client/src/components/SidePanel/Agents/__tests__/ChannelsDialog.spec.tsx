@@ -30,7 +30,7 @@ describe('ChannelsDialog', () => {
   it('shows both permitted providers directly and opens the Discord assignment dialog', async () => {
     const { onSelect } = renderDialog({ discord: true });
     expect(screen.getAllByRole('listitem')).toHaveLength(2);
-    expect(screen.queryByRole('searchbox')).toBeNull();
+    expect(screen.queryByLabelText('com_ui_channels_catalog_search')).toBeNull();
     await userEvent.setup().click(screen.getByRole('button', { name: 'com_ui_discord_name' }));
     expect(onSelect).toHaveBeenCalledWith('discord');
   });

@@ -3,9 +3,9 @@ import { Alert, Button, Spinner } from '@librechat/client';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { apiBaseUrl, dataService, buildLoginRedirectUrl } from 'librechat-data-provider';
 import type { ChannelIdentityResult, ChannelConsentView } from 'librechat-data-provider';
+import { discardExpiredLink, fromFragment, readLinkTicket } from '~/utils/linkTicket';
 import { useOwnerActionPolicy, OwnerTermsModal } from '~/hooks/useOwnerActionPolicy';
 import { linkTicketKey, rememberLink, takeLink } from '~/utils/redirect';
-import { fromFragment, readLinkTicket } from '~/utils/linkTicket';
 import { useGetAgentByIdQuery } from '~/data-provider/Agents';
 import Link, { resumable } from '~/components/Channels/Link';
 import { AuthContextProvider } from '~/hooks/AuthContext';
@@ -14,7 +14,7 @@ import { useAuthContext, useLocalize } from '~/hooks';
 const storageKey = linkTicketKey;
 function initialTicket() {
   const fragment = window.location.hash.slice(1);
-  return fragment ? fromFragment(fragment) : readLinkTicket();
+  return fragment ? { pending: fromFragment(fragment), expiredDiscord: false } : readLinkTicket();
 }
 
 function AuthenticatedLink({
@@ -170,15 +170,16 @@ function OwnedLink({
 
 /** Clears the fragment before AuthContext can turn the return path into a login query. */
 export default function ChannelLinkRoute() {
-  const [pending, setPending] = useState(initialTicket);
-  const [expiredDiscord, setExpiredDiscord] = useState(false);
+  const [{ pending, expiredDiscord }, setLink] = useState(initialTicket);
   const location = useLocation();
   const navigate = useNavigate();
   useEffect(() => {
-    if (!location.hash) return;
+    if (!location.hash) {
+      discardExpiredLink();
+      return;
+    }
     const next = fromFragment(location.hash.slice(1));
-    setExpiredDiscord(false);
-    setPending(next);
+    setLink({ pending: next, expiredDiscord: false });
     try {
       if (next) window.sessionStorage.setItem(storageKey, JSON.stringify(next));
       else window.sessionStorage.removeItem(storageKey);
@@ -192,8 +193,11 @@ export default function ChannelLinkRoute() {
     if (!pending) return;
     const timer = window.setTimeout(
       () => {
-        setExpiredDiscord(pending.ticket.startsWith('discord.'));
-        setPending((current) => (current?.ticket === pending.ticket ? undefined : current));
+        setLink((current) =>
+          current.pending?.ticket === pending.ticket
+            ? { expiredDiscord: pending.ticket.startsWith('discord.') }
+            : current,
+        );
         try {
           const saved = JSON.parse(window.sessionStorage.getItem(storageKey) ?? 'null');
           if (saved?.ticket === pending.ticket) window.sessionStorage.removeItem(storageKey);
@@ -206,8 +210,7 @@ export default function ChannelLinkRoute() {
     return () => window.clearTimeout(timer);
   }, [pending]);
   const onForeign = useCallback(() => {
-    setExpiredDiscord(false);
-    setPending(undefined);
+    setLink({ expiredDiscord: false });
     try {
       window.sessionStorage.removeItem(storageKey);
     } catch {
@@ -243,7 +246,9 @@ export default function ChannelLinkRoute() {
         /* An in-memory ticket remains usable without exporting it to a URL. */
       }
       if (next.expiresAtMs !== pending.expiresAtMs)
-        setPending((current) => (current?.ticket === pending.ticket ? next : current));
+        setLink((current) =>
+          current.pending?.ticket === pending.ticket ? { ...current, pending: next } : current,
+        );
     },
     [pending],
   );

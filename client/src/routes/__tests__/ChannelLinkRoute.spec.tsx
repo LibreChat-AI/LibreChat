@@ -301,6 +301,22 @@ test.each(['maximum', 'authoritative'])('expired %s tab ticket cannot be reused'
   expect(post).not.toHaveBeenCalled();
 });
 
+test('restoring an expired Discord ticket gives Discord recovery without submitting the ticket', async () => {
+  sessionStorage.setItem(
+    storageKey,
+    JSON.stringify({
+      ticket: 'discord.' + 'B'.repeat(43),
+      savedAt: Date.now() - 2000,
+      expiresAtMs: Date.now() - 1000,
+    }),
+  );
+  authenticated();
+  renderRoute();
+  expect(await screen.findByText('com_ui_discord_consent_expired')).toBeInTheDocument();
+  expect(savedTicket()).toBeNull();
+  expect(post).not.toHaveBeenCalled();
+});
+
 test.each(['expired', 'revoked', 'invalid_ticket'] as const)(
   'server %s clears persisted ticket',
   async (code) => {
