@@ -184,6 +184,7 @@ jest.mock('~/server/services/ApiKeys/grants', () => ({
 
 jest.mock('@librechat/api', () => ({
   isGranted: (...args) => mockIsGranted(...args),
+  createKeyRunRecorder: jest.requireActual('@librechat/api').createKeyRunRecorder,
   collectModelBoundAgentFiles: (...args) =>
     jest.requireActual('@librechat/api').collectModelBoundAgentFiles(...args),
   projectsAccessFor: () => async () => true,

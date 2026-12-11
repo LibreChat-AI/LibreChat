@@ -5,6 +5,7 @@ import type {
 } from './lifecycle';
 import type { AgentRunBalance, AgentRunBalanceParams } from '../balance';
 import type { AgentRunEnvelope } from '../envelope';
+import type { KeyRunRecord } from '../keyRuns';
 import { enrollAgentExecution, enrollResumedAgentExecution } from './lifecycle';
 import { withBalanceReservations } from '~/middleware/checkBalance';
 
@@ -43,6 +44,8 @@ export interface ExecuteAgentRunParams<Result> {
   ) => void | Promise<void>;
   /** A durable pause keeps its checkpoint; it is not a terminal journal outcome. */
   afterPause?: (execution: AgentExecutionEnrollment) => void | Promise<void>;
+  /** The record of the run an API key started, opened once the provider may start. */
+  record?: KeyRunRecord;
 }
 
 /** What a run asks of its host while it executes. */
@@ -97,6 +100,7 @@ async function hostAgentRun<Result>(
     onSettlementError,
     afterSettle,
     afterPause,
+    record,
   }: HostedRun<Result>,
   deps?: AgentExecutionEnrollmentDeps,
 ): Promise<Result> {
@@ -104,6 +108,7 @@ async function hostAgentRun<Result>(
   let execution: AgentExecutionEnrollment | undefined;
   let executionError: unknown;
   let settlementFailure: unknown;
+  let recorded = false;
   let responseClosed = connection?.isClosed() ?? false;
   const removeCloseListener =
     connection?.onClose(() => {
@@ -137,6 +142,11 @@ async function hostAgentRun<Result>(
       }
       await onEnrolled?.(execution);
       await execution.beginProviderExecution();
+      // A start-rejected duplicate never gets here, so only the run that executes is recorded.
+      if (record) {
+        recorded = true;
+        await record.start();
+      }
       return await execute(execution);
     } catch (error) {
       executionError = error;
@@ -153,6 +163,9 @@ async function hostAgentRun<Result>(
     (error: unknown) => ({ ok: false as const, error }),
   );
   if (execution != null) {
+    // Settlement aborts the run's controller as it cleans up, so whether the run itself was
+    // stopped is read first.
+    const aborted = execution.signal.aborted;
     try {
       if (execution.ownsSettlement) await beforeSettle?.(execution, executionError);
     } catch (error) {
@@ -169,8 +182,15 @@ async function hostAgentRun<Result>(
       }
       if (settlementFailure != null) throw settlementFailure;
     } catch (error) {
+      // A run whose settlement failed is recorded as failed, even when its provider succeeded.
+      executionError ??= error;
       onSettlementError?.(error);
       throw error;
+    } finally {
+      // Settlement waited for the run's usage writes, so its spend is all counted.
+      if (recorded && record) {
+        await record.end({ paused: execution.isPaused, aborted, error: executionError });
+      }
     }
   }
   if (!outcome.ok) throw outcome.error;

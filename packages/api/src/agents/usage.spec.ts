@@ -1,4 +1,5 @@
 import { ContentTypes } from 'librechat-data-provider';
+import { getKeyId, tenantStorage } from '@librechat/data-schemas';
 import type { TContextUsageEvent, TTokenUsageEvent } from 'librechat-data-provider';
 import type { RecordUsageDeps, RecordUsageParams, SubagentUsageEvent } from './usage';
 import type { UsageMetadata } from '../stream/interfaces/IJobStore';
@@ -3191,6 +3192,49 @@ describe('resolveAgentTokenConfig', () => {
 });
 
 describe('createDetachedSubagentUsageRecorder', () => {
+  it('bills a detached child under the API key its run acted for, after the request context is gone', async () => {
+    const keys: Array<string | undefined> = [];
+    const spendTokens = jest.fn(async () => {
+      keys.push(getKeyId());
+    });
+    const recorder = tenantStorage.run({ userId: 'user-1', keyId: 'key-1' }, () =>
+      createDetachedSubagentUsageRecorder(
+        { spendTokens, spendStructuredTokens: jest.fn().mockResolvedValue(undefined) },
+        { user: 'user-1', conversationId: 'parent-1', messageId: 'response-1', model: 'm' },
+      ),
+    );
+    const usage: UsageMetadata = {
+      usage_type: 'subagent',
+      input_tokens: 3,
+      output_tokens: 2,
+      model: 'm',
+    };
+
+    // As a detached task: its context carries only the owner.
+    await tenantStorage.run({ userId: 'user-1', tenantId: 'tenant-1' }, () => recorder(usage));
+    await recorder(usage);
+
+    expect(spendTokens).toHaveBeenCalledTimes(2);
+    expect(keys).toEqual(['key-1', 'key-1']);
+  });
+
+  it('leaves a detached child of a run without a key unattributed', async () => {
+    const keys: Array<string | undefined> = [];
+    const spendTokens = jest.fn(async () => {
+      keys.push(getKeyId());
+    });
+    const recorder = createDetachedSubagentUsageRecorder(
+      { spendTokens, spendStructuredTokens: jest.fn().mockResolvedValue(undefined) },
+      { user: 'user-1', conversationId: 'parent-1', messageId: 'response-1', model: 'm' },
+    );
+
+    await tenantStorage.run({ userId: 'user-1' }, () =>
+      recorder({ usage_type: 'subagent', input_tokens: 3, output_tokens: 2, model: 'm' }),
+    );
+
+    expect(keys).toEqual([undefined]);
+  });
+
   it('snapshots per-agent pricing and records each call as subagent usage', async () => {
     const spendTokens = jest.fn().mockResolvedValue(undefined);
     const childConfig = { 'child-model': { prompt: 0.01, completion: 0.02, context: 4096 } };

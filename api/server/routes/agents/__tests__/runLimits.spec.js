@@ -32,6 +32,7 @@ jest.mock('@librechat/api', () => ({
   createAgentTriggerIngressHandlers: () => ({ enqueueEvent: jest.fn(), getEvent: jest.fn() }),
   createMessageFilterPii: () => mockStep('pii'),
   createStoredToolContinuation: () => mockStep('continue'),
+  keyRunContext: (_req, _res, next) => next(),
   reportLocatorTraversalFailure: jest.fn(),
 }));
 jest.mock('@librechat/data-schemas', () => ({ logger: { error: jest.fn() } }));

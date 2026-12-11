@@ -29,6 +29,7 @@ export * from './errors';
 export * from './eventRetention';
 export * from './envelope';
 export * from './authority';
+export * from './keyRuns';
 export * from './events/subject';
 export {
   canPersistEventFireError,

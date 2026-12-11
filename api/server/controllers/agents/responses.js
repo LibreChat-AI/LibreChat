@@ -149,6 +149,7 @@ const { getEndpointModelsConfig } = require('~/server/controllers/ModelControlle
 const agentRunBalance = require('~/server/services/Agents/balance');
 const { filterFilesByAgentAccess } = require('~/server/services/Files/permissions');
 const { resolveConfigServers, getAccessibleMcpServerNames } = require('~/server/services/MCP');
+const agentKeyRuns = require('~/server/services/Agents/keyRuns');
 const { resolveConversationTitle } = require('~/server/services/Endpoints/titlePolicy');
 const { getMCPManager } = require('~/config');
 const db = require('~/models');
@@ -481,6 +482,12 @@ const executeResponse = async (envelope, { req, res }) => {
     envelope,
     runId: responseId,
     conversationId,
+    record: agentKeyRuns.open(req, {
+      runId: responseId,
+      agentId,
+      entry: 'responses',
+      background: responseRuntime.background,
+    }),
     connection: responseRuntime.connection,
     ...turn.hooks,
     /** Conversation delete-all uses the shared owner-admission fence. Remote

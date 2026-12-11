@@ -19,6 +19,7 @@ const {
   createPrivateTextIngress,
   isPrivateTextChatSubmission,
   isPreDenialTextSubmission,
+  keyRunContext,
   isAgentTriggerRequest,
   exemptAgentTriggerFromIpLimiter,
   applyDiscordAskMemoryPolicy,
@@ -161,6 +162,8 @@ router.use((req, _res, next) => {
   captureScheduleFireContext(req);
   next();
 });
+// A delivery an API key posted spends under that key and keeps a record of its run.
+router.use(keyRunContext);
 router.post('/chat/fixed/dispatch', authenticateFixedDispatch);
 router.use(protectDetachedDispatchTelemetry);
 // Denials may persist submitted text on chat control routes too. Load policy before

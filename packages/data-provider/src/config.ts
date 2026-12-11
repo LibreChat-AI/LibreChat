@@ -1233,6 +1233,13 @@ const remoteApiSchema = z.object({
       acknowledgementTimeoutMs: z.number().int().min(100).max(60_000).default(10_000),
     })
     .optional(),
+  /** The record kept of each run an API key starts: who, when, how it ended, tokens used. */
+  runRecords: z
+    .object({
+      /** Days a run's record is kept after it was last written. */
+      retentionDays: z.number().int().min(1).max(3650).default(90),
+    })
+    .optional(),
 });
 
 const managementClientBindingSchema = z
