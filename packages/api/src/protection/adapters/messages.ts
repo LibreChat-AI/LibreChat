@@ -15,6 +15,7 @@ import {
 export interface ExternalMessagePart {
   readonly type?: string;
   readonly text?: string;
+  readonly refusal?: string;
   readonly data?: string;
   readonly url?: string;
   readonly source_type?: string;
@@ -145,6 +146,7 @@ function getAssembledContextTraversalScopes(
 const PART_SNAPSHOT_KEYS = [
   'type',
   'text',
+  'refusal',
   'data',
   'url',
   'source_type',
@@ -571,7 +573,7 @@ export function snapshotExternalMessages(
               ? undefined
               : classifyProviderPart(stableProviderPart, basePath);
           const handledPaths = getProviderPartHandledPaths(
-            stableProviderPart,
+            messagePartTextField(role, stableProviderPart),
             basePath,
             providerPart,
           );
@@ -757,14 +759,18 @@ function classifyProviderPart(
   return { handledPaths, references, inlineTexts };
 }
 
+function messagePartTextField(role: string | undefined, part: ExternalMessagePart | undefined) {
+  return role === 'assistant' && part?.type === 'refusal' ? 'refusal' : 'text';
+}
+
 function getProviderPartHandledPaths(
-  part: ExternalMessagePart | undefined,
+  textField: 'refusal' | 'text',
   basePath: TextContentFragment['path'],
   providerPart: ProviderPartClassification | undefined,
 ): ReadonlySet<string> {
   return new Set([
     `${basePath}/type`,
-    `${basePath}/text`,
+    `${basePath}/${textField}`,
     `${basePath}/image_url`,
     `${basePath}/file_id`,
     `${basePath}/file_data`,
@@ -1034,14 +1040,15 @@ export function* extractMessageContent(
           typeof submittedPart === 'object' ? (submittedPart as ExternalMessagePart) : undefined;
         const nestedValue: unknown = submittedPart;
 
-        const directText =
-          typeof part?.text === 'string' && !isDataUri(part.text) ? part.text : undefined;
+        const textField = messagePartTextField(role, part);
+        const value = part?.[textField];
+        const directText = typeof value === 'string' && !isDataUri(value) ? value : undefined;
         if (directText != null) {
           appendAssembledText(directText);
           appendFragment(
             createMessageFragment(
               `external-message.${messageIndex}.part.${partIndex}`,
-              `/${messageIndex}/content/${partIndex}/text`,
+              `/${messageIndex}/content/${partIndex}/${textField}`,
               directText,
               'message',
               'content_part',
@@ -1051,7 +1058,7 @@ export function* extractMessageContent(
             appendFragment(
               createMessageFragment(
                 `external-message.${messageIndex}.part.${partIndex}.instruction`,
-                `/${messageIndex}/content/${partIndex}/text`,
+                `/${messageIndex}/content/${partIndex}/${textField}`,
                 directText,
                 'agent_instruction',
                 'instructions',
@@ -1062,7 +1069,7 @@ export function* extractMessageContent(
             appendFragment(
               createMessageFragment(
                 `external-message.${messageIndex}.part.${partIndex}.tool-output`,
-                `/${messageIndex}/content/${partIndex}/text`,
+                `/${messageIndex}/content/${partIndex}/${textField}`,
                 directText,
                 'tool_argument',
                 'output',
@@ -1230,20 +1237,7 @@ export function* extractMessageContent(
           }
           continue;
         }
-        const handledPaths = new Set([
-          `${basePath}/type`,
-          `${basePath}/text`,
-          `${basePath}/image_url`,
-          `${basePath}/file_id`,
-          `${basePath}/file_data`,
-          `${basePath}/filename`,
-          `${basePath}/input_audio`,
-          `${basePath}/file`,
-          `${basePath}/file/file_id`,
-          `${basePath}/file/file_data`,
-          `${basePath}/file/filename`,
-          ...(providerPart?.handledPaths ?? []),
-        ]);
+        const handledPaths = getProviderPartHandledPaths(textField, basePath, providerPart);
         let nestedIndex = 0;
         const nestedFragments: TextContentFragment[] = [];
         const complete = visitNestedStrings(

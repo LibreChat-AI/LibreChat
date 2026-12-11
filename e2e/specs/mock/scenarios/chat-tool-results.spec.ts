@@ -5,7 +5,7 @@ import { loginAdmin, restoreRuntimeFilters, setRuntimeFilters } from '../content
 
 type Result = { call_id: string; name: string; arguments: string; output: string; index?: number };
 
-async function remote(request: APIRequestContext) {
+async function remote(request: APIRequestContext, reasoning = false) {
   const token = await loginAdmin(request);
   const headers = { Authorization: `Bearer ${token}` };
   const profile = await request.get('/api/user', { headers });
@@ -44,8 +44,8 @@ async function remote(request: APIRequestContext) {
       headers,
       data: {
         name: `Tool results ${randomUUID().slice(0, 8)}`,
-        provider: 'Mock Provider A',
-        model: 'mock-model-a',
+        provider: reasoning ? 'Mock Provider B' : 'Mock Provider A',
+        model: reasoning ? 'mock-model-b' : 'mock-model-a',
         model_parameters: {},
         tools: ['remember_fact_mcp_e2e-http'],
       },
@@ -171,6 +171,69 @@ test('Chat tool result observation preserves execution ownership in JSON and SSE
   }
 });
 
+test('both APIs carry reasoning, history and server tools through a model turn @scenario:remote-reasoning-history-tools', async ({
+  playwright,
+  baseURL,
+}) => {
+  test.setTimeout(180000);
+  const request = await playwright.request.newContext({ baseURL });
+  const agent = await remote(request, true);
+  const headers = { Authorization: `Bearer ${agent.apiKey}` };
+  const label = randomUUID().replaceAll('-', '').slice(0, 10);
+  const messages = [
+    { role: 'user', content: `history-${label}` },
+    { role: 'assistant', content: 'Ready.' },
+    { role: 'user', content: `E2E_REMOTE_REASONING:${label}` },
+  ];
+  try {
+    const chat = await request.post('/api/agents/v1/chat/completions', {
+      headers,
+      data: { model: agent.agentId, messages, include: ['server_tool_results'] },
+    });
+    expect(chat.status(), await chat.text()).toBe(200);
+    const answer = (await chat.json()).choices[0].message;
+    expect(answer.reasoning).toContain(`reason-${label}`);
+    expect(answer.tool_results).toHaveLength(2);
+    expect(answer.content).toContain(label);
+    const first = await request.post('/api/agents/v1/responses', {
+      headers,
+      data: { model: agent.agentId, store: true, input: messages },
+    });
+    expect(first.status(), await first.text()).toBe(200);
+    const result = await first.json();
+    expect(result.output).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: 'reasoning' }),
+        expect.objectContaining({ type: 'function_call_output' }),
+      ]),
+    );
+    const next = await request.post('/api/agents/v1/responses', {
+      headers,
+      data: {
+        model: agent.agentId,
+        previous_response_id: result.id,
+        input: `E2E_REMOTE_CONTINUE:${label}`,
+      },
+    });
+    expect(next.status(), await next.text()).toBe(200);
+    expect((await next.json()).output).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'message',
+          content: expect.arrayContaining([
+            expect.objectContaining({
+              text: JSON.stringify({ hasReasoning: true, hasResult: true }),
+            }),
+          ]),
+        }),
+      ]),
+    );
+  } finally {
+    await agent.cleanup();
+    await request.dispose();
+  }
+});
+
 test('Chat observed results retain the tool-output protection policy @scenario:chat-tool-results-protected', async ({
   playwright,
   baseURL,
@@ -200,6 +263,129 @@ test('Chat observed results retain the tool-output protection policy @scenario:c
     }
   } finally {
     await restoreRuntimeFilters(request, agent.token);
+    await agent.cleanup();
+    await request.dispose();
+  }
+});
+
+test('typed historical turns reach the chat provider from the mounted route @scenario:remote-typed-chat-history', async ({
+  playwright,
+  baseURL,
+}) => {
+  const request = await playwright.request.newContext({ baseURL });
+  const agent = await remote(request);
+  const marker = `E2E_TYPED_CHAT_HISTORY:${randomUUID()}`;
+  try {
+    for (const content of [{ type: 'text', text: 'malformed' }, 7]) {
+      const invalid = await request.post('/api/agents/v1/chat/completions', {
+        headers: { Authorization: 'Bearer ' + agent.apiKey },
+        data: {
+          model: agent.agentId,
+          messages: [
+            { role: 'developer', content },
+            { role: 'user', content: 'hello' },
+          ],
+        },
+      });
+      expect(invalid.status()).toBe(400);
+      expect((await invalid.json()).error.message).toContain('messages[0].content');
+    }
+
+    const interrupted = await request.post('/api/agents/v1/chat/completions', {
+      headers: { Authorization: `Bearer ${agent.apiKey}` },
+      data: {
+        model: agent.agentId,
+        messages: [
+          { role: 'user', content: 'Look it up.' },
+          {
+            role: 'assistant',
+            content: null,
+            tool_calls: [
+              {
+                type: 'function',
+                id: 'call_without_reply',
+                function: { name: 'lookup', arguments: '{}' },
+              },
+            ],
+          },
+          { role: 'user', content: 'Continue.' },
+        ],
+      },
+    });
+    expect(interrupted.status()).toBe(400);
+    expect((await interrupted.json()).error.message).toContain('is missing a tool result');
+    const response = await request.post('/api/agents/v1/chat/completions', {
+      headers: { Authorization: `Bearer ${agent.apiKey}` },
+      data: {
+        model: agent.agentId,
+        messages: [
+          {
+            role: 'developer',
+            content: [{ type: 'text', text: `Use these instructions ${marker}` }],
+          },
+          { role: 'user', content: [{ type: 'text', text: 'The early question.' }] },
+          {
+            role: 'assistant',
+            content: [{ type: 'refusal', refusal: 'I cannot fulfill that prior request.' }],
+          },
+          {
+            role: 'assistant',
+            content: [{ type: 'text', text: 'Looking it up.' }],
+            tool_calls: [
+              {
+                id: 'call_typed',
+                type: 'function',
+                function: { name: 'remember_fact_mcp_e2e-http', arguments: '{"expression":"1+1"}' },
+              },
+            ],
+          },
+          {
+            role: 'tool',
+            tool_call_id: 'call_typed',
+            content: [{ type: 'text', text: 'typed-result' }],
+          },
+          { role: 'user', content: [{ type: 'text', text: marker }] },
+        ],
+      },
+    });
+    expect(response.status(), await response.text()).toBe(200);
+    const capture = await request.get(
+      `http://127.0.0.1:${process.env.E2E_LABEL_PORT || '8889'}/__e2e/requests`,
+    );
+    const data = (await capture.json()) as {
+      requests: {
+        messages: {
+          role: string;
+          content: unknown;
+          tool_call_id?: string;
+          tool_calls?: unknown[];
+        }[];
+      }[];
+    };
+    const wire = data.requests.find((v) =>
+      v.messages.some((m) => m.role === 'user' && JSON.stringify(m.content).includes(marker)),
+    )?.messages;
+    expect(wire).toBeDefined();
+    expect(
+      JSON.stringify(wire?.filter((m) => m.role === 'system' || m.role === 'developer')),
+    ).toContain(`Use these instructions ${marker}`);
+    expect(
+      wire?.some(
+        (m) =>
+          m.role === 'assistant' &&
+          JSON.stringify(m.content).includes('I cannot fulfill that prior request.'),
+      ),
+    ).toBe(true);
+    expect(
+      wire?.some(
+        (m) =>
+          m.role === 'tool' &&
+          m.tool_call_id === 'call_typed' &&
+          JSON.stringify(m.content).includes('typed-result'),
+      ),
+    ).toBe(true);
+    expect(JSON.stringify(wire?.flatMap((m) => m.tool_calls ?? []))).toContain('1+1');
+  } finally {
     await agent.cleanup();
     await request.dispose();
   }

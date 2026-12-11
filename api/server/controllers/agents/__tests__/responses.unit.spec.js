@@ -452,6 +452,10 @@ jest.mock('@librechat/api', () => ({
   }),
   emitResponseCreated: jest.fn(),
   createResponseContext: jest.fn().mockReturnValue({ responseId: 'resp_123' }),
+  prepareResponseReasoningPrompt: (...args) =>
+    jest.requireActual('@librechat/api').prepareResponseReasoningPrompt(...args),
+  handleResponseReasoningFailure: (...args) =>
+    jest.requireActual('@librechat/api').handleResponseReasoningFailure(...args),
   createResponseTracker: jest.fn().mockReturnValue({
     usage: { inputTokens: 100, outputTokens: 50, reasoningTokens: 0, cachedTokens: 0 },
   }),
@@ -966,7 +970,13 @@ describe('createResponse controller', () => {
         expect.objectContaining({ messageId: 'stored-assistant', content: storedContent }),
       ]),
     );
-    expect(formatAgentMessages).toHaveBeenCalledWith(stripped, {}, expect.anything());
+    expect(formatAgentMessages).toHaveBeenCalledWith(
+      stripped,
+      {},
+      expect.anything(),
+      undefined,
+      undefined,
+    );
   });
 
   it.each([false, true])(

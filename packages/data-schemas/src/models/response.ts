@@ -24,6 +24,8 @@ export interface ResponseReviewCheckpoint {
   expiresAt: number;
   /** Private seed for the resumed output; never part of the public response view. */
   partialResponseJSON: string;
+  /** Optional private reasoning and tool-round state for the same checkpoint. */
+  projectionJSON?: string;
   /** Visible assistant token counter, separate from billed multi-model usage. */
   visibleOutputTokens?: number;
   /** Private reviewed graph/tool/checkpoint bindings retained after the job consumes its action. */
@@ -179,6 +181,7 @@ export function createStoredResponseModel(
             providerExecutionId: { type: String, required: true, maxlength: 128 },
             expiresAt: { type: Number, required: true, min: 1 },
             partialResponseJSON: { type: String, required: true },
+            projectionJSON: String,
             visibleOutputTokens: {
               type: Number,
               min: 0,

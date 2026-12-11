@@ -1,6 +1,8 @@
 import type { Response, Usage, UsageTotals, OutputItem } from './types';
 import type { ResponseAggregator } from './service';
+import { composeResponseReasoning } from './projectionState';
 import { combineResponseAccounting } from './accounting';
+import { responseToolRound } from './types';
 
 /** Restore tool state only; prior text/reasoning and item IDs remain immutable in the saved prefix. */
 export function seedResponseAggregator(aggregator: ResponseAggregator, previous: Response): void {
@@ -10,6 +12,7 @@ export function seedResponseAggregator(aggregator: ResponseAggregator, previous:
         id: item.call_id,
         name: item.name,
         arguments: item.arguments,
+        roundId: item[responseToolRound],
       });
     else if (item.type === 'function_call_output')
       aggregator.toolOutputs.set(item.call_id, item.output);
@@ -92,7 +95,15 @@ export function combineResponseSegments(
         prior.output !== item.output
       )
         throw new Error('Response tool result changed across segments');
-      output[index] = { ...item, id: prior.id };
+      output[index] = {
+        ...item,
+        id: prior.id,
+        ...(prior.type === 'function_call' &&
+        item.type === 'function_call' &&
+        prior[responseToolRound]
+          ? { [responseToolRound]: prior[responseToolRound] }
+          : {}),
+      };
       continue;
     }
     if (
@@ -108,11 +119,13 @@ export function combineResponseSegments(
     output.push({ ...item, id });
     ids.add(id);
   }
-  return {
+  const result = {
     ...current,
     created_at: previous.created_at,
     output,
     usage: usage(previous.usage, current.usage),
     accounting: combineResponseAccounting(previous.accounting, current.accounting),
   };
+  composeResponseReasoning(previous, current, result);
+  return result;
 }

@@ -22,6 +22,7 @@ import type { PersistedReply, ReplyAnnouncement } from '~/conversations/announce
 import type { getLangfuseTraceMessageFields } from '~/langfuse/destinations';
 import type { ConversationCodeEnvironmentDecision } from '~/code/decision';
 import type { AgentExecutionEnrollment } from '../remote/lifecycle';
+import type { ResponseReasoningReceipt } from './reasoning';
 import type { McpIdentityAgent } from '../mcpIdentity';
 import type { InternalMessage } from './service';
 import {
@@ -34,9 +35,12 @@ import {
 import { resolveResponseMcpServerNames, resolveInputMcpServerNames } from '../mcpIdentity';
 import { resolvePersistableCodeEnvironmentDecision } from '~/code/decision';
 import { getConversationWriteContext } from '~/conversations/save';
+import { captureResponseProjectionState } from './projectionState';
 import { isTemporaryTurn } from '~/conversations/retention';
+import { getPrivateResponseReasoning } from './reasoning';
 import { sendResponsesErrorResponse } from './service';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { describeTextParts } from './annotations';
 import { storedClientToolCalls } from './stored';
 
 const inputSenders: Record<InternalMessage['role'], string> = {
@@ -78,7 +82,7 @@ export type ForegroundHistoryMessage = InternalMessage &
     | 'isUserSubmitted'
     | 'userSubmittedPaths'
     | 'userSubmittedMessageFieldPaths'
-  > & { pendingClientCalls?: FunctionCallItem[] };
+  > & { pendingClientCalls?: FunctionCallItem[]; responseReasoning?: ResponseReasoningReceipt[] };
 
 const responseOrigin = z.object({ responseId: z.string(), callIds: z.array(z.string()).min(1) });
 
@@ -167,6 +171,13 @@ function historyRole(message: ResponseHistoryMessage): InternalMessage['role'] {
 }
 
 /** A lookup outage is not an empty conversation; model history must fail closed. */
+const reasoningLayout = z.object({ outputLayout: z.array(z.unknown()) });
+const reasoningEntry = z.object({
+  type: z.literal('reasoning'),
+  id: z.string(),
+  encryptedContent: z.string().startsWith('lc_reason_1.').max(1024000),
+});
+
 export async function loadForegroundResponseHistory(
   input: { conversationId: string; userId: string; previousResponseId?: string },
   deps: {
@@ -207,7 +218,20 @@ export async function loadForegroundResponseHistory(
         matchesClientCalls(content, source)
           ? origin.data
           : undefined;
+      const layout =
+        !message.isUserSubmitted && !message.isCreatedByUser
+          ? reasoningLayout.safeParse(message.metadata?.responseReceipt)
+          : undefined;
+      const responseReasoning = layout?.success
+        ? layout.data.outputLayout.flatMap((item) => {
+            const parsed = reasoningEntry.safeParse(item);
+            return parsed.success
+              ? [{ id: parsed.data.id, encrypted_content: parsed.data.encryptedContent }]
+              : [];
+          })
+        : [];
       return {
+        ...(responseReasoning.length && { responseReasoning }),
         role: historyRole(message),
         content,
         ...(calls?.length && { pendingClientCalls: calls }),
@@ -234,6 +258,7 @@ export function projectStoredResponseMessage(
   response: Response,
   parentMessageId: string,
   mcpServerNames?: Readonly<Record<string, string>>,
+  privateReasoning: ResponseReasoningReceipt[] = getPrivateResponseReasoning(response),
 ): ReturnType<typeof projectResponseMessage> & {
   parentMessageId: string;
   metadata: {
@@ -251,23 +276,37 @@ export function projectStoredResponseMessage(
     parentMessageId,
     metadata: {
       responseReceipt: {
-        outputLayout: response.output.flatMap((item): StoredResponseOutputLayout[] => {
-          if (item.type === 'reasoning') return [];
-          return [
-            {
-              id: item.id,
-              type: item.type,
-              ...(item.type === 'message'
-                ? { textParts: item.content.filter((part) => part.type === 'output_text').length }
-                : {
-                    callId: item.call_id,
-                    ...(item.type === 'function_call' && pending.has(item.call_id)
-                      ? { pendingClientTool: true }
-                      : {}),
-                  }),
-            },
-          ];
-        }),
+        outputLayout: response.output
+          .flatMap((item): StoredResponseOutputLayout[] => {
+            if (item.type === 'reasoning')
+              return item.encrypted_content?.startsWith('lc_reason_1.')
+                ? [{ type: 'reasoning', id: item.id, encryptedContent: item.encrypted_content }]
+                : [];
+            return [
+              {
+                id: item.id,
+                type: item.type,
+                ...(item.type === 'message'
+                  ? describeTextParts(item.content)
+                  : {
+                      callId: item.call_id,
+                      ...(item.type === 'function_call' && pending.has(item.call_id)
+                        ? { pendingClientTool: true }
+                        : {}),
+                    }),
+              },
+            ];
+          })
+          .concat(
+            privateReasoning.map(
+              (receipt): StoredResponseOutputLayout => ({
+                type: 'reasoning',
+                id: receipt.id,
+                encryptedContent: receipt.encrypted_content,
+                privateReasoning: true,
+              }),
+            ),
+          ),
         ...(response.accounting && { accounting: response.accounting }),
         status: response.status,
         error: response.error,
@@ -610,6 +649,7 @@ export interface ResponseStageInput {
 
 /** Only missing, immutable projection facts; private output stays in the terminal receipt. */
 export interface ResponseTurnIntent {
+  projectionState?: ReturnType<typeof captureResponseProjectionState>;
   version: 1 | 2;
   inputs: {
     index: number;
@@ -707,6 +747,7 @@ export function createResponsePersistence(
       const outputServerNames = resolveOutputServerNames(result);
       const intent: ResponseTurnIntent = {
         version: 2,
+        projectionState: captureResponseProjectionState(result),
         inputs: messages.map((message, index) => {
           const inputServerNames = inputServerNamesByIndex?.[index];
           return {

@@ -2,6 +2,7 @@ import type { LocatorTraversalReporter } from '../../protection/diagnostics';
 import type { AssistantConfig } from '../../protection/assistant';
 import type { SdkModelHost } from '../remoteSdk/builder';
 import type { ServerToolResultFields } from './types';
+import { readChatToolHistory } from './toolHistory';
 import { validateChatIncludes } from './results';
 /**
  * OpenAI-compatible chat completions service for agents.
@@ -35,6 +36,7 @@ import type {
 import type { Response as ServerResponse, Request, RequestHandler } from 'express';
 import type {
   ChatCompletionResponse,
+  ConvertedChatMessage,
   OpenAIResponseContext,
   ChatCompletionRequest,
   OpenAIErrorResponse,
@@ -438,13 +440,7 @@ function inspectSubmittedRequest(
   return false;
 }
 
-export interface ConvertedChatMessage {
-  role: ChatMessage['role'];
-  content: string | unknown[];
-  name?: string;
-  tool_calls?: unknown[];
-  tool_call_id?: string;
-}
+export type { ConvertedChatMessage } from './types';
 
 /**
  * Convert OpenAI messages to LibreChat format
@@ -456,6 +452,9 @@ export function convertMessages(messages: ChatMessage[]): ConvertedChatMessage[]
       content = msg.content;
     } else if (msg.content) {
       content = msg.content.map((part) => {
+        if (part.type === 'refusal' && msg.role === 'assistant') {
+          return { type: 'text', text: part.refusal };
+        }
         if (part.type === 'text') {
           return { type: 'text', text: part.text };
         }
@@ -480,7 +479,7 @@ export function convertMessages(messages: ChatMessage[]): ConvertedChatMessage[]
       : msg.tool_calls;
 
     return {
-      role: msg.role,
+      role: msg.role === 'developer' ? 'system' : msg.role,
       content,
       ...(msg.name && { name: msg.name }),
       ...(toolCalls && { tool_calls: toolCalls }),
@@ -624,14 +623,38 @@ export function validateRequest(body: unknown): ChatCompletionValidationResult {
   // Validate each message has role and content
   for (let i = 0; i < request.messages.length; i++) {
     const msg = request.messages[i] as Record<string, unknown>;
-    if (!msg.role || typeof msg.role !== 'string') {
+    if (!msg || typeof msg.role !== 'string' || !msg.role) {
       return { valid: false, error: `messages[${i}].role is required` };
     }
-    if (!['system', 'user', 'assistant', 'tool'].includes(msg.role)) {
+    if (!['system', 'developer', 'user', 'assistant', 'tool'].includes(msg.role)) {
       return {
         valid: false,
-        error: `messages[${i}].role must be one of: system, user, assistant, tool`,
+        error: `messages[${i}].role must be one of: system, developer, user, assistant, tool`,
       };
+    }
+    const validEmptyContent =
+      msg.role === 'assistant' &&
+      (msg.content === null ||
+        (msg.content === undefined && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0));
+    if (typeof msg.content !== 'string' && !Array.isArray(msg.content) && !validEmptyContent) {
+      return {
+        valid: false,
+        error: `messages[${i}].content must be a string or an array of content parts`,
+      };
+    }
+    if (Array.isArray(msg.content)) {
+      for (const part of msg.content) {
+        if (
+          !part ||
+          typeof part !== 'object' ||
+          typeof part.type !== 'string' ||
+          (part.type === 'text' && typeof part.text !== 'string') ||
+          (part.type === 'refusal' &&
+            (msg.role !== 'assistant' || typeof part.refusal !== 'string'))
+        ) {
+          return { valid: false, error: `messages[${i}].content contains an invalid content part` };
+        }
+      }
     }
     const toolCalls = msg.tool_calls;
     if (toolCalls === undefined) {
@@ -658,6 +681,9 @@ export function validateRequest(body: unknown): ChatCompletionValidationResult {
       }
     }
   }
+
+  const history = readChatToolHistory(request.messages as ChatMessage[]);
+  if (typeof history === 'string') return { valid: false, error: history };
 
   if (request.conversation_id !== undefined && typeof request.conversation_id !== 'string') {
     return { valid: false, error: 'conversation_id must be a string' };

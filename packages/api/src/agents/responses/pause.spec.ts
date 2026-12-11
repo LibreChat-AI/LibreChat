@@ -67,6 +67,7 @@ import { createResponseRetirement } from './retirement';
 import { buildHITLRunWiring } from '../hitl/runtime';
 import { GenerationJobManagerClass } from '~/stream';
 import { createAgentRunEnvelope } from '../envelope';
+import { responsePrivateReasoning } from './types';
 import { pauseResponseForReview } from './pause';
 import { executeAgentRun } from '../remote/host';
 import { createResponseTurn } from './turn';
@@ -389,6 +390,10 @@ it.each([
 ] as const)('settles a real SDK pause under %s', (outcome) =>
   scoped(async () => {
     const failPersistence = outcome === 'write_failure';
+    const privateReceipt = {
+      id: 'rs_' + 'c'.repeat(32),
+      encrypted_content: 'lc_reason_1.checkpoint-fixture',
+    };
     let pausedNamespace: string | undefined;
     const reserved = await reserveOriginal();
     if (!reserved.ok) throw new Error('Reservation failed');
@@ -456,6 +461,7 @@ it.each([
               },
             }),
         );
+        f.partial[responsePrivateReasoning] = [privateReceipt];
         await runtime
           .completeTurn(
             {
@@ -584,6 +590,9 @@ it.each([
       status: 'in_progress',
     });
     expect(JSON.parse(record.responseJSON!).output).toEqual([]);
+    expect(JSON.parse(record.review!.projectionJSON!).reasoning).toEqual([privateReceipt]);
+    expect(record.review!.partialResponseJSON).not.toContain(privateReceipt.encrypted_content);
+    expect(record.responseJSON).not.toContain(privateReceipt.encrypted_content);
   }),
 );
 

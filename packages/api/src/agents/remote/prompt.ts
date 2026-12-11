@@ -9,10 +9,10 @@ import type {
 import type { AgentContentInput, FileContentInput } from '~/protection/adapters/submissions';
 import type { InjectSkillPrimesParams, SkillInstructionLocationAgent } from '../skills';
 import type { LocatorTraversalReporter } from '~/protection/diagnostics';
+import type { ChatMessage, ConvertedChatMessage } from '../openai/types';
 import type { MCPLookupUser, ParsedServerConfig } from '~/mcp/types';
-import type { ConvertedChatMessage } from '../openai/service';
 import type { InternalMessage } from '../responses/service';
-import type { ChatMessage } from '../openai/types';
+import type { InputItem } from '../responses/types';
 import type { MCPManager } from '~/mcp/MCPManager';
 import type { ServerRequest } from '~/types/http';
 import type { AgentWithTools } from '../context';
@@ -35,6 +35,9 @@ import { buildInlineMemoryContext as defaultBuildInlineMemoryContext } from '../
 import { applyContextToAgent as defaultApplyContextToAgent } from '../context';
 import { injectSkillPrimes as defaultInjectSkillPrimes } from '../skills';
 import { buildRunToolSet as defaultBuildRunToolSet } from '../tools';
+import { hasResponseReasoning } from '../responses/reasoning';
+import { replayChatToolHistory } from '../openai/toolHistory';
+import { shouldReplayReasoningContent } from '../run';
 
 type InlineMemoryAgentParam = Parameters<typeof defaultBuildInlineMemoryContext>[0]['agent'];
 type ModelBoundSubmittedMessages = Parameters<
@@ -47,6 +50,10 @@ type FormatAgentMessagesPayload = Parameters<typeof defaultFormatAgentMessages>[
 export interface RemotePromptAgent extends SkillInstructionLocationAgent {
   id: string;
   endpoint?: string | null;
+  provider?: string | null;
+  model?: string | null;
+  model_parameters?: { model?: string | null };
+  includeReasoningHistory?: boolean | null;
   instructions?: string | null;
   additional_instructions?: string;
   manualSkillPrimes?: InjectSkillPrimesParams['manualSkillPrimes'];
@@ -135,7 +142,7 @@ export function prepareOpenAIRunPrompt(
   const injectSkillPrimes = deps.injectSkillPrimes ?? defaultInjectSkillPrimes;
 
   const handoffList = [...handoffAgents];
-  const convertedMessages = convertMessages(messages);
+  const convertedMessages = replayChatToolHistory(messages, convertMessages(messages));
   const { messages: openaiMessages } = mergeLeadingSystemMessages(convertedMessages);
 
   const toolSet = buildRunToolSet(
@@ -257,6 +264,7 @@ export interface PrepareResponseRunPromptParams {
   handoffAgents: Iterable<RemotePromptAgent>;
   modelBoundAgents: readonly RemotePromptAgent[];
   previousMessages: InternalMessage[];
+  requestInput?: string | InputItem[];
   submitted: InternalMessage[];
   inputMessages: InternalMessage[];
   appConfig?: { filters?: FiltersConfig; messageFilter?: MessageFilterConfig };
@@ -291,6 +299,7 @@ export function prepareResponseRunPrompt(
     handoffAgents,
     modelBoundAgents,
     previousMessages,
+    requestInput,
     submitted,
     inputMessages,
     appConfig,
@@ -323,6 +332,8 @@ export function prepareResponseRunPrompt(
   const formatted = formatResponseMessages(
     stripUnusableSummaryParts(stripActivityLabelParts(allMessages)),
     toolSet,
+    modelBoundAgents.some(shouldReplayReasoningContent),
+    hasResponseReasoning(previousMessages, requestInput),
   );
   const formattedMessages = formatted.messages;
   const initialSummary = formatted.summary;

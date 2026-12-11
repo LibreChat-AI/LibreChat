@@ -1934,6 +1934,10 @@ async function runningForReview() {
 
 it('publishes one immutable pause independently of polling before and after publication', () =>
   scoped(async () => {
+    const checkpoint = {
+      ...review,
+      projectionJSON: JSON.stringify({ rounds: [['item', 'call', 'round']] }),
+    };
     const running = await runningForReview();
     for (let i = 0; i < 30; i++) {
       const current = (await storage.read(owner, 'resp_one'))!;
@@ -1948,12 +1952,12 @@ it('publishes one immutable pause independently of polling before and after publ
     }
     const attempts = await Promise.all(
       Array.from({ length: 12 }, () =>
-        storage.publishReview(owner, 'resp_one', { execution: running }, 10, review, '{}'),
+        storage.publishReview(owner, 'resp_one', { execution: running }, 10, checkpoint, '{}'),
       ),
     );
     expect(attempts.every((result) => result.ok)).toBe(true);
     const paused = (await storage.read(owner, 'resp_one'))!;
-    expect(paused.review).toEqual(review);
+    expect(paused.review).toEqual(checkpoint);
     expect(paused.revision).toBe(running.revision + 31);
     const projected = await storage.publish(owner, 'resp_one', paused.revision, {
       status: 'requires_action',
@@ -1962,7 +1966,7 @@ it('publishes one immutable pause independently of polling before and after publ
     if (!projected.ok) throw new Error('Projection failed');
     for (const execution of [running, projected.record]) {
       expect(
-        (await storage.publishReview(owner, 'resp_one', { execution }, 10, review, '{}')).ok,
+        (await storage.publishReview(owner, 'resp_one', { execution }, 10, checkpoint, '{}')).ok,
       ).toBe(true);
       expect(
         await storage.publishReview(
@@ -1970,7 +1974,17 @@ it('publishes one immutable pause independently of polling before and after publ
           'resp_one',
           { execution },
           10,
-          { ...review, partialResponseJSON: '{"changed":true}' },
+          { ...checkpoint, projectionJSON: undefined },
+          '{}',
+        ),
+      ).toEqual({ ok: false, code: 'response_conflict' });
+      expect(
+        await storage.publishReview(
+          owner,
+          'resp_one',
+          { execution },
+          10,
+          { ...checkpoint, partialResponseJSON: '{"changed":true}' },
           '{}',
         ),
       ).toEqual({ ok: false, code: 'response_conflict' });
@@ -1978,7 +1992,7 @@ it('publishes one immutable pause independently of polling before and after publ
     const saved = (await storage.read(owner, 'resp_one'))!;
     expect(saved.revision).toBe(projected.record.revision);
     expect(saved.responseJSON).toBe('{"projection":"new"}');
-    expect(saved.review).toEqual(review);
+    expect(saved.review).toEqual(checkpoint);
   }));
 
 it.each(['agentId', 'conversationId', 'sourceKeyId', 'generationCreatedAt'] as const)(
