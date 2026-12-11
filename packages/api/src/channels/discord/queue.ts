@@ -1,0 +1,183 @@
+import { z } from 'zod';
+import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+import { discordChannelConfigSchema } from 'librechat-data-provider';
+import type { DiscordChannelConfig } from 'librechat-data-provider';
+import type { Cluster, Redis } from 'ioredis';
+
+type RedisClient = Redis | Cluster;
+type Settings = Pick<DiscordChannelConfig, 'enabled' | 'worker'>;
+const stream = 'discord:{inbox}:wake';
+const group = 'workers';
+const entries = z.array(z.tuple([z.string(), z.array(z.string())]));
+const claimed = z.tuple([z.string(), entries]).rest(z.unknown());
+const messages = z.array(z.tuple([z.string(), entries])).nullable();
+
+export function createDiscordQueue(deps: {
+  redis: RedisClient | null;
+  policy: () => Promise<Settings>;
+  warn: (event: string) => void;
+}) {
+  const name = randomUUID();
+  let policy = discordChannelConfigSchema.shape.worker.parse({});
+  let reader: RedisClient | undefined;
+  let initialized = false;
+  let cursor = '0-0';
+  let writes = 0;
+  let warning = false;
+  let awaken: (() => void) | undefined;
+  let generation = 0;
+  function failed() {
+    if (!warning) deps.warn('discord_worker_stream_unavailable');
+    warning = true;
+  }
+  function release() {
+    reader?.disconnect();
+    reader = undefined;
+    initialized = false;
+    cursor = '0-0';
+  }
+  async function read(policy: Settings['worker'], wait: number): Promise<string[]> {
+    if (!deps.redis || deps.redis.status !== 'ready')
+      throw new Error('Discord worker stream unavailable');
+    const client = (reader ??= deps.redis.duplicate());
+    if (!initialized) {
+      try {
+        await client.xgroup('CREATE', stream, group, '0', 'MKSTREAM');
+      } catch (error) {
+        if (!(error instanceof Error && error.message.startsWith('BUSYGROUP'))) throw error;
+      }
+      if (client !== reader) throw new Error('Discord worker stream closed');
+      initialized = true;
+    }
+    const recovered = claimed.parse(
+      await client.xautoclaim(stream, group, name, policy.reclaimMs, cursor, 'COUNT', 16),
+    );
+    if (client !== reader) throw new Error('Discord worker stream closed');
+    cursor = recovered[0];
+    if (recovered[1].length) return recovered[1].map(([id]) => id);
+    const received = messages.parse(
+      await client.xreadgroup(
+        'GROUP',
+        group,
+        name,
+        'COUNT',
+        16,
+        'BLOCK',
+        wait,
+        'STREAMS',
+        stream,
+        '>',
+      ),
+    );
+    return received?.[0]?.[1].map(([id]) => id) ?? [];
+  }
+  async function bounded<T>(pending: Promise<T>, wait: number): Promise<T> {
+    let timer: ReturnType<typeof setTimeout>;
+    try {
+      return await Promise.race([
+        pending,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error('Discord worker stream timed out')),
+            wait + 1000,
+          );
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer!);
+    }
+  }
+  async function rest(ms: number, signal: AbortSignal) {
+    const sleeper = new AbortController();
+    awaken = () => sleeper.abort();
+    try {
+      await delay(ms, undefined, { signal: AbortSignal.any([signal, sleeper.signal]) });
+    } catch (error) {
+      if (!sleeper.signal.aborted && !signal.aborted) throw error;
+    } finally {
+      awaken = undefined;
+    }
+  }
+  let controller: AbortController | undefined;
+  let running: Promise<void> | undefined;
+  return {
+    wake(application: string, event: string) {
+      generation++;
+      awaken?.();
+      if (!deps.redis || deps.redis.status !== 'ready' || writes >= policy.maxPendingSignals)
+        return;
+      writes++;
+      void deps.redis
+        .xadd(stream, 'MAXLEN', '~', policy.streamLength, '*', 'app', application, 'event', event)
+        .catch(failed)
+        .finally(() => {
+          writes--;
+        });
+    },
+    start(work: () => Promise<boolean>, standalone: boolean) {
+      if (running) return;
+      controller = new AbortController();
+      const signal = controller.signal;
+      signal.addEventListener('abort', release, { once: true });
+      running = (async () => {
+        let backoff = 0;
+        let batch: string[] = [];
+        while (!signal.aborted) {
+          let wait = 2000;
+          try {
+            const settings = await deps.policy();
+            policy = settings.worker;
+            if (signal.aborted) break;
+            wait = policy.maxPollMs;
+            if (!settings.enabled || policy.placement !== (standalone ? 'external' : 'api')) {
+              if (reader) release();
+              await rest(wait, signal);
+              continue;
+            }
+            const before = generation;
+            const worked = await work();
+            if (batch.length && reader) {
+              try {
+                await bounded(reader.xack(stream, group, ...batch), wait);
+              } catch {
+                failed();
+                release();
+              }
+              batch = [];
+            }
+            if (signal.aborted) break;
+            if (worked || generation !== before) {
+              backoff = 0;
+              continue;
+            }
+            backoff = Math.min(wait, Math.max(policy.minPollMs, backoff * 2));
+            if (deps.redis) {
+              try {
+                batch = await bounded(read(policy, backoff), backoff);
+                warning = false;
+                continue;
+              } catch {
+                if (!signal.aborted) failed();
+                release();
+              }
+            }
+            if (generation === before && !signal.aborted) await rest(backoff, signal);
+          } catch {
+            if (!signal.aborted) {
+              deps.warn('discord_worker_step_unavailable');
+              await rest(wait, signal);
+            }
+          }
+        }
+      })().finally(() => {
+        release();
+        running = undefined;
+      });
+    },
+    async stop() {
+      controller?.abort();
+      await running;
+    },
+  };
+}

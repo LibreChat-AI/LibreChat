@@ -51,6 +51,7 @@ export function createDiscordControl(deps: {
     security: DiscordApplicationAuthority,
   ) => Promise<void>;
   manifest?: () => Promise<{ payload: string; signature: string }>;
+  workerPlane?: () => Promise<boolean>;
   now?: () => number;
   /** Answers the code button at once with the linking modal, or with a private notice. */
   component?: (
@@ -113,6 +114,7 @@ export function createDiscordControl(deps: {
           res.sendStatus(404);
           return;
         }
+        if (await deps.workerPlane?.()) res.set('X-Discord-Workers', '1');
         res.json(policy);
       } catch {
         res.sendStatus(503);

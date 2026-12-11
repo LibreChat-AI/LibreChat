@@ -15,6 +15,7 @@ import type { AdmittedInteraction, DiscordConsentAuthority } from './commands';
 import type { DiscordMetricsSink } from './telemetry';
 import type { DiscordPrivateReply } from './webhook';
 import type { DiscordChannels } from './normalize';
+import type { createDiscordQueue } from './queue';
 import type { DiscordKeyring } from './keys';
 import { createDiscordComponents } from './component';
 import { createDiscordTelemetry } from './telemetry';
@@ -33,6 +34,7 @@ export function createDiscordIngressRuntime(deps: {
   admission: ReturnType<typeof createDiscordAdmissionLookup>;
   signingKey?: () => string | undefined;
   publicKeys?: (limit: number) => Promise<Array<{ id: string; key: string }>>;
+  queue?: Pick<ReturnType<typeof createDiscordQueue>, 'wake'>;
   rateStore?: DiscordBucketStore<'redis'>;
   inbox: (
     routing: readonly Buffer[],
@@ -93,11 +95,16 @@ export function createDiscordIngressRuntime(deps: {
         at,
       ),
     observe: createDiscordTelemetry({ logger: deps.logger, metrics: deps.metrics }).ingress,
+    workerPlane: async () =>
+      Boolean(deps.queue && (await deps.readSettings()).worker.placement !== 'legacy'),
     serviceToken: deps.serviceToken,
     slackToken: deps.slackToken,
     security: deps.security,
     flushed: (app, event, security) =>
-      tenantStorage.run({ tenantId: security.tenantId }, () => deps.markFlushed(app, event)),
+      tenantStorage.run({ tenantId: security.tenantId }, async () => {
+        await deps.markFlushed(app, event);
+        deps.queue?.wake(app, event);
+      }),
     policy: async () => {
       const config = await deps.readSettings();
       return config.enabled ? config.ingress : null;
@@ -295,6 +302,7 @@ export function createDiscordIngressRuntime(deps: {
             if (!queued) return 'unavailable';
             return queued.state === 'direct' ? replay(queued.reply) : 'accepted';
           }
+          deps.queue?.wake(event.applicationId, event.eventId);
           const state = result.duplicate ? 'duplicate' : 'accepted';
           return result.publicReply ? ({ state, publicReply: true } as const) : state;
         }
