@@ -64,6 +64,41 @@ describe.each(['standalone', 'replica set'])('Discord private webhook limits on 
       allowed_mentions: { parse: [] },
     });
   });
+  it('keeps learned route buckets independent for two bot credentials', async () => {
+    const pacer = createDiscordPacer({
+      mongo: createDiscordPaceStore(db),
+      redis: null,
+      policy: async () => ({ pacer: discordChannelConfigSchema.shape.pacer.parse({}) }),
+      fetch: request,
+      health: async () => {},
+    });
+    const callRoute = (token: string, route: string) =>
+      pacer('https://discord.com/api/v10/channels/70/' + route, {
+        headers: { authorization: 'Bot ' + token },
+      });
+    const reply = (bucket: string, limit = false) =>
+      new Response(null, {
+        status: 204,
+        headers: {
+          'X-RateLimit-Bucket': bucket,
+          'X-RateLimit-Remaining': limit ? '0' : '1',
+          'X-RateLimit-Reset-After': '5',
+        },
+      });
+    request
+      .mockResolvedValueOnce(reply('x'))
+      .mockResolvedValueOnce(reply('x'))
+      .mockResolvedValueOnce(reply('y'))
+      .mockResolvedValueOnce(reply('x', true))
+      .mockResolvedValue(reply('y'));
+    await callRoute('one', 'messages');
+    await callRoute('one', 'pins');
+    await callRoute('two', 'pins');
+    await callRoute('one', 'messages');
+    await expect(callRoute('one', 'pins')).resolves.toHaveProperty('status', 429);
+    await expect(callRoute('two', 'pins')).resolves.toHaveProperty('status', 204);
+    expect(request).toHaveBeenCalledTimes(5);
+  });
   it('bounds a stalled policy refresh by the last configured request timeout', async () => {
     const mongo = createDiscordPaceStore(db);
     await mongo.read('warm-read');
