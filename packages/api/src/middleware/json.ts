@@ -1,5 +1,6 @@
 import { logger } from '@librechat/data-schemas';
 import type { Request, Response, NextFunction } from 'express';
+import { messagesError } from '~/agents/anthropic/transport';
 
 /**
  * Middleware to handle JSON parsing errors from express.json()
@@ -22,6 +23,19 @@ export function handleJsonParseError(
   res: Response,
   next: NextFunction,
 ): void {
+  if (
+    req.method === 'POST' &&
+    req.path.toLowerCase().replace(/\/$/, '') === '/api/agents/v1/messages'
+  ) {
+    if (err.type === 'entity.too.large' && err.status === 413) {
+      res.status(413).json(messagesError(413, 'Request body exceeds the JSON size limit.'));
+      return;
+    }
+    if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
+      res.status(400).json(messagesError(400, 'The request body contains malformed JSON.'));
+      return;
+    }
+  }
   if (err.type === 'entity.too.large' && err.status === 413 && req.method === 'POST') {
     const path = req.path.toLowerCase().replace(/\/$/, '');
     const chat = path === '/api/agents/v1/chat/completions';

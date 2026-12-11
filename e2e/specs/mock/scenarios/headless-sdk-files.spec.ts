@@ -149,6 +149,12 @@ test('registered SDK worker receives only admitted file bytes on the public endp
     }
     expect(responseText).toBe(expected);
     expect(completed).toBe(true);
+    const blocked = await api.post('/api/agents/v1/messages', {
+      headers: { 'x-api-key': credential.key, 'anthropic-version': '2023-06-01' },
+      data: { model, max_tokens: 10, messages: [{ role: 'user', content: 'hello' }] },
+    });
+    expect(blocked.status()).toBe(400);
+    expect((await blocked.json()).error.message).toContain('host-managed model');
     const admissions = stdout
       .split('\n')
       .filter((line) => line.startsWith('accepted '))
@@ -167,6 +173,79 @@ test('registered SDK worker receives only admitted file bytes on the public endp
     await api.delete('/api/api-keys/' + credential.id, { headers });
     await api.delete('/api/agents/' + model, { headers });
     await cleanupUser(outsider);
+    await api.dispose();
+  }
+});
+
+test('enforces the Messages output limit at a model used by a signed SDK worker @scenario:headless-sdk-files', async ({
+  playwright,
+  baseURL,
+}) => {
+  const api = await playwright.request.newContext({ baseURL });
+  const headers = { Authorization: 'Bearer ' + (await loginAdmin(api)) };
+  const created = await api.post('/api/agents', {
+    headers,
+    data: {
+      name: 'Capped worker ' + randomUUID(),
+      provider: 'Mock Provider A',
+      model: 'mock-model-a',
+      model_parameters: {},
+      tools: [],
+      sdk_runtime: { id: 'remote-builder-model', protocolVersion: 1 },
+    },
+  });
+  expect(created.status(), await created.text()).toBe(201);
+  const agent = (await created.json()).id;
+  const key = await api.post('/api/api-keys', {
+    headers,
+    data: { name: 'Capped registered worker' },
+  });
+  expect(key.status()).toBe(201);
+  const credential = await key.json();
+  const child = spawn(process.execPath, ['e2e/setup/headless-sdk-files.cjs'], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      SDK_RUNTIME_ID: 'remote-builder-model',
+      SDK_RUNTIME_AGENT_ID: agent,
+      SDK_RUNTIME_PORT: process.env.E2E_REMOTE_SDK_PORT ?? '8804',
+      SDK_RUNTIME_SECRET: 'e2e-remote-sdk-fixture-secret-not-a-production-key',
+    },
+  });
+  const done = once(child, 'exit');
+  let stdout = '';
+  child.stdout.on('data', (chunk) => (stdout += chunk.toString()));
+  child.stderr.on('data', (chunk) => (stdout += chunk.toString()));
+  try {
+    await expect.poll(() => stdout).toContain('worker ready');
+    const Anthropic = (await import('@anthropic-ai/sdk')).default;
+    const client = new Anthropic({
+      apiKey: credential.key,
+      baseURL: baseURL + '/api/agents',
+      maxRetries: 0,
+    });
+    const marker = 'Capped signed worker ' + randomUUID();
+    const answer = await client.messages.create({
+      model: agent,
+      max_tokens: 13,
+      messages: [{ role: 'user', content: marker }],
+    });
+    expect(answer.content.length).toBeGreaterThan(0);
+    expect(stdout).toContain('bound host model ');
+    const provider = await fetch(
+      'http://127.0.0.1:' + (process.env.E2E_LABEL_PORT ?? '8889') + '/__e2e/requests',
+    );
+    const rows = (await provider.json()).requests as Array<{ prompt: string; maxTokens: number }>;
+    expect(rows.filter((row) => row.prompt.includes(marker)).map((row) => row.maxTokens)).toEqual([
+      13,
+    ]);
+  } finally {
+    if (child.exitCode == null) {
+      child.kill('SIGTERM');
+      await done;
+    }
+    await api.delete('/api/api-keys/' + credential.id, { headers });
+    await api.delete('/api/agents/' + agent, { headers });
     await api.dispose();
   }
 });

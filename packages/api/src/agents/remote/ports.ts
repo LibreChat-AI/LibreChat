@@ -14,6 +14,7 @@ import type { createRemoteSdkFileTurn } from '../remoteSdk/attachments';
 import type { resolveToolRoleGrants } from '~/tools/rolePermissions';
 import type { TurnConversationRequest } from '~/conversations/save';
 import type { DiscoverConnectedAgentsParams } from '../discovery';
+import type { messagesTransport } from '../anthropic/transport';
 import type { ResponseTracker } from '../responses/handlers';
 import type { RemoteAgentFileServices } from './documents';
 import type { RemoteAgentGrantServices } from './grants';
@@ -140,6 +141,7 @@ export interface RemoteChatOutput extends Output<ChatCompletionResponse> {
 }
 
 export interface RemoteResponsesOutput extends Output<Response> {
+  messages?: ReturnType<typeof messagesTransport>;
   fail: (failure: ForegroundResponseFailure) => void;
   executionError: (error: unknown, config: AgentExecutionContext['appConfig']) => void;
   createRuntime: (

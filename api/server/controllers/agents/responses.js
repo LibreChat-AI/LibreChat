@@ -93,6 +93,9 @@ const {
   buildAggregatedResponse,
   buildResponsesUsage,
   createResponseAggregator,
+  messagesTransport,
+  supportsMessagesModel,
+  unsupportedMessagesTools,
   sendResponsesErrorResponse,
   createResponsesEventHandlers,
   createAggregatorEventHandlers,
@@ -184,6 +187,7 @@ function handleExecutionError({ error, res, appConfig }) {
 function createProtocolHttpOutput(req, res) {
   return {
     writer: res,
+    messages: messagesTransport(res),
     error: (...args) => sendResponsesErrorResponse(res, ...args),
     executionError: (error, appConfig) => handleExecutionError({ error, res, appConfig }),
     beginStream: () => setupStreamingResponse(res),
@@ -199,15 +203,6 @@ function createProtocolHttpOutput(req, res) {
       ),
     createRuntime: (deps) => createResponseExecutionRuntime(req, res, deps),
   };
-}
-
-/**
- * Convert Open Responses input items to internal messages
- * @param {import('@librechat/api').InputItem[]} input
- * @returns {Array} Internal messages
- */
-function convertToInternalMessages(input) {
-  return convertInputToMessages(input);
 }
 
 function extractResponseRequestContent(request, messageFragments) {
@@ -289,6 +284,7 @@ async function loadPreviousMessages(conversationId, userId, previousResponseId) 
 const executeResponse = async (envelope, { services, output, lifecycle }) => {
   const appConfig = services.appConfig;
   const requestStartTime = envelope.receivedAt;
+  const messagesClient = output.messages;
   const request = envelope.payload;
   const { principal } = envelope;
   // Request-backed tool adapters still observe the validated envelope payload;
@@ -308,8 +304,12 @@ const executeResponse = async (envelope, { services, output, lifecycle }) => {
     return output.error(400, blockResponse.message, 'invalid_request', blockResponse.error);
   }
 
-  const inputMessages = convertToInternalMessages(
-    typeof request.input === 'string' ? request.input : request.input,
+  const inputMessages = convertInputToMessages(
+    request.input,
+    2,
+    undefined,
+    messagesClient != null,
+    messagesClient?.controls.failedTools,
   );
   const messageFragments = [];
   const traversalErrors = [];
@@ -513,6 +513,13 @@ const executeResponse = async (envelope, { services, output, lifecycle }) => {
         runtime: agentRuntime,
         environment: { decision: codeEnvironmentDecision, conversation: admittedConversation },
       } = prepared;
+      if (messagesClient && !supportsMessagesModel(agent, appConfig?.endpoints?.agents)) {
+        return output.error(
+          400,
+          'Messages requires a host-managed model to enforce max_tokens.',
+          'invalid_request',
+        );
+      }
       services.publishAdmitted(agentRuntime, admittedConversation);
 
       const mcpRequestBody = createMCPRuntimeRequestBody({
@@ -956,6 +963,14 @@ const executeResponse = async (envelope, { services, output, lifecycle }) => {
        *  Built once every agent of the run is known, because the interception
        *  matches on tool name across the whole graph: a name a subagent owns
        *  collides exactly as a primary one does. */
+      if (messagesClient) {
+        const problem = unsupportedMessagesTools(
+          messagesClient.controls,
+          runAgents,
+          modelBoundAgents.reduce((n, agent) => n + (agent.toolDefinitions?.length ?? 0), 0),
+        );
+        if (problem) return output.error(400, problem, 'invalid_request');
+      }
       const clientTools = createClientToolHandoff({
         tools: request.tools,
         agentDefinitions: primaryConfig.toolDefinitions,
@@ -976,6 +991,8 @@ const executeResponse = async (envelope, { services, output, lifecycle }) => {
         history: previousMessages,
         store: request.store === true || responseRuntime.background,
         conversationId,
+        groupAssistantParts: messagesClient != null,
+        failedTools: messagesClient?.controls.failedTools,
         host: services.fileInputHost({
           signal: execution.signal,
           principal,
@@ -999,7 +1016,10 @@ const executeResponse = async (envelope, { services, output, lifecycle }) => {
           },
           {
             buildRunToolSet,
-            formatResponseMessages,
+            formatResponseMessages: messagesClient?.controls.orderedToolTurn
+              ? (payload, tools, reasoning) =>
+                  formatResponseMessages(payload, tools, reasoning, true)
+              : formatResponseMessages,
             stripActivityLabelParts,
             stripUnusableSummaryParts,
             injectSkillPrimes,
@@ -1177,6 +1197,7 @@ const executeResponse = async (envelope, { services, output, lifecycle }) => {
             handle: (event, data, metadata, graph) => {
               reasonState.capture(data?.output, metadata);
               responsesHandlers.on_chat_model_end.handle(event, data);
+              messagesClient?.recordFinish(data?.output);
               const usage = getModelEndUsage(data?.output);
               if (usage) {
                 const agentContext = graph?.getAgentContext?.(metadata);
@@ -1214,6 +1235,13 @@ const executeResponse = async (envelope, { services, output, lifecycle }) => {
             runId: responseId,
             execution,
             model: {
+              ...(messagesClient && {
+                messageLimits: {
+                  maxTokens: request.max_output_tokens,
+                  choice: messagesClient.controls.choice,
+                  temperature: request.temperature,
+                },
+              }),
               ...(sdkFileTurn && { sdkFiles: sdkFileTurn.session }),
               sdkModelHost: services.sdkModelHost,
               ...(await responseRuntime.graphOptions(runAgents)),
@@ -1264,7 +1292,8 @@ const executeResponse = async (envelope, { services, output, lifecycle }) => {
             onUsageRecorded: lifecycle?.onUsageRecorded,
             onUsageError: (error) =>
               logger.error('[Responses API] Error recording usage:', getSafeErrorMetadata(error)),
-            processRun: responseRuntime.processRun,
+            processRun:
+              messagesClient?.run(responseRuntime.processRun) ?? responseRuntime.processRun,
           },
           {
             createRun,
@@ -1279,6 +1308,7 @@ const executeResponse = async (envelope, { services, output, lifecycle }) => {
 
         const accountingSnapshot = snapshotAccounting();
         const finalResponse = prepareStreamResponse(usage, accountingSnapshot);
+        messagesClient?.settle(finalResponse);
         reasonState.append(finalResponse, handlerConfig);
         await turn.stage(
           {
@@ -1409,6 +1439,7 @@ const executeResponse = async (envelope, { services, output, lifecycle }) => {
             handle: (event, data, metadata, graph) => {
               reasonState.capture(data?.output, metadata);
               aggregatorHandlers.on_chat_model_end.handle(event, data);
+              messagesClient?.recordFinish(data?.output);
               const usage = getModelEndUsage(data?.output);
               if (usage) {
                 const agentContext = graph?.getAgentContext?.(metadata);
@@ -1441,6 +1472,13 @@ const executeResponse = async (envelope, { services, output, lifecycle }) => {
             runId: responseId,
             execution,
             model: {
+              ...(messagesClient && {
+                messageLimits: {
+                  maxTokens: request.max_output_tokens,
+                  choice: messagesClient.controls.choice,
+                  temperature: request.temperature,
+                },
+              }),
               ...(sdkFileTurn && { sdkFiles: sdkFileTurn.session }),
               sdkModelHost: services.sdkModelHost,
               ...(await responseRuntime.graphOptions(runAgents)),
@@ -1491,7 +1529,8 @@ const executeResponse = async (envelope, { services, output, lifecycle }) => {
             onUsageRecorded: lifecycle?.onUsageRecorded,
             onUsageError: (error) =>
               logger.error('[Responses API] Error recording usage:', getSafeErrorMetadata(error)),
-            processRun: responseRuntime.processRun,
+            processRun:
+              messagesClient?.run(responseRuntime.processRun) ?? responseRuntime.processRun,
           },
           {
             createRun,
@@ -1520,6 +1559,7 @@ const executeResponse = async (envelope, { services, output, lifecycle }) => {
           buildResponsesUsage(collectedUsage),
           snapshotAccounting(),
         );
+        messagesClient?.settle(response);
         reasonState.append(response);
         await turn.stage(
           {

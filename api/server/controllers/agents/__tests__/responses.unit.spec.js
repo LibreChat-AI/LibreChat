@@ -217,6 +217,7 @@ jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 jest.mock('@librechat/api', () => ({
   createRemoteSdkFileTurn: (...args) =>
     jest.requireActual('@librechat/api').createRemoteSdkFileTurn(...args),
+  messagesTransport: (...args) => jest.requireActual('@librechat/api').messagesTransport(...args),
   createRemoteSubagentCodeRouting: (...args) =>
     jest.requireActual('@librechat/api').createRemoteSubagentCodeRouting(...args),
   createRemoteSubagentHooks: (params) =>

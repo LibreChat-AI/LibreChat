@@ -145,13 +145,13 @@ async function maybeStartMemoryMongo() {
     return;
   }
 
-  const { MongoMemoryServer } = require('mongodb-memory-server');
-  mongoServer = await MongoMemoryServer.create({
-    instance: {
-      dbName,
-      ip: '127.0.0.1',
-    },
-  });
+  const { MongoMemoryServer, MongoMemoryReplSet } = require('mongodb-memory-server');
+  mongoServer =
+    process.env.E2E_ACCEPTANCE_BACKGROUND === 'true'
+      ? await MongoMemoryReplSet.create({
+          replSet: { count: 1, ip: '127.0.0.1', storageEngine: 'wiredTiger' },
+        })
+      : await MongoMemoryServer.create({ instance: { dbName, ip: '127.0.0.1' } });
   process.env.MONGO_URI = withDbName(mongoServer.getUri(), dbName);
   writeRuntimeEnv();
   console.log(`[e2e] Started memory MongoDB at ${process.env.MONGO_URI}`);

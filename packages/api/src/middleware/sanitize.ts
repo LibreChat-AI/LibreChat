@@ -15,10 +15,14 @@ export interface MongoSanitizer {
  */
 const ADMIN_CONFIG_PATH = /^\/api\/admin\/config(?:\/|$)/i;
 
-type WithheldParameters = { tool: Record<string, unknown>; parameters: object };
+type WithheldParameters = {
+  tool: Record<string, unknown>;
+  field: 'parameters' | 'input_schema';
+  parameters: object;
+};
 const responseParameters = new WeakMap<Request, WithheldParameters[]>();
 
-/** Only the authenticated Responses route can restore parameter schemas as inert model input. */
+/** The authenticated agent routes restore caller schemas as inert model input. */
 export function takeResponseToolParameters(req: Request): WithheldParameters[] {
   const schemas = responseParameters.get(req);
   responseParameters.delete(req);
@@ -26,30 +30,31 @@ export function takeResponseToolParameters(req: Request): WithheldParameters[] {
 }
 
 /**
- * App-level request sanitizer. The authenticated Responses handler owns function schemas,
- * and admin config bodies keep their keys. Their `$`-prefixed and prototype keys are rejected after auth
- * by {@link rejectUnsafeConfigKeys} instead, so an unauthenticated caller still gets a 401.
+ * App-level request sanitizer. The authenticated agent routes validate caller schemas.
+ * Admin config bodies keep their keys for {@link rejectUnsafeConfigKeys} after authentication.
  */
 export function createRequestSanitizer(mongoSanitize: MongoSanitizer): RequestHandler {
   const strict = mongoSanitize();
   return function sanitizeRequest(req: Request, res: Response, next: NextFunction): void {
     if (
       req.method === 'POST' &&
-      /^\/api\/agents\/v1\/responses\/?$/i.test(req.path) &&
+      /^\/api\/agents\/v1\/(?:responses|messages)\/?$/i.test(req.path) &&
       req.is('application/json') &&
       Array.isArray(req.body?.tools)
     ) {
+      const field = /\/messages\/?$/i.test(req.path) ? 'input_schema' : 'parameters';
       const schemas: WithheldParameters[] = [];
       for (const tool of req.body.tools) {
         if (
-          tool?.type !== 'function' ||
-          tool.parameters == null ||
-          typeof tool.parameters !== 'object' ||
-          Array.isArray(tool.parameters)
+          (field === 'parameters' && tool?.type !== 'function') ||
+          (field === 'input_schema' && tool?.type != null) ||
+          tool?.[field] == null ||
+          typeof tool[field] !== 'object' ||
+          Array.isArray(tool[field])
         )
           continue;
-        schemas.push({ tool, parameters: tool.parameters });
-        delete tool.parameters;
+        schemas.push({ tool, field, parameters: tool[field] });
+        delete tool[field];
       }
       if (schemas.length > 0) responseParameters.set(req, schemas);
     }

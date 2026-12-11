@@ -44,6 +44,7 @@ export function formatResponseMessages(
   payload: InternalMessage[],
   tools: Set<string>,
   preserveReasoningContent = false,
+  orderedAnthropicToolTurn = false,
 ): ReturnType<typeof formatAgentMessages> {
   const aliases = new Map<string, { name: string; itemId?: string }>();
   let prefix: string | undefined;
@@ -72,7 +73,12 @@ export function formatResponseMessages(
     }
     return content ? { ...message, content } : message;
   });
-  const options = preserveReasoningContent ? { preserveReasoningContent: true } : undefined;
+  const reasoningOptions = preserveReasoningContent
+    ? { preserveReasoningContent: true }
+    : undefined;
+  const options = orderedAnthropicToolTurn
+    ? { provider: 'anthropic' as const, preserveToolTurnOrder: true, ...reasoningOptions }
+    : reasoningOptions;
   if (aliases.size === 0) return formatAgentMessages(rounds, {}, tools, undefined, options);
   const formatted = formatAgentMessages(
     history,
@@ -83,6 +89,14 @@ export function formatResponseMessages(
   );
   for (const message of formatted.messages) {
     if ('tool_calls' in message) {
+      if (orderedAnthropicToolTurn && Array.isArray(message.content)) {
+        for (const block of message.content) {
+          if (block.type === 'tool_use' && typeof block.name === 'string') {
+            const alias = aliases.get(block.name);
+            if (alias) block.name = alias.name;
+          }
+        }
+      }
       const items: Array<[string, string]> = [];
       for (const call of message.tool_calls ?? []) {
         const alias = aliases.get(call.name);

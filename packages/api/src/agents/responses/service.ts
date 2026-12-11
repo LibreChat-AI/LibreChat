@@ -437,6 +437,8 @@ export function convertInputToMessages(
   input: string | InputItem[],
   version: 1 | 2 = 2,
   files?: ReadonlyMap<object, DocumentBlock>,
+  groupAssistantParts = false,
+  failedTools?: ReadonlySet<string>,
 ): InternalMessage[] {
   // Simple string input becomes a user message
   if (typeof input === 'string') {
@@ -444,7 +446,7 @@ export function convertInputToMessages(
   }
 
   const messages: InternalMessage[] = [];
-  const outputsByCallId = collectFunctionCallOutputs(input, files);
+  const outputsByCallId = collectFunctionCallOutputs(input, files, failedTools);
   /**
    * The assistant message collecting the current run of consecutive
    * `function_call` items. A parallel batch arrives as several calls in a row
@@ -459,7 +461,9 @@ export function convertInputToMessages(
       continue;
     }
 
-    if (item.type !== 'function_call') {
+    const sameAssistantTurn =
+      groupAssistantParts && isInputMessage(item) && item.role === 'assistant';
+    if (item.type !== 'function_call' && !sameAssistantTurn) {
       pendingToolCallMessage = null;
     }
 
@@ -490,7 +494,20 @@ export function convertInputToMessages(
         role = 'user';
       }
 
-      messages.push({ role, content });
+      if (sameAssistantTurn) {
+        // Anthropic text and tools may interleave within one assistant turn. Tool results
+        // follow the entire turn, including text appearing after the first tool_use.
+        const parts =
+          typeof content === 'string' ? [{ type: 'text' as const, text: content }] : content;
+        if (pendingToolCallMessage && Array.isArray(pendingToolCallMessage.content)) {
+          pendingToolCallMessage.content.push(...parts);
+        } else {
+          pendingToolCallMessage = { role, content: parts };
+          messages.push(pendingToolCallMessage);
+        }
+      } else {
+        messages.push({ role, content });
+      }
     }
 
     /**
@@ -626,13 +643,23 @@ export function extractResponseInputFileContent(
 function collectFunctionCallOutputs(
   input: InputItem[],
   files?: ReadonlyMap<object, DocumentBlock>,
+  failedTools?: ReadonlySet<string>,
 ): Map<string, InternalToolCallPart['tool_call']['output']> {
   const outputs = new Map<string, InternalToolCallPart['tool_call']['output']>();
+  const setResult = (id: string, content: InternalToolCallPart['tool_call']['output']) => {
+    if (!failedTools?.has(id)) {
+      outputs.set(id, content);
+      return;
+    }
+    // The provider SDK recognizes a complete native tool-result block and carries its error bit.
+    const result = { type: 'tool_result', tool_use_id: id, is_error: true, content };
+    outputs.set(id, [result]);
+  };
   for (const item of input) {
     if (item.type === 'function_call_output') {
       const fcoItem = item as FunctionCallOutputItemParam;
       if (typeof fcoItem.output === 'string') {
-        outputs.set(fcoItem.call_id, fcoItem.output);
+        setResult(fcoItem.call_id, fcoItem.output);
         continue;
       }
       // LangChain preserves a native Responses tool output only when every part uses the
@@ -641,7 +668,7 @@ function collectFunctionCallOutputs(
       const content = nativeFiles
         ? fcoItem.output.map((part) => files?.get(part) ?? part)
         : convertContentParts(fcoItem.output, files);
-      outputs.set(fcoItem.call_id, content);
+      setResult(fcoItem.call_id, content);
     }
   }
   return outputs;
@@ -707,7 +734,7 @@ export function createResponseContext(
  */
 export function setupStreamingResponse(res: ServerResponse): void {
   res.setHeader('Content-Type', 'text/event-stream');
-  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
   res.setHeader('Connection', 'keep-alive');
   res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders();

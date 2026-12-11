@@ -42,6 +42,8 @@ function cipher() {
 function filePositions(
   input: string | InputItem[],
   digests: ReadonlyMap<object, string>,
+  groupAssistantParts = false,
+  failedTools?: ReadonlySet<string>,
 ): Position[][] | undefined {
   if (!Array.isArray(input)) return;
   const markers = new Map<object, DocumentBlock>();
@@ -59,32 +61,34 @@ function filePositions(
     }
   }
   if (!markers.size) return;
-  return convertInputToMessages(input, 2, markers).map((message) => {
-    const positions: Position[] = [];
-    const remember = (block: object, part: number, output?: number) => {
-      const submitted = sources.get(block);
-      if (!submitted) return;
-      const { file_id, file_data, file_url, filename, detail } = submitted;
-      const file: InputFileContent = {
-        type: 'input_file',
-        file_id,
-        file_data,
-        file_url,
-        filename,
-        detail,
+  return convertInputToMessages(input, 2, markers, groupAssistantParts, failedTools).map(
+    (message) => {
+      const positions: Position[] = [];
+      const remember = (block: object, part: number, output?: number) => {
+        const submitted = sources.get(block);
+        if (!submitted) return;
+        const { file_id, file_data, file_url, filename, detail } = submitted;
+        const file: InputFileContent = {
+          type: 'input_file',
+          file_id,
+          file_data,
+          file_url,
+          filename,
+          detail,
+        };
+        const digest = digests.get(submitted);
+        if (file_url && !digest) throw new FileInputError('Remote document verification failed.');
+        positions.push({ part, output, file, digest });
       };
-      const digest = digests.get(submitted);
-      if (file_url && !digest) throw new FileInputError('Remote document verification failed.');
-      positions.push({ part, output, file, digest });
-    };
-    if (Array.isArray(message.content))
-      message.content.forEach((block, part) => {
-        remember(block, part);
-        if ('tool_call' in block && Array.isArray(block.tool_call.output))
-          block.tool_call.output.forEach((out, index) => remember(out, part, index));
-      });
-    return positions;
-  });
+      if (Array.isArray(message.content))
+        message.content.forEach((block, part) => {
+          remember(block, part);
+          if ('tool_call' in block && Array.isArray(block.tool_call.output))
+            block.tool_call.output.forEach((out, index) => remember(out, part, index));
+        });
+      return positions;
+    },
+  );
 }
 
 function readPositions(row: Row, owner: Principal, conversationId: string): Position[] {
@@ -191,6 +195,8 @@ export async function prepareStoredResponseFileTurn<T extends Row, H extends Row
   store: boolean;
   conversationId: string;
   host: FileInputHost;
+  groupAssistantParts?: boolean;
+  failedTools?: ReadonlySet<string>;
 }): Promise<{
   submitted: InternalMessage[];
   previousMessages: Omit<H, 'responseFileReplay'>[];
@@ -214,12 +220,21 @@ export async function prepareStoredResponseFileTurn<T extends Row, H extends Row
     documentDigests: digests,
   });
   const current = resolved
-    ? convertInputToMessages(input, 2, resolved).map((m, i) => ({
+    ? convertInputToMessages(
+        input,
+        2,
+        resolved,
+        params.groupAssistantParts,
+        params.failedTools,
+      ).map((m, i) => ({
         ...submitted[i],
         content: m.content,
       }))
     : submitted;
-  const positions = params.store && resolved ? filePositions(input, digests) : undefined;
+  const positions =
+    params.store && resolved
+      ? filePositions(input, digests, params.groupAssistantParts, params.failedTools)
+      : undefined;
   const codec = positions?.some((parts) => parts.length) ? cipher() : undefined;
   return {
     submitted: current,

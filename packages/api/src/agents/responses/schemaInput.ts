@@ -77,7 +77,7 @@ export const restoreResponseToolSchemas: RequestHandler = (req, res, next) => {
       (req as ServerRequest).config?.endpoints?.[EModelEndpoint.agents]
         ?.responsesToolSchemaLimits ?? defaults;
     const budget = { remaining: limits.maxValues, maxDepth: limits.maxDepth };
-    for (const { tool, parameters } of schemas) {
+    for (const { tool, field, parameters } of schemas) {
       if (!safeSchema(parameters, budget, 0, 'schema')) {
         sendResponsesErrorResponse(
           res,
@@ -88,7 +88,7 @@ export const restoreResponseToolSchemas: RequestHandler = (req, res, next) => {
         );
         return;
       }
-      tool.parameters = parameters;
+      tool[field] = parameters;
     }
   }
   next();

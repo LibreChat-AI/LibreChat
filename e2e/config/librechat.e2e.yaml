@@ -203,10 +203,17 @@ endpoints:
             audience: null
             scopes: []
     sdkHostFiles: {}
+    sdkHostModels: {}
     sdkRuntimes:
       remote-example:
         remote:
           hostFiles: true
+          url: ws://127.0.0.1:8804/sdk
+          secret: e2e-remote-sdk-fixture-secret-not-a-production-key
+        roles: [ADMIN, USER]
+      remote-builder-model:
+        remote:
+          hostModel: true
           url: ws://127.0.0.1:8804/sdk
           secret: e2e-remote-sdk-fixture-secret-not-a-production-key
         roles: [ADMIN, USER]
