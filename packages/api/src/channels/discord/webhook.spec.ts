@@ -64,6 +64,23 @@ describe.each(['standalone', 'replica set'])('Discord private webhook limits on 
       allowed_mentions: { parse: [] },
     });
   });
+  it('enforces the same route cooldown for equivalent HTTP method casing', async () => {
+    const pacer = createDiscordPacer({
+      mongo: createDiscordPaceStore(db),
+      redis: null,
+      policy: async () => ({ pacer: discordChannelConfigSchema.shape.pacer.parse({}) }),
+      fetch: request,
+      health: async () => {},
+    });
+    const url = 'https://discord.com/api/v10/webhooks/83/casing';
+    request
+      .mockResolvedValueOnce(Response.json({ retry_after: 5 }, { status: 429 }))
+      .mockResolvedValue(new Response(null, { status: 204 }));
+    expect((await pacer(url, { method: 'POST' })).status).toBe(429);
+    expect((await pacer(url, { method: 'post' })).status).toBe(429);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps learned route buckets independent for two bot credentials', async () => {
     const pacer = createDiscordPacer({
       mongo: createDiscordPaceStore(db),
