@@ -552,8 +552,18 @@ export function createSkillRevisionMethods(
     const approver = row.approvedBy;
     const other = approver != null && row.userId?.toString() !== approver.toString();
     try {
+      /** Matched on the claim, approver and editor as read, so an erasure, release or new claim
+       *  in between leaves the row for the next recovery instead of committing stale identities. */
       const result = await model().updateOne(
-        { _id: row._id, skillId, status: row.status, fromVersion: row.fromVersion },
+        {
+          _id: row._id,
+          skillId,
+          status: row.status,
+          fromVersion: row.fromVersion,
+          claimedAt: row.claimedAt ?? null,
+          approvedBy: row.approvedBy ?? null,
+          userId: row.userId ?? null,
+        },
         {
           $set: {
             status: 'committed',
