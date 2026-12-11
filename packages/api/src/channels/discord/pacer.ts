@@ -102,8 +102,9 @@ async function change(
   let row = initial === undefined ? await store.read(key) : initial;
   for (;;) {
     const next = alter(row ?? { version: '' });
-    if (!next) return false;
-    if (await store.write(key, row?.version, { ...next, version: randomUUID() }, ttl)) return true;
+    if (!next) return null;
+    const saved = { ...next, version: randomUUID() };
+    if (await store.write(key, row?.version, saved, ttl)) return saved;
     row = await store.read(key);
   }
 }
@@ -190,6 +191,7 @@ export function createDiscordPacer(deps: {
       const shared = (id: string) => 'shared/' + digest(JSON.stringify([id, scope.major]));
       const permit = randomUUID();
       let before: DiscordPaceState | undefined;
+      let snapshot: DiscordPaceState;
       let observedAt = 0;
       let alias: string;
       let mappingSnapshot: DiscordPaceState | null;
@@ -269,6 +271,7 @@ export function createDiscordPacer(deps: {
         };
         if (await deps.mongo.write(lease, guard?.version, next, retention)) {
           before = guard;
+          snapshot = next;
           mappingSnapshot = known ?? null;
           break;
         }
@@ -334,11 +337,17 @@ export function createDiscordPacer(deps: {
           const persist = report || status === 401 || Boolean(before?.failures || before?.openings);
           const accepted =
             persist &&
-            (await change(deps.mongo, lease, (row) =>
-              row.permit !== permit
-                ? null
-                : { ...row, ...update, ...(report && { healthPending: true }) },
+            (await change(
+              deps.mongo,
+              lease,
+              (row) =>
+                row.permit !== permit
+                  ? null
+                  : { ...row, ...update, ...(report && { healthPending: true }) },
+              retention,
+              snapshot,
             ));
+          if (accepted) snapshot = accepted;
           if (accepted && report && scope.auth)
             health = { token: scope.auth.slice(4), invalid: opens };
         }
@@ -405,17 +414,22 @@ export function createDiscordPacer(deps: {
             deps.warn?.('discord_pacer_health_unavailable');
           }
         }
-        await change(deps.mongo, lease, (row) =>
-          row.permit !== permit
-            ? null
-            : {
-                ...row,
-                ...update,
-                permit: undefined,
-                leasedUntil: 0,
-                healthPending: reported ? undefined : row.healthPending,
-                ...(reported && { healthKnown: true, healthTarget: target }),
-              },
+        await change(
+          deps.mongo,
+          lease,
+          (row) =>
+            row.permit !== permit
+              ? null
+              : {
+                  ...row,
+                  ...update,
+                  permit: undefined,
+                  leasedUntil: 0,
+                  healthPending: reported ? undefined : row.healthPending,
+                  ...(reported && { healthKnown: true, healthTarget: target }),
+                },
+          retention,
+          snapshot,
         );
         completed = true;
         if (status === 401 || status === 403 || (limited && raw !== 'shared')) {
