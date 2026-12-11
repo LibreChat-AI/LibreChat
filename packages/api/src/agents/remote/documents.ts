@@ -10,9 +10,11 @@ import type { Providers } from '@librechat/agents';
 import type { DocumentInputFile, DocumentRecipient } from '~/files/encode/document';
 import type { DocumentBlock, ServerRequest, StrategyFunctions } from '~/types';
 import type { InternalMessage } from '../responses/service';
+import type { OpenStoredFile } from '~/files/encode/utils';
 import type { InputItem } from '../responses/types';
 import {
   encodeAndFormatDocuments,
+  encodeDocumentsWithStore,
   dedupeDocumentNames,
   DocumentValidationError,
   supportsDocumentInput,
@@ -21,27 +23,45 @@ import {
   FileInputError,
   MAX_REMOTE_DOCUMENT_BYTES,
   parseRemoteDocumentUrl,
-  readRemoteDocument,
+  readConfiguredRemoteDocument,
 } from './documentUrl';
+import {
+  readStoredFile,
+  AttachmentSizeError,
+  isAttachmentObjectNotFoundError,
+} from '~/files/encode/utils';
 import {
   assertInspectableFileInput,
   assertModelBoundContent,
 } from '~/middleware/modelBoundContent';
-import { AttachmentSizeError, isAttachmentObjectNotFoundError } from '~/files/encode/utils';
 import { filterFilesByEndpointRuntimeConfig } from '~/files/filter';
 import { convertInputToMessages } from '../responses/service';
 import { assertAgentAttachmentLimits } from '../attachments';
 import { configuredRequestBudget } from '~/utils/timeouts';
 import { collectReachableAgents } from '../traversal';
-export interface FileInputHost {
-  req: ServerRequest;
+export type FileInputHost = (
+  | {
+      req: ServerRequest;
+      runtime?: undefined;
+      getStrategyFunctions: (source: string) => StrategyFunctions;
+    }
+  | {
+      runtime: { appConfig?: ServerRequest['config'] };
+      req?: undefined;
+      openFile: OpenStoredFile;
+      getStrategyFunctions?: undefined;
+    }
+) & {
   signal?: AbortSignal;
   documentDigests?: Map<object, string>;
   principal: { userId: string; tenantId?: string | null };
   primaryConfig: DocumentRecipient;
   recipients: DocumentRecipient[];
   getFiles: FileMethods['getFiles'];
-  getStrategyFunctions: (source: string) => StrategyFunctions;
+};
+
+export function getFileInputConfig(host?: FileInputHost): ServerRequest['config'] | undefined {
+  return host?.runtime ? host.runtime.appConfig : host?.req?.config;
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -83,6 +103,7 @@ export async function resolveRemoteInputFiles(
   host?: FileInputHost,
 ): Promise<ReadonlyMap<object, DocumentBlock> | undefined> {
   if (!Array.isArray(input)) return;
+  const appConfig = getFileInputConfig(host);
   const inline = new Map<DocumentInputFile, string>();
   const parts = new Map<object, DocumentInputFile | string>();
   const ids = new Set<string>();
@@ -121,7 +142,7 @@ export async function resolveRemoteInputFiles(
         }
         const url = parseRemoteDocumentUrl(
           fields.file_url,
-          host?.req.config?.fileConfig?.remoteDocumentOrigins,
+          appConfig?.fileConfig?.remoteDocumentOrigins,
         );
         if (
           fields.filename !== undefined &&
@@ -159,7 +180,7 @@ export async function resolveRemoteInputFiles(
   if (!parts.size) return;
 
   if (!host) throw new FileInputError('This execution host does not support file inputs.');
-  const { req, principal, primaryConfig } = host;
+  const { principal, primaryConfig } = host;
   const recipients = collectReachableAgents(host.recipients).filter(
     (agent) => agent === primaryConfig || agent.provider != null,
   );
@@ -181,7 +202,11 @@ export async function resolveRemoteInputFiles(
       bytes: typeof value === 'string' ? 0 : value.bytes,
     }));
     for (const policy of policies)
-      assertAgentAttachmentLimits({ attachments: knownSizes, req, ...policy });
+      assertAgentAttachmentLimits({
+        attachments: knownSizes,
+        fileConfig: appConfig?.fileConfig,
+        ...policy,
+      });
   }
   const stored = ids.size
     ? await host.getFiles({
@@ -208,8 +233,8 @@ export async function resolveRemoteInputFiles(
     throw new FileInputError('Document inputs exceed the configured size limit.', 413);
   }
   if (urls.size) {
-    assertInspectableFileInput(req.config?.filters, input);
-    const config = mergeFileConfig(req.config?.fileConfig);
+    assertInspectableFileInput(appConfig?.filters, input);
+    const config = mergeFileConfig(appConfig?.fileConfig);
     let totalLimit = MAX_REMOTE_DOCUMENT_BYTES;
     let fileLimit = Math.min(MAX_REMOTE_DOCUMENT_BYTES, config.serverFileSizeLimit ?? Infinity);
     for (const policy of policies) {
@@ -218,19 +243,19 @@ export async function resolveRemoteInputFiles(
       totalLimit = Math.min(totalLimit, limits.totalSizeLimit ?? Infinity);
     }
     let remaining = totalLimit - admittedBytes;
-    const transferSignal = configuredRequestBudget(req.config, 'fileFetchMs', host.signal).signal;
-    const downloads = new Map<string, Awaited<ReturnType<typeof readRemoteDocument>>>();
+    const transferSignal = configuredRequestBudget(appConfig, 'fileFetchMs', host.signal).signal;
+    const downloads = new Map<string, Awaited<ReturnType<typeof readConfiguredRemoteDocument>>>();
     for (const [file, url] of urls) {
       const received =
         downloads.get(url.href) ??
-        (await readRemoteDocument(
+        (await readConfiguredRemoteDocument(
           url,
-          req,
+          appConfig,
           Math.min(fileLimit, remaining),
           (type) =>
             policies.every(
               (policy) =>
-                filterFilesByEndpointRuntimeConfig(req.config, {
+                filterFilesByEndpointRuntimeConfig(appConfig, {
                   files: [{ ...file, type }],
                   ...policy,
                 }).length === 1,
@@ -258,13 +283,18 @@ export async function resolveRemoteInputFiles(
       }
     }
   }
-  assertModelBoundContent({ filters: req.config?.filters, files });
+  assertModelBoundContent({ filters: appConfig?.filters, files });
   // Count each occurrence in the submitted messages, including the same stored file used twice.
   const occurrences = files.map(({ bytes, type }) => ({ bytes, type }));
   for (const { endpoint, endpointType } of policies) {
-    assertAgentAttachmentLimits({ attachments: occurrences, req, endpoint, endpointType });
+    assertAgentAttachmentLimits({
+      attachments: occurrences,
+      fileConfig: appConfig?.fileConfig,
+      endpoint,
+      endpointType,
+    });
     if (
-      filterFilesByEndpointRuntimeConfig(req.config, { files, endpoint, endpointType }).length !==
+      filterFilesByEndpointRuntimeConfig(appConfig, { files, endpoint, endpointType }).length !==
       files.length
     ) {
       throw new FileInputError(
@@ -277,20 +307,20 @@ export async function resolveRemoteInputFiles(
   const uniqueFiles = [...new Set(files)];
   let result;
   try {
-    result = await encodeAndFormatDocuments(
-      req,
-      uniqueFiles,
-      {
-        provider: provider as Providers,
-        endpoint: endpoint ?? undefined,
-        model: model_parameters?.model ?? primaryConfig.model ?? undefined,
-        useResponsesApi: model_parameters?.useResponsesApi === true,
-        recipients,
-        inlineContent: inline,
-        requireAll: true,
-      },
-      host.getStrategyFunctions,
-    );
+    const encoding = {
+      provider: provider as Providers,
+      endpoint: endpoint ?? undefined,
+      model: model_parameters?.model ?? primaryConfig.model ?? undefined,
+      useResponsesApi: model_parameters?.useResponsesApi === true,
+      recipients,
+      inlineContent: inline,
+      requireAll: true,
+    };
+    result = host.runtime
+      ? await encodeDocumentsWithStore(appConfig, uniqueFiles, encoding, (file, budget, limit) =>
+          readStoredFile(file, host.openFile, budget, limit),
+        )
+      : await encodeAndFormatDocuments(host.req, uniqueFiles, encoding, host.getStrategyFunctions);
   } catch (error) {
     if (isAttachmentObjectNotFoundError(error)) throw new FileInputError('File not found.', 404);
     if (error instanceof DocumentValidationError) {
@@ -338,4 +368,34 @@ export async function prepareRemoteResponseFileMessages(
     ...submitted[index],
     content: message.content,
   }));
+}
+
+type AdmittedFileInput = Pick<
+  FileInputHost,
+  'principal' | 'getFiles' | 'signal' | 'primaryConfig' | 'recipients'
+>;
+
+export interface RemoteAgentFileServices {
+  fileInputHost: (admitted: AdmittedFileInput) => FileInputHost;
+  chatInputFiles: (
+    input: unknown,
+    admitted: AdmittedFileInput,
+  ) => ReturnType<typeof resolveRemoteInputFiles>;
+}
+
+/** Bind storage once. Both protocol adapters recheck ownership and recipient policy for every input. */
+export function createRemoteAgentFileServices(
+  appConfig: ServerRequest['config'],
+  openFile: OpenStoredFile,
+): RemoteAgentFileServices {
+  const host = (input: AdmittedFileInput): FileInputHost => ({
+    ...input,
+    runtime: { appConfig },
+    openFile,
+  });
+  return {
+    fileInputHost: host,
+    chatInputFiles: (input: unknown, admitted: AdmittedFileInput) =>
+      resolveRemoteInputFiles('chat', input, host(admitted)),
+  };
 }

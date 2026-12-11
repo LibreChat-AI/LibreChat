@@ -6,7 +6,7 @@ import {
 } from 'librechat-data-provider';
 import type { AgentKeyMCPIdentity, RunGrantResourceBinding } from 'librechat-data-provider';
 import type { RunGrantStorage, AppConfig, IUser } from '@librechat/data-schemas';
-import type { SubjectAdapter, SubjectInput } from '~/agents/authority/subject';
+import type { Resolved, SubjectAdapter, SubjectInput } from '~/agents/authority/subject';
 import type { RunGrantExecutionFactory } from '~/agents/authority/execution';
 import type { RunGrantHandlers } from '~/agents/authority/handlers';
 import type { RunGrantService } from '~/agents/authority/service';
@@ -19,6 +19,7 @@ import { createRunGrantExecution } from '~/agents/authority/execution';
 import { createRunGrantHandlers } from '~/agents/authority/handlers';
 import { createRunGrantService } from '~/agents/authority/service';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
+import { actingPrincipal } from '~/agents/authority/principal';
 import { getAppConfigOptionsFromUser } from '~/app/service';
 import { getSourceKey } from '~/agents/authority/context';
 import { getMCPRequestContext } from '~/mcp/request';
@@ -80,7 +81,17 @@ type Key = SubjectAdapter<AgentKeyMCPIdentity, KeyInput>;
 const names = ({ req, executionContext }: KeyInput): boolean =>
   getSourceKey(executionContext) != null && req.user != null;
 
+/** Trusted inputs for a personal key run. Each execution owns its MCP connection context. */
+export interface RemoteKeyGrantInput {
+  user: KeyInput['req']['user'];
+  authenticatedKeyId?: string;
+  executionContext: KeyInput['executionContext'];
+  context: NonNullable<SubjectInput['context']>;
+  signal?: AbortSignal;
+}
+
 export interface AgentKeyMCPGrantHost extends Pick<Key, 'resolve'> {
+  prepareContext: (input: RemoteKeyGrantInput) => Promise<void>;
   service: RunGrantService<AgentKeyMCPIdentity>;
   handlers: RunGrantHandlers;
   execution: RunGrantExecutionFactory<AgentKeyMCPIdentity>;
@@ -241,42 +252,64 @@ export function createAgentKeyMCPGrantHost(deps: {
     },
   });
 
+  const resolve = async (
+    { user, authenticatedKeyId, executionContext }: Omit<RemoteKeyGrantInput, 'context'>,
+    getContext: () => SubjectInput['context'],
+  ): Promise<Resolved<AgentKeyMCPIdentity> | undefined> => {
+    const keyId = getSourceKey(executionContext);
+    const agentId = executionContext?.agentId;
+    if (authenticatedKeyId && keyId && authenticatedKeyId !== keyId)
+      throw new RunGrantPolicyError('binding_mismatch', '');
+    if (keyId == null || !user) return;
+    // Resolved again, fail-closed, and not read from the request: a config that fell back to
+    // the deployment's base during an override outage must not read as "unrestricted".
+    if ((await integrationsFor(user)).mode !== 'delegated') return;
+    // A background worker rebuilds the request from its admitted record, which names the key
+    // but not what kind it is. One issued to an integration holds no grants, here as on the
+    // request that started the run. A key that is gone is refused below with any other.
+    if (authenticatedKeyId == null && (await deps.getKey(keyId, user.id))?.binding != null) return;
+    const context = getContext();
+    // An agent the run cannot name, a request with nowhere to hold the check, or a key the
+    // store no longer finds, is not a reason to run unrestricted.
+    if (!agentId || !context) throw new RunGrantPolicyError('binding_mismatch', '');
+    return {
+      identity: {
+        keyId,
+        ownerId: user.id,
+        tenantId: user.tenantId ?? null,
+        agentId,
+        invocationMode: 'delegated',
+      },
+      context,
+      stage: 'invoke',
+      // Under `delegated` a key's run is under the key or does not start.
+      require: 'run',
+      agentId,
+    };
+  };
+  const prepareContext = async (
+    input: Omit<RemoteKeyGrantInput, 'context'>,
+    getContext: () => SubjectInput['context'],
+  ) => {
+    input.signal?.throwIfAborted();
+    const binding = await resolve(input, getContext);
+    if (!binding) return;
+    const placed = await execution.attach(binding.context, binding.identity, binding.stage, false, {
+      principal: actingPrincipal(input.user),
+    });
+    if (!placed) throw new RunGrantPolicyError('binding_mismatch', '', binding.agentId);
+    input.signal?.throwIfAborted();
+  };
   const host: AgentKeyMCPGrantHost = {
     service,
     handlers,
     execution,
-    async resolve({ req, res, executionContext }) {
-      const keyId = getSourceKey(executionContext);
-      const agentId = executionContext?.agentId;
-      const user = req.user;
-      if (keyId == null || !user) return;
-      // Resolved again, fail-closed, and not read from the request: a config that fell back to
-      // the deployment's base during an override outage must not read as "unrestricted".
-      if ((await integrationsFor(user)).mode !== 'delegated') return;
-      // A background worker rebuilds the request from its admitted record, which names the key
-      // but not what kind it is. One issued to an integration holds no grants, here as on the
-      // request that started the run. A key that is gone is refused below with any other.
-      if (req.apiKeyId == null && (await deps.getKey(keyId, user.id))?.binding != null) return;
-      const context = getMCPRequestContext(req, res);
-      // An agent the run cannot name, a request with nowhere to hold the check, or a key the
-      // store no longer finds, is not a reason to run unrestricted.
-      if (!agentId || !context) throw new RunGrantPolicyError('binding_mismatch', '');
-      return {
-        identity: {
-          keyId,
-          ownerId: user.id,
-          tenantId: user.tenantId ?? null,
-          agentId,
-          invocationMode: 'delegated',
-        },
-        context,
-        stage: 'invoke',
-        // Under `delegated` a key's run is under the key or does not start.
-        require: 'run',
-        agentId,
-      };
-    },
+    resolve: ({ req, res, executionContext }) =>
+      resolve({ user: req.user, authenticatedKeyId: req.apiKeyId, executionContext }, () =>
+        getMCPRequestContext(req, res),
+      ),
     prepare: (input) => placeRun([{ ...keySubject(() => host), claims: names }], input),
+    prepareContext: (input) => prepareContext(input, () => input.context),
   };
   return host;
 }

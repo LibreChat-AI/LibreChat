@@ -39,7 +39,7 @@ import {
   getFileStream,
   AttachmentSizeError,
   skipMissingAttachment,
-  getConfiguredFileSizeLimit,
+  getConfiguredFileSizeLimitForConfig,
 } from './utils';
 import { configuredRequestBudget } from '~/utils/timeouts';
 import { someReachableAgent } from '~/agents/traversal';
@@ -405,7 +405,7 @@ const getCheckKey = ({ provider, model, fileSizeLimit }: DocumentCheck): string 
  * the file.
  */
 function getReaderChecks(
-  req: ServerRequest,
+  appConfig: ServerRequest['config'],
   primary: DocumentCheck,
   recipients: readonly DocumentRecipient[],
 ): DocumentCheck[] {
@@ -418,7 +418,7 @@ function getReaderChecks(
     const check: DocumentCheck = {
       provider,
       model: recipient.model_parameters?.model ?? recipient.model ?? undefined,
-      fileSizeLimit: getConfiguredFileSizeLimit(req, {
+      fileSizeLimit: getConfiguredFileSizeLimitForConfig(appConfig, {
         provider,
         endpoint: recipient.endpoint ?? undefined,
         explicit: provider === Providers.BEDROCK,
@@ -599,31 +599,48 @@ function getBase64DecodedByteCount(content: string): number {
  * - **Recipients' limits**: Each document also passes the checks of every recipient whose
  *   limits differ from the primary agent's (`getReaderChecks`).
  */
+type DocumentEncodingParams = {
+  provider: Providers;
+  endpoint?: string;
+  useResponsesApi?: boolean;
+  model?: string;
+  /** The other agents that read the same history: chain, handoff and added conversation. */
+  recipients?: Iterable<DocumentRecipient>;
+  onMissingFile?: MissingAttachmentHandler;
+  /** Request-owned content bypasses storage only for the exact file objects supplied by the caller. */
+  inlineContent?: ReadonlyMap<DocumentInputFile, string>;
+  /** Remote callers need a request error when any recipient cannot receive a submitted document. */
+  requireAll?: boolean;
+};
+
 export async function encodeAndFormatDocuments(
   req: ServerRequest,
   files: DocumentInputFile[],
-  params: {
-    provider: Providers;
-    endpoint?: string;
-    useResponsesApi?: boolean;
-    model?: string;
-    /** The other agents that read the same history: chain, handoff and added conversation. */
-    recipients?: Iterable<DocumentRecipient>;
-    onMissingFile?: MissingAttachmentHandler;
-    /** Request-owned content bypasses storage only for the exact file objects supplied by the caller. */
-    inlineContent?: ReadonlyMap<DocumentInputFile, string>;
-    /** Remote callers need a request error when any recipient cannot receive a submitted document. */
-    requireAll?: boolean;
-  },
+  params: DocumentEncodingParams,
   getStrategyFunctions: (source: string) => StrategyFunctions,
+): Promise<DocumentResult> {
+  const encodingMethods: Record<string, StrategyFunctions> = {};
+  return encodeDocumentsWithStore(req.config, files, params, (file, budget, limit) =>
+    getFileStream(req, file, encodingMethods, getStrategyFunctions, budget, limit),
+  );
+}
+
+export async function encodeDocumentsWithStore(
+  appConfig: ServerRequest['config'],
+  files: DocumentInputFile[],
+  params: DocumentEncodingParams,
+  readFile: (
+    file: DocumentInputFile,
+    budget: Parameters<typeof getFileStream>[4],
+    limit?: number,
+  ) => ReturnType<typeof getFileStream<DocumentInputFile>>,
 ): Promise<DocumentResult> {
   const { provider, endpoint, useResponsesApi, model, recipients, onMissingFile } = params;
   if (!files?.length) {
     return { documents: [], files: [] };
   }
 
-  const pdfPageCount = req.config?.fileConfig?.pdfPageCount;
-  const encodingMethods: Record<string, StrategyFunctions> = {};
+  const pdfPageCount = appConfig?.fileConfig?.pdfPageCount;
   const result: DocumentResult = { documents: [], files: [] };
 
   const isBedrock = provider === Providers.BEDROCK;
@@ -665,13 +682,13 @@ export async function encodeAndFormatDocuments(
   }
 
   /** For Bedrock only a limit the operator set counts, so the inherited 512 MB cannot stand in for it. */
-  const configuredFileSizeLimit = getConfiguredFileSizeLimit(req, {
+  const configuredFileSizeLimit = getConfiguredFileSizeLimitForConfig(appConfig, {
     provider,
     endpoint,
     explicit: isBedrock,
   });
   const readerChecks = getReaderChecks(
-    req,
+    appConfig,
     { provider, model, fileSizeLimit: configuredFileSizeLimit },
     readers,
   );
@@ -712,12 +729,9 @@ export async function encodeAndFormatDocuments(
           const { file_id, filename, type, filepath } = file;
           return { file, content, metadata: { file_id, filename, type, filepath } };
         }
-        return getFileStream(
-          req,
+        return readFile(
           file,
-          encodingMethods,
-          getStrategyFunctions,
-          configuredRequestBudget(req.config, 'fileFetchMs'),
+          configuredRequestBudget(appConfig, 'fileFetchMs'),
           params.requireAll
             ? Math.min(file.bytes, readLimits[index] ?? Infinity)
             : readLimits[index],

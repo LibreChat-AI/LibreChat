@@ -217,7 +217,12 @@ jest.mock('@librechat/api', () => ({
   isTemporaryTurn: (...args) => jest.requireActual('@librechat/api').isTemporaryTurn(...args),
   /* Provisioning moved into this package; the controllers build the callback from it. */
   createProvisionFilesCallback: () => async () => {},
-  createAgentExecutionContext: (context) => context,
+  prepareRemoteAgentRun: jest.requireActual('@librechat/api').prepareRemoteAgentRun,
+  createRemoteAgentExecutor: jest.requireActual('@librechat/api').createRemoteAgentExecutor,
+  executeRemoteAgentModel: jest.requireActual('@librechat/api').executeRemoteAgentModel,
+  narrowGrantedTools: jest.requireActual('@librechat/api').narrowGrantedTools,
+  scopeRemoteAgentUser: jest.requireActual('@librechat/api').scopeRemoteAgentUser,
+  createRemoteAgentToolLoader: jest.requireActual('@librechat/api').createRemoteAgentToolLoader,
   resolveApiConversationProject: jest.fn((...args) =>
     jest.requireActual('@librechat/api').resolveApiConversationProject(...args),
   ),
@@ -357,6 +362,8 @@ jest.mock('@librechat/api', () => ({
   getContentTraversalFragments: jest.fn().mockReturnValue([]),
   isContentTraversalProtected: jest.fn().mockReturnValue(true),
   isContentTraversalLimitError: jest.fn((error) => error?.code === 'content_filter_uninspectable'),
+  createRemoteAgentFileServices: (...args) =>
+    jest.requireActual('@librechat/api').createRemoteAgentFileServices(...args),
   resolveRemoteInputFiles: (...args) =>
     jest.requireActual('@librechat/api').resolveRemoteInputFiles(...args),
   assertModelBoundContent: jest.fn(),
@@ -480,9 +487,6 @@ jest.mock('~/cache', () => ({
 jest.mock('~/server/services/ToolService', () => ({
   loadAgentTools: jest.fn().mockResolvedValue([]),
   loadToolsForExecution: jest.fn().mockResolvedValue([]),
-  isFatalAgentInitializationError: jest.fn((...args) =>
-    jest.requireActual('@librechat/api').isFatalAgentInitializationError(...args),
-  ),
 }));
 
 const mockGetMultiplier = jest.fn().mockReturnValue(1);
@@ -2474,9 +2478,9 @@ describe('OpenAIChatCompletionController', () => {
       await OpenAIChatCompletionController(req, res);
 
       expect(res.status).toHaveBeenCalledWith(503);
-      expect(
-        require('~/server/services/ToolService').isFatalAgentInitializationError,
-      ).toHaveBeenCalledWith(toolError, { signal: loadAgentTools.mock.calls.at(-1)[0].signal });
+      expect(loadAgentTools.mock.calls.at(-1)[0].signal).toBe(
+        initializeAgent.mock.calls.at(-1)[0].signal,
+      );
     });
 
     it('returns the resource recovery status and code before model invocation', async () => {
@@ -2549,6 +2553,7 @@ describe('OpenAIChatCompletionController', () => {
       expect(initializeAgent).toHaveBeenCalledWith(
         expect.objectContaining({
           runtime: expect.objectContaining({
+            user: expect.objectContaining({ id: 'user-123', tenantId: 'request-tenant' }),
             turnStartedAt: mockCreateAgentRunEnvelope.mock.results[0].value.receivedAt,
           }),
         }),

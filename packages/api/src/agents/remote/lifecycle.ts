@@ -49,6 +49,12 @@ export interface AgentExecutionSettlement {
   persistenceError?: unknown;
 }
 
+export interface AgentProviderStartReceipt {
+  readonly runId: string;
+  readonly createdAt: number;
+  readonly providerExecutionId: string;
+}
+
 export class AgentExecutionEnrollment {
   readonly runId: string;
   readonly createdAt: number;

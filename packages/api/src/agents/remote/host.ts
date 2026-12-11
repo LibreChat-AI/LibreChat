@@ -1,10 +1,36 @@
 import type {
   AgentExecutionEnrollment,
   AgentExecutionEnrollmentDeps,
+  AgentProviderStartReceipt,
   ResumedAgentExecutionIdentity,
 } from './lifecycle';
 import type { AgentRunEnvelope } from '../envelope';
 import { enrollAgentExecution, enrollResumedAgentExecution } from './lifecycle';
+
+/** Each admitted protocol uses its own renderer and releases its run-scoped services on every exit. */
+export function createRemoteAgentExecutor<
+  Host extends { services: { release?: () => Promise<void> } },
+  Result,
+>(protocols: {
+  [P in AgentRunEnvelope['protocol']]?: (
+    envelope: Extract<AgentRunEnvelope, { protocol: P }>,
+    host: Host,
+  ) => Promise<Result>;
+}): (envelope: AgentRunEnvelope, host: Host) => Promise<Result> {
+  return async (envelope: AgentRunEnvelope, host: Host): Promise<Result> => {
+    try {
+      if (envelope.protocol === 'chat.completions' && protocols['chat.completions']) {
+        return await protocols['chat.completions'](envelope, host);
+      }
+      if (envelope.protocol === 'responses' && protocols.responses) {
+        return await protocols.responses(envelope, host);
+      }
+      throw new TypeError('Unsupported remote agent protocol');
+    } finally {
+      await host.services.release?.();
+    }
+  };
+}
 
 /** Transport connection observed by the execution host for cancellation only. */
 export interface AgentExecutionConnection {
@@ -25,6 +51,11 @@ export interface ExecuteAgentRunParams<Result> {
   isPrincipalActive: (userId: string) => Promise<boolean>;
   /** Persist exact execution identity before any provider/tool work may start. */
   onEnrolled?: (execution: AgentExecutionEnrollment) => void | Promise<void>;
+  /** Fires only after this attempt has acquired the durable provider-start fence. */
+  onProviderStarted?: (
+    execution: AgentExecutionEnrollment,
+    receipt: AgentProviderStartReceipt,
+  ) => void | Promise<void>;
   execute: (execution: AgentExecutionEnrollment) => Promise<Result>;
   handleExecutionError?: (error: unknown, signal?: AbortSignal) => Result | Promise<Result>;
   beforeSettle?: (
@@ -58,6 +89,7 @@ export async function executeAgentRun<Result>(
     connection,
     isPrincipalActive,
     onEnrolled,
+    onProviderStarted,
     execute,
     handleExecutionError,
     beforeSettle,
@@ -104,6 +136,14 @@ export async function executeAgentRun<Result>(
       }
       await onEnrolled?.(execution);
       await execution.beginProviderExecution();
+      if (onProviderStarted) {
+        const { generationCreatedAt, providerExecutionId } = execution.getPersistenceIdentity();
+        await onProviderStarted(execution, {
+          runId: execution.runId,
+          createdAt: generationCreatedAt,
+          providerExecutionId,
+        });
+      }
       return await execute(execution);
     } catch (error) {
       executionError = error;

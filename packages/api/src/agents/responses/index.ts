@@ -18,7 +18,7 @@ export { admitResponsesOutputProtection } from './admission';
 export { createBackgroundResponseService } from './background';
 export { createBackgroundResponsesHost } from './host';
 export { createInteractiveResponsesHost } from './interactive';
-export { createResponseExecutionRuntime } from './runtime';
+export { createResponseExecutionRuntime, createForegroundResponseRuntime } from './runtime';
 export { createStoredToolContinuation, formatResponseMessages } from './continuation';
 export { bindStoredClientResults } from './foreground';
 export { createResponseDecisionSubmission } from './decision';

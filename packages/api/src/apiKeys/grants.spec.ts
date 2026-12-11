@@ -30,12 +30,12 @@ import {
 } from '~/agents/authority/execution';
 import { pinStorage, untouchedSince, admitsDefinitions } from '~/agents/authority/execution.helper';
 import { createAgentKeyMCPGrantHost, getRemoteRunKeyId, keySubject } from './grants';
+import { createMCPRequestContext, getMCPRequestContext } from '~/mcp/request';
 import { scheduleExecution } from '~/schedules/authorization/subject';
 import { initializeWithAuthority } from '~/agents/authority/host';
 import { captureTrigger } from '~/agents/authority/trigger';
 import { createRunPolicy } from '~/agents/authority/run';
 import { sanitizeJobMetadata } from '~/stream/metadata';
-import { getMCPRequestContext } from '~/mcp/request';
 import { createSafeUser } from '~/utils/env';
 
 const queryTool: Tool = {
@@ -356,6 +356,22 @@ it('leaves key runs as they were unless the operator asks for grants', async () 
       offer: null,
     });
   }
+});
+
+it('rejects a native execution context that names a different authenticated key before reading authorization', async () => {
+  const s = setup();
+  const context = createMCPRequestContext();
+  const executionContext = createRemoteExecutionContext({
+    principal: { userId: s.user.id, tenantId: s.user.tenantId },
+    agentId: 'agent_a',
+    protocol: 'responses',
+    background: false,
+    keyId: 'other-key',
+  });
+  await expect(
+    s.host.prepareContext({ context, user: s.user, authenticatedKeyId: 'key-1', executionContext }),
+  ).rejects.toMatchObject(refused('binding_mismatch'));
+  expect(s.getAppConfig).not.toHaveBeenCalled();
 });
 
 it('preserves delegated grants when the operator declared resources without an explicit mode', async () => {

@@ -643,12 +643,14 @@ export function agentHasInlineMemoryTools(agent: InlineMemoryAgent): boolean {
 export async function buildInlineMemoryContext({
   agent,
   req,
+  cacheScope = req,
   userId,
   memoryAvailable,
   getFormattedMemories,
 }: {
   agent: InlineMemoryAgent;
-  req: ServerRequest;
+  req?: ServerRequest;
+  cacheScope?: object;
   userId: string | ObjectId;
   memoryAvailable: boolean;
   getFormattedMemories: MemoryMethods['getFormattedMemories'];
@@ -658,7 +660,7 @@ export async function buildInlineMemoryContext({
   }
   try {
     const memories = await getRequestMemories({
-      req,
+      req: cacheScope ?? {},
       userId,
       agentId: getMemoryAgentId(agent),
       getFormattedMemories,

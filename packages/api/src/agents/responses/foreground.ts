@@ -668,6 +668,11 @@ export interface ResponseStageInput {
   mcpServerNames?: ReadonlyMap<string, string> | Readonly<Record<string, string>>;
   clientToolNames?: ReadonlySet<string>;
   transport:
+    | {
+        type: 'sink';
+        publish: (response: Response) => void;
+        fail: Parameters<ForegroundResponseTerminal<StoredReply>['stage']>[0]['fail'];
+      }
     | { type: 'json'; response: HttpResponse }
     | {
         type: 'stream';
@@ -908,7 +913,7 @@ export function stageResponseResult(
     afterCommit: persistence.announceCanonical,
     afterStore: persistence.announce,
     fail: (failure) => {
-      if (transport.type === 'stream') return transport.fail(failure);
+      if (transport.type === 'stream' || transport.type === 'sink') return transport.fail(failure);
       sendResponsesErrorResponse(
         transport.response,
         failure.status,
@@ -918,6 +923,7 @@ export function stageResponseResult(
       );
     },
     publish: (result) => {
+      if (transport.type === 'sink') return transport.publish(result);
       if (transport.type === 'json') {
         transport.response.json(result);
         return;

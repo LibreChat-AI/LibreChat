@@ -3,9 +3,9 @@ import type { AssistantConfig } from '../../protection/assistant';
 import type { FileInputHost } from '../remote/documents';
 import type { SdkModelHost } from '../remoteSdk/builder';
 import type { ServerToolResultFields } from './types';
-import { readChatToolHistory } from './toolHistory';
 import type { DocumentBlock } from '~/types';
 import { resolveRemoteInputFiles } from '../remote/documents';
+import { readChatToolHistory } from './toolHistory';
 import { validateChatIncludes } from './results';
 /**
  * OpenAI-compatible chat completions service for agents.
@@ -99,7 +99,10 @@ import { createApiModelCallbacks } from '../policy';
  */
 export interface ChatCompletionDependencies {
   /** Trusted host bindings for resolving caller-owned stored or request-scoped file inputs. */
-  fileInputs?: Pick<FileInputHost, 'getFiles' | 'getStrategyFunctions'>;
+  fileInputs?: Pick<
+    Extract<FileInputHost, { req: NonNullable<FileInputHost['req']> }>,
+    'getFiles' | 'getStrategyFunctions'
+  >;
   sdkModelHost?: SdkModelHost;
   readonly onTraversalFailure?: LocatorTraversalReporter;
   /** Get agent by ID */
@@ -461,10 +464,10 @@ export function convertMessages(
       content = msg.content;
     } else if (msg.content) {
       content = msg.content.map((part) => {
+        if (part.type === 'file' && files?.has(part)) return files.get(part);
         if (part.type === 'refusal' && msg.role === 'assistant') {
           return { type: 'text', text: part.refusal };
         }
-        if (part.type === 'file' && files?.has(part)) return files.get(part);
         if (part.type === 'text') {
           return { type: 'text', text: part.text };
         }
@@ -1030,7 +1033,7 @@ export async function createAgentChatCompletion(
     });
 
     const reqUser = (req as unknown as { user?: Parameters<typeof createSafeUser>[0] }).user;
-    const fileReq = req as FileInputHost['req'];
+    const fileReq = req as NonNullable<FileInputHost['req']>;
     const inputFiles = await resolveRemoteInputFiles(
       'chat',
       request.messages,

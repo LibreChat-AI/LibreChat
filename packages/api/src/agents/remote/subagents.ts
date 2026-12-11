@@ -5,6 +5,7 @@ import type { ModelBoundContentInput } from '~/middleware/modelBoundContent';
 import type { CreateLazyAgentHistoryResolverParams } from '../lazyHistory';
 import type { AgentContentInput } from '~/protection/adapters/submissions';
 import type { DiscoverConnectedAgentsDeps } from '../discovery';
+import type { AgentExecutionContext } from '../runtime';
 import type { InitializedAgent } from '../initialize';
 import type { ServerRequest } from '~/types';
 import { assertModelBoundContent } from '~/middleware/modelBoundContent';
@@ -31,11 +32,13 @@ type RemoteSkillAccess = Pick<
 export function createRemoteSubagentHooks(
   {
     req,
+    runtime,
     skillAccess,
     getRunContext,
     getClientToolNames,
   }: {
-    req: ServerRequest;
+    req?: ServerRequest;
+    runtime?: AgentExecutionContext;
     skillAccess: RemoteSkillAccess;
     getRunContext: () => Omit<OpenAIRunContextParams, 'runAgents' | 'req'>;
     getClientToolNames?: () => ReadonlySet<string>;
@@ -47,21 +50,23 @@ export function createRemoteSubagentHooks(
     'getLazyHistory' | 'checkDescriptorContent' | 'prepareSelectedAgent'
   >
 > {
-  const capabilities = new Set(req.config?.endpoints?.agents?.capabilities);
+  const appConfig = runtime?.appConfig ?? req?.config;
+  const user = runtime?.user ?? req?.user;
+  const capabilities = new Set(appConfig?.endpoints?.agents?.capabilities);
   const history = createLazyAgentHistoryResolver({
     ...skillAccess,
-    userId: req.user?.id,
-    userRole: req.user?.role,
-    maxCatalogSkills: req.config?.endpoints?.agents?.skills?.maxCatalogSkills,
-    configuredMcpServerNames: Object.keys(req.config?.mcpConfig ?? {}),
+    userId: user?.id,
+    userRole: user?.role,
+    maxCatalogSkills: appConfig?.endpoints?.agents?.skills?.maxCatalogSkills,
+    configuredMcpServerNames: Object.keys(appConfig?.mcpConfig ?? {}),
     deferredToolsAvailable: capabilities.has(AgentCapabilities.deferred_tools),
     programmaticToolsAvailable: capabilities.has(AgentCapabilities.programmatic_tools),
     backgroundToolsAvailable: capabilities.has(AgentCapabilities.run_in_background),
   });
   const inspection = {
     onTraversalFailure: reportLocatorTraversalFailure,
-    filters: req.config?.filters,
-    legacyPii: req.config?.messageFilter?.pii as ModelBoundContentInput['legacyPii'],
+    filters: appConfig?.filters,
+    legacyPii: appConfig?.messageFilter?.pii as ModelBoundContentInput['legacyPii'],
   };
   return {
     getLazyHistory: history.resolve,
@@ -76,7 +81,11 @@ export function createRemoteSubagentHooks(
         throw new Error('A selected subagent provides a function tool declared by the caller.');
       }
       await applyRemoteAgentContext(
-        { ...getRunContext(), req, runAgents: [config as unknown as RemotePromptAgent] },
+        {
+          ...getRunContext(),
+          ...(runtime ? { runtime } : { req }),
+          runAgents: [config as unknown as RemotePromptAgent],
+        },
         contextDeps,
       );
       assertModelBoundContent({

@@ -277,7 +277,12 @@ jest.mock('@librechat/api', () => ({
   announceReply: jest.fn().mockResolvedValue(undefined),
   /* Provisioning moved into this package; the controllers build the callback from it. */
   createProvisionFilesCallback: () => async () => {},
-  createAgentExecutionContext: (context) => context,
+  prepareRemoteAgentRun: jest.requireActual('@librechat/api').prepareRemoteAgentRun,
+  createRemoteAgentExecutor: jest.requireActual('@librechat/api').createRemoteAgentExecutor,
+  executeRemoteAgentModel: jest.requireActual('@librechat/api').executeRemoteAgentModel,
+  narrowGrantedTools: jest.requireActual('@librechat/api').narrowGrantedTools,
+  scopeRemoteAgentUser: jest.requireActual('@librechat/api').scopeRemoteAgentUser,
+  createRemoteAgentToolLoader: jest.requireActual('@librechat/api').createRemoteAgentToolLoader,
   resolveApiConversationProject: jest.fn((...args) =>
     jest.requireActual('@librechat/api').resolveApiConversationProject(...args),
   ),
@@ -438,6 +443,10 @@ jest.mock('@librechat/api', () => ({
   isContentTraversalProtected: jest.fn().mockReturnValue(true),
   isContentTraversalLimitError: jest.fn((error) => error?.code === 'content_filter_uninspectable'),
   prependContentTraversalFragments: jest.fn(),
+  createRemoteAgentFileServices: (...args) =>
+    jest.requireActual('@librechat/api').createRemoteAgentFileServices(...args),
+  prepareRemoteResponseFileMessages: (...args) =>
+    jest.requireActual('@librechat/api').prepareRemoteResponseFileMessages(...args),
   prepareStoredResponseFileTurn: (...args) =>
     jest.requireActual('@librechat/api').prepareStoredResponseFileTurn(...args),
   assertModelBoundContent: jest.fn(),
@@ -590,9 +599,6 @@ jest.mock('@librechat/api', () => ({
 jest.mock('~/server/services/ToolService', () => ({
   loadAgentTools: jest.fn().mockResolvedValue([]),
   loadToolsForExecution: jest.fn().mockResolvedValue([]),
-  isFatalAgentInitializationError: jest.fn((error) =>
-    ['AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE', 'resource_recovery_required'].includes(error?.code),
-  ),
 }));
 
 const mockGetMultiplier = jest.fn().mockReturnValue(1);
@@ -1375,9 +1381,9 @@ describe('createResponse controller', () => {
       'server_error',
       'AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE',
     );
-    expect(
-      require('~/server/services/ToolService').isFatalAgentInitializationError,
-    ).toHaveBeenCalledWith(toolError, { signal: loadAgentTools.mock.calls.at(-1)[0].signal });
+    expect(loadAgentTools.mock.calls.at(-1)[0].signal).toBe(
+      initializeAgent.mock.calls.at(-1)[0].signal,
+    );
   });
 
   it('returns the resource recovery status and code before model invocation', async () => {
@@ -1722,6 +1728,7 @@ describe('createResponse controller', () => {
       expect(initializeAgent).toHaveBeenCalledWith(
         expect.objectContaining({
           runtime: expect.objectContaining({
+            user: expect.objectContaining({ id: 'user-123', tenantId: 'request-tenant' }),
             turnStartedAt: mockCreateAgentRunEnvelope.mock.results[0].value.receivedAt,
           }),
           requestBody: {
@@ -3512,7 +3519,7 @@ describe('createResponse controller', () => {
         expect.objectContaining({
           agentIds: ['agent-123'],
           attachmentsByAgentId: expect.any(Map),
-          req,
+          appConfig: req.config,
         }),
       );
       expect(mockApplyContextToAgent).toHaveBeenCalledWith(

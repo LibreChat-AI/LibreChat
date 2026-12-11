@@ -205,7 +205,14 @@ export function narrowGrantedTools(
   agentId: string,
   toolKeys: string[],
 ): string[] {
-  const context = findMCPRequestContext(req);
+  return narrowContextGrantedTools(findMCPRequestContext(req), agentId, toolKeys);
+}
+
+export function narrowContextGrantedTools(
+  context: RequestScopedMCPConnectionStore | undefined,
+  agentId: string,
+  toolKeys: string[],
+): string[] {
   if (!context) return toolKeys;
   const granted = executions.get(context)?.narrow(agentId, toolKeys) ?? toolKeys;
   return withoutServers(granted, omissions.get(context));

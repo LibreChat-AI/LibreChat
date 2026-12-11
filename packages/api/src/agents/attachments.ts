@@ -367,6 +367,7 @@ export function assertAgentAttachmentTopology({
   sharedAttachments = [],
   scopedAttachmentsByAgentId = new Map(),
   req,
+  appConfig = req?.config,
   endpoint,
   endpointType,
   endpointsByAgentId,
@@ -375,6 +376,7 @@ export function assertAgentAttachmentTopology({
   sharedAttachments?: IMongoFile[];
   scopedAttachmentsByAgentId?: Map<string, IMongoFile[]>;
   req?: ServerRequest;
+  appConfig?: ServerRequest['config'];
   endpoint?: string | null;
   endpointType?: string | null;
   endpointsByAgentId?: AgentAttachmentEndpointsByAgentId;
@@ -391,7 +393,7 @@ export function assertAgentAttachmentTopology({
       endpointsByAgentId instanceof Map
         ? endpointsByAgentId.get(agentId)
         : endpointsByAgentId?.[agentId];
-    const compatibleSharedAttachments = filterFilesByEndpointRuntimeConfig(req?.config, {
+    const compatibleSharedAttachments = filterFilesByEndpointRuntimeConfig(appConfig, {
       files: sharedAttachments,
       endpoint: agentEndpoint?.endpoint ?? endpoint ?? EModelEndpoint.agents,
       endpointType: agentEndpoint?.endpointType ?? endpointType,
@@ -406,7 +408,7 @@ export function assertAgentAttachmentTopology({
         ...compatibleSharedAttachments,
         ...(scopedAttachmentsByAgentId.get(agentId) ?? []),
       ],
-      req,
+      fileConfig: appConfig?.fileConfig,
       endpoint: agentEndpoint?.endpoint,
       endpointType: agentEndpoint?.endpointType,
       countRepeatedExtractedText: true,
@@ -415,7 +417,7 @@ export function assertAgentAttachmentTopology({
   }
   assertAgentAttachmentLimits({
     attachments: [...scopedAttachmentsByAgentId.values()].flat(),
-    req,
+    fileConfig: appConfig?.fileConfig,
     endpoint,
     endpointType,
     countRepeatedExtractedText: true,
@@ -768,6 +770,7 @@ export function buildAgentScopedAttachmentMap({
   attachmentsByAgentId,
   sharedRunAttachmentIds,
   req,
+  appConfig = req?.config,
   endpoint,
   endpointType,
   endpointsByAgentId,
@@ -776,6 +779,7 @@ export function buildAgentScopedAttachmentMap({
   attachmentsByAgentId: AgentContextAttachmentsByAgentId<IMongoFile>;
   sharedRunAttachmentIds?: Set<string>;
   req?: ServerRequest;
+  appConfig?: ServerRequest['config'];
   endpoint?: string | null;
   endpointType?: string | null;
   endpointsByAgentId?: AgentAttachmentEndpointsByAgentId;
@@ -792,7 +796,7 @@ export function buildAgentScopedAttachmentMap({
     }).filter(isModelBoundAttachmentFile);
     return [
       agentId,
-      filterFilesByEndpointRuntimeConfig(req?.config, {
+      filterFilesByEndpointRuntimeConfig(appConfig, {
         files: attachments,
         endpoint: agentEndpoint?.endpoint ?? endpoint ?? EModelEndpoint.agents,
         endpointType: agentEndpoint?.endpointType ?? endpointType,
@@ -811,6 +815,8 @@ export async function buildAgentScopedContext({
   sharedAttachments = [],
   historicalFileIds,
   req,
+  appConfig = req?.config,
+  fileTokenLimit = req?.body?.fileTokenLimit,
   tokenCountFn = countTokens,
   endpoint,
   endpointType,
@@ -822,7 +828,9 @@ export async function buildAgentScopedContext({
   sharedAttachments?: IMongoFile[];
   historicalFileIds?: ReadonlySet<string>;
   req?: ServerRequest;
+  appConfig?: ServerRequest['config'];
   tokenCountFn?: TokenCountFn;
+  fileTokenLimit?: number;
   endpoint?: string | null;
   endpointType?: string | null;
   endpointsByAgentId?: AgentAttachmentEndpointsByAgentId;
@@ -832,7 +840,7 @@ export async function buildAgentScopedContext({
       agentIds,
       attachmentsByAgentId,
       sharedRunAttachmentIds,
-      req,
+      appConfig,
       endpoint,
       endpointType,
       endpointsByAgentId,
@@ -842,7 +850,7 @@ export async function buildAgentScopedContext({
     sharedAttachments,
     scopedAttachmentsByAgentId: new Map(attachmentEntries),
     historicalFileIds,
-    req,
+    appConfig,
     endpoint,
     endpointType,
     endpointsByAgentId,
@@ -855,7 +863,8 @@ export async function buildAgentScopedContext({
 
       const context = await extractFileContext({
         attachments,
-        req,
+        appConfig,
+        fileTokenLimit,
         tokenCountFn,
       });
       return [agentId, context ?? ''] as const;
