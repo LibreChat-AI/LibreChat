@@ -2,14 +2,19 @@ import mongoose from 'mongoose';
 import { FEEDBACK_TAGS } from 'librechat-data-provider';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import type { TFeedbackTagKey } from 'librechat-data-provider';
+import type { AgentDeps } from './agent';
 import { createInsightsMethods as createIndexedInsightsMethods } from './insights';
 import { backfillInsightsAttribution } from '../migrations/insightsAgentIds';
 import { createInsightsExclusionModel } from '../models/insightsExclusion';
 import { createTransactionModel } from '../models/transaction';
+import { createSkillFileModel } from '../models/skillFile';
 import { createConversationModel } from '../models/convo';
 import { createMessageModel } from '../models/message';
+import { createSkillModel } from '../models/skill';
 import { createAgentModel } from '../models/agent';
+import { createFileModel } from '../models/file';
 import { createUserModel } from '../models/user';
+import { createSkillMethods } from './skill';
 import { createAgentMethods } from './agent';
 
 let mongoServer: MongoMemoryServer;
@@ -85,8 +90,26 @@ async function migrateInsightsAttribution() {
   }
 }
 
-function createInsightsMethods(connection: typeof mongoose) {
-  const methods = createIndexedInsightsMethods(connection);
+function createAgents(isExternalSkillId?: AgentDeps['isExternalSkillId']) {
+  return createAgentMethods(mongoose, {
+    removeAllPermissions: async () => {},
+    getActions: async () => [],
+    getSoleOwnedResourceIds: async () => [],
+    getUserPrincipals: async () => [],
+    findAccessibleResources: async () => [],
+    isExternalSkillId,
+  });
+}
+
+async function activeVersions(isExternalSkillId?: AgentDeps['isExternalSkillId']) {
+  const { agentVersions } = await createInsightsMethods(mongoose, {
+    isExternalSkillId,
+  }).getInsights({ agentIds: ['agent-a'], details: false });
+  return agentVersions?.filter(({ active }) => active).map(({ version }) => version);
+}
+
+function createInsightsMethods(...args: Parameters<typeof createIndexedInsightsMethods>) {
+  const methods = createIndexedInsightsMethods(...args);
   return {
     getInsights: async (options?: Parameters<typeof methods.getInsights>[0]) => {
       await migrateInsightsAttribution();
@@ -124,6 +147,9 @@ beforeAll(async () => {
     createUserModel(mongoose),
     createTransactionModel(mongoose),
     createAgentModel(mongoose),
+    createSkillFileModel(mongoose),
+    createSkillModel(mongoose),
+    createFileModel(mongoose),
   ];
   await Promise.all(models.map((model) => model.init()));
 });
@@ -140,6 +166,8 @@ beforeEach(async () => {
     mongoose.models.User.deleteMany({}),
     mongoose.models.Transaction.deleteMany({}),
     mongoose.models.Agent.deleteMany({}),
+    mongoose.models.Skill.deleteMany({}),
+    mongoose.models.File.deleteMany({}),
   ]);
 });
 
@@ -213,20 +241,7 @@ describe('Insights methods', () => {
     ['subagents', { subagents: { enabled: true } }, { subagents: { enabled: false } }],
     ['the avatar', { avatar: { filepath: 'old' } }, { avatar: { filepath: 'new' } }],
   ])('marks the restored version when versions only differ in %s', async (_, older, newer) => {
-    const agents = createAgentMethods(mongoose, {
-      removeAllPermissions: async () => {},
-      getActions: async () => [],
-      getSoleOwnedResourceIds: async () => [],
-      getUserPrincipals: async () => [],
-      findAccessibleResources: async () => [],
-    });
-    const active = async () => {
-      const { agentVersions } = await createInsightsMethods(mongoose).getInsights({
-        agentIds: ['agent-a'],
-        details: false,
-      });
-      return agentVersions?.filter((version) => version.active).map(({ version }) => version);
-    };
+    const agents = createAgents();
     await agents.createAgent({
       id: 'agent-a',
       name: 'Root',
@@ -235,23 +250,17 @@ describe('Insights methods', () => {
       author: new mongoose.Types.ObjectId(),
       ...older,
     });
-    expect(await active()).toEqual([1]);
+    expect(await activeVersions()).toEqual([1]);
     await agents.updateAgent({ id: 'agent-a' }, newer);
-    expect(await active()).toEqual([2]);
+    expect(await activeVersions()).toEqual([2]);
     await agents.revertAgentVersion({ id: 'agent-a' }, 0);
-    expect(await active()).toEqual([1]);
+    expect(await activeVersions()).toEqual([1]);
     await agents.revertAgentVersion({ id: 'agent-a' }, 1);
-    expect(await active()).toEqual([2]);
+    expect(await activeVersions()).toEqual([2]);
   });
 
   it('marks no version active when a restore keeps parameters its snapshot never had', async () => {
-    const agents = createAgentMethods(mongoose, {
-      removeAllPermissions: async () => {},
-      getActions: async () => [],
-      getSoleOwnedResourceIds: async () => [],
-      getUserPrincipals: async () => [],
-      findAccessibleResources: async () => [],
-    });
+    const agents = createAgents();
     await agents.createAgent({
       id: 'agent-a',
       name: 'First',
@@ -264,21 +273,17 @@ describe('Insights methods', () => {
       { name: 'Second', model_parameters: { effort: 'high' } },
     );
     await agents.revertAgentVersion({ id: 'agent-a' }, 0);
-    const { agentVersions } = await createInsightsMethods(mongoose).getInsights({
-      agentIds: ['agent-a'],
-      details: false,
-    });
-    expect(agentVersions?.filter(({ active }) => active)).toEqual([]);
+    expect(await activeVersions()).toEqual([]);
   });
 
-  it('marks no version active when a deleted skill left settings no version saved', async () => {
-    const agents = createAgentMethods(mongoose, {
-      removeAllPermissions: async () => {},
-      getActions: async () => [],
-      getSoleOwnedResourceIds: async () => [],
-      getUserPrincipals: async () => [],
-      findAccessibleResources: async () => [],
-    });
+  it.each([
+    ['its only skill', 1],
+    ['one of its skills', 2],
+  ])('keeps the running version active after %s is deleted', async (_, count) => {
+    const { Skill } = mongoose.models;
+    const ids = Array.from({ length: count }, () => new mongoose.Types.ObjectId());
+    await Skill.collection.insertMany(ids.map((_id) => ({ _id, name: String(_id) })));
+    const agents = createAgents();
     await agents.createAgent({
       id: 'agent-a',
       name: 'Root',
@@ -288,30 +293,94 @@ describe('Insights methods', () => {
       recursion_limit: 25,
       author: new mongoose.Types.ObjectId(),
     });
-    await agents.updateAgent({ id: 'agent-a' }, { skills_enabled: true, recursion_limit: 50 });
-    await mongoose.models.Agent.updateOne(
+    await agents.updateAgent(
       { id: 'agent-a' },
-      { $set: { skills: [], skills_enabled: false } },
-      { timestamps: false },
+      { skills: ids.map(String), skills_enabled: true, recursion_limit: 50 },
     );
-    const { agentVersions } = await createInsightsMethods(mongoose).getInsights({
-      agentIds: ['agent-a'],
-      details: false,
+    expect(await activeVersions()).toEqual([2]);
+    await Skill.collection.updateOne({ _id: ids[0] }, { $set: { deletingAt: new Date() } });
+    const { deleted } = await createSkillMethods(mongoose, {
+      removeAllPermissions: async () => {},
+      getSoleOwnedResourceIds: async () => [],
+    }).finalizeSkillDeletion(String(ids[0]));
+    expect(deleted).toBe(true);
+    expect(await activeVersions()).toEqual([2]);
+  });
+
+  it.each(['stored', 'external'])(
+    'marks no version active when the agent lost a %s skill that still exists',
+    async (source) => {
+      const skill = new mongoose.Types.ObjectId();
+      const isExternalSkillId = (id: string) => source === 'external' && id === String(skill);
+      if (source === 'stored') await mongoose.models.Skill.collection.insertOne({ _id: skill });
+      const agents = createAgents(isExternalSkillId);
+      await agents.createAgent({
+        id: 'agent-a',
+        name: 'Root',
+        provider: 'openAI',
+        model: 'model',
+        skills: [String(skill)],
+        skills_enabled: true,
+        author: new mongoose.Types.ObjectId(),
+      });
+      expect(await activeVersions(isExternalSkillId)).toEqual([1]);
+      await agents.updateAgent(
+        { id: 'agent-a' },
+        { skills: [], skills_enabled: false },
+        { skipVersioning: true },
+      );
+      expect(await activeVersions(isExternalSkillId)).toEqual([]);
+    },
+  );
+
+  it.each([
+    ['keeps the running version active after one of its files is deleted', true, [1]],
+    ['marks no version active when the agent lost a file that still exists', false, []],
+  ])('%s', async (_, deleted, expected) => {
+    const { Agent, File } = mongoose.models;
+    await File.collection.insertMany([{ file_id: 'kept' }, { file_id: 'lost' }]);
+    const agents = createAgents();
+    await agents.createAgent({
+      id: 'agent-a',
+      name: 'Root',
+      provider: 'openAI',
+      model: 'model',
+      tools: ['file_search'],
+      tool_resources: { file_search: { file_ids: ['kept', 'lost'] } },
+      author: new mongoose.Types.ObjectId(),
     });
-    expect(agentVersions?.map(({ version, active }) => [version, active])).toEqual([
-      [1, false],
-      [2, false],
-    ]);
+    expect(await activeVersions()).toEqual([1]);
+    if (deleted) {
+      await File.deleteOne({ file_id: 'lost' });
+      await agents.removeAgentResourceFilesFromAllAgents({ file_ids: ['lost'] });
+    } else {
+      await Agent.updateOne(
+        { id: 'agent-a' },
+        { $pull: { 'tool_resources.file_search.file_ids': 'lost' } },
+      );
+    }
+    expect(await activeVersions()).toEqual(expected);
+  });
+
+  it('marks the version saved when a file is attached or unlinked', async () => {
+    await mongoose.models.File.collection.insertOne({ file_id: 'file-a' });
+    const file = { tool_resource: 'file_search', file_id: 'file-a' };
+    const agents = createAgents();
+    await agents.createAgent({
+      id: 'agent-a',
+      name: 'Root',
+      provider: 'openAI',
+      model: 'model',
+      author: new mongoose.Types.ObjectId(),
+    });
+    await agents.addAgentResourceFile({ agent_id: 'agent-a', ...file });
+    expect(await activeVersions()).toEqual([2]);
+    await agents.removeAgentResourceFiles({ agent_id: 'agent-a', files: [file] });
+    expect(await activeVersions()).toEqual([3]);
   });
 
   it('marks no version active when the running model differs from every saved one', async () => {
-    const agents = createAgentMethods(mongoose, {
-      removeAllPermissions: async () => {},
-      getActions: async () => [],
-      getSoleOwnedResourceIds: async () => [],
-      getUserPrincipals: async () => [],
-      findAccessibleResources: async () => [],
-    });
+    const agents = createAgents();
     await agents.createAgent({
       id: 'agent-a',
       name: 'Root',

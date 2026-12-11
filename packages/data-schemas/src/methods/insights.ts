@@ -24,11 +24,14 @@ import type {
   TInsightsConversationsResponse,
 } from 'librechat-data-provider';
 import type { Model, PipelineStage } from 'mongoose';
-import type { IAgent, IConversation, IMessage, IUser } from '~/types';
+import type { IAgent, IConversation, IMessage, IMongoFile, IUser } from '~/types';
 import type { ExcludedPair } from './insightsAttribution';
 import type { ITransaction } from '~/schema/transaction';
+import type { AgentDeps } from './agent';
 import { SUBAGENT_THREAD_ID_PATTERN } from '~/utils/subagentThreadId';
 import { clearExcludedRecords } from './insightsAttribution';
+import { filterExistingSkillIds } from './skill';
+import { requiresSkillsDisable } from './agent';
 
 type Scoped = {
   tenantId?: string;
@@ -94,6 +97,8 @@ type CommentRow = {
 type VersionSettings = {
   [setting: string]: unknown;
   tools?: unknown[];
+  skills?: string[];
+  tool_resources?: Record<string, { file_ids?: string[] } | null>;
   capabilities?: unknown[];
   updatedAt?: Date | string | null;
 };
@@ -433,10 +438,58 @@ const restoredDifferences = (version: VersionSettings, current: VersionSettings)
     (field) => field !== 'updatedAt' && !_.isEqual(version[field], current[field]),
   ).length;
 
+const linkedSkills = ({ skills }: VersionSettings): string[] => skills ?? [];
+
+const linkedFiles = ({ tool_resources }: VersionSettings): string[] =>
+  _.compact(_.flatMap(_.values(tool_resources), 'file_ids'));
+
+function withoutDeleted(
+  version: VersionSettings,
+  skillIds: string[],
+  fileIds: string[],
+): VersionSettings {
+  const linked = linkedSkills(version);
+  const skills = _.difference(linked, skillIds);
+  const emptied = linked.length > 0 && skills.length === 0;
+  return {
+    ...version,
+    ...(linked.length > 0 && { skills }),
+    ...(emptied && requiresSkillsDisable(version.skills_scope) && { skills_enabled: false }),
+    ...(linkedFiles(version).length > 0 && {
+      tool_resources: _.mapValues(version.tool_resources, (resource) =>
+        resource?.file_ids
+          ? { ...resource, file_ids: _.difference(resource.file_ids, fileIds) }
+          : resource,
+      ),
+    }),
+  };
+}
+
+async function withoutDeletedLinks(
+  mongoose: typeof import('mongoose'),
+  versions: VersionSettings[],
+  current: VersionSettings,
+  isExternalSkillId: AgentDeps['isExternalSkillId'],
+): Promise<VersionSettings[]> {
+  const unlinked = (linked: (settings: VersionSettings) => string[]) =>
+    _.difference(_.uniq(versions.flatMap(linked)), linked(current));
+  const skillIds = unlinked(linkedSkills);
+  const fileIds = unlinked(linkedFiles);
+  const File = mongoose.models.File as Model<IMongoFile>;
+  const [keptSkills, keptFiles] = await Promise.all([
+    filterExistingSkillIds(mongoose, skillIds, isExternalSkillId),
+    fileIds.length > 0 ? File.distinct('file_id', { file_id: { $in: fileIds } }) : [],
+  ]);
+  const deletedSkills = _.difference(skillIds, keptSkills);
+  const deletedFiles = _.difference(fileIds, keptFiles);
+  return versions.map((version) => withoutDeleted(version, deletedSkills, deletedFiles));
+}
+
 async function getSavedVersions(
   mongoose: typeof import('mongoose'),
   agentId: string,
   tenantId?: string,
+  isExternalSkillId?: AgentDeps['isExternalSkillId'],
 ): Promise<TInsightsAgentVersion[]> {
   const Agent = mongoose.models.Agent as Model<IAgent>;
   const settings = [..._.difference(Object.keys(Agent.schema.obj), unversioned), 'capabilities'];
@@ -454,7 +507,12 @@ async function getSavedVersions(
     },
   ).lean<VersionSettings & { versions?: VersionSettings[] }>();
   if (!agent) return [];
-  const versions = agent.versions ?? [];
+  const versions = await withoutDeletedLinks(
+    mongoose,
+    agent.versions ?? [],
+    agent,
+    isExternalSkillId,
+  );
   const candidates = _.rangeRight(versions.length).filter((index) =>
     matchesCurrentSettings(settings, versions[index], agent),
   );
@@ -545,7 +603,10 @@ function resolveScope(options: Scoped & { scope?: InsightsScope; agentIds?: stri
   return { scope, agentIds };
 }
 
-export function createInsightsMethods(mongoose: typeof import('mongoose')): InsightsMethods {
+export function createInsightsMethods(
+  mongoose: typeof import('mongoose'),
+  { isExternalSkillId }: Pick<AgentDeps, 'isExternalSkillId'> = {},
+): InsightsMethods {
   const models = () => ({
     Conversation: mongoose.models.Conversation as Model<IConversation>,
     Message: mongoose.models.Message as Model<IMessage>,
@@ -972,7 +1033,7 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
         },
       ]),
       scope === 'agents' && agentIds.length === 1
-        ? getSavedVersions(mongoose, agentIds[0], options.tenantId)
+        ? getSavedVersions(mongoose, agentIds[0], options.tenantId, isExternalSkillId)
         : Promise.resolve(null),
     ]);
 
