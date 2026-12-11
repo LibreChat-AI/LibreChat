@@ -1,3 +1,4 @@
+import _ from 'lodash';
 import crypto from 'node:crypto';
 import {
   CacheKeys,
@@ -626,7 +627,7 @@ function encodeAgentSortCursor(
  * carrying a true master flag, which the API accepts and which `skillDeps`
  * reads as standing permission to expose the skill-authoring tools.
  */
-function requiresSkillsDisable(scope: unknown): boolean {
+export function requiresSkillsDisable(scope: unknown): boolean {
   return scope !== SkillsScope.all && scope !== SkillsScope.selected;
 }
 
@@ -1251,6 +1252,7 @@ type UpdateAgentOptions = {
   expectedMCPAccess?: ExpectedMCPAccess;
   /** The tool list the caller read; the write lands only while the stored list equals it. */
   expectedTools?: string[];
+  versionAdditions?: boolean;
 };
 
 /** With `expectedMCPAccess`, a missing or changed agent throws `AgentRevisionConflictError`,
@@ -1922,6 +1924,13 @@ export function createAgentMethods(
           deleteDocumentPath(versionEntry, path);
         }
       }
+      if (options.versionAdditions && hasOperatorKeys($addToSet)) {
+        for (const [path, spec] of Object.entries($addToSet as Record<string, unknown>)) {
+          const stored = resolveDocumentPath(versionEntry, path);
+          const values = Array.isArray(stored) ? stored : [];
+          _.set(versionEntry, path, _.union(values, addToSetCandidates(spec)));
+        }
+      }
 
       if (actionsHash) {
         versionEntry.actionsHash = actionsHash;
@@ -2064,6 +2073,23 @@ export function createAgentMethods(
     return result.matchedCount > 0;
   }
 
+  async function saveVersion(agent: IAgent, updatingUserId?: string): Promise<IAgent> {
+    const Agent = mongoose.models.Agent as Model<IAgent>;
+    const actionsHash = _.get(_.last(agent.versions), 'actionsHash');
+    const version = {
+      ..._.omit(agent, ['_id', '__v', 'id', 'author', 'version', 'versions']),
+      updatedAt: new Date(),
+      ...(actionsHash != null && { actionsHash }),
+      ...(updatingUserId && { updatedBy: new mongoose.Types.ObjectId(updatingUserId) }),
+    };
+    const saved = (await Agent.findOneAndUpdate(
+      { _id: agent._id },
+      { $push: { versions: version } },
+      { new: true },
+    ).lean()) as IAgent | null;
+    return saved ?? agent;
+  }
+
   /**
    * Modifies an agent with the resource file id.
    */
@@ -2106,9 +2132,15 @@ export function createAgentMethods(
 
     const updatedAgent = await updateAgent(searchParameter, updateDataObj, {
       updatingUserId,
+      versionAdditions: true,
     });
     if (updatedAgent) {
-      return updatedAgent;
+      const linked = ['tools', 'tool_resources'];
+      const recorded = _.isEqual(
+        _.pick(_.last(updatedAgent.versions), linked),
+        _.pick(updatedAgent, linked),
+      );
+      return recorded ? updatedAgent : saveVersion(updatedAgent, updatingUserId);
     } else {
       throw new Error('Agent not found for adding resource file');
     }
@@ -2145,11 +2177,11 @@ export function createAgentMethods(
     }
 
     const updatePullData = { $pullAll: pullAllOps };
-    const agentAfterPull = (await Agent.findOneAndUpdate(searchParameter, updatePullData, {
-      new: true,
+    const agent = (await Agent.findOneAndUpdate(searchParameter, updatePullData, {
+      new: false,
     }).lean()) as IAgent | null;
 
-    if (!agentAfterPull) {
+    if (!agent) {
       const agentExists = await getAgent(searchParameter);
       if (!agentExists) {
         throw new Error('Agent not found for removing resource files');
@@ -2157,7 +2189,15 @@ export function createAgentMethods(
       throw new Error('Failed to update agent during file removal (pull step)');
     }
 
-    return agentAfterPull;
+    let unlinked = false;
+    for (const [path, fileIds] of Object.entries(pullAllOps)) {
+      const linked = _.get(agent, path);
+      const kept = _.difference(linked, fileIds);
+      if (kept.length === _.size(linked)) continue;
+      _.set(agent, path, kept);
+      unlinked = true;
+    }
+    return unlinked ? saveVersion(agent) : agent;
   }
 
   /**

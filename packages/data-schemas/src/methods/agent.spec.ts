@@ -230,6 +230,35 @@ describe('Agent Methods', () => {
       expect(
         new Set(updatedAgent?.tool_resources?.[EToolResources.execute_code]?.file_ids).size,
       ).toBe(10);
+      expect(await versionFileIds(agent.id)).toContainEqual(
+        updatedAgent?.tool_resources?.[EToolResources.execute_code]?.file_ids,
+      );
+    });
+
+    test('should save a version for each file attached or unlinked', async () => {
+      const agent = await createBasicAgent();
+      await Promise.all(createFileOperations(agent.id, ['file1'], 'remove'));
+      await addAgentResourceFile({
+        agent_id: agent.id,
+        tool_resource: EToolResources.execute_code,
+        file_id: 'file1',
+      });
+      const attached = await addAgentResourceFile({
+        agent_id: agent.id,
+        tool_resource: EToolResources.execute_code,
+        file_id: 'file2',
+      });
+      const [unlinked] = await Promise.all(createFileOperations(agent.id, ['file1'], 'remove'));
+
+      for (const { tools, tool_resources, versions } of [attached, unlinked]) {
+        expect(versions?.[versions.length - 1]).toMatchObject({ tools, tool_resources });
+      }
+      expect(await versionFileIds(agent.id)).toEqual([
+        [],
+        ['file1'],
+        ['file1', 'file2'],
+        ['file2'],
+      ]);
     });
 
     test('should handle concurrent additions and removals', async () => {
@@ -9354,6 +9383,13 @@ function createFileOperations(agentId: string, fileIds: string[], operation = 'a
           agent_id: agentId,
           files: [{ tool_resource: EToolResources.execute_code, file_id: fileId }],
         }),
+  );
+}
+
+async function versionFileIds(agentId: string) {
+  const versions = await getAgentVersions({ id: agentId });
+  return versions?.map(
+    ({ tool_resources }) => tool_resources?.[EToolResources.execute_code]?.file_ids ?? [],
   );
 }
 
