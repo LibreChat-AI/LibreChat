@@ -270,7 +270,6 @@ export async function syncInsightsAttribution(
   if (session?.inTransaction()) {
     if (!unneeded) await storeAttribution(mongoose, identity, hint, { ...stamp, session });
     if (repairing) await mark(false, { session });
-    if (converted) hints.set(key, hint);
     return runAfterTransaction(session, async () => {
       hints.set(key, hint);
       pending.delete(key);

@@ -1394,6 +1394,23 @@ describe('a Responses turn saved in a transaction', () => {
     ]);
   });
 
+  it('keeps counting a chat when the transaction making it temporary is undone', async () => {
+    await commit();
+    await tenantStorage.run({ userId }, async () => {
+      const undone = commit({
+        retentionMode: RetentionMode.EPHEMERAL,
+        inspect: () => Promise.reject(new Error('undone')),
+      });
+      await expect(undone).rejects.toThrow('undone');
+      await messages.saveMessage(
+        { userId },
+        { conversationId, messageId: 'next', isCreatedByUser: true },
+      );
+      await bill();
+    });
+    expect(await counted()).toEqual([3, 1]);
+  });
+
   it('shares its agent with the rest of the request once committed', async () => {
     const reads = jest.spyOn(mongoose.models.Conversation, 'find');
     await tenantStorage.run({ userId }, async () => {
