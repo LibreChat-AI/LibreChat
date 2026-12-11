@@ -12,7 +12,7 @@ type Input = Omit<DiscordOccurrence, 'state' | 'createdAt'> & {
 type Result = 'accepted' | 'capacity' | 'rate_limited' | 'busy';
 type Scope = { tenantId: string | null; applicationId: string };
 interface Reservations {
-  recover: (scope: Scope, now: Date) => Promise<void>;
+  recover: (scope: Scope & { eventId?: string }, now: Date, bucket?: string) => Promise<void>;
   release: (row: Row) => Promise<void>;
   admit: (
     row: Input,
@@ -52,41 +52,56 @@ export function createDiscordReservations(
     else await model.updateOne(key, { $unset: { reservation: '' } });
   }
 
-  async function recover(scope: { tenantId: string | null; applicationId: string }, now: Date) {
-    // An expired admission can no longer publish after this state transition.
-    await model.updateMany(
-      { ...scope, state: 'admitting', 'reservation.deadline': { $lte: now } },
-      { $set: { state: 'refused' }, $unset: { encryptedPayload: '' } },
-    );
-    await model.updateMany(
-      {
-        ...scope,
-        state: { $in: ['queued', 'processing', 'reply'] },
-        expiresAt: { $lte: now },
-        'reservation.attempt': { $exists: true },
-      },
-      {
-        $set: { state: 'expired' },
-        $unset: {
-          encryptedPayload: '',
-          encryptedReply: '',
-          actorKey: '',
-          channelKey: '',
-          leaseId: '',
-          leaseUntil: '',
-        },
-      },
-    );
-    const rows = await model
+  async function recover(scope: Scope & { eventId?: string }, now: Date, bucket?: string) {
+    const candidates = await model
       .find({
         ...scope,
-        state: { $in: ['refused', 'completed', 'expired'] },
         'reservation.attempt': { $exists: true },
+        ...(bucket && {
+          $and: [{ $or: [{ 'reservation.pending': bucket }, { 'reservation.rates': bucket }] }],
+        }),
+        $or: [
+          { state: 'admitting', 'reservation.deadline': { $lte: now } },
+          { state: { $in: ['queued', 'processing', 'reply'] }, expiresAt: { $lte: now } },
+          { state: { $in: ['refused', 'completed', 'expired'] } },
+        ],
       })
       .select('tenantId applicationId eventId state reservation')
       .limit(8)
+      .read('primary')
       .lean();
-    await Promise.all(rows.map(release));
+    await Promise.all(
+      candidates.map(async (row) => {
+        if (!row.reservation) return;
+        if (row.state === 'refused' || row.state === 'completed' || row.state === 'expired') {
+          await release(row);
+          return;
+        }
+        const staging = row.state === 'admitting';
+        const next = staging ? 'refused' : 'expired';
+        const changed = await model.updateOne(
+          {
+            ...scope,
+            eventId: row.eventId,
+            state: row.state,
+            'reservation.attempt': row.reservation.attempt,
+            ...(staging ? { 'reservation.deadline': { $lte: now } } : { expiresAt: { $lte: now } }),
+          },
+          {
+            $set: { state: next },
+            $unset: {
+              encryptedPayload: '',
+              encryptedReply: '',
+              actorKey: '',
+              channelKey: '',
+              leaseId: '',
+              leaseUntil: '',
+            },
+          },
+        );
+        if (changed.matchedCount) await release({ ...row, state: next });
+      }),
+    );
   }
 
   return {
@@ -147,7 +162,7 @@ export function createDiscordReservations(
           if (!recovered) {
             recovered = true;
             if (!(await counters.canRecover(partition.applicationId, now))) return false;
-            await recover(partition, await readServerTime(db));
+            await recover(partition, await readServerTime(db), bucket.id);
             if (await store.reserve(bucket, attempt)) continue;
           }
           return false;
@@ -157,12 +172,15 @@ export function createDiscordReservations(
       let result: 'accepted' | 'capacity' | 'rate_limited' = 'accepted';
       if (!(await take(rates, rateStore))) result = 'rate_limited';
       else if (!(await take(pending, counters))) result = 'capacity';
-      if (result !== 'accepted') {
+      const refuse = async () => {
         const refused = await model.updateOne(owner, {
           $set: { state: 'refused' },
           $unset: { encryptedPayload: '' },
         });
         if (refused.matchedCount) await release({ ...row, state: 'refused', reservation });
+      };
+      if (result !== 'accepted') {
+        await refuse();
         return (await readServerTime(db)) >= deadline ? 'busy' : result;
       }
       const accepted = await model.updateOne(
@@ -175,8 +193,7 @@ export function createDiscordReservations(
         { $set: { state: 'queued' } },
       );
       if (accepted.matchedCount) return 'accepted';
-      await rateStore.release(reservation.rates, attempt);
-      await counters.release(reservation.pending, attempt);
+      await refuse();
       return 'busy';
     },
   };
