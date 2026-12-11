@@ -95,6 +95,7 @@ export type AgentFileLink = {
   tool_resource: string;
   file_id: string;
   updatingUserId?: string;
+  authorizedAgentObjectId?: string;
 };
 
 /**
