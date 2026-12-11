@@ -166,6 +166,7 @@ export function createDiscordPacer(deps: {
         ? digest(JSON.stringify([getTenantId() ?? null, applicationId]))
         : undefined;
     let response: Response | undefined;
+    let accounting: Promise<unknown> | undefined;
     const run = async () => {
       const lease = 'credential/' + scope.credential;
       const global = 'global/' + scope.global;
@@ -365,23 +366,16 @@ export function createDiscordPacer(deps: {
             ),
           );
         }
-        if (status === 401 || status === 403 || (limited && raw !== 'shared')) {
-          const name = ({ 401: 'invalid401', 403: 'invalid403', 429: 'invalid429' } as const)[
-            status as 401 | 403 | 429
-          ];
-          const id =
-            'invalid/' + (applicationId ?? scope.credential) + '/' + Math.floor(now / 600_000);
-          await change(
-            metrics,
-            id,
-            (row) => ({ ...row, [name]: (row[name] ?? 0) + 1 }),
-            1_200_000,
-          ).catch(() => deps.warn?.('discord_pacer_accounting_unavailable'));
+        let reported = false;
+        if (health && applicationId) {
+          try {
+            reported =
+              (await deps.health(applicationId, health.token, health.invalid, observedAt)) !==
+              false;
+          } catch {
+            deps.warn?.('discord_pacer_health_unavailable');
+          }
         }
-        const reported =
-          health && applicationId
-            ? (await deps.health(applicationId, health.token, health.invalid, observedAt)) !== false
-            : false;
         await change(deps.mongo, lease, (row) =>
           row.permit !== permit
             ? null
@@ -395,6 +389,19 @@ export function createDiscordPacer(deps: {
               },
         );
         completed = true;
+        if (status === 401 || status === 403 || (limited && raw !== 'shared')) {
+          const name = ({ 401: 'invalid401', 403: 'invalid403', 429: 'invalid429' } as const)[
+            status as 401 | 403 | 429
+          ];
+          const id =
+            'invalid/' + (applicationId ?? scope.credential) + '/' + Math.floor(now / 600_000);
+          accounting = change(
+            metrics,
+            id,
+            (row) => ({ ...row, [name]: (row[name] ?? 0) + 1 }),
+            1_200_000,
+          ).catch(() => deps.warn?.('discord_pacer_accounting_unavailable'));
+        }
         return response;
       } catch (error) {
         if (!response) throw error;
@@ -434,7 +441,9 @@ export function createDiscordPacer(deps: {
         signal.throwIfAborted();
         return Promise.race([run(), aborted]);
       });
-      return await Promise.race([queued, aborted]);
+      const result = await Promise.race([queued, aborted]);
+      if (accounting) await Promise.race([accounting, aborted]);
+      return result;
     } finally {
       signal.removeEventListener('abort', cancel);
     }
