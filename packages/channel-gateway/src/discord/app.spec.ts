@@ -205,7 +205,18 @@ it('passes the private notice and the code modal through unchanged and refuses o
     return { status: reply.status, text, calls: transport.mock.calls.slice(before) };
   };
   try {
-    for (const body of [notice(), modal()]) {
+    const longLink = {
+      type: 2,
+      style: 5,
+      label: 'Link',
+      url:
+        'https://app.example.test/' + 'a'.repeat(540) + '/channels/link#discord.' + 'A'.repeat(43),
+    };
+    for (const body of [
+      notice(),
+      modal(),
+      notice({ components: [{ type: 1, components: [longLink] }] }),
+    ]) {
       const passed = await relay(body);
       expect(passed.status).toBe(200);
       expect(JSON.parse(passed.text)).toEqual(body);
@@ -290,6 +301,21 @@ it('answers an authenticated PING from a signed public key manifest without a re
     expect(await (await fetch(url, { method: 'POST', headers, body })).json()).toEqual({ type: 1 });
     expect((await fetch(url, { method: 'POST', headers, body: body + ' ' })).status).toBe(401);
     expect(transport).toHaveBeenCalledTimes(2);
+    const time = jest.spyOn(Date, 'now').mockReturnValue(now + 31_000);
+    try {
+      transport.mockImplementation(async (input) =>
+        String(input).endsWith('/keys')
+          ? new Response(null, { status: 503 })
+          : Response.json({ type: 1 }),
+      );
+      const relayed = await fetch(url, { method: 'POST', headers, body });
+      expect(await relayed.json()).toEqual({ type: 1 });
+      expect(
+        transport.mock.calls.filter(([input]) => String(input).endsWith('/interaction')),
+      ).toHaveLength(1);
+    } finally {
+      time.mockRestore();
+    }
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }

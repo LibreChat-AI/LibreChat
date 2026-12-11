@@ -52,6 +52,8 @@ const admission: z.ZodType<DiscordInboxSubmission> = z
     value.direct ? value.encryptedPayload === undefined : value.encryptedPayload !== undefined,
   );
 
+type Settlement = { state: 'direct'; reply: string } | { state: 'queued' } | null;
+
 type Outcome =
   | { ok: true; duplicate: boolean; publicReply?: true; direct?: string; reply?: string }
   | {
@@ -105,7 +107,6 @@ export function createDiscordInboxStorage(
   const ready = createChannelIndexGate(() => [model]);
   const buckets = createDiscordBuckets(db);
   const reservations = createDiscordReservations(db, model, buckets, rateStore);
-  type Settlement = { state: 'direct'; reply: string } | { state: 'queued' } | null;
   async function settled(key: {
     tenantId: string | null;
     applicationId: string;
@@ -422,7 +423,7 @@ export function createDiscordInboxStorage(
                   channelSlot,
                   actorKey,
                   channelKey,
-                  encryptedPayload: row.encryptedPayload,
+                  encryptedPayload: parsed.encryptedPayload,
                   ackDeadline: row.ackDeadline,
                   replyReadyAt: row.replyReadyAt,
                   state: 'reply',

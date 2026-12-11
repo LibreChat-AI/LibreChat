@@ -17,7 +17,7 @@ const linkButton = z.strictObject({
   label,
   url: z
     .string()
-    .max(512)
+    .max(2048)
     .url()
     .refine((value) => {
       const url = new URL(value);
@@ -127,7 +127,7 @@ export class DiscordGatewayApp {
           return JSON.parse((await boundedBody(result, 600 * 1024)).toString());
         })
       : undefined;
-    if (keys) await keys.sync();
+    if (keys) await keys.sync().catch(() => log.warn('discord_edge_keys_unavailable'));
     const app: DiscordGatewayApp = new DiscordGatewayApp(
       new WebhookHTTPServer({
         log,
@@ -191,7 +191,7 @@ export class DiscordGatewayApp {
             }
             const response = await request(base + '/' + id + '/interaction', {
               method: 'POST',
-              headers: { ...traced, 'X-Discord-Direct': '1' },
+              headers: keys ? { ...traced, 'X-Discord-Direct': '1' } : traced,
               redirect: 'error',
               signal: AbortSignal.any([signal, deadline]),
               body: JSON.stringify({

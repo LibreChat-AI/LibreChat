@@ -464,7 +464,7 @@ export function createDiscordPublicKeys(db: typeof import('mongoose')) {
       let remaining = Math.max(256, limit * 2);
       while (remaining > 0) {
         const size = Math.min(256, remaining);
-        const rows = await model
+        const page = await model
           .find({
             ...(cursor && { _id: { $gt: cursor } }),
             pendingUntil: { $exists: false },
@@ -473,9 +473,10 @@ export function createDiscordPublicKeys(db: typeof import('mongoose')) {
           })
           .select('tenantId createdBy publicKey botUserId')
           .sort({ _id: 1 })
-          .limit(size)
+          .limit(size + 1)
           .read('primary')
           .lean();
+        const rows = page.slice(0, size);
         if (!rows.length) {
           resumeAfter = undefined;
           return result;
@@ -491,12 +492,12 @@ export function createDiscordPublicKeys(db: typeof import('mongoose')) {
             result.push({ id: row._id, key: row.publicKey });
             if (result.length === limit) {
               resumeAfter =
-                rows.length === size || row !== rows[rows.length - 1] ? row._id : undefined;
+                page.length > size || row !== rows[rows.length - 1] ? row._id : undefined;
               return result;
             }
           }
         }
-        if (rows.length < size) {
+        if (page.length <= size) {
           resumeAfter = undefined;
           return result;
         }
