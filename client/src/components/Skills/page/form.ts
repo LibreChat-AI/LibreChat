@@ -2,7 +2,7 @@ import { useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useToastContext } from '@librechat/client';
 import { useForm, useWatch } from 'react-hook-form';
-import { ResourceType } from 'librechat-data-provider';
+import { ResourceType, isUserEditableSkillSource } from 'librechat-data-provider';
 import type { TSkill, TSkillWarning } from 'librechat-data-provider';
 import type { SaveState } from '~/components/Workspace/Page/Status';
 import type { SkillValues } from './values';
@@ -39,7 +39,7 @@ export default function useSkillForm({
   const hasShareAccess = useShareScopes(ResourceType.SKILL).canShare;
 
   const isNew = skill == null;
-  const readOnly = !isNew && (!permissions.canEdit || (skill.source ?? 'inline') !== 'inline');
+  const readOnly = !isNew && (!permissions.canEdit || !isUserEditableSkillSource(skill.source));
   const file = params.get('file');
   const openFile = file != null && file !== 'SKILL.md' && !isNew ? file : null;
 

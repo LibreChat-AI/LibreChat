@@ -228,6 +228,8 @@ export const marketplaceConfigSchema = z
         maxAllowedTools: z.number().int().min(0).max(SKILL_TOOLS_CEILING).default(100),
         /** Longest single `allowedTools` entry. */
         maxAllowedToolLength: z.number().int().min(1).max(SKILL_TOOL_LENGTH_CEILING).default(200),
+        /** Names an install tries (`name`, `name-2`, ...) before it gives up on a name conflict. */
+        maxNameAttempts: z.number().int().min(1).max(1000).default(50),
       })
       .strict()
       .prefault({}),

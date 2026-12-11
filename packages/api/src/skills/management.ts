@@ -5,6 +5,7 @@ import {
   Permissions,
   PermissionTypes,
   ResourceType,
+  isUserEditableSkillSource,
 } from 'librechat-data-provider';
 import type {
   SkillFrontmatterValue,
@@ -299,7 +300,7 @@ export function createSkillManagementHandlers(
             }))
           )
             return sendError(res, 'not_found');
-          if (mutation && (deployment || skill.source !== 'inline'))
+          if (mutation && (deployment || !isUserEditableSkillSource(skill.source)))
             return sendError(res, 'permission_denied');
           req.resourceAccess = { resourceInfo: skill };
         }

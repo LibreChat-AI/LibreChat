@@ -13,6 +13,7 @@ import {
   hasActivePiiFields,
   hasActivePiiPatterns,
   hasToolCallErrorPrefix,
+  isUserEditableSkillSource,
 } from 'librechat-data-provider';
 import type {
   LCTool,
@@ -441,7 +442,7 @@ export interface ToolExecuteOptions {
      *  prior cache entry. */
     version: number;
     fileCount: number;
-    source?: 'inline' | 'github' | 'notion' | 'deployment';
+    source?: 'inline' | 'github' | 'notion' | 'deployment' | 'marketplace';
     /** True for deployment-directory skills that are loaded in memory. */
     deployment?: boolean;
     /**
@@ -476,7 +477,7 @@ export interface ToolExecuteOptions {
     _id: Types.ObjectId;
     version: number;
     fileCount: number;
-    source?: 'inline' | 'github' | 'notion' | 'deployment';
+    source?: 'inline' | 'github' | 'notion' | 'deployment' | 'marketplace';
     disableModelInvocation?: boolean;
   } | null>;
   /** Creates a skill from a tool-authored SKILL.md body. */
@@ -3720,7 +3721,7 @@ async function writeSkillMd({
   if (editDenied) {
     return editDenied;
   }
-  if (skill.source != null && skill.source !== 'inline') {
+  if (!isUserEditableSkillSource(skill.source)) {
     return errorResult(tc, 'Externally managed skills are read-only.');
   }
   if (!options.updateSkill) {
@@ -3813,7 +3814,7 @@ async function writeBundledSkillFile({
   if (!req || !options.saveSkillFileContent) {
     return errorResult(tc, 'Skill file writing is not configured.');
   }
-  if (skill.source != null && skill.source !== 'inline') {
+  if (!isUserEditableSkillSource(skill.source)) {
     return errorResult(tc, 'Externally managed skill files are read-only.');
   }
   if (!created && !fileId) {
