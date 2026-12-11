@@ -13,6 +13,7 @@ export interface DiscordPaceState {
   remaining?: number;
   failures?: number;
   healthPending?: boolean;
+  observedAt?: number;
   openings?: number;
   invalid401?: number;
   invalid403?: number;

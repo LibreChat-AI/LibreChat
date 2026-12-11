@@ -28,6 +28,7 @@ export interface ApplicationRecord {
   confirmation?: ConfirmationReceipt;
   registrationChange?: { previous: string; next: DiscordRegistration };
   healthStatus?: 'token_invalid';
+  healthObservedAt?: number;
   encryptedBotToken?: string;
   encryptedClientSecret?: string;
 }
@@ -51,6 +52,7 @@ export function createApplicationModel(db: typeof import('mongoose')): Model<App
     confirmation: { type: Schema.Types.Mixed, select: false },
     registration: { type: Schema.Types.Mixed, select: false },
     healthStatus: { type: String, enum: ['token_invalid'] },
+    healthObservedAt: Number,
     encryptedBotToken: { type: String, select: false },
     encryptedClientSecret: { type: String, select: false },
   });
