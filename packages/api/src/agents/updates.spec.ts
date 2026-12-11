@@ -1,7 +1,13 @@
 import mongoose, { Types } from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { logger, createMethods, createModels } from '@librechat/data-schemas';
 import {
+  logger,
+  createMethods,
+  createModels,
+  migrateAgentMCPGrants,
+} from '@librechat/data-schemas';
+import {
+  Constants,
   ErrorTypes,
   Permissions,
   ResourceType,
@@ -29,6 +35,8 @@ import {
   createAgentManagementUpdateHandler,
 } from './updates';
 import { authorizeAgent, createAgentAccessMiddleware } from './access';
+import { authorizeAgentTools } from './authorizeTools';
+import { authorizeAgentRestore } from './restore';
 
 jest.mock('@librechat/data-schemas', () => {
   const actual = jest.requireActual('@librechat/data-schemas');
@@ -140,6 +148,84 @@ function expectRefusal(result: UpdateAgentResult) {
 }
 
 const storedName = async (id: string) => (await methods.getAgent({ id }))?.name;
+
+describe('legacy MCP grants', () => {
+  it.each(['owner save', 'limited editor save', 'restore'])(
+    'leaves a retained server for migration after %s',
+    async (operation) => {
+      const db = mongoose.connection.db!;
+      const author = new Types.ObjectId(operation === 'limited editor save' ? undefined : ownerId);
+      const name = `docs-${new Types.ObjectId().toString()}`;
+      const tool = `search${Constants.mcp_delimiter}${name}`;
+      const users = db.collection('users');
+      await users.updateOne({ _id: author }, { $set: { role: 'USER' } }, { upsert: true });
+      const server = await db.collection('mcpservers').insertOne({ serverName: name });
+      await db.collection('aclentries').insertOne({
+        resourceId: server.insertedId,
+        resourceType: ResourceType.MCPSERVER,
+        principalType: 'user',
+        principalId: author,
+        permBits: PermissionBits.VIEW,
+      });
+      const saved = await saveAgent({ author, tools: [tool], mcpServerNames: [name] });
+      if (operation === 'restore') {
+        const { id } = saved;
+        // A historical grant in a snapshot is not a source of authority.
+        await mongoose.models.Agent.updateOne(
+          { id },
+          {
+            $set: { 'versions.0.mcpServerGrants': [{ name, source: 'config' }] },
+          },
+        );
+        const current = (await methods.getAgent({ id }))!;
+        const plan = await authorizeAgentRestore({
+          agent: current,
+          versionTools: current.versions?.[0].tools,
+          authorizeTools: (request) =>
+            authorizeAgentTools(
+              { ...request, userId: ownerId, availableTools: {} },
+              {
+                getAllServerConfigs: async () => ({
+                  [name]: {
+                    type: 'stdio',
+                    command: 'unused',
+                    source: 'user',
+                    dbId: server.insertedId.toString(),
+                  },
+                }),
+                canUseServers: async () => true,
+              },
+            ),
+          listAgentIdsForServer: async () => [],
+          getPermissions: async () => new Map(),
+        });
+        await methods.revertAgentVersion({ id }, 0, plan);
+      } else {
+        const editor = operation === 'limited editor save';
+        const deps = makeDeps({ canUseMCPServers: async () => !editor });
+        const result = await updateAgent(
+          await authorize(saved.id),
+          { tools: editor ? ['web_search'] : [tool, 'web_search'] },
+          makeContext(deps),
+        );
+        expect(result.ok).toBe(true);
+      }
+      const before = await methods.getAgent({ id: saved.id });
+      expect(before?.tools).toContain(tool);
+      expect(before?.mcpServerNames).toEqual([name]);
+      expect(before?.mcpServerGrants).toBeUndefined();
+      expect(await migrateAgentMCPGrants(mongoose.connection)).toEqual({
+        pending: 1,
+        repairs: 0,
+        updated: 1,
+        skipped: 0,
+      });
+      expect((await methods.getAgent({ id: saved.id }))?.mcpServerGrants).toEqual([
+        { name, source: 'user', dbId: server.insertedId.toString() },
+      ]);
+    },
+  );
+});
 
 describe('updateAgent service', () => {
   it('saves the update on the authorized agent with one agent read', async () => {

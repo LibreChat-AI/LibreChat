@@ -7,6 +7,7 @@ interface AgentRow {
   _id: ObjectId;
   author?: ObjectId;
   tenantId?: string | null;
+  updatedAt?: Date;
   mcpServerNames?: string[];
   mcpServerGrants?: Array<{ name: string; source: 'user' | 'config'; dbId?: string }>;
 }
@@ -26,6 +27,8 @@ interface UserRow {
 
 export interface AgentMCPGrantMigrationResult {
   pending: number;
+  /** Already-initialized agents with at least one missing grant that can be added. */
+  repairs: number;
   updated: number;
   skipped: number;
 }
@@ -33,7 +36,7 @@ export interface AgentMCPGrantMigrationResult {
 const tenantFilter = (tenant: string | null | undefined) =>
   tenant ? { tenantId: tenant } : { tenantId: { $in: [null, ''] } };
 
-/** Reconcile legacy names only. An existing grant array belongs to the active writer. */
+/** Bind legacy names and fill gaps without replacing an existing identity. */
 export async function migrateAgentMCPGrants(
   connection: Connection,
   options: { dryRun?: boolean; batchSize?: number } = {},
@@ -54,7 +57,7 @@ export async function migrateAgentMCPGrants(
     permBits: number;
     expiredAt?: Date;
   }>('aclentries');
-  const result: AgentMCPGrantMigrationResult = { pending: 0, updated: 0, skipped: 0 };
+  const result: AgentMCPGrantMigrationResult = { pending: 0, repairs: 0, updated: 0, skipped: 0 };
   let batch: AnyBulkWriteOperation<AgentRow>[] = [];
   const flush = async () => {
     if (batch.length === 0) return;
@@ -67,13 +70,28 @@ export async function migrateAgentMCPGrants(
 
   for await (const agent of agents
     .find(
-      { mcpServerGrants: { $exists: false }, mcpServerNames: { $exists: true } },
-      { projection: { _id: 1, author: 1, tenantId: 1, mcpServerNames: 1 } },
+      { 'mcpServerNames.0': { $exists: true } },
+      {
+        projection: {
+          _id: 1,
+          author: 1,
+          tenantId: 1,
+          updatedAt: 1,
+          mcpServerNames: 1,
+          mcpServerGrants: 1,
+        },
+      },
     )
     .batchSize(size)) {
     const names = agent.mcpServerNames;
     if (!Array.isArray(names) || names.length === 0) continue;
-    result.pending++;
+    const prior = agent.mcpServerGrants;
+    const covered = new Set(prior?.map((grant) => grant.name));
+    const missing = [
+      ...new Set(names.filter((name) => typeof name === 'string' && !covered.has(name))),
+    ];
+    if (missing.length === 0) continue;
+    if (prior === undefined) result.pending++;
     const tenant = tenantFilter(agent.tenantId);
     const user = agent.author
       ? await users.findOne(
@@ -85,7 +103,7 @@ export async function migrateAgentMCPGrants(
     const [matches, memberships] = await Promise.all([
       servers
         .find(
-          { serverName: { $in: names.filter((name) => typeof name === 'string') }, ...tenant },
+          { serverName: { $in: missing }, ...tenant },
           { projection: { _id: 1, author: 1, serverName: 1 } },
         )
         .toArray(),
@@ -132,12 +150,9 @@ export async function migrateAgentMCPGrants(
             .toArray()
         : [];
     const allowed = new Set(acl.map((entry) => entry.resourceId.toString()));
-    const grants: NonNullable<AgentRow['mcpServerGrants']> = [];
+    const grants: NonNullable<AgentRow['mcpServerGrants']> = [...(prior ?? [])];
     const approved: string[] = [];
-    const seen = new Set<string>();
-    for (const name of names) {
-      if (typeof name !== 'string' || seen.has(name)) continue;
-      seen.add(name);
+    for (const name of missing) {
       const candidates = byName.get(name);
       if (!user || candidates?.length !== 1) continue;
       const server = candidates[0];
@@ -145,17 +160,29 @@ export async function migrateAgentMCPGrants(
       approved.push(name);
       grants.push({ name, source: 'user', dbId: server._id.toString() });
     }
+    if (prior !== undefined) {
+      if (approved.length === 0) continue;
+      result.repairs++;
+    }
     if (options.dryRun) continue;
     batch.push({
       updateOne: {
         filter: {
           _id: agent._id,
           author: agent.author,
-          ...tenant,
+          tenantId: agent.tenantId ?? null,
+          updatedAt: agent.updatedAt ?? null,
           mcpServerNames: names,
-          mcpServerGrants: { $exists: false },
+          mcpServerGrants: prior === undefined ? { $exists: false } : { $eq: prior },
         },
-        update: { $set: { mcpServerGrants: grants, mcpServerNames: approved } },
+        update: {
+          $set: {
+            mcpServerGrants: grants,
+            ...(prior === undefined && { mcpServerNames: approved }),
+            /** Invalidate in-flight editor writes even if their timestamps would collide. */
+            updatedAt: new Date(Math.max(Date.now(), (agent.updatedAt?.getTime() ?? 0) + 1)),
+          },
+        },
       },
     });
     if (batch.length >= size) await flush();

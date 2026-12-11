@@ -1834,11 +1834,11 @@ export function createAgentMethods(
         const grants =
           !options.preserveMCPAccess && suppliedGrants !== undefined
             ? suppliedGrants
-            : (currentAgent.mcpServerGrants ?? []).filter((grant) =>
-                mcpServerNames.includes(grant.name),
-              );
-        directUpdates.mcpServerGrants = grants;
-        updateData.mcpServerGrants = grants;
+            : currentAgent.mcpServerGrants?.filter((grant) => mcpServerNames.includes(grant.name));
+        if (grants !== undefined) {
+          directUpdates.mcpServerGrants = grants;
+          updateData.mcpServerGrants = grants;
+        }
       }
 
       let actionsHash: string | null = null;
@@ -3373,11 +3373,16 @@ export function createAgentMethods(
           ? (revertToVersion.mcpServerNames as string[])
           : (agent.mcpServerNames ?? []),
       );
-    revertToVersion.mcpServerGrants =
+    const grants =
       options.mcpServerGrants ??
-      (agent.mcpServerGrants ?? []).filter((grant) =>
+      agent.mcpServerGrants?.filter((grant) =>
         (revertToVersion.mcpServerNames as string[]).includes(grant.name),
       );
+    if (grants === undefined) {
+      delete revertToVersion.mcpServerGrants;
+    } else {
+      revertToVersion.mcpServerGrants = grants;
+    }
 
     const unsetOnRestore: Record<string, 1> = {};
     for (const field of [
