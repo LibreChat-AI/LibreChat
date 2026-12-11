@@ -402,6 +402,36 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
     },
   );
 
+  it('defers a retried direct event after its original API execution lease expires', async () => {
+    const now = new Date();
+    const item = { ...make(now), applicationId: '973145002918' };
+    const { encryptedPayload, ...body } = item;
+    const store = createDiscordInboxStorage(db, routingKey);
+    await scope(async () => {
+      const first = await store.submit({ ...body, direct: true }, now);
+      if (!first.ok || !first.direct) throw new Error('Expected direct admission');
+      await createDiscordInboxModel(db).updateOne(
+        { applicationId: item.applicationId, eventId: item.eventId },
+        { $set: { leaseUntil: new Date(+now - 1000) } },
+      );
+      expect(await store.submit({ ...body, direct: true }, now)).toMatchObject({
+        ok: true,
+        duplicate: true,
+      });
+      expect(
+        await store.deferDirect(
+          item.applicationId,
+          item.eventId,
+          first.direct,
+          encryptedPayload,
+          now,
+        ),
+      ).toEqual({ state: 'queued' });
+      const job = await createDiscordEffectStorage(db).claim(item.applicationId);
+      expect(job).toMatchObject({ eventId: item.eventId, stage: 'processing', encryptedPayload });
+    });
+  });
+
   it('reclaims a terminal reservation left by a crashed worker before admitting new work', async () => {
     const now = new Date();
     const item = { ...make(now), applicationId: '6074' };

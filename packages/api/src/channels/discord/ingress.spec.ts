@@ -71,6 +71,8 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
   let delayMs = 200;
   const askPhase = new AsyncLocalStorage<'sender'>();
   let simulatedRttMs = 0;
+  let fastDelay = 0;
+  let onFast: (() => void) | undefined;
   let clockBase = 0;
   let virtualElapsedMs = 0;
   let waveCount = 0;
@@ -180,23 +182,27 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       });
       if (!installed.ok) throw new Error(installed.code);
     });
+    const fast = createDiscordCommandService({
+      consent: createDiscordConsentStorage(db),
+      current: createDiscordCommandAuthority({
+        security: createDiscordApplicationLookup(db),
+        admission: createDiscordAdmissionLookup(db),
+        bindings: createDiscordBindingStorage(db),
+      }),
+      canUse: async () => true,
+      settings: policy('oauth'),
+      key: Buffer.alloc(32, 1),
+      webBase: 'https://app.example.test',
+      components,
+    });
     const runtime = createDiscordIngressRuntime({
       channels: { normalize: normalizeDiscordInteraction },
       sender,
-      fast: createDiscordCommandService({
-        consent: createDiscordConsentStorage(db),
-        current: createDiscordCommandAuthority({
-          security: createDiscordApplicationLookup(db),
-          admission: createDiscordAdmissionLookup(db),
-          bindings: createDiscordBindingStorage(db),
-        }),
-        canUse: async () => true,
-        settings: policy('oauth'),
-        key: Buffer.alloc(32, 1),
-        webBase: 'https://app.example.test',
-        components,
-      }),
-      now: () => (simulatedRttMs > 0 ? clockBase + virtualElapsedMs : Date.now()),
+      fast: (...args) => {
+        onFast?.();
+        return fast(...args);
+      },
+      now: () => (simulatedRttMs > 0 ? clockBase + virtualElapsedMs : Date.now() + fastDelay),
       readSettings: async () => discordChannelConfigSchema.parse({ enabled, linking: { mode } }),
       serviceToken: () => discord,
       slackToken: () => slack,
@@ -274,13 +280,15 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
     }
   });
 
-  it('returns a deferred receipt when direct admission uses its execution budget', async () => {
-    simulatedRttMs = 250;
-    clockBase = Date.now();
-    virtualElapsedMs = 0;
+  it('returns a deferred receipt when direct execution exhausts its budget', async () => {
+    const entered = jest.fn(() => {
+      fastDelay = 10_000;
+    });
+    onFast = entered;
     try {
       const interaction = { ...event(2), data: { name: 'status', id: '432', type: 1 } };
       const response = await submit(envelope(interaction)).set('X-Discord-Direct', '1').expect(200);
+      expect(entered).toHaveBeenCalledTimes(1);
       expect(response.body).toMatchObject({ type: 5, data: { flags: 64 } });
       const row = await db.connection
         .collection('discordinboxes')
@@ -288,8 +296,8 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       expect(row?.state).toBe('queued');
       expect(row?.encryptedPayload).toMatch(/^v4:/);
     } finally {
-      simulatedRttMs = 0;
-      openWave = null;
+      fastDelay = 0;
+      onFast = undefined;
     }
   });
 
