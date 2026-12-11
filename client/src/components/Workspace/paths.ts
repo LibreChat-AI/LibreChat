@@ -4,6 +4,7 @@
 export const INSIGHTS_PATH = '/workspace/insights';
 export const ACTIVITY_PATH = '/workspace/automations/activity';
 export const MARKETPLACE_PATH = '/workspace/marketplace';
+export const MARKETPLACE_V2_PATH = `${MARKETPLACE_PATH}/v2`;
 
 /** Whether a pathname is the page at `path` or one beneath it. */
 export function isPagePath(pathname: string, path: string): boolean {
@@ -18,4 +19,9 @@ export function activityHref(query = ''): string {
 /** A marketplace category page, or the curated top picks without one. */
 export function marketplacePath(category?: string): string {
   return category ? `${MARKETPLACE_PATH}/${encodeURIComponent(category)}` : MARKETPLACE_PATH;
+}
+
+/** The detail page of one Marketplace v2 listing. */
+export function listingPath(slug: string): string {
+  return `${MARKETPLACE_V2_PATH}/l/${encodeURIComponent(slug)}`;
 }

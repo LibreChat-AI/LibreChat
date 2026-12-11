@@ -91,6 +91,9 @@ const loadSearch = () =>
 const loadMarketplace = () =>
   importWithRecovery(() => import('./Marketplace')).then((m) => ({ Component: m.default }));
 
+const loadMarketplaceV2 = () =>
+  importWithRecovery(() => import('./MarketplaceV2')).then((m) => ({ Component: m.default }));
+
 const baseEl = document.querySelector('base');
 const baseHref = baseEl?.getAttribute('href') || '/';
 
@@ -248,6 +251,14 @@ export const router = createBrowserRouter(
                 {
                   path: 'workspace/marketplace',
                   lazy: loadMarketplace,
+                },
+                {
+                  path: 'workspace/marketplace/v2',
+                  lazy: loadMarketplaceV2,
+                },
+                {
+                  path: 'workspace/marketplace/v2/l/:slug',
+                  lazy: loadMarketplaceV2,
                 },
                 {
                   path: 'workspace/marketplace/:category',

@@ -1,0 +1,351 @@
+import React from 'react';
+import '@testing-library/jest-dom';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { QueryKeys, dataService } from 'librechat-data-provider';
+import { render, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { TListingSummary } from 'librechat-data-provider';
+import { invalidate } from '~/data-provider/Marketplace/mutations';
+import en from '~/locales/en/translation.json';
+import InstallDialog from '../InstallDialog';
+import Marketplace from '../Marketplace';
+import Detail from '../Detail';
+
+const mockToggle = jest.fn();
+jest.mock('librechat-data-provider', () => {
+  const actual = jest.requireActual('librechat-data-provider');
+  return {
+    ...actual,
+    dataService: {
+      ...actual.dataService,
+      listListings: jest.fn(),
+      installListing: jest.fn(),
+      getPromotedListings: jest.fn(),
+      getListing: jest.fn(),
+      getListingInstall: jest.fn(),
+      getListingReviews: jest.fn(),
+    },
+  };
+});
+
+jest.mock('~/hooks', () => ({
+  useDebounce: (value: unknown) => value,
+  useDocumentTitle: jest.fn(),
+  useAuthContext: () => ({ user: { id: 'me' } }),
+  useLocalize: () => {
+    const english: Record<string, string> = jest.requireActual('~/locales/en/translation.json');
+    return (key: string, params: Record<string, string> = {}) =>
+      Object.entries(params).reduce(
+        (text, [name, value]) => text.replace(`{{${name}}}`, value),
+        english[key] ?? key,
+      );
+  },
+}));
+jest.mock('../Connect', () => ({ __esModule: true, default: () => null }));
+jest.mock('~/hooks/Skills/useSkillActiveState', () => ({
+  __esModule: true,
+  default: () => ({ isActive: () => false, toggle: mockToggle, isLoading: false }),
+}));
+
+const listing = (id: string, kind: TListingSummary['kind']): TListingSummary => ({
+  id,
+  kind,
+  slug: id,
+  state: 'published',
+  visibility: 'tenant',
+  card: { name: `Listing ${id}`, summary: 'A summary', category: 'code', tags: [] },
+  author: { id: 'a', name: 'Ada' },
+  installs: 1200,
+  version: 2,
+  promoted: false,
+  mine: false,
+});
+
+const mockService = dataService as unknown as Record<
+  | 'listListings'
+  | 'installListing'
+  | 'getPromotedListings'
+  | 'getListing'
+  | 'getListingInstall'
+  | 'getListingReviews',
+  jest.Mock
+>;
+
+const wrap = (ui: React.ReactElement) => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>{ui}</MemoryRouter>
+    </QueryClientProvider>,
+  );
+};
+
+describe('Marketplace browse', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockService.getPromotedListings.mockResolvedValue({ items: [] });
+  });
+
+  it('asks for one kind when its chip is chosen and shows what comes back', async () => {
+    const list = mockService.listListings.mockImplementation(async (params) => ({
+      items: [listing(params?.kind === 'skill' ? 'skill-1' : 'any-1', params?.kind ?? 'agent')],
+      nextCursor: null,
+      truncated: false,
+    }));
+    wrap(<Marketplace />);
+    expect(await screen.findByText('Listing any-1')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Skills' }));
+
+    expect(await screen.findByText('Listing skill-1')).toBeInTheDocument();
+    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'skill' }));
+  });
+});
+
+describe('Marketplace promoted rail', () => {
+  it('does not repeat a promoted listing in the grid below the rail', async () => {
+    mockService.getPromotedListings.mockResolvedValue({ items: [listing('hot', 'prompt')] });
+    mockService.listListings.mockResolvedValue({
+      items: [listing('hot', 'prompt'), listing('plain', 'agent')],
+      nextCursor: null,
+      truncated: false,
+    });
+    wrap(<Marketplace />);
+
+    expect(await screen.findByText('Listing plain')).toBeInTheDocument();
+    expect(screen.getAllByText('Listing hot')).toHaveLength(1);
+  });
+
+  it('shows no empty state when the rail holds every listing', async () => {
+    mockService.getPromotedListings.mockResolvedValue({ items: [listing('hot', 'prompt')] });
+    mockService.listListings.mockResolvedValue({
+      items: [listing('hot', 'prompt')],
+      nextCursor: null,
+      truncated: false,
+    });
+    wrap(<Marketplace />);
+
+    expect(await screen.findByText('Listing hot')).toBeInTheDocument();
+    expect(screen.queryByText(en.com_marketplace_empty)).not.toBeInTheDocument();
+  });
+});
+
+describe('Listing detail', () => {
+  it('offers no Install action on a taken down listing and shows its state', async () => {
+    mockService.getListing.mockResolvedValue({
+      listing: { ...listing('gone', 'skill'), state: 'removed' },
+      version: { version: 2, payload: {}, capabilities: [], requires: [] },
+      versions: [{ version: 2 }],
+    });
+    mockService.getListingInstall.mockResolvedValue({ installed: false, updateAvailable: false });
+    render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <MemoryRouter initialEntries={['/l/gone']}>
+          <Routes>
+            <Route path="/l/:slug" element={<Detail />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText(en.com_marketplace_state_removed)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Install' })).not.toBeInTheDocument();
+  });
+
+  const renderDetail = (mine: boolean) => {
+    mockService.getListing.mockResolvedValue({
+      listing: { ...listing('own', 'skill'), mine },
+      version: { version: 2, payload: {}, capabilities: [], requires: [] },
+      versions: [{ version: 2 }],
+    });
+    return render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <MemoryRouter initialEntries={['/l/own']}>
+          <Routes>
+            <Route path="/l/:slug" element={<Detail />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+  };
+
+  it('shows an error with retry, not Install, when the install status fails', async () => {
+    mockService.getListingInstall.mockRejectedValue(new Error('boom'));
+    renderDetail(false);
+
+    expect(await screen.findByText(en.com_marketplace_error_install_status)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: en.com_ui_retry })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Install' })).not.toBeInTheDocument();
+  });
+
+  it('shows the author the reviewer notes of a rejected version', async () => {
+    mockService.getListingInstall.mockResolvedValue({ installed: false, updateAvailable: false });
+    mockService.getListingReviews.mockResolvedValue([
+      { versionId: 'v2', version: 2, state: 'rejected', notes: 'Remove the API key' },
+    ]);
+    renderDetail(true);
+
+    expect(await screen.findByText('Remove the API key')).toBeInTheDocument();
+    expect(screen.getByText(en.com_marketplace_review_history)).toBeInTheDocument();
+  });
+});
+
+describe('InstallDialog', () => {
+  const detail = (kind: TListingSummary['kind']) => ({
+    listing: listing('l1', kind),
+    version: { id: 'v2id', version: 2, payload: {}, capabilities: [], requires: [] },
+    versions: [{ version: 2 }],
+  });
+  const open = (kind: TListingSummary['kind']) =>
+    wrap(
+      <InstallDialog
+        listing={listing('l1', kind)}
+        detail={detail(kind)}
+        intent="install"
+        open
+        onOpenChange={jest.fn()}
+      />,
+    );
+
+  it('sends the reviewed version and explains a refusal when it changed', async () => {
+    mockService.installListing.mockRejectedValue({
+      response: { data: { code: 'INSTALL_VERSION_CHANGED' } },
+    });
+    open('skill');
+    await userEvent.click(screen.getByRole('button', { name: 'Install' }));
+
+    expect(await screen.findByText(en.com_marketplace_error_version_changed)).toBeInTheDocument();
+    expect(mockService.installListing).toHaveBeenCalledWith(
+      'l1',
+      expect.objectContaining({ versionId: 'v2id' }),
+    );
+  });
+
+  it('leaves an installed skill off until the user turns it on', async () => {
+    mockService.installListing.mockResolvedValue({
+      installed: true,
+      state: 'active',
+      targetId: 'skill-1',
+      updateAvailable: false,
+    });
+    open('skill');
+    await userEvent.click(screen.getByRole('button', { name: 'Install' }));
+
+    const toggle = await screen.findByRole('switch', { name: 'Turn on' });
+    expect(toggle).not.toBeChecked();
+    expect(mockToggle).not.toHaveBeenCalled();
+
+    await userEvent.click(toggle);
+    expect(mockToggle).toHaveBeenCalledWith(expect.objectContaining({ _id: 'skill-1' }));
+  });
+
+  it('waits for a pending install to finish before showing success', async () => {
+    mockService.installListing.mockResolvedValue({
+      installed: false,
+      state: 'pending',
+      updateAvailable: false,
+    });
+    let finished = false;
+    mockService.getListingInstall.mockImplementation(async () => ({
+      installed: finished,
+      state: finished ? 'active' : 'pending',
+      updateAvailable: false,
+    }));
+    open('prompt');
+    await userEvent.click(screen.getByRole('button', { name: 'Install' }));
+
+    expect(await screen.findByText(en.com_marketplace_installing)).toBeInTheDocument();
+    expect(screen.queryByText(en.com_marketplace_done)).not.toBeInTheDocument();
+    finished = true;
+    expect(await screen.findByText(en.com_marketplace_done, {}, { timeout: 5000 })).toBeVisible();
+  });
+
+  it('accepts a settled status fetched while the install request was still open', async () => {
+    mockService.installListing.mockResolvedValue({
+      installed: false,
+      state: 'pending',
+      updateAvailable: false,
+    });
+    mockService.getListingInstall.mockResolvedValue({
+      installed: true,
+      state: 'active',
+      updateAvailable: false,
+    });
+    open('prompt');
+    await userEvent.click(screen.getByRole('button', { name: 'Install' }));
+
+    /* Well inside the 2 s poll: the status from the mutation's own refetch settles it. */
+    expect(await screen.findByText(en.com_marketplace_done, {}, { timeout: 1000 })).toBeVisible();
+  });
+
+  it('ignores a status request from before the click that settles after it', async () => {
+    mockService.installListing.mockResolvedValue({
+      installed: false,
+      state: 'pending',
+      updateAvailable: false,
+    });
+    let release: (value: unknown) => void = () => undefined;
+    mockService.getListingInstall.mockReturnValueOnce(
+      new Promise((resolve) => (release = resolve)),
+    );
+    mockService.getListingInstall.mockResolvedValue({
+      installed: false,
+      state: 'pending',
+      updateAvailable: false,
+    });
+    open('prompt');
+    await userEvent.click(screen.getByRole('button', { name: 'Install' }));
+    expect(await screen.findByText(en.com_marketplace_installing)).toBeInTheDocument();
+
+    release({ installed: true, state: 'active', updateAvailable: false });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(screen.queryByText(en.com_marketplace_done)).not.toBeInTheDocument();
+  });
+
+  it('does not report success when a takedown disables the install', async () => {
+    mockService.installListing.mockResolvedValue({
+      installed: false,
+      state: 'pending',
+      updateAvailable: false,
+    });
+    mockService.getListingInstall.mockResolvedValue({
+      installed: false,
+      state: 'disabled',
+      targetId: 'skill-1',
+      updateAvailable: false,
+    });
+    open('skill');
+    await userEvent.click(screen.getByRole('button', { name: 'Install' }));
+
+    expect(await screen.findByText(en.com_marketplace_error_removed)).toBeVisible();
+    expect(screen.queryByText(en.com_marketplace_done)).not.toBeInTheDocument();
+    expect(screen.queryByRole('switch', { name: 'Turn on' })).not.toBeInTheDocument();
+  });
+
+  it('shows the localized message for a failure code', async () => {
+    mockService.installListing.mockRejectedValue({
+      response: { data: { code: 'INSTALL_NAME_CONFLICT' } },
+    });
+    open('prompt');
+    await userEvent.click(screen.getByRole('button', { name: 'Install' }));
+
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent(en.com_marketplace_error_name_conflict),
+    );
+  });
+
+  it('refetches the saved actions, even unmounted, after an agent install', async () => {
+    const client = new QueryClient();
+    const spy = jest.spyOn(client, 'invalidateQueries').mockResolvedValue();
+
+    await invalidate(client, 'l1', 'agent');
+
+    expect(spy).toHaveBeenCalledWith([QueryKeys.actions], { refetchType: 'all' });
+  });
+});
