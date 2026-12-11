@@ -217,17 +217,30 @@ describe('Insights handlers', () => {
     expect(getInsights).not.toHaveBeenCalled();
   });
 
-  it.each([{ scope: 'all' }, { scope: 'agents' }, { agentIds: ['agent-a'] }])(
-    'loads what an administrator picked: %p',
-    async (query) => {
-      resolveAccess.mockResolvedValue(adminAccess);
-      const { handler, getInsights } = dashboard();
+  it.each([
+    { scope: 'all' },
+    { scope: 'agents' },
+    { scope: 'agents', agentIds: ['agent-a'] },
+    { scope: 'all', agentIds: ['agent-a'] },
+  ])('loads what an administrator picked: %p', async (query) => {
+    resolveAccess.mockResolvedValue(adminAccess);
+    const { handler, getInsights } = dashboard();
 
-      await handler(createRequest(query), createResponse().response);
+    await handler(createRequest(query), createResponse().response);
 
-      expect(getInsights).toHaveBeenCalledWith(expect.objectContaining(query));
-    },
-  );
+    expect(getInsights).toHaveBeenCalledWith(expect.objectContaining(query));
+  });
+
+  it('reports only on the agents an administrator picked without a scope', async () => {
+    resolveAccess.mockResolvedValue(adminAccess);
+    const { handler, getInsights } = dashboard();
+
+    await handler(createRequest({ agentIds: ['agent-a'] }), createResponse().response);
+
+    expect(getInsights).toHaveBeenCalledWith(
+      expect.objectContaining({ scope: 'agents', agentIds: ['agent-a'] }),
+    );
+  });
 
   it('loads the whole deployment for an administrator when adminAutoSelectAllAgents is on', async () => {
     resolveAccess.mockResolvedValue(adminAccess);

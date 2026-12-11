@@ -4072,16 +4072,14 @@ const mcpServersSchema = z
 
 const insightsConfigSchema = z.union([
   z.boolean(),
-  z
-    .object({
-      enabled: z.boolean().optional(),
-      limit: z.number().int().min(1).max(50).optional(),
-      showDetails: z.boolean().optional(),
-      adminAutoSelectAllAgents: z.boolean().optional(),
-      commentLimit: z.number().int().min(1).max(INSIGHTS_COMMENT_LIMIT_MAX).optional(),
-      versionMarkerLimit: z.number().int().min(1).max(INSIGHTS_MAX_RANGE_DAYS).optional(),
-    })
-    .strict(),
+  z.object({
+    enabled: z.boolean().optional(),
+    limit: z.number().int().min(1).max(50).optional(),
+    showDetails: z.boolean().optional(),
+    adminAutoSelectAllAgents: z.boolean().optional(),
+    commentLimit: z.number().int().min(1).max(INSIGHTS_COMMENT_LIMIT_MAX).optional(),
+    versionMarkerLimit: z.number().int().min(1).max(INSIGHTS_MAX_RANGE_DAYS).optional(),
+  }),
 ]);
 
 export type TInsightsConfig = z.infer<typeof insightsConfigSchema>;

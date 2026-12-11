@@ -175,7 +175,6 @@ describe('Insights configuration', () => {
   it.each([
     { enabled: 'true' },
     { adminAutoSelectAllAgents: 'false' },
-    { enabled: true, showDetail: false },
     { limit: 0 },
     { limit: 51 },
     { commentLimit: 0 },
@@ -188,6 +187,13 @@ describe('Insights configuration', () => {
     expect(configSchema.safeParse({ version: '1.3.9', interface: { insights } }).success).toBe(
       false,
     );
+  });
+
+  it('ignores settings it does not know', () => {
+    const insights = { enabled: true, showDetail: true };
+    expect(
+      configSchema.parse({ version: '1.3.9', interface: { insights } }).interface?.insights,
+    ).toEqual({ enabled: true });
   });
 
   it('resolves missing flags to the administrator default with details hidden', () => {

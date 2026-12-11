@@ -104,8 +104,9 @@ async function readRequest(
   if (requestedScope != null && !access.scopes.includes(requestedScope)) {
     return { status: 403 as const };
   }
-  const scope = requestedScope ?? access.scopes[0];
   const requestedAgentIds = stringValues(req.query.agentIds);
+  const pickedAgents = requestedAgentIds.length > 0 && access.scopes.includes('agents');
+  const scope = requestedScope ?? (pickedAgents ? 'agents' : access.scopes[0]);
   const authorizedAgentIds = new Set(access.agents.map((agent) => agent.id));
   if (
     requestedAgentIds.some(
