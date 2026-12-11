@@ -165,6 +165,10 @@ export function createDiscordPacer(deps: {
       scope.bot && applicationId
         ? digest(JSON.stringify([getTenantId() ?? null, applicationId]))
         : undefined;
+    let received: ((value: Response) => void) | undefined;
+    const acknowledged = new Promise<Response>((resolve) => {
+      received = resolve;
+    });
     let response: Response | undefined;
     let accounting: Promise<unknown> | undefined;
     const run = async () => {
@@ -242,10 +246,7 @@ export function createDiscordPacer(deps: {
                 headers: { 'Retry-After': String(pause / 1000), 'X-RateLimit-Scope': limit },
               },
             );
-          if (pause >= deadline - performance.now() || init.signal)
-            return suppressDiscordRequest(limited());
-          await sleep(pause, undefined, { signal });
-          continue;
+          return suppressDiscordRequest(limited());
         }
         observedAt = Math.max(now, (guard?.observedAt ?? 0) + 1);
         const next = {
@@ -283,6 +284,15 @@ export function createDiscordPacer(deps: {
         }
         // Reserve the bounded accounting read before cancellation can expose the original body.
         const rateBody = response.status === 429 ? discordRateBody(response.clone()) : undefined;
+        // A provider can consume a successful mutation before its caller's deadline.
+        // Return its headers while the credential lease still protects the accounting work.
+        if (
+          response.ok &&
+          init.signal &&
+          ['POST', 'PUT', 'PATCH', 'DELETE'].includes(init.method ?? 'GET')
+        ) {
+          received?.(response);
+        }
         const now = await deps.mongo.now();
         const status = response.status;
         let health: { token: string; invalid: boolean } | undefined;
@@ -441,7 +451,7 @@ export function createDiscordPacer(deps: {
         signal.throwIfAborted();
         return Promise.race([run(), aborted]);
       });
-      const result = await Promise.race([queued, aborted]);
+      const result = await Promise.race([queued, aborted, acknowledged]);
       if (accounting) await Promise.race([accounting, aborted]);
       return result;
     } finally {
