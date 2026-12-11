@@ -1,5 +1,5 @@
 import type { ContentTypes, StoredContentPart, TAttachment } from 'librechat-data-provider';
-import type { ReactNode } from 'react';
+import type { ComponentType, ReactNode } from 'react';
 
 /** A content part of one type. */
 export type ContentPart<T extends ContentTypes = ContentTypes> = Extract<
@@ -37,7 +37,24 @@ export type ToolRenderProps = PartRenderProps<ToolCallPart> & {
   toolCall: AgentToolCall;
   /** The provider's id for the call, when it has one. */
   toolCallId: string | undefined;
+  /** The host's body for this tool's expanded card, from `PartRenderers.toolInfo`. */
+  info?: ToolInfo;
 };
+
+/** What a tool card's expanded body draws: the call's arguments and its result. */
+export type ToolInfoProps = {
+  name: string;
+  /** The arguments as JSON text, as the card's own parameters view reads them. */
+  args: string;
+  output?: string | null;
+};
+
+/**
+ * The expanded body of the package's tool card, in place of its parameters and output. It mounts
+ * as a component of its own, so it may hold state; keep each entry the same component across
+ * renders, or its state resets.
+ */
+export type ToolInfo = ComponentType<ToolInfoProps>;
 
 /** Draws one agent tool call. */
 export type ToolRenderer = (props: ToolRenderProps) => ReactNode;
@@ -58,6 +75,12 @@ export type PartRenderers = {
   matchTool?: (toolCall: AgentToolCall) => ToolRenderer | undefined;
   /** Agent tool calls no other entry claims. */
   defaultTool: ToolRenderer;
+  /**
+   * Bodies for the package's tool card by tool name. The card keeps its header, status, expand
+   * and attachments and draws this in place of its parameters and output. A tool with an entry
+   * in `tools` draws that card instead.
+   */
+  toolInfo?: Record<string, ToolInfo>;
   /** Wraps every agent tool call's card, for state shared by all of them. */
   wrapTool?: (card: ReactNode, props: ToolRenderProps) => ReactNode;
 };

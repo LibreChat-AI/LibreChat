@@ -804,6 +804,31 @@ test('runs the whole packed panel without host-owned chat orchestration', async 
   expect(finish.ok()).toBe(true);
   await expect(page.getByText('Reloaded final reply')).toBeVisible();
   await expect(page.getByRole('region', { name: 'Host card' })).toHaveText('Summary resource');
+  /* The host's body for lookup_records opens inside the stock card; the other call keeps the
+     package's parameters and output. */
+  await page
+    .getByRole('button', { name: /lookup_records/ })
+    .first()
+    .click();
+  await expect(page.getByRole('region', { name: 'Host tool body' })).toHaveText(
+    'Query {} · Results Records found',
+  );
+  await expect(page.getByRole('region', { name: 'Host tool body' })).toHaveCount(1);
+  if (process.env.TOOL_INFO_SCREENSHOT) {
+    /* The stock card's header and the host's body inside it. */
+    await page.waitForTimeout(600); // the card's expand transition
+    const head = await page
+      .getByRole('button', { name: /lookup_records/ })
+      .first()
+      .boundingBox();
+    const body = await page.getByRole('region', { name: 'Host tool body' }).boundingBox();
+    const top = Math.min(head!.y, body!.y) - 12;
+    const bottom = Math.max(head!.y + head!.height, body!.y + body!.height) + 12;
+    await page.screenshot({
+      path: process.env.TOOL_INFO_SCREENSHOT,
+      clip: { x: 0, y: Math.max(0, top), width: page.viewportSize()!.width, height: bottom - top },
+    });
+  }
   await expect(field).toHaveValue('');
   await page.getByRole('button', { name: 'Afficher 2 fichiers' }).click();
   const download = page.waitForEvent('download');

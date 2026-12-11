@@ -381,11 +381,13 @@ const renderDefaultTool: ToolRenderer = ({
   isLast,
   hideAttachments,
   onToolExpand,
+  info,
 }) => (
   <ToolCall
     stepId={toolCall.stepId}
     args={toolCall.args ?? ''}
     name={toolCall.name || ''}
+    info={info}
     toolCallId={toolCallId}
     output={toolCall.clientToolCall ? toolCall.output : (toolCall.output ?? '')}
     clientToolCall={toolCall.clientToolCall}
@@ -759,7 +761,7 @@ export function partRenderers(): PartRenderers {
 }
 
 /**
- * `base` with a host's own renderers laid over it: `parts` and `tools` are merged entry by
+ * `base` with a host's own renderers laid over it: `parts`, `tools` and `toolInfo` are merged entry by
  * entry, and every other member replaces the base's. A `wrapTool` that only adds to the base's
  * calls it: `(card, props) => <>{partRenderers().wrapTool?.(card, props)}<Approval /></>`.
  */
@@ -772,5 +774,7 @@ export function extendPartRenderers(
     ...overrides,
     parts: { ...base.parts, ...overrides.parts },
     tools: { ...base.tools, ...overrides.tools },
+    toolInfo:
+      base.toolInfo || overrides.toolInfo ? { ...base.toolInfo, ...overrides.toolInfo } : undefined,
   };
 }
