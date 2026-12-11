@@ -6,6 +6,7 @@ import { createLoginController } from './login';
 
 const ORIGINAL_JWT_SECRET = process.env.JWT_SECRET;
 const ORIGINAL_ENFORCE_2FA = process.env.ENFORCE_TWO_FACTOR_AUTHENTICATION;
+const ORIGINAL_AZURE_ACCOUNT = process.env.AZURE_STORAGE_ACCOUNT_NAME;
 
 function mockResponse() {
   const res: { status: jest.Mock; json: jest.Mock; send: jest.Mock } = {
@@ -55,6 +56,11 @@ describe('createLoginController authMethod', () => {
       delete process.env.ENFORCE_TWO_FACTOR_AUTHENTICATION;
     } else {
       process.env.ENFORCE_TWO_FACTOR_AUTHENTICATION = ORIGINAL_ENFORCE_2FA;
+    }
+    if (ORIGINAL_AZURE_ACCOUNT === undefined) {
+      delete process.env.AZURE_STORAGE_ACCOUNT_NAME;
+    } else {
+      process.env.AZURE_STORAGE_ACCOUNT_NAME = ORIGINAL_AZURE_ACCOUNT;
     }
   });
 
@@ -138,6 +144,20 @@ describe('createLoginController authMethod', () => {
   });
 
   describe('the completed-login branch', () => {
+    it('returns a clean configured Azure avatar without changing the stored user', async () => {
+      process.env.AZURE_STORAGE_ACCOUNT_NAME = 'account';
+      const url = 'https://account.blob.core.windows.net/files/images/user-1/avatar.png';
+      const user = { ...makeUser(), avatar: `${url}?sv=1&sig=placeholder&manual=true` };
+      const req = { user } as unknown as Parameters<ReturnType<typeof createLoginController>>[0];
+      const res = mockResponse();
+      await createLoginController(makeDeps())(req, res);
+      expect(res.send).toHaveBeenCalledWith({
+        token: 'jwt-token',
+        user: expect.objectContaining({ avatar: `${url}?manual=true` }),
+      });
+      expect(user.avatar).toContain('sig=');
+    });
+
     it('records the overriding auth method on the minted session', async () => {
       const setAuthTokens = jest.fn().mockResolvedValue('jwt-token');
       const deps = makeDeps({ setAuthTokens });

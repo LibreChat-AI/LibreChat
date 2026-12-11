@@ -41,6 +41,7 @@ const {
   searchCurrentMessages,
   sendMessageSearch,
   sanitizeAzureMessages,
+  getAzureResponseEndpoint,
   withMessageToolCallPreviews,
 } = require('@librechat/api');
 const subagentThreadTaskStore = require('~/server/services/Endpoints/agents/subagentThreadStore');
@@ -207,7 +208,10 @@ router.get('/', async (req, res) => {
       }
       const messages = messageResult.value;
       response = {
-        messages: await previewToolCalls(messages?.length ? [messages[0]] : []),
+        messages: sanitizeAzureMessages(
+          await previewToolCalls(messages?.length ? [messages[0]] : []),
+          getAzureResponseEndpoint(process.env),
+        ),
         nextCursor: null,
       };
     } else if (conversationId) {
@@ -217,7 +221,10 @@ router.get('/', async (req, res) => {
       }
       response = {
         ...messageResult.value,
-        messages: await previewToolCalls(messageResult.value.messages),
+        messages: sanitizeAzureMessages(
+          await previewToolCalls(messageResult.value.messages),
+          getAzureResponseEndpoint(process.env),
+        ),
       };
     } else if (search) {
       const limit = await pageSizeRead;
@@ -228,7 +235,7 @@ router.get('/', async (req, res) => {
       response = { messages: [], nextCursor: null };
     }
 
-    res.status(200).json({ ...response, messages: sanitizeAzureMessages(response.messages) });
+    res.status(200).json(response);
   } catch (error) {
     return sendHistoryReadError(res, error, logger);
   }

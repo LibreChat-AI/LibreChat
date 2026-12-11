@@ -24,7 +24,7 @@ test('dry-run, batched updates and rerun cover file metadata and stored copies',
   const file = await files.insertOne({ source: 'azure_blob', filepath: signed, filename: 'a' });
   await db.collection('skillfiles').insertOne({ source: 'azure_blob', filepath: signed });
   await db.collection('users').insertOne({ avatar: `${plain}?sv=1&sig=secret&manual=true` });
-  await db.collection('groups').insertOne({ avatar: signed });
+  await db.collection('groups').insertOne({ avatar: signed, source: 'local' });
   await db.collection('agents').insertOne({
     avatar: { filepath: `${plain}?manual=true&sig=secret`, source: 'azure_blob' },
     versions: [{ avatar: { filepath: signed, source: 'azure_blob' } }, { name: 'other' }],
@@ -35,6 +35,7 @@ test('dry-run, batched updates and rerun cover file metadata and stored copies',
   await db.collection('messages').insertOne({
     files: [{ filepath: signed, source: 'azure_blob' }],
     attachments: [{ filepath: signed, source: 'azure_blob' }],
+    content: [{ type: 'steer', files: [{ filepath: signed }] }],
   });
   await db
     .collection('agentqueuedturns')
@@ -70,6 +71,9 @@ test('dry-run, batched updates and rerun cover file metadata and stored copies',
   expect((await db.collection('messages').findOne())?.attachments).toMatchObject([
     { filepath: plain },
   ]);
+  expect((await db.collection('messages').findOne())?.content).toMatchObject([
+    { files: [{ filepath: plain }] },
+  ]);
   expect((await db.collection('shares').findOne())?.fileSnapshots).toMatchObject([
     { filepath: plain },
   ]);
@@ -92,6 +96,7 @@ test('guards every changed field in one conditional document update', async () =
   const inserted = await messages.insertOne({
     files: [{ filepath: signed, source: 'azure_blob' }],
     attachments: [{ filepath: signed, source: 'azure_blob' }],
+    content: [{ type: 'steer', files: [{ filepath: signed }] }],
   });
   const original = mongoose.mongo.Collection.prototype.bulkWrite;
   const spy = jest

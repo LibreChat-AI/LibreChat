@@ -1,6 +1,6 @@
 import type { Request, Response, RequestHandler } from 'express';
 import type { SearchHost } from './host';
-import { sanitizeAzureMessages } from '../cdn/response';
+import { sanitizeAzureMessages, getAzureResponseEndpoint } from '../cdn/response';
 
 export const protectedSearchKey = 'librechatProtectedSearch';
 
@@ -25,7 +25,10 @@ export async function sendMessageSearch(
   if (!isHost(host)) {
     const result = await legacy();
     if ('messages' in result && Array.isArray(result.messages)) {
-      return res.status(200).json({ ...result, messages: sanitizeAzureMessages(result.messages) });
+      return res.status(200).json({
+        ...result,
+        messages: sanitizeAzureMessages(result.messages, getAzureResponseEndpoint(process.env)),
+      });
     }
     return res.status(200).json(result);
   }

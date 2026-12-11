@@ -6,6 +6,14 @@ type File = Partial<Pick<TFile, 'source' | 'filepath'>>;
 type Agent = { avatar?: { source?: string; filepath?: string } | null };
 type User = { avatar?: unknown };
 
+export function sanitizeAzureUser<T extends object>(user: T, endpoint: string | undefined): T {
+  if (!('avatar' in user)) return user;
+  const avatar = user.avatar;
+  if (typeof avatar !== 'string' || !endpoint || !isAzureURL(avatar, endpoint)) return user;
+  const cleaned = strip(avatar, true);
+  return cleaned === avatar ? user : { ...user, avatar: cleaned };
+}
+
 const strip = (value: string, avatar = false): string => {
   try {
     return avatar ? stripAzureAvatarURL(value) : stripAzureBlobURL(value);
@@ -14,9 +22,27 @@ const strip = (value: string, avatar = false): string => {
   }
 };
 
+const isAzureURL = (value: string, endpoint: string): boolean => {
+  try {
+    const url = new URL(value);
+    const base = new URL(endpoint);
+    return (
+      url.origin === base.origin && url.pathname.startsWith(`${base.pathname.replace(/\/$/, '')}/`)
+    );
+  } catch {
+    return false;
+  }
+};
+
 /** Only Azure-sourced records are eligible; preserve stored records and other providers' URLs. */
-export function sanitizeAzureFile<T extends File>(file: T): T {
-  if (file.source !== FileSources.azure_blob || typeof file.filepath !== 'string') {
+export function sanitizeAzureFile<T extends File>(file: T, endpoint?: string): T {
+  if (typeof file.filepath !== 'string') {
+    return file;
+  }
+  if (
+    file.source !== FileSources.azure_blob &&
+    !(file.source == null && endpoint && isAzureURL(file.filepath, endpoint))
+  ) {
     return file;
   }
   const filepath = strip(file.filepath);
@@ -26,7 +52,7 @@ export function sanitizeAzureFile<T extends File>(file: T): T {
 export function sanitizeAzureFiles<T extends File>(
   files: T[] | null | undefined,
 ): T[] | null | undefined {
-  return files?.map(sanitizeAzureFile) ?? files;
+  return files?.map((file) => sanitizeAzureFile(file)) ?? files;
 }
 
 /** Check both origin and container path to avoid touching third-party avatars. */
@@ -34,21 +60,7 @@ export function sanitizeAzureAvatar<T extends User>(user: T, endpoint: string | 
   if (typeof user.avatar !== 'string' || !endpoint) {
     return user;
   }
-  let url: URL;
-  let base: URL;
-  try {
-    url = new URL(user.avatar);
-    base = new URL(endpoint);
-  } catch {
-    return user;
-  }
-  if (
-    url.protocol !== base.protocol ||
-    url.host !== base.host ||
-    !url.pathname.startsWith(`${base.pathname.replace(/\/$/, '')}/`)
-  ) {
-    return user;
-  }
+  if (!isAzureURL(user.avatar, endpoint)) return user;
   const avatar = strip(user.avatar, true);
   return avatar === user.avatar ? user : { ...user, avatar };
 }
@@ -66,31 +78,49 @@ export function sanitizeAzureAgents<T extends Agent>(agents: T[]): T[] {
   return agents.map(sanitizeAzureAgent);
 }
 
-export function sanitizeAzureMessages<T extends Partial<Pick<TMessage, 'files' | 'attachments'>>>(
-  messages: T[],
-): T[] {
+export function sanitizeAzureMessages<
+  T extends Partial<Pick<TMessage, 'files' | 'attachments' | 'content'>>,
+>(messages: T[], endpoint?: string): T[] {
   return messages.map((message) => {
+    const parts = Array.isArray(message.content) ? message.content : undefined;
+    const embedded = parts?.some(
+      (part) =>
+        'files' in part &&
+        Array.isArray(part.files) &&
+        part.files.some((file) => typeof file?.filepath === 'string'),
+    );
     if (
       !message.files?.some((file) => 'source' in file && file.source === FileSources.azure_blob) &&
       !message.attachments?.some(
         (file) => 'source' in file && file.source === FileSources.azure_blob,
-      )
+      ) &&
+      !embedded
     )
       return message;
     return {
       ...message,
-      ...(message.files && { files: message.files.map(sanitizeAzureFile) }),
-      ...(message.attachments && { attachments: message.attachments.map(sanitizeAzureFile) }),
+      ...(message.files && { files: message.files.map((file) => sanitizeAzureFile(file)) }),
+      ...(message.attachments && {
+        attachments: message.attachments.map((file) => sanitizeAzureFile(file)),
+      }),
+      ...(parts && {
+        content: parts.map((part) => {
+          if (!('files' in part) || !Array.isArray(part.files)) return part;
+          return {
+            ...part,
+            files: part.files.map((file) => {
+              if (!file || typeof file.filepath !== 'string') return file;
+              return sanitizeAzureFile(file, endpoint);
+            }),
+          };
+        }),
+      }),
     };
   });
 }
 
 /** Azure uses a connection-string BlobEndpoint or the account's default service endpoint. */
-export function getAzureResponseEndpoint(env: {
-  AZURE_STORAGE_CONNECTION_STRING?: string;
-  AZURE_STORAGE_ACCOUNT_NAME?: string;
-  AZURE_CONTAINER_NAME?: string;
-}): string | undefined {
+export function getAzureResponseEndpoint(env: NodeJS.ProcessEnv): string | undefined {
   const options = Object.fromEntries(
     (env.AZURE_STORAGE_CONNECTION_STRING ?? '')
       .split(';')

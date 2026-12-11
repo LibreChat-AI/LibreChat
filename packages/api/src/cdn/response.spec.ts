@@ -1,10 +1,11 @@
-import { FileSources } from 'librechat-data-provider';
+import { ContentTypes, FileSources } from 'librechat-data-provider';
 import {
   getAzureResponseEndpoint,
   sanitizeAzureAgent,
   sanitizeAzureAvatar,
   sanitizeAzureFile,
   sanitizeAzureMessages,
+  sanitizeAzureUser,
 } from './response';
 
 const base = 'https://account.blob.core.windows.net/files';
@@ -16,6 +17,10 @@ test('keeps only the manual flag for an avatar at the configured container', () 
       'DefaultEndpointsProtocol=https;AccountName=account;SharedAccessSignature=sv=1&sig=placeholder',
   });
   expect(sanitizeAzureAvatar({ avatar: signed }, endpoint)).toEqual({
+    avatar: `${base}/images/owner/avatar.png?manual=true`,
+  });
+  expect(sanitizeAzureUser({ id: 'owner', avatar: signed }, endpoint)).toEqual({
+    id: 'owner',
     avatar: `${base}/images/owner/avatar.png?manual=true`,
   });
   expect(
@@ -35,6 +40,16 @@ test('cleans only Azure-sourced files, agents and message attachments', () => {
   expect(sanitizeAzureAgent({ avatar: file }).avatar?.filepath).toBe(
     `${base}/images/owner/avatar.png?manual=true`,
   );
+  expect(
+    sanitizeAzureMessages(
+      [
+        {
+          content: [{ type: ContentTypes.STEER, steer: 'use this', files: [{ filepath: signed }] }],
+        },
+      ],
+      base,
+    )[0].content?.[0],
+  ).toMatchObject({ files: [{ filepath: `${base}/images/owner/avatar.png` }] });
   expect(sanitizeAzureMessages([{ files: [file] }])[0].files?.[0].filepath).toBe(
     `${base}/images/owner/avatar.png`,
   );

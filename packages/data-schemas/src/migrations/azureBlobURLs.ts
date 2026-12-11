@@ -12,7 +12,7 @@ const fields: Record<string, string[]> = {
   groups: ['avatar'],
   agents: ['avatar.filepath', 'versions[].avatar.filepath'],
   shares: ['fileSnapshots[].filepath'],
-  messages: ['files[].filepath', 'attachments[].filepath'],
+  messages: ['files[].filepath', 'attachments[].filepath', 'content[].files[].filepath'],
   agentqueuedturns: ['files[].filepath'],
 };
 
@@ -41,6 +41,10 @@ function clean(value: string, avatar: boolean, source?: string, endpoint?: URL):
   return url.href;
 }
 
+function isRow(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
 function visit(
   value: unknown,
   parts: string[],
@@ -53,31 +57,31 @@ function visit(
     if (typeof value !== 'string') return;
     const next = clean(
       value,
-      path === 'avatar' || path.endsWith('.avatar.filepath'),
+      path === 'avatar' || path === 'avatar.filepath' || path.endsWith('.avatar.filepath'),
       source,
       endpoint,
     );
     if (next !== value) changes.push({ path, old: value, value: next });
     return;
   }
-  if (value === null || typeof value !== 'object') return;
+  if (!isRow(value)) return;
   const [part, ...rest] = parts;
   if (part.endsWith('[]')) {
     const key = part.slice(0, -2);
-    const items = (value as Row)[key];
+    const items = value[key];
     if (!Array.isArray(items)) return;
     items.forEach((item, index) =>
       visit(item, rest, `${path}${path ? '.' : ''}${key}.${index}`, changes, source, endpoint),
     );
     return;
   }
-  const record = value as Row;
+  const nextSource = path === '' && part === 'avatar' ? source : value.source;
   visit(
-    record[part],
+    value[part],
     rest,
     `${path}${path ? '.' : ''}${part}`,
     changes,
-    (record.source as string | undefined) ?? source,
+    typeof nextSource === 'string' ? nextSource : source,
     endpoint,
   );
 }
@@ -112,8 +116,16 @@ export async function migrateAzureBlobURLs(
     projection.source = 1;
     for await (const row of collection.find({}, { projection }).batchSize(size)) {
       const changes: Change[] = [];
+      const source = name === 'groups' || name === 'users' ? undefined : row.source;
       for (const path of paths) {
-        visit(row, path.split('.'), '', changes, row.source as string | undefined, endpoint);
+        visit(
+          row,
+          path.split('.'),
+          '',
+          changes,
+          typeof source === 'string' ? source : undefined,
+          endpoint,
+        );
       }
       if (!changes.length) continue;
       stats.pending++;

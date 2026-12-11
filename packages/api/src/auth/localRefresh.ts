@@ -17,6 +17,7 @@ import {
   readTwoFactorConfig,
 } from './twoFactor';
 import { clearSessionHintCookie, setLocalSessionCookies } from '~/oauth/csrf';
+import { getAzureResponseEndpoint, sanitizeAzureUser } from '~/cdn/response';
 import { math } from '~/utils/math';
 
 const EXPIRED_REFRESH_MESSAGE = 'Refresh token expired or not found for this user';
@@ -106,7 +107,7 @@ export function sanitizeUserForAuthResponse<T extends object>(
     federatedTokens: _federatedTokens,
     ...safeUser
   } = source as AuthResponseSource;
-  return safeUser as Partial<T>;
+  return sanitizeAzureUser(safeUser, getAzureResponseEndpoint(process.env)) as Partial<T>;
 }
 
 /** Handles only the local refresh branch after OpenID ownership has been resolved. */
