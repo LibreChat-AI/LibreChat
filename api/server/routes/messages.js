@@ -40,6 +40,7 @@ const {
   awaitPageSize,
   searchCurrentMessages,
   sendMessageSearch,
+  sanitizeAzureMessages,
   withMessageToolCallPreviews,
 } = require('@librechat/api');
 const subagentThreadTaskStore = require('~/server/services/Endpoints/agents/subagentThreadStore');
@@ -227,7 +228,7 @@ router.get('/', async (req, res) => {
       response = { messages: [], nextCursor: null };
     }
 
-    res.status(200).json(response);
+    res.status(200).json({ ...response, messages: sanitizeAzureMessages(response.messages) });
   } catch (error) {
     return sendHistoryReadError(res, error, logger);
   }

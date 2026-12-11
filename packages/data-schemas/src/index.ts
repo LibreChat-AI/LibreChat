@@ -301,6 +301,7 @@ export {
   warnOnMissingSearchTokens,
   backfillAgentFavoriteCounts,
   migrateAgentMCPGrants,
+  migrateAzureBlobURLs,
   warnOnUnbackfilledAgentFavoriteCounts,
 } from './migrations';
 export type { SearchTokenBackfillResult, AgentFavoriteBackfillResult } from './migrations';

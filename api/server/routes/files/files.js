@@ -13,6 +13,7 @@ const {
   checkTrashedCodeOutput,
   sendFileList,
   sendFileCatalog,
+  sanitizeAzureFiles,
   refreshS3FileUrls,
   handleFilesUsageRequest,
   buildDeleteFilesResponse,
@@ -154,7 +155,7 @@ router.get('/agent/:agent_id', async (req, res) => {
       text: 0,
     });
 
-    res.status(200).json(files);
+    res.status(200).json(sanitizeAzureFiles(files));
   } catch (error) {
     logger.error('[/files/agent/:agent_id] Error fetching agent files:', error);
     res.status(500).json({ error: 'Failed to fetch agent files' });
