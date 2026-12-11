@@ -24,11 +24,11 @@ export function createDiscordIngressRuntime(deps: {
   slackToken: () => string | undefined;
   security: ReturnType<typeof createDiscordApplicationLookup>;
   admission: ReturnType<typeof createDiscordAdmissionLookup>;
-  rateStore?: DiscordBucketStore;
+  rateStore?: DiscordBucketStore<'redis'>;
   inbox: (
     routing: readonly Buffer[],
     readPolicy: () => Promise<DiscordChannelConfig['inbox']>,
-    rateStore?: DiscordBucketStore,
+    rateStore?: DiscordBucketStore<'redis'>,
   ) => ReturnType<typeof createDiscordInboxStorage>;
   markFlushed: (applicationId: string, eventId: string) => Promise<void>;
   keys: Pick<DiscordKeyring, 'seal' | 'routes' | 'mac' | 'macs' | 'verify'>;

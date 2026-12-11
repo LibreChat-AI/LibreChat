@@ -124,15 +124,23 @@ export function createDiscordEffectStorage(
       const policy = discordChannelConfigSchema.shape.inbox.parse(await readPolicy());
       await ready();
       const now = await readServerTime(db);
-      await model.updateMany(
+      const expired = await model.updateMany(
         {
           ...partition,
           expiresAt: { $lte: now },
-          applicationSlot: { $exists: true },
+          $or: [
+            { applicationSlot: { $exists: true } },
+            {
+              state: 'processing',
+              'reservation.attempt': { $exists: true },
+            },
+          ],
           state: { $in: ['queued', 'processing', 'reply'] },
         },
         { $set: { state: 'expired' }, $unset: discordInboxRelease },
       );
+      if (expired.modifiedCount)
+        await reservations.recover(partition, now, policy.recoveryScanLimit);
       // Pick the head of every effect lane before excluding delayed heads. Each prepared reply
       // is independent. Busy lanes never consume the scan budget for eligible work.
       const candidates = await model

@@ -219,6 +219,33 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
     expect(JSON.stringify(rows)).not.toContain(item.actorId);
   });
 
+  it('keeps processing ordered and enforces the actor cap across overlapping routing keys', () =>
+    scope(async () => {
+      const now = new Date();
+      const rotated = [randomBytes(32), routingKey];
+      for (const [applicationId, limit] of [
+        ['71831', 1],
+        ['71832', 3],
+      ] as const) {
+        const policy = async () => ({ maxPendingPerActor: limit });
+        const first = createDiscordInboxStorage(db, routingKey, policy);
+        const second = createDiscordInboxStorage(db, rotated, policy);
+        const effects = createDiscordEffectStorage(db);
+        const item = { ...make(now), applicationId };
+        expect((await first.submit({ ...item, eventId: '51' }, now)).ok).toBe(true);
+        const running = await effects.claim(applicationId);
+        if (!running) throw new Error('expected first claim');
+        const result = await second.submit({ ...item, eventId: '52' }, now);
+        if (limit === 1) expect(result).toEqual({ ok: false, code: 'capacity' });
+        else {
+          expect(result.ok).toBe(true);
+          expect(await effects.claim(applicationId)).toBeNull();
+        }
+        expect(await effects.discard(running)).toBe(true);
+        if (limit === 3) expect((await effects.claim(applicationId))?.eventId).toBe('52');
+      }
+    }));
+
   it('releases pending capacity on settlement while keeping the minute charge', async () => {
     const now = new Date((Math.floor(Date.now() / 60_000) + 1) * 60_000);
     const sample = jest.spyOn(clock, 'readServerTime').mockResolvedValue(now);

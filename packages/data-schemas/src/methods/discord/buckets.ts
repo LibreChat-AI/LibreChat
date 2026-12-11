@@ -10,11 +10,13 @@ interface Bucket {
   _id: string;
   tenantId?: string | null;
   used: number;
+  revision?: number;
   members: Record<string, Date>;
   purgeAt: Date;
   earliest?: Date;
   mode?: 'slots' | DiscordBucketStore['backend'];
   recoveryAt?: Date;
+  routing?: string;
 }
 
 export interface DiscordQuota {
@@ -24,20 +26,21 @@ export interface DiscordQuota {
   deadline: Date;
 }
 
-export interface DiscordBucketStore {
-  readonly backend: 'mongo' | 'redis';
+export interface DiscordBucketStore<Backend extends 'mongo' | 'redis' = 'mongo' | 'redis'> {
+  readonly backend: Backend;
   reserve: (bucket: DiscordQuota, attempt: string) => Promise<boolean>;
   release: (ids: string[], attempt: string) => Promise<void>;
 }
 
 /** One atomic counter per tenant/application/scope. Reservations are owned by an admission attempt. */
-export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBucketStore & {
+export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBucketStore<'mongo'> & {
   enter(
     applicationId: string,
     mode: 'slots' | DiscordBucketStore['backend'],
     expires: Date,
+    routes: string[],
     compatible: () => Promise<boolean>,
-  ): Promise<boolean>;
+  ): Promise<string | undefined>;
   canRecover(applicationId: string, cooldown: number): Promise<boolean>;
   extend(ids: string[], attempt: string, expires: Date): Promise<boolean>;
 } {
@@ -47,11 +50,13 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
       _id: String,
       tenantId: String,
       used: Number,
+      revision: Number,
       members: { type: Map, of: Date },
       purgeAt: Date,
       earliest: Date,
       recoveryAt: Date,
       mode: String,
+      routing: String,
     },
     { versionKey: false, writeConcern: { w: 'majority', j: true } },
   );
@@ -68,22 +73,24 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
       applicationId: string,
       mode: 'slots' | DiscordBucketStore['backend'],
       expires: Date,
+      routes: string[],
       compatible: () => Promise<boolean>,
     ) {
       await ready();
       const id = modeKey(applicationId);
       const now = await readServerTime(db);
-      if (expires <= now) return false;
-      const current = await model.updateOne(
-        {
-          _id: id,
-          mode,
-          purgeAt: { $gt: now },
-        },
-        { $max: { purgeAt: expires } },
-      );
-      if (current.matchedCount) return true;
-      if (!(await compatible())) return false;
+      if (expires <= now) return;
+      const active = (at: Date) =>
+        model
+          .findOneAndUpdate(
+            { _id: id, mode, routing: { $in: routes }, purgeAt: { $gt: at } },
+            { $max: { purgeAt: expires } },
+            { projection: { routing: 1 }, returnDocument: 'after' },
+          )
+          .lean();
+      const current = await active(now);
+      if (current?.routing) return current.routing;
+      if (!(await compatible())) return;
       const partition = tenant() ?? null;
       await runAsSystem(() =>
         model
@@ -95,12 +102,12 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
           .exec(),
       );
       const at = await readServerTime(db);
-      if (expires <= at) return false;
+      if (expires <= at) return;
       const claimed = await model.updateOne(
-        { _id: id, $or: [{ mode }, { purgeAt: { $lte: at } }] },
-        { $set: { mode }, $max: { purgeAt: expires } },
+        { _id: id, purgeAt: { $lte: at } },
+        { $set: { mode, routing: routes[0] }, $max: { purgeAt: expires } },
       );
-      return claimed.matchedCount === 1;
+      return claimed.matchedCount ? routes[0] : (await active(at))?.routing;
     },
     async canRecover(applicationId: string, cooldown: number) {
       const now = await readServerTime(db);
@@ -124,7 +131,7 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
         [member]: { $exists: false },
       };
       const increment = {
-        $inc: { used: 1 },
+        $inc: { used: 1, revision: 1 },
         $set: { [member]: bucket.expires },
         $max: { purgeAt: bucket.expires },
         $min: { earliest: bucket.expires },
@@ -155,32 +162,37 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
       // Expired members can outlive their occurrence when the retention TTL runs during downtime.
       // Only a saturated bucket with expired members pays for filtering its bounded member set.
       if (!initialized.upsertedCount) {
-        const saturated = await model
-          .findOne({
-            _id: bucket.id,
-            used: { $gte: bucket.limit },
-            earliest: { $lte: now },
-          })
-          .select('members used')
-          .read('primary')
-          .lean();
-        if (saturated) {
-          const members = Object.entries(saturated.members ?? {});
-          const live = members.filter(([, end]) => end > now);
-          const earliest = live.reduce<Date | undefined>(
-            (min, [, end]) => (!min || end < min ? end : min),
-            undefined,
-          );
-          // Match the snapshot so a concurrent release or renewal wins. This scan runs only on saturation.
-          await model.updateOne(
-            { _id: bucket.id, used: saturated.used, members: saturated.members },
+        const [snapshot] = await model
+          .aggregate<{
+            revision?: number;
+            expired: string[];
+            earliest?: Date;
+          }>([
+            { $match: { _id: bucket.id, used: { $gte: bucket.limit }, earliest: { $lte: now } } },
+            { $project: { revision: 1, members: { $objectToArray: '$members' } } },
             {
-              $set: {
-                used: live.length,
-                members: Object.fromEntries(live),
-                ...(earliest && { earliest }),
+              $project: {
+                revision: 1,
+                expired: {
+                  $filter: { input: '$members', as: 'm', cond: { $lte: ['$$m.v', now] } },
+                },
+                live: { $filter: { input: '$members', as: 'm', cond: { $gt: ['$$m.v', now] } } },
               },
-              ...(!earliest && { $unset: { earliest: '' } }),
+            },
+            { $project: { revision: 1, expired: '$expired.k', earliest: { $min: '$live.v' } } },
+          ])
+          .read('primary');
+        if (snapshot) {
+          // A concurrent reserve, release or promotion invalidates the snapshot. Live members
+          // stay in Mongo even when every caller hits an out-of-date saturation hint at once.
+          const unset = Object.fromEntries(snapshot.expired.map((key) => ['members.' + key, '']));
+          if (!snapshot.earliest) unset.earliest = '';
+          await model.updateOne(
+            { _id: bucket.id, revision: snapshot.revision ?? { $exists: false } },
+            {
+              $inc: { revision: 1, used: -snapshot.expired.length },
+              ...(snapshot.earliest && { $set: { earliest: snapshot.earliest } }),
+              ...(Object.keys(unset).length && { $unset: unset }),
             },
           );
         }
@@ -195,7 +207,7 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
       const member = 'members.' + attempt;
       const extended = await model.updateMany(
         { _id: { $in: ids }, [member]: { $exists: true } },
-        { $set: { [member]: expires }, $max: { purgeAt: expires } },
+        { $set: { [member]: expires }, $max: { purgeAt: expires }, $inc: { revision: 1 } },
       );
       return extended.matchedCount === ids.length;
     },
@@ -204,7 +216,7 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
       const member = 'members.' + attempt;
       await model.updateMany(
         { _id: { $in: ids }, [member]: { $exists: true } },
-        { $inc: { used: -1 }, $unset: { [member]: '' } },
+        { $inc: { used: -1, revision: 1 }, $unset: { [member]: '' } },
       );
     },
   };
