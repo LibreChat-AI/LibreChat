@@ -197,15 +197,35 @@ export function withRequestCodeInputs({
   req,
   ...params
 }: RequestAgentCodeExecutionParams): AgentCodeExecutionParams {
-  const statefulCodeSessions = req.config?.endpoints?.agents?.statefulCodeSessions;
+  return withRuntimeCodeInputs(
+    {
+      appConfig: req.config,
+      user: req.user,
+      requestBody: req.body,
+      resolvedConversation: req.resolvedConversation,
+      codeWorkspaceInheritance: req.codeWorkspaceInheritance,
+    },
+    params,
+  );
+}
+
+/** Execution facts shared by HTTP and request-free graph discovery. */
+export function withRuntimeCodeInputs(
+  runtime: Pick<
+    import('../agents/runtime').AgentExecutionContext,
+    'appConfig' | 'user' | 'requestBody' | 'resolvedConversation' | 'codeWorkspaceInheritance'
+  >,
+  params: Omit<RequestAgentCodeExecutionParams, 'req'>,
+): AgentCodeExecutionParams {
+  const statefulCodeSessions = runtime.appConfig?.endpoints?.agents?.statefulCodeSessions;
   return {
     ...params,
-    requestBody: params.requestBody ?? req.body,
-    conversation: req.resolvedConversation,
+    requestBody: params.requestBody ?? runtime.requestBody,
+    conversation: runtime.resolvedConversation,
     allowEnvironmentSelection: statefulCodeSessions?.allowEnvironmentSelection,
-    inheritedEnvironments: req.codeWorkspaceInheritance,
+    inheritedEnvironments: runtime.codeWorkspaceInheritance,
     environments: statefulCodeSessions?.environments,
-    userId: params.userId ?? req.user?.id,
+    userId: params.userId ?? runtime.user?.id,
     implicitStatefulRouteAvailable: isImplicitStatefulCodeRouteAvailable(
       process.env.CODE_ENVIRONMENT_DECISION_VERSION,
       process.env.LIBRECHAT_CODE_BASEURL_STATEFUL,

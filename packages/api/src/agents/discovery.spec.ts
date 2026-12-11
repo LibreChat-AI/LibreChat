@@ -516,6 +516,101 @@ describe('discoverConnectedAgents', () => {
     );
   });
 
+  it('enforces remote VIEW and model policy before passing the host tool scope to a headless child', async () => {
+    const runtime = {
+      user: { id: 'owner', role: 'USER', tenantId: 'tenant' },
+      requestBody: {},
+      turnStartedAt: 17,
+    } as import('./runtime').AgentExecutionContext;
+    const primaryConfig = makeConfig(
+      'A',
+      ['allowed', 'denied', 'unlisted', modelSpecAgentId('private')].map((to) => ({
+        from: 'A',
+        to,
+        edgeType: 'handoff' as const,
+      })),
+    );
+    const getAgent = jest.fn(async ({ id }: { id: string }) => makeAgent(id));
+    const checkPermission = jest.fn(
+      async ({ resourceId }: { resourceId: unknown }) => resourceId !== 'mongo-denied',
+    );
+    const assertModelAllowed = jest.fn(async (agent: Agent) => {
+      if (agent.id === 'unlisted') throw new Error('model unavailable');
+    });
+    const narrowTools = jest.fn((_id: string, tools: string[]) =>
+      tools.filter((name) => name === 'allowed-tool'),
+    );
+    const result = await discoverConnectedAgents(
+      {
+        runtime,
+        resourceType: ResourceType.REMOTE_AGENT,
+        assertModelAllowed,
+        narrowTools,
+        primaryConfig,
+        allowedProviders: new Set(),
+        getEndpointModels: async () => ({}),
+        loadTools: jest.fn(),
+      },
+      { getAgent, checkPermission, db: {} as never },
+    );
+    expect([...result.agentConfigs.keys()]).toEqual(['allowed']);
+    expect(getAgent.mock.calls.map(([candidate]) => candidate.id).sort()).toEqual([
+      'allowed',
+      'denied',
+      'unlisted',
+    ]);
+    expect(checkPermission).toHaveBeenCalledWith({
+      userId: 'owner',
+      role: 'USER',
+      resourceType: ResourceType.REMOTE_AGENT,
+      resourceId: 'mongo-allowed',
+      requiredPermission: PermissionBits.VIEW,
+    });
+    const [child] = mockInitializeAgent.mock.calls[0];
+    expect(child.runtime).toBe(runtime);
+    expect(child.narrowTools).toBe(narrowTools);
+    expect(child).not.toHaveProperty('req');
+    expect(child).not.toHaveProperty('res');
+    expect(assertModelAllowed.mock.calls.map(([child]) => child.id).sort()).toEqual([
+      'allowed',
+      'unlisted',
+    ]);
+  });
+
+  it.each([undefined, ResourceType.AGENT])(
+    'keeps a headless caller on the remote ACL even if its untyped scope is %s',
+    async (resourceType) => {
+      const runtime = {
+        user: { id: 'owner' },
+        requestBody: {},
+        turnStartedAt: 1,
+      } as import('./runtime').AgentExecutionContext;
+      const checkPermission = jest.fn(
+        async (input: { resourceType: string }) => input.resourceType === ResourceType.AGENT,
+      );
+      const result = await discoverConnectedAgents(
+        {
+          runtime,
+          resourceType,
+          assertModelAllowed: jest.fn(),
+          narrowTools: jest.fn(),
+          primaryConfig: makeConfig('parent', [
+            { from: 'parent', to: 'native-only', edgeType: 'handoff' },
+          ]),
+          allowedProviders: new Set(),
+          getEndpointModels: async () => ({}),
+          loadTools: jest.fn(),
+        } as unknown as import('./discovery').DiscoverConnectedAgentsParams,
+        { getAgent: async () => makeAgent('native-only'), checkPermission, db: {} as never },
+      );
+      expect(checkPermission).toHaveBeenCalledWith(
+        expect.objectContaining({ resourceType: ResourceType.REMOTE_AGENT }),
+      );
+      expect(result.agentConfigs.size).toBe(0);
+      expect(mockInitializeAgent).not.toHaveBeenCalled();
+    },
+  );
+
   it('passes the configured resourceType (e.g. REMOTE_AGENT) to checkPermission', async () => {
     const primaryConfig = makeConfig('A', [{ from: 'A', to: 'B', edgeType: 'handoff' }]);
     const getAgent = jest.fn(async () => makeAgent('B', []));

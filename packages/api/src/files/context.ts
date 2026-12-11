@@ -41,6 +41,8 @@ export function getAttachmentTitleText(files?: TFile[] | null): string {
 export async function extractFileContext({
   attachments,
   req,
+  appConfig = req?.config,
+  fileTokenLimit = req?.body?.fileTokenLimit,
   tokenCountFn,
 }: {
   attachments: readonly (Pick<TFile, 'text' | 'filename'> & {
@@ -48,14 +50,16 @@ export async function extractFileContext({
     llmDeliveryPath?: string;
   })[];
   req?: ServerRequest;
+  appConfig?: ServerRequest['config'];
+  fileTokenLimit?: number;
   tokenCountFn: TokenCountFn;
 }): Promise<string | undefined> {
   if (!attachments || attachments.length === 0) {
     return undefined;
   }
 
-  const fileConfig = mergeFileConfig(req?.config?.fileConfig);
-  const fileTokenLimit = req?.body?.fileTokenLimit ?? fileConfig.fileTokenLimit;
+  const fileConfig = mergeFileConfig(appConfig?.fileConfig);
+  fileTokenLimit ??= fileConfig.fileTokenLimit;
 
   if (!fileTokenLimit) {
     // If no token limit, return undefined (no processing)

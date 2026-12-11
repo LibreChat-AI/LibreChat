@@ -67,6 +67,16 @@ export async function readRemoteDocument(
   acceptsType: (type: string) => boolean,
   signal?: AbortSignal,
 ): Promise<{ type: string; bytes: number; content: string }> {
+  return readConfiguredRemoteDocument(url, req.config, maxBytes, acceptsType, signal);
+}
+
+export async function readConfiguredRemoteDocument(
+  url: URL,
+  appConfig: ServerRequest['config'],
+  maxBytes: number,
+  acceptsType: (type: string) => boolean,
+  signal?: AbortSignal,
+): Promise<{ type: string; bytes: number; content: string }> {
   if (maxBytes < 1)
     throw new FileInputError('Document input exceeds the configured size limit.', 413);
   const { type, buffer } = await runGuardedEncode(maxBytes, async () => {
@@ -76,7 +86,7 @@ export async function readRemoteDocument(
       throw new FileInputError('Document request cancelled.');
     }
     const { httpsAgent, httpAgent } = createSSRFSafeAgents(null, null, { blockLiteralHosts: true });
-    const budget = configuredRequestBudget(req.config, 'fileFetchMs', signal);
+    const budget = configuredRequestBudget(appConfig, 'fileFetchMs', signal);
     try {
       const response = await fetch(url, {
         agent: httpsAgent,
@@ -128,7 +138,7 @@ export async function readRemoteDocument(
   });
   if (
     type === 'application/pdf' &&
-    !(await countPdfPages(buffer, req.config?.fileConfig?.pdfPageCount))
+    !(await countPdfPages(buffer, appConfig?.fileConfig?.pdfPageCount))
   ) {
     throw new FileInputError('Remote PDF is invalid.');
   }

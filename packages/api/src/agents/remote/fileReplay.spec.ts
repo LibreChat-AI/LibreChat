@@ -71,7 +71,7 @@ beforeEach(() => {
 async function run(
   input: string | InputItem[],
   history: Awaited<ReturnType<typeof loadForegroundResponseHistory>> = [],
-  nextHost = host,
+  nextHost: FileInputHost = host,
   store = true,
 ) {
   const submitted = convertInputToMessages(input);
@@ -130,6 +130,28 @@ it('stores only a sealed source on its canonical row and restores ordered inline
   expect(stream).toHaveBeenCalledTimes(2);
   expect(network).toHaveBeenCalledTimes(2);
   expect(follow.messages[0]).not.toHaveProperty('responseFileReplay');
+});
+it('restores document history under native file policy and checks current filters before opening storage', async () => {
+  const { history, turn } = await saved([{ role: 'user', content: [fileId] }]);
+  const native: FileInputHost = {
+    runtime: { appConfig: request.config },
+    principal: owner,
+    primaryConfig: provider,
+    recipients: [provider],
+    getFiles,
+    openFile: stream,
+  };
+  const restored = await run('again', history, native, false);
+  expect(restored.previousMessages[0].content).toEqual(turn.submitted[0].content);
+  getFiles.mockClear();
+  stream.mockClear();
+  const appConfig = {
+    ...request.config,
+    filters: { files: { pii: { uninspectable: 'block' } } },
+  } as ServerRequest['config'];
+  await expect(run('again', history, { ...native, runtime: { appConfig } })).rejects.toThrow();
+  expect(getFiles).not.toHaveBeenCalled();
+  expect(stream).not.toHaveBeenCalled();
 });
 it('restores documents in caller tool outputs at their original positions', async () => {
   const { turn, history } = await saved([

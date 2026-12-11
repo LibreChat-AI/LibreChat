@@ -155,6 +155,27 @@ export interface ResponseExecutionRuntime {
   }>;
 }
 
+// Foreground execution owns a single segment and publishes only after its turn settles.
+export function createForegroundResponseRuntime(
+  host: Pick<ResponseExecutionRuntime, 'responseId' | 'connection' | 'resolveContinuation'>,
+): ResponseExecutionRuntime {
+  return {
+    ...host,
+    background: false,
+    completion: undefined,
+    hooks: {},
+    composeResponse: (response) => response,
+    inputChain: (chain) => chain,
+    visibleOutputTokens: (current) => current,
+    seedAggregator: () => {},
+    graphOptions: async () => ({ hitlCapable: false }),
+    graphMessages: (messages) => messages,
+    completeTurn: (_input, complete) => complete(),
+    processRun: (run, input, config, options) => run.processStream(input, config, options),
+    toolContext: () => ({ streamId: null }),
+  };
+}
+
 /** Adapt only trusted background-worker requests; normal Responses keeps its synchronous lifecycle. */
 export function createResponseExecutionRuntime(
   req: Request,
@@ -174,6 +195,34 @@ export function createResponseExecutionRuntime(
   },
 ): ResponseExecutionRuntime {
   const admission = getBackgroundResponseWorkerAdmission(req);
+  if (!admission) {
+    return createForegroundResponseRuntime({
+      responseId: (continuation.generateResponseId ?? generateResponseId)(),
+      connection: {
+        isClosed: () => res.destroyed === true && res.writableEnded !== true,
+        onClose: (listener: () => void) => {
+          const close = () => {
+            if (res.writableEnded !== true) listener();
+          };
+          res.once('close', close);
+          return () => {
+            res.off('close', close);
+          };
+        },
+      },
+      resolveContinuation: async (envelope) =>
+        storedToolContinuationReference(
+          req,
+          envelope.principal,
+          envelope.payload.previous_response_id,
+        ) ??
+        resolveResponseContinuation(
+          envelope.payload.previous_response_id,
+          envelope.principal.userId,
+          continuation,
+        ),
+    });
+  }
   if (
     admission &&
     (!continuation.jobs?.finishProviderTerminalPersistence || !continuation.jobs.abortJob)
@@ -824,35 +873,9 @@ export function createResponseExecutionRuntime(
     background: admission != null,
     responseId:
       admission?.record.responseId ?? (continuation.generateResponseId ?? generateResponseId)(),
-    connection: admission
-      ? undefined
-      : {
-          isClosed: () => res.destroyed === true && res.writableEnded !== true,
-          onClose: (listener: () => void) => {
-            const close = () => {
-              if (res.writableEnded !== true) listener();
-            };
-            res.once('close', close);
-            return () => {
-              res.off('close', close);
-            };
-          },
-        },
+    connection: undefined,
     hooks,
     async resolveContinuation(envelope: ResponsesRunEnvelope) {
-      if (!admission)
-        return (
-          storedToolContinuationReference(
-            req,
-            envelope.principal,
-            envelope.payload.previous_response_id,
-          ) ??
-          resolveResponseContinuation(
-            envelope.payload.previous_response_id,
-            envelope.principal.userId,
-            continuation,
-          )
-        );
       const record = admission.record;
       if (
         envelope.principal.userId !== record.userId ||

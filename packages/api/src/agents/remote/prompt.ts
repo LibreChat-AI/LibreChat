@@ -12,6 +12,7 @@ import type { LocatorTraversalReporter } from '~/protection/diagnostics';
 import type { ChatMessage, ConvertedChatMessage } from '../openai/types';
 import type { MCPLookupUser, ParsedServerConfig } from '~/mcp/types';
 import type { InternalMessage } from '../responses/service';
+import type { AgentExecutionContext } from '../runtime';
 import type { MCPManager } from '~/mcp/MCPManager';
 import type { ServerRequest } from '~/types/http';
 import type { AgentWithTools } from '../context';
@@ -66,7 +67,8 @@ export interface RemotePromptAgent extends SkillInstructionLocationAgent {
 
 export interface OpenAIRunContextParams {
   runAgents: readonly RemotePromptAgent[];
-  req: ServerRequest;
+  req?: ServerRequest;
+  runtime?: AgentExecutionContext;
   userId: string;
   memoryAvailable: boolean;
   getFormattedMemories: MemoryMethods['getFormattedMemories'];
@@ -149,6 +151,10 @@ export async function applyRemoteAgentContext(
     agentIds: contextAgents.map(({ id }) => id),
     attachmentsByAgentId,
     req: contextParams.req,
+    ...(contextParams.runtime && {
+      appConfig: contextParams.runtime.appConfig,
+      fileTokenLimit: contextParams.runtime.requestBody.fileTokenLimit,
+    }),
     endpoint: contextParams.runAgents[0]?.endpoint,
     endpointsByAgentId,
   });
@@ -158,6 +164,7 @@ export async function applyRemoteAgentContext(
       const memoryContext = await buildInlineMemoryContext({
         agent: runAgent as unknown as InlineMemoryAgentParam,
         req: contextParams.req,
+        ...(contextParams.runtime && { cacheScope: contextParams.runtime }),
         userId: contextParams.userId,
         memoryAvailable: contextParams.memoryAvailable,
         getFormattedMemories: contextParams.getFormattedMemories,

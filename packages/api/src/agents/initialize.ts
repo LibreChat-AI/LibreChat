@@ -998,6 +998,8 @@ export const DEFAULT_MAX_CONTEXT_TOKENS = 32000;
  * Matches the CJS signature from api/server/services/Endpoints/agents/agent.js
  */
 export interface InitializeAgentParams {
+  /** Apply the execution host's granted tool and capability set to each agent. */
+  narrowTools?: (agentId: string, tools: string[]) => string[];
   /** Cancellation signal owned by the run performing initialization. */
   signal?: AbortSignal;
   /** Explicit transport-free execution state. */
@@ -1306,10 +1308,11 @@ export async function initializeAgent(
    * the one list everything below reads: the loader, and the markers that set up code
    * execution and memory, so a tool the owner left out is not defined for the model at all.
    */
+  const narrowTools =
+    params.narrowTools ??
+    ((agentId: string, tools: string[]) => narrowGrantedTools(params.req, agentId, tools));
   const grantedTools =
-    inputAgent.tools == null
-      ? inputAgent.tools
-      : narrowGrantedTools(params.req, inputAgent.id, inputAgent.tools);
+    inputAgent.tools == null ? inputAgent.tools : narrowTools(inputAgent.id, inputAgent.tools);
   const agent =
     shouldUseChatProjectContext || grantedTools !== inputAgent.tools
       ? { ...inputAgent, tools: grantedTools }
@@ -1325,8 +1328,7 @@ export async function initializeAgent(
    * is resolved, no catalog is injected and the skill tool is not registered, so the model
    * is not offered what it would only be refused.
    */
-  const skillsGranted =
-    narrowGrantedTools(params.req, inputAgent.id, [AgentCapabilities.skills]).length > 0;
+  const skillsGranted = narrowTools(inputAgent.id, [AgentCapabilities.skills]).length > 0;
   const accessibleSkillIds = skillsGranted ? params.accessibleSkillIds : [];
   const { user, appConfig } = runtime;
   const requestFileOwnerId = user?.id;
@@ -2408,7 +2410,7 @@ export async function initializeAgent(
       provider,
       agentId: agent.id,
       // Under a schedule's grant, only the MCP tools its owner allowed are loaded at all.
-      tools: narrowGrantedTools(params.req, agent.id, tools),
+      tools: narrowTools(agent.id, tools),
       model: agent.model,
       tool_options: agent.tool_options,
       tool_resources: runtimeToolResources,

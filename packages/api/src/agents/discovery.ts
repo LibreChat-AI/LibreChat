@@ -36,12 +36,13 @@ import type {
 import type { CodeCapabilityConfigLoader } from '~/code/capabilities';
 import type { LazyAgentHistoryResolver } from './lazyHistory';
 import type { ValidateAgentModelParams } from './validation';
+import type { AgentExecutionContext } from './runtime';
 import type { LazySubagentAgent } from './run';
 import type { ServerRequest } from '~/types';
 import {
   resolveAgentCodeExecution,
   resolveAgentCodeFlags,
-  withRequestCodeInputs,
+  withRuntimeCodeInputs,
 } from '~/code/agent';
 import { getHandoffModelSpec, isModelSpecAgentId, loadModelSpecHandoff } from './specs';
 import { guardRoutableSubagent, createSubagentCodeRouting } from '~/code/targets';
@@ -56,6 +57,7 @@ import { copyToolApprovalAdmissionMetadata } from './hitl/admission';
 import { getAzureModelConfig } from '~/endpoints/openai/parameters';
 import { resolveSubagentCodeAvailability } from './lazySubagents';
 import { isContentFilterError } from '~/middleware/contentFilter';
+import { createRequestAgentExecutionContext } from './runtime';
 import { isRunFileSharingRequested } from './files/session';
 import { isFatalAgentInitializationError } from './errors';
 import { createConcurrencyLimiter } from '~/utils/promise';
@@ -93,9 +95,20 @@ export type CheckAgentPermission = (params: {
   requiredPermission: number;
 }) => Promise<boolean>;
 
-export interface DiscoverConnectedAgentsParams {
-  req: ServerRequest;
-  res: ServerResponse;
+type DiscoveryHost =
+  | { req: ServerRequest; res: ServerResponse; runtime?: undefined }
+  | {
+      runtime: AgentExecutionContext;
+      req?: undefined;
+      res?: undefined;
+      /** A model spec has no remote ACL. A headless run always uses remote-agent grants. */
+      resourceType: ResourceType.REMOTE_AGENT;
+      assertModelAllowed: (agent: Agent) => Promise<void>;
+      narrowTools: NonNullable<InitializeAgentParams['narrowTools']>;
+      publishWorkspaceInheritance?: (inheritance: ReadonlyMap<string, string>) => void;
+    };
+
+export type DiscoverConnectedAgentsParams = DiscoveryHost & {
   /** Owning run signal used to distinguish cancellation from dependency aborts. */
   signal?: AbortSignal;
   /** The already-initialized primary agent config (starting point for BFS). */
@@ -197,7 +210,7 @@ export interface DiscoverConnectedAgentsParams {
    * matching how the same agent behaves when run as the primary.
    */
   toolIntentsAvailable?: InitializeAgentParams['toolIntentsAvailable'];
-}
+};
 
 export interface DiscoverConnectedAgentsDeps {
   /** Fetch an agent by string id from the database. */
@@ -250,11 +263,15 @@ export type GraphSubagentHostConfig = InitializedAgent & {
   }>;
 };
 
-export interface ResolveSubagentGraphsParams extends DiscoverConnectedAgentsParams {
+export type ResolveSubagentGraphsParams = DiscoverConnectedAgentsParams & {
   /** Top-level primary/handoff configs whose saved graph spawn targets should be resolved. */
   rootConfigs: GraphSubagentHostConfig[];
   /** Missing and denied handoff candidates remain excluded for the request. */
   skippedAgentIds?: ReadonlySet<string>;
+};
+
+function getRuntime(params: DiscoverConnectedAgentsParams): AgentExecutionContext {
+  return params.runtime ?? createRequestAgentExecutionContext(params.req);
 }
 
 async function readViewableAgent(
@@ -265,13 +282,18 @@ async function readViewableAgent(
   params.signal?.throwIfAborted();
   const isSpec = isModelSpecAgentId(agentId);
   // Model specs have no REMOTE_AGENT ACL. Remote execution must not inherit app visibility.
-  if (isSpec && params.resourceType && params.resourceType !== ResourceType.AGENT) {
+  if (
+    isSpec &&
+    (params.runtime || (params.resourceType && params.resourceType !== ResourceType.AGENT))
+  ) {
     logger.warn(`[initializeReferencedAgent] No remote VIEW grant for model spec ${agentId}`);
     deps.onAgentSkipped?.(agentId);
     return null;
   }
   const agent = await detachOnAbort(
-    isSpec ? loadModelSpecHandoff(agentId, params.req) : deps.getAgent({ id: agentId }),
+    isSpec && params.req
+      ? loadModelSpecHandoff(agentId, params.req)
+      : deps.getAgent({ id: agentId }),
     params.signal,
   );
   if (!agent) {
@@ -280,7 +302,8 @@ async function readViewableAgent(
     return null;
   }
 
-  const userId = params.req.user?.id;
+  const user = params.runtime ? params.runtime.user : params.req.user;
+  const userId = user?.id;
   if (!userId) {
     logger.warn(`[initializeReferencedAgent] No authenticated user, skipping agent ${agentId}`);
     deps.onAgentSkipped?.(agentId);
@@ -292,8 +315,10 @@ async function readViewableAgent(
     (await detachOnAbort(
       deps.checkPermission({
         userId,
-        role: params.req.user?.role,
-        resourceType: params.resourceType ?? ResourceType.AGENT,
+        role: user?.role,
+        resourceType: params.runtime
+          ? ResourceType.REMOTE_AGENT
+          : (params.resourceType ?? ResourceType.AGENT),
         resourceId: agent._id,
         requiredPermission: PermissionBits.VIEW,
       }),
@@ -327,24 +352,27 @@ async function initializeLoadedAgent(
 ): Promise<InitializedAgent> {
   const agentId = agent.id;
   const isSpec = isModelSpecAgentId(agentId);
-  const validateAgentModel = deps.validateAgentModel ?? defaultValidateAgentModel;
-  const validation = await detachOnAbort(
-    validateAgentModel({
-      req: params.req,
-      res: params.res,
-      agent,
-      getEndpointModels: params.getEndpointModels,
-      logViolation: deps.logViolation,
-    }),
-    params.signal,
-  );
-  if (!validation.isValid) {
-    throw new Error(validation.error?.message);
+  const runtime = getRuntime(params);
+  if (params.runtime) {
+    await detachOnAbort(params.assertModelAllowed(agent), params.signal);
+  } else {
+    const validateAgentModel = deps.validateAgentModel ?? defaultValidateAgentModel;
+    const validation = await detachOnAbort(
+      validateAgentModel({
+        req: params.req,
+        res: params.res,
+        agent,
+        getEndpointModels: params.getEndpointModels,
+        logViolation: deps.logViolation,
+      }),
+      params.signal,
+    );
+    if (!validation.isValid) throw new Error(validation.error?.message);
   }
 
   let scopedSkillIds = params.computeAccessibleSkillIds?.(agent);
   const spec = isSpec
-    ? getHandoffModelSpec(agentId, params.req.config?.modelSpecs?.list)
+    ? getHandoffModelSpec(agentId, runtime.appConfig?.modelSpecs?.list)
     : undefined;
   if (Array.isArray(spec?.skills)) {
     scopedSkillIds = await detachOnAbort(
@@ -352,7 +380,7 @@ async function initializeLoadedAgent(
         names: spec.skills,
         accessibleSkillIds: scopedSkillIds ?? [],
         getSkillByName: deps.db.getSkillByName,
-        appConfig: params.req.config,
+        appConfig: runtime.appConfig,
       }),
       params.signal,
     );
@@ -362,8 +390,9 @@ async function initializeLoadedAgent(
   const config = await detachOnAbort(
     initializeAgent(
       {
-        req: params.req,
-        res: params.res,
+        ...(params.runtime
+          ? { runtime, narrowTools: params.narrowTools }
+          : { req: params.req, res: params.res }),
         agent,
         loadTools: params.loadTools,
         requestFiles: params.requestFiles,
@@ -410,17 +439,19 @@ export function createRemoteSubagentCodeRouting(
   params: DiscoverConnectedAgentsParams,
   getAppConfig: CodeCapabilityConfigLoader,
 ): SubagentCodeRouting<unknown> {
-  const config = params.req.config?.endpoints?.agents;
+  const runtime = getRuntime(params);
+  const config = runtime.appConfig?.endpoints?.agents;
   return createSubagentCodeRouting({
     codeEnvironmentMode: params.requestBody?.codeEnvironmentMode,
     allowEnvironmentSelection: config?.statefulCodeSessions?.allowEnvironmentSelection,
-    persistedSelections: params.req.resolvedConversation?.codeWorkspaces,
+    persistedSelections: runtime.resolvedConversation?.codeWorkspaces,
     requestedSelections: params.requestBody?.codeWorkspaces,
     environments: config?.statefulCodeSessions?.environments,
-    userId: params.req.user?.id,
+    userId: runtime.user?.id,
     conversationId: params.conversationId,
     getAppConfig,
-    getInheritedEnvironments: () => params.req.codeWorkspaceInheritance,
+    getInheritedEnvironments: () =>
+      params.runtime ? runtime.codeWorkspaceInheritance : params.req.codeWorkspaceInheritance,
     sharedRunFiles: isRunFileSharingRequested({
       policy: config?.fileSharing,
       capabilities: config?.capabilities ?? [],
@@ -434,6 +465,7 @@ export async function resolveSubagentGraphs(
   params: ResolveSubagentGraphsParams,
   deps: DiscoverConnectedAgentsDeps,
 ): Promise<Record<string, Record<string, string>> | undefined> {
+  const runtime = getRuntime(params);
   const configById = new Map(params.rootConfigs.map((config) => [config.id, config]));
   const attempted = new Set<string>();
   const reserved = new Set<string>();
@@ -493,7 +525,7 @@ export async function resolveSubagentGraphs(
     return ids.map((id) => configById.get(id)).filter((config) => config != null);
   }
 
-  const capabilities = params.req.config?.endpoints?.agents?.capabilities;
+  const capabilities = runtime.appConfig?.endpoints?.agents?.capabilities;
   const directDeps = { ...deps, getAgent: deps.getVersionedAgent ?? deps.getAgent };
   const snapshots = new Map<string, Promise<Agent | null>>();
   function snapshot(id: string) {
@@ -524,8 +556,7 @@ export async function resolveSubagentGraphs(
   }
   const nativeRouting = new Map<string, ResponsesApiRouting>();
   async function project(agent: Agent) {
-    const codeParams = withRequestCodeInputs({
-      req: params.req,
+    const codeParams = withRuntimeCodeInputs(runtime, {
       agent,
       requestBody: params.requestBody,
       codeExecutionAvailable: params.codeEnvAvailable === true,
@@ -548,7 +579,7 @@ export async function resolveSubagentGraphs(
             ? resolveCodeExecutionWorkspaceContext({
                 context: resolveAgentCodeExecution(codeParams).context,
                 requestedSelections: params.requestBody?.codeWorkspaces,
-                persistedSelections: params.req.resolvedConversation?.codeWorkspaces,
+                persistedSelections: runtime.resolvedConversation?.codeWorkspaces,
                 environments: codeParams.environments,
                 getAppConfig: deps.getAppConfig,
               })
@@ -565,7 +596,7 @@ export async function resolveSubagentGraphs(
       params.signal,
     );
     // A removed custom endpoint can still be listed. Its model validation runs on selection.
-    const appConfig = params.req.config as AppConfig | undefined;
+    const appConfig = runtime.appConfig as AppConfig | undefined;
     let provider = agent.provider;
     let includeReasoningHistory;
     try {
@@ -804,10 +835,10 @@ export async function resolveSubagentGraphs(
     return tree;
   }
   if (deps.codeRouting) {
-    const stateful = params.req.config?.endpoints?.agents?.statefulCodeSessions;
-    params.req.codeWorkspaceInheritance = await resolveSubagentCodeWorkspaceInheritance({
+    const stateful = runtime.appConfig?.endpoints?.agents?.statefulCodeSessions;
+    const inheritance = await resolveSubagentCodeWorkspaceInheritance({
       selections: resolveCodeExecutionWorkspaceSelections({
-        conversation: params.req.resolvedConversation,
+        conversation: runtime.resolvedConversation,
         request: params.requestBody,
       }),
       roots: params.rootConfigs,
@@ -818,6 +849,9 @@ export async function resolveSubagentGraphs(
       codeExecutionAvailable:
         params.codeEnvAvailable === true && params.statefulSessionsAvailable === true,
     });
+    runtime.codeWorkspaceInheritance = inheritance;
+    if (params.runtime) params.publishWorkspaceInheritance?.(inheritance);
+    else params.req.codeWorkspaceInheritance = inheritance;
     params.signal?.throwIfAborted();
   }
   for (const config of params.rootConfigs) {
@@ -919,7 +953,7 @@ export async function discoverConnectedAgents(
   collectEdges(primaryConfig.edges);
 
   const loadDiscovered = createConcurrencyLimiter(
-    getLookupConcurrency(params.req.config, 'connectedAgentLoads'),
+    getLookupConcurrency(getRuntime(params).appConfig, 'connectedAgentLoads'),
   );
   while (agentsToProcess.size > 0) {
     /** One BFS level: agents already queued are independent, so load them together

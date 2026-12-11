@@ -7,9 +7,9 @@ import type { InputFileContent, InputItem } from '../responses/types';
 import type { FileInputHost } from './documents';
 import type { DocumentBlock } from '~/types';
 import { assertInspectableFileInput } from '~/middleware/modelBoundContent';
+import { getFileInputConfig, resolveRemoteInputFiles } from './documents';
 import { createPrivateTextCipher } from '~/protection/private/crypto';
 import { convertInputToMessages } from '../responses/service';
-import { resolveRemoteInputFiles } from './documents';
 import { FileInputError } from './documentUrl';
 
 type Position = { part: number; output?: number; file: InputFileContent; digest?: string };
@@ -201,7 +201,7 @@ export async function prepareStoredResponseFileTurn<T extends Row, H extends Row
     ? history.map((row) => readPositions(row, host.principal, conversationId))
     : [];
   const priorFiles = replay.flatMap((entries) => entries.map(({ file }) => file));
-  if (priorFiles.length) assertInspectableFileInput(host.req.config?.filters, priorFiles);
+  if (priorFiles.length) assertInspectableFileInput(getFileInputConfig(host)?.filters, priorFiles);
   const digests = new Map<object, string>();
   const combined: string | InputItem[] = priorFiles.length
     ? [

@@ -190,11 +190,18 @@ export const getConfiguredFileSizeLimit = (
     explicit?: boolean;
   },
 ): number | undefined => {
-  if (!req.config?.fileConfig) {
+  return getConfiguredFileSizeLimitForConfig(req.config, params);
+};
+
+export function getConfiguredFileSizeLimitForConfig(
+  config: ServerRequest['config'],
+  params: Parameters<typeof getConfiguredFileSizeLimit>[1],
+): number | undefined {
+  if (!config?.fileConfig) {
     return undefined;
   }
   const { provider, endpoint, explicit } = params;
-  const fileConfig = mergeFileConfig(req.config.fileConfig);
+  const fileConfig = mergeFileConfig(config.fileConfig);
   const endpointConfig = getEndpointFileConfig({
     fileConfig,
     endpoint: endpoint ?? provider,
@@ -204,7 +211,7 @@ export const getConfiguredFileSizeLimit = (
     return undefined;
   }
   return limit;
-};
+}
 
 /**
  * Whether the admin explicitly allowed `mimeType` for this endpoint via
@@ -351,21 +358,37 @@ export async function getFileStream<T extends ProcessedFile['metadata'] & Stored
   budget?: ReadBudget,
   maxBytes?: number,
 ): Promise<ProcessedFile<T> | null> {
-  if (!file?.filepath && !file?.storageKey) {
-    return null;
-  }
+  return readStoredFile(
+    file,
+    (source, path, signal) => {
+      const strategy = (encodingMethods[source] ??= getStrategyFunctions(source));
+      return signal
+        ? strategy.getDownloadStream(req, path, { signal })
+        : strategy.getDownloadStream(req, path);
+    },
+    budget,
+    maxBytes,
+  );
+}
 
+/** Reads one previously authorized storage locator under the host's credentials. */
+export type OpenStoredFile = (
+  source: string,
+  path: string,
+  signal?: AbortSignal,
+) => ReturnType<StrategyFunctions['getDownloadStream']>;
+
+export async function readStoredFile<T extends ProcessedFile['metadata'] & StoredFileRef>(
+  file: T,
+  open: OpenStoredFile,
+  budget?: ReadBudget,
+  maxBytes?: number,
+): Promise<ProcessedFile<T> | null> {
+  if (!file?.filepath && !file?.storageKey) return null;
   const source = file.source ?? FileSources.local;
-  if (!encodingMethods[source]) {
-    encodingMethods[source] = getStrategyFunctions(source);
-  }
-
-  const { getDownloadStream } = encodingMethods[source];
   const downloadPath = resolveDownloadPath(file);
   try {
-    const stream = budget
-      ? await getDownloadStream(req, downloadPath, { signal: budget.signal })
-      : await getDownloadStream(req, downloadPath);
+    const stream = await open(source, downloadPath, budget?.signal);
     const guarded = budget ? addAbortSignal(budget.signal, stream) : stream;
     let buffer: Buffer | null =
       maxBytes == null
