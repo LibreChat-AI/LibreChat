@@ -396,9 +396,14 @@ describe('Conversation Operations', () => {
     });
 
     it('returns the durable conversation when the optional reply stamp fails', async () => {
-      const find = jest.spyOn(Conversation, 'findOne').mockImplementationOnce(() => {
-        throw new Error('reply stamp read unavailable');
-      });
+      const read = Conversation.collection.findOne.bind(Conversation.collection);
+      const find = jest
+        .spyOn(Conversation.collection, 'findOne')
+        .mockImplementation((filter, options) => {
+          if (options?.projection?.lastResponseAt === 1)
+            throw new Error('reply stamp read unavailable');
+          return read(filter, options);
+        });
       let result;
       try {
         result = await saveConvo(mockCtx, mockConversationData, {

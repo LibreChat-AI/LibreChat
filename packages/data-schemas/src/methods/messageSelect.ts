@@ -11,6 +11,7 @@ export const CLIENT_MESSAGE_SELECT: string = [
   '-playgroundEdge',
   '-playgroundSequence',
   '-playgroundTurn',
+  '-chatCompletionReceipt',
   '-privateText',
   '-privateTextTokens',
   '-contextMeta',

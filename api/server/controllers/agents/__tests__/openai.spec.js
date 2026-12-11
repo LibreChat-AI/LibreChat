@@ -187,8 +187,12 @@ jest.mock('@librechat/api', () => ({
   collectModelBoundAgentFiles: (...args) =>
     jest.requireActual('@librechat/api').collectModelBoundAgentFiles(...args),
   projectsAccessFor: () => async () => true,
-  createChatCompletionToolProjection: (...args) =>
-    jest.requireActual('@librechat/api').createChatCompletionToolProjection(...args),
+  createChatCompletionOutput: (...args) =>
+    jest.requireActual('@librechat/api').createChatCompletionOutput(...args),
+  resolveChatConversationId: (...args) =>
+    jest.requireActual('@librechat/api').resolveChatConversationId(...args),
+  handleChatStorageError: (...args) =>
+    jest.requireActual('@librechat/api').handleChatStorageError(...args),
   getModelEndUsage: (...args) => jest.requireActual('@librechat/api').getModelEndUsage(...args),
   createApiModelCallbacks: (...args) =>
     jest.requireActual('@librechat/api').createApiModelCallbacks(...args),
@@ -317,21 +321,6 @@ jest.mock('@librechat/api', () => ({
     insertIdx: -1,
     alwaysApplyDropped: 0,
     alwaysApplyDedupedFromManual: 0,
-  }),
-  buildNonStreamingResponse: jest.fn().mockReturnValue({ id: 'resp-123' }),
-  createOpenAIStreamTracker: jest.fn().mockReturnValue({
-    addText: jest.fn(),
-    addReasoning: jest.fn(),
-    toolCalls: new Map(),
-    usage: { promptTokens: 0, completionTokens: 0, reasoningTokens: 0 },
-  }),
-  createOpenAIContentAggregator: jest.fn().mockReturnValue({
-    addText: jest.fn(),
-    addReasoning: jest.fn(),
-    getText: jest.fn().mockReturnValue(''),
-    getReasoning: jest.fn().mockReturnValue(''),
-    toolCalls: new Map(),
-    usage: { promptTokens: 100, completionTokens: 50, reasoningTokens: 0 },
   }),
   resolveRecursionLimit: jest.fn().mockReturnValue(50),
   createToolExecuteHandler: jest.fn().mockReturnValue({ handle: jest.fn() }),
@@ -642,9 +631,6 @@ describe('OpenAIChatCompletionController', () => {
         'createChunk',
         'writeSSE',
         'sendFinalChunk',
-        'buildNonStreamingResponse',
-        'createOpenAIStreamTracker',
-        'createOpenAIContentAggregator',
       ];
       const originals = names.map((name) => [name, api[name].getMockImplementation()]);
       for (const name of names) api[name].mockImplementation(actual[name]);
@@ -706,14 +692,7 @@ describe('OpenAIChatCompletionController', () => {
     async (streaming) => {
       const api = require('@librechat/api');
       const actual = jest.requireActual('@librechat/api');
-      const names = [
-        'createChunk',
-        'writeSSE',
-        'sendFinalChunk',
-        'buildNonStreamingResponse',
-        'createOpenAIStreamTracker',
-        'createOpenAIContentAggregator',
-      ];
+      const names = ['createChunk', 'writeSSE', 'sendFinalChunk'];
       const originals = names.map((name) => [name, api[name].getMockImplementation()]);
       for (const name of names) api[name].mockImplementation(actual[name]);
       req.body.stream = streaming;
@@ -771,14 +750,7 @@ describe('OpenAIChatCompletionController', () => {
     async (streaming) => {
       const api = require('@librechat/api');
       const actual = jest.requireActual('@librechat/api');
-      const names = [
-        'createChunk',
-        'writeSSE',
-        'sendFinalChunk',
-        'buildNonStreamingResponse',
-        'createOpenAIStreamTracker',
-        'createOpenAIContentAggregator',
-      ];
+      const names = ['createChunk', 'writeSSE', 'sendFinalChunk'];
       const originals = names.map((name) => [name, api[name].getMockImplementation()]);
       for (const name of names) api[name].mockImplementation(actual[name]);
       req.body.stream = streaming;
@@ -856,14 +828,7 @@ describe('OpenAIChatCompletionController', () => {
     async (streaming) => {
       const api = require('@librechat/api');
       const actual = jest.requireActual('@librechat/api');
-      const names = [
-        'createChunk',
-        'writeSSE',
-        'sendFinalChunk',
-        'buildNonStreamingResponse',
-        'createOpenAIStreamTracker',
-        'createOpenAIContentAggregator',
-      ];
+      const names = ['createChunk', 'writeSSE', 'sendFinalChunk'];
       const originals = names.map((name) => [name, api[name].getMockImplementation()]);
       for (const name of names) api[name].mockImplementation(actual[name]);
       req.body.stream = streaming;
@@ -968,7 +933,9 @@ describe('OpenAIChatCompletionController', () => {
     });
     await OpenAIChatCompletionController(req, res);
     expect(JSON.stringify(res.json.mock.calls)).not.toContain('DO_NOT_SEND');
-    expect(api.buildNonStreamingResponse).not.toHaveBeenCalled();
+    expect(res.json).not.toHaveBeenCalledWith(
+      expect.objectContaining({ object: 'chat.completion' }),
+    );
     const { customHandlers: handlers } = api.createRun.mock.calls.at(-1)[0];
     await handlers.on_model_response.handle('on_model_response', {
       type: 'model_response',
@@ -999,7 +966,9 @@ describe('OpenAIChatCompletionController', () => {
     expect(mockExecution.settle).toHaveBeenCalledWith(
       expect.objectContaining({ message: 'Accepted tool call is missing its name' }),
     );
-    expect(api.buildNonStreamingResponse).not.toHaveBeenCalled();
+    expect(res.json).not.toHaveBeenCalledWith(
+      expect.objectContaining({ object: 'chat.completion' }),
+    );
     expect(JSON.stringify(res.json.mock.calls)).not.toContain('PRIVATE_ARGUMENTS');
   });
 
@@ -1202,21 +1171,11 @@ describe('OpenAIChatCompletionController', () => {
   });
 
   it('uses collected usage for the non-streaming response', async () => {
-    const { buildNonStreamingResponse } = require('@librechat/api');
-
     await OpenAIChatCompletionController(req, res);
 
     const collectedUsage = mockRecordCollectedUsage.mock.calls.at(-1)[1].collectedUsage;
     expect(mockBuildCompletionUsage).toHaveBeenCalledWith(collectedUsage);
-    expect(buildNonStreamingResponse).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.anything(),
-      expect.anything(),
-      expect.anything(),
-      mockCompletionUsage,
-      true,
-      undefined,
-    );
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ usage: mockCompletionUsage }));
   });
 
   it('uses collected usage in the final streaming chunk', async () => {

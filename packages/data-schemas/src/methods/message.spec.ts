@@ -19,6 +19,7 @@ import {
   SUBAGENT_TRANSCRIPT_SOURCE_BYTE_LIMIT,
 } from './message';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
+import { createChatPublicationMethods } from './chatPublication';
 import { MAX_MCP_APP_MESSAGE_BSON_BYTES } from './appSnapshots';
 import { createConversationRetention } from './retention';
 import { historyLeaseKey } from '~/utils/lease';
@@ -1195,6 +1196,103 @@ describe('Message Operations', () => {
         );
         const stored = await Message.findOne({ messageId: 'msg123' }).lean();
         expect(stored?.createdAt).toEqual(turnStartedAt);
+      });
+
+      it('orders materialized Chat input and reply after existing history in both readers', async () => {
+        const scope = { user: mockCtx.userId, conversationId: uuidv4() };
+        await mongoose.models.Conversation.create({ ...scope, endpoint: 'agents' });
+        const inputTime = new Date(Date.now() - 1000);
+        await saveMessage(
+          mockCtx,
+          { ...scope, messageId: 'old' },
+          {
+            createdAtOnInsert: new Date(0),
+          },
+        );
+        const publication = await createChatPublicationMethods(mongoose).reserveChatPublication(
+          scope.user,
+          scope.conversationId,
+          true,
+          1,
+        );
+        const [inputRow, replyRow] = publication!.messageRefs;
+        const input = await saveMessage(
+          mockCtx,
+          { ...scope, messageId: 'input', isCreatedByUser: true },
+          {
+            insertOnly: true,
+            chatPublicationRow: inputRow,
+            createdAtOnInsert: inputTime,
+          },
+        );
+        const reply = await saveMessage(
+          mockCtx,
+          {
+            ...scope,
+            messageId: 'reply',
+            parentMessageId: 'input',
+            isCreatedByUser: false,
+          },
+          { insertOnly: true, chatPublicationRow: replyRow },
+        );
+        expect(String(input?._id)).toBe(inputRow);
+        expect(String(reply?._id)).toBe(replyRow);
+        expect((await getMessages(scope)).map((row) => row.messageId)).toEqual([
+          'old',
+          'input',
+          'reply',
+        ]);
+        expect(input?.createdAt).toEqual(inputTime);
+        expect(reply?.createdAt?.getTime()).toBeGreaterThan(inputTime.getTime());
+        const { getMessagesByCursor } = createMessageMethods(mongoose);
+        const page = await getMessagesByCursor(scope, { limit: 2 });
+        expect(page.messages.map((row) => row.messageId)).toEqual(['reply', 'input']);
+        const rest = await getMessagesByCursor(scope, { limit: 2, cursor: page.nextCursor });
+        expect(rest.messages).toMatchObject([{ messageId: 'old', createdAt: new Date(0) }]);
+      });
+
+      it('keeps a consumed Chat reservation and its creation time immutable on retry', async () => {
+        const scope = { user: mockCtx.userId, conversationId: uuidv4() };
+        const publications = createChatPublicationMethods(mongoose);
+        const publication = await publications.reserveChatPublication(
+          scope.user,
+          scope.conversationId,
+          false,
+          0,
+        );
+        const [chatPublicationRow] = publication!.messageRefs;
+        const params = {
+          ...scope,
+          messageId: 'canonical',
+          text: 'original',
+          userSubmittedPaths: ['/text'],
+        };
+        const metadata = { insertOnly: true, chatPublicationRow, createdAtOnInsert: turnStartedAt };
+        const attempts = await Promise.all([
+          saveMessage(mockCtx, params, metadata),
+          saveMessage(mockCtx, params, metadata),
+        ]);
+        expect(attempts.filter(Boolean)).toHaveLength(1);
+        expect(attempts.find(Boolean)?.createdAt).toEqual(turnStartedAt);
+        const retry = { ...metadata, createdAtOnInsert: new Date('2027-01-01') };
+        expect(await saveMessage(mockCtx, { ...params, text: 'retry' }, retry)).toBeNull();
+        expect(await saveMessage(mockCtx, { ...params, messageId: 'different' }, retry)).toBeNull();
+        expect(await saveMessage({ userId: 'another-user' }, params, retry)).toBeNull();
+        expect(await Message.findById(chatPublicationRow).lean()).toMatchObject({
+          ...scope,
+          messageId: 'canonical',
+          text: 'original',
+          createdAt: turnStartedAt,
+        });
+        expect(
+          await publications.reconcileChatPublication(
+            scope.user,
+            scope.conversationId,
+            publication!,
+          ),
+        ).toBe(false);
+        expect(await saveMessage(mockCtx, params, retry)).toBeNull();
+        expect(await Message.countDocuments({ conversationId: scope.conversationId })).toBe(0);
       });
 
       it('applies on the insert-only writer', async () => {

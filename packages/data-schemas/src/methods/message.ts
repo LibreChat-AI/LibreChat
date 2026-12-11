@@ -290,6 +290,13 @@ function getMissingProvenanceFilter(): Record<string, unknown> {
   };
 }
 
+function stripChatReceipt(update: Record<string, unknown>) {
+  for (const key of Object.keys(update)) {
+    if (key === 'chatCompletionReceipt' || key.startsWith('chatCompletionReceipt.'))
+      delete update[key];
+  }
+}
+
 function isDuplicateKeyError(err: unknown): boolean {
   return (err as { code?: number }).code === 11000;
 }
@@ -822,6 +829,8 @@ export interface PrivateTextRead {
 }
 
 interface MessageSaveMetadata {
+  chatCompletionReceipt?: Record<string, unknown>;
+  chatPublicationRow?: string;
   artifactEdit?: { index: number; revision: number; version: number | null };
   context?: string;
   privateText?: PrivateTextWrite;
@@ -1441,6 +1450,14 @@ export function createMessageMethods(
       if (reserved == null || (reservation && reservation.id.toHexString() !== reserved.id))
         return null;
     }
+    if (metadata?.chatPublicationRow) {
+      if (!metadata.insertOnly || reservation || reserved) return null;
+      reservation = {
+        id: new mongoose.Types.ObjectId(metadata.chatPublicationRow),
+        token: '',
+        fresh: true,
+      };
+    }
     const target = reserved?.id;
     try {
       const Message = mongoose.models.Message as Model<IMessage>;
@@ -1456,6 +1473,13 @@ export function createMessageMethods(
       delete update.playgroundTurn;
       delete update.playgroundOrigin;
       delete update.snapshotOwner;
+      stripChatReceipt(update);
+      if (
+        metadata?.chatCompletionReceipt &&
+        params.isCreatedByUser === false &&
+        params.isUserSubmitted === false
+      )
+        update.chatCompletionReceipt = metadata.chatCompletionReceipt;
       delete update.privateText;
       delete update.privacyRevision;
       delete update.privateTextTokens;
@@ -1591,6 +1615,12 @@ export function createMessageMethods(
             'checkpointReservation.until': { $gt: new Date() },
           }),
         };
+      } else if (metadata?.chatPublicationRow && reservation) {
+        identity = {
+          _id: reservation.id,
+          messageId: metadata.chatPublicationRow,
+          user: { $exists: false },
+        };
       } else if (reservation) {
         identity = {
           _id: reservation.id,
@@ -1696,7 +1726,8 @@ export function createMessageMethods(
             stampModelOutputOnInsert: !target && !reservation && stampModelOutputOnInsert,
             unsetContextMeta,
             retentionOnInsert: target || reservation ? undefined : retentionOnInsert,
-            createdAtOnInsert: target ? undefined : createdAtOnInsert,
+            // Fresh placeholders receive createdAt in $set above.
+            createdAtOnInsert: target || fresh ? undefined : createdAtOnInsert,
             unsetPrivateText:
               metadata?.privateText == null && Object.prototype.hasOwnProperty.call(update, 'text'),
           },
@@ -1718,7 +1749,7 @@ export function createMessageMethods(
           message = await write({ ...identity, messageId, user: userId });
         }
       } else {
-        message = await write(identity);
+        message = await write(identity, Boolean(metadata?.chatPublicationRow));
       }
       if (message == null) return message;
       if (reserved) reserved.fresh = false;
@@ -1880,6 +1911,7 @@ export function createMessageMethods(
         const normalizedMessage = sanitizeMessageUpdate(message);
         delete normalizedMessage.playgroundOrigin;
         delete normalizedMessage.snapshotOwner;
+        stripChatReceipt(normalizedMessage);
         delete normalizedMessage.privateText;
         delete normalizedMessage.privacyRevision;
         delete normalizedMessage.privateTextTokens;
@@ -3064,6 +3096,7 @@ export function createMessageMethods(
     const claim = fixedScheduleClaim(deps);
     try {
       const { messageId, ...update } = message;
+      stripChatReceipt(update);
       delete update.checkpointReservation;
       delete update.playgroundEdge;
       delete update.playgroundSequence;
