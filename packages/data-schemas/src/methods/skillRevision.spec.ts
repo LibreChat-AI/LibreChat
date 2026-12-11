@@ -289,6 +289,28 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
       expect((await methods.listSkillRevisions({ skillId }))[0]).toMatchObject({ title });
     });
 
+    it("credits the approver and drops a collaborator's conversation when recovery commits the claim", async () => {
+      const skillId = newSkillId();
+      const { id } = await suggest(skillId, { conversationId: 'convo-1', messageId: 'msg-1' });
+      const claimed = await methods.claimSkillSuggestion({
+        skillId,
+        suggestionId: id,
+        approverId: author,
+      });
+      const row = await db.connection
+        .collection('skillrevisions')
+        .findOne({ _id: new Types.ObjectId(id) });
+
+      /** The skill write landed, then the approval died before its commit ran. */
+      expect(claimed).not.toBeNull();
+      expect(await methods.recoverSkillRevision({ skillId, attemptId: row!.attemptId })).toBe(true);
+
+      const [revision] = await methods.listSkillRevisions({ skillId });
+      expect(revision).toMatchObject({ id, userId: author });
+      expect(revision).not.toHaveProperty('conversationId');
+      expect(revision).not.toHaveProperty('messageId');
+    });
+
     it('refuses a suggestion beyond the cap and keeps the queued ones', async () => {
       const skillId = newSkillId();
       const ids: string[] = [];
