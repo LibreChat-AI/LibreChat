@@ -39,13 +39,24 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
 
   it('shares one read-only database clock sample across concurrent callers', async () => {
     const database = db.connection.db!;
-    const command = jest.spyOn(database, 'command');
+    const request = database.command.bind(database);
+    const offset = 60_000;
+    const command = jest.spyOn(database, 'command').mockImplementation(async (...args) => {
+      const response = await request(...args);
+      return { ...response, localTime: new Date(+response.localTime + offset) };
+    });
     const before = Date.now();
     const times = await Promise.all(Array.from({ length: 16 }, () => readServerTime(db)));
+    times.push(await readServerTime(db));
     const after = Date.now();
-    expect(times.every((time) => +time >= before - 1000 && +time <= after + 1000)).toBe(true);
+    expect(
+      times.every((time) => +time >= before + offset - 1000 && +time <= after + offset + 1000),
+    ).toBe(true);
     expect(command.mock.calls.filter(([body]) => body.hello === 1)).toHaveLength(1);
     expect(await database.listCollections({ name: 'discordClocks' }).hasNext()).toBe(false);
+    command.mockRestore();
+    db.connection.getClient().emit('topologyClosed', new mongoose.mongo.TopologyClosedEvent());
+    expect(+(await readServerTime(db))).toBeLessThan(before + offset);
   });
 
   it('converges on one occurrence after concurrent delivery and a lost acknowledgement', async () => {
