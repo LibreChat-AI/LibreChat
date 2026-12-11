@@ -508,7 +508,7 @@ npm run build:data-provider
 npm run build:client-package
 cd packages/chat
 npm pack
-npm publish ./librechat-chat-0.1.0-next.1.tgz --access public --tag next
+npm publish ./librechat-chat-0.1.0-next.2.tgz --access public --tag next
 ```
 
 After the first publish, add a GitHub Actions trusted publisher in the npm package settings:
@@ -556,6 +556,7 @@ after installing the candidate over the previous published `next`, when one exis
 
 | Chat           | LibreChat server                                                 | React / React DOM          | TypeScript                                         |
 | -------------- | ---------------------------------------------------------------- | -------------------------- | -------------------------------------------------- |
+| `0.1.0-next.2` | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
 | `0.1.0-next.1` | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
 | `0.1.0-next.0` | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
 
