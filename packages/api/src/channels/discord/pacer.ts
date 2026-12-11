@@ -214,20 +214,25 @@ export function createDiscordPacer(deps: {
         }
         const [known, all] = await Promise.all([rates.read(scope.alias), rates.read(global)]);
         alias = known?.bucket ?? scope.alias;
-        const [local, resource] = await Promise.all([
+        const [local, resource, previous, previousShared] = await Promise.all([
           rates.read(bucket(alias)),
           rates.read(shared(alias)),
+          alias !== scope.alias ? rates.read(bucket(scope.alias)) : null,
+          alias !== scope.alias ? rates.read(shared(scope.alias)) : null,
         ]);
         const until = Math.max(
           all?.pausedUntil ?? 0,
           local?.pausedUntil ?? 0,
           resource?.pausedUntil ?? 0,
+          previous?.pausedUntil ?? 0,
+          previousShared?.pausedUntil ?? 0,
         );
         if (until > now) {
           const pause = until - now;
           let limit = 'user';
           if (until === all?.pausedUntil) limit = 'global';
-          else if (until === resource?.pausedUntil) limit = 'shared';
+          else if (until === resource?.pausedUntil || until === previousShared?.pausedUntil)
+            limit = 'shared';
           const limited = () =>
             Response.json(
               { retry_after: pause / 1000, global: limit === 'global' },
