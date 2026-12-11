@@ -705,11 +705,14 @@ export function createMethods(
 
 export { ChatProjectError } from './chatProject';
 export { deriveListingVisibility } from './listing';
+export { MAX_LISTING_JOB_ATTEMPTS, LISTING_JOB_RETRY_DELAYS_MS } from './listingModeration';
 export type {
   PendingVersion,
   ReviewQueueItem,
   ReviewQueuePage,
   ModerationResult,
+  ListingJobRecord,
+  ListingJobView,
 } from './listingModeration';
 export type { ListingShareView } from './listing';
 export type {

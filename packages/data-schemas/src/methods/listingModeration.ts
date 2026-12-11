@@ -3,6 +3,7 @@ import type { ListingCapability, ListingKind, TListingCard } from 'librechat-dat
 import type { Model } from 'mongoose';
 import type {
   IListingDocument,
+  IListingJobDocument,
   IListingReportDocument,
   IListingVersionDocument,
 } from '~/types/marketplace';
@@ -100,9 +101,45 @@ export interface ListingReviewRow {
   createdAt?: Date;
 }
 
+/** A listing's job as moderators see it. */
+export interface ListingJobView {
+  type: 'takedown';
+  state: 'pending' | 'running' | 'done' | 'failed';
+  disableCopies: boolean;
+  steps: string[];
+  attempts: number;
+  lastError?: string;
+  updatedAt?: Date;
+}
+
+/** A takedown job that has not finished, with the listing it belongs to. */
+export interface IncompleteJob extends ListingJobView {
+  id: string;
+  listing: { id: string; kind: ListingKind; slug: string; card: TListingCard } | null;
+}
+
+/** A claimed takedown job, with plain ids, as the runner works on it. */
+export interface ListingJobRecord {
+  id: string;
+  tenantId?: string;
+  listingId: string;
+  disableCopies: boolean;
+  reason?: string;
+  cursors: Record<string, string>;
+  steps: string[];
+  attempts: number;
+}
+
 export type ModerationResult<T = undefined> =
   | { ok: true; value: T }
   | { ok: false; code: 'not_found' | 'not_pending' | 'invalid_state' };
+
+/** Default retry delays of a failed job; `marketplace.takedown.retryDelaysMs` overrides them. */
+export const LISTING_JOB_RETRY_DELAYS_MS: readonly number[] = [
+  30_000, 120_000, 600_000, 1_800_000, 3_600_000,
+];
+/** After this many failed attempts a job stays `failed` until a moderator retries it. */
+export const MAX_LISTING_JOB_ATTEMPTS: number = LISTING_JOB_RETRY_DELAYS_MS.length;
 
 export interface ListingModerationMethods {
   listReviewQueue(params: {
@@ -136,7 +173,42 @@ export interface ListingModerationMethods {
     reason: string;
     note?: string;
   }): Promise<ModerationResult<{ created: boolean }>>;
+  hideListing(id: Id, reason?: string): Promise<boolean>;
+  takedownListing(params: {
+    listingId: Id;
+    reason: string;
+    disableCopies: boolean;
+  }): Promise<ModerationResult<{ jobId: string }>>;
+  getListingJobs(id: Id): Promise<ListingJobView[]>;
+  listIncompleteJobs(params: {
+    limit: number;
+    after?: string | null;
+  }): Promise<{ items: IncompleteJob[]; next: string | null }>;
+  claimListingJob(owner: string, leaseMs: number): Promise<ListingJobRecord | null>;
+  saveListingJobCursor(params: {
+    jobId: Id;
+    owner: string;
+    step: string;
+    cursor?: string;
+    done?: boolean;
+    leaseMs: number;
+  }): Promise<boolean>;
+  finishListingJob(params: {
+    jobId: Id;
+    owner: string;
+    error?: string;
+    /** Delay before each retry; their count is the number of attempts. */
+    retryDelaysMs?: readonly number[];
+    /** The attempt never ran (the listing was locked elsewhere): give it back. */
+    refund?: boolean;
+  }): Promise<void>;
+  retryListingJob(id: Id): Promise<ModerationResult>;
 }
+
+/** Shortest wait before a job that found its listing locked is tried again. */
+const LOCKED_RETRY_MIN_MS = 5_000;
+/** Rounds of rerun-or-requeue a takedown tries while workers keep claiming and finishing its job. */
+const TAKEDOWN_WRITE_ATTEMPTS = 5;
 
 export function createListingModerationMethods(
   mongoose: typeof import('mongoose'),
@@ -144,6 +216,7 @@ export function createListingModerationMethods(
   const Listing = () => mongoose.models.Listing as Model<IListingDocument>;
   const Version = () => mongoose.models.ListingVersion as Model<IListingVersionDocument>;
   const Report = () => mongoose.models.ListingReport as Model<IListingReportDocument>;
+  const Job = () => mongoose.models.ListingJob as Model<IListingJobDocument>;
 
   /**
    * Pending versions, oldest first, on the `{tenantId, review.state, createdAt}` index. Listing
@@ -693,6 +766,346 @@ export function createListingModerationMethods(
     return { ok: true, value: { created } };
   }
 
+  /**
+   * Takes a listing down: browse stops showing it at once, its promotion ends, and a takedown job
+   * is queued (or re-queued) for the work that touches other resources. Pending versions are
+   * rejected so nothing of it can be approved afterwards. Idempotent on a removed listing.
+   */
+  /**
+   * Removes a listing from browse at once: state `removed`, promotion ended, pending versions
+   * rejected. Idempotent; the takedown request and the job runner both call it.
+   */
+  async function hideListing(id: Id, reason?: string): Promise<boolean> {
+    const listingId = toId(id);
+    if (!listingId) {
+      return false;
+    }
+    const now = new Date();
+    /** First hide only: a later call keeps the original time and reason. */
+    await Listing().updateOne(
+      { _id: listingId, state: { $ne: 'removed' } },
+      {
+        $set: { state: 'removed', removedAt: now, removedReason: reason ?? '', promoted: false },
+        $unset: { promotedRank: '' },
+      },
+    );
+    const listing = await Listing().exists({ _id: listingId });
+    if (!listing) {
+      return false;
+    }
+    await Version().updateMany(
+      { listingId, 'review.state': 'pending' },
+      { $set: { 'review.state': 'rejected', 'review.at': now, 'review.notes': reason ?? '' } },
+    );
+    return true;
+  }
+
+  async function takedownListing(params: {
+    listingId: Id;
+    reason: string;
+    disableCopies: boolean;
+  }): Promise<ModerationResult<{ jobId: string }>> {
+    const listingId = toId(params.listingId);
+    if (!listingId) {
+      return { ok: false, code: 'not_found' };
+    }
+    const now = new Date();
+    if (!(await Listing().exists({ _id: listingId }))) {
+      return { ok: false, code: 'not_found' };
+    }
+    /**
+     * The job is written first: if the process stops before the listing is hidden, a retried
+     * takedown finds the job already queued, and the runner hides the listing itself before its
+     * first step, so no step ever runs while the listing is still live. Every write is idempotent.
+     */
+    /**
+     * A job a worker is running keeps its claim: the takedown is noted as a rerun, which the
+     * worker picks up when it finishes, instead of racing it with a reset copy.
+     */
+    const markRerun = () =>
+      Job().findOneAndUpdate(
+        { listingId, type: 'takedown', state: 'running' },
+        {
+          $max: { disableCopies: params.disableCopies },
+          $set: { reason: params.reason, rerun: true },
+        },
+        { new: true, projection: { _id: 1 } },
+      );
+    const requeue = () =>
+      Job().findOneAndUpdate(
+        /** Never a running job: its worker keeps the claim and reruns when it finishes. */
+        { listingId, type: 'takedown', state: { $ne: 'running' } },
+        {
+          /**
+           * `$max` keeps "disable copies" once any takedown asked for it, in the same atomic write:
+           * a later takedown without it never downgrades a security takedown.
+           */
+          $max: { disableCopies: params.disableCopies },
+          $set: {
+            state: 'pending',
+            reason: params.reason,
+            cursors: {},
+            steps: [],
+            attempts: 0,
+            nextAttemptAt: now,
+          },
+          $unset: { leaseUntil: '', leaseOwner: '', lastError: '' },
+          $setOnInsert: { listingId, type: 'takedown' },
+        },
+        { upsert: true, new: true, projection: { _id: 1 } },
+      );
+    /**
+     * A worker can claim the job between the two writes (the upsert then hits the unique index)
+     * and finish it before the rerun mark lands; each round tries both again.
+     */
+    let job: { _id: Types.ObjectId } | null = null;
+    for (let attempt = 0; !job && attempt < TAKEDOWN_WRITE_ATTEMPTS; attempt++) {
+      job = await markRerun();
+      if (job) {
+        break;
+      }
+      try {
+        job = await requeue();
+      } catch (error) {
+        if ((error as { code?: number })?.code !== 11000) {
+          throw error;
+        }
+      }
+    }
+    if (!job || !(await hideListing(listingId, params.reason))) {
+      return { ok: false, code: 'not_found' };
+    }
+    return { ok: true, value: { jobId: job._id.toString() } };
+  }
+
+  /** A listing's jobs, for the moderator's view of a takedown in progress. */
+  async function getListingJobs(id: Id): Promise<ListingJobView[]> {
+    const listingId = toId(id);
+    if (!listingId) {
+      return [];
+    }
+    const rows = await Job()
+      .find({ listingId }, { leaseOwner: 0 })
+      .sort({ createdAt: -1 })
+      .lean<IListingJobDocument[]>();
+    return rows.map((row) => ({
+      type: row.type,
+      state: row.state,
+      disableCopies: row.disableCopies === true,
+      steps: row.steps ?? [],
+      attempts: row.attempts ?? 0,
+      ...(row.lastError ? { lastError: row.lastError } : {}),
+      ...(row.updatedAt ? { updatedAt: row.updatedAt } : {}),
+    }));
+  }
+
+  /**
+   * Jobs running or failed, most recent first, on the `{tenantId, state, _id}` index, so a
+   * moderator can find a takedown that has not finished without knowing its listing.
+   */
+  async function listIncompleteJobs(params: {
+    limit: number;
+    after?: string | null;
+  }): Promise<{ items: IncompleteJob[]; next: string | null }> {
+    const afterId = params.after ? toId(params.after) : null;
+    const rows = await Job()
+      .find(
+        { state: { $in: ['running', 'failed'] }, ...(afterId ? { _id: { $lt: afterId } } : {}) },
+        { leaseOwner: 0 },
+      )
+      .sort({ _id: -1 })
+      .limit(params.limit + 1)
+      .lean<IListingJobDocument[]>();
+    const page = rows.slice(0, params.limit);
+    const listings = await Listing()
+      .find({ _id: { $in: page.map((row) => row.listingId) } }, { kind: 1, slug: 1, card: 1 })
+      .lean<IListingDocument[]>();
+    const byId = new Map(listings.map((row) => [row._id.toString(), row]));
+    const items = page.map((row) => {
+      const listing = byId.get(row.listingId.toString());
+      return {
+        id: row._id.toString(),
+        type: row.type,
+        state: row.state,
+        disableCopies: row.disableCopies === true,
+        steps: row.steps ?? [],
+        attempts: row.attempts ?? 0,
+        ...(row.lastError ? { lastError: row.lastError } : {}),
+        ...(row.updatedAt ? { updatedAt: row.updatedAt } : {}),
+        listing: listing
+          ? {
+              id: listing._id.toString(),
+              kind: listing.kind,
+              slug: listing.slug,
+              card: listing.card as TListingCard,
+            }
+          : null,
+      };
+    });
+    const last = page[page.length - 1];
+    return { items, next: rows.length > params.limit && last ? last._id.toString() : null };
+  }
+
+  /**
+   * Claims one due job for `leaseMs`. Run as system work: the sweep covers every tenant, and the
+   * caller processes the job inside its own tenant. A running job whose lease lapsed (its worker
+   * died) is claimable again.
+   */
+  async function claimListingJob(owner: string, leaseMs: number): Promise<ListingJobRecord | null> {
+    const now = new Date();
+    const job = await Job()
+      .findOneAndUpdate(
+        {
+          $or: [
+            { state: 'pending', nextAttemptAt: { $lte: now } },
+            { state: 'running', leaseUntil: { $lte: now } },
+          ],
+        },
+        {
+          $set: {
+            state: 'running',
+            leaseOwner: owner,
+            leaseUntil: new Date(now.getTime() + leaseMs),
+          },
+          $inc: { attempts: 1 },
+        },
+        { new: true, sort: { nextAttemptAt: 1 } },
+      )
+      .lean<IListingJobDocument>();
+    return job
+      ? {
+          id: job._id.toString(),
+          tenantId: job.tenantId,
+          listingId: job.listingId.toString(),
+          disableCopies: job.disableCopies === true,
+          reason: job.reason,
+          cursors: job.cursors ?? {},
+          steps: job.steps ?? [],
+          attempts: job.attempts,
+        }
+      : null;
+  }
+
+  /** Saves a step's progress while the lease is held; false when the lease was lost. */
+  async function saveListingJobCursor(params: {
+    jobId: Id;
+    owner: string;
+    step: string;
+    cursor?: string;
+    done?: boolean;
+    leaseMs: number;
+  }): Promise<boolean> {
+    const set: Record<string, unknown> = {
+      leaseUntil: new Date(Date.now() + params.leaseMs),
+      ...(params.cursor !== undefined ? { [`cursors.${params.step}`]: params.cursor } : {}),
+    };
+    const result = await Job().updateOne(
+      { _id: params.jobId, state: 'running', leaseOwner: params.owner },
+      { $set: set, ...(params.done ? { $addToSet: { steps: params.step } } : {}) },
+    );
+    return result.matchedCount > 0;
+  }
+
+  /**
+   * Ends a claim: `done`, or back to `pending` with backoff after a failure, or `failed` once the
+   * attempts are spent. Only the lease owner can end it.
+   */
+  async function finishListingJob(params: {
+    jobId: Id;
+    owner: string;
+    error?: string;
+    retryDelaysMs?: readonly number[];
+    refund?: boolean;
+  }): Promise<void> {
+    const job = await Job()
+      .findOne({ _id: params.jobId, leaseOwner: params.owner }, { attempts: 1 })
+      /** The lease was just written: a lagging secondary would miss it. */
+      .read('primary')
+      .lean<IListingJobDocument>();
+    if (!job) {
+      return;
+    }
+    /** A takedown that landed during this attempt starts a fresh run, whatever the attempt did. */
+    const restart = () =>
+      Job().updateOne(
+        { _id: params.jobId, leaseOwner: params.owner, rerun: true },
+        {
+          $set: {
+            state: 'pending',
+            steps: [],
+            cursors: {},
+            attempts: 0,
+            nextAttemptAt: new Date(),
+          },
+          $unset: { leaseUntil: '', leaseOwner: '', lastError: '', rerun: '' },
+        },
+      );
+    if (!params.error) {
+      /** Done only while no rerun was asked for: a takedown landing mid-write is not lost. */
+      const finished = await Job().updateOne(
+        { _id: params.jobId, leaseOwner: params.owner, rerun: { $ne: true } },
+        { $set: { state: 'done' }, $unset: { leaseUntil: '', leaseOwner: '', lastError: '' } },
+      );
+      if (finished.matchedCount === 0) {
+        await restart();
+      }
+      return;
+    }
+    const delays = params.retryDelaysMs?.length
+      ? params.retryDelaysMs
+      : LISTING_JOB_RETRY_DELAYS_MS;
+    if (params.refund) {
+      await Job().updateOne(
+        { _id: params.jobId, leaseOwner: params.owner },
+        {
+          /** Never due at once: a zero first delay would let the sweep reclaim it in a tight loop. */
+          $set: {
+            state: 'pending',
+            nextAttemptAt: new Date(Date.now() + Math.max(delays[0] ?? 0, LOCKED_RETRY_MIN_MS)),
+          },
+          $inc: { attempts: -1 },
+          $unset: { leaseUntil: '', leaseOwner: '' },
+        },
+      );
+      return;
+    }
+    if ((await restart()).matchedCount > 0) {
+      return;
+    }
+    const spent = job.attempts >= delays.length;
+    const delay = delays[Math.min(job.attempts, delays.length) - 1] ?? 0;
+    const failed = await Job().updateOne(
+      { _id: params.jobId, leaseOwner: params.owner, rerun: { $ne: true } },
+      {
+        $set: {
+          state: spent ? 'failed' : 'pending',
+          lastError: params.error,
+          nextAttemptAt: new Date(Date.now() + delay),
+        },
+        $unset: { leaseUntil: '', leaseOwner: '' },
+      },
+    );
+    /** A takedown that landed between the two writes is still honored. */
+    if (failed.matchedCount === 0) {
+      await restart();
+    }
+  }
+
+  /** A moderator's retry of a failed job: a fresh set of attempts, cursors kept. */
+  async function retryListingJob(id: Id): Promise<ModerationResult> {
+    const listingId = toId(id);
+    if (!listingId) {
+      return { ok: false, code: 'not_found' };
+    }
+    const result = await Job().updateOne(
+      { listingId, state: 'failed' },
+      { $set: { state: 'pending', attempts: 0, nextAttemptAt: new Date() } },
+    );
+    return result.matchedCount > 0
+      ? { ok: true, value: undefined }
+      : { ok: false, code: 'invalid_state' };
+  }
+
   return {
     listReviewQueue,
     getPendingVersion,
@@ -704,5 +1117,13 @@ export function createListingModerationMethods(
     setListingListed,
     setListingPromotion,
     reportListing,
+    hideListing,
+    takedownListing,
+    getListingJobs,
+    listIncompleteJobs,
+    claimListingJob,
+    saveListingJobCursor,
+    finishListingJob,
+    retryListingJob,
   };
 }

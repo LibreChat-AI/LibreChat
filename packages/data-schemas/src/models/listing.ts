@@ -1,6 +1,7 @@
 import { Model } from 'mongoose';
 import type {
   IListingDocument,
+  IListingJobDocument,
   IListingBlobDocument,
   IListingReportDocument,
   IListingVersionDocument,
@@ -9,6 +10,7 @@ import { applyTenantIsolation } from '~/models/plugins/tenantIsolation';
 import listingVersionSchema from '~/schema/listingVersion';
 import listingReportSchema from '~/schema/listingReport';
 import listingBlobSchema from '~/schema/listingBlob';
+import listingJobSchema from '~/schema/listingJob';
 import listingSchema from '~/schema/listing';
 
 export function createListingModel(mongoose: typeof import('mongoose')): Model<IListingDocument> {
@@ -43,5 +45,15 @@ export function createListingReportModel(
   return (
     mongoose.models.ListingReport ||
     mongoose.model<IListingReportDocument>('ListingReport', listingReportSchema)
+  );
+}
+
+export function createListingJobModel(
+  mongoose: typeof import('mongoose'),
+): Model<IListingJobDocument> {
+  applyTenantIsolation(listingJobSchema);
+  return (
+    mongoose.models.ListingJob ||
+    mongoose.model<IListingJobDocument>('ListingJob', listingJobSchema)
   );
 }
