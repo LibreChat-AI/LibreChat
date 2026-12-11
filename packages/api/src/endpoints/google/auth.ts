@@ -47,7 +47,10 @@ export function resolveUserGoogleCredentials(value: string | null): GoogleCreden
       safe[field] = fields[field];
     }
   }
-  return { [AuthKeys.GOOGLE_SERVICE_KEY]: safe };
+  return {
+    [AuthKeys.GOOGLE_SERVICE_KEY]: safe,
+    ...(typeof apiKey === 'string' && { [AuthKeys.GOOGLE_API_KEY]: apiKey }),
+  };
 }
 
 export function resolveGoogleAuth(

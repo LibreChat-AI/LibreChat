@@ -424,7 +424,11 @@ async function loadAuthConfig(context: OCRContext): Promise<AuthConfig> {
     authValues[keyField] != null &&
     authValues[keyField] !== process.env[keyField];
   if (userURL && !userKey) {
-    return { apiKey, baseURL: process.env[urlField] || DEFAULT_MISTRAL_BASE_URL };
+    const fallback = process.env[urlField]?.trim();
+    return {
+      apiKey,
+      baseURL: fallback && fallback !== 'user_provided' ? fallback : DEFAULT_MISTRAL_BASE_URL,
+    };
   }
 
   return { apiKey, baseURL };

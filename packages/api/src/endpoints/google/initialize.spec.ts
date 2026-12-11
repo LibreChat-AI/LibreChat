@@ -304,6 +304,33 @@ describe('initializeGoogle', () => {
     },
   );
 
+  it('preserves API-key precedence when a stored Google key also has a service account', async () => {
+    process.env.GOOGLE_KEY = 'user_provided';
+    const db = createDb();
+    jest.mocked(db.getUserKey).mockResolvedValue(
+      JSON.stringify({
+        [AuthKeys.GOOGLE_API_KEY]: 'saved-api-key',
+        [AuthKeys.GOOGLE_SERVICE_KEY]: JSON.stringify({
+          type: 'service_account',
+          project_id: 'project',
+          client_email: 'account@example.test',
+          private_key: 'key',
+        }),
+      }),
+    );
+    mockGetGoogleConfig.mockImplementationOnce((credentials, options) =>
+      jest.requireActual('./llm').getGoogleConfig(credentials, options),
+    );
+    const result = await initializeGoogle({
+      req: createReq(),
+      endpoint: EModelEndpoint.google,
+      model_parameters: { model: 'gemini-2.5-flash' },
+      db,
+    });
+    expect(result.provider).toBe(Providers.GOOGLE);
+    expect(result.llmConfig).toHaveProperty('apiKey', 'saved-api-key');
+  });
+
   it('resolves configured headers at init (merged over endpoints.all) before getGoogleConfig', async () => {
     process.env.GOOGLE_KEY = 'test-api-key';
 
