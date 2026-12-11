@@ -1,7 +1,10 @@
 import type { LocatorTraversalReporter } from '../../protection/diagnostics';
 import type { AssistantConfig } from '../../protection/assistant';
+import type { FileInputHost } from '../remote/documents';
 import type { SdkModelHost } from '../remoteSdk/builder';
 import type { ServerToolResultFields } from './types';
+import type { DocumentBlock } from '~/types';
+import { resolveRemoteInputFiles } from '../remote/documents';
 import { readChatToolHistory } from './toolHistory';
 import { validateChatIncludes } from './results';
 /**
@@ -96,6 +99,8 @@ import { setupStreamingResponse } from '../sse';
  * Dependencies for the chat completion service
  */
 export interface ChatCompletionDependencies {
+  /** Trusted host bindings for resolving caller-owned stored or request-scoped file inputs. */
+  fileInputs?: Pick<FileInputHost, 'getFiles' | 'getStrategyFunctions'>;
   sdkModelHost?: SdkModelHost;
   readonly onTraversalFailure?: LocatorTraversalReporter;
   /** Get agent by ID */
@@ -447,13 +452,17 @@ export type { ConvertedChatMessage } from './types';
 /**
  * Convert OpenAI messages to LibreChat format
  */
-export function convertMessages(messages: ChatMessage[]): ConvertedChatMessage[] {
+export function convertMessages(
+  messages: ChatMessage[],
+  files?: ReadonlyMap<object, DocumentBlock>,
+): ConvertedChatMessage[] {
   return messages.map((msg) => {
     let content: string | unknown[];
     if (typeof msg.content === 'string') {
       content = msg.content;
     } else if (msg.content) {
       content = msg.content.map((part) => {
+        if (part.type === 'file' && files?.has(part)) return files.get(part);
         if (part.type === 'refusal' && msg.role === 'assistant') {
           return { type: 'text', text: part.refusal };
         }
@@ -1002,6 +1011,28 @@ export async function createAgentChatCompletion(
       files: [...modelBoundFiles, ...getDynamicToolContexts(modelBoundAgents)],
     });
 
+    const reqUser = (req as unknown as { user?: Parameters<typeof createSafeUser>[0] }).user;
+    const fileReq = req as FileInputHost['req'];
+    const inputFiles = await resolveRemoteInputFiles(
+      'chat',
+      request.messages,
+      deps.fileInputs && typeof reqUser?.id === 'string'
+        ? {
+            ...deps.fileInputs,
+            req:
+              fileReq.config || !deps.appConfig
+                ? fileReq
+                : Object.assign(Object.create(req), { config: deps.appConfig }),
+            principal: {
+              userId: reqUser.id,
+              tenantId: typeof reqUser.tenantId === 'string' ? reqUser.tenantId : undefined,
+            },
+            primaryConfig: initializedAgent,
+            recipients: [initializedAgent],
+          }
+        : undefined,
+    );
+
     // Determine if streaming is enabled (check both request and agent config)
     const streamingDisabled = !!(initializedAgent.model_parameters as Record<string, unknown>)
       ?.disableStreaming;
@@ -1052,7 +1083,7 @@ export async function createAgentChatCompletion(
 
     // Convert messages to internal format and fold leading system prompts into agent instructions
     const { messages, instructions } = mergeLeadingSystemMessages(
-      convertMessages(request.messages),
+      convertMessages(request.messages, inputFiles),
       initializedAgent.instructions,
     );
     const runAgent =
@@ -1062,7 +1093,6 @@ export async function createAgentChatCompletion(
 
     // Create and run the agent
     if (deps.createRun) {
-      const reqUser = (req as unknown as { user?: Parameters<typeof createSafeUser>[0] }).user;
       const userId = reqUser?.id ?? 'api-user';
       /**
        * Propagate the full safe user (id + role), matching the in-repo agent

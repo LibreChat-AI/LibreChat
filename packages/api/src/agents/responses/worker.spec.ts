@@ -2,6 +2,7 @@ import express from 'express';
 import jwt from 'jsonwebtoken';
 import request from 'supertest';
 import mongoose from 'mongoose';
+import { Readable } from 'node:stream';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import {
   createModels,
@@ -22,10 +23,14 @@ import {
   RESPONSE_WORKER_TOKEN_EXPIRED,
 } from './worker';
 import { createBackgroundResponseEnvelope, createResponseResumeEnvelope } from './queue';
+import { prepareRemoteResponseFileMessages } from '../remote/documents';
+import { prepareStoredResponseFileTurn } from '../remote/fileReplay';
 import { createBackgroundResponseTransport } from './transport';
 import { projectCanonicalResponseTurn } from './turnProjection';
 import { buildPendingBackgroundResponse } from './background';
 import { createStoredToolContinuation } from './continuation';
+import { sealBackgroundFileRequest } from './fileRequest';
+import { convertInputToMessages } from './service';
 
 const secret = 'worker-test-secret';
 const userId = new mongoose.Types.ObjectId().toString();
@@ -57,6 +62,7 @@ async function fixture(
   tenantId?: string,
   input: unknown = 'Saved input',
   previous_response_id?: string,
+  sealed = false,
 ) {
   const owner = { userId, tenantId };
   return tenantStorage.run(owner, async () => {
@@ -66,6 +72,8 @@ async function fixture(
       email: 'worker@example.com',
       provider: 'local',
     });
+    const payload = { model: 'agent', input, background: true, previous_response_id };
+    const serialized = JSON.stringify(payload);
     const saved = await storage.reserve({
       ...owner,
       responseId,
@@ -75,12 +83,13 @@ async function fixture(
       fingerprint: 'fingerprint',
       conversationId: 'conversation',
       parentMessageId: previous_response_id ?? 'root',
-      requestJSON: JSON.stringify({
-        model: 'agent',
-        input,
-        background: true,
-        previous_response_id,
-      }),
+      requestJSON: sealed
+        ? sealBackgroundFileRequest(
+            payload as Parameters<typeof sealBackgroundFileRequest>[0],
+            serialized,
+            { ...owner, responseId, conversationId: 'conversation', agentId: 'agent' },
+          )
+        : serialized,
     });
     if (!saved.ok) throw new Error('Fixture reservation failed');
     return saved.record;
@@ -119,6 +128,101 @@ it.each([1, 2] as const)('recovers a v%s turn receipt with role-only input', asy
   expect(projected?.messages.slice(0, -1).map(({ text }) => text)).toEqual(
     version === 1 ? ['Typed'] : ['Role only', 'Typed'],
   );
+});
+
+it('recovers the exact sealed file envelope from a v3 terminal receipt through worker authentication', async () => {
+  const key = process.env.CREDS_KEY;
+  process.env.CREDS_KEY = '34'.repeat(32);
+  try {
+    const input = [
+      {
+        role: 'user' as const,
+        content: [
+          {
+            type: 'input_file' as const,
+            filename: 'r.txt',
+            file_data: 'data:text/plain;base64,aGVsbG8=',
+          },
+        ],
+      },
+    ];
+    const record = await fixture('owner', input, undefined, true);
+    expect(record.requestJSON).not.toContain('aGVsbG8=');
+    const { server } = app('owner', async (req, res) => {
+      const admitted = getBackgroundResponseWorkerRecord(req);
+      if (!admitted) throw new Error('Missing authenticated worker');
+      const recipient = { provider: 'anthropic' };
+      const host = {
+        req: req as ServerRequest,
+        principal: admitted,
+        primaryConfig: recipient,
+        recipients: [recipient],
+        getFiles: methods.getFiles,
+        getStrategyFunctions: jest.fn(),
+      };
+      const submitted = convertInputToMessages(req.body.input);
+      const chain = [{ ...submitted[0], messageId: 'input', parentMessageId: 'root' }];
+      const prepared = await prepareStoredResponseFileTurn({
+        input: req.body.input,
+        submitted,
+        chain,
+        history: [],
+        store: true,
+        conversationId: record.conversationId,
+        host,
+      });
+      const response = buildPendingBackgroundResponse(record);
+      const receipt = {
+        generationCreatedAt: 1,
+        providerExecutionId: 'p',
+        status: 'completed' as const,
+        responseJSON: JSON.stringify({ ...response, status: 'completed' }),
+        turnJSON: JSON.stringify({
+          version: 3,
+          context: { userId },
+          conversation: {
+            conversationId: record.conversationId,
+            agent_id: 'agent',
+            endpoint: 'agents',
+          },
+          initialAgentId: 'agent',
+          parentMessageId: 'input',
+          inputs: [
+            {
+              index: 0,
+              messageId: 'input',
+              parentMessageId: 'root',
+              responseFileReplay: prepared.messages[0].responseFileReplay,
+            },
+          ],
+        }),
+      };
+      const projected = projectCanonicalResponseTurn(record, receipt);
+      expect(projectCanonicalResponseTurn(record, receipt)).toEqual(projected);
+      const row = projected!.messages[0];
+      expect(row.responseFileReplay).toBe(prepared.messages[0].responseFileReplay);
+      expect(JSON.stringify(row)).not.toContain('aGVsbG8=');
+      const restored = await prepareStoredResponseFileTurn({
+        input: 'again',
+        submitted: convertInputToMessages('again'),
+        history: [{ ...chain[0], responseFileReplay: row.responseFileReplay }],
+        chain: [],
+        store: false,
+        conversationId: record.conversationId,
+        host,
+      });
+      res.json({ content: restored.previousMessages[0].content });
+    });
+    const result = await request(server)
+      .post('/')
+      .set('x-lc-response-worker', '1')
+      .auth(mintBackgroundResponseWorkerToken(record, secret), { type: 'bearer' });
+    expect(result.status).toBe(200);
+    expect(result.body.content[0].source.data).toBe('hello');
+  } finally {
+    if (key === undefined) delete process.env.CREDS_KEY;
+    else process.env.CREDS_KEY = key;
+  }
 });
 
 it('uses the stored admitted continuation without rereading the original parent', async () => {
@@ -299,6 +403,67 @@ function app(contextTenant?: string, onWorker?: RequestHandler) {
   );
   return { server, findUser, authorize, onError };
 }
+
+it.each(['owned', 'other user', 'other tenant', 'trashed'])(
+  'loads an owned live file through worker authentication (%s)',
+  async (ownership) => {
+    const fileId = new mongoose.Types.ObjectId().toString();
+    const input = [{ role: 'user', content: [{ type: 'input_file', file_id: fileId }] }];
+    const saved = await fixture('a', input);
+    await mongoose.models.File.collection.insertOne({
+      file_id: fileId,
+      user:
+        ownership === 'other user'
+          ? new mongoose.Types.ObjectId()
+          : new mongoose.Types.ObjectId(userId),
+      tenantId: ownership === 'other tenant' ? 'b' : 'a',
+      trashedAt: ownership === 'trashed' ? new Date() : null,
+      type: 'text/plain',
+      source: 'local',
+      filepath: 'notes.txt',
+      filename: 'notes.txt',
+      bytes: 5,
+    });
+    const getDownloadStream = jest.fn(async () => Readable.from(['works']));
+    const { server } = app('a', async (req, res) => {
+      const request = req as ServerRequest;
+      const owner = getBackgroundResponseWorkerRecord(req);
+      if (!owner) throw new Error('Missing worker admission');
+      const config = { provider: 'anthropic', endpoint: 'anthropic' };
+      const submitted = convertInputToMessages(req.body.input);
+      try {
+        const prompt = await prepareRemoteResponseFileMessages(req.body.input, submitted, {
+          req: request,
+          principal: owner,
+          primaryConfig: config,
+          recipients: [config],
+          getFiles: methods.getFiles,
+          getStrategyFunctions: () => ({ getDownloadStream }),
+        });
+        res.json({ prompt, submitted });
+      } catch (error) {
+        res.status((error as { status: number }).status).json({ error: (error as Error).message });
+      }
+    });
+    const response = await request(server)
+      .post('/')
+      .set('x-lc-response-worker', '1')
+      .auth(mintBackgroundResponseWorkerToken(saved, secret), { type: 'bearer' });
+    if (ownership === 'owned') {
+      expect(response.status).toBe(200);
+      expect(response.body.prompt[0].content[0].source.data).toBe('works');
+      expect(response.body.submitted[0].content[0]).toEqual({
+        type: 'text',
+        text: '[File: unknown]',
+      });
+      expect(getDownloadStream).toHaveBeenCalledTimes(1);
+    } else {
+      expect(response.status).toBe(404);
+      expect(response.body).toEqual({ error: 'File not found.' });
+      expect(getDownloadStream).not.toHaveBeenCalled();
+    }
+  },
+);
 
 const legacy = [undefined, null, ''];
 it.each(legacy.flatMap((stored) => legacy.map((user) => [stored, user])))(

@@ -16,6 +16,7 @@ import {
   createResponseContext,
 } from './service';
 import { createBackgroundResponseService, buildPendingBackgroundResponse } from './background';
+import { readBackgroundFileRequest } from './fileRequest';
 import { createResponseCompletion } from './completion';
 import { createAgentRunEnvelope } from '../envelope';
 
@@ -128,6 +129,68 @@ function terminalReceipt(
   };
   return { response, receipt };
 }
+
+it('rejects a signed document URL before a background request is stored', () =>
+  scope(async () => {
+    const { service, deliveries } = fixture();
+    const reserve = jest.spyOn(storage, 'reserve');
+    const request = envelope({
+      input: [
+        {
+          role: 'user',
+          content: [
+            { type: 'input_file', file_url: 'https://files.example/report?signature=private' },
+          ],
+        },
+      ],
+    });
+    await expect(service.create(request)).resolves.toMatchObject({ ok: false, status: 400 });
+    expect(deliveries.size).toBe(0);
+    expect(reserve).not.toHaveBeenCalled();
+  }));
+
+it('seals file inputs before the first Mongo and outbox writes and preserves idempotency', () =>
+  scope(async () => {
+    const before = process.env.CREDS_KEY;
+    process.env.CREDS_KEY = '98'.repeat(32);
+    try {
+      const { service, deliveries } = fixture();
+      const request = envelope({
+        input: [
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'input_file',
+                filename: 'a.txt',
+                file_data: 'data:text/plain;base64,aGVsbG8=',
+              },
+            ],
+          },
+        ],
+      });
+      const accepted = await service.create(request, 'file-key');
+      expect(accepted.ok).toBe(true);
+      expect(await service.create(request, 'file-key')).toEqual(accepted);
+      const delivered = [...deliveries.values()][0];
+      const stored = await storage.read(owner, delivered.responseId);
+      expect(stored?.requestJSON).toBe(delivered.requestJSON);
+      expect(delivered.requestJSON).not.toMatch(/aGVsbG8|a\.txt|file_data/);
+      expect(readBackgroundFileRequest(delivered)).toEqual(request.payload);
+      for (const other of [
+        { userId: 'other' },
+        { tenantId: 'other' },
+        { agentId: 'other' },
+        { responseId: 'other' },
+        { conversationId: 'other' },
+      ]) {
+        expect(() => readBackgroundFileRequest({ ...delivered, ...other })).toThrow();
+      }
+    } finally {
+      if (before === undefined) delete process.env.CREDS_KEY;
+      else process.env.CREDS_KEY = before;
+    }
+  }));
 
 it('reserves a generic response and preserves all validated execution settings', () =>
   scope(async () => {

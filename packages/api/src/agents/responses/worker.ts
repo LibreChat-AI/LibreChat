@@ -17,6 +17,7 @@ import { checkpointOwnerNamespacePrefix } from '~/stream/checkpoints';
 import { responseTenantId, isResponseTenantId } from './scope';
 import { rejectResponsesOutputProtection } from './admission';
 import { tenantContextMiddleware } from '~/middleware/tenant';
+import { readBackgroundFileRequest } from './fileRequest';
 
 const audience = 'librechat-responses-worker';
 const purpose = 'responses_background';
@@ -258,7 +259,7 @@ export function createBackgroundResponseWorkerAuth(
         request.user = Object.assign({}, user, { id: record.userId, tenantId: claims.tenantId });
         request.tenantId = claims.tenantId;
         // Caller body/headers cannot replace the persisted, already validated request.
-        request.body = JSON.parse(record.requestJSON);
+        request.body = readBackgroundFileRequest(record);
         if (record.expiredAt)
           request._agentEventBindingRetention = {
             expiredAt: record.expiredAt,

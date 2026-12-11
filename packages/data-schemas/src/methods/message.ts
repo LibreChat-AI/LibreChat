@@ -829,6 +829,7 @@ export interface PrivateTextRead {
 }
 
 interface MessageSaveMetadata {
+  responseFileReplay?: string;
   artifactEdit?: { index: number; revision: number; version: number | null };
   context?: string;
   privateText?: PrivateTextWrite;
@@ -1463,6 +1464,11 @@ export function createMessageMethods(
       delete update.playgroundTurn;
       delete update.playgroundOrigin;
       delete update.snapshotOwner;
+      // Only the Responses storage owner may attach a sealed replay envelope.
+      delete update.responseFileReplay;
+      if (params.isUserSubmitted && metadata?.responseFileReplay) {
+        update.responseFileReplay = metadata.responseFileReplay;
+      }
       delete update.privateText;
       delete update.privacyRevision;
       delete update.privateTextTokens;
@@ -1887,6 +1893,7 @@ export function createMessageMethods(
         const normalizedMessage = sanitizeMessageUpdate(message);
         delete normalizedMessage.playgroundOrigin;
         delete normalizedMessage.snapshotOwner;
+        delete normalizedMessage.responseFileReplay;
         delete normalizedMessage.privateText;
         delete normalizedMessage.privacyRevision;
         delete normalizedMessage.privateTextTokens;

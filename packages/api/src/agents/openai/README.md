@@ -130,3 +130,13 @@ Successful records survive the existing `completeOpenAIToolCalls` finally-abort
 cleanup after `finish`. Failure/cancellation clears unpublished records; late and
 duplicate completions cannot append results. Accepted/completed identity state is
 released at the run boundary.
+
+## Remote file input
+
+The Chat Completions controller accepts a user content part such as `{"type":"file","file":{"file_id":"<id>"}}`. The Responses controller accepts `{"type":"input_file","file_id":"<id>"}` in user content and function results. Both forms also accept `filename` and a MIME-typed base64 `file_data` URL instead of `file_id`. Uploaded IDs belong to the authenticated user and tenant. The JSON request limit applies to inline content. Use an uploaded file ID when the encoded payload exceeds that limit.
+
+Configured endpoint and provider limits apply before a model run opens. Chat Completions accepts uploaded IDs and inline files. Responses also accepts `input_file.file_url` for an exact HTTPS origin listed in the operator’s `fileConfig.remoteDocumentOrigins`. Remote documents must contain PDF or UTF-8 text. A URL with a query string requires an explicit foreground `store: false` request.
+
+For a Responses turn saved with `store: true`, pass the returned `id` as `previous_response_id` on the next request to reuse the original documents. LibreChat retains an encrypted source on the stored message and rechecks current access, file expiry and content policy on continuation. A changed remote document returns HTTP 409. Messages saved by older versions with only a filename require the caller to submit the file again. Background workers and API replicas use the same stable `CREDS_KEY` to read retained files.
+
+The packaged Chat Completions service accepts trusted `fileInputs.getFiles` and `fileInputs.getStrategyFunctions` bindings for storage-backed resolution.
