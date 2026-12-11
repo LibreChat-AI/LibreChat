@@ -519,14 +519,15 @@ describe('skill revision endpoints', () => {
     expect(list.body).toEqual({ revisions: [] });
   });
 
-  /** An edit the agent proposed in automatic mode, held for the author. */
-  async function suggest(id: string) {
+  /** An edit the agent proposed in automatic mode, held for the author. By default it came from
+   *  the collaborator's run. */
+  async function suggest(id: string, userId = editor.toString()) {
     const skill = await loadSkill(id);
     const stored = await inTenant(() =>
       storeSkillSuggestion(db, {
         skill: held(skill),
         proposed: { name: skill.name, description: skill.description, body: 'Proposed body' },
-        context: { ...agentContext, mode: 'automatic', held: 'tainted' },
+        context: { ...agentContext, userId, mode: 'automatic', held: 'tainted' },
         revisions,
       }),
     );
@@ -557,6 +558,26 @@ describe('skill revision endpoints', () => {
     expect((await request(app).get(`/skills/${id}/suggestions`)).body).toEqual({
       suggestions: [],
     });
+  });
+
+  it("keeps a collaborator's conversation from the author, before and after approval", async () => {
+    const skill = await createSkill('origin');
+    const id = skill._id.toString();
+    const theirs = await suggest(id);
+    const own = await suggest(id, author.toString());
+
+    const listed = await request(app).get(`/skills/${id}/suggestions`).expect(200);
+    const byId = (rowId: string) =>
+      listed.body.suggestions.find((row: { _id: string }) => row._id === rowId);
+    expect(byId(theirs).conversationId).toBeUndefined();
+    expect(byId(own).conversationId).toBe('convo-1');
+    const one = await request(app).get(`/skills/${id}/suggestions/${theirs}`).expect(200);
+    expect(one.body.conversationId).toBeUndefined();
+
+    await request(app).post(`/skills/${id}/suggestions/${theirs}/approve`).expect(200);
+    const list = await request(app).get(`/skills/${id}/revisions`).expect(200);
+    expect(list.body.revisions[0]).toMatchObject({ userId: author.toString() });
+    expect(list.body.revisions[0].conversationId).toBeUndefined();
   });
 
   it('applies a suggestion once when two approvals race, keeping its revision', async () => {
