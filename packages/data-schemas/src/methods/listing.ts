@@ -41,6 +41,7 @@ export function createListingMethods(mongoose: typeof import('mongoose')): {
     id: string | Types.ObjectId,
     attempts?: number,
   ) => Promise<ListingVisibility | null>;
+  lowerListingVisibility: (id: string | Types.ObjectId) => Promise<void>;
 } {
   /** The listing fields the share policy reads, or `null` for an unknown or malformed id. */
   async function getListingById(id: string | Types.ObjectId): Promise<ListingShareView | null> {
@@ -107,7 +108,23 @@ export function createListingMethods(mongoose: typeof import('mongoose')): {
     throw new Error('Listing visibility kept changing while it was recomputed');
   }
 
-  return { getListingById, syncListingVisibility };
+  /**
+   * Narrows a tenant-wide listing to `shared` ahead of a write that may revoke its PUBLIC grant,
+   * so an interruption before the recompute can only leave it too narrow, never too open. The
+   * revision moves too, so a recompute that read the old rows retries on fresh ones.
+   */
+  async function lowerListingVisibility(id: string | Types.ObjectId): Promise<void> {
+    if (!Types.ObjectId.isValid(id)) {
+      return;
+    }
+    const Listing = mongoose.models.Listing as Model<IListing>;
+    await Listing.updateOne(
+      { _id: new Types.ObjectId(id.toString()), visibility: 'tenant' },
+      { $set: { visibility: 'shared' }, $inc: { visibilityRev: 1 } },
+    );
+  }
+
+  return { getListingById, syncListingVisibility, lowerListingVisibility };
 }
 
 export type ListingMethods = ReturnType<typeof createListingMethods>;

@@ -617,6 +617,7 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
    *   nothing rather than lifting the bound.
    * @param readPrimary - Read from the primary so a lagging secondary cannot
    *   pin pre-mutation IDs into a caller's cache.
+   * @param limit - Returns at most this many ids, newest resource first, without reading the rest.
    * @returns Array of resource IDs
    */
   async function findAccessibleResources(
@@ -625,17 +626,36 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
     requiredPermBit: number,
     resourceIds?: Types.ObjectId[],
     readPrimary = false,
+    limit?: number,
   ): Promise<Types.ObjectId[]> {
     const AclEntry = mongoose.models.AclEntry as Model<IAclEntry>;
     const principalsQuery = principalClauses(principalsList);
-
-    const query = AclEntry.find({
+    const filter = {
       $or: principalsQuery,
       ...(resourceIds !== undefined && { resourceId: { $in: resourceIds } }),
       resourceType,
       permBits: { $in: permissionBitSupersets(requiredPermBit) },
       ...activeGrantFilter(),
-    });
+    };
+
+    if (limit !== undefined) {
+      /** `$match` refuses an empty `$or`; no principal reaches nothing. */
+      if (principalsQuery.length === 0) {
+        return [];
+      }
+      const pipeline = AclEntry.aggregate<{ _id: Types.ObjectId }>([
+        { $match: filter },
+        { $group: { _id: '$resourceId' } },
+        { $sort: { _id: -1 } },
+        { $limit: Math.max(0, limit) },
+      ]);
+      if (readPrimary) {
+        pipeline.read('primary');
+      }
+      return (await pipeline).map((row) => row._id);
+    }
+
+    const query = AclEntry.find(filter);
     if (readPrimary) {
       /** Cache builds must not capture a lagging secondary's pre-mutation state */
       query.read('primary');

@@ -1,6 +1,7 @@
-import { ResourceType, getMarketplaceConfig } from 'librechat-data-provider';
+import { PrincipalType, ResourceType, getMarketplaceConfig } from 'librechat-data-provider';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import type { TMarketplaceConfigInput } from 'librechat-data-provider';
+import type { PermissionPlan } from '~/acl/audit';
 
 /** Finds a resource's ACL id from the id a route names it by, for types that differ. */
 export type ResourceIdResolver = (id: string) => Promise<unknown>;
@@ -57,6 +58,14 @@ export function createResourcePermissionAccess(deps: {
 
 /** One grant update's post-write work, see `createPermissionUpdateHook`. */
 export interface PermissionUpdateStep {
+  /**
+   * Wraps the update's `beforeWrite`: when the plan revokes the PUBLIC grant of a listing, its
+   * tenant visibility is lowered first, so a crash between the ACL write and the recompute cannot
+   * leave the flag open over a grant that is gone.
+   */
+  before: <T extends PermissionPlan>(
+    beforeWrite: (plan: T) => Promise<void>,
+  ) => (plan: T) => Promise<void>;
   /** The `afterWrite` to hand to the grant update; it runs while the resource lease is held. */
   wrap: (afterWrite?: () => Promise<void>) => (() => Promise<void>) | undefined;
   /**
@@ -76,6 +85,7 @@ export interface PermissionUpdateStep {
  */
 export function createPermissionUpdateHook(deps: {
   syncListingVisibility: (id: string, attempts?: number) => Promise<unknown>;
+  lowerListingVisibility: (id: string) => Promise<unknown>;
 }): (
   resourceType: string,
   resourceId: string,
@@ -83,11 +93,24 @@ export function createPermissionUpdateHook(deps: {
 ) => PermissionUpdateStep {
   return (resourceType, resourceId, marketplace) => {
     if (resourceType !== ResourceType.LISTING) {
-      return { wrap: (afterWrite) => afterWrite, settle: async () => undefined };
+      return {
+        before: (beforeWrite) => beforeWrite,
+        wrap: (afterWrite) => afterWrite,
+        settle: async () => undefined,
+      };
     }
     const attempts = getMarketplaceConfig(marketplace).visibilitySyncAttempts;
     let synced = false;
     return {
+      before: (beforeWrite) => async (plan) => {
+        const revokes = plan.aclChanges.some(
+          (change) => change.action === 'removed' && change.principal.type === PrincipalType.PUBLIC,
+        );
+        if (revokes) {
+          await deps.lowerListingVisibility(resourceId);
+        }
+        await beforeWrite(plan);
+      },
       wrap: (afterWrite) => async () => {
         try {
           await afterWrite?.();

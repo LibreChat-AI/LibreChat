@@ -33,6 +33,7 @@ const { invalidateCodeEnvironmentConfigCache } = require('~/server/services/Conf
 
 const afterPermissionUpdate = createPermissionUpdateHook({
   syncListingVisibility: (id, attempts) => db.syncListingVisibility(id, attempts),
+  lowerListingVisibility: (id) => db.lowerListingVisibility(id),
 });
 
 const matchesCurrentTenant = (principal, tenantId) => {
@@ -166,7 +167,7 @@ const updateResourcePermissions = async (req, res) => {
           updatedPrincipals: validatedPrincipals,
           revokedPrincipals,
           grantedBy: userId,
-          beforeWrite,
+          beforeWrite: listingStep.before(beforeWrite),
           afterWrite: listingStep.wrap(afterWrite),
         }),
     });
