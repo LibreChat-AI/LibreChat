@@ -7,7 +7,7 @@ interface AgentRow {
   _id: ObjectId;
   author?: ObjectId;
   tenantId?: string | null;
-  updatedAt?: Date;
+  updatedAt?: Date | null;
   mcpServerNames?: string[];
   mcpServerGrants?: Array<{ name: string; source: 'user' | 'config'; dbId?: string }>;
 }
