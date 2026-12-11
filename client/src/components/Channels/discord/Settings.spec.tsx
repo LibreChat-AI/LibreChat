@@ -71,16 +71,35 @@ beforeEach(() => {
 });
 afterEach(() => jest.restoreAllMocks());
 
-it('shows which application needs a replacement bot token', async () => {
-  jest.spyOn(dataService, 'getDiscordApplications').mockResolvedValue({
-    applications: [{ ...app, healthStatus: 'token_invalid' }],
-    setup: { oauthCallbackUrl: 'https://chat.test/oauth' },
-  });
-  page();
-  const region = await screen.findByRole('region', { name: app.name });
-  expect(within(region).getByText('com_ui_discord_token_invalid')).toBeInTheDocument();
-  expect(within(region).getByRole('button', { name: 'com_ui_discord_rotate' })).toBeEnabled();
-});
+it.each([true, false])(
+  'shows recovery only for the rejected app when setup is %s',
+  async (enabled) => {
+    mockDiscordEnabled = enabled;
+    jest.spyOn(dataService, 'getDiscordApplications').mockResolvedValue({
+      applications: [
+        { ...app, healthStatus: 'token_invalid' },
+        { ...app, applicationId: '456', name: 'Other' },
+      ],
+      setup: { oauthCallbackUrl: 'https://chat.test/oauth' },
+    });
+    page();
+    const region = await screen.findByRole('region', { name: app.name });
+    const other = screen.getByRole('region', { name: 'Other' });
+    const message = enabled
+      ? 'com_ui_discord_token_invalid'
+      : 'com_ui_discord_token_invalid_disabled';
+    expect(within(other).queryByText(message)).not.toBeInTheDocument();
+    expect(within(region).getByText(message)).toBeInTheDocument();
+    if (enabled) {
+      await userEvent.click(within(region).getByRole('button', { name: 'com_ui_discord_rotate' }));
+      expect(screen.getByLabelText('com_ui_discord_bot_token')).toHaveFocus();
+    } else {
+      expect(
+        within(region).queryByRole('button', { name: 'com_ui_discord_rotate' }),
+      ).not.toBeInTheDocument();
+    }
+  },
+);
 
 it('fences rotation and keeps credentials out of mutation and query records', async () => {
   const save = jest
