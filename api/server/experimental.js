@@ -70,6 +70,7 @@ const {
   rejectClusteredAgentEvents,
   GenerationJobManager,
   checkDiscordWorkerStreams,
+  startDiscordApiWorker,
   createAgentEventTerminalHandler,
   createCompactionRetirement,
   startCodeEnvironmentLifecycleReconciler,
@@ -881,6 +882,7 @@ if (cluster.isMaster) {
         registerShutdownTask('channel feedback export', stopChannelFeedback, { priority: 100 });
         registerShutdownTask('channel authority cleanup', stopChannelCleanup, { priority: 100 });
         await initializeChannelCleanup();
+        startDiscordApiWorker(require('~/server/services/DiscordControl'));
         readiness.markReady();
       } catch (initErr) {
         logger.error(`Worker ${process.pid} post-listen initialization failed:`, initErr);
