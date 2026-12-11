@@ -15,6 +15,9 @@ const Redis = require('ioredis');
 export async function pacing(uri, socket) {
   const revoked = 'Bot ' + randomUUID();
   const healthy = 'Bot ' + randomUUID();
+  const recovered = 'Bot ' + randomUUID();
+  let recoveryCalls = 0;
+  let recoveredHealth = 0;
   const second = 'Bot ' + randomUUID();
   const prefix = 'discord-pace-test:' + randomUUID() + ':';
   let tripped = false;
@@ -33,6 +36,8 @@ export async function pacing(uri, socket) {
       else if (probe) probes++;
       else leaks++;
       res.writeHead(401).end();
+    } else if (auth === recovered) {
+      res.writeHead(++recoveryCalls === 1 ? 503 : 200).end();
     } else if (auth === healthy || auth === second) {
       healthyCalls++;
       if (rate && req.url === '/api/v10/channels/81') {
@@ -80,7 +85,10 @@ export async function pacing(uri, socket) {
           health: async (id, token, invalid) => {
             assert.equal(id, '731');
             if ('Bot ' + token === revoked) tripped = invalid;
-            else assert.equal(invalid, false);
+            else {
+              assert.equal(invalid, false);
+              if ('Bot ' + token === recovered) recoveredHealth++;
+            }
           },
         });
       }),
@@ -105,6 +113,9 @@ export async function pacing(uri, socket) {
     assert.equal(tripped, true);
     assert.equal(detections, 3);
     assert.equal(leaks, 0);
+    assert.equal(await call(0, recovered), 503);
+    assert.equal(await call(1, recovered), 200);
+    assert.equal(recoveredHealth, 1);
     assert.equal(await call(0, healthy), 200);
     assert.equal(await call(1, undefined, '/webhooks/123/synthetic/messages/@original'), 401);
     const resetMs = {};
@@ -131,6 +142,7 @@ export async function pacing(uri, socket) {
       detection401s: detections,
       ordinaryPostTripArrivals: leaks,
       halfOpenProbes: probes,
+      recoveredHealth,
       healthyCalls,
       isolatedWebhookCalls: webhookCalls,
       resetMs,
