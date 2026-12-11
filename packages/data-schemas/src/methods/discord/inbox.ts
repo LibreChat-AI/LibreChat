@@ -131,7 +131,7 @@ export function createDiscordInboxStorage(
         ? { applicationSlot: { $exists: true } }
         : {
             'reservation.attempt': { $exists: true },
-            state: { $in: ['admitting', 'queued', 'processing', 'reply'] },
+            state: { $in: ['admitting', 'queued', 'processing', 'reply'] as const },
           };
       const [initialRow, databaseNow, switching] = await Promise.all([
         readOwn(),
