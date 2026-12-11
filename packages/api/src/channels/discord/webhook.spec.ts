@@ -78,7 +78,11 @@ describe.each(['standalone', 'replica set'])('Discord private webhook limits on 
         { retry_after: 2 },
         {
           status: 429,
-          headers: { 'Retry-After': '2', 'X-RateLimit-Scope': 'user' },
+          headers: {
+            'Retry-After': '2',
+            'X-RateLimit-Scope': 'user',
+            'X-RateLimit-Bucket': 'original',
+          },
         },
       ),
     );
