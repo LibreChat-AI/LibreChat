@@ -3,9 +3,11 @@ import type {
   AgentExecutionEnrollmentDeps,
   ResumedAgentExecutionIdentity,
 } from './lifecycle';
+import type { AgentRunBalance, AgentRunBalanceParams } from '../balance';
 import type { AgentRunEnvelope } from '../envelope';
 import type { KeyRunRecord } from '../keyRuns';
 import { enrollAgentExecution, enrollResumedAgentExecution } from './lifecycle';
+import { withBalanceReservations } from '~/middleware/checkBalance';
 
 /** Transport connection observed by the execution host for cancellation only. */
 export interface AgentExecutionConnection {
@@ -26,7 +28,9 @@ export interface ExecuteAgentRunParams<Result> {
   isPrincipalActive: (userId: string) => Promise<boolean>;
   /** Persist exact execution identity before any provider/tool work may start. */
   onEnrolled?: (execution: AgentExecutionEnrollment) => void | Promise<void>;
-  execute: (execution: AgentExecutionEnrollment) => Promise<Result>;
+  execute: (execution: AgentExecutionEnrollment, scope: AgentRunScope) => Promise<Result>;
+  /** Admits the run against its owner's balance when the run asks, through `scope`. */
+  balance?: Pick<AgentRunBalance, 'admit'>;
   handleExecutionError?: (error: unknown, signal?: AbortSignal) => Result | Promise<Result>;
   beforeSettle?: (
     execution: AgentExecutionEnrollment,
@@ -44,12 +48,41 @@ export interface ExecuteAgentRunParams<Result> {
   record?: KeyRunRecord;
 }
 
+/** What a run asks of its host while it executes. */
+export interface AgentRunScope {
+  /**
+   * Reserves the run's estimated cost against its owner's balance, once the run knows its
+   * agent and prompt. Refused with `AgentRunBalanceError`. The hold lasts until the run has
+   * settled and its usage is recorded. Does nothing for a run given no balance.
+   */
+  admitBalance(params: AgentRunBalanceParams): Promise<void>;
+}
+
+type HostedRun<Result> = Omit<ExecuteAgentRunParams<Result>, 'execute' | 'balance'> & {
+  execute: (execution: AgentExecutionEnrollment) => Promise<Result>;
+};
+
 /**
  * Owns admission, cancellation, provider-start fencing, and settlement for a
  * validated Agent run. Protocol implementations own only execution semantics;
  * ingress adapters own transport validation and final rendering.
  */
-export async function executeAgentRun<Result>(
+export function executeAgentRun<Result>(
+  { execute, balance, ...params }: ExecuteAgentRunParams<Result>,
+  deps?: AgentExecutionEnrollmentDeps,
+): Promise<Result> {
+  // Released after the run settles, which waits for its usage to be recorded.
+  return withBalanceReservations((holds) => {
+    const scope: AgentRunScope = {
+      admitBalance: async (admission) => {
+        if (balance) await holds.track(balance.admit(admission));
+      },
+    };
+    return hostAgentRun({ ...params, execute: (execution) => execute(execution, scope) }, deps);
+  });
+}
+
+async function hostAgentRun<Result>(
   {
     envelope,
     runId,
@@ -68,7 +101,7 @@ export async function executeAgentRun<Result>(
     afterSettle,
     afterPause,
     record,
-  }: ExecuteAgentRunParams<Result>,
+  }: HostedRun<Result>,
   deps?: AgentExecutionEnrollmentDeps,
 ): Promise<Result> {
   const agentId = envelope.payload.model;

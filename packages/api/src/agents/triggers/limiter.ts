@@ -1,7 +1,6 @@
-import { rateLimit } from 'express-rate-limit';
-import type { AugmentedRequest, Store } from 'express-rate-limit';
+import type { Store } from 'express-rate-limit';
 import type { RequestHandler } from 'express';
-import { getRateLimitReset } from '~/utils/limiter';
+import { createAgentRateLimiter } from '../limits/rate';
 
 type EventRequest = { apiKeyId?: string; user?: { id?: string } };
 
@@ -27,31 +26,21 @@ export function createAgentEventLimiter({
   window,
   store,
 }: AgentEventLimiterOptions = {}): RequestHandler {
-  const windowMs = Number(window ?? 1) * 60 * 1000;
-  return rateLimit({
-    windowMs,
-    max: Number(max ?? 40),
-    handler: (req, res) => {
-      const { retryAfterSeconds } = getRateLimitReset(
-        (req as AugmentedRequest).rateLimit,
-        windowMs,
-      );
-      res.set('Retry-After', String(retryAfterSeconds));
-      res
-        .status(429)
-        .type('application/json')
-        .json({
-          error: {
-            code: 'agent_event_rate_limited',
-            message: 'Agent event admission rate limit exceeded.',
-            type: 'rate_limit_error',
-          },
-        });
-    },
-    keyGenerator: (req) => {
+  return createAgentRateLimiter({
+    max,
+    window,
+    defaultMax: 40,
+    store,
+    key: (req) => {
       const { apiKeyId, user } = req as EventRequest;
       return String(apiKeyId ?? user?.id);
     },
-    store,
+    body: {
+      error: {
+        code: 'agent_event_rate_limited',
+        message: 'Agent event admission rate limit exceeded.',
+        type: 'rate_limit_error',
+      },
+    },
   });
 }

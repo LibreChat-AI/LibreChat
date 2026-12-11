@@ -352,7 +352,8 @@ jest.mock('@librechat/api', () => ({
   /** Mirrors the real helper's contract: generic copy under content protection, otherwise the
    *  provider's own message. Stripping of LangChain's docs URL is covered in its own unit test. */
   getUserFacingProviderError: (error, protectionEnabled) => {
-    if (error instanceof jest.requireActual('@librechat/api').AgentModelPolicyError) {
+    const { AgentModelPolicyError, AgentRunBalanceError } = jest.requireActual('@librechat/api');
+    if (error instanceof AgentModelPolicyError || error instanceof AgentRunBalanceError) {
       return error.message;
     }
     if (protectionEnabled) {
@@ -384,9 +385,17 @@ jest.mock('@librechat/api', () => ({
     connection,
     isPrincipalActive,
     execute,
+    balance,
     handleExecutionError,
     beforeSettle,
   }) => {
+    // As the real host does: holds the run's balance admission until it settles.
+    const holds = jest.requireActual('@librechat/api').createBalanceReservations();
+    const scope = {
+      admitBalance: async (admission) => {
+        if (balance) await holds.track(balance.admit(admission));
+      },
+    };
     let execution;
     let executionError;
     let closed = connection?.isClosed() ?? false;
@@ -406,7 +415,7 @@ jest.mock('@librechat/api', () => ({
       });
       if (closed || connection?.isClosed() === true) execution.abort();
       await execution.beginProviderExecution();
-      return await execute(execution);
+      return await execute(execution, scope);
     } catch (error) {
       executionError = error;
       if (handleExecutionError) return await handleExecutionError(error, execution?.signal);
@@ -417,6 +426,7 @@ jest.mock('@librechat/api', () => ({
         await beforeSettle?.(execution, executionError);
         await execution.settle(executionError);
       }
+      await holds.release();
     }
   },
   waitForAgentExecutionWrites: async (writes) => {
@@ -500,6 +510,11 @@ jest.mock('~/server/services/Files/Code/process', () => ({
 
 const mockUpdateBalance = jest.fn().mockResolvedValue({});
 const mockBulkInsertTransactions = jest.fn().mockResolvedValue(undefined);
+
+jest.mock('~/server/services/Agents/balance', () => ({
+  admit: jest.fn().mockResolvedValue(undefined),
+  admitBackground: jest.fn(),
+}));
 
 jest.mock('~/models', () => ({
   getAgent: jest.fn().mockResolvedValue({ id: 'agent-123', name: 'Test Agent' }),
@@ -604,6 +619,54 @@ describe('OpenAIChatCompletionController', () => {
       expect(res.flushHeaders).not.toHaveBeenCalled();
     },
   );
+
+  it.each([false, true])(
+    'refuses an exhausted balance with 429 insufficient_quota before any model call (stream=%s)',
+    async (stream) => {
+      const api = require('@librechat/api');
+      const balance = require('~/server/services/Agents/balance');
+      const { AgentRunBalanceError } = jest.requireActual('@librechat/api');
+      balance.admit.mockRejectedValueOnce(new AgentRunBalanceError());
+      req.body.stream = stream;
+
+      await OpenAIChatCompletionController(req, res);
+
+      expect(balance.admit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          req,
+          res,
+          user: 'user-123',
+          appConfig: req.config,
+          prompt: [],
+        }),
+      );
+      expect(res.status).toHaveBeenCalledWith(429);
+      expect(api.createErrorResponse).toHaveBeenCalledWith(
+        'Insufficient token balance for this request.',
+        'insufficient_quota',
+        'insufficient_quota',
+      );
+      expect(api.createRun).not.toHaveBeenCalled();
+      expect(res.flushHeaders).not.toHaveBeenCalled();
+    },
+  );
+
+  it('admits the run against its owner and primary agent through the run host', async () => {
+    const balance = require('~/server/services/Agents/balance');
+
+    await OpenAIChatCompletionController(req, res);
+
+    expect(balance.admit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        req,
+        res,
+        user: req.user.id,
+        prompt: [],
+        agent: expect.objectContaining({ id: 'agent-123' }),
+      }),
+    );
+    expect(require('@librechat/api').createRun).toHaveBeenCalled();
+  });
 
   it('withholds a provider error that uses the local model-policy code', async () => {
     const api = require('@librechat/api');

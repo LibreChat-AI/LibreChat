@@ -785,6 +785,15 @@ registration:
 #   agentEvents:
 #     userMax: 40
 #     userWindowInMinutes: 1
+#   # Runs started through /api/agents/v1/chat/completions and /api/agents/v1/responses.
+#   # Over a limit the caller gets HTTP 429 with Retry-After and nothing starts. Uses Redis when enabled.
+#   agentRuns:
+#     userMax: 40              # runs one user may start per window, across all of their keys
+#     userWindowInMinutes: 1
+#     keyMax: 40               # runs one API key may start per window
+#     keyWindowInMinutes: 1
+#     concurrentMax: 10        # runs one user may have in flight at once, background runs included
+#     concurrentLeaseInSeconds: 300  # how long a crashed server can hold a slot (min 30)
 #   fileUploads:
 #     ipMax: 100
 #     ipWindowInMinutes: 60  # Rate limit window for file uploads per IP
@@ -1246,6 +1255,8 @@ endpoints:
   #           limits:
   #             # Maximum Bash execution budget the model may request per call.
   #             # Omit to preserve the historical 30-second limit. Hard cap: 300000.
+  #             # Background calls default to this ceiling. Under a total budget below,
+  #             # the effective ceiling leaves minCommandAdmissionMs + 10s inside it.
   #             maxCommandTimeoutMs: 120000
   #             # Foreground Bash default when timeoutMs is omitted. Omit to keep 30000.
   #             # Clamped to the effective admin, worker, and verified HTTP ceilings.
@@ -1265,16 +1276,23 @@ endpoints:
   #             # and a non-mutating timed canary verifies the live CDN, load balancer,
   #             # ingress, and caller can all outlast this value. The Nginx example
   #             # (120s) cannot establish the live limit. Omission keeps 30s admission.
-  #             # With 125s total, a read can queue <=90s, a default command <=85s,
-  #             # a 90s command <=25s. With the default 10s admission reserve,
-  #             # commands >105s cannot fit; the 120s command ceiling above requires
-  #             # a VERIFIED total budget of at least 140s to be usable.
+  #             # With 125s total, a read can queue <=90s, a default command <=85s.
+  #             # The default admission reserve here is 31.25s (see below), so
+  #             # commands >83.75s cannot fit; the 120s command ceiling above requires
+  #             # a VERIFIED total budget of at least 173.4s (140s with a 10s reserve).
   #             # maxRequestTimeoutMs: 125000
+  #             # Optional overall deadline per call across retries and attempts; also
+  #             # bounds durable requests. A command queues only for what this leaves
+  #             # after its timeout and 10s grace, so with 240s here a 210s ceiling
+  #             # is lowered to 170s to keep a 60s admission window.
+  #             # maxRunTimeoutMs: 240000
   #             # Optional command admission allowance before local dispatch overhead.
-  #             # Omission reserves 10s; valid range: 1000–300000 ms. The HTTP budget
-  #             # must exceed this allowance plus 10s settlement/delivery grace;
-  #             # with the 10s default, a budget of 20s or less is rejected.
-  #             # Smaller allowances give a busy worker less time to accept the call.
+  #             # Omission reserves a quarter of the total budget, between 10s and 60s;
+  #             # valid range: 1000–300000 ms. The budget must exceed this allowance
+  #             # plus 10s settlement/delivery grace; with no explicit allowance, a
+  #             # budget of 20s or less is rejected. Set 10000 to keep the former fixed
+  #             # reserve. Smaller allowances give a busy worker less time to accept
+  #             # the call.
   #             # minCommandAdmissionMs: 10000
   #           permissions:
   #             fileWrite:

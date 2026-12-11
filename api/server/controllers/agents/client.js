@@ -185,6 +185,10 @@ const {
   isAttachmentObjectNotFoundError,
   buildAgentScopedContext,
   buildAgentScopedAttachmentMap,
+  buildTurnScopedAttachmentMap,
+  assertTurnScopeLimits,
+  captureAgentTurnScope,
+  getTurnScopeEndpoint,
   resolveScopedTurnAttachments,
   buildAgentContextAttachmentsByAgentId,
   buildSkillPrimeContentParts,
@@ -464,41 +468,26 @@ class AgentClient extends BaseClient {
     }
   }
 
+  /** A lazy subagent resolver passes the `scope` it captured: it can outlive `this.options`. */
   getFilteredScopedAttachmentMap(
     sharedAttachmentIds,
     attachmentsByAgentId = this.options.agentContextAttachmentsByAgentId,
     agents = collectReachableAgents([this.options.agent, ...(this.agentConfigs?.values() ?? [])]),
+    scope = this.options,
   ) {
-    const identifiedAgents = agents.filter((agent) => agent?.id);
-    const endpointsByAgentId = new Map(
-      identifiedAgents.map((agent) => [
-        agent.id,
-        {
-          endpoint: agent.endpoint,
-          endpointType: agent === this.options.agent ? this.options.endpointType : undefined,
-        },
-      ]),
-    );
-    return buildAgentScopedAttachmentMap({
-      agentIds: identifiedAgents.map((agent) => agent.id),
+    return buildTurnScopedAttachmentMap({
+      scope,
+      agents,
       attachmentsByAgentId,
       sharedRunAttachmentIds: sharedAttachmentIds,
-      req: this.options.req,
-      endpoint: this.options.agent?.endpoint ?? this.options.endpoint ?? EModelEndpoint.agents,
-      endpointType: this.options.endpointType,
-      endpointsByAgentId,
     });
   }
 
-  assertTurnAttachmentLimits(sharedAttachments, scopedAttachmentInjections) {
-    assertAgentAttachmentLimits({
+  /** `scope`: as in {@link AgentClient#getFilteredScopedAttachmentMap}. */
+  assertTurnAttachmentLimits(sharedAttachments, scopedAttachmentInjections, scope = this.options) {
+    assertTurnScopeLimits({
+      scope,
       attachments: [...sharedAttachments, ...scopedAttachmentInjections],
-      req: this.options.req,
-      endpoint: this.options.agent?.endpoint ?? this.options.endpoint,
-      endpointType: this.options.endpointType,
-      countRepeatedExtractedText: true,
-      enforceAttachmentCount: false,
-      useGlobalContextSizeLimit: true,
     });
   }
 
@@ -2451,6 +2440,9 @@ class AgentClient extends BaseClient {
       }
     }
     const req = this.options.req;
+    /** Code a lazy subagent resolver reaches reads this, never `this.options`: a background
+     *  subagent can resolve one after `disposeClient` has cleared them. */
+    const scope = captureAgentTurnScope(this.options);
     const resolveMCPConfig = createMCPConfigResolver(() => resolveConfigServers(req));
     /**
      * Memory authorization/loading and any needed MCP config do not depend on
@@ -2867,8 +2859,8 @@ class AgentClient extends BaseClient {
       }
       try {
         return await getRequestMemories({
-          req: this.options.req,
-          userId: this.options.req.user.id + '',
+          req,
+          userId: req.user.id + '',
           agentId: agentPartition,
           getFormattedMemories: db.getFormattedMemories,
         });
@@ -2879,7 +2871,7 @@ class AgentClient extends BaseClient {
     };
     const canonicalMemoryCache = new Map();
     const getCanonicalAgentMemories = async (agent) => {
-      if (!hasActivePiiPatterns(this.options.req.config?.filters?.memories?.pii)) {
+      if (!hasActivePiiPatterns(req.config?.filters?.memories?.pii)) {
         return undefined;
       }
       if (typeof db.getUserMemories !== 'function') {
@@ -2891,7 +2883,7 @@ class AgentClient extends BaseClient {
         canonicalMemoryCache.set(
           cacheKey,
           db.getUserMemories({
-            userId: this.options.req.user.id + '',
+            userId: req.user.id + '',
             agentId,
           }),
         );
@@ -2976,7 +2968,7 @@ class AgentClient extends BaseClient {
       const agentRunContextParts = [sharedRunContext];
       const agentMemoryContexts = [];
       const agentHasMemory = agentHasInlineMemoryTools(agent);
-      if (agentId === this.options.agent.id || memoryAgentEnabled || agentHasMemory) {
+      if (agentId === scope.agent.id || memoryAgentEnabled || agentHasMemory) {
         const partitionMemories = await getAgentPartitionMemories(agent);
         const canonicalMemories =
           partitionMemories != null ? await getCanonicalAgentMemories(agent) : undefined;
@@ -3012,15 +3004,15 @@ class AgentClient extends BaseClient {
         logger,
         mcpManager,
         resolveMCPConfig,
-        user: this.options.req.user,
+        user: req.user,
         sharedRunContext: agentRunContextParts.filter(Boolean).join('\n\n'),
-        ephemeralAgent: agentId === this.options.agent.id ? ephemeralAgent : undefined,
+        ephemeralAgent: agentId === scope.agent.id ? ephemeralAgent : undefined,
       });
       if (assertLateBoundContent) {
         assertModelBoundContent({
           onTraversalFailure: reportLocatorTraversalFailure,
-          filters: this.options.req.config?.filters,
-          legacyPii: this.options.req.config?.messageFilter?.pii,
+          filters: req.config?.filters,
+          legacyPii: req.config?.messageFilter?.pii,
           agents: [agent],
           memories: agentMemoryContexts,
           files: scopedContext ? [scopedContext] : [],
@@ -3106,6 +3098,7 @@ class AgentClient extends BaseClient {
                 liveSharedAttachmentIds,
                 lateAttachmentsByAgentId,
                 unpreparedAgents,
+                scope,
               );
               const lateAttachmentInjections = [...lateScopedAttachmentMap.values()].flat();
               attachmentContextInjections.push(...lateAttachmentInjections);
@@ -3113,6 +3106,7 @@ class AgentClient extends BaseClient {
               this.assertTurnAttachmentLimits(
                 [...liveSharedAttachmentFiles, ...(this.turnAggregateOnlyAttachmentFiles ?? [])],
                 attachmentContextInjections,
+                scope,
               );
               const lateEndpointsByAgentId = new Map(
                 unpreparedAgents.map((agent) => [agent.id, { endpoint: agent.endpoint }]),
@@ -3129,9 +3123,9 @@ class AgentClient extends BaseClient {
                 sharedRunAttachmentIds: liveSharedAttachmentIds,
                 sharedAttachments: liveSharedAttachmentFiles,
                 historicalFileIds: this.turnHistoricalAttachmentIds,
-                req: this.options.req,
-                endpoint: this.options.agent?.endpoint ?? this.options.endpoint,
-                endpointType: this.options.endpointType,
+                req,
+                endpoint: getTurnScopeEndpoint(scope),
+                endpointType: scope.endpointType,
                 endpointsByAgentId: lateEndpointsByAgentId,
                 tokenCountFn: (text) => countTokens(text),
               }).then((lateScopedContext) =>
@@ -5586,6 +5580,8 @@ class AgentClient extends BaseClient {
       );
       const resumeMcpManager = getMCPManager();
       const req = this.options.req;
+      /** Read by the lazy resolver below, which can outlive `disposeClient` (see buildMessages). */
+      const scope = captureAgentTurnScope(this.options);
       const resolveMCPConfig = createMCPConfigResolver(() => resolveConfigServers(req));
       const [resumeScopedContext] = await Promise.all([
         buildAgentScopedContext({
@@ -5700,14 +5696,11 @@ class AgentClient extends BaseClient {
                   .filter((agent) => agent?.id)
                   .map((agent) => [agent.id, { endpoint: agent.endpoint }]),
               );
-              const lateScopedAttachmentMap = buildAgentScopedAttachmentMap({
-                agentIds: unvalidatedAgents.map((agent) => agent?.id).filter(Boolean),
+              const lateScopedAttachmentMap = buildTurnScopedAttachmentMap({
+                scope,
+                agents: unvalidatedAgents,
                 attachmentsByAgentId: lateAttachmentsByAgentId,
                 sharedRunAttachmentIds: liveResumeSharedFileIds,
-                req: this.options.req,
-                endpoint: this.options.agent?.endpoint ?? this.options.endpoint,
-                endpointType: this.options.endpointType,
-                endpointsByAgentId: lateEndpointsByAgentId,
               });
               for (const [agentId, attachments] of lateScopedAttachmentMap) {
                 this.turnScopedAttachmentsByAgentId.set(agentId, attachments);
@@ -5721,9 +5714,9 @@ class AgentClient extends BaseClient {
                 sharedRunAttachmentIds: liveResumeSharedFileIds,
                 sharedAttachments: liveResumeSharedFiles,
                 historicalFileIds: this.turnHistoricalAttachmentIds,
-                req: this.options.req,
-                endpoint: this.options.agent?.endpoint ?? this.options.endpoint,
-                endpointType: this.options.endpointType,
+                req,
+                endpoint: getTurnScopeEndpoint(scope),
+                endpointType: scope.endpointType,
                 endpointsByAgentId: lateEndpointsByAgentId,
                 tokenCountFn: (text) => countTokens(text),
               });
@@ -5734,6 +5727,7 @@ class AgentClient extends BaseClient {
                 this,
                 liveResumeSharedFiles,
                 resumeScopedAttachments,
+                scope,
               );
               for (const agent of unvalidatedAgents) {
                 agent.instructions = agent.instructions?.trim() || undefined;
@@ -5745,13 +5739,13 @@ class AgentClient extends BaseClient {
                   logger,
                   mcpManager: resumeMcpManager,
                   resolveMCPConfig,
-                  user: this.options.req.user,
+                  user: req.user,
                   sharedRunContext: scopedContext ?? '',
                 });
                 assertModelBoundContent({
                   onTraversalFailure: reportLocatorTraversalFailure,
-                  filters: this.options.req.config?.filters,
-                  legacyPii: this.options.req.config?.messageFilter?.pii,
+                  filters: req.config?.filters,
+                  legacyPii: req.config?.messageFilter?.pii,
                   agents: [agent],
                   files: scopedContext ? [scopedContext] : [],
                 });

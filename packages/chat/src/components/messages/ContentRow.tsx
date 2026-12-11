@@ -305,7 +305,7 @@ export default function ContentRow({
                   messageId: message.messageId,
                   manualSkills: message.manualSkills,
                   foldLiveActivity: !autoExpandTools,
-                  conversationId: conversation?.conversationId ?? null,
+                  conversationId: conversation?.conversationId ?? message.conversationId ?? null,
                   content: message.content,
                 }))}
         </ErrorSourceProvider>

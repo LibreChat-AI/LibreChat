@@ -45,6 +45,7 @@ import type {
   WorkspaceReadResult,
   WorkspaceSearchResult,
   WorkspaceWriteResult,
+  ToolErrorKind,
 } from '~/code/workspace';
 import type {
   BackgroundToolDeadClaimRecovery,
@@ -115,6 +116,7 @@ import {
 import {
   resolveAttachedWorkspaceReadFileLines,
   WorkspaceToolHttpError,
+  workspaceErrorKind,
   resolveAttachedWorkspaceAdmissionOptions,
   WORKSPACE_EDIT_MAX_COUNT,
   WORKSPACE_WRITE_MAX_BYTES,
@@ -922,6 +924,26 @@ function getThrownValueMessage(error: unknown): string {
   }
 
   return stringifyThrownValue(error);
+}
+
+/**
+ * The result of a failed tool call. An environment failure is marked so the SDK does not tell the
+ * model to fix a call that was fine; older SDKs ignore the mark.
+ */
+function toolFailureResult(
+  tc: ToolCallRequest,
+  errorMessage: string,
+  error: unknown,
+): ToolExecuteResult {
+  const result: ToolExecuteResult & { errorKind?: ToolErrorKind } = {
+    toolCallId: tc.id,
+    status: 'error',
+    content: '',
+    errorMessage,
+  };
+  const kind = workspaceErrorKind(error);
+  if (kind != null) result.errorKind = kind;
+  return result;
 }
 
 function getSafeToolError(
@@ -7370,6 +7392,13 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                 }
 
                 if (
+                  /** Only the root run detaches. A subagent's batch (the SDK sets
+                   *  `executionContext` on child batches only) inherits the agent's
+                   *  background set, but no message row holds its tool calls as parts,
+                   *  and inside a background task its run id is the synthetic
+                   *  `<parent>:subagent-task:<id>`: the result could never anchor and
+                   *  the child never polls. The call runs in the foreground instead. */
+                  executionContext == null &&
                   // A run under a grant goes to the background only where its completion
                   // turn can resolve that grant again: a schedule's can.
                   !(
@@ -7559,12 +7588,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       } else {
                         logger.error(`[ON_TOOL_EXECUTE] Tool ${tc.name} error`, context);
                       }
-                      return {
-                        toolCallId: tc.id,
-                        status: 'error' as const,
-                        content: '',
-                        errorMessage: message,
-                      };
+                      return toolFailureResult(tc, message, toolError);
                     }
 
                     if (runSignal?.reason instanceof SteerToolInterrupt) {
@@ -7998,12 +8022,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       toolCallArgsShape: getValueShape(tc.args),
                       toolInputSchemaKind: getToolInputSchemaKind(tool),
                     });
-                    return {
-                      toolCallId: tc.id,
-                      status: 'error' as const,
-                      content: '',
-                      errorMessage: message,
-                    };
+                    return toolFailureResult(tc, message, toolError);
                   }
                 };
 

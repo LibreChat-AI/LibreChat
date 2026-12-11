@@ -51,6 +51,8 @@ jest.mock('~/server/middleware', () => {
     checkBan: (req, res, next) =>
       req.user.id === 'user-1' && req.get('x-test-ban') ? res.sendStatus(403) : next(),
     agentEventUserLimiter: (_req, _res, next) => next(),
+    agentRunLimiters: [],
+    agentRunConcurrency: { admit: (_req, _res, next) => next(), run: (handler) => handler },
     configMiddleware: (req, _res, next) => {
       const policy = req.get('x-test-output-policy');
       if (policy) req.config = { config: { outputProtection: { version: 1, [policy]: {} } } };

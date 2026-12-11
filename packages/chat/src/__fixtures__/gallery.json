@@ -1,0 +1,48 @@
+{
+  "conversationId": "fixture-gallery",
+  "title": "Regional growth",
+  "messages": [
+    {
+      "messageId": "gallery-prompt",
+      "conversationId": "fixture-gallery",
+      "parentMessageId": "00000000-0000-0000-0000-000000000000",
+      "isCreatedByUser": true,
+      "sender": "User",
+      "text": "Which regions grew fastest last quarter?",
+      "createdAt": "2026-11-24T12:00:00.000Z"
+    },
+    {
+      "messageId": "gallery-reply",
+      "conversationId": "fixture-gallery",
+      "parentMessageId": "gallery-prompt",
+      "isCreatedByUser": false,
+      "sender": "Sales analyst",
+      "endpoint": "agents",
+      "model": "fixture-agent",
+      "text": "",
+      "createdAt": "2026-11-24T12:00:05.000Z",
+      "content": [
+        {
+          "type": "text",
+          "text": "I'll query last quarter's revenue by region."
+        },
+        {
+          "type": "tool_call",
+          "tool_call": {
+            "id": "gallery-query",
+            "name": "run_select_query",
+            "args": "{\"query\":\"SELECT region, round(100 * (q3 - q2) / q2, 1) AS growth FROM revenue ORDER BY growth DESC LIMIT 4\"}",
+            "output": "[{\"region\":\"North\",\"growth\":12.4},{\"region\":\"West\",\"growth\":9.8},{\"region\":\"South\",\"growth\":4.1},{\"region\":\"East\",\"growth\":-1.3}]",
+            "progress": 1,
+            "type": "tool_call",
+            "runStepStatus": "completed"
+          }
+        },
+        {
+          "type": "text",
+          "text": "North led the quarter, with West close behind:\n\n| Region | Growth |\n| ------ | -----: |\n| North  | 12.4%  |\n| West   | 9.8%   |\n| South  | 4.1%   |\n| East   | -1.3%  |\n\nEast is the only region that shrank."
+        }
+      ]
+    }
+  ]
+}

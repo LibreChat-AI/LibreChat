@@ -26,13 +26,20 @@ const {
   createStoredToolContinuation,
   admitResponsesOutputProtection,
 } = require('@librechat/api');
+const agentRunBalance = require('~/server/services/Agents/balance');
 const db = require('~/models');
 const {
   createResponse,
   getResponse,
   listModels,
 } = require('~/server/controllers/agents/responses');
-const { checkBan, configMiddleware, requireTermsAcceptance } = require('~/server/middleware');
+const {
+  checkBan,
+  agentRunLimiters,
+  configMiddleware,
+  agentRunConcurrency,
+  requireTermsAcceptance,
+} = require('~/server/middleware');
 const {
   createBackgroundResponseHandlers,
   authenticateBackgroundResponses,
@@ -105,10 +112,13 @@ router.use(keyRunContext);
  */
 router.post(
   '/',
+  ...agentRunLimiters,
   admitResponsesOutputProtection,
   checkAgentPermission,
+  agentRunConcurrency.admit,
+  agentRunBalance.admitBackground,
   continueTools,
-  background.create,
+  agentRunConcurrency.run(background.create),
 );
 router.post('/:id/cancel', background.cancel);
 
