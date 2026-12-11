@@ -10,7 +10,7 @@ import {
   CODE_ENVIRONMENT_COMMAND_TIMEOUT_DEFAULT_MS,
   CODE_ENVIRONMENT_READ_FILE_DEFAULT_LINES,
   CODE_ENVIRONMENT_READ_FILE_HARD_MAX_LINES,
-  CODE_ENVIRONMENT_COMMAND_ADMISSION_DEFAULT_MS,
+  resolveCommandAdmissionMs,
   CODE_ENVIRONMENT_QUEUE_WAIT_DEFAULT_MS,
   CODE_ENVIRONMENT_REQUEST_TIMEOUT_HARD_MAX_MS,
 } from 'librechat-data-provider';
@@ -54,17 +54,18 @@ const WORKSPACE_COMMAND_SETTLEMENT_GRACE_MS = 5_000;
  * Longest command timeout a total HTTP budget can carry: the budget minus settlement and delivery
  * grace and a minimum admission allowance. A command whose reserve reaches the budget is refused
  * before dispatch, so a larger ceiling would only advertise timeouts that can never start.
+ * Omitting the allowance reserves the budget-derived default from resolveCommandAdmissionMs.
  */
 export function fitWorkspaceCommandTimeoutToBudget(
   maxRequestTimeoutMs: number,
-  minCommandAdmissionMs: number = CODE_ENVIRONMENT_COMMAND_ADMISSION_DEFAULT_MS,
+  minCommandAdmissionMs?: number,
 ): number {
   return Math.max(
     1,
     maxRequestTimeoutMs -
       WORKSPACE_COMMAND_SETTLEMENT_GRACE_MS -
       WORKSPACE_COMMAND_TRANSPORT_GRACE_MS -
-      minCommandAdmissionMs,
+      resolveCommandAdmissionMs(maxRequestTimeoutMs, minCommandAdmissionMs),
   );
 }
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
@@ -1647,8 +1648,7 @@ export async function executeWorkspaceTool({
         callerDeadlineAt - Date.now(),
       );
       if (fallback != null && wireRequest.operation === 'execute_command') {
-        const minAdmissionMs =
-          fallback.minAdmissionMs ?? CODE_ENVIRONMENT_COMMAND_ADMISSION_DEFAULT_MS;
+        const minAdmissionMs = resolveCommandAdmissionMs(remainingMs, fallback.minAdmissionMs);
         const timeoutMs = Math.min(
           fallback.timeoutMs,
           wireRequest.timeoutMs ?? WORKSPACE_COMMAND_DEFAULT_TIMEOUT_MS,

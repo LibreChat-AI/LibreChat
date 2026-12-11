@@ -1798,8 +1798,29 @@ export const CODE_ENVIRONMENT_READ_FILE_HARD_MAX_LINES = 500;
 export const CODE_ENVIRONMENT_QUEUE_WAIT_DEFAULT_MS = 5 * 60_000;
 /** Code API's per-request admission ceiling, independent of the retry horizon. */
 export const CODE_ENVIRONMENT_ADMISSION_MAX_MS = 5 * 60_000;
-/** Minimum command admission time reserved inside an opted-in HTTP budget. */
+/** Smallest command admission time an omitted minCommandAdmissionMs reserves inside a budget. */
 export const CODE_ENVIRONMENT_COMMAND_ADMISSION_DEFAULT_MS = 10_000;
+/** Largest command admission time an omitted minCommandAdmissionMs reserves inside a budget. */
+export const CODE_ENVIRONMENT_COMMAND_ADMISSION_TARGET_MS = 60_000;
+/** Share of a budget an omitted minCommandAdmissionMs reserves for admission. */
+const CODE_ENVIRONMENT_COMMAND_ADMISSION_SHARE = 0.25;
+
+/**
+ * Admission time a Bash command keeps inside a total budget. An explicit allowance wins; omission
+ * reserves a quarter of the budget, between 10 seconds and one minute, so a command ceiling near
+ * the budget cannot leave a busy worker only seconds to accept the call.
+ */
+export function resolveCommandAdmissionMs(budgetMs: number, configuredMs?: number): number {
+  if (configuredMs != null) return configuredMs;
+  if (!Number.isFinite(budgetMs)) return CODE_ENVIRONMENT_COMMAND_ADMISSION_DEFAULT_MS;
+  return Math.max(
+    CODE_ENVIRONMENT_COMMAND_ADMISSION_DEFAULT_MS,
+    Math.min(
+      CODE_ENVIRONMENT_COMMAND_ADMISSION_TARGET_MS,
+      Math.floor(budgetMs * CODE_ENVIRONMENT_COMMAND_ADMISSION_SHARE),
+    ),
+  );
+}
 /** Five seconds each for command settlement and transport delivery. */
 const CODE_ENVIRONMENT_COMMAND_BUDGET_GRACE_MS = 10_000;
 /** Maximum opt-in HTTP budget: five minutes of admission and execution plus settlement and delivery. */
@@ -1867,8 +1888,10 @@ export const codeEnvironmentUserConfigSchema = z
           .min(1)
           .max(CODE_ENVIRONMENT_READ_FILE_HARD_MAX_LINES)
           .optional(),
-        /** Maximum timeout a Bash invocation may request. Omission preserves
-         * the historical 30-second command budget. */
+        /** Maximum timeout a Bash invocation may request, and the default for a background call.
+         * Omission preserves the historical 30-second command budget. Under maxRunTimeoutMs (or
+         * a synchronous maxRequestTimeoutMs) the effective ceiling is lowered to leave
+         * minCommandAdmissionMs plus 10 seconds of settlement and delivery inside that budget. */
         maxCommandTimeoutMs: z
           .number()
           .int()
@@ -1895,7 +1918,9 @@ export const codeEnvironmentUserConfigSchema = z
           .max(CODE_ENVIRONMENT_REQUEST_TIMEOUT_HARD_MAX_MS)
           .optional(),
         /** Separate overall call deadline across credentials, backoff, and HTTP attempts.
-         * Omission preserves maxRequestTimeoutMs as the total budget. */
+         * Omission preserves maxRequestTimeoutMs as the total budget. A command's queue wait
+         * is what this budget leaves after its timeout and reserves, so the command ceiling
+         * is lowered to keep at least minCommandAdmissionMs for admission. */
         maxRunTimeoutMs: z
           .number()
           .int()
@@ -1903,7 +1928,8 @@ export const codeEnvironmentUserConfigSchema = z
           .max(CODE_ENVIRONMENT_REQUEST_TIMEOUT_HARD_MAX_MS)
           .optional(),
         /** Admission allowance before local dispatch overhead for a Bash command inside
-         * the transport/run budgets. Omission reserves ten seconds. */
+         * the transport/run budgets. Omission reserves a quarter of that budget, between
+         * 10 and 60 seconds; set 10000 to keep the former fixed ten-second reserve. */
         minCommandAdmissionMs: z
           .number()
           .int()
@@ -1919,7 +1945,7 @@ export const codeEnvironmentUserConfigSchema = z
         );
         if (
           budgetMs >
-          (limits.minCommandAdmissionMs ?? CODE_ENVIRONMENT_COMMAND_ADMISSION_DEFAULT_MS) +
+          resolveCommandAdmissionMs(budgetMs, limits.minCommandAdmissionMs) +
             CODE_ENVIRONMENT_COMMAND_BUDGET_GRACE_MS
         ) {
           return;

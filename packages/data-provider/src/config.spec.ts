@@ -22,6 +22,7 @@ import {
   interfaceSchema,
   supportsConversationTitleOwnership,
   CODE_ENVIRONMENT_ADMISSION_MAX_MS,
+  resolveCommandAdmissionMs,
   excludedKeys,
   MAX_IDLE_POLLING_INTERVAL_MS,
   DEFAULT_MCP_APP_ADMISSION_REQUESTS_PER_MINUTE,
@@ -1427,6 +1428,31 @@ describe('attached code environment user config schema', () => {
       );
     }
   });
+
+  it.each([
+    [Infinity, 10_000],
+    [20_000, 10_000],
+    [40_000, 10_000],
+    [125_000, 31_250],
+    [240_000, 60_000],
+    [330_000, 60_000],
+  ])('derives an omitted admission reserve from a %s ms budget as %i ms', (budgetMs, expected) => {
+    expect(resolveCommandAdmissionMs(budgetMs)).toBe(expected);
+  });
+
+  it('keeps an explicit admission reserve regardless of the budget', () => {
+    expect(resolveCommandAdmissionMs(240_000, 10_000)).toBe(10_000);
+    expect(resolveCommandAdmissionMs(30_000, 15_000)).toBe(15_000);
+  });
+
+  it.each([20_001, 30_000, 40_001, 70_000, 125_000, 240_000, 610_000])(
+    'never rejects a %i ms run budget that the former fixed reserve accepted',
+    (maxRunTimeoutMs) => {
+      expect(
+        codeEnvironmentUserConfigSchema.safeParse({ limits: { maxRunTimeoutMs } }).success,
+      ).toBe(true);
+    },
+  );
 
   it('allows a command reserve without a request budget (the legacy per-attempt path)', () => {
     expect(
