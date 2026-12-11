@@ -42,6 +42,7 @@ const {
   sendMessageSearch,
   sanitizeAzureMessages,
   getAzureResponseEndpoint,
+  isPrivateAzureResponse,
   withMessageToolCallPreviews,
 } = require('@librechat/api');
 const subagentThreadTaskStore = require('~/server/services/Endpoints/agents/subagentThreadStore');
@@ -211,6 +212,7 @@ router.get('/', async (req, res) => {
         messages: sanitizeAzureMessages(
           await previewToolCalls(messages?.length ? [messages[0]] : []),
           getAzureResponseEndpoint(process.env),
+          isPrivateAzureResponse(process.env),
         ),
         nextCursor: null,
       };
@@ -224,6 +226,7 @@ router.get('/', async (req, res) => {
         messages: sanitizeAzureMessages(
           await previewToolCalls(messageResult.value.messages),
           getAzureResponseEndpoint(process.env),
+          isPrivateAzureResponse(process.env),
         ),
       };
     } else if (search) {
@@ -235,6 +238,7 @@ router.get('/', async (req, res) => {
         limit,
         () => searchCurrentMessages(db, { user, search, cursor, limit }),
         getAzureResponseEndpoint(process.env),
+        isPrivateAzureResponse(process.env),
       );
     } else {
       response = { messages: [], nextCursor: null };
@@ -472,6 +476,7 @@ router.get('/:conversationId', prepareMessageRequestValidation, async (req, res)
         sanitizeAzureMessages(
           await previewToolCalls(messages),
           getAzureResponseEndpoint(process.env),
+          isPrivateAzureResponse(process.env),
         ),
       );
   } catch (error) {
@@ -537,7 +542,15 @@ router.get('/:conversationId/:messageId', validateMessageReq, async (req, res) =
     if (!message) {
       return res.status(404).json({ error: 'Message not found' });
     }
-    res.status(200).json(sanitizeAzureMessages(message, getAzureResponseEndpoint(process.env)));
+    res
+      .status(200)
+      .json(
+        sanitizeAzureMessages(
+          message,
+          getAzureResponseEndpoint(process.env),
+          isPrivateAzureResponse(process.env),
+        ),
+      );
   } catch (error) {
     return sendHistoryReadError(res, error, logger);
   }

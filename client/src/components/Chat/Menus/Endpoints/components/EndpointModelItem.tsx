@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import { Pin, PinOff } from 'lucide';
 import { VisuallyHidden } from '@ariakit/react';
 import { CheckCircle2, EarthIcon } from 'lucide-react';
+import { useProtectedImage } from '@librechat/chat/react';
 import { isAgentsEndpoint } from 'librechat-data-provider';
 import { MorphIcon, useImageLoad } from '@librechat/client';
 import type { Endpoint } from '~/common';
@@ -66,7 +67,8 @@ function EndpointModelItemComponent({
 
   const isAgent = isAgentsEndpoint(endpoint.value);
 
-  const avatarImage = useImageLoad(avatarUrl);
+  const image = useProtectedImage(avatarUrl ?? undefined);
+  const avatarImage = useImageLoad(image.failed ? null : image.url);
 
   /** A gateway lists models from many makers, so each row shows its own maker's mark. */
   const modelIcon = useMemo(

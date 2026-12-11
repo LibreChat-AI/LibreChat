@@ -1,6 +1,7 @@
 import React from 'react';
 import { Users, User, Shield } from 'lucide-react';
 import { PrincipalType } from 'librechat-data-provider';
+import { useProtectedImage } from '@librechat/chat/react';
 import type { TPrincipal } from 'librechat-data-provider';
 import { cn } from '~/utils';
 
@@ -16,6 +17,7 @@ export default function PrincipalAvatar({
   className,
 }: PrincipalAvatarProps) {
   const { avatar, type, name } = principal;
+  const image = useProtectedImage(avatar);
   const displayName = name || 'Unknown';
 
   const sizeClasses = {
@@ -65,11 +67,11 @@ export default function PrincipalAvatar({
 
   const { Icon, containerClass, iconClass } = getIconConfig();
 
-  if (avatar) {
+  if (image.url && !image.failed) {
     return (
       <div className={cn('shrink-0', className)}>
         <img
-          src={avatar}
+          src={image.url}
           alt={`${displayName} avatar`}
           className={cn(avatarSizeClass, 'rounded-full object-cover')}
           onError={(e) => {

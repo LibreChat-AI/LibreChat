@@ -33,6 +33,9 @@ const {
   checkToolResourceUploadPermission,
   resolveDownloadPath,
   pipeToResponse,
+  createAzurePrivateHandlers,
+  isPrivateAzureResponse,
+  getAzureContainerClient,
 } = require('@librechat/api');
 const {
   isUUID,
@@ -65,6 +68,17 @@ const { getLogStores } = require('~/cache');
 const db = require('~/models');
 
 const router = express.Router();
+const azurePrivate = createAzurePrivateHandlers({
+  isPrivate: () => isPrivateAzureResponse(process.env),
+  getContainer: getAzureContainerClient,
+  getUser: (id) => db.getUserById(id, ['avatar', 'tenantId']),
+  getAgent: (id) => db.getAgent({ id }),
+  checkPermission,
+  log: (metadata) => logger.error('[AZURE PRIVATE IMAGE] Stream failed', metadata),
+});
+router.get('/azure-private/file/:file_id', fileAccess, azurePrivate.file);
+router.get('/azure-private/user/:user_id/avatar', azurePrivate.user);
+router.get('/azure-private/agent/:agent_id/avatar', azurePrivate.agent);
 const trash = createTrashHandlers({ ...db, processDeleteRequest });
 router.get('/catalog', (req, res) =>
   sendFileCatalog(req, res, {

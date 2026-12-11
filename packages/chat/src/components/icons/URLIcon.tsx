@@ -3,6 +3,7 @@ import { AlertCircle } from 'lucide-react';
 import { cn, pxToRem, ProviderIcon, useImageLoad } from '@librechat/client';
 import type { CSSProperties, NamedExoticComponent, ReactNode } from 'react';
 import type { ProviderId } from 'librechat-data-provider';
+import { useProtectedImage } from '../../react/parts/media';
 
 /** Intrinsic fallback for parents without a definite size; `h-full w-full` scales it elsewhere. */
 const FALLBACK_ICON_PX = 20;
@@ -33,9 +34,12 @@ export const URLIcon: NamedExoticComponent<URLIconProps> = memo(
     className = 'icon-md me-1 shrink-0 overflow-hidden rounded-full',
     provider,
   }: URLIconProps): ReactNode => {
-    const { src, hasError, imgRef, onLoad, onError } = useImageLoad(iconURL);
+    const image = useProtectedImage(iconURL);
+    const { src, hasError, imgRef, onLoad, onError } = useImageLoad(
+      image.failed ? null : image.url,
+    );
 
-    if (hasError || src == null) {
+    if (hasError || image.failed || src == null) {
       return (
         <div
           className={cn('relative m-0.5 shrink-0', SIZED)}
@@ -44,7 +48,7 @@ export const URLIcon: NamedExoticComponent<URLIconProps> = memo(
           <div className={className}>
             <ProviderIcon provider={provider} className="h-full w-full" />
           </div>
-          {hasError && src != null && (
+          {(hasError || image.failed) && (
             <div
               className="bg-status-error-strong absolute inset-e-0 top-0 flex items-center justify-center rounded-full"
               style={{ width: pxToRem(14), height: pxToRem(14) }}

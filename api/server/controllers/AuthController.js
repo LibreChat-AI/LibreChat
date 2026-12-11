@@ -23,6 +23,7 @@ const {
   getSafeErrorMetadata,
   sanitizeUserForAuthResponse,
   getAzureResponseEndpoint,
+  isPrivateAzureResponse,
   clearSessionHintCookie,
   getOpenIDBearerAudiences,
   selectReusableOpenIDBearer,
@@ -58,6 +59,7 @@ const OpenIDRefreshFlight = require('~/server/services/OpenIDRefreshFlight');
 
 const AUTH_REFRESH_USER_PROJECTION = '-password -__v -totpSecret -backupCodes -federatedTokens';
 const azureEndpoint = getAzureResponseEndpoint(process.env);
+const privateAzure = isPrivateAzureResponse(process.env);
 /**
  * Max age (ms) LibreChat reuses a cached OpenID session token before forcing an IdP refresh.
  * Env-overridable (accepts an arithmetic expression, e.g. `60 * 60 * 24 * 1000`, like
@@ -216,6 +218,7 @@ const resetPasswordController = createResetPasswordController({
 
 const refreshLocalSession = createLocalRefreshHandler({
   endpoint: azureEndpoint,
+  privateAzure,
   getAppConfig,
   userProjection: AUTH_REFRESH_USER_PROJECTION,
   getUserById,
@@ -290,7 +293,7 @@ const refreshController = async (req, res) => {
                 });
                 return res.status(200).send({
                   token: reusableSessionToken.token,
-                  user: sanitizeUserForAuthResponse(user, azureEndpoint),
+                  user: sanitizeUserForAuthResponse(user, azureEndpoint, privateAzure),
                 });
               });
             },
@@ -425,9 +428,10 @@ const refreshController = async (req, res) => {
           },
           (sendAuthorized) =>
             sendAuthorized(() =>
-              res
-                .status(200)
-                .send({ token, user: sanitizeUserForAuthResponse(user, azureEndpoint) }),
+              res.status(200).send({
+                token,
+                user: sanitizeUserForAuthResponse(user, azureEndpoint, privateAzure),
+              }),
             ),
         );
       });
@@ -505,7 +509,11 @@ const refreshController = async (req, res) => {
                       sendAuthorized(() =>
                         res.status(200).send({
                           token: appAuthToken,
-                          user: sanitizeUserForAuthResponse(bridgeUser, azureEndpoint),
+                          user: sanitizeUserForAuthResponse(
+                            bridgeUser,
+                            azureEndpoint,
+                            privateAzure,
+                          ),
                         }),
                       ),
                   );

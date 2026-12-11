@@ -26,6 +26,19 @@ import { generationProtocolHeaders } from '../protocol';
 import { isLocalImagePath } from '../media';
 import { createSSETransport } from './sse';
 
+export function isPrivateImagePath(path: string): boolean {
+  const match = /^\/api\/files\/azure-private\/(file|user|agent)\/([^/?#\\]+)(\/avatar)?$/.exec(
+    path,
+  );
+  if (!match || (match[1] === 'file') === Boolean(match[3])) return false;
+  try {
+    const id = decodeURIComponent(match[2]);
+    return id !== '.' && id !== '..' && !/[\/\\\r\n\t\0]/.test(id);
+  } catch {
+    return false;
+  }
+}
+
 export type ChatBackendOptions = {
   /** The LibreChat server origin and optional deployment path, without `/api`. */
   baseUrl: string;
@@ -149,7 +162,10 @@ export function createChatBackend({
       return download(url, signal);
     },
     async downloadImage(target, signal) {
-      const url = isLocalImagePath(target) ? `${base}${target}` : codeOutputDownload(target, base);
+      const url =
+        isLocalImagePath(target) || isPrivateImagePath(target)
+          ? `${base}${target}`
+          : codeOutputDownload(target, base);
       if (!url) throw new Error('Invalid image download path');
       return download(url, signal);
     },

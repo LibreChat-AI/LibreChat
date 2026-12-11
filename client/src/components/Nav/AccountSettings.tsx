@@ -4,6 +4,8 @@ import { useSetRecoilState } from 'recoil';
 import * as Menu from '@ariakit/react/menu';
 import { useNavigate } from 'react-router-dom';
 import { GearIcon, Avatar, Skeleton, TooltipAnchor, useMenuEscape } from '@librechat/client';
+import { useProtectedImage } from '@librechat/chat/react';
+import type { TUser } from 'librechat-data-provider';
 import {
   Archive,
   ChevronRight,
@@ -28,6 +30,11 @@ import { openInNewTab, policyUrls } from '~/utils';
 import { settingsOpenAtom } from './Settings';
 import { useLocalize } from '~/hooks';
 import store from '~/store';
+
+function AccountAvatar({ user }: { user?: TUser }) {
+  const image = useProtectedImage(user?.avatar);
+  return <Avatar user={user ? { ...user, avatar: image.url ?? '' } : undefined} size={28} />;
+}
 
 function HelpSubmenu({
   helpAndFaqURL,
@@ -156,7 +163,7 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
           >
             <div className="size-7 shrink-0">
               <div className="relative flex">
-                <Avatar user={user} size={28} />
+                <AccountAvatar user={user} />
               </div>
             </div>
             {/* Always mounted: the rail fades and slides the name with its other labels. */}

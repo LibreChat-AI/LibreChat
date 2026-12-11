@@ -5,6 +5,7 @@ const {
   createFinishTwoFactorSetup,
   createOptInTwoFactorConfirmation,
   getAzureResponseEndpoint,
+  isPrivateAzureResponse,
 } = require('@librechat/api');
 const {
   verifyOTPOrBackupCode,
@@ -113,6 +114,7 @@ const verify2FA = async (req, res) => {
  */
 const confirm2FA = createOptInTwoFactorConfirmation({
   endpoint: getAzureResponseEndpoint(process.env),
+  privateAzure: isPrivateAzureResponse(process.env),
   getUserById,
   getTOTPSecret,
   verifyTOTP,

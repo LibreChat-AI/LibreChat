@@ -345,3 +345,33 @@ describe('sendFileList', () => {
     expect(res.text).not.toContain('mongo connection secret');
   });
 });
+
+describe('private Azure list responses', () => {
+  it.each(['', '?paged=true'])('maps %p file rows without changing persistence', async (query) => {
+    const file = {
+      ...staleFile,
+      source: FileSources.azure_blob,
+      filepath: 'https://account.blob.core.windows.net/files/a.png',
+    };
+    const { dependencies } = createDependencies([file]);
+    const deps: SendFileListDependencies = {
+      ...dependencies,
+      azureResponse: {
+        endpoint: 'https://account.blob.core.windows.net/files',
+        privateAzure: true,
+      },
+      listFilesPage: jest.fn().mockResolvedValue({ files: [file], nextCursor: null, total: 1 }),
+    };
+    const app = express();
+    app.use((req, _res, next) => {
+      Object.assign(req, { user: { id: 'user-123' } });
+      next();
+    });
+    app.get('/files', (req, res) => sendFileList(req, res, deps));
+    const res = await request(app).get(`/files${query}`).expect(200);
+    expect(query ? res.body.files[0].filepath : res.body[0].filepath).toBe(
+      '/api/files/azure-private/file/f1',
+    );
+    expect(file.filepath).toBe('https://account.blob.core.windows.net/files/a.png');
+  });
+});

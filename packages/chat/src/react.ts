@@ -317,6 +317,9 @@ export { ArtifactContext, ArtifactProvider, useArtifactContext } from './react/p
 export type { ArtifactIndex } from './react/parts/artifactIndex';
 export {
   MediaContext,
+  MediaBaseContext,
+  ProtectedImageContext,
+  useProtectedImage,
   useMediaContext,
   ConversationFilesContext,
   ConversationFilesProvider,

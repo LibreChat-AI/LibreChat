@@ -3,6 +3,9 @@ const express = require('express');
 const { logger } = require('@librechat/data-schemas');
 const {
   inspectContent,
+  sanitizeAzureAvatar,
+  getAzureResponseEndpoint,
+  isPrivateAzureResponse,
   extractFileContent,
   hasActiveFileFieldPolicy,
   contentFilterBlockResponse,
@@ -57,7 +60,13 @@ router.post('/', async (req, res) => {
       tenantId: req.user.tenantId,
     });
 
-    res.json({ url });
+    res.json({
+      url: sanitizeAzureAvatar(
+        { id: userId, avatar: url },
+        getAzureResponseEndpoint(process.env),
+        isPrivateAzureResponse(process.env),
+      ).avatar,
+    });
   } catch (error) {
     const message = 'An error occurred while uploading the profile picture';
     logger.error(message, error);

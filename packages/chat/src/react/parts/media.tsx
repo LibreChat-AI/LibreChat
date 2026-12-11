@@ -3,7 +3,12 @@ import { apiBaseUrl, codeOutputDownload } from 'librechat-data-provider';
 import type { TAttachment, TFile, TMessage } from 'librechat-data-provider';
 import type { Context, ReactNode } from 'react';
 import type { ConversationFilesIndex } from '../../core/media';
-import { buildConversationFilesIndex, isLocalImagePath } from '../../core/media';
+import {
+  buildConversationFilesIndex,
+  isLocalImagePath,
+  toAbsoluteFilePath,
+} from '../../core/media';
+import { isPrivateImagePath } from '../../core/transport/backend';
 
 export const MediaBaseContext: Context<string | undefined> = createContext<string | undefined>(
   undefined,
@@ -24,9 +29,15 @@ export function useProtectedImage(src: string | undefined): {
 } {
   const load = useContext(ProtectedImageContext);
   const base = useMediaBase();
-  const path = load && src?.startsWith(`${base}/`) ? src.slice(base.length) : undefined;
+  const resolved = src ? toAbsoluteFilePath(src, base) : undefined;
+  const path = load && resolved?.startsWith(`${base}/`) ? resolved.slice(base.length) : undefined;
   const target =
-    path && (isLocalImagePath(path) || codeOutputDownload(path, base) === src) ? path : undefined;
+    path &&
+    (isLocalImagePath(path) ||
+      isPrivateImagePath(path) ||
+      codeOutputDownload(path, base) === resolved)
+      ? path
+      : undefined;
   const [image, setImage] = useState<{ target: string; url?: string; failed: boolean }>();
   useEffect(() => {
     if (!load || !target) return;

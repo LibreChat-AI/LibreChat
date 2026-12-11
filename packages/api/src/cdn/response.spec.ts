@@ -1,6 +1,7 @@
 import { ContentTypes, FileSources } from 'librechat-data-provider';
 import {
   getAzureResponseEndpoint,
+  isPrivateAzureResponse,
   sanitizeAzureAgent,
   sanitizeAzureAvatar,
   sanitizeAzureFile,
@@ -95,4 +96,73 @@ test('keeps null and primitive stored files and attachments without breaking Azu
     files: [null, 'text', 0],
     attachments: [null, 'text', 0],
   });
+});
+
+test.each([
+  [
+    {
+      AZURE_STORAGE_PUBLIC_ACCESS: 'false',
+      AZURE_STORAGE_CONNECTION_STRING: 'AccountName=account;SharedAccessSignature=sv=1&sig=x',
+    },
+    true,
+  ],
+  [
+    {
+      AZURE_STORAGE_PUBLIC_ACCESS: 'true',
+      AZURE_STORAGE_CONNECTION_STRING: 'AccountName=account;SharedAccessSignature=sv=1&sig=x',
+    },
+    false,
+  ],
+  [
+    {
+      AZURE_STORAGE_PUBLIC_ACCESS: 'false',
+      AZURE_STORAGE_CONNECTION_STRING: 'AccountName=account;AccountKey=key',
+    },
+    false,
+  ],
+  [{ AZURE_STORAGE_PUBLIC_ACCESS: 'false' }, false],
+] as const)('detects private Azure mode from configuration only: %p', (env, expected) => {
+  expect(isPrivateAzureResponse(env)).toBe(expected);
+});
+
+test('maps private Azure responses without changing stored files or unrelated URLs', () => {
+  const file = { file_id: 'file 1', source: FileSources.azure_blob, filepath: signed };
+  const other = { file_id: 'other', source: FileSources.s3, filepath: signed };
+  expect(sanitizeAzureFile(file, base, true).filepath).toBe(
+    '/api/files/azure-private/file/file%201',
+  );
+  expect(sanitizeAzureFile(other, base, true)).toBe(other);
+  expect(
+    sanitizeAzureFile({ source: FileSources.azure_blob, filepath: signed }, base, true).filepath,
+  ).toBe(signed);
+  expect(sanitizeAzureFile({ filepath: signed, file_id: 'embedded' }, base, true).filepath).toBe(
+    '/api/files/azure-private/file/embedded',
+  );
+  expect(
+    sanitizeAzureUser({ _id: { toString: () => 'user 1' }, avatar: signed }, base, true).avatar,
+  ).toBe('/api/files/azure-private/user/user%201/avatar');
+  expect(sanitizeAzureAvatar({ id: 'user 2', avatar: signed }, base, true).avatar).toBe(
+    '/api/files/azure-private/user/user%202/avatar',
+  );
+  const agent = { id: 'agent 1', avatar: { source: FileSources.azure_blob, filepath: signed } };
+  expect(sanitizeAzureAgent(agent, { endpoint: base, privateAzure: true }).avatar?.filepath).toBe(
+    '/api/files/azure-private/agent/agent%201/avatar',
+  );
+  expect(
+    sanitizeAzureMessages(
+      [
+        {
+          files: [file, other],
+          attachments: [{ filepath: signed, conversationId: 'c', messageId: 'm', toolCallId: 't' }],
+        },
+      ],
+      base,
+      true,
+    )[0],
+  ).toEqual({
+    files: [{ ...file, filepath: '/api/files/azure-private/file/file%201' }, other],
+    attachments: [{ filepath: signed, conversationId: 'c', messageId: 'm', toolCallId: 't' }],
+  });
+  expect(file.filepath).toBe(signed);
+  expect(agent.avatar.filepath).toBe(signed);
 });

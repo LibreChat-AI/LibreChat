@@ -1,4 +1,5 @@
 import { useImageLoad } from '@librechat/client';
+import { useProtectedImage } from '@librechat/chat/react';
 import type { ReactNode } from 'react';
 
 interface SelectedModelAvatarProps {
@@ -7,7 +8,14 @@ interface SelectedModelAvatarProps {
 }
 
 export default function SelectedModelAvatar({ src, fallback }: SelectedModelAvatarProps) {
-  const { src: resolvedSrc, showImage, imgRef, onLoad, onError } = useImageLoad(src);
+  const image = useProtectedImage(src);
+  const {
+    src: resolvedSrc,
+    showImage,
+    imgRef,
+    onLoad,
+    onError,
+  } = useImageLoad(image.failed ? null : image.url);
 
   if (!showImage || resolvedSrc == null) {
     return <>{fallback}</>;

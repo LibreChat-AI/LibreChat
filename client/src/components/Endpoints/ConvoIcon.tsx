@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { Feather } from 'lucide-react';
 import { isAgentsEndpoint } from 'librechat-data-provider';
 import { ProviderIcon, useImageLoad } from '@librechat/client';
+import { useProtectedImage } from '@librechat/chat/react';
 import type * as t from 'librechat-data-provider';
 import { ResolvedProviderIcon } from '~/components/Endpoints/ResolvedProviderIcon';
 import { useProviderIcon, resolveFallbackProvider } from '~/hooks/Endpoint';
@@ -25,7 +26,8 @@ function AgentAvatar({
   className: string;
   size?: number;
 }) {
-  const { src, showImage, imgRef, onLoad, onError } = useImageLoad(agentName ? avatar : null);
+  const image = useProtectedImage(agentName ? avatar : undefined);
+  const { src, showImage, imgRef, onLoad, onError } = useImageLoad(image.failed ? null : image.url);
 
   if (agentName && showImage && src != null) {
     return (

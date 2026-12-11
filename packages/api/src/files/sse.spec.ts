@@ -223,6 +223,27 @@ describe('sse', () => {
       expect(res.status).toHaveBeenCalledWith(200);
       expect(res.json).toHaveBeenCalledWith({ message: 'Upload complete', file_id: 'abc' });
     });
+
+    it('maps a private Azure upload response without changing its stored record', () => {
+      const res = createMockRes();
+      const stored = {
+        source: 'azure_blob',
+        file_id: 'file 1',
+        filepath: 'https://account.blob.core.windows.net/files/images/u/photo.png',
+      };
+      sendUploadSuccess(res, null, 'Upload complete', stored, {
+        endpoint: 'https://account.blob.core.windows.net/files/',
+        privateAzure: true,
+      });
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Upload complete',
+        ...stored,
+        filepath: '/api/files/azure-private/file/file%201',
+      });
+      expect(stored.filepath).toBe(
+        'https://account.blob.core.windows.net/files/images/u/photo.png',
+      );
+    });
   });
 
   describe('sendUploadPolicyError', () => {

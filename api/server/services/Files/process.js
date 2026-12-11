@@ -45,6 +45,8 @@ const {
   inspectContent,
   extractFileContent,
   hasActiveFileFieldPolicy,
+  isPrivateAzureResponse,
+  getAzureResponseEndpoint,
   sendUploadSuccess,
   getStorageMetadata,
   contentFilterBlockResponse,
@@ -68,6 +70,10 @@ const { resizeAndConvert, resizeImageBuffer } = require('~/server/services/Files
 const { loadAuthValues } = require('~/server/services/Tools/credentials');
 const { getUserPluginAuthValue } = require('~/server/services/PluginService');
 const loadOCRAuthValues = createOCRAuthLoader({ env: process.env, getUserPluginAuthValue });
+const azureResponse = () => ({
+  endpoint: getAzureResponseEndpoint(process.env),
+  privateAzure: isPrivateAzureResponse(process.env),
+});
 const { getFileStrategy } = require('~/server/utils/getFileStrategy');
 const { checkCapability } = require('~/server/services/Config');
 const { LB_QueueAsyncCall } = require('~/server/utils/queue');
@@ -493,7 +499,13 @@ const processImageFile = async ({ req, res, metadata, returnFile = false, sseStr
   }
 
   const result = await withStoredUploadCleanup(storedCleanup, () => db.createFile(fileInfo, true));
-  sendUploadSuccess(res, sseStream, 'File uploaded and processed successfully', result);
+  sendUploadSuccess(
+    res,
+    sseStream,
+    'File uploaded and processed successfully',
+    result,
+    azureResponse(),
+  );
 };
 
 /**
@@ -886,7 +898,13 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
         removeLinks: db.removeAgentResourceFiles,
         createRecord: () => db.createFile(fileInfo, true),
       });
-      sendUploadSuccess(res, sseStream, 'Agent file uploaded and processed successfully', result);
+      sendUploadSuccess(
+        res,
+        sseStream,
+        'Agent file uploaded and processed successfully',
+        result,
+        azureResponse(),
+      );
     };
 
     const fileConfig = mergeFileConfig(appConfig.fileConfig);
@@ -1256,7 +1274,13 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
     createRecord: () => db.createFile(fileInfo, true),
   });
 
-  sendUploadSuccess(res, sseStream, 'Agent file uploaded and processed successfully', result);
+  sendUploadSuccess(
+    res,
+    sseStream,
+    'Agent file uploaded and processed successfully',
+    result,
+    azureResponse(),
+  );
 };
 
 /**

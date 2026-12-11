@@ -21,6 +21,7 @@ export async function sendMessageSearch(
   limit: number,
   legacy: () => Promise<object>,
   endpoint?: string,
+  privateAzure = false,
 ): Promise<Response> {
   const host: unknown = req.app.locals[protectedSearchKey];
   if (!isHost(host)) {
@@ -28,7 +29,7 @@ export async function sendMessageSearch(
     if ('messages' in result && Array.isArray(result.messages)) {
       return res.status(200).json({
         ...result,
-        messages: sanitizeAzureMessages(result.messages, endpoint),
+        messages: sanitizeAzureMessages(result.messages, endpoint, privateAzure),
       });
     }
     return res.status(200).json(result);

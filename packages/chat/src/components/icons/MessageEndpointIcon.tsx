@@ -5,6 +5,7 @@ import { cn, pxToRem, useImageLoad, TooltipAnchor, ProviderAvatar } from '@libre
 import type { NamedExoticComponent, ReactNode } from 'react';
 import type { IconProps } from './types';
 import { resolveProviderIcon, resolveFallbackProvider } from '../../core/icons';
+import { useProtectedImage } from '../../react/parts/media';
 
 function MessageEndpointIconBody(props: IconProps): ReactNode {
   const {
@@ -29,8 +30,10 @@ function MessageEndpointIconBody(props: IconProps): ReactNode {
     [provider, imageURL, endpoint, endpointsConfig, iconURL],
   );
 
-  const entityImage = useImageLoad(isAgent ? iconURL : null);
-  const endpointImage = useImageLoad(!isAgent ? imageURL : null);
+  const entity = useProtectedImage(isAgent ? iconURL : undefined);
+  const endpointSrc = useProtectedImage(!isAgent ? (imageURL ?? undefined) : undefined);
+  const entityImage = useImageLoad(entity.failed ? null : entity.url);
+  const endpointImage = useImageLoad(endpointSrc.failed ? null : endpointSrc.url);
 
   const errorBadge = error === true && (
     <span className="border-surface-primary bg-status-error-strong text-text-on-status text-3xs absolute inset-e-0 top-[1.25rem] -me-2 flex h-3 w-3 items-center justify-center rounded-full border">

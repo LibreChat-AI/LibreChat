@@ -95,6 +95,45 @@ it('requests owner-scoped images with host headers but does not follow redirects
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 
+it('downloads only exact private Azure paths with current auth and no redirects', async () => {
+  const fetch = jest
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(async () => new Response('image'));
+  let token = 'first';
+  const backend = createChatBackend({
+    baseUrl: 'https://example.test/deployment/',
+    headers: () => ({ Authorization: `Bearer ${token}` }),
+  });
+  for (const path of [
+    '/api/files/azure-private/file/file_1',
+    '/api/files/azure-private/user/user_1/avatar',
+    '/api/files/azure-private/agent/agent_1/avatar',
+  ]) {
+    await expect(backend.downloadImage?.(path)).resolves.toBeInstanceOf(Blob);
+    expect(fetch).toHaveBeenLastCalledWith(
+      `https://example.test/deployment${path}`,
+      expect.objectContaining({ redirect: 'error' }),
+    );
+    token = 'refreshed';
+  }
+  expect(new Headers(fetch.mock.calls[0][1]?.headers).get('authorization')).toBe('Bearer first');
+  expect(new Headers(fetch.mock.calls[2][1]?.headers).get('authorization')).toBe(
+    'Bearer refreshed',
+  );
+  for (const path of [
+    '//attacker.test/api/files/azure-private/file/file_1',
+    'https://attacker.test/api/files/azure-private/file/file_1',
+    '/api/files/azure-private/file/%2e%2e',
+    '/api/files/azure-private/file/a%2Fb',
+    '/api/files/azure-private/file/id/extra',
+    '/api/files/azure-private/user/id',
+    '/api/files/azure-private/agent/id/avatar/extra',
+  ]) {
+    await expect(backend.downloadImage?.(path)).rejects.toThrow('Invalid');
+  }
+  expect(fetch).toHaveBeenCalledTimes(3);
+});
+
 it('retries a dropped start acknowledgement with one request identity per send', async () => {
   jest.useFakeTimers();
   try {

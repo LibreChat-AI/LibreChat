@@ -132,6 +132,7 @@ export type EnrollmentUserWrite = (
 export interface EnrollmentControllerDependencies
   extends Omit<TwoFactorEnrollmentDependencies, 'getUserById' | 'getTOTPSecret' | 'verifyTOTP'> {
   endpoint?: string;
+  privateAzure?: boolean;
   getAppConfig?: TwoFactorConfigReader;
   updateUser: EnrollmentUserWrite;
   /** Resolves once no cached auth document from before the enrollment can be served. */
@@ -159,8 +160,8 @@ export interface EnrollmentControllerDependencies
   ) => Promise<string>;
 }
 
-const sanitizeUser = (user: StoredTwoFactorAccount, endpoint?: string) => ({
-  ...sanitizeAzureUser(sanitizeUserForResponse(user), endpoint),
+const sanitizeUser = (user: StoredTwoFactorAccount, endpoint?: string, privateAzure = false) => ({
+  ...sanitizeAzureUser(sanitizeUserForResponse(user), endpoint, privateAzure),
   id: user._id.toString(),
 });
 
@@ -270,7 +271,7 @@ export function createEnrollmentControllers(
         return res.status(401).json({ message: 'Invalid 2FA code or backup code' });
       }
 
-      const userData = sanitizeUser(user, deps.endpoint);
+      const userData = sanitizeUser(user, deps.endpoint, deps.privateAzure);
       const authToken = await deps.setAuthTokens(user._id, res, null, req, {
         authMethod: credential.authMethod,
       });
@@ -371,7 +372,7 @@ export function createEnrollmentControllers(
         return res.status(result.status).json({ message: result.message });
       }
 
-      const userData = sanitizeUser(result.user, deps.endpoint);
+      const userData = sanitizeUser(result.user, deps.endpoint, deps.privateAzure);
       const retired = await retireForEnrollment(
         userId,
         result.user.twoFactorEnrolledAt ? new Date(result.user.twoFactorEnrolledAt) : undefined,
@@ -506,6 +507,7 @@ export interface OptInConfirmationDependencies
     | 'clearCloudFrontCookies'
     | 'awaitAuthUserDocEviction'
     | 'endpoint'
+    | 'privateAzure'
   > {
   deleteAllUserSessions: (
     query: { userId: string },
@@ -636,7 +638,7 @@ export function createOptInTwoFactorConfirmation(deps: OptInConfirmationDependen
 
       return res
         .status(200)
-        .json({ token: authToken, user: sanitizeUser(promoted, deps.endpoint) });
+        .json({ token: authToken, user: sanitizeUser(promoted, deps.endpoint, deps.privateAzure) });
     } catch (err) {
       logger.error('[confirm2FA]', err);
       if (!withdrawAfterCommit) {

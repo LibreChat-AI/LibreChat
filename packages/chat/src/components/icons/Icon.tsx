@@ -12,6 +12,7 @@ import type { NamedExoticComponent, ReactNode, SyntheticEvent } from 'react';
 import type { IconProps } from './types';
 import MessageEndpointIcon from './MessageEndpointIcon';
 import { useMessagePartsHost } from '../../react/host';
+import { useProtectedImage } from '../../react/parts/media';
 
 type ResolvedAvatar = { type: 'image'; src: string } | { type: 'fallback' };
 
@@ -90,7 +91,10 @@ const UserAvatar: NamedExoticComponent<UserAvatarProps> = memo(
   }: UserAvatarProps): ReactNode => {
     const candidate = resolveAvatar(userId, avatar, avatarSrc);
     const candidateSrc = candidate.type === 'image' ? candidate.src : null;
-    const { src, showImage, imgRef, onLoad, onError } = useImageLoad(candidateSrc);
+    const image = useProtectedImage(candidateSrc ?? undefined);
+    const { src, showImage, imgRef, onLoad, onError } = useImageLoad(
+      image.failed ? null : image.url,
+    );
 
     const handleError = useCallback(
       (event: SyntheticEvent<HTMLImageElement>) => {
@@ -98,10 +102,10 @@ const UserAvatar: NamedExoticComponent<UserAvatarProps> = memo(
         if (src == null || (eventSrc != null && eventSrc !== src)) {
           return;
         }
-        markAvatarFailed(userId, src);
+        markAvatarFailed(userId, candidateSrc ?? src);
         onError(event);
       },
-      [userId, src, onError],
+      [userId, src, candidateSrc, onError],
     );
 
     const dimension = pxToRem(size);

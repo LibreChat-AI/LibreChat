@@ -34,6 +34,7 @@ const {
   sanitizeUserForResponse,
   sanitizeAzureAvatar,
   getAzureResponseEndpoint,
+  isPrivateAzureResponse,
 } = require('@librechat/api');
 const { Tools, Constants, FileSources } = require('librechat-data-provider');
 const { updateUserPluginAuth, deleteUserPluginAuth } = require('~/server/services/PluginService');
@@ -102,7 +103,15 @@ const getUserController = async (req, res) => {
       logger.error('Error getting new S3 URL for avatar:', error);
     }
   }
-  res.status(200).send(sanitizeAzureAvatar(userData, getAzureResponseEndpoint(process.env)));
+  res
+    .status(200)
+    .send(
+      sanitizeAzureAvatar(
+        userData,
+        getAzureResponseEndpoint(process.env),
+        isPrivateAzureResponse(process.env),
+      ),
+    );
 };
 
 const getTermsStatusController = async (req, res) => {

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Feather } from 'lucide-react';
 import { Skeleton } from '@librechat/client';
+import { useProtectedImage } from '@librechat/chat/react';
 import type t from 'librechat-data-provider';
 
 export { resolveAgentTarget } from '@librechat/chat';
@@ -36,21 +37,25 @@ const LazyAgentAvatar = ({
   imgClass: string;
   fallbackClass: string;
 }) => {
-  const [status, setStatus] = useState<'loading' | 'loaded' | 'error'>('loading');
-  if (status === 'error') {
+  const image = useProtectedImage(url);
+  const [state, setState] = useState<{ url: string; status: 'loaded' | 'error' }>();
+  const status = state?.url === url ? state.status : 'loading';
+  if (status === 'error' || image.failed) {
     return <Feather className={fallbackClass} strokeWidth={1.5} aria-hidden="true" />;
   }
 
   return (
     <>
-      <img
-        src={url}
-        alt={alt}
-        className={`${imgClass} transition-opacity duration-150 motion-reduce:transition-none ${status === 'loaded' ? 'opacity-100' : 'opacity-0'}`}
-        loading="lazy"
-        onLoad={() => setStatus('loaded')}
-        onError={() => setStatus('error')}
-      />
+      {image.url && (
+        <img
+          src={image.url}
+          alt={alt}
+          className={`${imgClass} transition-opacity duration-150 motion-reduce:transition-none ${status === 'loaded' ? 'opacity-100' : 'opacity-0'}`}
+          loading="lazy"
+          onLoad={() => setState({ url, status: 'loaded' })}
+          onError={() => setState({ url, status: 'error' })}
+        />
+      )}
       {status === 'loading' && (
         <Skeleton className="absolute inset-0 rounded-full" aria-hidden="true" />
       )}

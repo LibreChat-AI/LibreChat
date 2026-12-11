@@ -1,7 +1,9 @@
 import type { Request, Response } from 'express';
+import type { AzureResponseConfig } from '~/cdn/response';
 import { getContentFilterError } from '~/middleware/contentFilter';
 import { SpreadsheetLimitError } from './documents/workbook';
 import { SpreadsheetBusyError } from './upload/errors';
+import { sanitizeAzureFile } from '~/cdn/response';
 import { isEnabled } from '~/utils';
 
 const HEARTBEAT_INTERVAL_MS = 1000;
@@ -145,10 +147,12 @@ export function sendUploadSuccess<T extends object>(
   sseStream: UploadSseStream | null | undefined,
   message: string,
   result: T,
+  azure: AzureResponseConfig = {},
 ): void {
+  const payload = sanitizeAzureFile({ ...result }, azure.endpoint, azure.privateAzure);
   if (sseStream) {
-    sseStream.sendData({ message, ...result });
+    sseStream.sendData({ message, ...payload });
     return;
   }
-  res.status(200).json({ message, ...result });
+  res.status(200).json({ message, ...payload });
 }

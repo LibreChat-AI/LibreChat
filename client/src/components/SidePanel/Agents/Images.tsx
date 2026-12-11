@@ -1,6 +1,7 @@
 import { useRef, useState, useEffect, type ReactElement } from 'react';
 import * as Ariakit from '@ariakit/react';
 import { DropdownPopup, Skeleton } from '@librechat/client';
+import { useProtectedImage } from '@librechat/chat/react';
 import type { MenuItemProps } from '~/common/menus';
 import { useLocalize } from '~/hooks';
 
@@ -27,26 +28,29 @@ export function NoImage() {
 }
 
 export const AgentAvatarRender = ({ url }: { url?: string }) => {
+  const image = useProtectedImage(url);
   const [isLoaded, setIsLoaded] = useState(false);
   useEffect(() => {
     setIsLoaded(false);
-  }, [url]);
+  }, [url, image.url]);
 
-  if (!url) {
+  if (!url || image.failed) {
     return <div className="h-full w-full rounded-full" aria-hidden="true" />;
   }
 
   return (
     <div className="relative h-full w-full overflow-hidden rounded-full">
-      <img
-        src={url}
-        className={`bg-avatar-placeholder h-full w-full rounded-full object-cover transition-opacity duration-200 ease-in-out ${isLoaded ? 'opacity-100' : 'opacity-0'}`}
-        alt="Agent avatar"
-        loading="lazy"
-        key={url}
-        onLoad={() => setIsLoaded(true)}
-        onError={() => setIsLoaded(false)}
-      />
+      {image.url && (
+        <img
+          src={image.url}
+          className={`bg-avatar-placeholder h-full w-full rounded-full object-cover transition-opacity duration-200 ease-in-out ${isLoaded ? 'opacity-100' : 'opacity-0'}`}
+          alt="Agent avatar"
+          loading="lazy"
+          key={url}
+          onLoad={() => setIsLoaded(true)}
+          onError={() => setIsLoaded(false)}
+        />
+      )}
       {!isLoaded && <Skeleton className="absolute inset-0 rounded-full" aria-hidden="true" />}
     </div>
   );

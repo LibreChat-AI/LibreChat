@@ -57,6 +57,7 @@ type AuthResponseSource = TwoFactorAccount & { __v?: number; federatedTokens?: O
 interface LocalRefreshDependencies {
   getAppConfig?: TwoFactorConfigReader;
   endpoint?: string;
+  privateAzure?: boolean;
   userProjection: string;
   getUserById: (userId: string, projection: string) => Promise<RefreshUser | null>;
   findSession: (
@@ -94,6 +95,7 @@ interface LocalRefreshDependencies {
 export function sanitizeUserForAuthResponse<T extends object>(
   user: T | null | undefined,
   endpoint?: string,
+  privateAzure = false,
 ): Partial<AuthResponseSource> {
   const hydrated = user as (T & { toObject?: () => AuthResponseSource }) | null | undefined;
   const source = (typeof hydrated?.toObject === 'function' ? hydrated.toObject() : hydrated) ?? {};
@@ -109,7 +111,7 @@ export function sanitizeUserForAuthResponse<T extends object>(
     federatedTokens: _federatedTokens,
     ...safeUser
   } = source as AuthResponseSource;
-  return sanitizeAzureUser(safeUser, endpoint);
+  return sanitizeAzureUser(safeUser, endpoint, privateAzure);
 }
 
 /** Handles only the local refresh branch after OpenID ownership has been resolved. */
@@ -224,9 +226,10 @@ export function createLocalRefreshHandler(deps: LocalRefreshDependencies) {
 
       if (process.env.NODE_ENV === 'CI') {
         const token = await deps.setAuthTokens(userId, res, null, req);
-        return res
-          .status(200)
-          .send({ token, user: sanitizeUserForAuthResponse(user, deps.endpoint) });
+        return res.status(200).send({
+          token,
+          user: sanitizeUserForAuthResponse(user, deps.endpoint, deps.privateAzure),
+        });
       }
 
       const session = await findSession(userId, refreshToken);
@@ -282,9 +285,10 @@ export function createLocalRefreshHandler(deps: LocalRefreshDependencies) {
           if (retired) {
             return withdrawSession(res, user, userId);
           }
-          return res
-            .status(200)
-            .send({ token, user: sanitizeUserForAuthResponse(user, deps.endpoint) });
+          return res.status(200).send({
+            token,
+            user: sanitizeUserForAuthResponse(user, deps.endpoint, deps.privateAzure),
+          });
         }
       }
       clearSessionHintCookie(res);

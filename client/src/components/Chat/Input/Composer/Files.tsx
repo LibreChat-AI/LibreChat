@@ -1,6 +1,7 @@
 import { memo, useRef, useMemo, useState, useEffect } from 'react';
 import { Eye, Search } from 'lucide-react';
 import { getPreviewKind } from '@librechat/chat';
+import { useProtectedImage } from '@librechat/chat/react';
 import { apiBaseUrl } from 'librechat-data-provider';
 import { Button, IconButton, Spinner, useToastContext } from '@librechat/client';
 import { FilePreview, getFileType, DialogImage } from '@librechat/chat/components';
@@ -58,15 +59,18 @@ function formatDate(file: TFile): string {
 /** The image itself for images, so the card is recognisable at a glance; the
  *  file-type tile otherwise, or when the image cannot be loaded. */
 function Thumbnail({ file }: { file: TFile }) {
+  const image = useProtectedImage(
+    file.filepath ? toAbsoluteFilePath(file.filepath, apiBaseUrl()) : undefined,
+  );
   const [failed, setFailed] = useState(false);
-  if (isImage(file) && !failed && file.filepath) {
+  if (isImage(file) && !failed && !image.failed && image.url) {
     return (
       <span
         aria-hidden="true"
         className="bg-surface-tertiary size-10 shrink-0 overflow-hidden rounded-xl"
       >
         <img
-          src={toAbsoluteFilePath(file.filepath, apiBaseUrl())}
+          src={image.url}
           alt=""
           loading="lazy"
           onError={() => setFailed(true)}
