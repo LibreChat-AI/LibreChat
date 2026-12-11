@@ -160,6 +160,20 @@ describe('agent key run records', () => {
     expect(run.reason).toBeUndefined();
   });
 
+  it('drops an earlier failure reason when a retried event delivery, with no start, succeeds', async () => {
+    const event = identity('evt_retry', { entry: 'events' });
+    await methods.endAgentKeyRun(
+      event,
+      { state: 'failed', reason: 'run_failed', endedAt: new Date() },
+      later(),
+    );
+    await methods.endAgentKeyRun(event, { state: 'succeeded', endedAt: new Date() }, later());
+
+    const [run] = await models.AgentKeyRun.find({ runId: 'evt_retry' }).lean();
+    expect(run.state).toBe('succeeded');
+    expect(run.reason).toBeUndefined();
+  });
+
   it('creates the record at the end when no start was written', async () => {
     await methods.endAgentKeyRun(
       identity('evt_1', { entry: 'events' }),

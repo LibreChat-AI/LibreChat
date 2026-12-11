@@ -91,6 +91,8 @@ export function createAgentKeyRunMethods(mongoose: typeof import('mongoose')): A
           expiresAt,
           ...(end.reason ? { reason: end.reason } : {}),
         },
+        // A retried attempt that ends without a reason must not keep an earlier attempt's.
+        ...(end.reason ? {} : { $unset: { reason: 1 } }),
         $inc: {
           inputTokens: Math.max(0, end.inputTokens ?? 0),
           outputTokens: Math.max(0, end.outputTokens ?? 0),

@@ -10,6 +10,7 @@ import type { TAgentsEndpoint } from 'librechat-data-provider';
 import type { NextFunction } from 'express';
 import type { Settle, SettleStatus, SubjectAdapter } from './authority/subject';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
+import type { JobSource } from './events/subject';
 import {
   getSourceKey,
   restoreExecutionContext,
@@ -136,6 +137,8 @@ export interface KeyRunRecord {
 export interface KeyRunRecorderDeps {
   startAgentKeyRun: (run: AgentKeyRunIdentity, expiresAt: Date) => Promise<void>;
   endAgentKeyRun: (run: AgentKeyRunIdentity, end: AgentKeyRunEnd, expiresAt: Date) => Promise<void>;
+  /** Where a resumed turn that reports no outcome left its generation. */
+  jobs?: JobSource;
 }
 
 export interface KeyRunRecorder {
@@ -145,7 +148,7 @@ export interface KeyRunRecorder {
     run: { runId: string; agentId?: string; entry: AgentKeyRunEntry; background: boolean },
   ): KeyRunRecord | undefined;
   /** Records how a turn of a key's event run ended, for the first-turn and resume settlers. */
-  readonly subject: Pick<SubjectAdapter, 'claims' | 'settle'>;
+  readonly subject: Pick<SubjectAdapter, 'claims' | 'settle' | 'close'>;
 }
 
 function reasonOf(error: unknown): string {
@@ -177,6 +180,13 @@ const SETTLED: Record<SettleStatus, Pick<AgentKeyRunEnd, 'state' | 'reason'> | u
   skipped_balance: { state: 'failed', reason: 'insufficient_quota' },
 };
 
+/** How a resumed turn that reported no outcome left its generation: paused, failed or stopped. */
+const LEFT: Readonly<Record<string, SettleStatus>> = {
+  requires_action: 'requires_action',
+  error: 'error',
+  aborted: 'interrupted',
+};
+
 function expiresAt(run: KeyRun): Date {
   const days =
     run.request.config?.endpoints?.[EModelEndpoint.agents]?.remoteApi?.runRecords?.retentionDays ??
@@ -201,6 +211,31 @@ export function createKeyRunRecorder(deps: KeyRunRecorderDeps): KeyRunRecorder {
       logger.error('[agents] could not record how a key run ended', getSafeErrorMetadata(error));
     }
   };
+
+  async function settle({ request, executionContext, status, error }: Settle): Promise<boolean> {
+    const run = request ? runs.get(request) : undefined;
+    const source = executionContext?.source;
+    const ended = SETTLED[status];
+    if (!run || source?.type !== 'trigger' || !source.delivery || !ended) return true;
+    const reason =
+      ended.reason ?? (ended.state === 'failed' ? reasonOf({ code: error }) : undefined);
+    await end(
+      run,
+      {
+        // The trigger queue's key for the delivery, which a retry and a resume keep. Two
+        // deliveries of one event, to two agents or from two keys, have their own.
+        runId: source.delivery.key ?? source.delivery.event.id,
+        keyId: run.keyId,
+        user: run.user,
+        ...(executionContext?.agentId ? { agentId: executionContext.agentId } : {}),
+        entry: 'events',
+        background: false,
+        startedAt: run.startedAt,
+      },
+      { state: ended.state, ...(reason ? { reason } : {}), endedAt: new Date() },
+    );
+    return true;
+  }
 
   return {
     open(req, { runId, agentId, entry, background }) {
@@ -234,29 +269,24 @@ export function createKeyRunRecorder(deps: KeyRunRecorderDeps): KeyRunRecorder {
       },
       // Always true: the chat route stops a paused turn when a subject could not record it,
       // and a run's record is not a reason to stop the run.
-      async settle({ request, executionContext, status, error }: Settle) {
-        const run = request ? runs.get(request) : undefined;
-        const source = executionContext?.source;
-        const ended = SETTLED[status];
-        if (!run || source?.type !== 'trigger' || !source.delivery || !ended) return true;
-        const reason =
-          ended.reason ?? (ended.state === 'failed' ? reasonOf({ code: error }) : undefined);
-        await end(
-          run,
-          {
-            // The trigger queue's key for the delivery, which a retry and a resume keep. Two
-            // deliveries of one event, to two agents or from two keys, have their own.
-            runId: source.delivery.key ?? source.delivery.event.id,
-            keyId: run.keyId,
-            user: run.user,
-            ...(executionContext?.agentId ? { agentId: executionContext.agentId } : {}),
-            entry: 'events',
-            background: false,
-            startedAt: run.startedAt,
-          },
-          { state: ended.state, ...(reason ? { reason } : {}), endedAt: new Date() },
-        );
-        return true;
+      settle,
+      async close(run) {
+        const { request, conversationId, jobCreatedAt } = run;
+        if (!request || !runs.get(request) || !conversationId || jobCreatedAt == null) return true;
+        try {
+          const job = await deps.jobs?.getJobStore()?.getJob(conversationId);
+          // Gone, or another generation's: nothing here knows how it went. Still running, it
+          // was handed on; complete, its turn said how it ended.
+          const status =
+            job != null && job.createdAt === jobCreatedAt ? LEFT[job.status] : undefined;
+          return status == null ? true : await settle({ ...run, status });
+        } catch (error) {
+          logger.error(
+            '[agents] could not read how a resumed key run ended',
+            getSafeErrorMetadata(error),
+          );
+          return true;
+        }
       },
     },
   };

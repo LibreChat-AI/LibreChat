@@ -457,6 +457,62 @@ describe('API key event run records', () => {
     expect(txs.map((tx) => tx.keyId)).toEqual(['key-evt', 'key-evt', 'key-evt']);
   });
 
+  it.each([
+    ['pauses again', 'requires_action', { state: 'paused' }],
+    ['fails', 'error', { state: 'failed', reason: 'run_failed' }],
+    ['is stopped', 'aborted', { state: 'cancelled' }],
+  ])(
+    'records a resumed event run that %s, read from its generation, with that turn’s spend',
+    async (_case, left, expected) => {
+      const first = delivery({ type: 'remote_api_key', id: 'key-evt' });
+      await within(first, async () => {
+        await methods.bulkInsertTransactions([spend(-9, 'prompt')]);
+        await settle(first, { status: 'requires_action' });
+      });
+      const job = {
+        streamId: 'conversation-1',
+        emitter: new EventEmitter(),
+        status: 'requires_action',
+        createdAt: 20,
+        abortController: new AbortController(),
+        metadata: {
+          userId: owner,
+          agent_id: 'agent-1',
+          trigger: {
+            subject: { kind: 'key', id: 'key-evt' },
+            delivery: {
+              key: 'trigger_abc',
+              event: { id: 'evt_1', type: 'review.submitted', occurredAt: 1_000 },
+            },
+          },
+        },
+        readyPromise: Promise.resolve(),
+        resolveReady: () => undefined,
+      } satisfies GenerationJob;
+      // The resumed turn reports no outcome; its generation, as the store now holds it, does.
+      const stored = { status: left, createdAt: 20 };
+      const resumed = createKeyRunRecorder({
+        ...methods,
+        jobs: { getJobStore: () => ({ getJob: async () => stored }) },
+      });
+      const jobs = { getJob: jest.fn(async () => job) };
+      const resume = { user: { id: owner }, config, body: { conversationId: 'conversation-1' } };
+      await new Promise<void>((resolve, reject) => {
+        void createKeyRunResume(jobs)(resume, undefined, () => {
+          (async () => {
+            await methods.bulkInsertTransactions([spend(-4, 'prompt')]);
+            await createResumeSettler([resumed.subject])(resume, job, {
+              conversationId: 'conversation-1',
+            });
+          })().then(resolve, reject);
+        });
+      });
+
+      const [run] = await models.AgentKeyRun.find({ runId: 'trigger_abc' }).lean();
+      expect(run).toMatchObject({ ...expected, inputTokens: 13 });
+    },
+  );
+
   it('leaves a resume of a run no key started without a key', async () => {
     const jobs = {
       getJob: jest.fn(async () => undefined),
