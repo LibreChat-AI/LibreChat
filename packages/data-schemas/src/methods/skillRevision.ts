@@ -687,11 +687,13 @@ export function createSkillRevisionMethods(
 
   async function scrubSkillRevisionUser(userId: string): Promise<number> {
     if (!isValidObjectIdString(userId)) return 0;
-    const result = await model().updateMany(
-      { userId: new ObjectId(userId) },
-      { $unset: { userId: '' } },
-    );
-    return result.modifiedCount;
+    const id = new ObjectId(userId);
+    /** An approval in flight names its approver too, which a recovered commit would credit. */
+    const [own, approving] = await Promise.all([
+      model().updateMany({ userId: id }, { $unset: { userId: '' } }),
+      model().updateMany({ approvedBy: id }, { $unset: { approvedBy: '' } }),
+    ]);
+    return own.modifiedCount + approving.modifiedCount;
   }
 
   return {
