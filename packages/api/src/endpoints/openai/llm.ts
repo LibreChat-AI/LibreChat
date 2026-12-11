@@ -1438,13 +1438,16 @@ export function getOpenAILLMConfig({
     delete modelKwargs.prompt_cache_retention;
   }
   /**
-   * The last word on every lever, after the generic drop cascade has run.
+   * Apply alias-aware drops after the generic cascade. On xAI, only the key is managed.
    */
   const finalizePromptCachePolicy = () => {
-    if (!firstPartyEndpoint) {
+    if (!promptCacheKeyHost) {
       return;
     }
     for (const lever of PROMPT_CACHE_LEVERS) {
+      if (!firstPartyEndpoint && lever !== PROMPT_CACHE_KEY_LEVER) {
+        continue;
+      }
       if (!isPromptCacheLeverDropped(lever, dropParams)) {
         continue;
       }
