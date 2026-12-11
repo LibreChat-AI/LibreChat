@@ -267,8 +267,9 @@ export class DiscordGatewayApp {
                 refreshAt = performance.now() + refreshMs;
               });
             }
+            if (inApi && refresh) await refresh;
             if (inApi) {
-              await delay(refreshMs, undefined, { signal });
+              await delay(Math.max(0, refreshAt - performance.now()), undefined, { signal });
               continue;
             }
             const result = await request(base + '/work', {
