@@ -40,6 +40,7 @@ try {
     'vite.config.mjs',
     'types.cts',
     'public.tsx',
+    'query.tsx',
   ]) {
     await cp(join(source, name), join(root, name));
   }

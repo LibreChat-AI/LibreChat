@@ -1065,7 +1065,11 @@ test.describe('gallery', () => {
       .getByRole('button', { name: /Ran run_select_query/ })
       .first()
       .click();
-    await expect(page.getByRole('button', { name: 'Parameters' })).toBeVisible();
+    /* The host's own body inside the stock card: its Query tab first, then its Results. */
+    await expect(page.getByRole('tab', { name: 'Query' })).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByText(/^SELECT region/)).toBeVisible();
+    await page.getByRole('tab', { name: 'Results (4)' }).click();
+    await expect(page.getByRole('tabpanel').getByRole('row')).toHaveCount(5);
   }
 
   /** What the page and the chat each paint, read from the browser. */
@@ -1075,6 +1079,7 @@ test.describe('gallery', () => {
       const panel = document.querySelector('[data-chat-panel]')!.parentElement!;
       const bubble = document.querySelector('.user-turn [data-testid="message-body"]')!;
       const prompt = bubble.querySelector('p')!;
+      const tab = document.querySelector('[role="tab"][aria-selected="true"]')!;
       return {
         host: { font: host.fontFamily, color: host.color },
         canvas: getComputedStyle(panel).backgroundColor,
@@ -1082,6 +1087,7 @@ test.describe('gallery', () => {
         radius: getComputedStyle(bubble).borderTopLeftRadius,
         text: getComputedStyle(prompt).color,
         font: getComputedStyle(prompt).fontFamily,
+        tab: getComputedStyle(tab).color,
         html: document.documentElement.getAttribute('style'),
       };
     });
@@ -1127,7 +1133,8 @@ test.describe('gallery', () => {
     expect(fernleaf.canvas).toBe('rgb(241, 247, 242)');
     expect(fernleaf.bubble).toBe('rgb(208, 233, 214)');
     expect(fernleaf.font).toContain('Trebuchet MS');
-    for (const key of ['canvas', 'bubble', 'radius', 'text', 'font'] as const) {
+    /* The host's tab body reads the same theme variables, so it follows the theme too. */
+    for (const key of ['canvas', 'bubble', 'radius', 'text', 'font', 'tab'] as const) {
       expect(fernleaf[key]).not.toBe(stock[key]);
     }
   });
