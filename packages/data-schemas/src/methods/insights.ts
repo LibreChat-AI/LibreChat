@@ -155,6 +155,11 @@ const isReply = {
     { $ne: ['$playgroundOrigin', true] },
   ],
 };
+const replyMatch = {
+  isCreatedByUser: false,
+  'metadata.responseInputRole': null,
+  playgroundOrigin: { $ne: true },
+};
 const finishReason = { $ifNull: ['$finish_reason', null] };
 const responseRating = { $cond: [isReply, '$feedback.rating', null] };
 const responseOutcome = {
@@ -175,7 +180,7 @@ const responseOutcome = {
             {
               $or: [
                 { $eq: ['$unfinished', true] },
-                { $in: [finishReason, ['cancelled', 'incomplete']] },
+                { $in: [finishReason, ['cancelled', 'incomplete', 'length']] },
               ],
             },
             'interrupted',
@@ -931,7 +936,7 @@ export function createInsightsMethods(
         },
       ]),
       Message.aggregate<ResponseModel>([
-        ...messages({ createdAt: current, isCreatedByUser: { $ne: true } }),
+        ...messages({ createdAt: current, ...replyMatch }),
         {
           $group: {
             _id: '$model',
@@ -977,7 +982,7 @@ export function createInsightsMethods(
       Message.aggregate<CommentRow>([
         ...messages({
           createdAt: current,
-          isCreatedByUser: false,
+          ...replyMatch,
           'feedback.text': { $regex: /\S/ },
         }),
         { $sort: { createdAt: -1, _id: -1 } },

@@ -690,6 +690,14 @@ describe('Insights methods', () => {
         createdAt: minutesAgo(1),
         feedback: { rating: 'thumbsUp', text: 'On a prompt' },
       },
+      {
+        ...reply('input', 'chat', 1, { rating: 'thumbsUp', text: 'On a caller input' }),
+        metadata: { responseInputRole: 'assistant' },
+      },
+      {
+        ...reply('handwritten', 'chat', 1, { rating: 'thumbsUp', text: 'On a written reply' }),
+        playgroundOrigin: true,
+      },
     ]);
 
     const { comments } = await createScopedInsightsMethods().getInsights({ details: false });
@@ -772,6 +780,7 @@ describe('Insights methods', () => {
       reply('failed', 'failed'),
       reply('cancelled', 'cancelled'),
       reply('stopped', 'incomplete'),
+      reply('truncated', 'length'),
     ]);
 
     const { summary, models } = await createScopedInsightsMethods().getInsights({
@@ -780,14 +789,15 @@ describe('Insights methods', () => {
 
     expect(summary).toEqual(
       expect.objectContaining({
-        totalResponses: 4,
+        totalResponses: 5,
         completedResponses: 1,
         failedResponses: 1,
-        interruptedResponses: 2,
-        feedback: feedbackCounts(4),
+        interruptedResponses: 3,
+        feedback: feedbackCounts(5),
       }),
     );
-    expect(models.map(({ replies }) => replies?.responses)).toEqual([4]);
+    expect(models.map(({ messages }) => messages)).toEqual([5]);
+    expect(models.map(({ replies }) => replies?.responses)).toEqual([5]);
   });
 
   it.each([
