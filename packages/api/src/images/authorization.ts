@@ -87,7 +87,8 @@ export interface ImageAuthorizationOptions {
 }
 
 type ImageRequest = Request & {
-  user?: { id: string; tenantId?: string };
+  user?: { id?: string; tenantId?: string };
+  authStrategy?: string;
   session?: Request['session'] & {
     openidTokens?: { refreshToken?: string };
   };
@@ -458,11 +459,13 @@ export function createImageAuthorizationMiddleware(
 
       // The bearer middleware has already verified this identity. Recheck the
       // fresh viewer record below, just as for a cookie-authenticated request.
-      const bearer = req.user;
-      const authPromise: Promise<ImageAuthResult> = bearer
+      const bearer =
+        req.authStrategy === 'jwt' || req.authStrategy === 'openidJwt' ? req.user : undefined;
+      const bearerId = bearer?.id;
+      const authPromise: Promise<ImageAuthResult> = bearerId
         ? Promise.resolve({
             status: 'authenticated',
-            userId: bearer.id,
+            userId: bearerId,
             ...getAuthorizingCredential(req),
           })
         : authenticateRequest(req, deps);
@@ -490,7 +493,7 @@ export function createImageAuthorizationMiddleware(
         viewer = userId === imagePath.ownerId ? owner : await readUser(userId);
         if (
           !viewer ||
-          (bearer && bearer.tenantId !== viewer.tenantId) ||
+          (bearerId && bearer?.tenantId !== viewer.tenantId) ||
           isTokenRetired(auth, viewer) ||
           isTwoFactorEnrollmentRequired(viewer)
         ) {

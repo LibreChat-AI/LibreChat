@@ -735,9 +735,18 @@ describe('createImageAuthorizationMiddleware', () => {
         app = express();
         app.use(
           `${basePath}/images`,
+          (req, _res, next) => {
+            if (req.headers.cookie === 'session=fixture') {
+              Object.assign(req, { user: { id: VIEWER_ID, tenantId: 'tenant-a' } });
+            }
+            next();
+          },
           authenticateImageBearer((req, _res, next) => {
             if (req.headers.authorization === 'Bearer verified-owner') {
-              Object.assign(req, { user: { id: VIEWER_ID, tenantId: 'tenant-a' } });
+              Object.assign(req, {
+                user: { id: VIEWER_ID, tenantId: 'tenant-a' },
+                authStrategy: 'jwt',
+              });
             }
             next();
           }),
@@ -749,6 +758,11 @@ describe('createImageAuthorizationMiddleware', () => {
         expect(response.body).toEqual(ownerBytes);
         expect(response.headers['cache-control']).toBe('private, no-store');
         await request(app).get(path).set('Authorization', 'Bearer invalid').expect(401);
+        await request(app)
+          .get(path)
+          .set('Cookie', 'session=fixture')
+          .set('Authorization', 'Bearer invalid')
+          .expect(401);
         await request(app)
           .get(`${basePath}/images/${VICTIM_ID}/secret.png`)
           .set('Authorization', 'Bearer verified-owner')
