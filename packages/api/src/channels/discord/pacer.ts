@@ -207,8 +207,6 @@ export function createDiscordPacer(deps: {
       let snapshot: DiscordPaceState;
       let observedAt = 0;
       let alias: string;
-      let hintSnapshot: DiscordPaceState | null;
-      let mappingSnapshot: DiscordPaceState | null;
       let contention = 15;
       for (;;) {
         signal.throwIfAborted();
@@ -287,8 +285,6 @@ export function createDiscordPacer(deps: {
         if (await deps.mongo.write(lease, guard?.version, next, retention)) {
           before = guard;
           snapshot = next;
-          mappingSnapshot = known ?? null;
-          hintSnapshot = common ?? null;
           break;
         }
       }
@@ -399,23 +395,6 @@ export function createDiscordPacer(deps: {
             1000
           : 0;
         const pause = Math.max(routePause, retry);
-        // Confirming the same bucket also fences an older response that arrives after its lease.
-        const confirm = (key: string, bucket: string, snapshot: DiscordPaceState | null) =>
-          change(
-            rates,
-            key,
-            (row) => ((row.observedAt ?? 0) > observedAt ? null : { ...row, bucket, observedAt }),
-            Math.max(retention, pause + 1000),
-            snapshot,
-          );
-        if (learned) {
-          await Promise.all([
-            confirm(mapping, learned, mappingSnapshot),
-            confirm(hint, learned, hintSnapshot),
-          ]);
-        } else if (pause && alias !== scope.alias) {
-          await confirm(mapping, alias, mappingSnapshot);
-        }
         if (pause) {
           const floors = new Map<string, number>();
           const record = (key: string, ms: number) => {
@@ -437,6 +416,16 @@ export function createDiscordPacer(deps: {
               ),
             ),
           );
+        }
+        // Publish the cooldown before either mapping write can fail. Every confirmation fences late headers.
+        const ttl = Math.max(retention, pause + 1000);
+        if (learned) {
+          await Promise.all([
+            rates.observeBucket(mapping, learned, observedAt, ttl),
+            rates.observeBucket(hint, learned, observedAt, ttl),
+          ]);
+        } else if (pause && alias !== scope.alias) {
+          await rates.observeBucket(mapping, alias, observedAt, ttl);
         }
         let reported = false;
         if (health && applicationId) {
