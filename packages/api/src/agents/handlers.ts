@@ -7370,6 +7370,13 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                 }
 
                 if (
+                  /** Only the root run detaches. A subagent's batch (the SDK sets
+                   *  `executionContext` on child batches only) inherits the agent's
+                   *  background set, but no message row holds its tool calls as parts,
+                   *  and inside a background task its run id is the synthetic
+                   *  `<parent>:subagent-task:<id>`: the result could never anchor and
+                   *  the child never polls. The call runs in the foreground instead. */
+                  executionContext == null &&
                   // A run under a grant goes to the background only where its completion
                   // turn can resolve that grant again: a schedule's can.
                   !(

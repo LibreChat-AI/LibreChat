@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { logger } from '@librechat/data-schemas';
 import { tool as structuredTool } from '@librechat/agents/langchain/tools';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
+import type { SubagentExecutionContext } from '@librechat/agents';
 import type { FiltersConfig } from 'librechat-data-provider';
 import type { BackgroundToolWakeupAdmission } from './backgroundCompletion';
 import type { ToolExecuteOptions } from './handlers';
@@ -32,11 +33,31 @@ interface BatchInput {
   agentId: string;
   configurable: Record<string, unknown>;
   metadata: Record<string, unknown>;
+  executionContext?: SubagentExecutionContext;
   resolve: (results: Array<{ content: string }>) => void;
   reject: (error: Error) => void;
 }
 
 const flushMicrotasks = () => new Promise((resolve) => setImmediate(resolve));
+
+/** What the SDK attaches to a tool batch from a background subagent task's child graph. */
+const SUBAGENT_TASK_RUN_ID = 'msg-dispatch:subagent-task:task-1';
+const subagentExecution: SubagentExecutionContext = {
+  rootRunId: 'msg-dispatch',
+  hookSessionId: SUBAGENT_TASK_RUN_ID,
+  depth: 1,
+  ancestry: [
+    {
+      subagentRunId: 'child-run-1',
+      subagentType: 'self',
+      subagentKind: 'agent',
+      subagentAgentId: 'agent_1',
+      parentRunId: 'msg-dispatch',
+      parentAgentId: 'agent_1',
+      parentToolCallId: 'call_subagent',
+    },
+  ],
+};
 
 const MODEL_BOUND_FILE_CONTENT_BLOCK = JSON.stringify({
   error: 'content_filter_block',
@@ -1927,6 +1948,36 @@ describe('createToolExecuteHandler — background tool calls', () => {
     expect(results[0].content).toContain('RESULT for now');
   });
 
+  it('runs a subagent background request in the foreground without registering a task', async () => {
+    const state = { calls: 0 } as { calls: number; lastInput?: Record<string, unknown> };
+    const handler = createToolExecuteHandler({
+      loadTools: async () => ({ loadedTools: [makeSearchTool(state)] }),
+    });
+    const configurable = buildConfig();
+    const metadata = { thread_id: 'exec_convo_child', run_id: SUBAGENT_TASK_RUN_ID };
+
+    const results = await runBatch(handler, {
+      toolCalls: [
+        { id: 'call_child', name: 'search_mcp_docs', args: { q: 'y', run_in_background: true } },
+      ],
+      agentId: 'agent_1',
+      configurable,
+      metadata,
+      executionContext: subagentExecution,
+    });
+
+    expect(state.calls).toBe(1);
+    expect(state.lastInput).toEqual({ q: 'y' });
+    expect(results[0].content).toContain('RESULT for y');
+    const [list] = await runBatch(handler, {
+      toolCalls: [{ id: 'call_list', name: CHECK_BACKGROUND_TASK_NAME, args: {} }],
+      agentId: 'agent_1',
+      configurable,
+      metadata: { thread_id: 'exec_convo_child', run_id: 'msg-dispatch' },
+    });
+    expect(list.content).not.toContain('call_child');
+  });
+
   it('enforces the per-tool opt-in: a tool not in backgroundToolNames runs foreground even with the flag', async () => {
     const state = { calls: 0 } as { calls: number; lastInput?: Record<string, unknown> };
     const searchTool = makeSearchTool(state);
@@ -2532,6 +2583,31 @@ describe('createToolExecuteHandler — backgrounded code execution', () => {
         attachments: [{ file_id: 'f1', toolCallId: 'call_code' }],
       }),
     );
+  });
+
+  it('runs a subagent background code call in the foreground instead of an unanchorable harvest', async () => {
+    const state: CodeToolState = { calls: 0 };
+    const persistBackgroundCodeResult = jest.fn(async () => ({ attachments: [] }));
+    const handler = createToolExecuteHandler({
+      loadTools: async () => ({ loadedTools: [makeCodeTool(state)] }),
+      persistBackgroundCodeResult,
+    });
+    const configurable = buildConfig(['execute_code']);
+
+    const [result] = await runBatch(handler, {
+      toolCalls: [codeCall({ id: 'call_child_code' })],
+      agentId: 'a',
+      configurable,
+      metadata: { thread_id: 'exec_convo_child_code', run_id: SUBAGENT_TASK_RUN_ID },
+      executionContext: subagentExecution,
+    });
+    await flushMicrotasks();
+
+    expect(state.calls).toBe(1);
+    expect(state.lastInput).toEqual({ lang: 'py', code: 'print(1)' });
+    expect(result.content).toContain('hello');
+    expect(result.content).not.toContain('background_task_id');
+    expect(persistBackgroundCodeResult).not.toHaveBeenCalled();
   });
 
   it('blocks a pre-policy code artifact before poll claim, emission, or re-persistence', async () => {
