@@ -85,6 +85,8 @@ export function sanitizeAzureMessages<
     const parts = Array.isArray(message.content) ? message.content : undefined;
     const embedded = parts?.some(
       (part) =>
+        part != null &&
+        typeof part === 'object' &&
         'files' in part &&
         Array.isArray(part.files) &&
         part.files.some((file) => typeof file?.filepath === 'string'),
@@ -105,7 +107,13 @@ export function sanitizeAzureMessages<
       }),
       ...(parts && {
         content: parts.map((part) => {
-          if (!('files' in part) || !Array.isArray(part.files)) return part;
+          if (
+            part == null ||
+            typeof part !== 'object' ||
+            !('files' in part) ||
+            !Array.isArray(part.files)
+          )
+            return part;
           return {
             ...part,
             files: part.files.map((file) => {

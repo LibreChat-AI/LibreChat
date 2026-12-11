@@ -228,8 +228,13 @@ router.get('/', async (req, res) => {
       };
     } else if (search) {
       const limit = await pageSizeRead;
-      return await sendMessageSearch(req, res, search, limit, () =>
-        searchCurrentMessages(db, { user, search, cursor, limit }),
+      return await sendMessageSearch(
+        req,
+        res,
+        search,
+        limit,
+        () => searchCurrentMessages(db, { user, search, cursor, limit }),
+        getAzureResponseEndpoint(process.env),
       );
     } else {
       response = { messages: [], nextCursor: null };

@@ -50,6 +50,11 @@ test('cleans only Azure-sourced files, agents and message attachments', () => {
       base,
     )[0].content?.[0],
   ).toMatchObject({ files: [{ filepath: `${base}/images/owner/avatar.png` }] });
+  expect(sanitizeAzureMessages([{ content: [null, 'text', 0] }] as never)[0].content).toEqual([
+    null,
+    'text',
+    0,
+  ]);
   expect(sanitizeAzureMessages([{ files: [file] }])[0].files?.[0].filepath).toBe(
     `${base}/images/owner/avatar.png`,
   );

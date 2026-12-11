@@ -17,7 +17,7 @@ import {
   readTwoFactorConfig,
 } from './twoFactor';
 import { clearSessionHintCookie, setLocalSessionCookies } from '~/oauth/csrf';
-import { getAzureResponseEndpoint, sanitizeAzureUser } from '~/cdn/response';
+import { sanitizeAzureUser } from '~/cdn/response';
 import { math } from '~/utils/math';
 
 const EXPIRED_REFRESH_MESSAGE = 'Refresh token expired or not found for this user';
@@ -56,6 +56,7 @@ type AuthResponseSource = TwoFactorAccount & { __v?: number; federatedTokens?: O
 
 interface LocalRefreshDependencies {
   getAppConfig?: TwoFactorConfigReader;
+  endpoint?: string;
   userProjection: string;
   getUserById: (userId: string, projection: string) => Promise<RefreshUser | null>;
   findSession: (
@@ -92,7 +93,8 @@ interface LocalRefreshDependencies {
  */
 export function sanitizeUserForAuthResponse<T extends object>(
   user: T | null | undefined,
-): Partial<T> {
+  endpoint?: string,
+) {
   const hydrated = user as (T & { toObject?: () => AuthResponseSource }) | null | undefined;
   const source = (typeof hydrated?.toObject === 'function' ? hydrated.toObject() : hydrated) ?? {};
   const {
@@ -107,7 +109,7 @@ export function sanitizeUserForAuthResponse<T extends object>(
     federatedTokens: _federatedTokens,
     ...safeUser
   } = source as AuthResponseSource;
-  return sanitizeAzureUser(safeUser, getAzureResponseEndpoint(process.env)) as Partial<T>;
+  return sanitizeAzureUser(safeUser, endpoint);
 }
 
 /** Handles only the local refresh branch after OpenID ownership has been resolved. */
@@ -222,7 +224,9 @@ export function createLocalRefreshHandler(deps: LocalRefreshDependencies) {
 
       if (process.env.NODE_ENV === 'CI') {
         const token = await deps.setAuthTokens(userId, res, null, req);
-        return res.status(200).send({ token, user: sanitizeUserForAuthResponse(user) });
+        return res
+          .status(200)
+          .send({ token, user: sanitizeUserForAuthResponse(user, deps.endpoint) });
       }
 
       const session = await findSession(userId, refreshToken);
@@ -278,7 +282,9 @@ export function createLocalRefreshHandler(deps: LocalRefreshDependencies) {
           if (retired) {
             return withdrawSession(res, user, userId);
           }
-          return res.status(200).send({ token, user: sanitizeUserForAuthResponse(user) });
+          return res
+            .status(200)
+            .send({ token, user: sanitizeUserForAuthResponse(user, deps.endpoint) });
         }
       }
       clearSessionHintCookie(res);

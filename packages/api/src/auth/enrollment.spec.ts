@@ -706,6 +706,7 @@ describe('createEnrollmentControllers authMethod', () => {
       'local',
     );
     const deps = makeDeps({
+      endpoint: 'https://account.blob.core.windows.net/files/',
       getUserById: jest.fn().mockResolvedValue(user),
       getTOTPSecret: jest.fn().mockResolvedValue('plain-secret'),
       verifyTOTP: jest.fn().mockResolvedValue(true),

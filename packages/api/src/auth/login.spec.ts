@@ -150,7 +150,9 @@ describe('createLoginController authMethod', () => {
       const user = { ...makeUser(), avatar: `${url}?sv=1&sig=placeholder&manual=true` };
       const req = { user } as unknown as Parameters<ReturnType<typeof createLoginController>>[0];
       const res = mockResponse();
-      await createLoginController(makeDeps())(req, res);
+      await createLoginController(
+        makeDeps({ endpoint: `https://account.blob.core.windows.net/files/` }),
+      )(req, res);
       expect(res.send).toHaveBeenCalledWith({
         token: 'jwt-token',
         user: expect.objectContaining({ avatar: `${url}?manual=true` }),

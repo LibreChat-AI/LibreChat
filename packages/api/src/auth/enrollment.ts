@@ -31,7 +31,7 @@ import {
   verifyTwoFactorLoginChallengeToken,
   readTwoFactorConfig,
 } from './twoFactor';
-import { getAzureResponseEndpoint, sanitizeAzureUser } from '~/cdn/response';
+import { sanitizeAzureUser } from '~/cdn/response';
 import { getAuthorizingCredential } from './gates';
 import { getRefreshGraceMs } from './localRefresh';
 import { sanitizeUserForResponse } from './user';
@@ -131,6 +131,7 @@ export type EnrollmentUserWrite = (
 
 export interface EnrollmentControllerDependencies
   extends Omit<TwoFactorEnrollmentDependencies, 'getUserById' | 'getTOTPSecret' | 'verifyTOTP'> {
+  endpoint?: string;
   getAppConfig?: TwoFactorConfigReader;
   updateUser: EnrollmentUserWrite;
   /** Resolves once no cached auth document from before the enrollment can be served. */
@@ -158,8 +159,8 @@ export interface EnrollmentControllerDependencies
   ) => Promise<string>;
 }
 
-const sanitizeUser = (user: StoredTwoFactorAccount) => ({
-  ...sanitizeAzureUser(sanitizeUserForResponse(user), getAzureResponseEndpoint(process.env)),
+const sanitizeUser = (user: StoredTwoFactorAccount, endpoint?: string) => ({
+  ...sanitizeAzureUser(sanitizeUserForResponse(user), endpoint),
   id: user._id.toString(),
 });
 
@@ -269,7 +270,7 @@ export function createEnrollmentControllers(
         return res.status(401).json({ message: 'Invalid 2FA code or backup code' });
       }
 
-      const userData = sanitizeUser(user);
+      const userData = sanitizeUser(user, deps.endpoint);
       const authToken = await deps.setAuthTokens(user._id, res, null, req, {
         authMethod: credential.authMethod,
       });
@@ -370,7 +371,7 @@ export function createEnrollmentControllers(
         return res.status(result.status).json({ message: result.message });
       }
 
-      const userData = sanitizeUser(result.user);
+      const userData = sanitizeUser(result.user, deps.endpoint);
       const retired = await retireForEnrollment(
         userId,
         result.user.twoFactorEnrolledAt ? new Date(result.user.twoFactorEnrolledAt) : undefined,
@@ -504,6 +505,7 @@ export interface OptInConfirmationDependencies
     | 'findSession'
     | 'clearCloudFrontCookies'
     | 'awaitAuthUserDocEviction'
+    | 'endpoint'
   > {
   deleteAllUserSessions: (
     query: { userId: string },
@@ -632,7 +634,9 @@ export function createOptInTwoFactorConfirmation(deps: OptInConfirmationDependen
         return res.status(401).json({ message: 'Unauthorized' });
       }
 
-      return res.status(200).json({ token: authToken, user: sanitizeUser(promoted) });
+      return res
+        .status(200)
+        .json({ token: authToken, user: sanitizeUser(promoted, deps.endpoint) });
     } catch (err) {
       logger.error('[confirm2FA]', err);
       if (!withdrawAfterCommit) {

@@ -1,6 +1,6 @@
 import type { Request, Response, RequestHandler } from 'express';
 import type { SearchHost } from './host';
-import { sanitizeAzureMessages, getAzureResponseEndpoint } from '../cdn/response';
+import { sanitizeAzureMessages } from '../cdn/response';
 
 export const protectedSearchKey = 'librechatProtectedSearch';
 
@@ -20,6 +20,7 @@ export async function sendMessageSearch(
   query: string,
   limit: number,
   legacy: () => Promise<object>,
+  endpoint?: string,
 ): Promise<Response> {
   const host: unknown = req.app.locals[protectedSearchKey];
   if (!isHost(host)) {
@@ -27,7 +28,7 @@ export async function sendMessageSearch(
     if ('messages' in result && Array.isArray(result.messages)) {
       return res.status(200).json({
         ...result,
-        messages: sanitizeAzureMessages(result.messages, getAzureResponseEndpoint(process.env)),
+        messages: sanitizeAzureMessages(result.messages, endpoint),
       });
     }
     return res.status(200).json(result);
