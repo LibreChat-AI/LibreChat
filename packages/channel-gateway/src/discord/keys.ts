@@ -82,18 +82,15 @@ export class DiscordEdgeKeys {
     timestamp: string,
     signature: string,
   ): Promise<'ping' | 'relay' | 400 | 401 | 413> {
-    if (Date.now() >= this.expiresAt) await this.sync();
-    else if (Date.now() >= this.refreshAt && !this.pending) {
-      this.refreshAt = Math.min(this.expiresAt, Date.now() + 1000);
+    if (Date.now() >= this.refreshAt && !this.pending) {
+      this.refreshAt = Date.now() + 1000;
       void this.sync().catch(() => {});
     }
+    // Core independently verifies the original bytes while key distribution recovers.
+    if (Date.now() >= this.expiresAt) return 'relay';
     if (raw.length > this.maxBytes) return 413;
     const key = this.applications.get(id);
-    if (
-      Date.now() >= this.expiresAt ||
-      Math.abs(Date.now() - Number(timestamp) * 1000) > this.tolerance
-    )
-      return 401;
+    if (Math.abs(Date.now() - Number(timestamp) * 1000) > this.tolerance) return 401;
     // A just-registered application may arrive before the next refresh. The API
     // verifies the original bytes with the current key before it can answer.
     if (!key) return 'relay';
