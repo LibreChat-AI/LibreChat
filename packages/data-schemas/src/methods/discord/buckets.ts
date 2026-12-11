@@ -84,6 +84,7 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
       const now = await readServerTime(db);
       if (expires <= now) return;
       const active = async (at: Date) => {
+        if (expires <= at) return null;
         const filter = { _id: id, mode, purgeAt: { $gt: at } };
         const current = await model
           .findOneAndUpdate(
@@ -106,17 +107,18 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
       // Another writer may have created the pin and published work since our first read.
       if (!(await compatible())) return (await active(await readServerTime(db)))?.routing;
       const partition = tenant() ?? null;
-      await runAsSystem(() =>
+      const created = await runAsSystem(() =>
         model
           .updateOne(
             { _id: id },
-            { $setOnInsert: { tenantId: partition, purgeAt: new Date(0) } },
+            { $setOnInsert: { tenantId: partition, mode, routing: routes[0], purgeAt: expires } },
             { upsert: true },
           )
           .exec(),
       );
       const at = await readServerTime(db);
       if (expires <= at) return;
+      if (created.upsertedCount) return routes[0];
       const claimed = await model.updateOne(
         { _id: id, purgeAt: { $lte: at } },
         { $set: { mode, routing: routes[0] }, $max: { purgeAt: expires } },
@@ -240,7 +242,7 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
       if (!ids.length) return true;
       const member = 'members.' + attempt;
       const extended = await model.updateMany(
-        { _id: { $in: ids }, [member]: { $exists: true } },
+        { _id: { $in: ids }, [member]: { $gt: await readServerTime(db) } },
         { $set: { [member]: expires }, $max: { purgeAt: expires }, $inc: { revision: 1 } },
       );
       return extended.matchedCount === ids.length;
