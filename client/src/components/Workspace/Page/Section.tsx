@@ -99,6 +99,7 @@ export function RowHead({
   id,
   label,
   info,
+  infoContent,
   inline = false,
   children,
 }: {
@@ -106,6 +107,8 @@ export function RowHead({
   label: ReactNode;
   /** What the row is for, shown in a hover card from the info button beside the title. */
   info?: string;
+  /** Rich hover card content in place of the plain `info` text; `info` then names the button. */
+  infoContent?: ReactNode;
   /** Sets the control right after the title instead of at the row's far end, for a row
    *  that spans a wide column where the far end is a long way from its title. */
   inline?: boolean;
@@ -117,7 +120,12 @@ export function RowHead({
         <h3 id={id} className="text-text-primary text-sm font-medium">
           {label}
         </h3>
-        {info != null && <InfoHoverCard text={info} />}
+        {info != null &&
+          (infoContent != null ? (
+            <InfoHoverCard label={info} content={infoContent} />
+          ) : (
+            <InfoHoverCard text={info} />
+          ))}
       </div>
       {children}
     </div>

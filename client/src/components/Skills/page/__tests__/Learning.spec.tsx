@@ -1,4 +1,5 @@
 import { QueryKeys } from 'librechat-data-provider';
+import userEvent from '@testing-library/user-event';
 import { render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { TSkill } from 'librechat-data-provider';
@@ -87,7 +88,6 @@ describe('Learning', () => {
     mount();
     const select = screen.getByTestId('skill-learning');
     expect(select).toHaveTextContent('com_ui_off');
-    expect(select).toHaveAccessibleDescription('com_ui_skill_learning_off_summary');
     await clickDropdown(select);
     await clickDropdown(screen.getByRole('option', { name: 'com_ui_skill_learning_review' }));
     expect(mockUpdateSkill).toHaveBeenCalledWith({
@@ -96,8 +96,15 @@ describe('Learning', () => {
       payload: { learning: 'review' },
     });
     await waitFor(() => expect(select).toHaveTextContent('com_ui_skill_learning_review'));
-    expect(select).toHaveAccessibleDescription('com_ui_skill_learning_review_summary');
     await flushDropdownEffects();
+  });
+
+  it('describes every mode in the info hovercard, not under the selector', async () => {
+    mount();
+    expect(screen.queryByText('com_ui_skill_learning_off_summary')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_skill_learning' }));
+    expect(await screen.findAllByText('com_ui_skill_learning_off_summary')).not.toHaveLength(0);
+    expect(screen.getAllByText('com_ui_skill_learning_auto_summary')).not.toHaveLength(0);
   });
 
   it('shows the previous mode again and says so when the save fails', async () => {
