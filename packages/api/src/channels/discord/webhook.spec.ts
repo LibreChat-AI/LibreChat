@@ -64,6 +64,30 @@ describe.each(['standalone', 'replica set'])('Discord private webhook limits on 
       allowed_mentions: { parse: [] },
     });
   });
+  it('bounds a stalled policy refresh by the last configured request timeout', async () => {
+    const mongo = createDiscordPaceStore(db);
+    await mongo.read('warm-read');
+    const settings = { ...discordChannelConfigSchema.shape.pacer.parse({}), timeoutMs: 500 };
+    const policy = jest
+      .fn<Promise<{ pacer: typeof settings }>, []>()
+      .mockResolvedValueOnce({ pacer: settings })
+      .mockImplementation(() => new Promise(() => {}));
+    const pacer = createDiscordPacer({
+      mongo,
+      redis: null,
+      policy,
+      fetch: request,
+      health: async () => {},
+    });
+    request.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const url = 'https://discord.com/api/v10/webhooks/123/policy';
+    await expect(pacer(url)).resolves.toHaveProperty('status', 204);
+    const outer = AbortSignal.timeout(2000);
+    await expect(pacer(url, { signal: outer })).rejects.toMatchObject({ name: 'TimeoutError' });
+    expect(outer.aborted).toBe(false);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
   it('reports a pacer cooldown as a local pause without counting another invalid request', async () => {
     const report = jest.fn();
     const pacer = createDiscordPacer({

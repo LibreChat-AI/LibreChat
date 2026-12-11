@@ -45,11 +45,11 @@ elseif ARGV[1] ~= '' then return 0 end
 redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3])
 return 1
 `;
-function rateStore(redis: RedisScriptClient | null, mongo: DiscordPaceStore): DiscordPaceStore {
+type CounterStore = Pick<DiscordPaceStore, 'read' | 'write'>;
+function rateStore(redis: RedisScriptClient | null, mongo: CounterStore): CounterStore {
   if (!redis) return mongo;
   const key = (id: string) => 'discord:pacer:' + id;
   return {
-    now: mongo.now,
     async read(id) {
       const row = await evalScript(redis, "return redis.call('GET', KEYS[1])", 1, key(id));
       return row == null || row === false ? null : state.parse(JSON.parse(String(row)));
@@ -93,7 +93,7 @@ function route(url: string, init: RequestInit) {
 }
 
 async function change(
-  store: DiscordPaceStore,
+  store: CounterStore,
   key: string,
   alter: (row: DiscordPaceState) => DiscordPaceState | null,
   ttl = retention,
@@ -144,7 +144,8 @@ export function createDiscordPacer(deps: {
   const rates = deps.mongo;
   const metrics = rateStore(deps.redis, deps.mongo);
   const instance = randomUUID();
-  const policyTimeout = discordChannelConfigSchema.shape.pacer.parse({}).timeoutMs;
+  let policyTimeout = discordChannelConfigSchema.shape.pacer.parse({}).timeoutMs;
+  let policyObservedAt = -1;
   return async (url: string, init: RequestInit = {}, applicationId?: string): Promise<Response> => {
     init.signal?.throwIfAborted();
     const scope = route(url, init);
@@ -153,7 +154,15 @@ export function createDiscordPacer(deps: {
     const settingsSignal = init.signal
       ? AbortSignal.any([init.signal, settingsTimeout])
       : settingsTimeout;
-    const { pacer } = await detachOnAbort(deps.policy(), settingsSignal);
+    // The deployment policy can change. Its last observed budget also bounds the next read.
+    const settings = deps.policy().then(({ pacer }) => {
+      if (started >= policyObservedAt) {
+        policyObservedAt = started;
+        policyTimeout = pacer.timeoutMs;
+      }
+      return pacer;
+    });
+    const pacer = await detachOnAbort(settings, settingsSignal);
     const backoff = (openings: number) =>
       Math.min(pacer.maxProbeDelayMs, pacer.probeDelayMs * 2 ** Math.min(20, openings - 1));
     const deadline = started + pacer.timeoutMs;
@@ -216,14 +225,11 @@ export function createDiscordPacer(deps: {
           contention = Math.min(125, contention * 2);
           continue;
         }
-        const [known, all] = await Promise.all([rates.read(scope.alias), rates.read(global)]);
+        const [known, all] = await rates.readMany([scope.alias, global]);
         alias = known?.bucket ?? scope.alias;
-        const [local, resource, previous, previousShared] = await Promise.all([
-          rates.read(bucket(alias)),
-          rates.read(shared(alias)),
-          alias !== scope.alias ? rates.read(bucket(scope.alias)) : null,
-          alias !== scope.alias ? rates.read(shared(scope.alias)) : null,
-        ]);
+        const keys = [bucket(alias), shared(alias)];
+        if (alias !== scope.alias) keys.push(bucket(scope.alias), shared(scope.alias));
+        const [local, resource, previous, previousShared] = await rates.readMany(keys);
         const until = Math.max(
           all?.pausedUntil ?? 0,
           local?.pausedUntil ?? 0,

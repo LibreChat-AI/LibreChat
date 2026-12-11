@@ -24,6 +24,7 @@ export interface DiscordPaceState {
 export interface DiscordPaceStore {
   now(): Promise<number>;
   read(key: string): Promise<DiscordPaceState | null>;
+  readMany(keys: string[]): Promise<(DiscordPaceState | undefined)[]>;
   write(
     key: string,
     version: string | undefined,
@@ -51,6 +52,16 @@ export function createDiscordPaceStore(db: typeof import('mongoose')): DiscordPa
       await ready();
       const row = await model.findById(key).read('primary').readConcern('majority').lean();
       return row?.state ?? null;
+    },
+    async readMany(keys) {
+      await ready();
+      const rows = await model
+        .find({ _id: { $in: keys } }, { state: 1 })
+        .read('primary')
+        .readConcern('majority')
+        .lean();
+      const byId = new Map(rows.map((row) => [row._id, row.state]));
+      return keys.map((key) => byId.get(key));
     },
     async write(key, version, next, ttl) {
       await ready();
