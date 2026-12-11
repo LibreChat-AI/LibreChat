@@ -59,6 +59,21 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
     expect(+(await readServerTime(db))).toBeLessThan(before + offset);
   });
 
+  it('uses the collection server clock when the handshake identifies a router', async () => {
+    const database = db.connection.db!;
+    db.connection.getClient().emit('topologyClosed', new mongoose.mongo.TopologyClosedEvent());
+    const command = jest.spyOn(database, 'command').mockResolvedValue({
+      isWritablePrimary: true,
+      msg: 'isdbgrid',
+      localTime: new Date(0),
+    });
+    try {
+      expect(+(await readServerTime(db))).toBeGreaterThan(Date.now() - 10_000);
+    } finally {
+      command.mockRestore();
+    }
+  });
+
   it('converges on one occurrence after concurrent delivery and a lost acknowledgement', async () => {
     const now = new Date();
     const item = make(now);

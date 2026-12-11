@@ -18,6 +18,7 @@ const {
   standardCache,
 } = require('@librechat/api');
 const {
+  configureDiscordClock,
   createDiscordApplicationLookup,
   createDiscordApplicationStorage,
   createDiscordGuildStorage,
@@ -37,6 +38,7 @@ const { getAppConfig } = require('~/server/services/Config');
 const db = require('~/models');
 const { dispatchAgentTrigger } = require('./Agents/triggers');
 const readSettings = createDiscordManagementSettingsReader({ readAppConfig: getAppConfig });
+configureDiscordClock(mongoose, readSettings);
 const common = {
   admission: createDiscordAdmissionLookup(mongoose),
   security: createDiscordApplicationLookup(mongoose),

@@ -1,8 +1,11 @@
 import { performance } from 'node:perf_hooks';
+import { discordChannelConfigSchema } from 'librechat-data-provider';
+import type { DiscordChannelConfig } from 'librechat-data-provider';
 import type { mongo } from 'mongoose';
 
 interface Sample {
   offset: number;
+  received: number;
   expires: number;
 }
 
@@ -11,12 +14,17 @@ interface Clock {
 }
 
 const clocks = new WeakMap<mongo.MongoClient, Clock>();
-// Clock calibration is shared by all Discord leases on this connection.
-const lifetime = 30_000;
-// Bound midpoint uncertainty to 125 ms, well below the shortest Discord lease (5 seconds).
-const maxRoundTrip = 250;
+type Settings = () => Promise<Pick<DiscordChannelConfig, 'inbox'>>;
+const settings = new WeakMap<typeof import('mongoose'), Settings>();
+const defaults = discordChannelConfigSchema.shape.inbox.parse({});
 
-async function calibrate(db: mongo.Db): Promise<Sample> {
+/** The runtime supplies the base deployment policy. Calibration reads it once per refresh. */
+export function configureDiscordClock(db: typeof import('mongoose'), read: Settings): void {
+  settings.set(db, read);
+}
+
+async function calibrate(db: mongo.Db, policy?: Settings): Promise<Sample> {
+  const lifetime = policy ? (await policy()).inbox.clockRefreshMs : defaults.clockRefreshMs;
   const options = { readPreference: 'primary' as const };
   let start = performance.now();
   let reply;
@@ -27,12 +35,32 @@ async function calibrate(db: mongo.Db): Promise<Sample> {
     start = performance.now();
     reply = await db.command({ isMaster: 1 }, options);
   }
+  let time = reply.localTime;
+  if (reply.msg === 'isdbgrid') {
+    // All routers must consult the same shard clock, even when their own clocks differ.
+    start = performance.now();
+    const row = await db
+      .collection('discordClocks')
+      .aggregate<{ localTime: Date }>(
+        [
+          { $collStats: {} },
+          { $sort: { shard: 1 } },
+          { $limit: 1 },
+          { $project: { localTime: 1 } },
+        ],
+        options,
+      )
+      .next();
+    time = row?.localTime;
+  }
   const end = performance.now();
-  const time = reply.localTime;
-  if (!(time instanceof Date) || !Number.isFinite(time.getTime()) || end - start > maxRoundTrip) {
+  if (!(time instanceof Date) || !Number.isFinite(time.getTime())) {
     throw new Error('Discord database clock unavailable');
   }
-  return { offset: time.getTime() - (start + end) / 2, expires: start + lifetime };
+  // An asymmetric round trip must never advance a lease clock by half the pool wait.
+  // Slow reads retain the server's timestamp for their waiters, without caching the offset.
+  const reuse = reply.msg !== 'isdbgrid' && end - start <= 250 ? lifetime : 0;
+  return { offset: time.getTime() - end, received: end, expires: end + reuse };
 }
 
 export async function readServerTime(mongoose: typeof import('mongoose')): Promise<Date> {
@@ -52,13 +80,14 @@ export async function readServerTime(mongoose: typeof import('mongoose')): Promi
     clocks.set(client, state);
     clock = state;
   }
+  const started = performance.now();
   for (;;) {
-    const pending = (clock.pending ??= calibrate(db));
+    const pending = (clock.pending ??= calibrate(db, settings.get(mongoose)));
     try {
       const sample = await pending;
       if (clock.pending !== pending) continue;
       const now = performance.now();
-      if (now < sample.expires) return new Date(now + sample.offset);
+      if (started <= sample.received || now < sample.expires) return new Date(now + sample.offset);
     } catch (error) {
       if (clock.pending === pending) delete clock.pending;
       throw error;
