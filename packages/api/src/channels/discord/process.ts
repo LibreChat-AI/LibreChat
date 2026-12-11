@@ -1,9 +1,9 @@
 import { logger } from '@librechat/data-schemas';
 import type { DiscordChannelConfig } from 'librechat-data-provider';
+import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { AgentTriggerServiceOptions } from '~/agents/triggers/service';
+import type { StreamServices } from '~/stream/createStreamServices';
 import { getShutdownSignal, registerShutdownTask, setupGracefulShutdown } from '~/app/shutdown';
-import { GenerationJobManager } from '~/stream/GenerationJobManager';
-import { createStreamServices } from '~/stream/createStreamServices';
 
 const sharedStreamsRequired =
   'External Discord workers require shared Redis generation streams. Configure USE_REDIS and USE_REDIS_STREAMS on the API and worker with the same Redis store, or use API placement.';
@@ -24,6 +24,8 @@ export function startDiscordApiWorker(control: {
 }
 
 export async function runDiscordWorker(deps: {
+  streams: () => StreamServices;
+  jobs: Pick<GenerationJobManagerClass, 'configure' | 'destroy'>;
   connect: () => Promise<unknown>;
   disconnect: () => Promise<void>;
   bindDispatch: (address: AgentTriggerServiceOptions['address']) => void;
@@ -35,12 +37,12 @@ export async function runDiscordWorker(deps: {
   registerShutdownTask('Discord workers', deps.stop, { phase: 'pre-drain' });
   registerShutdownTask('Discord worker database', deps.disconnect, { priority: -100 });
   try {
-    const streams = createStreamServices();
+    const streams = deps.streams();
     checkDiscordWorkerStreams('external', streams.isRedis);
-    await deps.connect();
     // The API owns periodic generation cleanup. This process observes and stops individual jobs.
-    GenerationJobManager.configure(streams);
-    registerShutdownTask('Discord generation jobs', () => GenerationJobManager.destroy());
+    deps.jobs.configure(streams);
+    await deps.connect();
+    registerShutdownTask('Discord generation jobs', () => deps.jobs.destroy());
     deps.bindDispatch({ address: '127.0.0.1', port: deps.port });
     if (!getShutdownSignal().aborted) deps.start('worker');
   } catch (error) {
@@ -50,7 +52,7 @@ export async function runDiscordWorker(deps: {
         : 'Discord worker startup failed',
     );
     process.exitCode = 1;
-    await Promise.allSettled([deps.stop(), GenerationJobManager.destroy()]);
+    await Promise.allSettled([deps.stop(), deps.jobs.destroy()]);
     await deps.disconnect();
     process.exit(1);
   }
