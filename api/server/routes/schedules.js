@@ -7,9 +7,11 @@ const {
   createSchedulesHandlers,
   createFixedPauseHandler,
   createFixedStopHandlers,
+  createFixedStreamHandler,
   GenerationJobManager,
   rejectClusteredScheduleWrites,
 } = require('@librechat/api');
+const { protectChatReplayTelemetry } = require('@librechat/api/telemetry');
 const { requireJwtAuth, configMiddleware, messageIpLimiter } = require('~/server/middleware');
 const {
   getLimits,
@@ -119,6 +121,21 @@ router.get(
     canAccess: canAccessFixedPause,
     registry: methods,
     jobs: GenerationJobManager,
+  }),
+);
+router.get(
+  '/runs/:runId/stream',
+  checkSchedulesAccess,
+  protectChatReplayTelemetry,
+  createFixedStreamHandler({
+    getKey: () => process.env.CREDS_KEY,
+    registry: methods,
+    jobs: GenerationJobManager,
+    canAccess: canAccessFixedPause,
+    reattach: { find: methods.findFixedScheduleOccurrence, canAccess: canAccessFixedPause },
+    loadKeepalive: require('~/server/middleware').loadStreamKeepaliveMs,
+    getProtocol: require('~/server/controllers/agents/protocol')
+      .negotiateExistingGenerationProtocol,
   }),
 );
 const fixedStop = createFixedStopHandlers({

@@ -241,6 +241,13 @@ for (const mode of ['proxy', 'direct'] as const) {
           credential: true,
         },
         {
+          path: '/api/schedules/runs/run-123/stream',
+          method: 'GET',
+          requestBody: undefined,
+          responseBody: `event: message\ndata: {"privateOutput":"${secret}"}\n\n`,
+          credential: true,
+        },
+        {
           path: '/api/agents/session-handoff/proposals',
           method: 'POST',
           requestBody: JSON.stringify({ input: secret }),

@@ -5150,6 +5150,7 @@
   "com_ui_fixed_run_stop_done": "Scheduled run stopped.",
   "com_ui_fixed_run_stop_error": "Couldn’t confirm the scheduled run stopped. Check the run before trying again.",
   "com_ui_fixed_run_running": "This scheduled run is in progress.",
+  "com_ui_fixed_run_reconnect": "Reconnect to this run",
   "com_ui_fixed_run_check": "Check this run",
   "com_ui_events_activity_more": "Show older",
   "com_ui_events_activity_pending": "Being queued",

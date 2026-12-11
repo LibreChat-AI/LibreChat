@@ -357,6 +357,8 @@ it.each([
   '/api/admin/events/connections',
   '/api/admin/events/connections/install',
   '/api/schedules/runs/run-123/pause',
+  '/api/schedules/runs/run-123/stream',
+  '/librechat/api/schedules/runs/run-123/stream/',
   '/api/schedules/runs/run-123/stop',
   '/librechat/api/schedules/runs/run-123/stop/',
   '/librechat/api/schedules/runs/run-123/pause/',

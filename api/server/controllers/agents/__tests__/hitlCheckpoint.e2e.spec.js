@@ -860,7 +860,10 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
       }[req.get('authorization')];
       if (!principal) return next();
       req.user = { id: principal.userId, tenantId: principal.tenantId, role: 'USER' };
-      req.config = { endpoints: { agents: { checkpointer: MONGO_CFG } }, interfaceConfig: {} };
+      req.config = {
+        endpoints: { agents: { checkpointer: MONGO_CFG } },
+        interfaceConfig: { schedules: { fixed: true, fixedDispatch: true } },
+      };
       tenantStorage.run(principal, next);
     });
     const router = express.Router();
@@ -1180,6 +1183,7 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
 
     if (mode === 'stop-paused' || mode === 'stop-ack-failure') {
       const privateStream = startSse(get(privatePath, streamToken));
+      let reattached;
       try {
         await privateStream.sync;
         await assertStopped(stopRef, `${privateText} ${hidden}`, first);
@@ -1190,6 +1194,7 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
         expect((await post()).status).toBe(409);
         expect(initialize).not.toHaveBeenCalled();
       } finally {
+        reattached?.abort();
         privateStream.abort();
       }
       return;
@@ -1221,6 +1226,7 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
       });
     const foregroundStream = startSse(get(foregroundPath));
     const privateStream = startSse(get(privatePath, streamToken));
+    let reattached;
     try {
       const foregroundSync = await foregroundStream.sync;
       expect(foregroundSync.resumeState).toMatchObject({
@@ -1323,6 +1329,19 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
       expect((await get(privatePath, streamToken)).status).toBe(404);
       expect((await issue()).status).toBe(404);
       expect((await stop(stopRef)).status).toBe(404);
+      const livePath = `/api/schedules/runs/${history.body.runs[0].id}/stream`;
+      if (mode === 'complete') {
+        expect((await get(livePath, undefined, 'foreign')).status).toBe(404);
+        expect((await get(livePath, undefined, 'other-tenant')).status).toBe(404);
+        const loaded = startSse(get(livePath));
+        try {
+          expect((await loaded.sync).resumeState).toMatchObject({ conversationId });
+        } finally {
+          loaded.abort();
+        }
+        reattached = startSse(get(livePath));
+        expect((await reattached.sync).resumeState).toMatchObject({ conversationId });
+      }
       if (mode === 'stop-running') {
         await waitFor(() => resumed != null);
         expect(
@@ -1347,6 +1366,16 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
       }
       releaseResume();
       const sse = await privateStream.done;
+      if (reattached) {
+        const replay = await reattached.done;
+        expect(replay.frames.at(-1)).toMatchObject({
+          final: true,
+          responseMessage: { content: [{ type: 'text', text: 'Done.' }] },
+        });
+        expect(replay.raw).not.toContain('Foreground replay text.');
+        await continuation;
+        expect((await get(livePath)).status).toBe(404);
+      }
       expect(sse.headers['content-type']).toContain('text/event-stream');
       expect(sse.headers['x-librechat-generation-protocol']).toBe('2');
       expect(sse.frames.slice(1)).toEqual([
