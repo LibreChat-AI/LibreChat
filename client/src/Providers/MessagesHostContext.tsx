@@ -11,6 +11,7 @@ import {
 } from '@librechat/chat/react';
 import type {
   ForkEvents,
+  MessageFeedbackEvents,
   MessageFeedbackWrite,
   MessageCopy,
   MessagesHost,
@@ -132,9 +133,24 @@ function useAppConversationMessages(
 function useAppMessageFeedback(conversationId: string, messageId: string): MessageFeedbackWrite {
   const { mutateAsync } = useUpdateFeedbackMutation(conversationId, messageId);
   const last = useRef<Promise<unknown>>(Promise.resolve());
+  const latest = useRef(0);
   return useCallback(
     (payload, events) => {
-      last.current = last.current.then(() => mutateAsync(payload, events)).catch(() => null);
+      latest.current += 1;
+      const write = latest.current;
+      const settled: MessageFeedbackEvents = {
+        onSuccess: (data) => {
+          if (write === latest.current) {
+            events.onSuccess(data);
+          }
+        },
+        onError: (error) => {
+          if (write === latest.current) {
+            events.onError(error);
+          }
+        },
+      };
+      last.current = last.current.then(() => mutateAsync(payload, settled)).catch(() => null);
     },
     [mutateAsync],
   );
