@@ -12,7 +12,7 @@ interface Bucket {
   members: Record<string, Date>;
   purgeAt: Date;
   earliest?: Date;
-  mode?: 'slots' | 'buckets';
+  mode?: 'slots' | DiscordBucketStore['backend'];
   recoveryAt?: Date;
 }
 
@@ -24,6 +24,7 @@ export interface DiscordQuota {
 }
 
 export interface DiscordBucketStore {
+  readonly backend: 'mongo' | 'redis';
   reserve: (bucket: DiscordQuota, attempt: string) => Promise<boolean>;
   release: (ids: string[], attempt: string) => Promise<void>;
 }
@@ -32,7 +33,7 @@ export interface DiscordBucketStore {
 export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBucketStore & {
   enter(
     applicationId: string,
-    mode: 'slots' | 'buckets',
+    mode: 'slots' | DiscordBucketStore['backend'],
     expires: Date,
     compatible: () => Promise<boolean>,
   ): Promise<boolean>;
@@ -59,10 +60,11 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
   const modeKey = (applicationId: string) =>
     JSON.stringify([tenant() ?? null, applicationId]) + '/mode';
   return {
+    backend: 'mongo',
     /** Pin the writer mode through the last live request, including requests still publishing. */
     async enter(
       applicationId: string,
-      mode: 'slots' | 'buckets',
+      mode: 'slots' | DiscordBucketStore['backend'],
       expires: Date,
       compatible: () => Promise<boolean>,
     ) {
@@ -140,7 +142,7 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
       // The tenant is already part of the id; an extra equality in the upsert filter
       // would prevent MongoDB from retrying a concurrent insert against its unique _id.
       const partition = tenant() ?? null;
-      await runAsSystem(() =>
+      const initialized = await runAsSystem(() =>
         model
           .updateOne(
             { _id: bucket.id },
@@ -151,40 +153,41 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
       );
       // Expired members can outlive their occurrence when the retention TTL runs during downtime.
       // Only a saturated bucket with expired members pays for filtering its bounded member set.
-      await runAsSystem(() =>
-        model
-          .updateOne(
-            {
-              _id: bucket.id,
-              tenantId: partition,
-              used: { $gte: bucket.limit },
-              $expr: { $lte: ['$earliest', '$$NOW'] },
-            },
-            [
+      if (!initialized.upsertedCount)
+        await runAsSystem(() =>
+          model
+            .updateOne(
               {
-                $set: {
-                  live: {
-                    $filter: {
-                      input: { $objectToArray: { $ifNull: ['$members', {}] } },
-                      as: 'm',
-                      cond: { $gt: ['$$m.v', '$$NOW'] },
+                _id: bucket.id,
+                tenantId: partition,
+                used: { $gte: bucket.limit },
+                $expr: { $lte: ['$earliest', '$$NOW'] },
+              },
+              [
+                {
+                  $set: {
+                    live: {
+                      $filter: {
+                        input: { $objectToArray: { $ifNull: ['$members', {}] } },
+                        as: 'm',
+                        cond: { $gt: ['$$m.v', '$$NOW'] },
+                      },
                     },
                   },
                 },
-              },
-              {
-                $set: {
-                  members: { $arrayToObject: '$live' },
-                  used: { $size: '$live' },
-                  earliest: { $ifNull: [{ $min: '$live.v' }, '$$REMOVE'] },
+                {
+                  $set: {
+                    members: { $arrayToObject: '$live' },
+                    used: { $size: '$live' },
+                    earliest: { $ifNull: [{ $min: '$live.v' }, '$$REMOVE'] },
+                  },
                 },
-              },
-              { $unset: 'live' },
-            ],
-            { updatePipeline: true },
-          )
-          .exec(),
-      );
+                { $unset: 'live' },
+              ],
+              { updatePipeline: true },
+            )
+            .exec(),
+        );
       if ((await model.updateOne(available, increment)).matchedCount) return true;
       return Boolean(
         await model

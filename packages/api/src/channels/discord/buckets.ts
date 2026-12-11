@@ -21,6 +21,7 @@ export function createDiscordRateStore(
   if (!client) return;
   const key = (id: string) => 'discord:admission:' + id;
   return {
+    backend: 'redis',
     async reserve(bucket, attempt) {
       return (
         (await evalScript(

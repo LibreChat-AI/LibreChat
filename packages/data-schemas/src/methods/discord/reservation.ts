@@ -39,7 +39,18 @@ export function createDiscordReservations(
     if (!reservation) return;
     const { attempt, rates, pending } = reservation;
     const refused = row.state === 'refused';
-    if (refused) await rateStore.release(rates, attempt);
+    if (refused && rates.length) {
+      // Older records lack a store marker. Refund both reachable stores before removing them.
+      if (reservation.backend !== 'redis') await counters.release(rates, attempt);
+      if (reservation.backend !== 'mongo') {
+        if (rateStore.backend === 'redis') await rateStore.release(rates, attempt);
+        else {
+          await counters.release(pending, attempt);
+          const reset = Math.ceil(+reservation.deadline / 60_000) * 60_000;
+          if (+(await readServerTime(db)) < reset) return;
+        }
+      }
+    }
     await counters.release(pending, attempt);
     const key = {
       tenantId: row.tenantId ?? null,
@@ -130,13 +141,14 @@ export function createDiscordReservations(
         scopes.set(key + '/channel/' + channel, [policy.maxPendingPerChannel, perMinute.channel]);
       }
       const deadline = new Date(Math.min(+row.expiresAt, +now + policy.leaseMs, +reset));
-      const pending = Array.from(scopes, ([id, [limit]]) => ({
+      const ordered = [...scopes].sort(([a], [b]) => a.localeCompare(b, 'en'));
+      const pending = Array.from(ordered, ([id, [limit]]) => ({
         id,
         limit,
         expires: row.expiresAt,
         deadline,
       }));
-      const rates = Array.from(scopes, ([id, [, limit]]) => ({
+      const rates = Array.from(ordered, ([id, [, limit]]) => ({
         id: id + '/minute/' + minute,
         limit,
         expires: reset,
@@ -144,6 +156,7 @@ export function createDiscordReservations(
       }));
       const reservation = {
         attempt,
+        backend: rateStore.backend,
         pending: pending.map((bucket) => bucket.id),
         rates: rates.map((bucket) => bucket.id),
         deadline,
@@ -168,10 +181,8 @@ export function createDiscordReservations(
           await recover(partition, await readServerTime(db), bucket.id);
           return store.reserve(bucket, attempt);
         };
-        if (group.length && !(await one(group[0]))) return false;
-        const outcomes = await Promise.allSettled(group.slice(1).map(one));
-        for (const outcome of outcomes) if (outcome.status === 'rejected') throw outcome.reason;
-        return outcomes.every((outcome) => outcome.status === 'fulfilled' && outcome.value);
+        for (const bucket of group) if (!(await one(bucket))) return false;
+        return true;
       };
       const refuse = async () => {
         const refused = await model.updateOne(owner, {

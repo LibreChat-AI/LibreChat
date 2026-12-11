@@ -187,7 +187,7 @@ export function createDiscordInboxStorage(
       if (stored) return stored;
       const admittedMode = buckets.enter(
         parsed.applicationId,
-        limits.admissionsPerMinute ? 'buckets' : 'slots',
+        limits.admissionsPerMinute ? (rateStore ?? buckets).backend : 'slots',
         parsed.expiresAt,
         async () =>
           !(await model
