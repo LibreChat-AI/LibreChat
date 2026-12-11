@@ -14,14 +14,19 @@ import type {
 } from '~/types';
 import type { ITransaction } from '~/schema/transaction';
 import { settleRecords, withInsightsAttribution } from './insightsAttribution';
+import { SYSTEM_TENANT_ID, tenantStorage } from '~/config/tenantContext';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
-import { tenantStorage } from '~/config/tenantContext';
 import logger from '~/config/winston';
 
 const cancelRate = 1.15;
 const maxReservationAttempts = 10;
 /** Every balance read resolves a user to their oldest record, so duplicate records stay inert */
 const oldestFirst = { _id: 1 } as const;
+
+function withTenant<T extends object>(record: T): T & { tenantId?: string } {
+  const tenantId = tenantStorage.getStore()?.tenantId;
+  return tenantId && tenantId !== SYSTEM_TENANT_ID ? { ...record, tenantId } : record;
+}
 
 type MultiplierParams = {
   model?: string;
@@ -695,9 +700,7 @@ export function createTransactionMethods(
     }
 
     const Transaction = mongoose.models.Transaction;
-    const [indexedData] = await withInsightsAttribution(mongoose, [
-      { ...txData, tenantId: tenantStorage.getStore()?.tenantId },
-    ]);
+    const [indexedData] = await withInsightsAttribution(mongoose, [withTenant(txData)]);
     const transaction = new Transaction(indexedData);
     transaction.endpointTokenConfig = txData.endpointTokenConfig;
     transaction.inputTokenCount = txData.inputTokenCount;
@@ -736,9 +739,7 @@ export function createTransactionMethods(
     }
 
     const Transaction = mongoose.models.Transaction;
-    const [indexedData] = await withInsightsAttribution(mongoose, [
-      { ...txData, tenantId: tenantStorage.getStore()?.tenantId },
-    ]);
+    const [indexedData] = await withInsightsAttribution(mongoose, [withTenant(txData)]);
     const transaction = new Transaction(indexedData);
     transaction.endpointTokenConfig = txData.endpointTokenConfig;
     transaction.inputTokenCount = txData.inputTokenCount;
@@ -866,10 +867,7 @@ export function createTransactionMethods(
     }
     try {
       const Transaction = mongoose.models.Transaction;
-      const indexedDocs = await withInsightsAttribution(
-        mongoose,
-        docs.map((doc) => ({ ...doc, tenantId: tenantStorage.getStore()?.tenantId })),
-      );
+      const indexedDocs = await withInsightsAttribution(mongoose, docs.map(withTenant));
       try {
         await Transaction.insertMany(indexedDocs);
       } finally {
