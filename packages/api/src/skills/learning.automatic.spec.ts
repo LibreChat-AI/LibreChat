@@ -491,6 +491,20 @@ describe('checkAutomaticWrite', () => {
     ).toEqual({ ok: true });
   });
 
+  it('treats frontmatter keys that differ only in case as unchanged', async () => {
+    const result = await checkAutomaticWrite({
+      req: makeReq(),
+      toolCallId: 'call_1',
+      name: 'style',
+      check: {
+        before: { block: '\nname: style\nDescription: Titles', body: before.body },
+        after: { ...before, body: 'Use short, plain titles.\n' },
+        countToday: async () => 0,
+      },
+    });
+    expect(result).toEqual({ ok: true });
+  });
+
   it('accepts a body-only edit within the limits', async () => {
     expect(await check({ ...before, body: 'Use short, plain titles.\n' })).toEqual({ ok: true });
   });
