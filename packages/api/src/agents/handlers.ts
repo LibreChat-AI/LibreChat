@@ -126,6 +126,14 @@ import {
   isContentTraversalProtected,
 } from '~/protection';
 import {
+  resolveAttachedWorkspaceReadFileLines,
+  WorkspaceToolHttpError,
+  workspaceErrorKind,
+  resolveAttachedWorkspaceAdmissionOptions,
+  WORKSPACE_EDIT_MAX_COUNT,
+  WORKSPACE_WRITE_MAX_BYTES,
+} from '~/code/workspace';
+import {
   noteSkillUsed,
   shouldGuideSkill,
   automaticCapSince,
@@ -135,14 +143,6 @@ import {
   logSkillLearningApplied,
   markAutomaticWriteApplied,
 } from '~/skills/learning';
-import {
-  resolveAttachedWorkspaceReadFileLines,
-  WorkspaceToolHttpError,
-  workspaceErrorKind,
-  resolveAttachedWorkspaceAdmissionOptions,
-  WORKSPACE_EDIT_MAX_COUNT,
-  WORKSPACE_WRITE_MAX_BYTES,
-} from '~/code/workspace';
 import {
   noteToolApprovalDispatch,
   bindToolApprovalInvocation,
