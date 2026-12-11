@@ -15,6 +15,7 @@ const Redis = require('ioredis');
 export async function pacing(uri, socket) {
   const revoked = 'Bot ' + randomUUID();
   const healthy = 'Bot ' + randomUUID();
+  const second = 'Bot ' + randomUUID();
   const prefix = 'discord-pace-test:' + randomUUID() + ':';
   let tripped = false;
   let probes = 0;
@@ -32,7 +33,7 @@ export async function pacing(uri, socket) {
       else if (probe) probes++;
       else leaks++;
       res.writeHead(401).end();
-    } else if (auth === healthy) {
+    } else if (auth === healthy || auth === second) {
       healthyCalls++;
       if (rate && req.url === '/api/v10/channels/81') {
         since = performance.now();
@@ -78,8 +79,8 @@ export async function pacing(uri, socket) {
           fetch: (url, init) => fetch(new URL(new URL(url).pathname, origin), init),
           health: async (id, token, invalid) => {
             assert.equal(id, '731');
-            assert.equal('Bot ' + token, revoked);
-            tripped = invalid;
+            if ('Bot ' + token === revoked) tripped = invalid;
+            else assert.equal(invalid, false);
           },
         });
       }),
@@ -111,7 +112,7 @@ export async function pacing(uri, socket) {
       rate = scope;
       assert.equal(await call(0, healthy, '/channels/81'), 429);
       const target = scope === 'global' ? '/users/@me' : '/channels/81';
-      assert.equal(await call(1, healthy, target), 200);
+      assert.equal(await call(1, scope === 'shared' ? second : healthy, target), 200);
       resetMs[scope] = Math.round(performance.now() - since);
       assert.ok(resetMs[scope] >= 126);
     }

@@ -59,6 +59,7 @@ const common = {
 };
 const applications = createDiscordApplicationStorage(mongoose);
 const fetchDiscord = createDiscordPacer({
+  warn: (event) => logger.warn(event),
   mongo: createDiscordPaceStore(mongoose),
   redis: ioredisClient,
   policy: readSettings,
