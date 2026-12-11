@@ -14,7 +14,7 @@ import {
   useListingReviewsQuery,
 } from '~/data-provider';
 import { useAuthContext, useLocalize, useResourcePermissions } from '~/hooks';
-import { MARKETPLACE_V2_PATH } from '~/components/Workspace/paths';
+import { MARKETPLACE_PATH } from '~/components/Workspace/paths';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
 import ModerationActions, { JobStatus } from './Review/Actions';
 import { KINDS, errorCode, formatCount } from './meta';
@@ -150,7 +150,7 @@ function Body({ detail }: { detail: TListingDetail }) {
   return (
     <article className="mx-auto flex w-full max-w-3xl flex-col gap-4 p-4">
       <Link
-        to={MARKETPLACE_V2_PATH}
+        to={MARKETPLACE_PATH}
         className="text-text-secondary hover:text-text-primary inline-flex w-fit items-center gap-1 text-sm"
       >
         <ArrowLeft className="size-4 rtl:rotate-180" aria-hidden="true" />
@@ -296,7 +296,7 @@ function Body({ detail }: { detail: TListingDetail }) {
   );
 }
 
-/** One listing, at `/workspace/marketplace/v2/l/:slug`. */
+/** One listing, at `/workspace/marketplace/l/:slug`. */
 export default function Detail() {
   const localize = useLocalize();
   const { slug } = useParams();
@@ -327,7 +327,7 @@ export default function Detail() {
     content = (
       <div className="mx-auto max-w-3xl p-4">
         <Alert variant="error">{localize('com_marketplace_error_not_found')}</Alert>
-        <Link to={MARKETPLACE_V2_PATH} className="text-text-secondary mt-3 inline-block text-sm">
+        <Link to={MARKETPLACE_PATH} className="text-text-secondary mt-3 inline-block text-sm">
           {localize('com_ui_back')}
         </Link>
       </div>
