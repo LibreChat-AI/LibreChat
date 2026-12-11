@@ -313,7 +313,7 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
 
     it('forgets an erased approver held on a claim, so recovery cannot restore them', async () => {
       const skillId = newSkillId();
-      const { id } = await suggest(skillId);
+      const { id } = await suggest(skillId, { conversationId: 'convo-1' });
       await methods.claimSkillSuggestion({ skillId, suggestionId: id, approverId: author });
       const row = await db.connection
         .collection('skillrevisions')
@@ -323,7 +323,8 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
       await methods.recoverSkillRevision({ skillId, attemptId: row!.attemptId });
 
       const [revision] = await methods.listSkillRevisions({ skillId });
-      expect(revision.userId).not.toBe(author);
+      expect(revision).not.toHaveProperty('userId');
+      expect(revision).not.toHaveProperty('conversationId');
     });
 
     it('refuses a suggestion beyond the cap and keeps the queued ones', async () => {
