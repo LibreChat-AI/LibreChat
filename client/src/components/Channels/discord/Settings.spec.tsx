@@ -1,7 +1,7 @@
 import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
 import { dataService } from 'librechat-data-provider';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import Settings from './Settings';
 
@@ -70,6 +70,17 @@ beforeEach(() => {
   jest.spyOn(dataService, 'getDiscordGuilds').mockResolvedValue({ guilds: [] });
 });
 afterEach(() => jest.restoreAllMocks());
+
+it('shows which application needs a replacement bot token', async () => {
+  jest.spyOn(dataService, 'getDiscordApplications').mockResolvedValue({
+    applications: [{ ...app, healthStatus: 'token_invalid' }],
+    setup: { oauthCallbackUrl: 'https://chat.test/oauth' },
+  });
+  page();
+  const region = await screen.findByRole('region', { name: app.name });
+  expect(within(region).getByText('com_ui_discord_token_invalid')).toBeInTheDocument();
+  expect(within(region).getByRole('button', { name: 'com_ui_discord_rotate' })).toBeEnabled();
+});
 
 it('fences rotation and keeps credentials out of mutation and query records', async () => {
   const save = jest

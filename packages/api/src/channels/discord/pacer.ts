@@ -1,0 +1,284 @@
+import { z } from 'zod';
+import { createHash, randomUUID } from 'node:crypto';
+import { getTenantId } from '@librechat/data-schemas';
+import { setTimeout as sleep } from 'node:timers/promises';
+import type {
+  createDiscordApplicationStorage,
+  createDiscordHealthWriter,
+} from '@librechat/data-schemas';
+import type { DiscordPaceStore, DiscordPaceState } from '@librechat/data-schemas';
+import type { DiscordChannelConfig } from 'librechat-data-provider';
+import type { RedisScriptClient } from '~/cache/redisScript';
+import type { DiscordKeyring } from './keys';
+import { evalScript } from '~/cache/redisScript';
+import { discordCredentialScope } from './keys';
+import { discordRateBody } from './webhook';
+
+type Policy = DiscordChannelConfig['pacer'];
+const retention = 24 * 60 * 60_000;
+const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+const state = z.strictObject({
+  version: z.uuid(),
+  permit: z.uuid().optional(),
+  leasedUntil: z.number().optional(),
+  pausedUntil: z.number().optional(),
+  bucket: z.string().optional(),
+  remaining: z.number().optional(),
+  failures: z.number().optional(),
+  openings: z.number().optional(),
+  invalid401: z.number().optional(),
+  invalid403: z.number().optional(),
+  invalid429: z.number().optional(),
+});
+const cas = `
+local value = redis.call('GET', KEYS[1])
+if value then
+  if cjson.decode(value).version ~= ARGV[1] then return 0 end
+elseif ARGV[1] ~= '' then return 0 end
+redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3])
+return 1
+`;
+function rateStore(redis: RedisScriptClient | null, mongo: DiscordPaceStore): DiscordPaceStore {
+  if (!redis) return mongo;
+  const key = (id: string) => 'discord:pacer:' + id;
+  return {
+    now: mongo.now,
+    async read(id) {
+      const row = await evalScript(redis, "return redis.call('GET', KEYS[1])", 1, key(id));
+      return row == null || row === false ? null : state.parse(JSON.parse(String(row)));
+    },
+    async write(id, version, next, ttl) {
+      return (
+        (await evalScript(redis, cas, 1, key(id), version ?? '', JSON.stringify(next), ttl)) === 1
+      );
+    },
+  };
+}
+
+function route(url: string, init: RequestInit) {
+  const path = new URL(url);
+  if (path.origin !== 'https://discord.com' || !path.pathname.startsWith('/api/v10/')) {
+    throw new Error('Invalid Discord API endpoint');
+  }
+  const parts = path.pathname.slice('/api/v10/'.length).split('/');
+  const auth = new Headers(init.headers).get('authorization');
+  const bot = auth?.startsWith('Bot ') === true;
+  const webhook = parts[0] === 'webhooks';
+  const client = init.body instanceof URLSearchParams ? init.body.get('client_id') : undefined;
+  const identity = auth ?? (webhook ? 'webhook:' + parts[2] : 'oauth:' + (client ?? 'public'));
+  const credential = digest(identity);
+  let major = '';
+  if (webhook) major = digest(parts[1] + '/' + parts[2]);
+  else if (['guilds', 'channels'].includes(parts[0])) major = parts[0] + '/' + parts[1];
+  if (webhook) parts[2] = ':token';
+  const template = parts.map((value) => (/^\d+$/.test(value) ? ':id' : value)).join('/');
+  return {
+    credential,
+    bot,
+    auth,
+    major,
+    global: auth ? credential : 'unauthenticated',
+    alias: 'route/' + digest(JSON.stringify([credential, init.method ?? 'GET', template, major])),
+  };
+}
+
+async function change(
+  store: DiscordPaceStore,
+  key: string,
+  alter: (row: DiscordPaceState) => DiscordPaceState | null,
+  ttl = retention,
+) {
+  for (;;) {
+    const row = await store.read(key);
+    const next = alter(row ?? { version: '' });
+    if (!next) return;
+    if (await store.write(key, row?.version, { ...next, version: randomUUID() }, ttl)) return;
+  }
+}
+
+/** Rate buckets may live in Redis. The Mongo credential lease survives a Redis restart or failover. */
+export function createDiscordCredentialHealth(deps: {
+  applications: Pick<ReturnType<typeof createDiscordApplicationStorage>, 'credentials'>;
+  write: ReturnType<typeof createDiscordHealthWriter>;
+  keys: Pick<DiscordKeyring, 'open'>;
+}) {
+  return async (id: string, token: string, invalid: boolean): Promise<void> => {
+    const row = await deps.applications.credentials(id);
+    if (!row || (row.healthStatus === 'token_invalid') === invalid) return;
+    const aad = discordCredentialScope(getTenantId(), id, row.generation);
+    const stored = await deps.keys.open('cred', row.encryptedBotToken, aad);
+    if (stored === token) await deps.write(id, row.revision, row.encryptedBotToken, invalid);
+  };
+}
+
+export function createDiscordPacer(deps: {
+  mongo: DiscordPaceStore;
+  redis: RedisScriptClient | null;
+  policy: () => Promise<{ pacer: Policy }>;
+  fetch: (url: string, init: RequestInit) => Promise<Response>;
+  health: (applicationId: string, token: string, invalid: boolean) => Promise<void>;
+}) {
+  const rates = rateStore(deps.redis, deps.mongo);
+  return async (url: string, init: RequestInit = {}, applicationId?: string): Promise<Response> => {
+    const scope = route(url, init);
+    const { pacer } = await deps.policy();
+    const timeout = AbortSignal.timeout(pacer.timeoutMs);
+    const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+    const lease = 'credential/' + scope.credential;
+    const global = 'global/' + scope.global;
+    const bucket = (id: string) =>
+      'bucket/' + digest(JSON.stringify([scope.credential, id, scope.major]));
+    const shared = (id: string) => 'shared/' + digest(JSON.stringify([id, scope.major]));
+    const permit = randomUUID();
+    let before: DiscordPaceState | null;
+    let alias: string;
+    for (;;) {
+      signal.throwIfAborted();
+      const [now, guard, known, all] = await Promise.all([
+        deps.mongo.now(),
+        deps.mongo.read(lease),
+        rates.read(scope.alias),
+        rates.read(global),
+      ]);
+      if (guard?.openings && (guard.pausedUntil ?? 0) > now) {
+        return new Response(null, { status: 401 });
+      }
+      alias = known?.bucket ?? scope.alias;
+      const [local, resource] = await Promise.all([
+        rates.read(bucket(alias)),
+        rates.read(shared(alias)),
+      ]);
+      const until = Math.max(
+        all?.pausedUntil ?? 0,
+        local?.pausedUntil ?? 0,
+        resource?.pausedUntil ?? 0,
+      );
+      if (until > now || (guard?.leasedUntil ?? 0) > now) {
+        await sleep(until > now ? Math.min(until - now, pacer.timeoutMs) : 15, undefined, {
+          signal,
+        });
+        continue;
+      }
+      const next = {
+        ...guard,
+        version: randomUUID(),
+        permit,
+        leasedUntil: now + pacer.timeoutMs + 5000,
+      };
+      if (await deps.mongo.write(lease, guard?.version, next, retention)) {
+        before = guard;
+        break;
+      }
+    }
+
+    let response: Response | undefined;
+    let completed = false;
+    try {
+      signal.throwIfAborted();
+      response = await deps.fetch(url, { ...init, signal });
+      const now = await deps.mongo.now();
+      const status = response.status;
+      if (scope.bot) {
+        const failures = status === 401 ? (before?.failures ?? 0) + 1 : 0;
+        const opens = failures >= pacer.invalidThreshold || (!!before?.openings && !response.ok);
+        const openings = opens ? (before?.openings ?? 0) + 1 : 0;
+        const pauseMs = opens
+          ? Math.min(pacer.maxProbeDelayMs, pacer.probeDelayMs * 2 ** Math.min(20, openings - 1))
+          : 0;
+        await change(deps.mongo, lease, (row) =>
+          row.permit !== permit
+            ? null
+            : {
+                ...row,
+                failures,
+                openings,
+                pausedUntil: now + pauseMs,
+              },
+        );
+        if (scope.auth && applicationId && (opens || before?.openings)) {
+          await deps.health(applicationId, scope.auth.slice(4), opens);
+        }
+      }
+      const headers = response.headers;
+      const learned = headers.get('x-ratelimit-bucket');
+      if (learned && learned !== alias) {
+        alias = learned;
+        await change(rates, scope.alias, (row) => ({ ...row, bucket: learned }));
+      }
+      const limited = response.status === 429;
+      const details = limited ? await discordRateBody(response.clone()) : {};
+      const raw = headers.get('x-ratelimit-scope');
+      const whole =
+        limited &&
+        (raw === 'global' || details.global || headers.get('x-ratelimit-global') === 'true');
+      const seconds = (value: string | null) => {
+        const n = Number(value);
+        return Number.isFinite(n) && n > 0 ? Math.ceil(n * 1000) : 0;
+      };
+      const reset = seconds(headers.get('x-ratelimit-reset-after'));
+      const remainingHeader = headers.get('x-ratelimit-remaining');
+      const remaining = remainingHeader === null ? undefined : Number(remainingHeader);
+      let pause = remaining === 0 ? reset : 0;
+      if (limited) {
+        pause =
+          Math.max(
+            seconds(headers.get('retry-after')),
+            Math.ceil((details.retry_after ?? 0) * 1000),
+            reset,
+          ) || 1000;
+      }
+      if (pause || Number.isFinite(remaining)) {
+        let id = bucket(alias);
+        if (whole) id = global;
+        else if (limited && raw === 'shared') id = shared(alias);
+        await change(
+          rates,
+          id,
+          (row) => ({
+            ...row,
+            ...(Number.isFinite(remaining) && { remaining }),
+            pausedUntil: Math.max(row.pausedUntil ?? 0, now + pause),
+          }),
+          Math.max(retention, pause + 1000),
+        );
+      }
+      if (status === 401 || status === 403 || (limited && raw !== 'shared')) {
+        const name = ({ 401: 'invalid401', 403: 'invalid403', 429: 'invalid429' } as const)[
+          status as 401 | 403 | 429
+        ];
+        const id =
+          'invalid/' + (applicationId ?? scope.credential) + '/' + Math.floor(now / 600_000);
+        await change(rates, id, (row) => ({ ...row, [name]: (row[name] ?? 0) + 1 }), 1_200_000);
+      }
+      await change(deps.mongo, lease, (row) =>
+        row.permit !== permit
+          ? null
+          : {
+              ...row,
+              permit: undefined,
+              leasedUntil: 0,
+            },
+      );
+      completed = true;
+      return response;
+    } finally {
+      if (!completed) {
+        void response?.body?.cancel().catch(() => {});
+        // If a remote response arrived but its accounting failed, keep the lease until expiry.
+        if (!response) {
+          const now = await deps.mongo.now();
+          await change(deps.mongo, lease, (row) =>
+            row.permit !== permit
+              ? null
+              : {
+                  ...row,
+                  permit: undefined,
+                  leasedUntil: 0,
+                  ...(row.openings && { pausedUntil: now + pacer.probeDelayMs }),
+                },
+          );
+        }
+      }
+    }
+  };
+}

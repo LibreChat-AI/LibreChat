@@ -135,7 +135,7 @@ export function createDiscordPersonalLinks(deps: {
   }
   async function credentials(applicationId: string) {
     const app = await deps.applications.credentials(applicationId);
-    if (!app) return null;
+    if (!app || app.healthStatus === 'token_invalid') return null;
     let botToken: string;
     try {
       botToken = await deps.keys.open(

@@ -63,7 +63,9 @@ const details = z.object({
   retry_after: z.number().finite().nonnegative().optional(),
   global: z.boolean().optional(),
 });
-async function rateBody(response: Response): Promise<z.infer<typeof details>> {
+export async function discordRateBody(
+  response: Response,
+): Promise<{ retry_after?: number; global?: boolean }> {
   const reader = response.body?.getReader();
   if (!reader) return {};
   const bytes: Uint8Array[] = [];
@@ -167,7 +169,7 @@ export function createDiscordWebhookClient(deps: {
       response: Response,
       route: Parameters<typeof deps.rate>[0],
     ): Promise<number> => {
-      const body = await rateBody(response);
+      const body = await discordRateBody(response);
       const raw = response.headers.get('x-ratelimit-scope');
       const local = raw === 'shared' || raw === 'user' ? raw : 'interaction';
       const global =

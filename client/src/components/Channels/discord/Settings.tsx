@@ -153,6 +153,9 @@ function Management({
           className="border-border-light space-y-2 rounded-lg border p-3"
         >
           <h4 className="font-medium">{app.name || app.applicationId}</h4>
+          {app.healthStatus === 'token_invalid' && (
+            <Alert variant="error">{localize('com_ui_discord_token_invalid')}</Alert>
+          )}
           <p className="text-text-secondary text-sm">
             {localize('com_ui_discord_app_id')}: {app.applicationId}
           </p>

@@ -221,6 +221,7 @@ class ProviderFailure extends Error {
   constructor(
     readonly code: DiscordProviderError,
     readonly retryAfterMs?: number,
+    readonly global = false,
   ) {
     super(code);
   }
@@ -306,7 +307,7 @@ function computeChannelPermissions(input: {
  */
 export function createDiscordProviderClient(deps: {
   config: DiscordProviderConfig;
-  fetch: (url: string, init: RequestInit) => Promise<Response>;
+  fetch: (url: string, init: RequestInit, applicationId?: string) => Promise<Response>;
   cache?: DiscordMetadataCache;
   lookups?: DiscordLookupState;
 }): DiscordProviderClient {
@@ -324,7 +325,11 @@ export function createDiscordProviderClient(deps: {
   )
     throw new TypeError('Invalid Discord provider configuration');
 
-  async function request(path: string, init: RequestInit): Promise<unknown> {
+  async function request(
+    path: string,
+    init: RequestInit,
+    applicationId?: string,
+  ): Promise<unknown> {
     const controller = new AbortController();
     let rejectTimeout: (reason: ProviderFailure) => void = () => {};
     const expired = new Promise<never>((_resolve, reject) => {
@@ -335,12 +340,16 @@ export function createDiscordProviderClient(deps: {
       controller.abort();
     }, requestTimeoutMs);
     async function read(): Promise<unknown> {
-      const response = await deps.fetch(`${api}${path}`, {
-        ...init,
-        cache: 'no-store',
-        redirect: 'error',
-        signal: controller.signal,
-      });
+      const response = await deps.fetch(
+        `${api}${path}`,
+        {
+          ...init,
+          cache: 'no-store',
+          redirect: 'error',
+          signal: controller.signal,
+        },
+        applicationId,
+      );
       if (controller.signal.aborted) {
         void response.body?.cancel().catch(() => {});
         failure('timeout');
@@ -356,6 +365,8 @@ export function createDiscordProviderClient(deps: {
           throw new ProviderFailure(
             'rate_limited',
             Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds * 1000) : 1000,
+            response.headers.get('x-ratelimit-scope') === 'global' ||
+              response.headers.get('x-ratelimit-global') === 'true',
           );
         }
         if (response.status >= 500) failure('provider_unavailable');
@@ -416,13 +427,15 @@ export function createDiscordProviderClient(deps: {
     token: string,
     schema: z.ZodType<T>,
     fresh = false,
+    applicationId?: string,
   ): Promise<T> {
     const owner = createHash('sha256').update(token).digest('hex');
     const key = `${owner}:${kind}:${path}`;
-    const until = lookups.pausedUntil.get(owner);
-    if (until !== undefined) {
+    for (const id of [owner, key]) {
+      const until = lookups.pausedUntil.get(id);
+      if (until === undefined) continue;
       if (until > Date.now()) failure('rate_limited');
-      lookups.pausedUntil.delete(owner);
+      lookups.pausedUntil.delete(id);
     }
     if (cache && !fresh) {
       let stored: unknown;
@@ -446,7 +459,7 @@ export function createDiscordProviderClient(deps: {
       try {
         const value = parse(
           schema,
-          await request(path, { headers: { Authorization: `Bot ${token}` } }),
+          await request(path, { headers: { Authorization: `Bot ${token}` } }, applicationId),
         );
         await remember(value, metadataCacheMs);
         return value;
@@ -455,7 +468,7 @@ export function createDiscordProviderClient(deps: {
           await remember({ refused: error.code }, Math.min(metadataCacheMs, refusalCacheMs));
         if (error instanceof ProviderFailure && error.code === 'rate_limited')
           lookups.pausedUntil.set(
-            owner,
+            error.global ? owner : key,
             Date.now() + Math.min(error.retryAfterMs ?? 1000, maxPauseMs),
           );
         throw error;
@@ -476,8 +489,15 @@ export function createDiscordProviderClient(deps: {
     snowflake(input.applicationId);
     credential(input.botToken);
     const [app, bot] = await Promise.all([
-      lookup('application', '/applications/@me', input.botToken, applicationSchema, input.fresh),
-      lookup('bot', '/users/@me', input.botToken, botSchema, input.fresh),
+      lookup(
+        'application',
+        '/applications/@me',
+        input.botToken,
+        applicationSchema,
+        input.fresh,
+        input.applicationId,
+      ),
+      lookup('bot', '/users/@me', input.botToken, botSchema, input.fresh, input.applicationId),
     ]);
     if (
       app.id !== input.applicationId ||
@@ -511,6 +531,7 @@ export function createDiscordProviderClient(deps: {
         const data = await request(
           '/applications/' + applicationId + '/commands?with_localizations=true',
           { headers: { Authorization: 'Bot ' + token } },
+          applicationId,
         );
         return { ok: true, value: parse(remoteCommands, data) };
       } catch (error) {
@@ -529,6 +550,7 @@ export function createDiscordProviderClient(deps: {
             headers: { Authorization: 'Bot ' + token, 'Content-Type': 'application/json' },
             body: JSON.stringify(desired(name)),
           },
+          applicationId,
         );
         return { ok: true, value: data };
       } catch (error) {
@@ -549,14 +571,29 @@ export function createDiscordProviderClient(deps: {
         });
         const targetMemberId = memberId ?? bot.botUserId;
         const [channel, guild, member] = await Promise.all([
-          lookup('channel', `/channels/${channelId}`, botToken, channelSchema, fresh),
-          lookup('roles', `/guilds/${guildId}`, botToken, guildPermissionsSchema, fresh),
+          lookup(
+            'channel',
+            `/channels/${channelId}`,
+            botToken,
+            channelSchema,
+            fresh,
+            application.applicationId,
+          ),
+          lookup(
+            'roles',
+            `/guilds/${guildId}`,
+            botToken,
+            guildPermissionsSchema,
+            fresh,
+            application.applicationId,
+          ),
           lookup(
             'member',
             `/guilds/${guildId}/members/${targetMemberId}`,
             botToken,
             guildMemberSchema,
             fresh,
+            application.applicationId,
           ),
         ]);
         if (channel.id !== channelId || channel.guild_id !== guildId || guild.id !== guildId)
@@ -728,6 +765,7 @@ export function createDiscordProviderClient(deps: {
           input.botToken,
           guildSchema,
           true,
+          application.applicationId,
         );
         if (guild.id !== grant.guild.id) failure('guild_changed');
         // OAuth user tokens and provider payloads never leave this private exchange.

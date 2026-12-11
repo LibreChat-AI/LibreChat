@@ -404,6 +404,9 @@ export type { DiscordConsentDestination } from './methods/discord/consent';
 
 export { configureDiscordClock } from './methods/discord/clock';
 export { createDiscordAckMarker } from './methods/discord/inbox';
+export { createDiscordHealthWriter } from './methods/discord/application';
+export { createDiscordPaceStore } from './methods/discord/pacer';
+export type { DiscordPaceStore, DiscordPaceState } from './methods/discord/pacer';
 export { createDiscordWebhookPause } from './methods/discord/pause';
 
 export type { DiscordDirectAdmission } from './methods/discord/consent';
