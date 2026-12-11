@@ -748,6 +748,38 @@ describe('createSSETransport with host headers', () => {
     expect(events).toHaveLength(2);
   });
 
+  it('reports resolved headers the connection cannot send as an ERR_HEADERS error', async () => {
+    const transport = createSSETransport({ headers: async () => ({ 'X-Name': '\u2603' }) });
+    const connection = transport.reconnectToStream(stream, options());
+    await flush();
+    expect(connection.closed).toBe(true);
+    expect(xhrs).toHaveLength(0);
+    expect(events).toEqual([
+      {
+        type: 'error',
+        data: { code: 'ERR_HEADERS', message: 'Chat request headers could not be read' },
+      },
+    ]);
+  });
+
+  it('opens nothing when the callback itself aborts the signal', async () => {
+    const resolve = jest.fn();
+    const transport = createSSETransport({
+      headers: () => {
+        controller.abort();
+        return new Promise<Record<string, string>>((settle) => {
+          resolve.mockImplementation(() => settle({ Authorization: 'Bearer late' }));
+        });
+      },
+    });
+    const connection = transport.reconnectToStream(stream, options());
+    expect(connection.closed).toBe(true);
+    resolve();
+    await flush();
+    expect(xhrs).toHaveLength(0);
+    expect(events).toEqual([{ type: 'abort' }]);
+  });
+
   it('fails a backend reattachment with ERR_HEADERS instead of a dropped connection', async () => {
     const fetch = jest
       .spyOn(globalThis, 'fetch')

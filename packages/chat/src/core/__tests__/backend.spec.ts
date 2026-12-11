@@ -267,6 +267,23 @@ describe('asynchronous headers', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it('rejects with the abort when the callback itself aborts the signal, and never sends', async () => {
+    const fetch = jest.spyOn(globalThis, 'fetch');
+    const controller = new AbortController();
+    const backend = createChatBackend({
+      baseUrl: 'https://example.test',
+      headers: () => {
+        controller.abort();
+        return Promise.reject(new Error('signed out'));
+      },
+    });
+    await expect(backend.listConversations(undefined, controller.signal)).rejects.toBe(
+      controller.signal.reason,
+    );
+    await new Promise(process.nextTick);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('never calls the headers for a signal that is already aborted', async () => {
     const fetch = jest.spyOn(globalThis, 'fetch');
     const headers = jest.fn(async () => ({}));

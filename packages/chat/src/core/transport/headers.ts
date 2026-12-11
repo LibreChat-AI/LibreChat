@@ -29,9 +29,10 @@ const aborted = (signal: AbortSignal): unknown =>
 
 /**
  * Hands the host's headers to `connect`: at once when the callback returns them, once they
- * resolve when it returns a promise. A callback that throws or rejects reaches `fail` instead.
- * Aborting `signal` while the promise is pending calls `cancel` and nothing else, so no
- * connection opens after it.
+ * resolve when it returns a promise. A callback that throws or rejects reaches `fail` instead, and
+ * so does a `connect` that throws after the promise resolved, since nothing else would see it.
+ * Aborting `signal` before the headers arrive, the callback itself included, calls `cancel` and
+ * nothing else, so no connection opens after it.
  */
 export function withHeaders(
   read: ChatHeaders,
@@ -47,6 +48,12 @@ export function withHeaders(
     result = read();
   } catch (error) {
     handlers.fail(error);
+    return;
+  }
+  if (signal.aborted) {
+    /** Consumed so a promise the callback left behind cannot reject unhandled. */
+    if (isPromiseLike(result)) result.then(undefined, () => undefined);
+    handlers.cancel();
     return;
   }
   if (!isPromiseLike(result)) {
@@ -66,7 +73,12 @@ export function withHeaders(
   signal.addEventListener('abort', abort, { once: true });
   result.then(
     (fields) => {
-      if (settle()) handlers.connect(fields);
+      if (!settle()) return;
+      try {
+        handlers.connect(fields);
+      } catch (error) {
+        handlers.fail(error);
+      }
     },
     (error: unknown) => {
       if (settle()) handlers.fail(error);
