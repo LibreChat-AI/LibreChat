@@ -66,6 +66,7 @@ const {
   readBundledThemeBoot,
   createDeploymentThemeShell,
   preAuthTenantMiddleware,
+  authenticateImageBearer,
   requestContextMiddleware,
   registerShutdownTask,
   startRoleCacheInvalidation,
@@ -612,6 +613,7 @@ const startServer = async () => {
   app.use('/api/files', await routes.files.initialize());
   app.use(
     '/images/',
+    authenticateImageBearer(optionalJwtAuth),
     createValidateImageRequest({
       secureImageLinks: appConfig.secureImageLinks,
     }),

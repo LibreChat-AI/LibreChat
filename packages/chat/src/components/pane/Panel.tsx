@@ -58,7 +58,7 @@ export function ChatPanel({
   return (
     <ChatRoot key={key} backend={backend} theme={theme} sessionKey={sessionKey}>
       <MediaBaseContext.Provider value={baseUrl.replace(/\/+$/, '')}>
-        <ProtectedImageContext.Provider value={backend.downloadCodeOutput ?? null}>
+        <ProtectedImageContext.Provider value={backend.downloadImage ?? null}>
           <Downloads backend={backend}>
             <Panel
               backend={backend}
