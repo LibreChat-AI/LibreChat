@@ -755,7 +755,13 @@ describe('stored Chat publisher proof', () => {
     });
     try {
       expect(
-        await scope(() => db.saveConvo(ctx, { conversationId: conversation, title: marker })),
+        await scope(() =>
+          db.saveConvo(ctx, {
+            conversationId: conversation,
+            newConversationId: conversation,
+            title: marker,
+          }),
+        ),
       ).toMatchObject({ title: marker });
     } finally {
       spy.mockRestore();
@@ -771,6 +777,47 @@ describe('stored Chat publisher proof', () => {
         .get('/' + publicId + '/messages?order=desc&limit=1')
         .expect(200);
     }
+  });
+
+  it('keeps the initial destination snapshot separate from a newly inserted native source', async () => {
+    const ctx = { userId: user };
+    const destination = randomUUID();
+    const first = await scope(() =>
+      db.saveMessage(ctx, { conversationId: conversation, messageId: randomUUID() }),
+    );
+    expect(first?._id).toBeDefined();
+    const collection = mongoose.models.Conversation.collection;
+    const find = collection.findOne.bind(collection);
+    let lateId: unknown;
+    const spy = jest.spyOn(collection, 'findOne').mockImplementation(async (...args) => {
+      const found = await find(...args);
+      if (args[0]?.conversationId === conversation && !found && !lateId) {
+        const late = await db.saveMessage(ctx, {
+          conversationId: conversation,
+          messageId: randomUUID(),
+        });
+        lateId = late?._id;
+        await db.saveConvo(
+          ctx,
+          { conversationId: conversation, title: 'Late source' },
+          { appendMessageIds: [String(lateId)] },
+        );
+      }
+      return found;
+    });
+    try {
+      await scope(() =>
+        db.saveConvo(ctx, { conversationId: conversation, newConversationId: destination }),
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    const original = await scope(() => db.getConvo(user, conversation));
+    const assigned = await scope(() => db.getConvo(user, destination));
+    expect(original?.title).toBe('Late source');
+    expect(original?.messages?.map(String)).toEqual([String(lateId)]);
+    expect(assigned?.messages?.map(String)).toEqual([String(first?._id)]);
+    expect(String(assigned?._id)).not.toBe(String(original?._id));
   });
 
   it('ignores caller-supplied server proof on ordinary saves, edits, unsets and bulk imports', async () => {
