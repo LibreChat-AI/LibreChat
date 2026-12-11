@@ -277,7 +277,11 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
       expect(title).toHaveLength(80);
       expect(list.find((row) => row.id === plain.id)).not.toHaveProperty('title');
 
-      const claimed = await methods.claimSkillSuggestion({ skillId, suggestionId: titled.id });
+      const claimed = await methods.claimSkillSuggestion({
+        skillId,
+        suggestionId: titled.id,
+        approverId: author,
+      });
       await methods.commitSkillSuggestion({
         skillId,
         suggestionId: titled.id,
@@ -392,12 +396,12 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
     it('counts an abandoned claim toward the cap and keeps a live one', async () => {
       const skillId = newSkillId();
       const [a, b, c] = [await suggest(skillId), await suggest(skillId), await suggest(skillId)];
-      await methods.claimSkillSuggestion({ skillId, suggestionId: a.id });
+      await methods.claimSkillSuggestion({ skillId, suggestionId: a.id, approverId: author });
       await db.models.SkillRevision.updateOne(
         { _id: new Types.ObjectId(a.id) },
         { $set: { claimedAt: new Date(Date.now() - 11 * 60 * 1000) } },
       );
-      await methods.claimSkillSuggestion({ skillId, suggestionId: b.id });
+      await methods.claimSkillSuggestion({ skillId, suggestionId: b.id, approverId: author });
       /** The abandoned claim and the queued one fill a cap of two; the live claim does not count. */
       expect(await store(skillId, { maxPerSkill: 2 })).toEqual({ full: true });
 
@@ -409,7 +413,11 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
     it('reopens a claim an approval left behind once its lease passes', async () => {
       const skillId = newSkillId();
       const a = await suggest(skillId);
-      const first = await methods.claimSkillSuggestion({ skillId, suggestionId: a.id });
+      const first = await methods.claimSkillSuggestion({
+        skillId,
+        suggestionId: a.id,
+        approverId: author,
+      });
       expect(first).not.toBeNull();
       expect(await methods.listSkillSuggestions({ skillId })).toEqual([]);
 
@@ -419,7 +427,11 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
       );
 
       expect(await methods.listSkillSuggestions({ skillId })).toHaveLength(1);
-      const second = await methods.claimSkillSuggestion({ skillId, suggestionId: a.id });
+      const second = await methods.claimSkillSuggestion({
+        skillId,
+        suggestionId: a.id,
+        approverId: author,
+      });
       expect(second).not.toBeNull();
 
       /* The first approval, still running past its lease, cannot end the second one's claim. */
@@ -437,11 +449,21 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
       const a = await suggest(skillId);
       const b = await suggest(skillId);
 
-      const claimA = await methods.claimSkillSuggestion({ skillId, suggestionId: a.id });
+      const claimA = await methods.claimSkillSuggestion({
+        skillId,
+        suggestionId: a.id,
+        approverId: author,
+      });
       expect(claimA).not.toBeNull();
-      expect(await methods.claimSkillSuggestion({ skillId, suggestionId: a.id })).toBeNull();
+      expect(
+        await methods.claimSkillSuggestion({ skillId, suggestionId: a.id, approverId: author }),
+      ).toBeNull();
       expect(await methods.deleteSkillSuggestion({ skillId, suggestionId: a.id })).toBe(false);
-      const claimB = await methods.claimSkillSuggestion({ skillId, suggestionId: b.id });
+      const claimB = await methods.claimSkillSuggestion({
+        skillId,
+        suggestionId: b.id,
+        approverId: author,
+      });
       expect(claimB).not.toBeNull();
       const claim = (id: string) => (id === a.id ? claimA! : claimB!).claim;
       expect(

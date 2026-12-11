@@ -102,7 +102,7 @@ export interface SkillRevisionMethods {
     skillId: string;
     suggestionId: string;
     /** Who approves it, stored with the claim so a commit that recovery makes credits them. */
-    approverId?: string;
+    approverId: string;
     /**
      * Retention of the revision the approval would record, set with the claim, so a row that
      * recovery commits before the approval's own commit keeps it too.
@@ -390,10 +390,14 @@ export function createSkillRevisionMethods(
     skillId: string;
     suggestionId: string;
     /** Who approves it, so a recovered commit credits them too. */
-    approverId?: string;
+    approverId: string;
     expiresAt?: Date;
   }): Promise<(SkillSuggestionRecord & { claim: Date }) | null> {
-    if (!isValidObjectIdString(params.skillId) || !isValidObjectIdString(params.suggestionId)) {
+    if (
+      !isValidObjectIdString(params.skillId) ||
+      !isValidObjectIdString(params.suggestionId) ||
+      !isValidObjectIdString(params.approverId)
+    ) {
       return null;
     }
     const claim = new Date();
@@ -408,10 +412,7 @@ export function createSkillRevisionMethods(
           $set: {
             status: 'applying',
             claimedAt: claim,
-            ...(params.approverId != null &&
-              isValidObjectIdString(params.approverId) && {
-                approvedBy: new ObjectId(params.approverId),
-              }),
+            approvedBy: new ObjectId(params.approverId),
             ...(params.expiresAt != null && { expiresAt: params.expiresAt }),
           },
         },
