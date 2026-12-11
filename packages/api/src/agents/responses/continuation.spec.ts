@@ -204,7 +204,7 @@ it('retrieves the exact pending batch and replays ordered pairs without mutating
       CLIENT_MESSAGE_SELECT,
     );
     expect(historyRows).toHaveLength(1);
-    expect(historyRows[0]).not.toHaveProperty('metadata.responseReceipt.tools');
+    expect(historyRows[0]).not.toHaveProperty('metadata.responseReceipt.toolsJson');
     const continued = await request(appFor()).post('/').send(payload()).expect(200);
     expect(continued.body.reference).toEqual({ conversationId, parentMessageId: responseId });
     expect(continued.body.foreignReferences).toEqual([null, null, null]);
@@ -232,10 +232,10 @@ it.each(['missing', 'malformed'])('retrieves original output for a %s tool recei
   scoped(async () => {
     const response = pending();
     await save(response);
-    const path = 'metadata.responseReceipt.tools';
+    const path = 'metadata.responseReceipt.toolsJson';
     await mongoose.models.Message.updateOne(
       { user: owner.userId, messageId: responseId },
-      kind === 'missing' ? { $unset: { [path]: 1 } } : { $set: { [path]: ['invalid'] } },
+      kind === 'missing' ? { $unset: { [path]: 1 } } : { $set: { [path]: '{malformed' } },
     );
     const read = await request(appFor())
       .get('/' + responseId)

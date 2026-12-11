@@ -53,18 +53,27 @@ const accounting: z.ZodType<ResponseAccounting> = z.object({
     }),
   ),
 });
+const responseTools = z.array(
+  z.object({
+    type: z.literal('function'),
+    name: z.string(),
+    description: z.string().nullable(),
+    parameters: z.record(z.string(), z.unknown()),
+    strict: z.literal(false),
+  }),
+);
+
+function readTools(json?: string) {
+  if (!json) return [];
+  try {
+    const result = responseTools.safeParse(JSON.parse(json));
+    return result.success ? result.data : [];
+  } catch {
+    return [];
+  }
+}
 const receiptSchema = z.object({
-  tools: z
-    .array(
-      z.object({
-        type: z.literal('function'),
-        name: z.string(),
-        description: z.string().nullable(),
-        parameters: z.record(z.string(), z.unknown()),
-        strict: z.literal(false),
-      }),
-    )
-    .catch([]),
+  toolsJson: z.string().optional().catch(undefined),
   status: z
     .enum(['queued', 'in_progress', 'completed', 'failed', 'incomplete', 'cancelled'])
     .optional(),
@@ -342,7 +351,7 @@ export function createStoredForegroundResponseReader(
         },
         message.messageId,
       );
-      if (receipt.success) context.tools = receipt.data.tools;
+      if (receipt.success) context.tools = readTools(receipt.data.toolsJson);
       context.stored = true;
       const response: Response = buildAggregatedResponse(context, createResponseAggregator());
       response.output = restoreOutputIdentity(
