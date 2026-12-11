@@ -451,6 +451,8 @@ export const agents = ({ path = '', options }: { path?: string; options?: object
 };
 
 export const chatResume = (base = BASE_URL) => `${base}/api/agents/chat/resume`;
+export const fixedScheduleRunStream = (runId: string) =>
+  `${BASE_URL}/api/schedules/runs/${encodeURIComponent(runId)}/stream`;
 export const fixedScheduleStream = (conversationId: string) =>
   `${BASE_URL}/api/agents/chat/fixed/stream/${encodeURIComponent(conversationId)}`;
 

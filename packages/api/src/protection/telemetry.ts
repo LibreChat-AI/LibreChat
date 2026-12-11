@@ -33,7 +33,8 @@ export function allowsProtectedTrace(tenantId?: string, writeId?: string): boole
   }).ok;
 }
 
-const replayPath = /^\/api\/agents\/chat\/(?:fixed\/stream|stream|status)(?:\/|$)/i;
+const replayPath =
+  /^\/api\/(?:agents\/chat\/(?:fixed\/stream|stream|status)(?:\/|$)|schedules\/runs\/[^/]+\/stream\/?$)/i;
 const submissionPath =
   /^\/api\/agents\/(?:chat(?:\/|$)|responses\/[^/]+\/(?:review|cancel)(?:\/|$))/i;
 
