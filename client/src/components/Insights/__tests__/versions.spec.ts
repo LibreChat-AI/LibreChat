@@ -9,8 +9,16 @@ const version = (
   active = false,
 ): TInsightsAgentVersion => ({ agentId: 'agent-1', version: number, savedAt, active });
 
+const past = {
+  inUse: null,
+  lastSaved: null,
+  earlierSaved: 0,
+  marked: false,
+  restored: false,
+};
+
 describe('getVersionBuckets', () => {
-  it('shows the latest version saved by each day and marks save days', () => {
+  it('gives the latest version saved by each past day and marks save days', () => {
     const result = getVersionBuckets(
       days,
       [
@@ -23,25 +31,27 @@ describe('getVersionBuckets', () => {
       new Date('2026-12-01T00:00:00.000Z'),
     );
     expect(result).toEqual([
-      { inUse: 1, lastSaved: null, earlierSaved: 0, marked: false, restored: false },
-      { inUse: 3, lastSaved: 3, earlierSaved: 1, marked: true, restored: false },
-      { inUse: 3, lastSaved: null, earlierSaved: 0, marked: false, restored: false },
-      { inUse: 3, lastSaved: null, earlierSaved: 0, marked: false, restored: false },
+      { ...past, savedBefore: 1 },
+      { ...past, savedBefore: 3, lastSaved: 3, earlierSaved: 1, marked: true },
+      { ...past, savedBefore: 3 },
+      { ...past, savedBefore: 3 },
     ]);
   });
 
-  it("shows a restored older version on today's point only", () => {
+  it('names the version in use on the current point only', () => {
     const result = getVersionBuckets(
       days,
       [version(1, '2026-09-20T10:00:00.000Z', true), version(2, '2026-10-01T10:00:00.000Z')],
       'UTC',
       new Date('2026-10-04T18:00:00.000Z'),
     );
-    expect(result.map(({ inUse, restored }) => [inUse, restored])).toEqual([
-      [2, false],
-      [2, false],
-      [2, false],
-      [1, true],
+    expect(
+      result.map(({ inUse, savedBefore, restored }) => [inUse, savedBefore, restored]),
+    ).toEqual([
+      [null, 2, false],
+      [null, 2, false],
+      [null, 2, false],
+      [1, null, true],
     ]);
   });
 
@@ -69,10 +79,10 @@ describe('getVersionBuckets', () => {
       'UTC',
       new Date('2026-10-01T11:05:00.000Z'),
     );
-    expect(result.map(({ inUse, marked }) => [inUse, marked])).toEqual([
+    expect(result.map(({ savedBefore, marked }) => [savedBefore, marked])).toEqual([
       [1, false],
       [2, true],
-      [1, false],
+      [null, false],
     ]);
   });
 
@@ -101,11 +111,21 @@ describe('getVersionNotes', () => {
     const now = new Date('2026-10-04T18:00:00.000Z');
     const notes = getVersionNotes(getVersionBuckets(days, versions, 'UTC', now), localize);
     expect(notes.slice(2)).toEqual([
-      { label: 'com_ui_agent_version_title:1' },
+      { label: 'com_insights_version_last_saved:1' },
       {
         label: 'com_insights_version_saved_marker:2 · com_insights_version_restored:1',
         tag: 'com_insights_version_tag:2',
       },
+    ]);
+  });
+
+  it('names the running version today and the last one saved on the days before', () => {
+    const versions = [version(1, '2026-10-01T10:00:00.000Z', true)];
+    const now = new Date('2026-10-04T18:00:00.000Z');
+    const notes = getVersionNotes(getVersionBuckets(days, versions, 'UTC', now), localize);
+    expect(notes.slice(2)).toEqual([
+      { label: 'com_insights_version_last_saved:1' },
+      { label: 'com_ui_agent_version_title:1' },
     ]);
   });
 

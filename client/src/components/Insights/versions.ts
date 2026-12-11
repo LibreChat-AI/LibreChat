@@ -6,6 +6,7 @@ import { parseValidDate } from './dates';
 
 type VersionBucket = {
   inUse: number | null;
+  savedBefore: number | null;
   lastSaved: number | null;
   earlierSaved: number;
   marked: boolean;
@@ -57,7 +58,8 @@ export function getVersionBuckets(
     const savedBy = dated.filter((version) => version.bucket <= date);
     const savedThen = dated.filter((version) => version.bucket === date);
     return {
-      inUse: date === current ? active : (savedBy.at(-1)?.version ?? null),
+      inUse: date === current ? active : null,
+      savedBefore: date === current ? null : (savedBy.at(-1)?.version ?? null),
       lastSaved: savedThen.at(-1)?.version ?? null,
       earlierSaved: Math.max(0, savedThen.length - 1),
       marked: marked.has(date),
@@ -70,11 +72,14 @@ export function getVersionNotes(
   buckets: VersionBucket[],
   localize: ReturnType<typeof useLocalize>,
 ): Array<BarNote | null> {
-  return buckets.map(({ inUse, lastSaved, earlierSaved, marked, restored }) => {
-    if (inUse == null && lastSaved == null) return null;
-    const version = restored
-      ? localize('com_insights_version_restored', { versionNumber: inUse })
-      : localize('com_ui_agent_version_title', { versionNumber: inUse });
+  return buckets.map(({ inUse, savedBefore, lastSaved, earlierSaved, marked, restored }) => {
+    if (inUse == null && savedBefore == null && lastSaved == null) return null;
+    let version = localize('com_insights_version_last_saved', { versionNumber: savedBefore });
+    if (inUse != null) {
+      version = restored
+        ? localize('com_insights_version_restored', { versionNumber: inUse })
+        : localize('com_ui_agent_version_title', { versionNumber: inUse });
+    }
     if (lastSaved == null) return { label: version };
     const saved =
       earlierSaved > 0

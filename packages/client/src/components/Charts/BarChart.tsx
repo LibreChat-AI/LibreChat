@@ -266,7 +266,7 @@ export const BarChart: React.FC<BarChartProps> = ({
                   </div>
                 ))}
                 {notes?.[shown] && (
-                  <div className="text-text-secondary mt-1 whitespace-nowrap">
+                  <div className="text-text-secondary mt-1 w-0 min-w-full">
                     {notes[shown]?.label}
                   </div>
                 )}
