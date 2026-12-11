@@ -435,6 +435,74 @@ describe('skill revision endpoints', () => {
     expect(approved?.expiresAt.getTime()).toBeGreaterThan(Date.now() + 20 * 86_400_000);
   });
 
+  /** An app whose approval runs on `deps` instead of the real methods. */
+  function approvingWith(deps: Partial<AllMethods>) {
+    const handlers = createSkillsHandlers({
+      ...db,
+      ...deps,
+      hasPublicPermission: async () => false,
+      isValidObjectIdString: (value: unknown) =>
+        typeof value === 'string' && /^[a-f\d]{24}$/i.test(value),
+    } as unknown as SkillsHandlersDeps);
+    const custom = express();
+    custom.use(express.json());
+    custom.use((req, _res, next) => {
+      req.user = { id: author.toString(), _id: author, role: 'USER', tenantId } as IUser;
+      (req as ServerRequest).config = {
+        endpoints: { agents: { skills: { learning: { revisions } } } },
+      } as ServerRequest['config'];
+      tenantStorage.run({ tenantId }, next);
+    });
+    custom.post('/skills/:id/suggestions/:suggestionId/approve', async (req, res) => {
+      await handlers.approveSuggestion(req as unknown as ServerRequest, res);
+    });
+    return custom;
+  }
+
+  it('records a landed approval instead of deleting it when the suggestion is dismissed', async () => {
+    const skill = await createSkill('dismissed-landed');
+    const id = skill._id.toString();
+    const suggestionId = await suggest(id, author.toString());
+    await request(
+      approvingWith({ commitSkillSuggestion: jest.fn().mockRejectedValue(new Error('db down')) }),
+    )
+      .post(`/skills/${id}/suggestions/${suggestionId}/approve`)
+      .expect(200);
+    /** The claim's lease runs out, so the row reads as open again. */
+    await collection('skillrevisions').updateOne(
+      { _id: new Types.ObjectId(suggestionId) },
+      { $set: { claimedAt: new Date(Date.now() - 86_400_000) } },
+    );
+
+    await request(app).delete(`/skills/${id}/suggestions/${suggestionId}`);
+
+    const list = await request(app).get(`/skills/${id}/revisions`).expect(200);
+    expect(list.body.revisions).toMatchObject([
+      { _id: suggestionId, fromVersion: 1, toVersion: 2 },
+    ]);
+  });
+
+  it('records the edit an expired claim holder landed before discarding a conflicted approval', async () => {
+    const skill = await createSkill('reclaimed');
+    const id = skill._id.toString();
+    const suggestionId = await suggest(id, author.toString());
+    /** The first approval's write lands while this one runs, so this one meets a conflict. */
+    const racing = approvingWith({
+      updateSkill: async (params: Parameters<AllMethods['updateSkill']>[0]) => {
+        await db.updateSkill(params);
+        return db.updateSkill(params);
+      },
+    });
+
+    await request(racing).post(`/skills/${id}/suggestions/${suggestionId}/approve`).expect(409);
+
+    expect((await loadSkill(id)).body).toBe('Proposed body');
+    const list = await request(app).get(`/skills/${id}/revisions`).expect(200);
+    expect(list.body.revisions).toMatchObject([
+      { _id: suggestionId, fromVersion: 1, toVersion: 2 },
+    ]);
+  });
+
   it('answers a stale version with the current skill and records nothing', async () => {
     const { id, revisionId } = await editedSkill('stale');
 
