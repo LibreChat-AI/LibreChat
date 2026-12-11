@@ -138,7 +138,9 @@ export default function ApprovalCard({
   return (
     <section
       aria-labelledby={titleId}
-      className="border-border-light bg-surface-primary-alt rounded-theme-surface shrink-0 overflow-hidden border"
+      /* Drawn on the tray's own fill, so the tray and its cards read as one surface; in a batch a
+       * rule between cards is all that separates them. */
+      className="border-border-medium shrink-0 not-first:border-t"
     >
       <div className="flex items-start gap-3 p-3">
         <ActionMark
@@ -173,13 +175,13 @@ export default function ApprovalCard({
           label={localize(KIND_LABELS[preview.kind])}
         >
           {preview.truncated && (
-            <p className="text-text-secondary border-border-light border-t px-3 py-1.5 text-xs">
+            <p className="text-text-secondary border-border-medium border-t px-3 py-1.5 text-xs">
               {localize('com_ui_preview_truncated')}
             </p>
           )}
         </DiffBand>
       ) : (
-        <div className="border-border-light border-y">
+        <div className="border-border-medium border-y">
           <p className="text-text-secondary px-3 pt-2 pb-1 text-xs font-medium">
             {localize(KIND_LABELS[preview.kind])}
           </p>
@@ -192,7 +194,7 @@ export default function ApprovalCard({
             {preview.body || localize('com_ui_no_arguments')}
           </pre>
           {preview.truncated && (
-            <p className="text-text-secondary border-border-light border-t px-3 py-1.5 text-xs">
+            <p className="text-text-secondary border-border-medium border-t px-3 py-1.5 text-xs">
               {localize('com_ui_preview_truncated')}
             </p>
           )}

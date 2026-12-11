@@ -449,6 +449,8 @@ export type TSkillRevisionSummary = {
   agentId?: string;
   /** The agent's stated reason, when it gave one. */
   reason?: string;
+  /** The agent's short name for the change, when it gave one. Model-written: plain text only. */
+  title?: string;
   /** Why an edit in `automatic` mode was held for review before a person approved it. */
   held?: SkillLearningHoldReason;
   createdAt: string;
@@ -484,6 +486,8 @@ export type TSkillSuggestion = {
   messageId?: string;
   agentId?: string;
   reason?: string;
+  /** The agent's short name for the change, when it gave one. Model-written: plain text only. */
+  title?: string;
   /** Why the edit was queued instead of applied. */
   held?: SkillLearningHoldReason;
   createdAt: string;

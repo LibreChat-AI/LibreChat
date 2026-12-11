@@ -23,7 +23,7 @@ export default function DiffBand({
   children?: ReactNode;
 }): ReactElement {
   return (
-    <div className="border-border-light border-y">
+    <div className="border-border-medium border-y">
       <div className="text-text-secondary flex flex-wrap items-baseline gap-x-3 gap-y-0.5 px-3 pt-2 pb-1 text-xs">
         {label != null && <span className="sr-only">{label}</span>}
         <bdi className="min-w-0 font-medium wrap-anywhere">{file}</bdi>

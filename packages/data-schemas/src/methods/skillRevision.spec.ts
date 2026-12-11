@@ -264,6 +264,31 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
       });
     });
 
+    it("keeps the agent's title through the approval that commits it, and none for a row without", async () => {
+      const skillId = newSkillId();
+      const titled = await suggest(skillId, {
+        title: `Emoji only on section titles${'!'.repeat(100)}`,
+      });
+      const plain = await suggest(skillId);
+
+      const list = await methods.listSkillSuggestions({ skillId });
+      const title = list.find((row) => row.id === titled.id)?.title;
+      expect(title?.startsWith('Emoji only on section titles')).toBe(true);
+      expect(title).toHaveLength(80);
+      expect(list.find((row) => row.id === plain.id)).not.toHaveProperty('title');
+
+      const claimed = await methods.claimSkillSuggestion({ skillId, suggestionId: titled.id });
+      await methods.commitSkillSuggestion({
+        skillId,
+        suggestionId: titled.id,
+        claim: claimed!.claim,
+        toVersion: 2,
+        userId: author,
+        expiresAt: new Date(Date.now() + 86_400_000),
+      });
+      expect((await methods.listSkillRevisions({ skillId }))[0]).toMatchObject({ title });
+    });
+
     it('refuses a suggestion beyond the cap and keeps the queued ones', async () => {
       const skillId = newSkillId();
       const ids: string[] = [];

@@ -16,6 +16,7 @@ type ButtonVariantOptions =
         | 'submit'
         | 'outline'
         | 'outline-toggle'
+        | 'outline-tray'
         | 'floating'
         | 'choice'
         | 'subtle'
@@ -139,6 +140,10 @@ const buttonVariantRecipe = cva(
          *  consistent with neighboring toolbar controls (`FilterInput`, sibling buttons). */
         'outline-toggle':
           'text-text-primary border border-border-control bg-transparent transition-none hover:bg-surface-hover hover:active:bg-surface-pressed hover:text-text-primary aria-pressed:border-border-heavy aria-pressed:bg-surface-active-alt aria-pressed:hover:bg-surface-active-alt disabled:opacity-100 disabled:text-text-primary/50',
+        /** `outline-toggle` set on a tray's secondary fill, such as an approval decision: the
+         *  control outline matches that fill in dark themes, so this one takes the medium border. */
+        'outline-tray':
+          'text-text-primary border border-border-medium bg-transparent transition-none hover:bg-surface-hover hover:active:bg-surface-pressed hover:text-text-primary aria-pressed:border-border-heavy aria-pressed:bg-surface-active-alt aria-pressed:hover:bg-surface-active-alt disabled:opacity-100 disabled:text-text-primary/50',
         /**
          * A selectable answer inside a question card. `outline` is wrong here:
          * its `border-light` edge measures ~1.2:1 against the panel these sit
