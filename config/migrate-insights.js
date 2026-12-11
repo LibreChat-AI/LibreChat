@@ -20,6 +20,10 @@ require('~/db/models');
   try {
     const dryRun = process.argv.includes('--dry-run');
     const batchArg = process.argv.find((arg) => arg.startsWith('--batch-size='));
+    const unknown = process.argv.slice(2).filter((arg) => arg !== '--dry-run' && arg !== batchArg);
+    if (unknown.length > 0) {
+      throw new Error(`Unknown option: ${unknown.join(' ')}`);
+    }
     const batchSize = batchArg ? Number(batchArg.split('=')[1]) : 1000;
     if (!Number.isInteger(batchSize) || batchSize < 1) {
       throw new Error('--batch-size must be a positive integer');

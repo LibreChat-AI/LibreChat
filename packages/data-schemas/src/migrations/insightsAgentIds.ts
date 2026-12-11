@@ -1,6 +1,9 @@
 import { Types } from 'mongoose';
+import { MongoServerError } from 'mongodb';
 import type { AnyBulkWriteOperation, Collection, Document, IndexSpecification } from 'mongodb';
+import type { Model } from 'mongoose';
 import type { InsightsRecordIdentity } from '~/methods/insightsAttribution';
+import type { InsightsExclusion } from '~/models/insightsExclusion';
 import { resolveInsightsAttributions, insightsIdentityKey } from '~/methods/insightsAttribution';
 import { createInsightsExclusionModel } from '~/models/insightsExclusion';
 import { runAsSystem } from '~/config/tenantContext';
@@ -9,6 +12,7 @@ import logger from '~/config/winston';
 
 const STARTUP_PROBE_MAX_TIME_MS = 5_000;
 const STARTUP_PROBE_BATCH_SIZE = 1_000;
+const MAX_TIME_EXPIRED = 50;
 
 type IndexedRecord = InsightsRecordIdentity & {
   _id: Types.ObjectId;
@@ -25,9 +29,35 @@ type InsightsBackfillOptions = {
   apply?: boolean;
 };
 
+async function mergeExclusions(exclusions: Model<InsightsExclusion>): Promise<void> {
+  const duplicates = exclusions
+    .aggregate<{ ids: Types.ObjectId[]; holders: number; confirmed: boolean }>([
+      {
+        $group: {
+          _id: { conversationId: '$conversationId', user: '$user', tenantId: '$tenantId' },
+          ids: { $push: '$_id' },
+          holders: { $sum: '$holders' },
+          confirmed: { $max: { $ne: ['$unfinished', true] } },
+        },
+      },
+      { $match: { 'ids.1': { $exists: true } } },
+    ])
+    .cursor();
+  for await (const { ids, holders, confirmed } of duplicates) {
+    const [kept, ...extra] = ids;
+    await exclusions.updateOne(
+      { _id: kept },
+      { $set: { holders }, ...(confirmed && { $unset: { unfinished: 1 } }) },
+    );
+    await exclusions.deleteMany({ _id: { $in: extra } });
+  }
+}
+
 export async function createInsightsIndexes(mongoose: typeof import('mongoose')): Promise<void> {
   const { Message, Transaction } = mongoose.models;
-  const models = [createInsightsExclusionModel(mongoose), Message, Transaction];
+  const exclusions = createInsightsExclusionModel(mongoose);
+  await mergeExclusions(exclusions);
+  const models = [exclusions, Message, Transaction];
   for (const { schema, collection } of models) {
     for (const [keys, { name, sparse, unique }] of schema.indexes()) {
       if (!name?.startsWith('insights_')) continue;
@@ -143,19 +173,26 @@ async function finishBatch<T extends Document>(
   };
 }
 
-async function needsBackfill(
+async function lacksIndex(
   mongoose: typeof import('mongoose'),
-  name: 'messages' | 'transactions',
-): Promise<boolean | null> {
+  name: string,
+  indexName: string,
+): Promise<boolean> {
   const collection = mongoose.connection.db!.collection(name);
   const indexes = await collection.indexes().catch((error: { codeName?: string }) => {
     if (error?.codeName === 'NamespaceNotFound') return null;
     throw error;
   });
-  if (indexes == null) return false;
-  if (!indexes.some((index) => index.name === 'insights_root_period')) {
-    return (await collection.findOne({}, { projection: { _id: 1 } })) != null;
-  }
+  if (indexes == null || indexes.some((index) => index.name === indexName)) return false;
+  return (await collection.findOne({}, { projection: { _id: 1 } })) != null;
+}
+
+async function needsBackfill(
+  mongoose: typeof import('mongoose'),
+  name: 'messages' | 'transactions',
+): Promise<boolean | null> {
+  if (await lacksIndex(mongoose, name, 'insights_root_period')) return true;
+  const collection = mongoose.connection.db!.collection(name);
   const bounded = { maxTimeMS: STARTUP_PROBE_MAX_TIME_MS };
   const tenants: unknown[] = await collection.distinct('tenantId', {}, bounded);
   const deadline = Date.now() + STARTUP_PROBE_MAX_TIME_MS;
@@ -190,21 +227,25 @@ async function needsBackfill(
 export async function warnOnUnbackfilledInsights(
   mongoose: typeof import('mongoose'),
 ): Promise<void> {
-  try {
-    const pending = await Promise.all([
-      needsBackfill(mongoose, 'messages'),
-      needsBackfill(mongoose, 'transactions'),
-    ]);
-    if (pending.includes(true)) {
-      logger.warn(
-        '[InsightsMigration] Some messages or usage lack their stored agent or its index; agent reports leave them out until you run: npm run migrate:insights',
-      );
-    } else if (pending.includes(null)) {
-      logger.warn(
-        '[InsightsMigration] The startup check ran out of time, so some messages or usage may lack their stored agent; to check them all, run: npm run migrate:insights:dry-run',
-      );
-    }
-  } catch (error) {
-    logger.error('[InsightsMigration] Failed to check the Insights migration:', error);
+  const settle = async (probe: Promise<boolean | null>) =>
+    probe.catch((error: unknown) => {
+      if (error instanceof MongoServerError && error.code === MAX_TIME_EXPIRED) return null;
+      logger.error('[InsightsMigration] Failed to check the Insights migration:', error);
+      return false;
+    });
+  const { collection: exclusions } = createInsightsExclusionModel(mongoose);
+  const pending = await Promise.all([
+    settle(needsBackfill(mongoose, 'messages')),
+    settle(needsBackfill(mongoose, 'transactions')),
+    settle(lacksIndex(mongoose, exclusions.name, 'insights_exclusion')),
+  ]);
+  if (pending.includes(true)) {
+    logger.warn(
+      '[InsightsMigration] Some messages or usage lack their stored agent or its index; agent reports leave them out until you run: npm run migrate:insights',
+    );
+  } else if (pending.includes(null)) {
+    logger.warn(
+      '[InsightsMigration] The startup check ran out of time, so some messages or usage may lack their stored agent; to check them all, run: npm run migrate:insights:dry-run',
+    );
   }
 }

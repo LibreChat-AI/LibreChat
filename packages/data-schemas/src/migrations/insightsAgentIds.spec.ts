@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { MongoServerError } from 'mongodb';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import {
   backfillInsightsAttribution,
@@ -51,6 +52,33 @@ it('builds the reporting indexes a deployment without automatic indexing is miss
   const installed = await exclusions.collection.indexes();
   expect(installed.find(({ name }) => name === 'insights_exclusion')?.unique).toBe(true);
   expect(await exclusions.collection.indexExists('insights_exclusion_period')).toBe(true);
+});
+
+it('merges the repeated exclusions of a chat before making them unique', async () => {
+  const exclusions = createInsightsExclusionModel(mongoose);
+  await exclusions.init();
+  await exclusions.collection.dropIndexes();
+  const marker = { conversationId, user: owner.toString(), createdAt: new Date() };
+  const pending = { holders: 1, unfinished: true };
+  await exclusions.collection.insertMany([
+    { ...marker, ...pending },
+    { ...marker, holders: 1 },
+    { ...marker, ...pending, tenantId: 'tenant-a' },
+    { ...marker, ...pending, conversationId: 'other' },
+  ]);
+
+  await createInsightsIndexes(mongoose);
+
+  const stored = await exclusions.find({}, { _id: 0, createdAt: 0 }).sort({ holders: -1 }).lean();
+  expect(stored).toHaveLength(3);
+  expect(stored[0]).toEqual({ conversationId, user: owner.toString(), holders: 2 });
+  expect(stored.slice(1)).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ ...pending, tenantId: 'tenant-a' }),
+      expect.objectContaining({ ...pending, conversationId: 'other' }),
+    ]),
+  );
+  expect(await exclusions.collection.indexExists('insights_exclusion')).toBe(true);
 });
 
 it('previews in a dry run what applying will update for legacy agent chats', async () => {
@@ -427,6 +455,52 @@ describe('warnOnUnbackfilledInsights', () => {
     await message({ insightsAgentId: 'agent-a' });
     await warnOnUnbackfilledInsights(mongoose);
     expect(warn).toHaveBeenCalledWith(warning);
+  });
+
+  it('warns about excluded chats that nothing keeps unique', async () => {
+    const exclusions = createInsightsExclusionModel(mongoose);
+    await exclusions.collection.dropIndex('insights_exclusion');
+
+    await warnOnUnbackfilledInsights(mongoose);
+    expect(warn).not.toHaveBeenCalled();
+
+    await exclusions.collection.insertOne({
+      conversationId,
+      user: owner.toString(),
+      createdAt: new Date(),
+    });
+    await warnOnUnbackfilledInsights(mongoose);
+    expect(warn).toHaveBeenCalledWith(warning);
+  });
+
+  const timeout = new MongoServerError({ message: 'operation exceeded time limit', code: 50 });
+  it.each([
+    ['warns about messages when the usage check times out', timeout, true, 'migrate:insights', 0],
+    [
+      'warns about messages when the usage check fails',
+      new Error('unavailable'),
+      true,
+      'migrate:insights',
+      1,
+    ],
+    ['says so when only a check times out', timeout, false, 'migrate:insights:dry-run', 0],
+  ])('%s', async (_kind, failure, pending, command, errors) => {
+    await chat({ initial_agent_id: 'agent-a' });
+    if (pending) await message();
+    const db = mongoose.connection.db!;
+    const open = db.collection.bind(db);
+    const broken = jest
+      .spyOn(db, 'collection')
+      .mockImplementation(((name: string) =>
+        name === 'transactions'
+          ? { indexes: async () => Promise.reject(failure) }
+          : open(name)) as never);
+
+    await warnOnUnbackfilledInsights(mongoose);
+    broken.mockRestore();
+
+    expect(warn.mock.calls).toEqual([[expect.stringMatching(new RegExp(`npm run ${command}$`))]]);
+    expect(error).toHaveBeenCalledTimes(errors);
   });
 
   it('stays quiet when nothing has been saved yet', async () => {
