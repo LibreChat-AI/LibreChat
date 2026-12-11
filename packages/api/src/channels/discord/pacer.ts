@@ -382,7 +382,13 @@ export function createDiscordPacer(deps: {
           const n = Number(value);
           return Number.isFinite(n) && n > 0 ? Math.ceil(n * 1000) : 0;
         };
-        const reset = seconds(headers.get('x-ratelimit-reset-after'));
+        const remoteTime = Date.parse(headers.get('date') ?? '');
+        const absolute = seconds(headers.get('x-ratelimit-reset'));
+        const relative = headers.get('x-ratelimit-reset-after');
+        const reset =
+          relative == null && absolute > 0
+            ? Math.max(0, absolute - (Number.isFinite(remoteTime) ? remoteTime : now))
+            : seconds(relative);
         const remainingHeader = headers.get('x-ratelimit-remaining');
         const remaining = remainingHeader === null ? undefined : Number(remainingHeader);
         const routePause = remaining === 0 ? reset : 0;
@@ -396,25 +402,21 @@ export function createDiscordPacer(deps: {
           : 0;
         const pause = Math.max(routePause, retry);
         // Confirming the same bucket also fences an older response that arrives after its lease.
-        if (learned || (pause && alias !== scope.alias)) {
-          await change(
+        const confirm = (key: string, bucket: string, snapshot: DiscordPaceState | null) =>
+          change(
             rates,
-            mapping,
-            (row) =>
-              (row.observedAt ?? 0) > observedAt ? null : { ...row, bucket: alias, observedAt },
+            key,
+            (row) => ((row.observedAt ?? 0) > observedAt ? null : { ...row, bucket, observedAt }),
             Math.max(retention, pause + 1000),
-            mappingSnapshot,
+            snapshot,
           );
-        }
         if (learned) {
-          await change(
-            rates,
-            hint,
-            (row) =>
-              (row.observedAt ?? 0) > observedAt ? null : { ...row, bucket: learned, observedAt },
-            Math.max(retention, pause + 1000),
-            hintSnapshot,
-          );
+          await Promise.all([
+            confirm(mapping, learned, mappingSnapshot),
+            confirm(hint, learned, hintSnapshot),
+          ]);
+        } else if (pause && alias !== scope.alias) {
+          await confirm(mapping, alias, mappingSnapshot);
         }
         if (pause) {
           const floors = new Map<string, number>();
