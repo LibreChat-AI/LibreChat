@@ -214,6 +214,31 @@ describe('API key run records', () => {
     ]);
   });
 
+  it('records a run whose settlement failed as failed, though its provider succeeded', async () => {
+    manager.completeJob.mockRejectedValue(new Error('terminal write failed'));
+    const req = apiRequest();
+
+    await expect(
+      within(req, () =>
+        executeAgentRun({
+          envelope: envelope(),
+          runId: 'unsettled',
+          conversationId: 'conversation-1',
+          isPrincipalActive: async () => true,
+          record: recorder.open(req, {
+            runId: 'unsettled',
+            entry: 'chat_completions',
+            background: false,
+          }),
+          execute: async () => 'done',
+        }),
+      ),
+    ).rejects.toThrow();
+
+    const [run] = await models.AgentKeyRun.find({ runId: 'unsettled' }).lean();
+    expect(run).toMatchObject({ state: 'failed', reason: 'run_failed' });
+  });
+
   it('records a run that answered the caller with an error as failed, not succeeded', async () => {
     const req = apiRequest();
     const reply = { statusCode: 200 };

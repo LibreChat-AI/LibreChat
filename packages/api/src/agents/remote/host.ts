@@ -149,6 +149,8 @@ export async function executeAgentRun<Result>(
       }
       if (settlementFailure != null) throw settlementFailure;
     } catch (error) {
+      // A run whose settlement failed is recorded as failed, even when its provider succeeded.
+      executionError ??= error;
       onSettlementError?.(error);
       throw error;
     } finally {

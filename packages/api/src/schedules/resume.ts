@@ -34,6 +34,8 @@ type Target = NonNullable<
   Awaited<ReturnType<ReturnType<typeof createFixedPauseReferences>['resolve']>>
 >['target'];
 const targets = new WeakMap<object, Target>();
+/** The paused job each resume request read, so later steps of the request reuse it. */
+const reads = new WeakMap<object, ReturnType<GenerationJobManagerClass['getJob']>>();
 
 export function readFixedApproval(req: object): Target | undefined {
   return targets.get(req);
@@ -76,6 +78,7 @@ export function createFixedApprovalResolver(deps: {
         const job = await deps.jobs.getJob(resolved.target.pause.streamId);
         if (matchesFixedApproval(job, resolved.target)) {
           targets.set(req, resolved.target);
+          reads.set(req, Promise.resolve(job));
           return job;
         }
       }
@@ -295,8 +298,6 @@ type Release = (
 ) => Promise<unknown>;
 
 /** The job each resume request targets, read once for whichever step reads it first. */
-const reads = new WeakMap<object, ReturnType<Jobs['getJob']>>();
-
 /**
  * Reads the paused job a resume request targets: the fixed approval's stream, or the
  * conversation's. Undefined for a private schedule stream, which only a fixed approval
@@ -307,7 +308,7 @@ export function readResumeJob(
   req: object,
   conversationId: string,
   jobs: Pick<Jobs, 'getJob'>,
-): ReturnType<Jobs['getJob']> | undefined {
+): ReturnType<GenerationJobManagerClass['getJob']> | undefined {
   const fixed = readFixedApproval(req);
   const streamId = fixed?.pause.streamId ?? conversationId;
   if (!fixed && isPrivateScheduleStream(streamId)) return undefined;
