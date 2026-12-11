@@ -1,6 +1,7 @@
 import express from 'express';
 import request from 'supertest';
 import mongoose from 'mongoose';
+import { createHash } from 'node:crypto';
 import { networkInterfaces } from 'node:os';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import { PermissionBits, FileSources, RetentionMode } from 'librechat-data-provider';
@@ -32,10 +33,10 @@ import {
 import { createAgentTriggerService, createAgentTriggerProducerBinding } from '../triggers/service';
 import { mintBackgroundResponseWorkerToken, mintResponseResumeWorkerToken } from './worker';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
+import { buildPendingBackgroundResponse, canonicalResponseJSON } from './background';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { createCheckpointNamespace } from '~/stream/checkpoints';
 import { createRequireApiKeyAuth } from '~/apiKeys/middleware';
-import { buildPendingBackgroundResponse } from './background';
 import { enrollAgentExecution } from '../remote/lifecycle';
 import { createResponseExecutionRuntime } from './runtime';
 import { createAgentRunConcurrency } from '../limits/runs';
@@ -399,7 +400,8 @@ async function fixture(
   };
 }
 
-async function ownerPause(keyId: string) {
+/** `request`: the idempotency key and body a later POST can replay onto the paused response. */
+async function ownerPause(keyId: string, request?: { key: string; body: object }) {
   return scoped(async () => {
     const owner = { userId: String(user._id), tenantId };
     const id = 'resp_owner_review';
@@ -416,8 +418,12 @@ async function ownerPause(keyId: string) {
       responseId: id,
       sourceKeyId: keyId,
       agentId: 'agent',
-      requestKey: id,
-      fingerprint: id,
+      requestKey: request?.key ?? id,
+      fingerprint: request
+        ? createHash('sha256')
+            .update(canonicalResponseJSON({ ...request.body, store: true }))
+            .digest('hex')
+        : id,
       conversationId: 'review-conversation',
       parentMessageId: 'root',
       requestJSON: '{"model":"agent","input":"Question","background":true,"store":true}',
@@ -1842,5 +1848,26 @@ describe('run concurrency for background responses', () => {
     await f.readUntil(created.body.id, 'cancelled');
     await heldBecomes(0);
     expect(await held()).toBe(0);
+  });
+
+  it('does not give a replayed paused response a slot it gave up', async () => {
+    const { f, create } = await limited();
+    const body = { model: 'agent', input: 'Question', background: true, store: true };
+    const { id } = await ownerPause(f.credential.id, { key: 'paused-replay', body });
+    expect(await held()).toBe(0);
+
+    const replay = await f.client
+      .post('/api/agents/v1/responses')
+      .auth(f.credential.key, { type: 'bearer' })
+      .set('Idempotency-Key', 'paused-replay')
+      .send(body);
+
+    expect(replay.status).toBe(202);
+    expect(replay.body).toMatchObject({ id, status: 'in_progress' });
+    await heldBecomes(0);
+    expect(await held()).toBe(0);
+    const next = await create('a new run');
+    expect(next.status).toBe(202);
+    await f.readUntil(next.body.id, 'completed');
   });
 });

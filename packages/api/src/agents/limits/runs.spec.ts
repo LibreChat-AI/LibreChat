@@ -252,7 +252,7 @@ describe('createAgentRunConcurrency', () => {
     expect(await held()).toBe(0);
   });
 
-  it('lets a worker resume a paused run even when the user is at the limit', async () => {
+  it('makes a worker resuming a paused run wait while the user is at the limit', async () => {
     const release = deferred();
     const { app } = build({
       handler: async (req, res) => {
@@ -265,9 +265,62 @@ describe('createAgentRunConcurrency', () => {
       .post('/runs')
       .then((r) => r);
     await waitFor(async () => (await held()) === 1);
-    await request(app).post('/runs').set('x-test-worker', 'resp_paused').expect(202);
+    const refused = await request(app).post('/runs').set('x-test-worker', 'resp_paused');
+    expect(refused.status).toBe(429);
+    expect(refused.body.error.code).toBe('concurrent_runs_exceeded');
     release.resolve();
     await foreground;
+    await waitFor(async () => (await held()) === 0);
+
+    await request(app).post('/runs').set('x-test-worker', 'resp_paused').expect(202);
+    await waitFor(async () => (await held()) === 0);
+    expect(await held()).toBe(0);
+  });
+
+  it('re-checks the limit for a worker whose queued slot lapsed', async () => {
+    let clock = 0;
+    slots = createRunSlots({ now: () => clock });
+    const finish = deferred();
+    const { app, concurrency } = build({
+      lease: '60',
+      handler: async (req, res) => {
+        if (req.get('x-test-queue')) {
+          await concurrency.transfer(req, 'resp_1');
+          res.status(202).json({ id: 'resp_1', status: 'queued' });
+          return;
+        }
+        res.status(202).json({ ok: true });
+        await finish.promise;
+      },
+    });
+
+    await request(app).post('/runs').set('x-test-queue', '1').expect(202);
+    clock = 61_000;
+    const running = request(app)
+      .post('/runs')
+      .then((r) => r);
+    await waitFor(async () => (await held()) === 1);
+
+    const refused = await request(app).post('/runs').set('x-test-worker', 'resp_1');
+    expect(refused.status).toBe(429);
+    expect(refused.body.error.code).toBe('concurrent_runs_exceeded');
+    finish.resolve();
+    await running;
+  });
+
+  it('lets a worker keep its own live slot when the user is at the limit', async () => {
+    const { app, concurrency } = build({
+      handler: async (req, res) => {
+        if (req.get('x-test-worker')) return void res.status(202).json({ ok: true });
+        await concurrency.transfer(req, 'resp_1');
+        res.status(202).json({ id: 'resp_1', status: 'queued' });
+      },
+    });
+
+    await request(app).post('/runs').expect(202);
+    expect(await held()).toBe(1);
+
+    await request(app).post('/runs').set('x-test-worker', 'resp_1').expect(202);
     await waitFor(async () => (await held()) === 0);
     expect(await held()).toBe(0);
   });

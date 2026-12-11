@@ -20,7 +20,10 @@ export const AGENT_RUN_LIMIT_DEFAULTS = {
  * A slot frees when any of the caller's runs ends, which cannot be predicted, so the hint is a
  * short fixed wait; the rate limit still bounds how often a client may try again.
  */
-const CONCURRENCY_RETRY_AFTER_SECONDS = 5;
+export const CONCURRENCY_RETRY_AFTER_SECONDS = 5;
+
+/** Error code of the 429 a caller gets while it already has the most runs in flight. */
+export const CONCURRENT_RUNS_EXCEEDED = 'concurrent_runs_exceeded';
 
 interface Bucket {
   /** Runs per window, as the env value carries it. */
@@ -129,10 +132,12 @@ function parse(value: string | undefined, fallback: number): number {
  * renewed while its run executes and freed when the run settles, is cancelled, or its client
  * disconnects; a replica that dies stops renewing, so its slots lapse after one lease.
  *
- * A background response keeps the slot of the request that admitted it while it waits in the
- * queue; the worker that executes it re-enters the route with the same response id and holds that
- * same slot without counting it again. A run paused for a person's decision is not in flight, so
- * it frees its slot, and the worker that resumes it takes the slot back.
+ * A queued background response keeps the slot of the request that admitted it; the worker that
+ * executes it re-enters the route with the same response id and holds that same slot without
+ * counting it again. A run paused for a person's decision is not in flight, so it frees its slot.
+ * A worker whose slot is gone (a paused run resuming, or a queue wait longer than one lease) takes
+ * a new one under the limit, and is refused like any caller when none is free; its queue retries
+ * it later without spending an attempt.
  */
 export function createAgentRunConcurrency({
   slots,
@@ -180,20 +185,10 @@ export function createAgentRunConcurrency({
 
   const admit: RequestHandler = async (req, res, next) => {
     const worker = getWorker(req);
-    if (worker != null) {
-      try {
-        await slots.adopt(worker.userId, worker.responseId, leaseMs);
-      } catch (error) {
-        onError(error);
-        return next();
-      }
-      watch(req, res, hold(worker.userId, worker.responseId));
-      return next();
-    }
-
-    const owner = userId(req);
+    const owner = worker?.userId ?? userId(req);
     if (owner == null) return next();
-    const id = randomUUID();
+    // A worker keeps the slot its response already holds; a new request takes a fresh one.
+    const id = worker?.responseId ?? randomUUID();
     let result;
     try {
       result = await slots.acquire(owner, id, limit, leaseMs);
@@ -210,7 +205,7 @@ export function createAgentRunConcurrency({
           createErrorResponse(
             `Too many agent runs in progress (limit ${limit}). Retry after one finishes.`,
             'rate_limit_error',
-            'concurrent_runs_exceeded',
+            CONCURRENT_RUNS_EXCEEDED,
           ),
         );
       return;

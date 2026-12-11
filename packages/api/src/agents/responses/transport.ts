@@ -9,6 +9,8 @@ import {
   mintResponseResumeWorkerToken,
   RESPONSE_WORKER_TOKEN_EXPIRED,
 } from './worker';
+import { CONCURRENCY_RETRY_AFTER_SECONDS, CONCURRENT_RUNS_EXCEEDED } from '../limits/runs';
+import { AgentTriggerDeliveryDeferredError } from '../triggers/engine';
 import { AgentTriggerExecutionError } from '../triggers/host';
 import { selfOriginFromAddress } from '~/app/origin';
 import { responseTenantId } from './scope';
@@ -28,6 +30,18 @@ export interface BackgroundResponseTransportDependencies {
 const expiredWorkerCredential = z.object({
   error: z.object({ code: z.literal(RESPONSE_WORKER_TOKEN_EXPIRED) }),
 });
+
+const concurrencyRefusal = z.object({
+  error: z.object({ code: z.literal(CONCURRENT_RUNS_EXCEEDED) }),
+});
+
+/** Waits as long as the refusal asks, so a full user does not spend the delivery's attempts. */
+function concurrencyDelayMs(response: globalThis.Response): number {
+  const seconds = Number(response.headers.get('retry-after'));
+  return (
+    (Number.isFinite(seconds) && seconds > 0 ? seconds : CONCURRENCY_RETRY_AFTER_SECONDS) * 1000
+  );
+}
 
 const acknowledgement = z.object({
   id: z.string(),
@@ -163,12 +177,17 @@ function createResponseWorkerTransport(
       });
     }
     if (!response.ok) {
-      const expired =
-        response.status === 401 &&
-        expiredWorkerCredential.safeParse(await response.json().catch(() => null)).success;
-      // A 401 body has already been consumed; cancelling its locked reader would hide the
-      // classified authentication outcome with a stream error.
-      if (response.status !== 401) await response.body?.cancel();
+      const classified = response.status === 401 || response.status === 429;
+      const body = classified ? await response.json().catch(() => null) : undefined;
+      if (response.status === 429 && concurrencyRefusal.safeParse(body).success)
+        throw new AgentTriggerDeliveryDeferredError(
+          'Background response waits for a free run slot',
+          concurrencyDelayMs(response),
+        );
+      const expired = response.status === 401 && expiredWorkerCredential.safeParse(body).success;
+      // A classified body has already been consumed; cancelling its locked reader would hide the
+      // classified outcome with a stream error.
+      if (!classified) await response.body?.cancel();
       throw new AgentTriggerExecutionError('Background response admission rejected', {
         mode: 'fire',
         certainty: response.status >= 500 ? 'ambiguous' : 'definite',

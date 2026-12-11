@@ -16,7 +16,7 @@ export interface BackgroundResponseHttpDependencies {
   service: (req: Request) => ReturnType<typeof createBackgroundResponseService>;
   /** Foreground-only fallback; canonical background history remains journal-owned. */
   ordinary: { create: RequestHandler; retrieve: RequestHandler };
-  /** Run concurrency: a queued response keeps the admitting request's slot until it settles. */
+  /** Run concurrency: a newly queued response keeps the admitting request's slot. */
   runs?: Pick<AgentRunConcurrency, 'transfer' | 'release'>;
   onError: (error: unknown) => void;
 }
@@ -109,7 +109,10 @@ export function createBackgroundResponseHttpHandlers(deps: BackgroundResponseHtt
           payload: validation.request,
         });
         const result = await deps.service(req).create(envelope, idempotency, key.toString());
-        if (result.ok && !isTerminal(result)) await deps.runs?.transfer(req, result.response.id);
+        // Only queued work takes the request's slot. A replay of a running or paused response
+        // leaves the request's own slot to be freed when the request ends.
+        if (result.ok && result.response.status === 'queued')
+          await deps.runs?.transfer(req, result.response.id);
         return send(res, result, true);
       } catch (error) {
         if (error instanceof AgentRunEnvelopeError)
