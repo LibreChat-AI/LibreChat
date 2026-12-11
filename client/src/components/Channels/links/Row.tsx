@@ -70,7 +70,7 @@ export default function Row({
             {when}
             {link.lastUsedAtMs != null && (
               <>
-                <span aria-hidden="true"> · </span>
+                {when && <span aria-hidden="true"> · </span>}
                 {localize('com_ui_channel_links_last_used', { 0: date(link.lastUsedAtMs) })}
               </>
             )}

@@ -301,6 +301,18 @@ describe('manage dialog', () => {
     expect(within(revoked).queryByRole('button')).not.toBeInTheDocument();
   });
 
+  test('separates Last used from expiration only when both are shown', async () => {
+    const lastUsedAtMs = Date.UTC(2027, 0, 1);
+    api.getChannelProviderLinks.mockResolvedValue(
+      page([link('d1', { lastUsedAtMs }), link('d2', { state: 'revoked', lastUsedAtMs })]),
+    );
+    const { user } = setup();
+    const dialog = await openDiscord(user);
+    const [active, revoked] = await within(dialog).findAllByRole('listitem');
+    expect(within(active).getByRole('paragraph')).toHaveTextContent(/^Expires .+ · Last used /);
+    expect(within(revoked).getByRole('paragraph')).toHaveTextContent(/^Last used /);
+  });
+
   test('holds Disconnect all until a summary that failed to refresh is read again', async () => {
     api.getChannelProviderLinks.mockResolvedValue(page([link('d1'), link('d2')]));
     const { user } = setup();
