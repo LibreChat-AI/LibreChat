@@ -128,7 +128,7 @@ export function createInsightsAccessResolver(deps: InsightsAgentAccessDeps) {
     }
 
     const candidates = agents.map((agent) => agent._id);
-    const [detailResources, editableResources] = await Promise.all([
+    const [detailResources, viewableResources, editableResources] = await Promise.all([
       deps.findAccessibleResources(
         privatePrincipals,
         ResourceType.AGENT,
@@ -138,12 +138,21 @@ export function createInsightsAccessResolver(deps: InsightsAgentAccessDeps) {
       deps.findAccessibleResources(
         privatePrincipals,
         ResourceType.AGENT,
-        PermissionBits.VIEW | PermissionBits.EDIT,
+        PermissionBits.VIEW,
+        candidates,
+      ),
+      deps.findAccessibleResources(
+        privatePrincipals,
+        ResourceType.AGENT,
+        PermissionBits.EDIT,
         candidates,
       ),
     ]);
     const detailIds = new Set(detailResources.map(String));
-    const editableIds = new Set(editableResources.map(String));
+    const viewableIds = new Set(viewableResources.map(String));
+    const editableIds = new Set(
+      editableResources.map(String).filter((resourceId) => viewableIds.has(resourceId)),
+    );
     const accessible = agents.filter(
       (agent) => detailIds.has(String(agent._id)) || editableIds.has(String(agent._id)),
     );

@@ -91,7 +91,7 @@ describe('createInsightsAccessResolver', () => {
     const agentC = { _id: new Types.ObjectId(), id: 'agent-c', name: 'Mike', tenantId: 'tenant-a' };
     const grants = new Map([
       [PermissionBits.VIEW, [agentA._id, agentB._id, agentC._id]],
-      [PermissionBits.VIEW | PermissionBits.EDIT, [agentA._id, agentB._id]],
+      [PermissionBits.EDIT, [agentA._id, agentB._id]],
       [PermissionBits.VIEW | PermissionBits.VIEW_INSIGHTS, [agentA._id]],
     ]);
     const deps = createDeps();
@@ -115,6 +115,28 @@ describe('createInsightsAccessResolver', () => {
       principals.map(({ principalType }) => principalType),
     );
     expect(queriedTypes).not.toContain(PrincipalType.PUBLIC);
+  });
+
+  it('gives numbers for viewing and editing grants that separate rows hold between them', async () => {
+    const agentC = { _id: new Types.ObjectId(), id: 'agent-c', name: 'Mike', tenantId: 'tenant-a' };
+    const grants = new Map([
+      [PermissionBits.VIEW, [agentB._id]],
+      [PermissionBits.EDIT, [agentB._id, agentC._id]],
+    ]);
+    const deps = createDeps();
+    deps.getAgents.mockResolvedValue([agentA, agentB, agentC]);
+    deps.findAccessibleResources.mockImplementation(
+      async (_principals, _type, bits) => grants.get(bits) ?? [],
+    );
+
+    expect(
+      await createInsightsAccessResolver(deps)({ id: 'user-id', tenantId: 'tenant-a' }),
+    ).toEqual({
+      enabled: true,
+      scopes: ['agents'],
+      agents: [{ id: 'agent-b', name: 'Alpha' }],
+      detailAgentIds: [],
+    });
   });
 
   it('returns no agents without a global or per-agent grant', async () => {
