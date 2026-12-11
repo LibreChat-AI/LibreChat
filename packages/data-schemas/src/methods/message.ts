@@ -1719,7 +1719,8 @@ export function createMessageMethods(
             stampModelOutputOnInsert: !target && !reservation && stampModelOutputOnInsert,
             unsetContextMeta,
             retentionOnInsert: target || reservation ? undefined : retentionOnInsert,
-            createdAtOnInsert: target ? undefined : createdAtOnInsert,
+            // Fresh placeholders receive createdAt in $set above.
+            createdAtOnInsert: target || fresh ? undefined : createdAtOnInsert,
             unsetPrivateText:
               metadata?.privateText == null && Object.prototype.hasOwnProperty.call(update, 'text'),
           },
@@ -1741,7 +1742,7 @@ export function createMessageMethods(
           message = await write({ ...identity, messageId, user: userId });
         }
       } else {
-        message = await write(identity);
+        message = await write(identity, Boolean(metadata?.chatPublicationRow));
       }
       if (message == null) return message;
       if (reserved) reserved.fresh = false;
