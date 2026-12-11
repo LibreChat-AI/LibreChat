@@ -35,6 +35,7 @@ import {
 import { resolveResponseMcpServerNames, resolveInputMcpServerNames } from '../mcpIdentity';
 import { resolvePersistableCodeEnvironmentDecision } from '~/code/decision';
 import { getConversationWriteContext } from '~/conversations/save';
+import { captureResponseProjectionState } from './projectionState';
 import { isTemporaryTurn } from '~/conversations/retention';
 import { getPrivateResponseReasoning } from './reasoning';
 import { sendResponsesErrorResponse } from './service';
@@ -257,6 +258,7 @@ export function projectStoredResponseMessage(
   response: Response,
   parentMessageId: string,
   mcpServerNames?: Readonly<Record<string, string>>,
+  privateReasoning: ResponseReasoningReceipt[] = getPrivateResponseReasoning(response),
 ): ReturnType<typeof projectResponseMessage> & {
   parentMessageId: string;
   metadata: {
@@ -296,7 +298,7 @@ export function projectStoredResponseMessage(
             ];
           })
           .concat(
-            getPrivateResponseReasoning(response).map(
+            privateReasoning.map(
               (receipt): StoredResponseOutputLayout => ({
                 type: 'reasoning',
                 id: receipt.id,
@@ -647,6 +649,7 @@ export interface ResponseStageInput {
 
 /** Only missing, immutable projection facts; private output stays in the terminal receipt. */
 export interface ResponseTurnIntent {
+  projectionState?: ReturnType<typeof captureResponseProjectionState>;
   version: 1 | 2;
   inputs: {
     index: number;
@@ -744,6 +747,7 @@ export function createResponsePersistence(
       const outputServerNames = resolveOutputServerNames(result);
       const intent: ResponseTurnIntent = {
         version: 2,
+        projectionState: captureResponseProjectionState(result),
         inputs: messages.map((message, index) => {
           const inputServerNames = inputServerNamesByIndex?.[index];
           return {

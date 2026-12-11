@@ -7,6 +7,7 @@ import type { InputItem, ReasoningItem, Response } from './types';
 import type { StreamHandlerConfig } from './handlers';
 import { getOpenAITransportTarget } from '~/endpoints/openai/transportIdentity';
 import { createPrivateTextCipher } from '~/protection/private/crypto';
+import { restoreStatelessToolTurns } from './replayTurn';
 import { writeEvent } from './handlers';
 
 const LIMIT = 512_000;
@@ -41,6 +42,7 @@ const nativeState = z.discriminatedUnion('kind', [
 type NativeState = z.infer<typeof nativeState>;
 const record = z.object({
   anchor: z.string().length(64),
+  callIds: z.array(nonempty).min(1).max(256).optional(),
   expires: z.number().int(),
   state: nativeState,
 });
@@ -181,9 +183,29 @@ function providerTarget(agent: AgentView, provider: string, model: string): stri
     options,
   ]);
 }
-function visibleAnchor(message: MessageView): string | undefined {
+const nativeContentTypes = new Set([
+  'thinking',
+  'redacted_thinking',
+  'reasoning',
+  'reasoning_content',
+  'tool_use',
+  'tool_call',
+]);
+function visibleAnchor(message: MessageView, providerOutput = false): string | undefined {
   let text = typeof message.content === 'string' ? message.content : '';
   if (Array.isArray(message.content)) {
+    // Public input can include images beside unchanged text. Only the provider may supply its
+    // native reasoning and tool-use blocks; those are authenticated separately.
+    if (
+      message.content.some((part) => {
+        const { type, text } = object(part);
+        return (
+          (type !== 'text' || typeof text !== 'string') &&
+          !(providerOutput && typeof type === 'string' && nativeContentTypes.has(type))
+        );
+      })
+    )
+      return;
     text = message.content
       .map(object)
       .filter((part) => part.type === 'text' && typeof part.text === 'string')
@@ -335,7 +357,7 @@ export function createResponseReasoning(
       )
         return;
       const output = raw as MessageView;
-      const anchor = visibleAnchor(output);
+      const anchor = visibleAnchor(output, true);
       if (!anchor) return;
       const states = nativeReasoning(output, provider);
       // Provider metadata is optional. A partial set cannot reproduce the original generation.
@@ -343,9 +365,20 @@ export function createResponseReasoning(
         issued = undefined;
         return;
       }
+      const calls = output.tool_calls;
+      const callIds =
+        Array.isArray(calls) &&
+        calls.length > 0 &&
+        calls.length <= 256 &&
+        calls.every(
+          (call) => typeof call?.id === 'string' && call.id.length > 0 && call.id.length <= 512,
+        )
+          ? calls.map((call) => object(call).id)
+          : undefined;
       for (const state of states) {
         const body = JSON.stringify({
           anchor,
+          callIds,
           expires: Math.floor(Date.now() / 1000) + ttlSeconds,
           state,
         });
@@ -375,6 +408,12 @@ export function createResponseReasoning(
           ],
         };
       }
+      const usesReceipts =
+        history.some((row) => row.responseReasoning?.length) ||
+        (Array.isArray(input) &&
+          input.some((item) => item.type === 'reasoning' && item.encrypted_content != null));
+      if (!usesReceipts) return messages;
+      messages = messages.slice();
       const prior = this.restore(messages, history, input, previousResponseId);
       if (
         !prior ||
@@ -419,18 +458,11 @@ export function createResponseReasoning(
       }
       receipts.reverse().push(...submitted);
       if (!receipts.length) return;
-      const assistants = messages.filter((message) => message.getType() === 'ai');
-      const anchors = new Map<string, BaseMessage[]>();
-      for (const message of assistants) {
-        const anchor = visibleAnchor(message);
-        if (anchor) {
-          const prior = anchors.get(anchor);
-          if (prior) prior.push(message);
-          else anchors.set(anchor, [message]);
-        }
-      }
       const seen = new Map<string, string>();
-      let previous: { previousResponseId: string; anchor: BaseMessage } | undefined;
+      const verified: Array<{
+        receipt: (typeof receipts)[number];
+        decoded: z.infer<typeof record>;
+      }> = [];
       for (const receipt of receipts) {
         const { id, encrypted_content: token } = receipt;
         if (
@@ -458,6 +490,28 @@ export function createResponseReasoning(
           if (receipt.source && !submittedIds.has(id)) continue;
           throw new ResponseReasoningError();
         }
+        verified.push({ receipt, decoded });
+      }
+      if (
+        !restoreStatelessToolTurns(
+          messages,
+          verified.flatMap(({ receipt, decoded }) => (receipt.source ? [] : [decoded])),
+          visibleAnchor,
+        )
+      )
+        throw new ResponseReasoningError();
+      const assistants = messages.filter((message) => message.getType() === 'ai');
+      const anchors = new Map<string, BaseMessage[]>();
+      for (const message of assistants) {
+        const anchor = visibleAnchor(message);
+        if (anchor) {
+          const prior = anchors.get(anchor);
+          if (prior) prior.push(message);
+          else anchors.set(anchor, [message]);
+        }
+      }
+      let previous: { previousResponseId: string; anchor: BaseMessage } | undefined;
+      for (const { receipt, decoded } of verified) {
         const candidates = anchors.get(decoded.anchor);
         const matches = receipt.source
           ? candidates?.filter((candidate) => {

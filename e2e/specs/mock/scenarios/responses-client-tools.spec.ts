@@ -407,14 +407,27 @@ test('stored and stateless continuations reach the real OpenAI Responses transpo
               ? { ...item, encrypted_content: 'lc_reason_1.invalid' }
               : item,
           );
-          const denial = await post({
-            stream: false,
-            input: [...forged, { role: 'user', content: `${marker}:next:stateless` }],
-          });
-          expect(denial.status()).toBe(400);
-          expect(await denial.json()).toMatchObject({
-            error: { code: 'invalid_reasoning_continuation' },
-          });
+          const addedImage = first.output.map((item) =>
+            item.type === 'message'
+              ? {
+                  ...item,
+                  content: [
+                    ...item.content,
+                    { type: 'input_image', image_url: 'data:image/png;base64,iVBORw0KGgo=' },
+                  ],
+                }
+              : item,
+          );
+          for (const altered of [forged, addedImage]) {
+            const denial = await post({
+              stream: false,
+              input: [...altered, { role: 'user', content: `${marker}:next:stateless` }],
+            });
+            expect(denial.status()).toBe(400);
+            expect(await denial.json()).toMatchObject({
+              error: { code: 'invalid_reasoning_continuation' },
+            });
+          }
         }
       }
     }
