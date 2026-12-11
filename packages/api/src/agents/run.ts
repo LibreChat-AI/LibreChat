@@ -3350,7 +3350,8 @@ export async function createRun({
       customProviders.has(agent.provider) ||
       (agent.provider === Providers.OPENAI && agent.endpoint !== agent.provider)
     ) {
-      if (!hasExplicitStreamUsage) {
+      /** xAI reports usage details (cached tokens) only when asked via `stream_options.include_usage` */
+      if (!hasExplicitStreamUsage && agent.provider !== Providers.XAI) {
         llmConfig.streamUsage = false;
       }
       llmConfig.usage = true;

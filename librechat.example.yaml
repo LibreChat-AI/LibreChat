@@ -441,6 +441,19 @@ interface:
   # schedules:
   #   use: true
   #   create: true
+  #   # Fixed-chat schedules are off by default. `fixed` allows an owner to choose
+  #   # an existing chat at creation; `fixedDispatch` also needs deployment-wide opt-in.
+  #   # The destination is immutable. Choose an owned, retained agent chat with
+  #   # the same saved agent and project, and a committed assistant reply. Temporary,
+  #   # expiring, subagent, and event-bound chats are not eligible.
+  #   # Upgrade and drain old scheduler and chat-writer replicas and their in-flight
+  #   # work before enabling fixedDispatch. Use shared Redis streams on multiple
+  #   # replicas and a durable shared checkpointer for runs that can pause.
+  #   # Rollback: stop new scheduled runs (for example, SCHEDULES_DISABLED=true),
+  #   # then settle or stop active fixed runs and drain their writes before turning
+  #   # off fixedDispatch or downgrading. Keep the conversation write fence on until drained.
+  #   fixed: false
+  #   fixedDispatch: false
   #   maxPerUser: 10
   #   minIntervalMinutes: 60
   #   autoDisableAfterFailures: 5

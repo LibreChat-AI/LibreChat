@@ -2118,6 +2118,38 @@ describe('getModelEndUsage', () => {
     expect(reported?.input_token_details?.cache_read).toBe(10);
   });
 
+  it('keeps xAI cache reads from the raw usage and its own total when the finish chunk merged twice', () => {
+    const response_metadata = {
+      usage: {
+        prompt_tokens: 1000,
+        total_tokens: 1020,
+        prompt_tokens_details: { cached_tokens: 800 },
+      },
+    };
+    expect(
+      getModelEndUsage({
+        usage_metadata: { input_tokens: 1000, output_tokens: 20, total_tokens: 2040 },
+        response_metadata,
+      }),
+    ).toEqual({
+      input_tokens: 1000,
+      output_tokens: 20,
+      total_tokens: 1020,
+      input_token_details: { cache_read: 800 },
+    });
+    expect(
+      getModelEndUsage({
+        usage_metadata: {
+          input_tokens: 1000,
+          output_tokens: 20,
+          total_tokens: 1020,
+          input_token_details: { cache_read: 0 },
+        },
+        response_metadata,
+      })?.input_token_details?.cache_read,
+    ).toBe(0);
+  });
+
   it('returns undefined when the call reported no usage', () => {
     expect(getModelEndUsage(undefined)).toBeUndefined();
     expect(getModelEndUsage({ response_metadata: null })).toBeUndefined();
