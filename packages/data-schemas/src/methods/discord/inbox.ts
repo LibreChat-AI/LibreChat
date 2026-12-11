@@ -53,7 +53,7 @@ const admission: z.ZodType<DiscordInboxSubmission> = z
   );
 
 type Outcome =
-  | { ok: true; duplicate: boolean; publicReply?: true; direct?: string }
+  | { ok: true; duplicate: boolean; publicReply?: true; direct?: string; reply?: string }
   | {
       ok: false;
       code: 'capacity' | 'rate_limited' | 'event_conflict' | 'expired' | 'busy';
@@ -105,6 +105,22 @@ export function createDiscordInboxStorage(
   const ready = createChannelIndexGate(() => [model]);
   const buckets = createDiscordBuckets(db);
   const reservations = createDiscordReservations(db, model, buckets, rateStore);
+  type Settlement = { state: 'direct'; reply: string } | { state: 'queued' } | null;
+  async function settled(key: {
+    tenantId: string | null;
+    applicationId: string;
+    eventId: string;
+    fingerprint: string;
+  }): Promise<Settlement> {
+    const row = await model
+      .findOne(key)
+      .select('direct state +encryptedReply')
+      .read('primary')
+      .lean();
+    if (row?.direct && row.state === 'completed' && row.encryptedReply)
+      return { state: 'direct', reply: row.encryptedReply };
+    return row && !row.direct ? { state: 'queued' } : null;
+  }
   return {
     async deferDirect(
       applicationId: string,
@@ -112,7 +128,7 @@ export function createDiscordInboxStorage(
       fingerprint: string,
       payload: string,
       ack: Date,
-    ): Promise<boolean> {
+    ): Promise<Settlement> {
       const key = { tenantId: tenant() ?? null, applicationId, eventId, fingerprint };
       const row = await model.updateOne(
         { ...key, direct: true, state: 'direct', $expr: { $gt: ['$expiresAt', '$$NOW'] } },
@@ -126,27 +142,28 @@ export function createDiscordInboxStorage(
           $unset: { direct: '' },
         },
       );
-      return (
-        row.modifiedCount === 1 ||
-        !!(await model.exists({ ...key, direct: { $exists: false } }).read('primary'))
-      );
+      return row.modifiedCount === 1 ? { state: 'queued' } : settled(key);
     },
     async finishDirect(
       applicationId: string,
       eventId: string,
       fingerprint: string,
-    ): Promise<boolean> {
+      reply: string,
+    ): Promise<Settlement> {
+      const key = { tenantId: tenant() ?? null, applicationId, eventId, fingerprint };
+      const { encryptedReply: _reply, ...release } = discordInboxRelease;
       const row = await model
         .findOneAndUpdate(
           {
-            tenantId: tenant() ?? null,
-            applicationId,
-            eventId,
-            fingerprint,
+            ...key,
             state: 'direct',
+            $expr: { $gt: ['$expiresAt', '$$NOW'] },
             direct: true,
           },
-          { $set: { state: 'completed' }, $unset: discordInboxRelease },
+          {
+            $set: { state: 'completed', encryptedReply: discordInboxCiphertext.parse(reply) },
+            $unset: release,
+          },
           {
             returnDocument: 'after',
             projection: { tenantId: 1, applicationId: 1, eventId: 1, state: 1, reservation: 1 },
@@ -154,19 +171,7 @@ export function createDiscordInboxStorage(
         )
         .lean();
       if (row?.reservation) await reservations.release(row);
-      return (
-        !!row ||
-        !!(await model
-          .exists({
-            tenantId: tenant() ?? null,
-            applicationId,
-            eventId,
-            fingerprint,
-            direct: true,
-            state: 'completed',
-          })
-          .read('primary'))
-      );
+      return row ? { state: 'direct', reply } : settled(key);
     },
     async submit(input: DiscordInboxSubmission, now: Date): Promise<Outcome> {
       const parsed = admission.parse(input);
@@ -190,7 +195,7 @@ export function createDiscordInboxStorage(
       const readOwn = () =>
         model
           .findOne(key)
-          .select('+fingerprint expiresAt publicReply direct state')
+          .select('+fingerprint expiresAt publicReply direct state +encryptedReply')
           .readConcern('majority')
           .read('primary')
           .lean();
@@ -202,6 +207,7 @@ export function createDiscordInboxStorage(
           publicReply?: boolean;
           state?: string;
           direct?: boolean;
+          encryptedReply?: string;
         } | null,
       ): Outcome | null => {
         if (!row) return null;
@@ -213,6 +219,7 @@ export function createDiscordInboxStorage(
           ok: true,
           duplicate: true,
           ...(row.direct && { direct: row.fingerprint }),
+          ...(row.direct && row.state === 'completed' && { reply: row.encryptedReply }),
           ...(row.publicReply ? { publicReply: true as const } : {}),
         };
       };

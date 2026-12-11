@@ -255,8 +255,12 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
         expect(response.body.data.components[0].components[0].url).toMatch(
           /^https:\/\/app\.example\.test\/channels\/link#discord\./,
         );
+      if (name === 'status') expect(response.body.data.content).toBe(copy.notLinked);
       const replay = await send();
       expect(replay.body).toEqual(response.body);
+      await submit(signed)
+        .expect(200)
+        .expect((res) => expect(res.body.type).toBe(5));
       const row = await db.connection
         .collection('discordinboxes')
         .findOne({ applicationId, eventId: interaction.id });

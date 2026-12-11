@@ -460,8 +460,9 @@ export function createDiscordPublicKeys(db: typeof import('mongoose')) {
     runAsSystem(async () => {
       const result: Array<{ id: string; key: string }> = [];
       let cursor: string | undefined;
-      const size = Math.min(256, limit + 1);
-      for (;;) {
+      let remaining = Math.max(256, limit * 2);
+      while (remaining > 0) {
+        const size = Math.min(256, remaining);
         const rows = await model
           .find({
             ...(cursor && { _id: { $gt: cursor } }),
@@ -484,12 +485,13 @@ export function createDiscordPublicKeys(db: typeof import('mongoose')) {
             owners.get(row.createdBy) === (row.tenantId || undefined)
           ) {
             result.push({ id: row._id, key: row.publicKey });
-            if (result.length > limit)
-              throw new Error('Discord application key manifest exceeds configured size');
+            if (result.length === limit) return result;
           }
         }
         if (rows.length < size) return result;
         cursor = rows[rows.length - 1]._id;
+        remaining -= rows.length;
       }
+      return result;
     });
 }
