@@ -288,14 +288,17 @@ function serializeRevision(row: SkillRevisionRecord, viewer?: string): TSkillRev
   return { ...serializeRevisionSummary(row, viewer), preImage: serializePreImage(row.preImage) };
 }
 
-function serializeSuggestion(row: SkillSuggestionSummary): TSkillSuggestion {
+/** A suggestion as the author sees it. An edit a collaborator's run queued came from their
+ *  conversation, so its ids are left out, as on a revision. */
+function serializeSuggestion(row: SkillSuggestionSummary, viewer?: string): TSkillSuggestion {
+  const own = row.userId != null && row.userId === viewer;
   return {
     _id: row.id,
     skillId: row.skillId,
     fromVersion: row.fromVersion,
     userId: row.userId,
-    conversationId: row.conversationId,
-    messageId: row.messageId,
+    conversationId: own ? row.conversationId : undefined,
+    messageId: own ? row.messageId : undefined,
     agentId: row.agentId,
     reason: row.reason,
     title: row.title,
@@ -304,8 +307,11 @@ function serializeSuggestion(row: SkillSuggestionSummary): TSkillSuggestion {
   };
 }
 
-function serializeSuggestionRecord(row: SkillSuggestionRecord): TSkillSuggestionRecord {
-  return { ...serializeSuggestion(row), proposed: serializePreImage(row.proposed) };
+function serializeSuggestionRecord(
+  row: SkillSuggestionRecord,
+  viewer?: string,
+): TSkillSuggestionRecord {
+  return { ...serializeSuggestion(row, viewer), proposed: serializePreImage(row.proposed) };
 }
 
 function serializeSkillFile(file: ISkillFile & { _id: Types.ObjectId }): TSkillFile {
@@ -965,7 +971,9 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
       /** An approval that wrote the skill but never committed leaves the queue here. */
       await recoverSkillRevision(deps, authored.skill);
       const rows = await listSkillSuggestions({ skillId: id });
-      const response: TSkillSuggestionsResponse = { suggestions: rows.map(serializeSuggestion) };
+      const response: TSkillSuggestionsResponse = {
+        suggestions: rows.map((row) => serializeSuggestion(row, authored.userId)),
+      };
       return res.status(200).json(response);
     } catch (error) {
       logger.error('[GET /skills/:id/suggestions] Error', getSafeErrorMetadata(error));
@@ -976,14 +984,15 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
   async function getSuggestionHandler(req: ServerRequest, res: Response) {
     try {
       const { id, suggestionId } = req.params as { id: string; suggestionId: string };
-      if ((await authoredSkill(req, res, id)) == null) {
+      const authored = await authoredSkill(req, res, id);
+      if (authored == null) {
         return res;
       }
       const row = await getSkillSuggestion({ skillId: id, suggestionId });
       if (row == null) {
         return res.status(404).json({ error: 'Suggestion not found' });
       }
-      return res.status(200).json(serializeSuggestionRecord(row));
+      return res.status(200).json(serializeSuggestionRecord(row, authored.userId));
     } catch (error) {
       logger.error(
         '[GET /skills/:id/suggestions/:suggestionId] Error',
