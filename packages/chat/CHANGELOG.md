@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `headers` may return a promise. `createChatBackend`, `ChatPanel` and `createSSETransport` await it before every request and every stream connection and reconnection, so a host can fetch a fresh short-lived token each time. A callback that throws or rejects fails that request with the code `ERR_HEADERS`; an abort or unmount while it is pending sends nothing. Synchronous callbacks work as before.
 - Add `toolInfo` to the part renderers: a host draws its own body for one tool by name, inside the package's tool card. The card keeps its header, status, expand and attachments; other tools keep the package's parameters and output. `ToolCall` takes the same body as `info`. The body is a component and may hold state. Without either, nothing changes.
 - `ChatPanel` now draws as LibreChat's chat view: a header with a new-chat button and an agent menu, LibreChat's message rows (author icon and name, user bubble, markdown, tables, tool cards), a scrolling message column, and the composer, whose send button becomes Stop while a turn runs.
 - **Layout change:** `ChatPanel` fills its container instead of growing with its content. Give the element it renders in a height; the message column scrolls inside it. The `.librechat` element `ChatRoot` renders now takes its parent's full height, which changes nothing under a parent whose height comes from its content.

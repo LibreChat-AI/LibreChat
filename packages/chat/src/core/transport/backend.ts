@@ -21,16 +21,22 @@ import type {
   ToolCallPartResponse,
 } from 'librechat-data-provider';
 import type { ChatAbortResult, ChatStreamStatus, ChatTransport } from '../types';
+import type { ChatHeaders } from './headers';
 import { createGenerationTransport } from './generation';
 import { generationProtocolHeaders } from '../protocol';
 import { isLocalImagePath } from '../media';
 import { createSSETransport } from './sse';
+import { readHeaders } from './headers';
 
 export type ChatBackendOptions = {
   /** The LibreChat server origin and optional deployment path, without `/api`. */
   baseUrl: string;
-  /** Read before every request, including each stream attachment. */
-  headers: () => Record<string, string>;
+  /**
+   * Called before every request and every stream attachment, and never cached. May return a
+   * promise, so a host can fetch a fresh short-lived token for each request; a callback that
+   * throws or rejects fails that request with the code `ERR_HEADERS`.
+   */
+  headers: ChatHeaders;
   /** Adds JSON fields to a send. Chat-owned fields take precedence. */
   extendPayload?: (payload: Readonly<TPayload>) => Record<string, unknown>;
 };
@@ -67,7 +73,7 @@ export function createChatBackend({
         code: 'ERR_NETWORK',
       });
     };
-    const fields = new Headers(headers());
+    const fields = new Headers(await readHeaders(headers, signal));
     for (const [name, value] of Object.entries(generationProtocolHeaders())) {
       fields.set(name, value);
     }
@@ -87,7 +93,7 @@ export function createChatBackend({
     return response.json().catch(normalize);
   }
   async function download(url: string, signal?: AbortSignal): Promise<Blob> {
-    const fields = new Headers(headers());
+    const fields = new Headers(await readHeaders(headers, signal));
     fields.set('Accept', 'application/octet-stream');
     const response = await fetch(url, {
       headers: fields,
