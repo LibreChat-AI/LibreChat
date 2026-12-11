@@ -499,8 +499,17 @@ export interface TextField {
   };
 }
 
+/** Private provider receipts survive local response copies and are omitted by JSON serialization. */
+export const responsePrivateReasoning: unique symbol = Symbol('responsePrivateReasoning');
+export interface ResponseReasoningReceipt {
+  id: string;
+  encrypted_content: string;
+}
+
 /** Open Responses API Response - All required fields per spec */
 export interface Response {
+  /** Null disables partial private reasoning for the rest of an interrupted generation. */
+  [responsePrivateReasoning]?: ResponseReasoningReceipt[] | null;
   /** Nonterminal warning: do not infer completion, cancellation or permission to replay work. */
   recovery?: 'execution_state_unavailable';
   /** LibreChat extension: authenticated browser review, never raw tool/OAuth secrets. */

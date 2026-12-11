@@ -988,6 +988,7 @@ const executeResponse = async (envelope, { req, res }) => {
           handoffAgents: handoffAgentConfigs.values(),
           modelBoundAgents,
           previousMessages,
+          requestInput: request.input,
           submitted,
           inputMessages,
           appConfig,

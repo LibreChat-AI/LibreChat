@@ -45,6 +45,7 @@ export function formatResponseMessages(
   payload: InternalMessage[],
   tools: Set<string>,
   preserveReasoningContent = false,
+  preserveTextContent = false,
 ): ReturnType<typeof formatAgentMessages> {
   const aliases = new Map<string, { name: string; itemId?: string }>();
   let prefix: string | undefined;
@@ -73,7 +74,10 @@ export function formatResponseMessages(
     }
     return content ? { ...message, content } : message;
   });
-  const options = preserveReasoningContent ? { preserveReasoningContent: true } : undefined;
+  const options =
+    preserveReasoningContent || preserveTextContent
+      ? { preserveReasoningContent, preserveTextContent }
+      : undefined;
   if (aliases.size === 0) return formatAgentMessages(rounds, {}, tools, undefined, options);
   const formatted = formatAgentMessages(
     history,

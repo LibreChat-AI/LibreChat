@@ -12,6 +12,7 @@ import type { LocatorTraversalReporter } from '~/protection/diagnostics';
 import type { ChatMessage, ConvertedChatMessage } from '../openai/types';
 import type { MCPLookupUser, ParsedServerConfig } from '~/mcp/types';
 import type { InternalMessage } from '../responses/service';
+import type { InputItem } from '../responses/types';
 import type { MCPManager } from '~/mcp/MCPManager';
 import type { ServerRequest } from '~/types/http';
 import type { AgentWithTools } from '../context';
@@ -34,6 +35,7 @@ import { buildInlineMemoryContext as defaultBuildInlineMemoryContext } from '../
 import { applyContextToAgent as defaultApplyContextToAgent } from '../context';
 import { injectSkillPrimes as defaultInjectSkillPrimes } from '../skills';
 import { buildRunToolSet as defaultBuildRunToolSet } from '../tools';
+import { hasResponseReasoning } from '../responses/reasoning';
 import { replayChatToolHistory } from '../openai/toolHistory';
 import { shouldReplayReasoningContent } from '../run';
 
@@ -262,6 +264,7 @@ export interface PrepareResponseRunPromptParams {
   handoffAgents: Iterable<RemotePromptAgent>;
   modelBoundAgents: readonly RemotePromptAgent[];
   previousMessages: InternalMessage[];
+  requestInput?: string | InputItem[];
   submitted: InternalMessage[];
   inputMessages: InternalMessage[];
   appConfig?: { filters?: FiltersConfig; messageFilter?: MessageFilterConfig };
@@ -296,6 +299,7 @@ export function prepareResponseRunPrompt(
     handoffAgents,
     modelBoundAgents,
     previousMessages,
+    requestInput,
     submitted,
     inputMessages,
     appConfig,
@@ -329,6 +333,7 @@ export function prepareResponseRunPrompt(
     stripUnusableSummaryParts(stripActivityLabelParts(allMessages)),
     toolSet,
     modelBoundAgents.some(shouldReplayReasoningContent),
+    hasResponseReasoning(previousMessages, requestInput),
   );
   const formattedMessages = formatted.messages;
   const initialSummary = formatted.summary;
