@@ -1,10 +1,9 @@
-import type { ResponseReasoningReceipt } from './reasoning';
-import type { Response } from './types';
-import { getPrivateResponseReasoning } from './reasoning';
-import { responseToolRound } from './types';
+import type { ResponseReasoningReceipt, Response } from './types';
+import { responsePrivateReasoning, responseToolRound } from './types';
 
 export interface ResponseTurnProjectionState {
   reasoning?: ResponseReasoningReceipt[];
+  reasoningDisabled?: true;
   rounds?: Array<[itemId: string, callId: string, round: string]>;
 }
 const maxRounds = 4096;
@@ -15,7 +14,7 @@ const maxRoundChars = 512_000;
 export function captureResponseProjectionState(
   response: Response,
 ): ResponseTurnProjectionState | undefined {
-  const reasoning = getPrivateResponseReasoning(response);
+  const reasoning = response[responsePrivateReasoning];
   const rounds: NonNullable<ResponseTurnProjectionState['rounds']> = [];
   let roundChars = 0;
   for (const item of response.output) {
@@ -27,12 +26,13 @@ export function captureResponseProjectionState(
       rounds.length >= maxRounds ||
       [item.id, item.call_id, round].some((id) => !id || id.length > maxIdLength)
     )
-      return;
+      return { reasoningDisabled: true };
     rounds.push([item.id, item.call_id, round]);
   }
-  if (reasoning.length || rounds.length)
+  if (reasoning === null || reasoning?.length || rounds.length)
     return {
-      ...(reasoning.length && { reasoning }),
+      ...(reasoning === null && { reasoningDisabled: true }),
+      ...(reasoning?.length && { reasoning }),
       ...(rounds.length && { rounds }),
     };
 }
@@ -45,9 +45,10 @@ export function readResponseProjectionState(
   if (state === undefined) return [];
   const invalid = () => new Error('Invalid private response turn projection');
   if (!state || typeof state !== 'object' || Array.isArray(state)) throw invalid();
-  const { reasoning = [], rounds = [] } = state;
+  const { reasoning = [], rounds = [], reasoningDisabled } = state;
   if (
     !Array.isArray(reasoning) ||
+    (reasoningDisabled !== undefined && (reasoningDisabled !== true || reasoning.length > 0)) ||
     reasoning.length > 64 ||
     !Array.isArray(rounds) ||
     rounds.length > maxRounds
@@ -92,5 +93,31 @@ export function readResponseProjectionState(
       call[responseToolRound] = round;
     }
   }
+  if (reasoningDisabled) response[responsePrivateReasoning] = null;
+  else if (reasoning.length) response[responsePrivateReasoning] = reasoning;
   return reasoning;
+}
+
+/** Compose provider receipts across resumed segments with one budget for the complete response. */
+export function composeResponseReasoning(
+  previous: Response,
+  current: Response,
+  result: Response,
+): void {
+  const left = previous[responsePrivateReasoning];
+  const right = current[responsePrivateReasoning];
+  const receipts = [...(left ?? []), ...(right ?? [])];
+  const isCarrier = (item: Response['output'][number]) =>
+    item.type === 'reasoning' && item.encrypted_content?.startsWith('lc_reason_1.');
+  let count = receipts.length;
+  let chars = receipts.reduce((total, receipt) => total + receipt.encrypted_content.length, 0);
+  for (const item of result.output) {
+    if (item.type !== 'reasoning' || !isCarrier(item)) continue;
+    count++;
+    chars += item.encrypted_content!.length;
+  }
+  if (left === null || right === null || count > 64 || chars > maxReceiptChars) {
+    result[responsePrivateReasoning] = null;
+    if (count > receipts.length) result.output = result.output.filter((item) => !isCarrier(item));
+  } else if (receipts.length) result[responsePrivateReasoning] = receipts;
 }

@@ -6,6 +6,7 @@ import type { Response as ResponsesBody } from './types';
 import {
   buildAggregatedResponse,
   createAggregatorEventHandlers,
+  createResponsesEventHandlers,
   createResponseAggregator,
   convertInputToMessages,
 } from './service';
@@ -305,6 +306,8 @@ it('restores a signed caller tool round only when its original text, arguments a
   const input = { type: 'tool_use', id: call.id, name: call.name, input: call.args };
   const second = { type: 'tool_use', id: sibling.id, name: sibling.name, input: sibling.args };
   const text = { type: 'text' as const, text: 'I will look it up.' };
+  const between = { type: 'text' as const, text: 'I will check the alternative.' };
+  let native = [block, redacted, text, input, second];
   const wire: { messages: unknown[] }[] = [];
   const fetch = jest.fn(async (_url: unknown, options?: RequestInit) => {
     wire.push(JSON.parse(String(options?.body)));
@@ -313,7 +316,7 @@ it('restores a signed caller tool round only when its original text, arguments a
       id: 'msg_fixture',
       model: agent.model,
       role: 'assistant',
-      content: [block, redacted, text, input, second],
+      content: native,
       stop_reason: 'tool_use',
       stop_sequence: null,
       usage: { input_tokens: 1, output_tokens: 1 },
@@ -368,6 +371,12 @@ it('restores a signed caller tool round only when its original text, arguments a
     'tool',
   ]);
   const history = replay(output);
+  const unstamped = [
+    new AIMessage(text.text),
+    new AIMessage({ content: '', tool_calls: [call, sibling] }),
+  ];
+  expect(() => context(agent).restore(unstamped, [], response.output)).not.toThrow();
+  expect(unstamped).toHaveLength(1);
   await model.invoke(history);
   expect(wire[1].messages).toEqual([
     { role: 'assistant', content: [block, redacted, text, input, second] },
@@ -380,6 +389,15 @@ it('restores a signed caller tool round only when its original text, arguments a
       })),
     },
   ]);
+  for (const role of ['user', 'system', 'developer']) {
+    const crossed = [
+      ...output.slice(0, 2),
+      { type: 'message', role, content: 'between call and result' },
+      ...output.slice(2),
+    ];
+    expect(() => replay(crossed as typeof output)).toThrow(ResponseReasoningError);
+    expect(() => replay(crossed.slice(0, -1) as typeof output)).not.toThrow();
+  }
   for (const bad of [
     [...output, ...output.slice(0, 5)],
     [
@@ -398,6 +416,73 @@ it('restores a signed caller tool round only when its original text, arguments a
     expect(() => context(agent).restore([bad], [], response.output)).toThrow(
       ResponseReasoningError,
     );
+  native = [block, redacted, text, input, between, second];
+  const interleaved = await model.invoke([new HumanMessage('two lookups')]);
+  const issuer = context(agent);
+  issuer.capture(interleaved, { langgraph_node: 'agent=agent' });
+  const carrier = empty();
+  issuer.append(carrier);
+  expect(carrier.output).toHaveLength(1);
+  const message = (parts: string[]) => ({
+    ...output[0],
+    type: 'message',
+    role: 'assistant',
+    content: parts.map((value) => ({
+      type: 'output_text',
+      text: value,
+      annotations: [],
+      logprobs: [],
+    })),
+  });
+  const responseContext = { responseId: 'resp_fixture', model: agent.id, createdAt: 1 };
+  const aggregator = createResponseAggregator();
+  const stream = createResponsesEventHandlers({
+    res: { write: jest.fn() } as unknown as ServerResponse,
+    tracker: createResponseTracker(),
+    context: responseContext,
+  });
+  const json = createAggregatorEventHandlers(aggregator);
+  const forward = (event: string, data: unknown) => {
+    stream.handlers[event]?.handle(event, data);
+    json[event]?.handle(event, data);
+  };
+  for (const [index, tool] of [call, sibling].entries()) {
+    forward('on_message_delta', {
+      id: 'provider',
+      delta: {
+        content: [{ type: 'text', text: index ? between.text : text.text, index: index * 2 + 1 }],
+      },
+    });
+    forward('on_run_step', {
+      id: 'step' + index,
+      roundId: 'one-turn',
+      stepDetails: {
+        type: 'tool_calls',
+        tool_calls: [{ id: tool.id, name: tool.name, args: JSON.stringify(tool.args) }],
+      },
+    });
+  }
+  forward('on_chat_model_end', { output: interleaved });
+  for (const tool of [call, sibling])
+    forward('on_tool_end', { tool_call_id: tool.id, output: 'result ' + tool.id });
+  for (const emitted of [
+    stream.prepareStreamResponse().output,
+    buildAggregatedResponse(responseContext, aggregator).output,
+  ]) {
+    await model.invoke(replay([...emitted, ...carrier.output] as typeof output));
+    expect(wire[wire.length - 1].messages[0]).toEqual({ role: 'assistant', content: native });
+  }
+  expect(() =>
+    replay([
+      message([text.text + 'I']),
+      output[1],
+      message([between.text.slice(1)]),
+      output[3],
+      output[2],
+      output[4],
+      ...carrier.output,
+    ] as typeof output),
+  ).toThrow(ResponseReasoningError);
 });
 
 it('captures only primary model completions with isolated children and excludes shared handoffs', () => {

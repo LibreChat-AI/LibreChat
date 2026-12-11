@@ -3,11 +3,17 @@ import { createHash, randomUUID } from 'node:crypto';
 import { AIMessage } from '@librechat/agents/langchain/messages';
 import { inspectProviderSourceMessageIds } from '@librechat/agents';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
-import type { InputItem, ReasoningItem, Response } from './types';
+import type { InputItem, ReasoningItem, Response, ResponseReasoningReceipt } from './types';
 import type { StreamHandlerConfig } from './handlers';
+import {
+  nativeToolPosition,
+  nativeReasoningPosition,
+  crossedToolResultBoundaries,
+  restoreSignedToolTurns,
+} from './replayTurn';
 import { getOpenAITransportTarget } from '~/endpoints/openai/transportIdentity';
 import { createPrivateTextCipher } from '~/protection/private/crypto';
-import { restoreStatelessToolTurns } from './replayTurn';
+import { responsePrivateReasoning } from './types';
 import { writeEvent } from './handlers';
 
 const LIMIT = 512_000;
@@ -36,7 +42,11 @@ const nativeState = z.discriminatedUnion('kind', [
     responseId: nonempty.optional(),
     stored: z.boolean(),
   }),
-  z.object({ kind: z.literal('anthropic'), blocks: z.array(anthropic).min(1).max(256) }),
+  z.object({
+    kind: z.literal('anthropic'),
+    blocks: z.array(anthropic).min(1).max(256),
+    order: z.array(z.number().int().min(-2).max(LIMIT)).min(1).max(1024).optional(),
+  }),
   z.object({ kind: z.literal('bedrock'), blocks: z.array(bedrock).min(1).max(256) }),
 ]);
 type NativeState = z.infer<typeof nativeState>;
@@ -65,17 +75,24 @@ interface Owner {
   userId: string;
   tenantId?: string | null;
 }
-export interface ResponseReasoningReceipt {
-  id: string;
-  encrypted_content: string;
-}
+export type { ResponseReasoningReceipt } from './types';
 interface HistoryView {
   messageId?: string;
   responseReasoning?: ResponseReasoningReceipt[];
 }
-const privateReceipts = new WeakMap<Response, ResponseReasoningReceipt[]>();
 export const getPrivateResponseReasoning = (response: Response): ResponseReasoningReceipt[] =>
-  privateReceipts.get(response) ?? [];
+  response[responsePrivateReasoning] ?? [];
+
+export function hasResponseReasoning(
+  history: readonly HistoryView[],
+  input?: string | InputItem[],
+): boolean {
+  return (
+    history.some((row) => row.responseReasoning?.length) ||
+    (Array.isArray(input) &&
+      input.some((item) => item.type === 'reasoning' && item.encrypted_content != null))
+  );
+}
 
 function object(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -255,7 +272,35 @@ function nativeReasoning(output: MessageView, provider: string): NativeState[] |
     blocks.push(part);
   }
   if (!blocks.length) return [];
-  const state = nativeState.safeParse({ kind: provider, blocks });
+  let order: number[] | undefined;
+  const calls = Array.isArray(output.tool_calls) ? output.tool_calls : [];
+  if (
+    provider === 'anthropic' &&
+    (!calls.length ||
+      output.content.some((part) => {
+        const { type } = object(part);
+        return type === 'tool_use' || type === 'tool_call';
+      }))
+  ) {
+    if (output.content.length > 1024 || calls.length > 256) return;
+    order = [];
+    let nextCall = 0;
+    for (const part of output.content) {
+      const { type, text, id } = object(part);
+      if (type === 'text' && typeof text === 'string') order.push(text.length);
+      else if (type === 'thinking' || type === 'redacted_thinking')
+        order.push(nativeReasoningPosition);
+      else if (
+        (type === 'tool_use' || type === 'tool_call') &&
+        typeof id === 'string' &&
+        id === object(calls[nextCall++]).id
+      )
+        order.push(nativeToolPosition);
+      else return;
+    }
+    if (nextCall !== calls.length) return;
+  }
+  const state = nativeState.safeParse({ kind: provider, blocks, order });
   return state.success ? [state.data] : undefined;
 }
 
@@ -408,11 +453,7 @@ export function createResponseReasoning(
           ],
         };
       }
-      const usesReceipts =
-        history.some((row) => row.responseReasoning?.length) ||
-        (Array.isArray(input) &&
-          input.some((item) => item.type === 'reasoning' && item.encrypted_content != null));
-      if (!usesReceipts) return messages;
+      if (!hasResponseReasoning(history, input)) return messages;
       messages = messages.slice();
       const prior = this.restore(messages, history, input, previousResponseId);
       if (
@@ -493,9 +534,12 @@ export function createResponseReasoning(
         verified.push({ receipt, decoded });
       }
       if (
-        !restoreStatelessToolTurns(
+        !restoreSignedToolTurns(
           messages,
-          verified.flatMap(({ receipt, decoded }) => (receipt.source ? [] : [decoded])),
+          verified.flatMap(({ receipt, decoded }) => {
+            const order = decoded.state.kind === 'anthropic' ? decoded.state.order : undefined;
+            return receipt.source && !order ? [] : [{ ...decoded, order, source: receipt.source }];
+          }),
           visibleAnchor,
         )
       )
@@ -510,6 +554,8 @@ export function createResponseReasoning(
           else anchors.set(anchor, [message]);
         }
       }
+      const crossed =
+        submitted.length && Array.isArray(input) ? crossedToolResultBoundaries(input) : undefined;
       let previous: { previousResponseId: string; anchor: BaseMessage } | undefined;
       for (const { receipt, decoded } of verified) {
         const candidates = anchors.get(decoded.anchor);
@@ -521,6 +567,12 @@ export function createResponseReasoning(
           : candidates;
         if (matches?.length !== 1) throw new ResponseReasoningError();
         const message = matches[0];
+        if (
+          submittedIds.has(receipt.id) &&
+          crossed?.size &&
+          (message as AIMessage).tool_calls?.some((call) => call.id && crossed.has(call.id))
+        )
+          throw new ResponseReasoningError();
         const state = decoded.state;
         if (state.kind === 'openai') {
           if (
@@ -555,7 +607,30 @@ export function createResponseReasoning(
           let original = message.content;
           if (typeof original === 'string')
             original = original ? [{ type: 'text', text: original }] : [];
-          message.content = [...state.blocks, ...original];
+          if (state.kind === 'anthropic' && state.order) {
+            const text = original.map((part) => (part.type === 'text' ? part.text : '')).join('');
+            const calls = (message as AIMessage).tool_calls ?? [];
+            let offset = 0;
+            let nextCall = 0;
+            let nextBlock = 0;
+            message.content = state.order.map((part) => {
+              if (part === nativeReasoningPosition) return state.blocks[nextBlock++];
+              if (part === nativeToolPosition) {
+                const call = calls[nextCall++];
+                if (!call) throw new ResponseReasoningError();
+                return { type: 'tool_use', id: call.id, name: call.name, input: call.args };
+              }
+              const block = { type: 'text', text: text.slice(offset, offset + part) };
+              offset += part;
+              return block;
+            });
+            if (
+              offset !== text.length ||
+              nextCall !== calls.length ||
+              nextBlock !== state.blocks.length
+            )
+              throw new ResponseReasoningError();
+          } else message.content = [...state.blocks, ...original];
         }
       }
       if (previous)
@@ -565,16 +640,16 @@ export function createResponseReasoning(
         };
     },
     append(response, stream) {
-      if (!issued) return;
+      if (!issued) {
+        response[responsePrivateReasoning] = null;
+        return;
+      }
       if (!policy.includeEncrypted) {
         if (policy.store && issued.length)
-          privateReceipts.set(
-            response,
-            issued.map(({ id, encrypted_content }) => ({
-              id,
-              encrypted_content: encrypted_content!,
-            })),
-          );
+          response[responsePrivateReasoning] = issued.map(({ id, encrypted_content }) => ({
+            id,
+            encrypted_content: encrypted_content!,
+          }));
         return;
       }
       for (const item of issued) {
