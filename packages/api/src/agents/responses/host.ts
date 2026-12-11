@@ -15,6 +15,7 @@ import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { BackgroundResponseAuthorityDependencies } from './authority';
 import type { BackgroundResponseTransportDependencies } from './transport';
 import type { BackgroundResponseWorkerDependencies } from './worker';
+import type { BackgroundResponseHttpDependencies } from './http';
 import type { AgentTriggerService } from '../triggers/service';
 import type { BackgroundResponseResult } from './background';
 import type { GetAppConfigOptions } from '~/app/service';
@@ -93,7 +94,10 @@ export interface BackgroundResponsesHost {
   sourceDispatchers: BackgroundResponseQueue['sourceDispatchers'];
   initialize: (address: BoundAddress | string | null) => void;
   authenticate: (ordinary: RequestHandler) => RequestHandler;
-  handlers: (ordinary: { create: RequestHandler; retrieve: RequestHandler }) => {
+  handlers: (
+    ordinary: { create: RequestHandler; retrieve: RequestHandler },
+    runs?: BackgroundResponseHttpDependencies['runs'],
+  ) => {
     create: RequestHandler;
     retrieve: RequestHandler;
     cancel: RequestHandler;
@@ -373,11 +377,12 @@ export function createBackgroundResponsesHost(
         },
         ordinary,
       ),
-    handlers: (ordinary: { create: RequestHandler; retrieve: RequestHandler }) =>
+    handlers: (ordinary, runs) =>
       createBackgroundResponseHttpHandlers({
         isAdmissionReady,
         service,
         ordinary,
+        runs,
         onError: deps.onError,
       }),
   };

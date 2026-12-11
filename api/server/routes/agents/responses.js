@@ -28,7 +28,13 @@ const {
   getResponse,
   listModels,
 } = require('~/server/controllers/agents/responses');
-const { checkBan, configMiddleware, requireTermsAcceptance } = require('~/server/middleware');
+const {
+  checkBan,
+  agentRunLimiters,
+  configMiddleware,
+  agentRunConcurrency,
+  requireTermsAcceptance,
+} = require('~/server/middleware');
 const {
   createBackgroundResponseHandlers,
   authenticateBackgroundResponses,
@@ -41,10 +47,10 @@ const {
 } = require('./middleware');
 
 const router = express.Router();
-const background = createBackgroundResponseHandlers({
-  create: createResponse,
-  retrieve: getResponse,
-});
+const background = createBackgroundResponseHandlers(
+  { create: createResponse, retrieve: getResponse },
+  agentRunConcurrency,
+);
 const continueTools = createStoredToolContinuation({
   getMessage: db.getMessage,
   logger,
@@ -100,10 +106,12 @@ router.use(checkRemoteAgentsFeature);
  */
 router.post(
   '/',
+  ...agentRunLimiters,
   admitResponsesOutputProtection,
   checkAgentPermission,
+  agentRunConcurrency.admit,
   continueTools,
-  background.create,
+  agentRunConcurrency.run(background.create),
 );
 router.post('/:id/cancel', background.cancel);
 

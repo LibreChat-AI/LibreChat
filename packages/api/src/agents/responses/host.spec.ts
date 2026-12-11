@@ -20,7 +20,9 @@ import type { AgentTriggerDeliveryPersistence } from '../triggers/service';
 import type { AgentExecutionEnrollment } from '../remote/lifecycle';
 import type { BackgroundResponsesHostDependencies } from './host';
 import type { ApiKeyAuthRequest } from '~/apiKeys/middleware';
+import type { AgentRunConcurrency } from '../limits/runs';
 import type { ServerRequest } from '~/types/http';
+import type { RunSlots } from '../limits/slots';
 import {
   buildAggregatedResponse,
   createResponseAggregator,
@@ -36,6 +38,7 @@ import { createRequireApiKeyAuth } from '~/apiKeys/middleware';
 import { buildPendingBackgroundResponse } from './background';
 import { enrollAgentExecution } from '../remote/lifecycle';
 import { createResponseExecutionRuntime } from './runtime';
+import { createAgentRunConcurrency } from '../limits/runs';
 import { buildResponseInputChain } from './persistence';
 import { createBackgroundResponsesHost } from './host';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -43,6 +46,7 @@ import { createAgentRunEnvelope } from '../envelope';
 import { selfOriginFromAddress } from '~/app/origin';
 import { buildPendingAction } from '../hitl/policy';
 import { executeAgentRun } from '../remote/host';
+import { createRunSlots } from '../limits/slots';
 import { GenerationJobManager } from '~/stream';
 import { createResponseTurn } from './turn';
 
@@ -131,6 +135,7 @@ async function fixture(
     key: string,
     credentialId: string,
   ) => Promise<void>,
+  concurrency?: AgentRunConcurrency,
 ) {
   const config: AppConfig = {
     config: {},
@@ -191,94 +196,101 @@ async function fixture(
     isPrincipalActive: async () => true,
     enrollmentRequired: () => false,
   });
-  const handlers = host.handlers({
-    create: async (req, res) => {
-      const current = (req as ServerRequest).user!;
-      const envelope = createAgentRunEnvelope({
-        protocol: 'responses',
-        requestId: 'http-request',
-        receivedAt: Date.now(),
-        principal: { id: current.id, tenantId: current.tenantId },
-        payload: req.body,
-      });
-      const runtime = createResponseExecutionRuntime(req, res, {
-        getMessage: db.getMessage,
-        jobs: GenerationJobManager,
-      });
-      const continuation = await runtime.resolveContinuation(envelope);
-      const turn = createResponseTurn({
-        runtime,
-        context: createResponseContext(envelope.payload, runtime.responseId),
-        requestedStore: true,
-        logger: { error: (message, metadata) => errors.push({ message, metadata }) },
-      });
-      const execution = executeAgentRun({
-        envelope,
-        runId: runtime.responseId,
-        conversationId: continuation.conversationId,
-        connection: runtime.connection,
-        ...turn.hooks,
-        captureTerminalOutcome: true,
-        isPrincipalActive: async () => true,
-        execute: async (execution) => {
-          inputs.push(envelope.payload);
-          const text = await generate(execution.signal, runtime.toolContext(execution), execution);
-          if (typeof text !== 'string') return;
-          const aggregator = createResponseAggregator();
-          aggregator.addText(text);
-          await turn.stage(
-            {
-              request: {
-                ...(req as ServerRequest),
-                body: { isTemporary: envelope.payload.isTemporary },
-              },
-              run: { getInterrupt: () => undefined, getRunMessages: () => [] },
+  const handlers = host.handlers(
+    {
+      create: async (req, res) => {
+        const current = (req as ServerRequest).user!;
+        const envelope = createAgentRunEnvelope({
+          protocol: 'responses',
+          requestId: 'http-request',
+          receivedAt: Date.now(),
+          principal: { id: current.id, tenantId: current.tenantId },
+          payload: req.body,
+        });
+        const runtime = createResponseExecutionRuntime(req, res, {
+          getMessage: db.getMessage,
+          jobs: GenerationJobManager,
+        });
+        const continuation = await runtime.resolveContinuation(envelope);
+        const turn = createResponseTurn({
+          runtime,
+          context: createResponseContext(envelope.payload, runtime.responseId),
+          requestedStore: true,
+          logger: { error: (message, metadata) => errors.push({ message, metadata }) },
+        });
+        const execution = executeAgentRun({
+          envelope,
+          runId: runtime.responseId,
+          conversationId: continuation.conversationId,
+          connection: runtime.connection,
+          ...turn.hooks,
+          captureTerminalOutcome: true,
+          isPrincipalActive: async () => true,
+          execute: async (execution) => {
+            inputs.push(envelope.payload);
+            const text = await generate(
+              execution.signal,
+              runtime.toolContext(execution),
               execution,
-              agents: [],
-              response: buildAggregatedResponse(
-                createResponseContext(envelope.payload, runtime.responseId),
-                aggregator,
-              ),
-              conversationId: continuation.conversationId,
-              agentId: envelope.payload.model,
-              agent: { id: envelope.payload.model, name: 'HTTP Test Agent' },
-              ...runtime.inputChain(
-                buildResponseInputChain(
-                  convertInputToMessages(envelope.payload.input),
-                  continuation.parentMessageId,
+            );
+            if (typeof text !== 'string') return;
+            const aggregator = createResponseAggregator();
+            aggregator.addText(text);
+            await turn.stage(
+              {
+                request: {
+                  ...(req as ServerRequest),
+                  body: { isTemporary: envelope.payload.isTemporary },
+                },
+                run: { getInterrupt: () => undefined, getRunMessages: () => [] },
+                execution,
+                agents: [],
+                response: buildAggregatedResponse(
+                  createResponseContext(envelope.payload, runtime.responseId),
+                  aggregator,
                 ),
-              ),
-              transport: { type: 'json', response: res },
-            },
-            {
-              saveConvo: db.saveConvo,
-              saveMessage: async (...args) => {
-                const saved = await db.saveMessage(...args);
-                return saved
-                  ? { conversationId: saved.conversationId, messageId: saved.messageId }
-                  : null;
+                conversationId: continuation.conversationId,
+                agentId: envelope.payload.model,
+                agent: { id: envelope.payload.model, name: 'HTTP Test Agent' },
+                ...runtime.inputChain(
+                  buildResponseInputChain(
+                    convertInputToMessages(envelope.payload.input),
+                    continuation.parentMessageId,
+                  ),
+                ),
+                transport: { type: 'json', response: res },
               },
-              announceReply: async () => {},
-              resolveTitle: () => null,
-              traceFields: async () => ({ langfuseSampled: false }),
-            },
-          );
-        },
-        handleExecutionError: () => {
-          if (!res.writableEnded) res.status(409).json({ error: { code: 'execution_failed' } });
-        },
-        onSettlementError: (error) => {
-          errors.push(error);
-        },
-      });
-      onExecution?.(execution);
-      await execution;
+              {
+                saveConvo: db.saveConvo,
+                saveMessage: async (...args) => {
+                  const saved = await db.saveMessage(...args);
+                  return saved
+                    ? { conversationId: saved.conversationId, messageId: saved.messageId }
+                    : null;
+                },
+                announceReply: async () => {},
+                resolveTitle: () => null,
+                traceFields: async () => ({ langfuseSampled: false }),
+              },
+            );
+          },
+          handleExecutionError: () => {
+            if (!res.writableEnded) res.status(409).json({ error: { code: 'execution_failed' } });
+          },
+          onSettlementError: (error) => {
+            errors.push(error);
+          },
+        });
+        onExecution?.(execution);
+        await execution;
+      },
+      retrieve: (req, res) => {
+        ordinaryRetrievals.push(req.params.id);
+        res.status(404).json({ error: { code: 'ordinary_response_not_found' } });
+      },
     },
-    retrieve: (req, res) => {
-      ordinaryRetrievals.push(req.params.id);
-      res.status(404).json({ error: { code: 'ordinary_response_not_found' } });
-    },
-  });
+    concurrency,
+  );
   const app = express();
   app.use(express.json());
   const browserAuth: RequestHandler = (req, _res, next) => {
@@ -304,7 +316,8 @@ async function fixture(
       await apiKeyAuth(req as ApiKeyAuthRequest, res, next);
     }),
   );
-  router.post('/', handlers.create);
+  if (concurrency) router.post('/', concurrency.admit, concurrency.run(handlers.create));
+  else router.post('/', handlers.create);
   router.get('/:id', handlers.retrieve);
   router.post('/:id/cancel', handlers.cancel);
   app.use('/api/agents/v1/responses', router);
@@ -1718,4 +1731,116 @@ it('recovers a lost source acknowledgement after queue commit without another ex
   expect(await runAsSystem(() => mongoose.models.StoredResponse.countDocuments({}))).toBe(1);
   expect(await runAsSystem(() => mongoose.models.AgentTriggerDelivery.countDocuments({}))).toBe(1);
   expect(JSON.stringify(accepted.body)).not.toContain('private acknowledgement');
+});
+
+describe('run concurrency for background responses', () => {
+  let slots: RunSlots;
+
+  /** Slots the test user holds now, read by taking and returning one more. */
+  async function held(): Promise<number> {
+    const owner = String(user._id);
+    const probe = await slots.acquire(owner, 'probe', 1000, 60_000);
+    await slots.release(owner, 'probe');
+    return probe.held - 1;
+  }
+
+  async function heldBecomes(count: number): Promise<void> {
+    for (let attempt = 0; attempt < 300; attempt++) {
+      if ((await held()) === count) return;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error(`run slots never reached ${count}; holding ${await held()}`);
+  }
+
+  async function limited() {
+    slots = createRunSlots();
+    const errors: unknown[] = [];
+    const f = await fixture(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      createAgentRunConcurrency({ slots, max: '1', onError: (error) => errors.push(error) }),
+    );
+    const create = (input: string) =>
+      f.client
+        .post('/api/agents/v1/responses')
+        .auth(f.credential.key, { type: 'bearer' })
+        .send({ model: 'agent', input, background: true, store: true });
+    return { f, create, errors };
+  }
+
+  it('holds one slot from admission through the worker run and frees it when the run completes', async () => {
+    const { f, create, errors } = await limited();
+    let finish!: () => void;
+    const finished = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    f.setGenerate(async () => {
+      await finished;
+      return '# Finished after a while';
+    });
+
+    const created = await create('long work');
+    expect(created.status).toBe(202);
+    await f.readUntil(created.body.id, 'in_progress');
+    expect(await held()).toBe(1);
+    const refused = await create('second run');
+    expect(refused.status).toBe(429);
+    expect(refused.headers['retry-after']).toBe('5');
+    expect(refused.body.error).toMatchObject({
+      type: 'rate_limit_error',
+      code: 'concurrent_runs_exceeded',
+    });
+
+    finish();
+    await f.readUntil(created.body.id, 'completed');
+    await heldBecomes(0);
+    expect(await held()).toBe(0);
+    const next = await create('third run');
+    expect(next.status).toBe(202);
+    await f.readUntil(next.body.id, 'completed');
+    await heldBecomes(0);
+    expect(await held()).toBe(0);
+    expect(f.inputs).toHaveLength(2);
+    expect(errors).toEqual([]);
+  });
+
+  it('frees the slot of a running background response that is cancelled', async () => {
+    const { f, create } = await limited();
+    f.setGenerate(
+      async (signal) =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new Error('cancelled')), { once: true });
+        }),
+    );
+    const created = await create('Wait for Stop');
+    await f.readUntil(created.body.id, 'in_progress');
+
+    await f.client
+      .post(`/api/agents/v1/responses/${created.body.id}/cancel`)
+      .auth(f.credential.key, { type: 'bearer' })
+      .send({})
+      .expect(200);
+
+    await f.readUntil(created.body.id, 'cancelled');
+    await heldBecomes(0);
+    expect(await held()).toBe(0);
+  });
+
+  it('frees the slot of a response cancelled straight after admission', async () => {
+    const { f, create } = await limited();
+    const created = await create('cancel me at once');
+    expect(created.status).toBe(202);
+
+    const cancelled = await f.client
+      .post(`/api/agents/v1/responses/${created.body.id}/cancel`)
+      .auth(f.credential.key, { type: 'bearer' })
+      .send({});
+
+    expect(cancelled.status).toBe(200);
+    await f.readUntil(created.body.id, 'cancelled');
+    await heldBecomes(0);
+    expect(await held()).toBe(0);
+  });
 });

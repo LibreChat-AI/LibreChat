@@ -33,7 +33,9 @@ const {
 } = require('~/server/controllers/agents/openai');
 const {
   checkBan,
+  agentRunLimiters,
   configMiddleware,
+  agentRunConcurrency,
   agentEventUserLimiter,
   requireTermsAcceptance,
 } = require('~/server/middleware');
@@ -130,9 +132,11 @@ router.get('/events/:id', eventHandlers.getEvent);
  */
 router.post(
   '/chat/completions',
+  ...agentRunLimiters,
   admitChatCompletionOutputProtection,
   checkAgentPermission,
-  OpenAIChatCompletionController,
+  agentRunConcurrency.admit,
+  agentRunConcurrency.run(OpenAIChatCompletionController),
 );
 
 /**

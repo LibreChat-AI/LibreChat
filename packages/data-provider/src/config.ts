@@ -3879,6 +3879,21 @@ export const rateLimitSchema = z.object({
       userWindowInMinutes: z.number().positive().optional(),
     })
     .optional(),
+  /** Runs started through the agents API (`/api/agents/v1/chat/completions` and `/responses`). */
+  agentRuns: z
+    .object({
+      /** Runs one user may start per window, across all of their keys; default 40. */
+      userMax: z.number().int().positive().optional(),
+      userWindowInMinutes: z.number().positive().optional(),
+      /** Runs one API key may start per window; default 40. */
+      keyMax: z.number().int().positive().optional(),
+      keyWindowInMinutes: z.number().positive().optional(),
+      /** Runs one user may have in flight at once, across replicas; default 10. */
+      concurrentMax: z.number().int().positive().optional(),
+      /** Seconds an in-flight slot survives without renewal, bounding a crashed replica's hold; default 300. */
+      concurrentLeaseInSeconds: z.number().int().min(30).optional(),
+    })
+    .optional(),
   /** Limits GET /prompts/groups/:groupId/resolve; keyed by the authenticated user. */
   promptResolve: z
     .object({
