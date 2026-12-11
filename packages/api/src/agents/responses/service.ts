@@ -1,3 +1,5 @@
+import type { DocumentBlock } from '~/types';
+import { hasNonPersistableDocumentUrl } from '../remote/documentUrl';
 /**
  * Open Responses API Service
  *
@@ -172,6 +174,13 @@ export function validateResponseRequest(
     return { valid: false, error: 'background responses require store: true' };
   }
 
+  if (request.store !== false && hasNonPersistableDocumentUrl(request.input)) {
+    return {
+      valid: false,
+      error:
+        'Stored Responses require document URLs without query strings, credentials or fragments.',
+    };
+  }
   if (request.temperature != null) {
     const temp = request.temperature;
     if (typeof temp !== 'number' || !Number.isFinite(temp) || temp < 0 || temp > 2) {
@@ -395,6 +404,7 @@ export type InternalMessage = {
   content: string | Array<InternalContentPart | InternalToolCallPart>;
   name?: string;
   clientToolOrigin?: { responseId: string; callIds: string[] };
+  responseFileReplay?: string;
 };
 
 function isInputMessage(
@@ -414,6 +424,7 @@ function isInputMessage(
 export function convertInputToMessages(
   input: string | InputItem[],
   version: 1 | 2 = 2,
+  files?: ReadonlyMap<object, DocumentBlock>,
 ): InternalMessage[] {
   // Simple string input becomes a user message
   if (typeof input === 'string') {
@@ -421,7 +432,7 @@ export function convertInputToMessages(
   }
 
   const messages: InternalMessage[] = [];
-  const outputsByCallId = collectFunctionCallOutputs(input);
+  const outputsByCallId = collectFunctionCallOutputs(input, files);
   /**
    * The assistant message collecting the current run of consecutive
    * `function_call` items. A parallel batch arrives as several calls in a row
@@ -448,7 +459,7 @@ export function convertInputToMessages(
       if (typeof messageItem.content === 'string') {
         content = messageItem.content;
       } else if (Array.isArray(messageItem.content)) {
-        content = convertContentParts(messageItem.content);
+        content = convertContentParts(messageItem.content, files);
       } else {
         content = '';
       }
@@ -526,7 +537,10 @@ export function convertInputToMessages(
 }
 
 /** Maps Open Responses content parts to the content parts LibreChat persists. */
-function convertContentParts(parts: (InputContent | ModelContent)[]): InternalContentPart[] {
+function convertContentParts(
+  parts: (InputContent | ModelContent)[],
+  files?: ReadonlyMap<object, DocumentBlock>,
+): InternalContentPart[] {
   return parts
     .filter((part): part is InputContent | ModelContent => part != null)
     .map((part): InternalContentPart | null => {
@@ -546,6 +560,8 @@ function convertContentParts(parts: (InputContent | ModelContent)[]): InternalCo
         };
       }
       if (part.type === 'input_file') {
+        const document = files?.get(part);
+        if (document) return document;
         const filePart = part as { filename?: string };
         return { type: 'text', text: `[File: ${filePart.filename ?? 'unknown'}]` };
       }
@@ -579,7 +595,7 @@ export function extractResponseInputFileContent(
     }
     for (const part of parts as Array<Partial<InputContent> | null>) {
       if (part?.type === 'input_file') {
-        fragments.push(...extractFileContent({ name: part.filename }));
+        fragments.push(...extractFileContent({ name: part.filename, uri: part.file_url }));
         continue;
       }
       if (
@@ -597,15 +613,23 @@ export function extractResponseInputFileContent(
 /** Indexes every `function_call_output` in the input by its `call_id`. */
 function collectFunctionCallOutputs(
   input: InputItem[],
+  files?: ReadonlyMap<object, DocumentBlock>,
 ): Map<string, InternalToolCallPart['tool_call']['output']> {
   const outputs = new Map<string, InternalToolCallPart['tool_call']['output']>();
   for (const item of input) {
     if (item.type === 'function_call_output') {
       const fcoItem = item as FunctionCallOutputItemParam;
-      outputs.set(
-        fcoItem.call_id,
-        typeof fcoItem.output === 'string' ? fcoItem.output : convertContentParts(fcoItem.output),
-      );
+      if (typeof fcoItem.output === 'string') {
+        outputs.set(fcoItem.call_id, fcoItem.output);
+        continue;
+      }
+      // LangChain preserves a native Responses tool output only when every part uses the
+      // Responses input vocabulary. Other providers still need the common message parts.
+      const nativeFiles = fcoItem.output.some((part) => files?.get(part)?.type === 'input_file');
+      const content = nativeFiles
+        ? fcoItem.output.map((part) => files?.get(part) ?? part)
+        : convertContentParts(fcoItem.output, files);
+      outputs.set(fcoItem.call_id, content);
     }
   }
   return outputs;

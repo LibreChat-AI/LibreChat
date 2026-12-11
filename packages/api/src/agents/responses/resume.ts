@@ -37,6 +37,7 @@ import { getResumeAgentSnapshot } from '../hitl/inspection';
 import { preflightResumeContent } from '../hitl/preflight';
 import { getLookupConcurrency } from '~/utils/concurrency';
 import { resolveResponseReviewDecision } from './decision';
+import { readBackgroundFileRequest } from './fileRequest';
 import { projectsAccessFor } from '~/projects/access';
 import { canonicalResponseJSON } from './background';
 import { isResponseTenantId } from './scope';
@@ -78,7 +79,7 @@ export function createResponseResumeValidation(deps: ResponseResumeValidationDep
       return;
     }
     if (!retained.success) return;
-    const originalRequest = JSON.parse(record.requestJSON);
+    const originalRequest = readBackgroundFileRequest(record);
     if (
       !action.requestFingerprint ||
       !action.requestFingerprintV2 ||

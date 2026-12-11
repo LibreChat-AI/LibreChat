@@ -50,6 +50,7 @@ const {
   isContentTraversalProtected,
   isContentTraversalLimitError,
   prependContentTraversalFragments,
+  prepareStoredResponseFileTurn,
   assertModelBoundContent,
   collectModelBoundAgentFiles,
   reportLocatorTraversalFailure,
@@ -148,6 +149,7 @@ const { resolveConfigServers, getAccessibleMcpServerNames } = require('~/server/
 const { resolveConversationTitle } = require('~/server/services/Endpoints/titlePolicy');
 const { getMCPManager } = require('~/config');
 const db = require('~/models');
+const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 
 const filterFilesByRemoteAgentAccess = (params) =>
   filterFilesByAgentAccess({ ...params, resourceType: ResourceType.REMOTE_AGENT });
@@ -921,14 +923,31 @@ const executeResponse = async (envelope, { req, res }) => {
       primaryConfig.toolDefinitions = clientTools.toolDefinitions;
       context.tools = clientTools.appliedTools;
 
+      const fileTurn = await prepareStoredResponseFileTurn({
+        input: request.input,
+        submitted,
+        chain: inputChain.messages,
+        history: previousMessages,
+        store: request.store === true || responseRuntime.background,
+        conversationId,
+        host: {
+          req,
+          signal: execution.signal,
+          principal,
+          primaryConfig,
+          recipients: runAgents,
+          getFiles: db.getFiles,
+          getStrategyFunctions,
+        },
+      });
       const { formattedMessages, initialSummary, indexTokenCountMap, modelBoundFiles } =
         prepareResponseRunPrompt(
           {
             primaryConfig,
             handoffAgents: handoffAgentConfigs.values(),
             modelBoundAgents,
-            previousMessages,
-            submitted,
+            previousMessages: fileTurn.previousMessages,
+            submitted: fileTurn.submitted,
             inputMessages,
             appConfig,
             logger,
@@ -1128,7 +1147,7 @@ const executeResponse = async (envelope, { req, res }) => {
             appConfig,
             terminalRunError,
             onTraversalFailure: reportLocatorTraversalFailure,
-            storedMessages: previousMessages,
+            storedMessages: fileTurn.previousMessages,
             resolvedFiles: modelBoundFiles,
           }),
           clientToolNames: clientTools.clientToolNames,
@@ -1214,7 +1233,7 @@ const executeResponse = async (envelope, { req, res }) => {
             agentId,
             agent,
             codeEnvironmentDecision,
-            messages: inputChain.messages,
+            messages: fileTurn.messages,
             parentMessageId,
             visibleOutputTokens: tracker.usage.outputTokens,
             mcpServerNames: tracker.mcpServerNames,
@@ -1376,7 +1395,7 @@ const executeResponse = async (envelope, { req, res }) => {
             appConfig,
             terminalRunError,
             onTraversalFailure: reportLocatorTraversalFailure,
-            storedMessages: previousMessages,
+            storedMessages: fileTurn.previousMessages,
             resolvedFiles: modelBoundFiles,
           }),
           clientToolNames: clientTools.clientToolNames,
@@ -1475,7 +1494,7 @@ const executeResponse = async (envelope, { req, res }) => {
             agentId,
             agent,
             codeEnvironmentDecision,
-            messages: inputChain.messages,
+            messages: fileTurn.messages,
             parentMessageId,
             visibleOutputTokens: aggregator.usage.outputTokens,
             mcpServerNames: aggregator.mcpServerNames,

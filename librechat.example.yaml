@@ -1977,6 +1977,8 @@ endpoints:
 # fileTrashBatchSize: 100
 
 # fileConfig:
+#   # Responses file_url requires an exact public HTTPS origin. Omit to disable downloads.
+#   # remoteDocumentOrigins: [https://documents.example.org]
 #   skills:
 #     # Bound parallel storage deletes after a failed archive import (default: 8).
 #     # Set to 1 for serial cleanup on storage backends that require it.

@@ -786,6 +786,22 @@ export type PdfPageCountConfig = z.input<typeof pdfPageCountSchema>;
 export type PdfPageCountLimits = z.output<typeof pdfPageCountSchema>;
 
 export const fileConfigSchema = z.object({
+  /** Deployment-owned HTTPS origins from which the Responses API may read document bodies. */
+  remoteDocumentOrigins: z
+    .array(
+      z
+        .string()
+        .url()
+        .refine((value) => {
+          try {
+            const url = new URL(value);
+            return url.protocol === 'https:' && url.origin === value;
+          } catch {
+            return false;
+          }
+        }, 'Provide a canonical HTTPS origin without a path, credentials or query.'),
+    )
+    .optional(),
   /** Enable only after every replica and rollback target reads retained file destinations. */
   retainedFileCleanup: z.boolean().optional(),
   /** Maximum automatic retries per discarded upload, persisted across tab reloads. */
