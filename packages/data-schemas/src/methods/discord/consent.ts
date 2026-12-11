@@ -51,7 +51,7 @@ type PersonalConsent = Pick<
 export interface DiscordDirectAdmission {
   eventId: string;
   fingerprint: string;
-  deadline: Date;
+  remainingMs: () => number;
 }
 interface Worker {
   eventId: string;
@@ -217,9 +217,12 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
       const current = locate(value);
       const { bindingRevision, registrationGeneration, ...key } = current;
       const eventId = channelSnowflakeSchema.parse(fence.eventId);
-      const deadline = z.date().parse('deadline' in fence ? fence.deadline : fence.leaseUntil);
+      let deadline: Date;
       if ('fingerprint' in fence) {
         const now = await readServerTime(db);
+        const remaining = z.number().finite().parse(fence.remainingMs());
+        if (remaining <= 0) return null;
+        deadline = new Date(+now + remaining);
         const admitted = await createDiscordInboxModel(db)
           .exists({
             ...scope(),
@@ -233,6 +236,8 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
           })
           .read('primary');
         if (!admitted) return null;
+      } else {
+        deadline = z.date().parse(fence.leaseUntil);
       }
       const ticketHash = digest.parse(input.ticketHash);
       const linkId = z.uuid().parse(input.linkId);

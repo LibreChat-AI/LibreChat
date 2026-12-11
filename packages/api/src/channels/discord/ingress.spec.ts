@@ -72,7 +72,7 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
   const askPhase = new AsyncLocalStorage<'sender'>();
   let simulatedRttMs = 0;
   let fastDelay = 0;
-  let onFast: (() => void) | undefined;
+  let onFast: (() => Promise<void>) | undefined;
   let clockBase = 0;
   let virtualElapsedMs = 0;
   let waveCount = 0;
@@ -198,9 +198,9 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
     const runtime = createDiscordIngressRuntime({
       channels: { normalize: normalizeDiscordInteraction },
       sender,
-      fast: (...args) => {
-        onFast?.();
-        return fast(...args);
+      fast: async (interaction, fence) => {
+        await onFast?.();
+        return fast(interaction, fence);
       },
       now: () => (simulatedRttMs > 0 ? clockBase + virtualElapsedMs : Date.now() + fastDelay),
       readSettings: async () => discordChannelConfigSchema.parse({ enabled, linking: { mode } }),
@@ -251,7 +251,11 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       const interaction = { ...event(2), channel_id: channelId, data: { name, id, type: 1 } };
       const signed = envelope(interaction);
       const send = () => submit(signed).set('X-Discord-Direct', '1').expect(200);
-      const [response, simultaneous] = await Promise.all([send(), send()]);
+      // API time may lag the database by more than the entire direct-response budget.
+      if (name === 'link') fastDelay = -5000;
+      const [response, simultaneous] = await Promise.all([send(), send()]).finally(() => {
+        fastDelay = 0;
+      });
       expect(simultaneous.body).toEqual(response.body);
       expect(response.body).toMatchObject({
         type: 4,
@@ -281,8 +285,13 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
   });
 
   it('returns a deferred receipt when direct execution exhausts its budget', async () => {
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     const entered = jest.fn(() => {
       fastDelay = 10_000;
+      return pending;
     });
     onFast = entered;
     try {
@@ -296,6 +305,7 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       expect(row?.state).toBe('queued');
       expect(row?.encryptedPayload).toMatch(/^v4:/);
     } finally {
+      release();
       fastDelay = 0;
       onFast = undefined;
     }
