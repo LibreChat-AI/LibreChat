@@ -252,7 +252,7 @@ export function projectStoredResponseMessage(
     parentMessageId,
     metadata: {
       responseReceipt: {
-        ...(response.tools.length > 0 && { toolsJson: JSON.stringify(response.tools) }),
+        ...(response.tools?.length && { toolsJson: JSON.stringify(response.tools) }),
         outputLayout: response.output.flatMap((item): StoredResponseOutputLayout[] => {
           if (item.type === 'reasoning') return [];
           return [
