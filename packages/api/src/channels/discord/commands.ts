@@ -160,8 +160,8 @@ export function createDiscordCommandService(deps: {
     const url = discordWebOrigin(deps.webBase);
     if (!url) return { content: copy.unconfigured };
     const target = new URL('channels/link', url.href.endsWith('/') ? url : url.href + '/');
-    // Discord link buttons accept at most 2048 characters, including the 43-character ticket.
-    if (target.href.length + '#discord.'.length + 43 > 2048) return { content: copy.unconfigured };
+    // Discord link buttons accept at most 512 characters, including the 43-character ticket.
+    if (target.href.length + '#discord.'.length + 43 > 512) return { content: copy.unconfigured };
     const keys = deps.previousKey ? [deps.key, deps.previousKey] : [deps.key];
     const tokens = keys.map((key) =>
       discordConsentReference(key, 'browser', event.applicationId + '/' + event.eventId),

@@ -26,7 +26,7 @@ export const discordPrivateReply: z.ZodType<DiscordPrivateReply> = z.object({
               type: z.literal(2),
               style: z.union([z.literal(1), z.literal(5)]),
               label: z.string().max(80),
-              url: z.string().max(2048).optional(),
+              url: z.string().max(512).optional(),
               custom_id: z.string().max(100).optional(),
             }),
           )

@@ -205,12 +205,13 @@ it('passes the private notice and the code modal through unchanged and refuses o
     return { status: reply.status, text, calls: transport.mock.calls.slice(before) };
   };
   try {
+    const prefix = 'https://app.example.test/';
+    const suffix = '/channels/link#discord.' + 'A'.repeat(43);
     const longLink = {
       type: 2,
       style: 5,
       label: 'Link',
-      url:
-        'https://app.example.test/' + 'a'.repeat(540) + '/channels/link#discord.' + 'A'.repeat(43),
+      url: prefix + 'a'.repeat(512 - prefix.length - suffix.length) + suffix,
     };
     for (const body of [
       notice(),
@@ -225,6 +226,14 @@ it('passes the private notice and the code modal through unchanged and refuses o
       ]);
     }
     for (const body of [
+      notice({
+        components: [
+          {
+            type: 1,
+            components: [{ ...longLink, url: longLink.url.replace(prefix, prefix + 'a') }],
+          },
+        ],
+      }),
       modal({}, { ...field, placeholder: 'extra' }),
       modal({ extra: true }),
       modal({ custom_id: 'lc1:pin:abc123:' + 'A'.repeat(43) }),

@@ -17,7 +17,7 @@ const linkButton = z.strictObject({
   label,
   url: z
     .string()
-    .max(2048)
+    .max(512)
     .url()
     .refine((value) => {
       const url = new URL(value);
