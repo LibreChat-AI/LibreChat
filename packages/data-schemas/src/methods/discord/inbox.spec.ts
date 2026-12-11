@@ -4,6 +4,7 @@ import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
 import { createDiscordInboxModel } from '~/models/discord/inbox';
 import { tenantStorage } from '~/config/tenantContext';
 import { createDiscordInboxStorage } from './inbox';
+import { readServerTime } from './clock';
 
 describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (topology) => {
   const db = new mongoose.Mongoose();
@@ -34,6 +35,17 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
   afterAll(async () => {
     await db.disconnect();
     await mongo?.stop();
+  });
+
+  it('shares one read-only database clock sample across concurrent callers', async () => {
+    const database = db.connection.db!;
+    const command = jest.spyOn(database, 'command');
+    const before = Date.now();
+    const times = await Promise.all(Array.from({ length: 16 }, () => readServerTime(db)));
+    const after = Date.now();
+    expect(times.every((time) => +time >= before - 1000 && +time <= after + 1000)).toBe(true);
+    expect(command.mock.calls.filter(([body]) => body.hello === 1)).toHaveLength(1);
+    expect(await database.listCollections({ name: 'discordClocks' }).hasNext()).toBe(false);
   });
 
   it('converges on one occurrence after concurrent delivery and a lost acknowledgement', async () => {
