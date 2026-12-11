@@ -1,22 +1,31 @@
-import { useId, useRef, useState } from 'react';
-import { ChevronDown } from 'lucide-react';
-import { Alert, Button, Skeleton, Spinner, InfoHoverCard } from '@librechat/client';
+import { useRef, useState } from 'react';
+import {
+  Chip,
+  Alert,
+  Table,
+  Button,
+  Spinner,
+  OGDialog,
+  Skeleton,
+  TableRow,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  InfoHoverCard,
+  OGDialogTemplate,
+} from '@librechat/client';
 import type { TReportedListing } from 'librechat-data-provider';
 import {
   useListingReportsQuery,
   useReportedListingsQuery,
 } from '~/data-provider/Marketplace/review';
+import { KINDS, REASON_LABELS } from '../meta';
+import { MUTED, Title } from '../Listings';
 import ModerationActions from './Actions';
-import { REASON_LABELS } from '../meta';
 import { useLocalize } from '~/hooks';
+import PageError from '../PageError';
 import Content from './Content';
-
-const KIND_LABELS = {
-  prompt: 'com_ui_prompt',
-  skill: 'com_ui_skill',
-  mcpServer: 'com_ui_mcp_server',
-  agent: 'com_ui_agent',
-} as const;
 
 /** The version a report was filed against, in the same read-only view the review queue uses. */
 function ReportedVersion({ versionId, name }: { versionId: string; name: string }) {
@@ -55,11 +64,11 @@ function Reports({ id, name }: { id: string; name: string }) {
         <span className="sr-only" role="status">
           {localize('com_ui_loading')}
         </span>
-        <Skeleton className="h-12 w-full rounded-lg" />
+        <Skeleton className="h-12 w-full" />
       </div>
     );
   }
-  if (query.isError) {
+  if (query.isError && !query.data) {
     return (
       <Alert variant="error">
         <div className="flex w-full flex-wrap items-center justify-between gap-2">
@@ -77,12 +86,9 @@ function Reports({ id, name }: { id: string; name: string }) {
     );
   }
   return (
-    <ul className="flex flex-col gap-2">
+    <ul className="divide-border-light flex flex-col divide-y">
       {query.data.map((report, index) => (
-        <li
-          key={`${report.reportedAt ?? ''}:${index}`}
-          className="border-border-light bg-surface-secondary rounded-lg border p-3 text-sm"
-        >
+        <li key={`${report.reportedAt ?? ''}:${index}`} className="py-3 text-sm first:pt-0">
           <p className="text-text-primary font-medium">
             {localize(REASON_LABELS[report.reason] ?? REASON_LABELS.other)}
             {report.reportedAt && (
@@ -103,49 +109,58 @@ function Reports({ id, name }: { id: string; name: string }) {
   );
 }
 
+/** One reported listing as a list row; Review opens its reports and what can be done about them. */
 function Row({ item }: { item: TReportedListing }) {
   const localize = useLocalize();
-  const panel = useId();
   const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLButtonElement>(null);
+  const kind = localize(KINDS[item.kind].one);
+  const count = localize('com_marketplace_reports', { count: item.reports });
   return (
-    <li className="border-border-light bg-surface-primary flex flex-col gap-3 rounded-xl border p-4">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0">
-          <h2 className="text-text-primary text-sm font-semibold break-words">{item.card.name}</h2>
-          <p className="text-text-secondary text-xs">
-            {[
-              localize(KIND_LABELS[item.kind]),
-              localize('com_marketplace_reports_n', { 0: item.reports }),
-            ].join(' · ')}
-          </p>
-        </div>
-        <div className="flex shrink-0 items-center gap-1">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            aria-expanded={open}
-            aria-controls={panel}
-            onClick={() => setOpen((value) => !value)}
-          >
-            {localize('com_marketplace_reports_show')}
-            <ChevronDown
-              className={`size-4 transition-transform motion-reduce:transition-none ${open ? 'rotate-180' : ''}`}
-              aria-hidden="true"
-            />
-          </Button>
-          <ModerationActions
-            id={item.id}
-            name={item.card.name}
-            slug={item.slug}
-            state={item.state}
+    <TableRow>
+      <TableCell size="compact">
+        <Title kind={item.kind} summary={item.card.summary}>
+          <span className="text-text-primary truncate text-sm font-medium">{item.card.name}</span>
+        </Title>
+      </TableCell>
+      <TableCell size="compact" className="hidden md:table-cell">
+        <Chip tone="surface">{kind}</Chip>
+      </TableCell>
+      <TableCell size="compact" className="hidden sm:table-cell">
+        <span className={MUTED}>{count}</span>
+      </TableCell>
+      <TableCell size="compact" className="text-end">
+        <Button
+          ref={ref}
+          type="button"
+          variant="outline"
+          size="sm"
+          aria-label={localize('com_marketplace_review_item', { 0: item.card.name })}
+          onClick={() => setOpen(true)}
+        >
+          {localize('com_marketplace_review_open')}
+        </Button>
+        <OGDialog open={open} onOpenChange={setOpen} triggerRef={ref}>
+          <OGDialogTemplate
+            title={item.card.name}
+            description={`${kind} · ${count}`}
+            className="max-w-2xl"
+            showCloseButton
+            showCancelButton={false}
+            main={<Reports id={item.id} name={item.card.name} />}
+            leftButtons={
+              <ModerationActions
+                id={item.id}
+                name={item.card.name}
+                slug={item.slug}
+                state={item.state}
+                inline
+              />
+            }
           />
-        </div>
-      </div>
-      <div id={panel} hidden={!open}>
-        {open && <Reports id={item.id} name={item.card.name} />}
-      </div>
-    </li>
+        </OGDialog>
+      </TableCell>
+    </TableRow>
   );
 }
 
@@ -157,16 +172,16 @@ export default function Reported() {
 
   if (query.isLoading) {
     return (
-      <div className="flex flex-col gap-3" aria-busy="true">
+      <div className="flex flex-col gap-2" aria-busy="true">
         <span className="sr-only" role="status">
           {localize('com_ui_loading')}
         </span>
-        <Skeleton className="h-24 w-full rounded-xl" />
-        <Skeleton className="h-24 w-full rounded-xl" />
+        <Skeleton className="h-12 w-full" />
+        <Skeleton className="h-12 w-full" />
       </div>
     );
   }
-  if (query.isError) {
+  if (query.isError && !query.data) {
     return (
       <Alert variant="error">
         <div className="flex w-full flex-wrap items-center justify-between gap-2">
@@ -187,16 +202,38 @@ export default function Reported() {
   }
   return (
     <>
-      <div className="flex items-center gap-1">
-        <p className="text-text-secondary text-xs">{localize('com_marketplace_reported_sorted')}</p>
-        <InfoHoverCard text={localize('com_marketplace_reported_hint')} />
-      </div>
-      <ul className="flex flex-col gap-3">
-        {items.map((item) => (
-          <Row key={item.id} item={item} />
-        ))}
-      </ul>
-      {query.hasNextPage && (
+      <Table unwrapped className="w-full table-fixed">
+        <TableHeader filled={false}>
+          <TableRow interactive={false}>
+            <TableHead size="compact">{localize('com_ui_name')}</TableHead>
+            <TableHead size="compact" className="hidden w-32 md:table-cell">
+              {localize('com_marketplace_kind_filter')}
+            </TableHead>
+            <TableHead size="compact" className="hidden w-40 sm:table-cell">
+              <span className="inline-flex items-center gap-1">
+                {localize('com_marketplace_reports_label')}
+                <InfoHoverCard text={localize('com_marketplace_reported_hint')} />
+              </span>
+            </TableHead>
+            <TableHead size="compact" className="w-28">
+              <span className="sr-only">{localize('com_marketplace_actions')}</span>
+            </TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {items.map((item) => (
+            <Row key={item.id} item={item} />
+          ))}
+        </TableBody>
+      </Table>
+      {query.isError && (
+        <PageError
+          message="com_marketplace_reported_error"
+          busy={query.isFetching}
+          onRetry={() => query.fetchNextPage()}
+        />
+      )}
+      {query.hasNextPage && !query.isError && (
         <Button
           type="button"
           variant="outline"

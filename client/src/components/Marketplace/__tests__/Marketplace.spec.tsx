@@ -107,7 +107,7 @@ describe('Marketplace browse', () => {
     mockService.getPromotedListings.mockResolvedValue({ items: [] });
   });
 
-  it('asks for one kind when its chip is chosen and shows what comes back', async () => {
+  it('asks for one kind when it is chosen and shows what comes back', async () => {
     const list = mockService.listListings.mockImplementation(async (params) => ({
       items: [listing(params?.kind === 'skill' ? 'skill-1' : 'any-1', params?.kind ?? 'agent')],
       nextCursor: null,
@@ -116,10 +116,58 @@ describe('Marketplace browse', () => {
     wrap(<Marketplace />);
     expect(await screen.findByText('Listing any-1')).toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole('button', { name: 'Skills' }));
+    await userEvent.click(screen.getByRole('radio', { name: 'Skills' }));
 
     expect(await screen.findByText('Listing skill-1')).toBeInTheDocument();
     expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'skill' }));
+  });
+
+  it('keeps loaded rows and retries the failed next page, not the first', async () => {
+    const list = mockService.listListings
+      .mockResolvedValueOnce({
+        items: [listing('p1', 'skill')],
+        nextCursor: 'c2',
+        truncated: false,
+      })
+      .mockRejectedValueOnce(new Error('boom'))
+      .mockResolvedValueOnce({
+        items: [listing('p2', 'skill')],
+        nextCursor: null,
+        truncated: false,
+      });
+    wrap(<Marketplace />);
+    await screen.findByText('Listing p1');
+
+    await userEvent.click(screen.getByRole('button', { name: en.com_marketplace_more }));
+    await screen.findByText(en.com_marketplace_error_load);
+    expect(screen.getByText('Listing p1')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: en.com_ui_retry }));
+    expect(await screen.findByText('Listing p2')).toBeInTheDocument();
+    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: 'c2' }));
+  });
+
+  it('offers one audience at a time and drops the sort Mine ignores', async () => {
+    const list = mockService.listListings.mockResolvedValue({
+      items: [],
+      nextCursor: null,
+      truncated: false,
+    });
+    render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <MemoryRouter initialEntries={['/?mine=1&shared=1&sort=popular']}>
+          <Marketplace />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() =>
+      expect(list).toHaveBeenLastCalledWith(
+        expect.objectContaining({ mine: true, shared: false, sort: 'newest' }),
+      ),
+    );
   });
 
   it('lists the agents the v1 list API grants on the Agents tab only', async () => {
@@ -128,7 +176,7 @@ describe('Marketplace browse', () => {
     await screen.findByText(en.com_marketplace_empty);
     expect(screen.queryByText(en.com_marketplace_shared_with_you)).not.toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole('button', { name: 'Agents' }));
+    await userEvent.click(screen.getByRole('radio', { name: 'Agents' }));
 
     expect(await screen.findByText(en.com_marketplace_shared_with_you)).toBeInTheDocument();
     expect(screen.getByText('v1 agents in all')).toBeInTheDocument();
@@ -185,6 +233,36 @@ describe('Listing detail', () => {
 
     expect(await screen.findByText(en.com_marketplace_state_removed)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Install' })).not.toBeInTheDocument();
+  });
+
+  it('shows the whole approved content and the approved tools', async () => {
+    const tail = 'TAIL-MARKER-AFTER-400';
+    mockService.getListing.mockResolvedValue({
+      listing: listing('full', 'mcpServer'),
+      version: {
+        version: 2,
+        payload: { description: `${'x'.repeat(500)} ${tail}` },
+        approvedTools: ['search_docs'],
+        capabilities: [],
+        requires: [],
+      },
+      versions: [{ version: 2 }],
+    });
+    mockService.getListingInstall.mockResolvedValue({ installed: false, updateAvailable: false });
+    render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <MemoryRouter initialEntries={['/l/full']}>
+          <Routes>
+            <Route path="/l/:slug" element={<Detail />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText(new RegExp(tail))).toBeInTheDocument();
+    expect(screen.getByText('search_docs')).toBeInTheDocument();
   });
 
   const renderDetail = (mine: boolean, state: TListingSummary['state'] = 'published') => {

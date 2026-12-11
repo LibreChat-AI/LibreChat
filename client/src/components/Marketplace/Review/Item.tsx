@@ -1,136 +1,170 @@
-import { useRef, useState } from 'react';
-import { Button, Alert } from '@librechat/client';
+import { memo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { Chip, Button, OGDialog, TableRow, TableCell, OGDialogTemplate } from '@librechat/client';
 import type { TReviewQueueItem } from 'librechat-data-provider';
-import ModerationActions, { JobStatus } from './Actions';
-import { FindingsList } from '../Publish/Steps';
+import { ContentBody, Section } from './Content';
+import { cn, formatTimeAgo } from '~/utils';
+import { MUTED, Title } from '../Listings';
 import Capabilities from '../Capabilities';
+import ModerationActions from './Actions';
 import { useLocalize } from '~/hooks';
 import Decision from './Decision';
-import Content from './Content';
+import { KINDS } from '../meta';
 
-const KIND_LABELS = {
-  prompt: 'com_ui_prompt',
-  skill: 'com_ui_skill',
-  mcpServer: 'com_ui_mcp_server',
-  agent: 'com_ui_agent',
-} as const;
-
-/** One pending version: what it asks to do, what is new against the approved one, and the verdict. */
-export default function Item({ item }: { item: TReviewQueueItem }) {
+/** What sets a version apart at a glance: a self review, open reports or scan findings. */
+function Flags({ item, pending = true }: { item: TReviewQueueItem; pending?: boolean }) {
   const localize = useLocalize();
+  const flags = [
+    item.scanWarnings.length > 0 && (
+      <Chip key="scan" tone="warning">
+        {localize('com_marketplace_scan_warnings')}
+      </Chip>
+    ),
+    item.listing.reports > 0 && (
+      <Chip key="reports" tone="warning">
+        {localize('com_marketplace_reports', { count: item.listing.reports })}
+      </Chip>
+    ),
+    item.selfReview && (
+      <Chip key="self" tone="info">
+        {localize('com_marketplace_self_review')}
+      </Chip>
+    ),
+  ].filter(Boolean);
+  if (flags.length === 0) {
+    /** The list says where a quiet row stands; the panel, already about it, shows nothing. */
+    return pending ? <Chip tone="surface">{localize('com_marketplace_state_pending')}</Chip> : null;
+  }
+  return <div className="flex flex-wrap gap-1">{flags}</div>;
+}
+
+/** Everything a reviewer reads before deciding, with the decisions together at the bottom. */
+function Panel({
+  item,
+  meta,
+  onDecide,
+  approveRef,
+  rejectRef,
+}: {
+  item: TReviewQueueItem;
+  meta: string;
+  onDecide: (decision: 'approve' | 'reject') => void;
+  approveRef: React.RefObject<HTMLButtonElement>;
+  rejectRef: React.RefObject<HTMLButtonElement>;
+}) {
+  const localize = useLocalize();
+  const { card, listing } = item;
+  return (
+    <OGDialogTemplate
+      title={card.name}
+      description={meta}
+      className="max-w-2xl"
+      showCloseButton
+      showCancelButton={false}
+      main={
+        <div className="flex flex-col gap-4">
+          {card.summary && <p className="text-text-primary text-sm break-words">{card.summary}</p>}
+          <Flags item={item} pending={false} />
+          <Section title={localize('com_marketplace_capabilities')}>
+            <Capabilities capabilities={item.capabilities} added={item.added} />
+          </Section>
+          <ContentBody versionId={item.versionId} contained={false} />
+        </div>
+      }
+      leftButtons={
+        <ModerationActions
+          id={listing.id}
+          name={card.name}
+          slug={listing.slug}
+          state={listing.state}
+        />
+      }
+      buttons={
+        <Button ref={rejectRef} type="button" variant="outline" onClick={() => onDecide('reject')}>
+          {localize('com_ui_reject')}
+        </Button>
+      }
+      selection={
+        <Button ref={approveRef} type="button" variant="submit" onClick={() => onDecide('approve')}>
+          {localize('com_ui_approve')}
+        </Button>
+      }
+    />
+  );
+}
+
+/** One pending version as a list row; Review opens what it asks to do and the verdict. */
+export default memo(function Item({ item, now }: { item: TReviewQueueItem; now: number }) {
+  const localize = useLocalize();
+  const { i18n } = useTranslation();
+  const [open, setOpen] = useState(false);
   const [decision, setDecision] = useState<'approve' | 'reject'>();
-  const [viewing, setViewing] = useState(false);
-  const viewRef = useRef<HTMLButtonElement>(null);
+  const openRef = useRef<HTMLButtonElement>(null);
   const approveRef = useRef<HTMLButtonElement>(null);
   const rejectRef = useRef<HTMLButtonElement>(null);
   const { card, listing } = item;
-  const date = item.createdAt ? new Date(item.createdAt).toLocaleDateString() : undefined;
+  const kind = localize(KINDS[listing.kind].one);
+  const version = localize('com_marketplace_version_label', { 0: item.version });
+  const submitted = item.createdAt
+    ? formatTimeAgo(new Date(item.createdAt), now, i18n.language)
+    : undefined;
+  const meta = [kind, version, item.author?.name, submitted].filter(Boolean).join(' · ');
 
   return (
-    <li className="border-border-light bg-surface-primary flex flex-col gap-3 rounded-xl border p-4">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0">
-          <h2 className="text-text-primary text-sm font-semibold break-words">{card.name}</h2>
-          <p className="text-text-secondary text-xs">
-            {[
-              localize(KIND_LABELS[listing.kind]),
-              localize('com_marketplace_version_label', { 0: item.version }),
-              item.author?.name,
-              date,
-            ]
-              .filter(Boolean)
-              .join(' · ')}
-          </p>
-        </div>
-        <div className="flex shrink-0 items-center gap-1">
-          <Button
-            ref={viewRef}
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => setViewing(true)}
-          >
-            {localize('com_marketplace_content_view')}
-          </Button>
-          <Button
-            ref={rejectRef}
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => setDecision('reject')}
-          >
-            {localize('com_ui_reject')}
-          </Button>
-          <Button
-            ref={approveRef}
-            type="button"
-            variant="submit"
-            size="sm"
-            onClick={() => setDecision('approve')}
-          >
-            {localize('com_ui_approve')}
-          </Button>
-          <ModerationActions
-            id={listing.id}
-            name={card.name}
-            slug={listing.slug}
-            state={listing.state}
-          />
-        </div>
-      </div>
-      {card.summary && <p className="text-text-secondary text-sm break-words">{card.summary}</p>}
-      {item.changelog && (
-        <p className="text-text-secondary text-sm break-words">
-          <span className="text-text-primary font-medium">
-            {localize('com_marketplace_changelog')}:{' '}
+    <>
+      <TableRow>
+        <TableCell size="compact">
+          <Title kind={listing.kind} summary={card.summary}>
+            <span className="text-text-primary truncate text-sm font-medium">{card.name}</span>
+          </Title>
+        </TableCell>
+        <TableCell size="compact" className="hidden md:table-cell">
+          <Chip tone="surface">{kind}</Chip>
+        </TableCell>
+        <TableCell size="compact" className="hidden lg:table-cell">
+          <span className={MUTED}>{item.author?.name}</span>
+        </TableCell>
+        <TableCell size="compact" className="hidden sm:table-cell">
+          <span className={cn(MUTED, 'tabular-nums')}>
+            {localize('com_marketplace_version_n', { 0: String(item.version) })}
           </span>
-          {item.changelog}
-        </p>
-      )}
-      {(item.selfReview || listing.reports > 0) && (
-        <div className="flex flex-wrap gap-2 text-xs">
-          {item.selfReview && (
-            <span className="bg-surface-tertiary text-text-primary rounded-full px-2 py-0.5">
-              {localize('com_marketplace_self_review')}
-            </span>
-          )}
-          {listing.reports > 0 && (
-            <span className="bg-surface-tertiary text-text-primary rounded-full px-2 py-0.5">
-              {localize('com_marketplace_reports_n', { 0: listing.reports })}
-            </span>
-          )}
-        </div>
-      )}
-      <section aria-label={localize('com_marketplace_capabilities')}>
-        <h3 className="text-text-primary mb-1 text-sm font-medium">
-          {localize('com_marketplace_capabilities')}
-        </h3>
-        <Capabilities capabilities={item.capabilities} added={item.added} />
-      </section>
-      {item.scanWarnings.length > 0 && (
-        <Alert variant="warning">
-          <div>
-            <p className="font-medium">{localize('com_marketplace_scan_warnings')}</p>
-            <FindingsList findings={item.scanWarnings} />
-          </div>
-        </Alert>
-      )}
-      <JobStatus id={listing.id} enabled={listing.state === 'removed'} />
-      <Content
-        versionId={item.versionId}
-        name={card.name}
-        open={viewing}
-        onOpenChange={setViewing}
-        triggerRef={viewRef}
-      />
+        </TableCell>
+        <TableCell size="compact" className="hidden md:table-cell">
+          <span className={cn(MUTED, 'whitespace-nowrap')}>{submitted}</span>
+        </TableCell>
+        <TableCell size="compact" className="hidden lg:table-cell">
+          <Flags item={item} />
+        </TableCell>
+        <TableCell size="compact" className="text-end">
+          <Button
+            ref={openRef}
+            type="button"
+            variant="outline"
+            size="sm"
+            aria-label={localize('com_marketplace_review_item', { 0: card.name })}
+            onClick={() => setOpen(true)}
+          >
+            {localize('com_marketplace_review_open')}
+          </Button>
+        </TableCell>
+      </TableRow>
+      <OGDialog open={open} onOpenChange={setOpen} triggerRef={openRef}>
+        <Panel
+          item={item}
+          meta={meta}
+          onDecide={setDecision}
+          approveRef={approveRef}
+          rejectRef={rejectRef}
+        />
+      </OGDialog>
       <Decision
         versionId={item.versionId}
         name={card.name}
         decision={decision ?? 'approve'}
         open={decision != null}
-        onOpenChange={(open) => !open && setDecision(undefined)}
+        onOpenChange={(next) => !next && setDecision(undefined)}
         triggerRef={decision === 'reject' ? rejectRef : approveRef}
       />
-    </li>
+    </>
   );
-}
+});

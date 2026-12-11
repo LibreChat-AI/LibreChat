@@ -1,3 +1,4 @@
+import { Chip } from '@librechat/client';
 import type { ListingCapability } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import type { CapabilityRow } from './meta';
@@ -37,9 +38,9 @@ export default function Capabilities({
                 <li key={row.id} className="break-words">
                   {localize(row.key, { 0: row.value ?? '' })}
                   {added.includes(row.id as ListingCapability) && (
-                    <span className="bg-surface-tertiary text-text-primary ms-2 rounded-full px-2 py-0.5 text-xs">
+                    <Chip tone="info" className="ms-2">
                       {localize('com_marketplace_cap_new')}
-                    </span>
+                    </Chip>
                   )}
                 </li>
               ))}

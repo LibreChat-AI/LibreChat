@@ -20,6 +20,7 @@ import ModerationActions, { JobStatus } from './Review/Actions';
 import { KINDS, errorCode, formatCount } from './meta';
 import { usePublishAccess } from './Publish';
 import InstallDialog from './InstallDialog';
+import { Payload } from './Review/Content';
 import Dependencies from './Dependencies';
 import ReportDialog from './ReportDialog';
 import Capabilities from './Capabilities';
@@ -32,32 +33,6 @@ const STATES: Partial<Record<ListingState, TranslationKeys>> = {
   removed: 'com_marketplace_state_removed',
   draft: 'com_marketplace_state_draft',
 };
-
-/** Top-level scalar fields of a payload, so any kind (an agent included) previews generically. */
-function Preview({ payload }: { payload: Record<string, unknown> }) {
-  const localize = useLocalize();
-  const rows = Object.entries(payload).flatMap(([key, value]): Array<[string, string]> => {
-    if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
-      return [[key, String(value).slice(0, 400)]];
-    }
-    return Array.isArray(value)
-      ? [[key, localize('com_marketplace_items', { 0: String(value.length) })]]
-      : [];
-  });
-  if (rows.length === 0) {
-    return null;
-  }
-  return (
-    <dl className="grid grid-cols-[minmax(0,8rem)_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm">
-      {rows.map(([key, value]) => (
-        <div key={key} className="contents">
-          <dt className="text-text-secondary truncate">{key}</dt>
-          <dd className="text-text-primary break-words whitespace-pre-wrap">{value}</dd>
-        </div>
-      ))}
-    </dl>
-  );
-}
 
 function Section({
   id,
@@ -148,7 +123,7 @@ function Body({ detail }: { detail: TListingDetail }) {
   const { hasPermission } = useResourcePermissions(ResourceType.LISTING, listing.id);
 
   return (
-    <article className="mx-auto flex w-full max-w-3xl flex-col gap-4 p-4">
+    <article className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 py-4 md:px-6">
       <Link
         to={MARKETPLACE_PATH}
         className="text-text-secondary hover:text-text-primary inline-flex w-fit items-center gap-1 text-sm"
@@ -157,7 +132,7 @@ function Body({ detail }: { detail: TListingDetail }) {
         {localize('com_ui_back')}
       </Link>
       <header className="flex flex-wrap items-start gap-3">
-        <span className="bg-surface-tertiary text-text-secondary flex size-12 shrink-0 items-center justify-center rounded-full">
+        <span className="border-border-light text-text-secondary flex size-12 shrink-0 items-center justify-center rounded-xl border">
           <Icon className="size-6" aria-hidden="true" />
         </span>
         <div className="min-w-0 flex-1">
@@ -224,6 +199,8 @@ function Body({ detail }: { detail: TListingDetail }) {
               name={listing.card.name}
               slug={listing.slug}
               state={listing.state}
+              promoted={listing.promoted}
+              visibility={listing.visibility}
               moderator={moderator}
             />
           )}
@@ -248,7 +225,10 @@ function Body({ detail }: { detail: TListingDetail }) {
       <Section id="marketplace-overview" title={localize('com_marketplace_overview')}>
         <p className="text-text-primary mb-3 text-sm break-words">{listing.card.summary}</p>
         {version != null ? (
-          <Preview payload={version.payload} />
+          <div className="flex flex-col gap-4">
+            <p className="text-text-tertiary text-xs">{localize('com_marketplace_third_party')}</p>
+            <Payload kind={listing.kind} payload={version.payload} tools={version.approvedTools} />
+          </div>
         ) : (
           <p className="text-text-secondary text-sm">{localize('com_marketplace_no_version')}</p>
         )}
@@ -336,5 +316,5 @@ export default function Detail() {
     content = <Body key={query.data.listing.id} detail={query.data} />;
   }
 
-  return <div className="min-h-0 flex-1 overflow-y-auto">{content}</div>;
+  return <div className="text-text-primary min-h-0 flex-1 overflow-y-auto">{content}</div>;
 }
