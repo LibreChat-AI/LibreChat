@@ -118,9 +118,9 @@ export function createDiscordQueue(deps: {
       clearTimeout(timer!);
     }
   }
-  async function rest(ms: number, signal: AbortSignal) {
+  async function rest(ms: number, signal: AbortSignal, interruptible = true) {
     const sleeper = new AbortController();
-    awaken = () => sleeper.abort();
+    if (interruptible) awaken = () => sleeper.abort();
     try {
       await delay(ms, undefined, { signal: AbortSignal.any([signal, sleeper.signal]) });
     } catch (error) {
@@ -188,7 +188,7 @@ export function createDiscordQueue(deps: {
               policy.placement !== (role === 'worker' ? 'external' : 'api')
             ) {
               if (reader) release();
-              await rest(settings.enabled ? wait : Math.max(30_000, wait), signal);
+              await rest(settings.enabled ? wait : Math.max(30_000, wait), signal, false);
               continue;
             }
             const before = generation;
