@@ -97,12 +97,14 @@ async function change(
   key: string,
   alter: (row: DiscordPaceState) => DiscordPaceState | null,
   ttl = retention,
+  initial?: DiscordPaceState | null,
 ) {
+  let row = initial === undefined ? await store.read(key) : initial;
   for (;;) {
-    const row = await store.read(key);
     const next = alter(row ?? { version: '' });
     if (!next) return false;
     if (await store.write(key, row?.version, { ...next, version: randomUUID() }, ttl)) return true;
+    row = await store.read(key);
   }
 }
 
@@ -190,6 +192,7 @@ export function createDiscordPacer(deps: {
       let before: DiscordPaceState | undefined;
       let observedAt = 0;
       let alias: string;
+      let mappingSnapshot: DiscordPaceState | null;
       let contention = 15;
       for (;;) {
         signal.throwIfAborted();
@@ -266,6 +269,7 @@ export function createDiscordPacer(deps: {
         };
         if (await deps.mongo.write(lease, guard?.version, next, retention)) {
           before = guard;
+          mappingSnapshot = known ?? null;
           break;
         }
       }
@@ -340,7 +344,6 @@ export function createDiscordPacer(deps: {
         }
         const headers = response.headers;
         const learned = headers.get('x-ratelimit-bucket');
-        const changedBucket = Boolean(learned && learned !== alias);
         if (learned) alias = learned;
         const limited = response.status === 429;
         const details = (await rateBody) ?? {};
@@ -364,13 +367,15 @@ export function createDiscordPacer(deps: {
               reset,
             ) || 1000;
         }
-        if (changedBucket || (pause && alias !== scope.alias)) {
+        // Confirming the same bucket also fences an older response that arrives after its lease.
+        if (learned || (pause && alias !== scope.alias)) {
           await change(
             rates,
             mapping,
             (row) =>
               (row.observedAt ?? 0) > observedAt ? null : { ...row, bucket: alias, observedAt },
             Math.max(retention, pause + 1000),
+            mappingSnapshot,
           );
         }
         if (pause) {
