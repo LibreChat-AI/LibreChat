@@ -130,6 +130,7 @@ async function main() {
         baseURL: appURL,
         extraHTTPHeaders: tenant ? { 'X-Tenant-ID': tenant } : {},
       });
+      context.setDefaultTimeout(30_000);
       const page = await context.newPage();
       await page.goto('/login');
       await page.getByLabel('Email').fill(email);
