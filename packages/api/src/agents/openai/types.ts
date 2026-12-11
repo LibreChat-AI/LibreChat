@@ -67,6 +67,8 @@ export interface ConvertedChatMessage {
  * OpenAI chat completion request
  */
 export interface ChatCompletionRequest {
+  /** Persist this completed turn in the authenticated owner’s history. */
+  store?: boolean;
   /** LibreChat extension: observe completed server tools without requesting client execution. */
   include?: 'server_tool_results'[];
   /** Agent ID to invoke (maps to model in OpenAI spec) */

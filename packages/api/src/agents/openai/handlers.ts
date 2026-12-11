@@ -782,6 +782,7 @@ export interface OpenAIAggregationHandlerConfig {
 type OpenAIContentHandlerConfig = OpenAIContentStreamConfig | OpenAIAggregationHandlerConfig;
 
 type ChatCompletionToolProjectionConfig = {
+  retainResults?: boolean;
   include?: 'server_tool_results'[];
   signal?: AbortSignal;
 } & (
@@ -819,7 +820,7 @@ export function createChatCompletionToolProjection(
     emit,
   });
   const results = config.include?.includes('server_tool_results')
-    ? createServerToolResults({ signal: config.signal, emit })
+    ? createServerToolResults({ signal: config.signal, emit, retain: config.retainResults })
     : undefined;
   const projection = results?.wrap(accepted) ?? accepted;
   // Opt-in observation needs accepted, processed ToolNode completions. Eager

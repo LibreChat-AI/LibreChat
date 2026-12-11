@@ -349,6 +349,7 @@ const startServer = async () => {
       logger,
     }),
   );
+  registerShutdownTask('stored Chat recovery', agentEventMethods.startChatPublicationRecovery());
   registerShutdownTask(
     'playground history recovery',
     startPlaygroundRecovery(

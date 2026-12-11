@@ -582,6 +582,7 @@ if (cluster.isMaster) {
         logger,
       }),
     );
+    registerShutdownTask('stored Chat recovery', agentEventMethods.startChatPublicationRecovery());
     registerShutdownTask(
       'playground history recovery',
       startPlaygroundRecovery(
