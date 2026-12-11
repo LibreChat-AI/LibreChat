@@ -383,10 +383,13 @@ export function createDiscordInboxStorage(
             }
           : { encryptedPayload: parsed.encryptedPayload }),
         ...(parsed.awaitFlush
-          ? { replyReadyAt: new Date(time + 3000), ackDeadline: new Date(time + 3000) }
+          ? {
+              replyReadyAt: new Date(time + limits.receiptFallbackMs),
+              ackDeadline: new Date(time + 3000),
+            }
           : {}),
         ...(parsed.publicReply ? { publicReply: true } : {}),
-        ...(parsed.confirmation ? { ackReadyAt: new Date(time + 3000) } : {}),
+        ...(parsed.confirmation ? { ackReadyAt: new Date(time + limits.receiptFallbackMs) } : {}),
         expiresAt: parsed.expiresAt,
         purgeAt: new Date(time + limits.retentionMs),
       };

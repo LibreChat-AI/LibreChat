@@ -133,7 +133,7 @@ export function createDiscordExecutionRuntime(
       };
       metrics?: DiscordMetricsSink;
     },
-): RequestHandler {
+): RequestHandler & { run: () => Promise<boolean> } {
   const telemetry = createDiscordTelemetry({ logger: deps.logger, metrics: deps.metrics });
   const settings = async () => {
     const config = await deps.readAppConfig({ baseOnly: true, failClosed: true });
@@ -187,7 +187,7 @@ export function createDiscordExecutionRuntime(
     dropped: () => deps.logger.warn('Discord private interaction expired or unavailable'),
     telemetry,
   });
-  return async (req, res) => {
+  const handler: RequestHandler = async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const header = req.get('authorization');
     if (
@@ -205,4 +205,5 @@ export function createDiscordExecutionRuntime(
       res.sendStatus(503);
     }
   };
+  return Object.assign(handler, { run: work });
 }

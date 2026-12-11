@@ -235,6 +235,13 @@ export class DiscordGatewayApp {
         },
       }),
       async () => {
+        if (setup.headers.get('x-discord-workers') === '1') {
+          if (!signal.aborted)
+            await new Promise<void>((resolve) =>
+              signal.addEventListener('abort', () => resolve(), { once: true }),
+            );
+          return;
+        }
         while (!signal.aborted) {
           try {
             const result = await request(base + '/work', {
