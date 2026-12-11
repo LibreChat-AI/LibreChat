@@ -217,47 +217,54 @@ export function createDiscordIngressRuntime(deps: {
               };
             };
             if (result.reply) return replay(result.reply);
-            let timer: ReturnType<typeof setTimeout> | undefined;
-            let reply: DiscordPrivateReply | undefined;
-            try {
-              if (fast && deps.fast && clock() < publicCheckDeadline) {
-                reply = await Promise.race([
-                  deps.fast(
-                    captured,
-                    {
-                      eventId: event.eventId,
-                      fingerprint: result.direct,
-                      deadline: new Date(publicCheckDeadline),
-                    },
-                    security,
-                  ),
-                  new Promise<undefined>((resolve) => {
-                    timer = setTimeout(() => resolve(undefined), publicCheckDeadline - clock());
-                  }),
-                ]);
-              }
-            } catch {
-              // The durable worker rechecks authority and can retry transient execution failures.
-            } finally {
-              clearTimeout(timer);
-            }
-            if (reply && clock() < publicCheckDeadline) {
+            const fingerprint = result.direct;
+            const storage = inbox;
+            const execute = async () => {
+              if (!fast || !deps.fast || clock() >= publicCheckDeadline) return;
+              const reply = await deps.fast(
+                captured,
+                {
+                  eventId: event.eventId,
+                  fingerprint,
+                  remainingMs: () => publicCheckDeadline - clock(),
+                },
+                security,
+              );
+              if (!reply || clock() >= publicCheckDeadline) return;
               const sealed = deps.keys.seal(
                 'inbox',
                 JSON.stringify(discordPrivateReply.parse(reply)),
                 aad,
               );
-              const finished = await inbox.finishDirect(
+              const finished = await storage.finishDirect(
                 event.applicationId,
                 event.eventId,
-                result.direct,
+                fingerprint,
                 sealed,
               );
-              if (finished?.state === 'queued') return 'duplicate';
+              if (finished?.state === 'queued') return 'duplicate' as const;
               if (finished?.state === 'direct') {
-                if (finished.reply === sealed) return { state: 'direct' as const, reply };
-                return replay(finished.reply);
+                return finished.reply === sealed
+                  ? { state: 'direct' as const, reply }
+                  : replay(finished.reply);
               }
+            };
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            try {
+              const settled = await Promise.race([
+                execute(),
+                new Promise<undefined>((resolve) => {
+                  timer = setTimeout(
+                    () => resolve(undefined),
+                    Math.max(0, publicCheckDeadline - clock()),
+                  );
+                }),
+              ]);
+              if (settled) return settled;
+            } catch {
+              // The durable worker rechecks authority and can retry transient execution failures.
+            } finally {
+              clearTimeout(timer);
             }
             const queued = await inbox.deferDirect(
               event.applicationId,
