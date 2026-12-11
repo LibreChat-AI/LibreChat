@@ -195,10 +195,12 @@ export function createDiscordEffectStorage(
             .lean();
           if (!row) continue;
           if (!row.encryptedPayload || (stage === 'reply' && !row.encryptedReply)) {
-            await model.updateOne(
+            const expired = await model.updateOne(
               { ...partition, eventId: row.eventId, leaseId, state: stage },
               { $set: { state: 'expired' }, $unset: discordInboxRelease },
             );
+            if (expired.modifiedCount && row.reservation)
+              await reservations.release({ ...row, state: 'expired' });
             continue;
           }
           return {
