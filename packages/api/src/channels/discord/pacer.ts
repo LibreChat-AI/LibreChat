@@ -182,17 +182,21 @@ export function createDiscordPacer(deps: {
     const run = async () => {
       const lease = 'credential/' + scope.credential;
       const global = 'global/' + scope.global;
+      const mapping = scope.alias + '/' + scope.credential;
       const bucket = (id: string) =>
         'bucket/' + digest(JSON.stringify([scope.credential, id, scope.major]));
       const shared = (id: string) => 'shared/' + digest(JSON.stringify([id, scope.major]));
       const permit = randomUUID();
-      let before: DiscordPaceState | null;
+      let before: DiscordPaceState | undefined;
       let observedAt = 0;
       let alias: string;
       let contention = 15;
       for (;;) {
         signal.throwIfAborted();
-        const [now, guard] = await Promise.all([deps.mongo.now(), deps.mongo.read(lease)]);
+        const [now, [guard, known, all]] = await Promise.all([
+          deps.mongo.now(),
+          rates.readMany([lease, mapping, global]),
+        ]);
         if (guard?.openings && (guard.pausedUntil ?? 0) > now) {
           if (
             target &&
@@ -225,7 +229,6 @@ export function createDiscordPacer(deps: {
           contention = Math.min(125, contention * 2);
           continue;
         }
-        const [known, all] = await rates.readMany([scope.alias, global]);
         alias = known?.bucket ?? scope.alias;
         const keys = [bucket(alias), shared(alias)];
         if (alias !== scope.alias) keys.push(bucket(scope.alias), shared(scope.alias));
@@ -364,7 +367,7 @@ export function createDiscordPacer(deps: {
         if (changedBucket || (pause && alias !== scope.alias)) {
           await change(
             rates,
-            scope.alias,
+            mapping,
             (row) => ({ ...row, bucket: alias }),
             Math.max(retention, pause + 1000),
           );
