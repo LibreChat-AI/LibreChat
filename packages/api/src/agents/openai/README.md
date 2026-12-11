@@ -124,9 +124,52 @@ and focused tests. Overflow or unattributable ownership adds
 `message.tool_results_incomplete: true` in JSON or
 `delta.tool_results_incomplete: true` on the terminal SSE chunk. Such records are
 not a complete audit log. Partial SSE records also do not imply run success if the
-usual execution error follows. No durable Chat storage is introduced.
+usual execution error follows.
 
 Successful records survive the existing `completeOpenAIToolCalls` finally-abort
 cleanup after `finish`. Failure/cancellation clears unpublished records; late and
 duplicate completions cannot append results. Accepted/completed identity state is
 released at the run boundary.
+
+
+## Stored Chat completions
+
+The mounted Chat Completions API persists a completed JSON or streaming turn when
+the caller sends `store: true`. Stored turns accept up to 256 input messages,
+because native retention and insert-only provenance require one message write
+per input. Longer stored requests return 400 before model or tool execution.
+The default is stateless and has no storage-specific history limit. Read it with
+`client.chat.completions.retrieve(id)` or iterate its request and assistant
+messages with `client.chat.completions.messages.list(id)`. Message pages support
+`after`, `limit` (1 through 100, default 20) and `order` (asc or desc).
+Only the authenticated owner's current tenant can read a live conversation.
+A missing, deleted or expired completion returns 404.
+
+Stored text, visible reasoning, accepted function calls, and requested
+`server_tool_results` come from canonical conversation message rows. File
+content and file locations become display labels. Private provider fields and
+replay carriers stay outside these projections. The standalone TypeScript
+execution helper has no durable database and rejects `store: true` with 501.
+
+A stored turn publishes its native message references in one conditional
+conversation update. The server keeps a private recovery record containing
+identifiers until it acknowledges the update. Both server entry points
+check for expired records at startup and once a minute. Each worker claims
+up to 32 due records using the deadline index. Active writers renew their
+ten-minute deadline once a minute. A disconnected writer that loses its
+reservation cannot recreate the removed physical rows.
+
+During a database outage, Chat GETs require the published terminal reference.
+An owner viewing the existing conversation through native history or search
+can see already written messages until recovery removes an uncommitted turn.
+The recovery process runs independently of ordinary conversation retention.
+
+## Remote file input
+
+The Chat Completions controller accepts a user content part such as `{"type":"file","file":{"file_id":"<id>"}}`. The Responses controller accepts `{"type":"input_file","file_id":"<id>"}` in user content and function results. Both forms also accept `filename` and a MIME-typed base64 `file_data` URL instead of `file_id`. Uploaded IDs belong to the authenticated user and tenant. The JSON request limit applies to inline content. Use an uploaded file ID when the encoded payload exceeds that limit.
+
+Configured endpoint and provider limits apply before a model run opens. Chat Completions accepts uploaded IDs and inline files. Responses also accepts `input_file.file_url` for an exact HTTPS origin listed in the operator’s `fileConfig.remoteDocumentOrigins`. Remote documents must contain PDF or UTF-8 text. A URL with a query string requires an explicit foreground `store: false` request.
+
+For a Responses turn saved with `store: true`, pass the returned `id` as `previous_response_id` on the next request to reuse the original documents. LibreChat retains an encrypted source on the stored message and rechecks current access, file expiry and content policy on continuation. A changed remote document returns HTTP 409. Messages saved by older versions with only a filename require the caller to submit the file again. Background workers and API replicas use the same stable `CREDS_KEY` to read retained files.
+
+The packaged Chat Completions service accepts trusted `fileInputs.getFiles` and `fileInputs.getStrategyFunctions` bindings for storage-backed resolution.

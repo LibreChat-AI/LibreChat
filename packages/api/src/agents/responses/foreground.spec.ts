@@ -1,11 +1,19 @@
 import express from 'express';
 import request from 'supertest';
 import mongoose from 'mongoose';
-import { formatAgentMessages } from '@librechat/agents';
+import { Readable } from 'node:stream';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import { ToolMessage } from '@librechat/agents/langchain/messages';
-import { createModels, createMethods, tenantStorage, runAsSystem } from '@librechat/data-schemas';
-import type { Response } from './types';
+import { formatAgentMessages, initializeModel, Providers } from '@librechat/agents';
+import {
+  createModels,
+  createMethods,
+  tenantStorage,
+  runAsSystem,
+  CLIENT_MESSAGE_SELECT,
+} from '@librechat/data-schemas';
+import type { Response as ResponsesBody, InputItem } from './types';
+import type { ServerRequest } from '~/types';
 import {
   createResponsePersistence,
   createResponseTerminal,
@@ -16,6 +24,7 @@ import {
   loadForegroundResponseHistory,
 } from './foreground';
 import {
+  convertInputToMessages,
   createResponseContext,
   createResponseAggregator,
   buildAggregatedResponse,
@@ -24,7 +33,9 @@ import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTr
 import { buildResponseInputChain, resolveResponseContinuation } from './persistence';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
+import { prepareStoredResponseFileTurn } from '../remote/fileReplay';
 import { createStoredForegroundResponseReader } from './stored';
+import { prepareResponseRunPrompt } from '../remote/prompt';
 import { stopUserGenerations } from '~/user/generations';
 import { createAgentRunEnvelope } from '../envelope';
 import { executeAgentRun } from '../remote/host';
@@ -69,7 +80,7 @@ afterAll(async () => {
   await mongo?.stop();
 });
 
-function result(): Response {
+function result(): ResponsesBody {
   const context = createResponseContext(
     { model: 'agent', input: 'input', store: true },
     responseId,
@@ -96,7 +107,7 @@ function result(): Response {
     ],
   });
 }
-async function save(response: Response) {
+async function save(response: ResponsesBody) {
   const context = { userId: owner.userId };
   await requireResponseStorageWrite(
     db.saveConvo(context, { conversationId, endpoint: 'agents', agent_id: 'agent' }),
@@ -217,6 +228,78 @@ it('stores canonical tool history and accounting, resolves the returned response
     expect(read.body.output).toEqual(response.output);
   }));
 
+it('returns citations for their original persisted text block and drops stale anchors after an edit', () =>
+  scoped(async () => {
+    const response = result();
+    response.output = [
+      {
+        type: 'message',
+        role: 'assistant',
+        id: 'msg_cited',
+        status: 'completed',
+        content: [
+          { type: 'output_text', text: 'First.', annotations: [], logprobs: [] },
+          {
+            type: 'output_text',
+            text: 'Source.',
+            annotations: [
+              {
+                type: 'url_citation',
+                title: 'Source',
+                url: 'https://example.org',
+                start_index: 0,
+                end_index: 6,
+              },
+              {
+                type: 'file_citation',
+                filename: 'reference.txt',
+                file_id: 'file_source',
+                index: 0,
+              },
+            ],
+            logprobs: [],
+          },
+        ],
+      },
+    ];
+    await save(response);
+    const retrieve = () =>
+      request(appFor())
+        .get('/' + response.id)
+        .expect(200);
+    expect((await retrieve()).body.output).toEqual(response.output);
+    await mongoose.models.Message.updateOne(
+      { messageId: response.id },
+      { $set: { 'content.1.text': 'Edited.' } },
+    );
+    const edited = (await retrieve()).body.output[0].content;
+    expect(edited[1]).toMatchObject({ text: 'Edited.', annotations: [] });
+    await mongoose.models.Message.updateOne(
+      { messageId: response.id },
+      {
+        $set: {
+          'metadata.responseReceipt.outputLayout.0.citations': Array.from({ length: 1000 }, () => ({
+            part: 0,
+            textHash: 'invalid',
+            annotations: [{ type: 'garbage' }],
+          })),
+        },
+      },
+    );
+    expect(
+      (await retrieve()).body.output[0].content.every(
+        (part: { annotations: unknown[] }) => part.annotations.length === 0,
+      ),
+    ).toBe(true);
+    await mongoose.models.Message.updateOne(
+      { messageId: response.id },
+      { $set: { isUserSubmitted: true } },
+    );
+    await request(appFor())
+      .get('/' + response.id)
+      .expect(404);
+  }));
+
 it('keeps incomplete legacy tool rows out of the stored Responses output', () =>
   scoped(async () => {
     const response = result();
@@ -306,6 +389,94 @@ it('retains submitted system/assistant tool replay provenance in the next select
       .get('/' + chain.messages[1].messageId)
       .expect(404);
     expect(JSON.stringify(read.body)).not.toContain('caller-tool-result');
+  }));
+
+it('restores public reasoning to an opted-in model on a stored tool follow-up', () =>
+  scoped(async () => {
+    const response = result();
+    response.output.unshift({
+      id: 'reason_1',
+      type: 'reasoning',
+      summary: [],
+      content: [{ type: 'reasoning_text', text: 'Look up the original key.' }],
+      encrypted_content: 'opaque-provider-state',
+    });
+    await save(response);
+    const history = await loadForegroundResponseHistory(
+      { conversationId, userId: owner.userId, previousResponseId: response.id },
+      db,
+    );
+    expect(JSON.stringify(history)).not.toContain('opaque-provider-state');
+    const next = [{ role: 'user' as const, content: 'Continue' }];
+    const format = (model: string, includeReasoningHistory: boolean) => {
+      const primaryConfig = {
+        id: 'agent',
+        model,
+        provider: 'custom',
+        includeReasoningHistory,
+        historicalToolNames: ['lookup'],
+      };
+      return prepareResponseRunPrompt({
+        primaryConfig,
+        handoffAgents: [],
+        modelBoundAgents: [primaryConfig],
+        previousMessages: history,
+        submitted: next,
+        inputMessages: next,
+      }).formattedMessages;
+    };
+    for (const messages of [format('custom-model', true), format('deepseek-reasoner', false)]) {
+      const assistant = messages.find(
+        (message) => 'tool_calls' in message && message.tool_calls?.length,
+      );
+      expect(assistant?.additional_kwargs.reasoning_content).toBe('Look up the original key.');
+      expect(messages.find((message) => message.getType() === 'tool')?.content).toBe(
+        'tool-result-only-in-canonical-content',
+      );
+      expect(messages[messages.length - 1]?.content).toEqual([{ type: 'text', text: 'Continue' }]);
+    }
+    const fetch = jest.fn(async (_url: unknown, options?: RequestInit) => {
+      const sent = JSON.parse(String(options?.body)).messages;
+      expect(sent).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            role: 'assistant',
+            reasoning_content: 'Look up the original key.',
+            tool_calls: [expect.objectContaining({ id: 'call' })],
+          }),
+          expect.objectContaining({
+            role: 'tool',
+            tool_call_id: 'call',
+            content: 'tool-result-only-in-canonical-content',
+          }),
+        ]),
+      );
+      return Response.json({
+        id: 'chat_fixture',
+        model: 'deepseek-reasoner',
+        object: 'chat.completion',
+        created: 1,
+        choices: [
+          { index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'Done' } },
+        ],
+      });
+    });
+    const provider = initializeModel({
+      provider: Providers.DEEPSEEK,
+      clientOptions: {
+        apiKey: 'fixture-key',
+        model: 'deepseek-reasoner',
+        streaming: false,
+        configuration: { baseURL: 'https://fixture.invalid/v1', fetch },
+      },
+    });
+    await provider.invoke(format('deepseek-reasoner', false));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(
+      format('custom-model', false).every(
+        (message) => !message.additional_kwargs.reasoning_content,
+      ),
+    ).toBe(true);
   }));
 
 it('returns 404 for a foreign tenant or erased conversation without disclosing stored output', () =>
@@ -504,7 +675,7 @@ it.each(['stop', 'complete'] as const)(
       const started = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
       const base = result();
-      const response: Response = {
+      const response: ResponsesBody = {
         ...base,
         tools: [{ type: 'function', name: 'lookup' }],
         output: base.output.filter((item) => item.type === 'function_call'),
@@ -822,3 +993,100 @@ it('persists mcpServerName on stored responses and turn intents without leaking 
       .expect(200);
     expect(read.body.output[0]).not.toHaveProperty('mcpServerName');
   }));
+
+it('preserves an authorized document on the retained owner row and rechecks trash before replay', async () => {
+  const priorKey = process.env.CREDS_KEY;
+  process.env.CREDS_KEY = '12'.repeat(32);
+  try {
+    await scoped(async () => {
+      const expiredAt = new Date(Date.now() + 3600000);
+      const fileId = new mongoose.Types.ObjectId().toString();
+      await mongoose.models.File.collection.insertOne({
+        file_id: fileId,
+        user: new mongoose.Types.ObjectId(owner.userId),
+        tenantId: owner.tenantId,
+        filename: 'note.txt',
+        type: 'text/plain',
+        bytes: 5,
+        filepath: fileId,
+        source: 'local',
+        trashedAt: null,
+      });
+      const config = { provider: 'anthropic', endpoint: 'anthropic' };
+      const read = jest.fn(async () => Readable.from(['works']));
+      const host = {
+        req: { config: {} } as ServerRequest,
+        principal: owner,
+        primaryConfig: config,
+        recipients: [config],
+        getFiles: db.getFiles,
+        getStrategyFunctions: () => ({ getDownloadStream: read }),
+      };
+      const input: InputItem[] = [
+        { role: 'user', content: [{ type: 'input_file', file_id: fileId }] },
+      ];
+      const submitted = convertInputToMessages(input);
+      const chain = buildResponseInputChain(submitted, '00000000-0000-0000-0000-000000000000');
+      const initial = await prepareStoredResponseFileTurn({
+        input,
+        submitted,
+        chain: chain.messages,
+        history: [],
+        store: true,
+        conversationId,
+        host,
+      });
+      await saveForegroundResponseInputs(
+        {
+          context: { userId: owner.userId, expiredAt },
+          conversationId,
+          messages: initial.messages,
+          agentId: 'agent',
+        },
+        db,
+      );
+      const filter = { conversationId, user: owner.userId };
+      expect((await db.getMessages(filter))?.[0]).not.toHaveProperty('responseFileReplay');
+      expect((await db.getMessages(filter, CLIENT_MESSAGE_SELECT))?.[0]).not.toHaveProperty(
+        'responseFileReplay',
+      );
+      const durable = (await db.getMessages(filter, '+responseFileReplay'))?.[0];
+      expect(durable?.responseFileReplay).toMatch(/^v1:/);
+      expect(durable?.expiredAt).toEqual(expiredAt);
+      const previous = await loadForegroundResponseHistory(
+        { conversationId, userId: owner.userId },
+        db,
+      );
+      const next = {
+        input: 'continue',
+        submitted: convertInputToMessages('continue'),
+        chain: [],
+        history: previous,
+        store: false,
+        conversationId,
+        host,
+      };
+      expect((await prepareStoredResponseFileTurn(next)).previousMessages[0].content).toEqual(
+        initial.submitted[0].content,
+      );
+      await mongoose.models.File.collection.updateOne(
+        { file_id: fileId },
+        { $set: { trashedAt: new Date() } },
+      );
+      read.mockClear();
+      await expect(prepareStoredResponseFileTurn(next)).rejects.toMatchObject({ status: 404 });
+      expect(read).not.toHaveBeenCalled();
+      await mongoose.models.Message.collection.updateOne(
+        { messageId: chain.messages[0].messageId },
+        { $set: { expiredAt: new Date(Date.now() - 100) } },
+      );
+      await expect(
+        loadForegroundResponseHistory({ conversationId, userId: owner.userId }, db),
+      ).rejects.toThrow();
+      expect(read).not.toHaveBeenCalled();
+    });
+  } finally {
+    if (priorKey === undefined) delete process.env.CREDS_KEY;
+    else process.env.CREDS_KEY = priorKey;
+  }
+});

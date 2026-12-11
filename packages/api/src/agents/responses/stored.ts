@@ -9,6 +9,7 @@ import {
   createResponseAggregator,
   sendResponsesErrorResponse,
 } from './service';
+import { citationReceipt, responseTextHash } from './annotations';
 import { createResponseAccountingCollector } from './accounting';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { selectStoredResponse } from './persistence';
@@ -86,9 +87,12 @@ const receiptSchema = z.object({
     .array(
       z.object({
         id: z.string(),
-        type: z.enum(['message', 'function_call', 'function_call_output']),
+        type: z.enum(['message', 'function_call', 'function_call_output', 'reasoning']),
+        privateReasoning: z.boolean().optional(),
+        encryptedContent: z.string().max(1024000).optional(),
         callId: z.string().optional(),
         textParts: count.optional(),
+        citations: z.unknown().optional(),
       }),
     )
     .optional(),
@@ -246,7 +250,7 @@ export function storedClientToolCalls(message: SavedMessage): FunctionCallItem[]
 /** Identity/layout receipts contain no output text; content still comes from the privacy projection. */
 function restoreOutputIdentity(
   items: OutputItem[],
-  layout?: StoredResponseOutputLayout[],
+  layout?: Array<Omit<StoredResponseOutputLayout, 'citations'> & { citations?: unknown }>,
 ): OutputItem[] {
   if (!layout) return items;
   const tools = new Map(
@@ -261,18 +265,46 @@ function restoreOutputIdentity(
   const output: OutputItem[] = [];
   let textIndex = 0;
   for (const entry of layout) {
+    if (entry.type === 'reasoning') {
+      if (entry.encryptedContent?.startsWith('lc_reason_1.') && !entry.privateReasoning)
+        output.push({
+          type: 'reasoning',
+          id: entry.id,
+          status: 'completed',
+          summary: [],
+          encrypted_content: entry.encryptedContent,
+        });
+      continue;
+    }
     if (entry.type === 'message') {
       const count = entry.textParts ?? 1;
       const messages = texts.slice(textIndex, textIndex + count);
       textIndex += count;
       for (const message of messages) consumed.add(message.id);
+      const content = messages.flatMap((message) => message.content);
+      // A generated receipt can have at most one citation list for each canonical text part.
+      // Check that shape before parsing untrusted lists or hashing the same text repeatedly.
+      if (Array.isArray(entry.citations) && entry.citations.length <= content.length) {
+        const seen = new Set<number>();
+        for (const raw of entry.citations) {
+          const index = raw?.part;
+          if (!Number.isSafeInteger(index) || index < 0 || seen.has(index)) continue;
+          const part = content[index];
+          if (part?.type !== 'output_text') continue;
+          seen.add(index);
+          if (typeof raw.textHash !== 'string' || raw.textHash !== responseTextHash(part.text))
+            continue;
+          const parsed = citationReceipt.safeParse(raw);
+          if (parsed.success) part.annotations = parsed.data.annotations;
+        }
+      }
       if (messages.length > 0 || count === 0)
         output.push({
           type: 'message',
           id: entry.id,
           role: 'assistant',
           status: 'completed',
-          content: messages.flatMap((message) => message.content),
+          content,
         });
       continue;
     }

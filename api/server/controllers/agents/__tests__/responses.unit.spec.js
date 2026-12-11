@@ -212,7 +212,19 @@ jest.mock('~/server/services/ApiKeys/grants', () => ({
   prepare: (...args) => mockPrepareKeyGrant(...args),
 }));
 
+jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
+
 jest.mock('@librechat/api', () => ({
+  createRemoteSubagentCodeRouting: (...args) =>
+    jest.requireActual('@librechat/api').createRemoteSubagentCodeRouting(...args),
+  createRemoteSubagentHooks: (params) =>
+    jest.requireActual('@librechat/api').createRemoteSubagentHooks(params, {
+      buildAgentContextAttachmentsByAgentId: (...args) =>
+        mockBuildAgentContextAttachmentsByAgentId(...args),
+      buildAgentScopedContext: (...args) => mockBuildAgentScopedContext(...args),
+      buildInlineMemoryContext: (...args) => mockBuildInlineMemoryContext(...args),
+      applyContextToAgent: (...args) => mockApplyContextToAgent(...args),
+    }),
   isGranted: (...args) => mockIsGranted(...args),
   collectModelBoundAgentFiles: (...args) =>
     jest.requireActual('@librechat/api').collectModelBoundAgentFiles(...args),
@@ -376,6 +388,7 @@ jest.mock('@librechat/api', () => ({
       userMCPAuthMap: undefined,
     };
   }),
+  hasSubagentTargets: (config) => jest.requireActual('@librechat/api').hasSubagentTargets(config),
   resolveSubagentGraphs: jest.fn().mockResolvedValue(undefined),
   getBalanceConfig: mockGetBalanceConfig,
   getTransactionsConfig: mockGetTransactionsConfig,
@@ -425,6 +438,8 @@ jest.mock('@librechat/api', () => ({
   isContentTraversalProtected: jest.fn().mockReturnValue(true),
   isContentTraversalLimitError: jest.fn((error) => error?.code === 'content_filter_uninspectable'),
   prependContentTraversalFragments: jest.fn(),
+  prepareStoredResponseFileTurn: (...args) =>
+    jest.requireActual('@librechat/api').prepareStoredResponseFileTurn(...args),
   assertModelBoundContent: jest.fn(),
   hasModelBoundContentProtection: mockHasModelBoundContentProtection,
   isContentFilterError: jest.fn((error) => error?.code === 'content_filter_block'),
@@ -452,6 +467,9 @@ jest.mock('@librechat/api', () => ({
   }),
   emitResponseCreated: jest.fn(),
   createResponseContext: jest.fn().mockReturnValue({ responseId: 'resp_123' }),
+  createResponseReasoning: (...args) =>
+    jest.requireActual('@librechat/api').createResponseReasoning(...args),
+  ResponseReasoningError: jest.requireActual('@librechat/api').ResponseReasoningError,
   createResponseTracker: jest.fn().mockReturnValue({
     usage: { inputTokens: 100, outputTokens: 50, reasoningTokens: 0, cachedTokens: 0 },
   }),
@@ -995,7 +1013,13 @@ describe('createResponse controller', () => {
         expect.objectContaining({ messageId: 'stored-assistant', content: storedContent }),
       ]),
     );
-    expect(formatAgentMessages).toHaveBeenCalledWith(stripped, {}, expect.anything());
+    expect(formatAgentMessages).toHaveBeenCalledWith(
+      stripped,
+      {},
+      expect.anything(),
+      undefined,
+      undefined,
+    );
   });
 
   it.each([false, true])(
@@ -1163,7 +1187,7 @@ describe('createResponse controller', () => {
     });
   });
 
-  it('resolves saved graph subagents for remote Responses API runs', async () => {
+  it.each(['graph', 'explicit'])('loads %s subagents', async (kind) => {
     const { initializeAgent, resolveSubagentGraphs } = require('@librechat/api');
     const primaryConfig = {
       id: 'agent-123',
@@ -1175,7 +1199,9 @@ describe('createResponse controller', () => {
       agentContextAttachments: [],
       subagents: {
         enabled: true,
-        graphs: [{ type: 'team', agent_ids: ['agent-123'], edges: [] }],
+        ...(kind === 'graph'
+          ? { graphs: [{ type: 'team', agent_ids: ['agent-123'], edges: [] }] }
+          : { allowSelf: false, agent_ids: ['agent-graph-member'] }),
       },
     };
     initializeAgent.mockResolvedValueOnce(primaryConfig);
@@ -1185,10 +1211,31 @@ describe('createResponse controller', () => {
       agentContextAttachments: [{ file_id: 'member-file' }],
     };
     resolveSubagentGraphs.mockImplementationOnce(async ({ rootConfigs }, deps) => {
-      rootConfigs[0].subagentGraphConfigs = [
-        { definition: { type: 'team' }, memberConfigs: [memberConfig] },
-      ];
-      deps.onAgentInitialized(memberConfig.id, memberConfig, memberConfig);
+      if (kind === 'graph') {
+        rootConfigs[0].subagentGraphConfigs = [
+          { definition: { type: 'team' }, memberConfigs: [memberConfig] },
+        ];
+        deps.onAgentInitialized(memberConfig.id, memberConfig, memberConfig);
+      } else {
+        rootConfigs[0].lazySubagentConfigs = [
+          {
+            id: memberConfig.id,
+            resolve: async () => {
+              await deps.prepareSelectedAgent(memberConfig);
+              deps.onAgentInitialized(memberConfig.id, memberConfig, memberConfig);
+              return memberConfig;
+            },
+          },
+        ];
+        require('@librechat/api').createRun.mockResolvedValueOnce({
+          processStream: async () => {
+            expect(mockApplyContextToAgent).not.toHaveBeenCalledWith(
+              expect.objectContaining({ agentId: memberConfig.id }),
+            );
+            await rootConfigs[0].lazySubagentConfigs[0].resolve();
+          },
+        });
+      }
     });
     req.config.endpoints.agents.capabilities = ['subagents'];
 
@@ -1202,14 +1249,24 @@ describe('createResponse controller', () => {
         resourceType: ResourceType.REMOTE_AGENT,
         memoryAvailable: true,
       }),
-      expect.objectContaining({ getAgent: expect.any(Function) }),
+      expect.objectContaining({
+        getAgent: expect.any(Function),
+        getAppConfig: expect.any(Function),
+        codeRouting: expect.objectContaining({
+          describe: expect.any(Function),
+          place: expect.any(Function),
+          settleExecution: expect.any(Function),
+          getToolContext: expect.any(Function),
+        }),
+      }),
     );
-    expect(mockBuildAgentContextAttachmentsByAgentId).toHaveBeenCalledWith([
-      primaryConfig,
-      memberConfig,
-    ]);
+    expect(mockBuildAgentContextAttachmentsByAgentId).toHaveBeenCalledWith(
+      kind === 'graph' ? [primaryConfig, memberConfig] : [memberConfig],
+    );
     expect(mockBuildAgentScopedContext).toHaveBeenCalledWith(
-      expect.objectContaining({ agentIds: ['agent-123', 'agent-graph-member'] }),
+      expect.objectContaining({
+        agentIds: kind === 'graph' ? [primaryConfig.id, memberConfig.id] : [memberConfig.id],
+      }),
     );
     expect(mockApplyContextToAgent).toHaveBeenCalledWith(
       expect.objectContaining({ agent: memberConfig, agentId: 'agent-graph-member' }),
@@ -2929,6 +2986,189 @@ describe('createResponse controller', () => {
   });
 
   describe('remote-agent file authorization', () => {
+    it.each([false, true])(
+      'passes document bytes to the configured provider (stream=%s)',
+      async (stream) => {
+        const api = require('@librechat/api');
+        const actual = jest.requireActual('@librechat/api');
+        const agents = require('@librechat/agents');
+        const payload = { filename: 'notes.txt', file_data: 'data:text/plain;base64,d29ya3M=' };
+        req.body.stream = stream;
+        req.body.input = [
+          {
+            role: 'user',
+            content: [
+              { type: 'input_text', text: 'read' },
+              { type: 'input_file', ...payload },
+            ],
+          },
+        ];
+        api.validateResponseRequest.mockImplementationOnce(actual.validateResponseRequest);
+        api.convertInputToMessages.mockImplementationOnce(actual.convertInputToMessages);
+        api.initializeAgent.mockResolvedValueOnce({
+          id: 'agent-123',
+          endpoint: 'anthropic',
+          provider: 'anthropic',
+          model: 'claude',
+          model_parameters: {},
+          edges: [],
+          toolRegistry: {},
+        });
+        agents.formatAgentMessages.mockImplementationOnce(
+          jest.requireActual('@librechat/agents').formatAgentMessages,
+        );
+        await createResponse(req, res);
+        expect(api.createRun).toHaveBeenCalledWith(
+          expect.objectContaining({
+            messages: expect.arrayContaining([
+              expect.objectContaining({
+                content: [
+                  { type: 'text', text: 'read' },
+                  expect.objectContaining({
+                    type: 'document',
+                    source: { type: 'text', data: 'works', media_type: 'text/plain' },
+                  }),
+                ],
+              }),
+            ]),
+          }),
+        );
+      },
+    );
+
+    it('replays an owned file through a stored response ID and rejects a revoked file before streaming', async () => {
+      const key = process.env.CREDS_KEY;
+      process.env.CREDS_KEY = '12'.repeat(32);
+      const actual = jest.requireActual('@librechat/api');
+      const api = require('@librechat/api');
+      const db = require('~/models');
+      const { getStrategyFunctions } = require('~/server/services/Files/strategies');
+      const { Readable } = require('node:stream');
+      const metadata = {
+        file_id: 'upload',
+        type: 'text/plain',
+        filename: 'note.txt',
+        source: 'local',
+        filepath: 'note.txt',
+        bytes: 5,
+      };
+      const open = jest.fn(async () => Readable.from(['hello']));
+      async function submit(body) {
+        api.validateResponseRequest.mockImplementationOnce(actual.validateResponseRequest);
+        api.convertInputToMessages.mockImplementationOnce(actual.convertInputToMessages);
+        api.initializeAgent.mockResolvedValueOnce({
+          id: 'agent-123',
+          endpoint: 'anthropic',
+          provider: 'anthropic',
+          model: 'claude',
+          model_parameters: {},
+          edges: [],
+          toolRegistry: {},
+        });
+        require('@librechat/agents').formatAgentMessages.mockImplementationOnce(
+          jest.requireActual('@librechat/agents').formatAgentMessages,
+        );
+        await createResponse({ ...req, body: { model: 'agent-123', ...body } }, res);
+      }
+      try {
+        db.getFiles.mockResolvedValueOnce([metadata]);
+        getStrategyFunctions.mockReturnValueOnce({ getDownloadStream: open });
+        await submit({
+          store: true,
+          input: [{ role: 'user', content: [{ type: 'input_file', file_id: 'upload' }] }],
+        });
+        const saved = db.saveMessage.mock.calls;
+        const [, user, options] = saved.find(([, row]) => row.isUserSubmitted);
+        const [, answer] = saved.find(([, row]) => !row.isUserSubmitted);
+        expect(options.responseFileReplay).toMatch(/^v1:/);
+        expect(JSON.stringify(user)).not.toContain('aGVsbG8');
+        const continuation = {
+          store: false,
+          input: 'read the previous file',
+          previous_response_id: answer.messageId,
+        };
+        function loadHistory() {
+          db.getMessage.mockResolvedValueOnce(answer);
+          db.getConvo.mockResolvedValueOnce({ conversationId: user.conversationId });
+          db.getMessages
+            .mockResolvedValueOnce([user, answer])
+            .mockResolvedValueOnce([
+              { messageId: user.messageId, responseFileReplay: options.responseFileReplay },
+            ]);
+        }
+        loadHistory();
+        db.getFiles.mockResolvedValueOnce([metadata]);
+        getStrategyFunctions.mockReturnValueOnce({ getDownloadStream: open });
+        await submit(continuation);
+        expect(api.createRun.mock.calls.at(-1)[0].messages).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              content: expect.arrayContaining([
+                expect.objectContaining({
+                  type: 'document',
+                  source: expect.objectContaining({ data: 'hello' }),
+                }),
+              ]),
+            }),
+          ]),
+        );
+        expect(open).toHaveBeenCalledTimes(2);
+        const calls = api.createRun.mock.calls.length;
+        loadHistory();
+        db.getFiles.mockResolvedValueOnce([]);
+        await submit({ ...continuation, stream: true });
+        expect(api.sendResponsesErrorResponse).toHaveBeenCalledWith(
+          res,
+          404,
+          'File not found.',
+          'invalid_request',
+          'invalid_file_input',
+        );
+        expect(res.flushHeaders).not.toHaveBeenCalled();
+        expect(api.createRun).toHaveBeenCalledTimes(calls);
+        expect(open).toHaveBeenCalledTimes(2);
+      } finally {
+        if (key === undefined) delete process.env.CREDS_KEY;
+        else process.env.CREDS_KEY = key;
+      }
+    });
+
+    it.each([false, true])(
+      'rejects inaccessible input files before stream setup (stream=%s)',
+      async (stream) => {
+        const api = require('@librechat/api');
+        const db = require('~/models');
+        req.body.stream = stream;
+        req.body.input = [{ role: 'user', content: [{ type: 'input_file', file_id: 'missing' }] }];
+        api.validateResponseRequest.mockImplementationOnce(
+          jest.requireActual('@librechat/api').validateResponseRequest,
+        );
+        api.initializeAgent.mockResolvedValueOnce({
+          id: 'agent-123',
+          provider: 'anthropic',
+          model_parameters: {},
+          edges: [],
+          toolRegistry: {},
+        });
+        db.getFiles.mockResolvedValueOnce([]);
+        await createResponse(req, res);
+        expect(db.getFiles).toHaveBeenCalledWith({
+          user: 'user-123',
+          file_id: { $in: ['missing'] },
+          $and: [{ tenantId: null }],
+        });
+        expect(api.sendResponsesErrorResponse).toHaveBeenCalledWith(
+          res,
+          404,
+          'File not found.',
+          'invalid_request',
+          'invalid_file_input',
+        );
+        expect(res.flushHeaders).not.toHaveBeenCalled();
+        expect(api.createRun).not.toHaveBeenCalled();
+      },
+    );
+
     it.each([false, true])(
       'persists completed server tool results for continued history (stream=%s)',
       async (stream) => {

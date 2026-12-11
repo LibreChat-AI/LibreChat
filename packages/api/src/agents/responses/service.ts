@@ -1,3 +1,5 @@
+import type { DocumentBlock } from '~/types';
+import { hasNonPersistableDocumentUrl } from '../remote/documentUrl';
 /**
  * Open Responses API Service
  *
@@ -15,6 +17,8 @@ import type { ProcessedToolCall } from '@librechat/agents';
 import type { Response as ServerResponse } from 'express';
 import type {
   FunctionCallOutputItemParam,
+  OutputTextContent,
+  Annotation,
   RequestValidationResult,
   FunctionCallItemParam,
   ResponseRequest,
@@ -31,6 +35,7 @@ import type { McpServerNameResolveContext } from '../mcpIdentity';
 import type { TextContentFragment } from '~/protection/types';
 import {
   writeDone,
+  writeEvent,
   buildResponse,
   emitResponseCompleted,
   emitError,
@@ -56,6 +61,7 @@ import {
 import { declaredClientToolNames, validateClientTools } from './clientTools';
 import { extractFileContent } from '~/protection/adapters/submissions';
 import { createMcpServerNameResolver } from '../mcpIdentity';
+import { ResponseTextBlocks } from './annotations';
 import { aggregateCollectedUsage } from '../usage';
 
 interface ResponseUsageAccumulator {
@@ -158,6 +164,13 @@ export function validateResponseRequest(
     return { valid: false, error: 'input must be a string or array of items' };
   }
 
+  if (
+    request.include !== undefined &&
+    (!Array.isArray(request.include) || request.include.some((field) => typeof field !== 'string'))
+  ) {
+    return { valid: false, error: 'include must be an array of strings' };
+  }
+
   // Optional validations
   if (request.stream !== undefined && typeof request.stream !== 'boolean') {
     return { valid: false, error: 'stream must be a boolean' };
@@ -172,6 +185,13 @@ export function validateResponseRequest(
     return { valid: false, error: 'background responses require store: true' };
   }
 
+  if (request.store !== false && hasNonPersistableDocumentUrl(request.input)) {
+    return {
+      valid: false,
+      error:
+        'Stored Responses require document URLs without query strings, credentials or fragments.',
+    };
+  }
   if (request.temperature != null) {
     const temp = request.temperature;
     if (typeof temp !== 'number' || !Number.isFinite(temp) || temp < 0 || temp > 2) {
@@ -391,10 +411,12 @@ export interface InternalToolCallPart {
  * message only in first position.
  */
 export type InternalMessage = {
+  messageId?: string;
   role: 'system' | 'user' | 'assistant';
   content: string | Array<InternalContentPart | InternalToolCallPart>;
   name?: string;
   clientToolOrigin?: { responseId: string; callIds: string[] };
+  responseFileReplay?: string;
 };
 
 function isInputMessage(
@@ -414,6 +436,7 @@ function isInputMessage(
 export function convertInputToMessages(
   input: string | InputItem[],
   version: 1 | 2 = 2,
+  files?: ReadonlyMap<object, DocumentBlock>,
 ): InternalMessage[] {
   // Simple string input becomes a user message
   if (typeof input === 'string') {
@@ -421,7 +444,7 @@ export function convertInputToMessages(
   }
 
   const messages: InternalMessage[] = [];
-  const outputsByCallId = collectFunctionCallOutputs(input);
+  const outputsByCallId = collectFunctionCallOutputs(input, files);
   /**
    * The assistant message collecting the current run of consecutive
    * `function_call` items. A parallel batch arrives as several calls in a row
@@ -448,7 +471,7 @@ export function convertInputToMessages(
       if (typeof messageItem.content === 'string') {
         content = messageItem.content;
       } else if (Array.isArray(messageItem.content)) {
-        content = convertContentParts(messageItem.content);
+        content = convertContentParts(messageItem.content, files);
       } else {
         content = '';
       }
@@ -526,7 +549,10 @@ export function convertInputToMessages(
 }
 
 /** Maps Open Responses content parts to the content parts LibreChat persists. */
-function convertContentParts(parts: (InputContent | ModelContent)[]): InternalContentPart[] {
+function convertContentParts(
+  parts: (InputContent | ModelContent)[],
+  files?: ReadonlyMap<object, DocumentBlock>,
+): InternalContentPart[] {
   return parts
     .filter((part): part is InputContent | ModelContent => part != null)
     .map((part): InternalContentPart | null => {
@@ -546,6 +572,8 @@ function convertContentParts(parts: (InputContent | ModelContent)[]): InternalCo
         };
       }
       if (part.type === 'input_file') {
+        const document = files?.get(part);
+        if (document) return document;
         const filePart = part as { filename?: string };
         return { type: 'text', text: `[File: ${filePart.filename ?? 'unknown'}]` };
       }
@@ -579,7 +607,7 @@ export function extractResponseInputFileContent(
     }
     for (const part of parts as Array<Partial<InputContent> | null>) {
       if (part?.type === 'input_file') {
-        fragments.push(...extractFileContent({ name: part.filename }));
+        fragments.push(...extractFileContent({ name: part.filename, uri: part.file_url }));
         continue;
       }
       if (
@@ -597,15 +625,23 @@ export function extractResponseInputFileContent(
 /** Indexes every `function_call_output` in the input by its `call_id`. */
 function collectFunctionCallOutputs(
   input: InputItem[],
+  files?: ReadonlyMap<object, DocumentBlock>,
 ): Map<string, InternalToolCallPart['tool_call']['output']> {
   const outputs = new Map<string, InternalToolCallPart['tool_call']['output']>();
   for (const item of input) {
     if (item.type === 'function_call_output') {
       const fcoItem = item as FunctionCallOutputItemParam;
-      outputs.set(
-        fcoItem.call_id,
-        typeof fcoItem.output === 'string' ? fcoItem.output : convertContentParts(fcoItem.output),
-      );
+      if (typeof fcoItem.output === 'string') {
+        outputs.set(fcoItem.call_id, fcoItem.output);
+        continue;
+      }
+      // LangChain preserves a native Responses tool output only when every part uses the
+      // Responses input vocabulary. Other providers still need the common message parts.
+      const nativeFiles = fcoItem.output.some((part) => files?.get(part)?.type === 'input_file');
+      const content = nativeFiles
+        ? fcoItem.output.map((part) => files?.get(part) ?? part)
+        : convertContentParts(fcoItem.output, files);
+      outputs.set(fcoItem.call_id, content);
     }
   }
   return outputs;
@@ -899,14 +935,31 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
     }
   };
 
-  /**
-   * Ensure message content part is started
-   */
-  const ensureMessageContentStarted = (): void => {
+  const textBlocks = new ResponseTextBlocks();
+  const acceptText = (index: number, text: string, annotations: Annotation[]) => {
     ensureMessageStarted();
-    if (!state.messageContentStarted) {
-      emitTextContentPartAdded(config);
-      state.messageContentStarted = true;
+    const tracker = config.tracker;
+    const message = tracker.currentMessage!;
+    tracker.currentContentIndex = index;
+    if (message.content[index] == null) emitTextContentPartAdded(config);
+    state.messageContentStarted = true;
+    const part = message.content[index] as OutputTextContent;
+    tracker.accumulatedText = part.text;
+    if (text) {
+      emitOutputTextDelta(config, text);
+      part.text = tracker.accumulatedText;
+    }
+    for (const annotation of annotations) {
+      const annotationIndex = part.annotations.push(annotation) - 1;
+      writeEvent(config.res, {
+        type: 'response.output_text.annotation.added',
+        sequence_number: tracker.nextSequence(),
+        item_id: message.id,
+        output_index: tracker.items.indexOf(message),
+        content_index: index,
+        annotation_index: annotationIndex,
+        annotation,
+      });
     }
   };
 
@@ -1000,8 +1053,14 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
   const closeOpenStreams = (): void => {
     // Close message content if open
     if (state.messageContentStarted) {
-      emitOutputTextDone(config);
-      emitTextContentPartDone(config);
+      for (const [index, part] of config.tracker.currentMessage!.content.entries()) {
+        if (part.type !== 'output_text') continue;
+        config.tracker.currentContentIndex = index;
+        config.tracker.accumulatedText = part.text;
+        emitOutputTextDone(config);
+        emitTextContentPartDone(config);
+      }
+      textBlocks.clear();
       state.messageContentStarted = false;
     }
 
@@ -1059,17 +1118,7 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
      */
     on_message_delta: {
       handle: (_event: string, data: unknown): void => {
-        const deltaData = data as { delta?: { content?: Array<{ type: string; text?: string }> } };
-        const content = deltaData?.delta?.content;
-
-        if (Array.isArray(content)) {
-          for (const part of content) {
-            if (part.type === 'text' && part.text) {
-              ensureMessageContentStarted();
-              emitOutputTextDelta(config, part.text);
-            }
-          }
-        }
+        textBlocks.read(data, acceptText);
       },
     },
 
@@ -1278,6 +1327,7 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
  * Aggregator for non-streaming responses
  */
 export interface ResponseAggregator {
+  textParts?: OutputTextContent[];
   textChunks: string[];
   reasoningChunks: string[];
   toolCalls: Map<
@@ -1379,14 +1429,16 @@ export function buildAggregatedResponse(
   }
 
   // Add message item if there's text (or always add one if no other output)
-  const text = aggregator.getText();
-  if (text || output.length === 0) {
+  const text = aggregator.textParts ? undefined : aggregator.getText();
+  if (aggregator.textParts?.length || text || output.length === 0) {
     output.push({
       type: 'message',
       id: `msg_${Date.now().toString(36)}`,
       role: 'assistant',
       status: 'completed',
-      content: text ? [{ type: 'output_text', text, annotations: [], logprobs: [] }] : [],
+      content:
+        aggregator.textParts ??
+        (text ? [{ type: 'output_text', text, annotations: [], logprobs: [] }] : []),
     });
   }
 
@@ -1477,6 +1529,7 @@ export function createAggregatorEventHandlers(
     handle: (event: string, data: unknown, metadata?: unknown) => void;
   }
 > {
+  const textBlocks = new ResponseTextBlocks();
   const activeToolCalls = new Set<string>();
   const chunkResolver = createToolCallChunkResolver();
   const resolveMcpServerName = options?.agentToolContexts
@@ -1518,16 +1571,20 @@ export function createAggregatorEventHandlers(
   return {
     on_message_delta: {
       handle: (_event: string, data: unknown): void => {
-        const deltaData = data as { delta?: { content?: Array<{ type: string; text?: string }> } };
-        const content = deltaData?.delta?.content;
-
-        if (Array.isArray(content)) {
-          for (const part of content) {
-            if (part.type === 'text' && part.text) {
-              aggregator.addText(part.text);
-            }
+        textBlocks.read(data, (index, text, annotations) => {
+          const parts = (aggregator.textParts ??= []);
+          const part = (parts[index] ??= {
+            type: 'output_text',
+            text: '',
+            annotations: [],
+            logprobs: [],
+          });
+          if (text) {
+            aggregator.addText(text);
+            part.text += text;
           }
-        }
+          for (const annotation of annotations) part.annotations.push(annotation);
+        });
       },
     },
 

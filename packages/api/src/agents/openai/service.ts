@@ -1,7 +1,11 @@
 import type { LocatorTraversalReporter } from '../../protection/diagnostics';
 import type { AssistantConfig } from '../../protection/assistant';
+import type { FileInputHost } from '../remote/documents';
 import type { SdkModelHost } from '../remoteSdk/builder';
 import type { ServerToolResultFields } from './types';
+import { readChatToolHistory } from './toolHistory';
+import type { DocumentBlock } from '~/types';
+import { resolveRemoteInputFiles } from '../remote/documents';
 import { validateChatIncludes } from './results';
 /**
  * OpenAI-compatible chat completions service for agents.
@@ -23,6 +27,7 @@ import { validateChatIncludes } from './results';
  * });
  * ```
  */
+import { MAX_STORED_CHAT_INPUTS } from './limits';
 import { nanoid } from 'nanoid';
 import { ErrorTypes, AgentCapabilities, EModelEndpoint } from 'librechat-data-provider';
 import type {
@@ -35,6 +40,7 @@ import type {
 import type { Response as ServerResponse, Request, RequestHandler } from 'express';
 import type {
   ChatCompletionResponse,
+  ConvertedChatMessage,
   OpenAIResponseContext,
   ChatCompletionRequest,
   OpenAIErrorResponse,
@@ -92,6 +98,8 @@ import { createApiModelCallbacks } from '../policy';
  * Dependencies for the chat completion service
  */
 export interface ChatCompletionDependencies {
+  /** Trusted host bindings for resolving caller-owned stored or request-scoped file inputs. */
+  fileInputs?: Pick<FileInputHost, 'getFiles' | 'getStrategyFunctions'>;
   sdkModelHost?: SdkModelHost;
   readonly onTraversalFailure?: LocatorTraversalReporter;
   /** Get agent by ID */
@@ -438,24 +446,25 @@ function inspectSubmittedRequest(
   return false;
 }
 
-export interface ConvertedChatMessage {
-  role: ChatMessage['role'];
-  content: string | unknown[];
-  name?: string;
-  tool_calls?: unknown[];
-  tool_call_id?: string;
-}
+export type { ConvertedChatMessage } from './types';
 
 /**
  * Convert OpenAI messages to LibreChat format
  */
-export function convertMessages(messages: ChatMessage[]): ConvertedChatMessage[] {
+export function convertMessages(
+  messages: ChatMessage[],
+  files?: ReadonlyMap<object, DocumentBlock>,
+): ConvertedChatMessage[] {
   return messages.map((msg) => {
     let content: string | unknown[];
     if (typeof msg.content === 'string') {
       content = msg.content;
     } else if (msg.content) {
       content = msg.content.map((part) => {
+        if (part.type === 'refusal' && msg.role === 'assistant') {
+          return { type: 'text', text: part.refusal };
+        }
+        if (part.type === 'file' && files?.has(part)) return files.get(part);
         if (part.type === 'text') {
           return { type: 'text', text: part.text };
         }
@@ -480,7 +489,7 @@ export function convertMessages(messages: ChatMessage[]): ConvertedChatMessage[]
       : msg.tool_calls;
 
     return {
-      role: msg.role,
+      role: msg.role === 'developer' ? 'system' : msg.role,
       content,
       ...(msg.name && { name: msg.name }),
       ...(toolCalls && { tool_calls: toolCalls }),
@@ -600,7 +609,10 @@ export function isChatCompletionValidationFailure(
 /**
  * Validate the chat completion request
  */
-export function validateRequest(body: unknown): ChatCompletionValidationResult {
+export function validateRequest(
+  body: unknown,
+  { admitsWorkspaceDecisions = false }: { admitsWorkspaceDecisions?: boolean } = {},
+): ChatCompletionValidationResult {
   if (!body || typeof body !== 'object') {
     return { valid: false, error: 'Request body is required' };
   }
@@ -621,17 +633,53 @@ export function validateRequest(body: unknown): ChatCompletionValidationResult {
     return { valid: false, error: 'messages array cannot be empty' };
   }
 
+  if (request.store !== undefined && typeof request.store !== 'boolean')
+    return { valid: false, error: 'store must be a boolean' };
+
+  if (request.store === true && request.messages.length > MAX_STORED_CHAT_INPUTS) {
+    return {
+      valid: false,
+      error: `store:true supports at most ${MAX_STORED_CHAT_INPUTS} input messages`,
+    };
+  }
+
   // Validate each message has role and content
   for (let i = 0; i < request.messages.length; i++) {
     const msg = request.messages[i] as Record<string, unknown>;
-    if (!msg.role || typeof msg.role !== 'string') {
+    if (!msg || typeof msg.role !== 'string' || !msg.role) {
       return { valid: false, error: `messages[${i}].role is required` };
     }
-    if (!['system', 'user', 'assistant', 'tool'].includes(msg.role)) {
+    if (!['system', 'developer', 'user', 'assistant', 'tool'].includes(msg.role)) {
       return {
         valid: false,
-        error: `messages[${i}].role must be one of: system, user, assistant, tool`,
+        error: `messages[${i}].role must be one of: system, developer, user, assistant, tool`,
       };
+    }
+    const hasAssistantCalls =
+      msg.role === 'assistant' && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0;
+    if (
+      typeof msg.content !== 'string' &&
+      !Array.isArray(msg.content) &&
+      !(msg.content == null && hasAssistantCalls)
+    ) {
+      return {
+        valid: false,
+        error: `messages[${i}].content must be a string or an array of content parts`,
+      };
+    }
+    if (Array.isArray(msg.content)) {
+      for (const part of msg.content) {
+        if (
+          !part ||
+          typeof part !== 'object' ||
+          typeof part.type !== 'string' ||
+          (part.type === 'text' && typeof part.text !== 'string') ||
+          (part.type === 'refusal' &&
+            (msg.role !== 'assistant' || typeof part.refusal !== 'string'))
+        ) {
+          return { valid: false, error: `messages[${i}].content contains an invalid content part` };
+        }
+      }
     }
     const toolCalls = msg.tool_calls;
     if (toolCalls === undefined) {
@@ -659,10 +707,17 @@ export function validateRequest(body: unknown): ChatCompletionValidationResult {
     }
   }
 
+  const history = readChatToolHistory(request.messages as ChatMessage[]);
+  if (typeof history === 'string') return { valid: false, error: history };
+
   if (request.conversation_id !== undefined && typeof request.conversation_id !== 'string') {
     return { valid: false, error: 'conversation_id must be a string' };
   }
-  if (request.code_environment_mode !== undefined || request.code_workspaces !== undefined) {
+  // The mounted route enforces the owner's persisted decision. Standalone callers lack that admission.
+  if (
+    !admitsWorkspaceDecisions &&
+    (request.code_environment_mode !== undefined || request.code_workspaces !== undefined)
+  ) {
     return {
       valid: false,
       error:
@@ -782,6 +837,16 @@ export async function createAgentChatCompletion(
   }
 
   const request = validation.request;
+  if (request.store === true) {
+    sendErrorResponse(
+      res,
+      501,
+      'This host does not provide durable Chat storage.',
+      'server_error',
+      'chat_storage_unavailable',
+    );
+    return;
+  }
   const agentId = request.model;
   const requestedStreaming = request.stream === true;
   const filters = deps.appConfig?.filters;
@@ -964,6 +1029,28 @@ export async function createAgentChatCompletion(
       files: [...modelBoundFiles, ...getDynamicToolContexts(modelBoundAgents)],
     });
 
+    const reqUser = (req as unknown as { user?: Parameters<typeof createSafeUser>[0] }).user;
+    const fileReq = req as FileInputHost['req'];
+    const inputFiles = await resolveRemoteInputFiles(
+      'chat',
+      request.messages,
+      deps.fileInputs && typeof reqUser?.id === 'string'
+        ? {
+            ...deps.fileInputs,
+            req:
+              fileReq.config || !deps.appConfig
+                ? fileReq
+                : Object.assign(Object.create(req), { config: deps.appConfig }),
+            principal: {
+              userId: reqUser.id,
+              tenantId: typeof reqUser.tenantId === 'string' ? reqUser.tenantId : undefined,
+            },
+            primaryConfig: initializedAgent,
+            recipients: [initializedAgent],
+          }
+        : undefined,
+    );
+
     // Determine if streaming is enabled (check both request and agent config)
     const streamingDisabled = !!(initializedAgent.model_parameters as Record<string, unknown>)
       ?.disableStreaming;
@@ -1018,7 +1105,7 @@ export async function createAgentChatCompletion(
 
     // Convert messages to internal format and fold leading system prompts into agent instructions
     const { messages, instructions } = mergeLeadingSystemMessages(
-      convertMessages(request.messages),
+      convertMessages(request.messages, inputFiles),
       initializedAgent.instructions,
     );
     const runAgent =
@@ -1028,7 +1115,6 @@ export async function createAgentChatCompletion(
 
     // Create and run the agent
     if (deps.createRun) {
-      const reqUser = (req as unknown as { user?: Parameters<typeof createSafeUser>[0] }).user;
       const userId = reqUser?.id ?? 'api-user';
       /**
        * Propagate the full safe user (id + role), matching the in-repo agent

@@ -2,34 +2,70 @@ import { logger } from '@librechat/data-schemas';
 import {
   ResourceType,
   resolveSubagents,
+  resolveEffectiveUseResponsesApi,
   PermissionBits,
   EModelEndpoint,
+  MAX_SUBAGENT_DEPTH,
   MAX_SUBAGENT_GRAPH_NODES,
+  MAX_SUBAGENT_RUN_CONFIGS,
+  AgentCapabilities,
+  Tools,
 } from 'librechat-data-provider';
 import type {
   Agent,
   GraphEdge,
   TEndpointOption,
+  ResponsesApiRouting,
   AgentSubagentGraph,
 } from 'librechat-data-provider';
+import type { CodeWorkspaceSelectionErrorReason } from 'librechat-data-provider';
+import type { SubagentResolveContext } from '@librechat/agents';
 import type { Response as ServerResponse } from 'express';
+import type { AppConfig } from '@librechat/data-schemas';
+import type {
+  SubagentCodeRouting,
+  SubagentCodePlacement,
+  SubagentCodeCallContext,
+  SubagentCodeFlags,
+} from '~/code/targets';
 import type {
   InitializedAgent,
   InitializeAgentParams,
   InitializeAgentDbMethods,
 } from './initialize';
+import type { CodeCapabilityConfigLoader } from '~/code/capabilities';
+import type { LazyAgentHistoryResolver } from './lazyHistory';
 import type { ValidateAgentModelParams } from './validation';
+import type { LazySubagentAgent } from './run';
 import type { ServerRequest } from '~/types';
+import {
+  resolveAgentCodeExecution,
+  resolveAgentCodeFlags,
+  withRequestCodeInputs,
+} from '~/code/agent';
 import { getHandoffModelSpec, isModelSpecAgentId, loadModelSpecHandoff } from './specs';
+import { guardRoutableSubagent, createSubagentCodeRouting } from '~/code/targets';
 import { validateAgentModel as defaultValidateAgentModel } from './validation';
+import { resolveSubagentCodeWorkspaceInheritance } from '~/code/inheritance';
+import { resolveCodeExecutionWorkspaceContext } from '~/code/capabilities';
 import { initializeAgent as defaultInitializeAgent } from './initialize';
+import { resolveCodeExecutionWorkspaceSelections } from './execution';
+import { getResponsesApiRouting } from '~/endpoints/config/responses';
 import { createEdgeCollector, resolveReachableGraph } from './edges';
+import { copyToolApprovalAdmissionMetadata } from './hitl/admission';
+import { getAzureModelConfig } from '~/endpoints/openai/parameters';
+import { resolveSubagentCodeAvailability } from './lazySubagents';
+import { isContentFilterError } from '~/middleware/contentFilter';
+import { isRunFileSharingRequested } from './files/session';
 import { isFatalAgentInitializationError } from './errors';
 import { createConcurrencyLimiter } from '~/utils/promise';
 import { getLookupConcurrency } from '~/utils/concurrency';
+import { getLazySubagentConfigId } from './lazySubagents';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { createSequentialChainEdges } from './chain';
 import { resolveModelSpecSkillIds } from './skills';
 import { detachOnAbort } from '~/utils/promises';
+import { getProviderConfig } from '~/endpoints';
 
 const SUBAGENT_GRAPH_LOAD_CONCURRENCY = 4;
 
@@ -42,6 +78,7 @@ export type OnAgentInitializedCallback = (
   agentId: string,
   agent: Agent,
   config: InitializedAgent,
+  routed?: { context: SubagentCodeCallContext; placement: SubagentCodePlacement<Agent> },
 ) => void;
 
 /**
@@ -165,6 +202,14 @@ export interface DiscoverConnectedAgentsParams {
 export interface DiscoverConnectedAgentsDeps {
   /** Fetch an agent by string id from the database. */
   getAgent: (filter: { id: string }) => Promise<Agent | null>;
+  /** A versioned read pins a saved child between advertisement and dispatch. */
+  codeRouting?: SubagentCodeRouting<unknown>;
+  getAppConfig?: CodeCapabilityConfigLoader;
+  getVersionedAgent?: DiscoverConnectedAgentsDeps['getAgent'];
+  loadToolsForSignal?: (signal: AbortSignal) => InitializeAgentParams['loadTools'];
+  getLazyHistory?: LazyAgentHistoryResolver['resolve'];
+  checkDescriptorContent?: (agent: Pick<Agent, 'name' | 'description'>) => void;
+  prepareSelectedAgent?: (config: InitializedAgent) => Promise<void>;
   /** Permission check (typically a wrapper around PermissionService.checkPermission). */
   checkPermission: CheckAgentPermission;
   /** Violation logger passed through to validateAgentModel. */
@@ -197,6 +242,8 @@ export interface DiscoverConnectedAgentsResult {
 }
 
 export type GraphSubagentHostConfig = InitializedAgent & {
+  subagentAgentConfigs?: GraphSubagentHostConfig[];
+  lazySubagentConfigs?: LazySubagentAgent[];
   subagentGraphConfigs?: Array<{
     definition: AgentSubagentGraph;
     memberConfigs: InitializedAgent[];
@@ -206,16 +253,20 @@ export type GraphSubagentHostConfig = InitializedAgent & {
 export interface ResolveSubagentGraphsParams extends DiscoverConnectedAgentsParams {
   /** Top-level primary/handoff configs whose saved graph spawn targets should be resolved. */
   rootConfigs: GraphSubagentHostConfig[];
+  /** Missing and denied handoff candidates remain excluded for the request. */
+  skippedAgentIds?: ReadonlySet<string>;
 }
 
-async function initializeReferencedAgent(
+async function readViewableAgent(
   agentId: string,
   params: DiscoverConnectedAgentsParams,
   deps: DiscoverConnectedAgentsDeps,
-): Promise<{ agent: Agent; config: InitializedAgent } | null> {
+): Promise<Agent | null> {
+  params.signal?.throwIfAborted();
   const isSpec = isModelSpecAgentId(agentId);
   // Model specs have no REMOTE_AGENT ACL. Remote execution must not inherit app visibility.
   if (isSpec && params.resourceType && params.resourceType !== ResourceType.AGENT) {
+    logger.warn(`[initializeReferencedAgent] No remote VIEW grant for model spec ${agentId}`);
     deps.onAgentSkipped?.(agentId);
     return null;
   }
@@ -254,6 +305,28 @@ async function initializeReferencedAgent(
     return null;
   }
 
+  return agent;
+}
+
+async function initializeReferencedAgent(
+  agentId: string,
+  params: DiscoverConnectedAgentsParams,
+  deps: DiscoverConnectedAgentsDeps,
+): Promise<{ agent: Agent; config: InitializedAgent } | null> {
+  const agent = await readViewableAgent(agentId, params, deps);
+  if (!agent) return null;
+  const config = await initializeLoadedAgent(agent, params, deps);
+  deps.onAgentInitialized?.(agentId, agent, config);
+  return { agent, config };
+}
+
+async function initializeLoadedAgent(
+  agent: Agent,
+  params: DiscoverConnectedAgentsParams,
+  deps: DiscoverConnectedAgentsDeps,
+): Promise<InitializedAgent> {
+  const agentId = agent.id;
+  const isSpec = isModelSpecAgentId(agentId);
   const validateAgentModel = deps.validateAgentModel ?? defaultValidateAgentModel;
   const validation = await detachOnAbort(
     validateAgentModel({
@@ -324,123 +397,451 @@ async function initializeReferencedAgent(
     ),
     params.signal,
   );
-  deps.onAgentInitialized?.(agentId, agent, config);
-  return { agent, config };
+  return config;
 }
 
-/** Resolves saved graph spawn targets without promoting graph-only members to top-level nodes. */
+/** Whether an initialized config has saved children that require discovery before the run. */
+export function hasSubagentTargets(config: InitializedAgent['subagents']): boolean {
+  return config?.enabled === true && Boolean(config.agent_ids?.length || config.graphs?.length);
+}
+
+/** Use the admitted conversation and this principal's machines for all placements in a run. */
+export function createRemoteSubagentCodeRouting(
+  params: DiscoverConnectedAgentsParams,
+  getAppConfig: CodeCapabilityConfigLoader,
+): SubagentCodeRouting<unknown> {
+  const config = params.req.config?.endpoints?.agents;
+  return createSubagentCodeRouting({
+    codeEnvironmentMode: params.requestBody?.codeEnvironmentMode,
+    allowEnvironmentSelection: config?.statefulCodeSessions?.allowEnvironmentSelection,
+    persistedSelections: params.req.resolvedConversation?.codeWorkspaces,
+    requestedSelections: params.requestBody?.codeWorkspaces,
+    environments: config?.statefulCodeSessions?.environments,
+    userId: params.req.user?.id,
+    conversationId: params.conversationId,
+    getAppConfig,
+    getInheritedEnvironments: () => params.req.codeWorkspaceInheritance,
+    sharedRunFiles: isRunFileSharingRequested({
+      policy: config?.fileSharing,
+      capabilities: config?.capabilities ?? [],
+      agent: params.primaryConfig,
+    }),
+  });
+}
+
+/** Resolve isolated children and graph teams separately from top-level handoff nodes. */
 export async function resolveSubagentGraphs(
   params: ResolveSubagentGraphsParams,
   deps: DiscoverConnectedAgentsDeps,
 ): Promise<Record<string, Record<string, string>> | undefined> {
   const configById = new Map(params.rootConfigs.map((config) => [config.id, config]));
-  const attemptedGraphMemberIds = new Set<string>();
-  const failedMemberIds = new Set<string>();
-  const loadGraphMember = createConcurrencyLimiter(SUBAGENT_GRAPH_LOAD_CONCURRENCY);
+  const attempted = new Set<string>();
+  const reserved = new Set<string>();
+  function reserve(ids: string[]): boolean {
+    const fresh = ids.filter((id) => !reserved.has(id) && !configById.has(id));
+    if (reserved.size + fresh.length > MAX_SUBAGENT_GRAPH_NODES) return false;
+    fresh.forEach((id) => reserved.add(id));
+    return true;
+  }
+  const load = createConcurrencyLimiter(SUBAGENT_GRAPH_LOAD_CONCURRENCY);
   let userMCPAuthMap: Record<string, Record<string, string>> | undefined;
-  for (const config of params.rootConfigs) {
+  const mergeAuth = (config: InitializedAgent) => {
     if (config.userMCPAuthMap) {
-      userMCPAuthMap = { ...userMCPAuthMap, ...config.userMCPAuthMap };
+      userMCPAuthMap = Object.assign(userMCPAuthMap ?? {}, config.userMCPAuthMap);
     }
+  };
+  params.rootConfigs.forEach(mergeAuth);
+
+  /** Batches fold in declaration order so tool contexts and merged MCP auth stay deterministic. */
+  async function loadMembers(ids: string[]): Promise<GraphSubagentHostConfig[] | null> {
+    const fresh = ids.filter(
+      (id) => !configById.has(id) && !attempted.has(id) && !params.skippedAgentIds?.has(id),
+    );
+    if (!reserve(fresh)) return null;
+    fresh.forEach((id) => attempted.add(id));
+    const outcomes = await Promise.all(
+      fresh.map((id) =>
+        load(async () => {
+          try {
+            if (snapshots.has(id)) {
+              const agent = await snapshot(id);
+              return agent && { agent, config: await initializeLoadedAgent(agent, params, deps) };
+            }
+            return await initializeReferencedAgent(id, params, {
+              ...deps,
+              onAgentInitialized: undefined,
+            });
+          } catch (error) {
+            if (isFatalAgentInitializationError(error, { signal: params.signal })) throw error;
+            logger.error('[resolveSubagentGraphs] Failed to initialize member', {
+              agentId: id,
+              ...getSafeErrorMetadata(error),
+            });
+            deps.onAgentSkipped?.(id);
+            return null;
+          }
+        }),
+      ),
+    );
+    for (const result of outcomes) {
+      if (!result) continue;
+      const { agent, config } = result;
+      configById.set(config.id, config);
+      mergeAuth(config);
+      deps.onAgentInitialized?.(config.id, agent, config);
+    }
+    return ids.map((id) => configById.get(id)).filter((config) => config != null);
   }
 
-  for (const rootConfig of params.rootConfigs) {
-    const resolvedGraphs: NonNullable<GraphSubagentHostConfig['subagentGraphConfigs']> = [];
-    for (const definition of resolveSubagents(
-      rootConfig.subagents,
-      params.req.config?.endpoints?.agents?.capabilities,
-    )?.graphs ?? []) {
-      const memberIds = [...new Set(definition.agent_ids)];
-      const newMemberIds = memberIds.filter(
-        (memberId) => !configById.has(memberId) && !attemptedGraphMemberIds.has(memberId),
-      );
-      if (attemptedGraphMemberIds.size + newMemberIds.length > MAX_SUBAGENT_GRAPH_NODES) {
-        logger.warn('[resolveSubagentGraphs] Subagent graph node limit exceeded', {
-          parentAgentId: rootConfig.id,
-          graphType: definition.type,
-          loadedSubagentCount: attemptedGraphMemberIds.size,
-          stagedSubagentCount: newMemberIds.length,
-          maxSubagentGraphNodes: MAX_SUBAGENT_GRAPH_NODES,
-        });
-        continue;
-      }
-      for (const memberId of newMemberIds) {
-        attemptedGraphMemberIds.add(memberId);
-      }
-
-      const resolvedMembers = await Promise.all(
-        memberIds.map((memberId) => {
-          const existing = configById.get(memberId);
-          if (existing) {
-            return Promise.resolve({ config: existing });
-          }
-          if (failedMemberIds.has(memberId)) {
-            return Promise.resolve(null);
-          }
-          return loadGraphMember(async () => {
-            try {
-              const resolved = await initializeReferencedAgent(memberId, params, {
-                ...deps,
-                onAgentInitialized: undefined,
-              });
-              if (!resolved) {
-                failedMemberIds.add(memberId);
-              }
-              return resolved;
-            } catch (error) {
-              if (isFatalAgentInitializationError(error, { signal: params.signal })) {
-                throw error;
-              }
-              failedMemberIds.add(memberId);
-              logger.error(
-                `[resolveSubagentGraphs] Error processing graph member ${memberId}:`,
-                error,
-              );
-              deps.onAgentSkipped?.(memberId);
-              return null;
-            }
+  const capabilities = params.req.config?.endpoints?.agents?.capabilities;
+  const directDeps = { ...deps, getAgent: deps.getVersionedAgent ?? deps.getAgent };
+  const snapshots = new Map<string, Promise<Agent | null>>();
+  function snapshot(id: string) {
+    if (params.skippedAgentIds?.has(id)) return Promise.resolve(null);
+    let read = snapshots.get(id);
+    if (!read) {
+      read = load(async () => {
+        try {
+          return await readViewableAgent(id, params, directDeps);
+        } catch (error) {
+          if (
+            params.signal?.aborted ||
+            isFatalAgentInitializationError(error, { signal: params.signal }) ||
+            isContentFilterError(error)
+          )
+            throw error;
+          logger.error('[resolveSubagentGraphs] Failed to read child metadata', {
+            agentId: id,
+            ...getSafeErrorMetadata(error),
           });
-        }),
+          deps.onAgentSkipped?.(id);
+          return null;
+        }
+      });
+      snapshots.set(id, read);
+    }
+    return read;
+  }
+  const nativeRouting = new Map<string, ResponsesApiRouting>();
+  async function project(agent: Agent) {
+    const codeParams = withRequestCodeInputs({
+      req: params.req,
+      agent,
+      requestBody: params.requestBody,
+      codeExecutionAvailable: params.codeEnvAvailable === true,
+      statefulSessionsAvailable: params.statefulSessionsAvailable === true,
+      allowedStatefulCodeEnvironments: params.allowedStatefulCodeEnvironments,
+      conversationId: params.conversationId,
+    });
+    const flags = resolveAgentCodeFlags(codeParams);
+    const codeFlags = {
+      statefulCodeSessions: flags.statefulSessions,
+      statefulCodeEnvironment: flags.statefulCodeEnvironment,
+    };
+    const [availability, choices] = await Promise.all([
+      resolveSubagentCodeAvailability({
+        agentId: agent.id,
+        codeEnvAvailable: flags.codeEnvAvailable,
+        statefulCodeSessions: flags.statefulSessions,
+        resolveContext: async () =>
+          flags.codeEnvAvailable
+            ? resolveCodeExecutionWorkspaceContext({
+                context: resolveAgentCodeExecution(codeParams).context,
+                requestedSelections: params.requestBody?.codeWorkspaces,
+                persistedSelections: params.req.resolvedConversation?.codeWorkspaces,
+                environments: codeParams.environments,
+                getAppConfig: deps.getAppConfig,
+              })
+            : undefined,
+      }),
+      deps.codeRouting?.describe(agent, codeFlags, params.signal),
+    ]);
+    const history = await detachOnAbort(
+      deps.getLazyHistory?.({
+        agent,
+        codeExecutionAvailable: flags.codeEnvAvailable,
+        memoryAvailable: params.memoryAvailable === true,
+      }) ?? Promise.resolve(undefined),
+      params.signal,
+    );
+    // A removed custom endpoint can still be listed. Its model validation runs on selection.
+    const appConfig = params.req.config as AppConfig | undefined;
+    let provider = agent.provider;
+    let includeReasoningHistory;
+    try {
+      const configured = getProviderConfig({ provider, appConfig });
+      provider = configured.overrideProvider;
+      includeReasoningHistory =
+        configured.customEndpointConfig?.customParams?.includeReasoningHistory;
+    } catch {
+      includeReasoningHistory = undefined;
+    }
+    const endpoint = agent.provider;
+    const value = agent.model_parameters?.useResponsesApi;
+    const model = agent.model;
+    if (
+      endpoint === EModelEndpoint.azureOpenAI &&
+      getAzureModelConfig(appConfig, endpoint, model ?? undefined).group?.serverless
+    ) {
+      provider = EModelEndpoint.openAI;
+    }
+    return copyToolApprovalAdmissionMetadata(
+      {
+        ...history,
+        id: agent.id,
+        name: agent.name,
+        description: agent.description,
+        endpoint,
+        provider,
+        model,
+        model_parameters: {
+          model: agent.model_parameters?.model,
+          get useResponsesApi() {
+            if (
+              !appConfig ||
+              (endpoint !== EModelEndpoint.azureOpenAI && endpoint !== EModelEndpoint.openAI)
+            ) {
+              return value;
+            }
+            // Only build the public route table when a reader needs the file dialect.
+            const routing =
+              nativeRouting.get(endpoint) ?? getResponsesApiRouting(appConfig, endpoint);
+            nativeRouting.set(endpoint, routing);
+            return resolveEffectiveUseResponsesApi({ endpoint, model, value, routing });
+          },
+        },
+        includeReasoningHistory,
+        recursion_limit: agent.recursion_limit,
+        subagents: resolveSubagents(agent.subagents, capabilities),
+        memory_scope: agent.memory_scope,
+        memoryToolsRegistered:
+          params.memoryAvailable === true && agent.tools?.includes(Tools.memory),
+        ...availability,
+        ...choices,
+        codeFlags,
+        statefulCodeEnvironment: flags.statefulCodeEnvironment,
+        codeSessionKey: availability.codeExecutionContext?.codeSessionKey,
+        skillAuthoringAvailable:
+          history?.skillAuthoringAvailable ??
+          params.computeSkillAuthoringAvailable?.(agent, params.computeAccessibleSkillIds?.(agent)),
+        configId: getLazySubagentConfigId(agent),
+      },
+      agent,
+      {
+        toolsAvailable: capabilities?.includes(AgentCapabilities.tools),
+        skillPrimes: history?.alwaysApplySkillPrimes,
+        rawMcpServerNames: history?.historicalMcpServerNames,
+      },
+    );
+  }
+  const metadataById = new Map<string, ReturnType<typeof project>>();
+  function getMetadata(agent: Agent) {
+    let metadata = metadataById.get(agent.id);
+    if (!metadata) {
+      metadata = project(agent);
+      metadataById.set(agent.id, metadata);
+    }
+    return metadata;
+  }
+  let expanded = 0;
+  function countDescriptor() {
+    if (++expanded > MAX_SUBAGENT_RUN_CONFIGS) {
+      throw new Error(
+        `Subagent run configuration exceeds the maximum of ${MAX_SUBAGENT_RUN_CONFIGS} expanded entries.`,
       );
-      for (let index = 0; index < memberIds.length; index++) {
-        const resolvedMember = resolvedMembers[index];
-        if (!resolvedMember) {
-          continue;
-        }
-        const memberId = memberIds[index];
-        configById.set(memberId, resolvedMember.config);
-        if (resolvedMember.config.userMCPAuthMap) {
-          userMCPAuthMap = {
-            ...userMCPAuthMap,
-            ...resolvedMember.config.userMCPAuthMap,
-          };
-        }
-        if ('agent' in resolvedMember) {
-          deps.onAgentInitialized?.(memberId, resolvedMember.agent, resolvedMember.config);
-        }
+    }
+  }
+  async function initializePinned(
+    member: {
+      id: string;
+      configId: string;
+      codeFlags: SubagentCodeFlags;
+      codeWorkspaceUnavailable?: CodeWorkspaceSelectionErrorReason;
+    },
+    selected: DiscoverConnectedAgentsParams,
+    context: SubagentCodeCallContext,
+  ) {
+    const agent = await readViewableAgent(member.id, selected, directDeps);
+    if (!agent || getLazySubagentConfigId(agent) !== member.configId) {
+      throw new Error(`Subagent ${member.id} is no longer available for this run.`);
+    }
+    const placement = await deps.codeRouting?.place({
+      agent,
+      flags: member.codeFlags,
+      context,
+      unavailableReason: member.codeWorkspaceUnavailable,
+    });
+    selected.signal?.throwIfAborted();
+    const placed = placement?.agent ?? agent;
+    const initialize = async () => {
+      const config = await initializeLoadedAgent(placed, selected, deps);
+      await detachOnAbort(
+        deps.prepareSelectedAgent?.(config) ?? Promise.resolve(),
+        selected.signal,
+      );
+      selected.signal?.throwIfAborted();
+      if (placement) deps.onAgentInitialized?.(placed.id, placed, config, { context, placement });
+      return { agent: placed, config: config as GraphSubagentHostConfig };
+    };
+    return placement && deps.codeRouting
+      ? deps.codeRouting.settle(placement, initialize())
+      : initialize();
+  }
+
+  async function descriptors(host: Pick<Agent, 'id' | 'subagents'>, ancestors: Set<string>) {
+    const tree = {
+      lazySubagentConfigs: [] as LazySubagentAgent[],
+      subagentAgentConfigs: [] as GraphSubagentHostConfig[],
+    };
+    const subagents = resolveSubagents(host.subagents, capabilities);
+    if (!subagents?.enabled) return tree;
+    if (subagents.allowSelf !== false) countDescriptor();
+    const path = new Set([...ancestors, host.id]);
+    const ids = [...new Set(subagents.agent_ids ?? [])].filter(
+      (id) => id && !path.has(id) && !params.skippedAgentIds?.has(id),
+    );
+    if (!ids.length) return tree;
+    if (ancestors.size >= MAX_SUBAGENT_DEPTH) {
+      throw new Error(`Subagent graph exceeds the maximum depth of ${MAX_SUBAGENT_DEPTH}.`);
+    }
+    if (!reserve(ids)) {
+      throw new Error(
+        `Subagent graph exceeds the maximum of ${MAX_SUBAGENT_GRAPH_NODES} unique agents.`,
+      );
+    }
+    // Each handoff config is already authorized and initialized in this request.
+    const candidates = await Promise.all(
+      ids.map(async (id) => {
+        const existing = configById.get(id);
+        return existing ? { existing } : { agent: await snapshot(id) };
+      }),
+    );
+    for (const { agent, existing } of candidates) {
+      if (existing) {
+        countDescriptor();
+        await descriptors(existing, path);
+        tree.subagentAgentConfigs.push(existing);
+        continue;
       }
-      if (resolvedMembers.some((member) => member == null)) {
+      if (!agent) continue;
+      countDescriptor();
+      const metadata = await getMetadata(agent);
+      deps.checkDescriptorContent?.({ name: metadata.name, description: metadata.description });
+      const nested = await descriptors(agent, path);
+      const teams: Array<{
+        definition: AgentSubagentGraph;
+        members: Awaited<ReturnType<typeof project>>[];
+      }> = [];
+      for (const definition of metadata.subagents?.graphs ?? []) {
+        const memberIds = [...new Set(definition.agent_ids)];
+        if (!reserve(memberIds)) continue;
+        const members = await Promise.all(memberIds.map(snapshot));
+        if (members.some((m) => m == null)) continue;
+        teams.push({
+          definition,
+          members: await Promise.all(members.filter((m) => m != null).map(getMetadata)),
+        });
+      }
+      tree.lazySubagentConfigs.push(
+        copyToolApprovalAdmissionMetadata(
+          {
+            ...metadata,
+            ...nested,
+            subagentGraphMemberMetadata: teams.flatMap((team) => team.members),
+            settle: deps.codeRouting
+              ? (context, resolveInputs) =>
+                  deps.codeRouting!.settleExecution(context, resolveInputs)
+              : undefined,
+            ...guardRoutableSubagent({
+              description: metadata.description ?? undefined,
+              codeWorkspaceUnavailable: metadata.codeWorkspaceUnavailable,
+              subagentHostArgs: metadata.subagentHostArgs,
+              resolve: async (sdkContext: SubagentResolveContext) => {
+                const signal = params.signal
+                  ? AbortSignal.any([sdkContext.signal, params.signal])
+                  : sdkContext.signal;
+                const context = { ...sdkContext, signal };
+                signal.throwIfAborted();
+                const selected = {
+                  ...params,
+                  signal,
+                  loadTools: deps.loadToolsForSignal?.(signal) ?? params.loadTools,
+                };
+                const child = await initializePinned(metadata, selected, context);
+                const config = Object.assign(child.config, nested);
+                config.subagentGraphConfigs = [];
+                const loaded = new Map([[config.id, child]]);
+                for (const { definition, members } of teams) {
+                  const memberConfigs = [];
+                  for (const member of members) {
+                    let entry = loaded.get(member.id);
+                    if (!entry) {
+                      entry = await initializePinned(member, selected, {
+                        signal,
+                        parentRunId: context.executionId,
+                        executionId: `${context.executionId}:graph:${member.id}`,
+                      });
+                      loaded.set(member.id, entry);
+                    }
+                    memberConfigs.push(entry.config);
+                  }
+                  config.subagentGraphConfigs.push({ definition, memberConfigs });
+                }
+                signal.throwIfAborted();
+                for (const entry of loaded.values()) {
+                  mergeAuth(entry.config);
+                  if (!deps.codeRouting)
+                    deps.onAgentInitialized?.(entry.config.id, entry.agent, entry.config);
+                }
+                return config;
+              },
+            }),
+          } satisfies LazySubagentAgent,
+          metadata,
+        ),
+      );
+    }
+    return tree;
+  }
+  if (deps.codeRouting) {
+    const stateful = params.req.config?.endpoints?.agents?.statefulCodeSessions;
+    params.req.codeWorkspaceInheritance = await resolveSubagentCodeWorkspaceInheritance({
+      selections: resolveCodeExecutionWorkspaceSelections({
+        conversation: params.req.resolvedConversation,
+        request: params.requestBody,
+      }),
+      roots: params.rootConfigs,
+      capabilities,
+      loadSubagent: snapshot,
+      environments: stateful?.environments,
+      allowEnvironmentSelection: stateful?.allowEnvironmentSelection,
+      codeExecutionAvailable:
+        params.codeEnvAvailable === true && params.statefulSessionsAvailable === true,
+    });
+    params.signal?.throwIfAborted();
+  }
+  for (const config of params.rootConfigs) {
+    const tree = await descriptors(config, new Set());
+    if (tree.lazySubagentConfigs.length) userMCPAuthMap ??= {};
+    Object.assign(config, tree);
+  }
+  for (const config of params.rootConfigs) {
+    const resolvedGraphs: NonNullable<GraphSubagentHostConfig['subagentGraphConfigs']> = [];
+    for (const definition of resolveSubagents(config.subagents, capabilities)?.graphs ?? []) {
+      const ids = [...new Set(definition.agent_ids)];
+      const memberConfigs = await loadMembers(ids);
+      if (memberConfigs?.length !== ids.length) {
         logger.warn('[resolveSubagentGraphs] Skipping incomplete graph subagent', {
-          parentAgentId: rootConfig.id,
+          parentAgentId: config.id,
           graphType: definition.type,
-          expectedMemberCount: memberIds.length,
-          resolvedMemberCount: resolvedMembers.filter(Boolean).length,
+          expectedMemberCount: ids.length,
+          resolvedMemberCount: memberConfigs?.length ?? 0,
         });
         continue;
       }
-      const memberConfigs: InitializedAgent[] = [];
-      for (let index = 0; index < memberIds.length; index++) {
-        const resolvedMember = resolvedMembers[index] as {
-          config: InitializedAgent;
-        };
-        memberConfigs.push(resolvedMember.config);
-      }
-      resolvedGraphs.push({
-        definition,
-        memberConfigs,
-      });
+      resolvedGraphs.push({ definition, memberConfigs });
     }
-    rootConfig.subagentGraphConfigs = resolvedGraphs;
+    config.subagentGraphConfigs = resolvedGraphs;
   }
   return userMCPAuthMap;
 }

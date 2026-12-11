@@ -22,7 +22,21 @@ export interface OpenAIImageContentPart {
   };
 }
 
-export type OpenAIContentPart = OpenAITextContentPart | OpenAIImageContentPart;
+export interface OpenAIRefusalContentPart {
+  type: 'refusal';
+  refusal: string;
+}
+
+export interface OpenAIFileContentPart {
+  type: 'file';
+  file: { file_id?: string; file_data?: string; filename?: string };
+}
+
+export type OpenAIContentPart =
+  | OpenAITextContentPart
+  | OpenAIImageContentPart
+  | OpenAIRefusalContentPart
+  | OpenAIFileContentPart;
 
 /**
  * Tool call in OpenAI format
@@ -40,10 +54,18 @@ export interface ToolCall {
  * OpenAI chat message format
  */
 export interface ChatMessage {
-  role: 'system' | 'user' | 'assistant' | 'tool';
+  role: 'system' | 'developer' | 'user' | 'assistant' | 'tool';
   content: string | OpenAIContentPart[] | null;
   name?: string;
   tool_calls?: ToolCall[];
+  tool_call_id?: string;
+}
+
+export interface ConvertedChatMessage {
+  role: Exclude<ChatMessage['role'], 'developer'>;
+  content: string | unknown[];
+  name?: string;
+  tool_calls?: unknown[];
   tool_call_id?: string;
 }
 
@@ -51,6 +73,8 @@ export interface ChatMessage {
  * OpenAI chat completion request
  */
 export interface ChatCompletionRequest {
+  /** Persist this completed turn in the authenticated owner’s history. */
+  store?: boolean;
   /** LibreChat extension: observe completed server tools without requesting client execution. */
   include?: 'server_tool_results'[];
   /** Agent ID to invoke (maps to model in OpenAI spec) */

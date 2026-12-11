@@ -13,6 +13,7 @@ import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm
 import { createSSRFSafeAgents, createSSRFSafeUndiciConnect } from '~/auth';
 import { getDirectDispatcher, getProxyDispatcher } from '~/utils/proxy';
 import { mergeHeaders, setLiteralHeader } from '~/utils/headers';
+import { rememberOpenAITransport } from './transportIdentity';
 import { constructAzureResponsesURL } from '~/utils/azure';
 import { transformToOpenAIConfig } from './transform';
 import { createFetch } from '~/utils/generators';
@@ -357,6 +358,14 @@ export function getOpenAIConfig(
       }) as unknown as Fetch;
     }
   }
+
+  rememberOpenAITransport(configOptions, {
+    baseURL: configOptions.baseURL,
+    proxy,
+    shouldProtectUserBaseURL,
+    directEndpoint,
+    allowedAddresses: options.allowedAddresses,
+  });
 
   const result: t.OpenAIConfigResult = {
     llmConfig,

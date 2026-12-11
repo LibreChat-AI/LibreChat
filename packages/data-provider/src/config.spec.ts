@@ -4096,6 +4096,7 @@ describe('DEPLOYMENT_ONLY_CONFIG_PATHS', () => {
       'endpoints.agents.eventDriven': 'startup',
       'interface.colorModeFromUrl': 'startup',
       'fileConfig.skills.deletionCleanupConcurrency': 'operator',
+      'fileConfig.remoteDocumentOrigins': 'operator',
       'endpoints.agents.managementApi': 'operator',
     });
   });

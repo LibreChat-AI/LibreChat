@@ -55,3 +55,5 @@ export {
 } from './service';
 
 export { createServerToolResults } from './results';
+
+export { createStoredChatReader, saveStoredChatCompletion, ChatStorageError } from './stored';

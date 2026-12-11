@@ -408,6 +408,14 @@ describe('file content inspection policy', () => {
       field: 'content',
     },
     {
+      name: 'remote document URL',
+      input: {
+        type: 'input_file',
+        file_url: 'https://documents.example/report.pdf?signature=private',
+      },
+      field: 'content',
+    },
+    {
       name: 'inline file data',
       input: { type: 'input_file', file_data: 'private-file-data' },
       field: 'content',

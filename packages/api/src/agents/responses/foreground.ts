@@ -22,6 +22,7 @@ import type { PersistedReply, ReplyAnnouncement } from '~/conversations/announce
 import type { getLangfuseTraceMessageFields } from '~/langfuse/destinations';
 import type { ConversationCodeEnvironmentDecision } from '~/code/decision';
 import type { AgentExecutionEnrollment } from '../remote/lifecycle';
+import type { ResponseReasoningReceipt } from './reasoning';
 import type { McpIdentityAgent } from '../mcpIdentity';
 import type { InternalMessage } from './service';
 import {
@@ -35,8 +36,10 @@ import { resolveResponseMcpServerNames, resolveInputMcpServerNames } from '../mc
 import { resolvePersistableCodeEnvironmentDecision } from '~/code/decision';
 import { getConversationWriteContext } from '~/conversations/save';
 import { isTemporaryTurn } from '~/conversations/retention';
+import { getPrivateResponseReasoning } from './reasoning';
 import { sendResponsesErrorResponse } from './service';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { describeTextParts } from './annotations';
 import { storedClientToolCalls } from './stored';
 
 const inputSenders: Record<InternalMessage['role'], string> = {
@@ -64,6 +67,8 @@ export function withResponsePersistenceErrors(handler: RequestHandler): RequestH
 export interface ResponseHistoryMessage extends StoredResponseMessage {
   content?: unknown;
   metadata?: Record<string, unknown>;
+  responseFileReplay?: string;
+  expiredAt?: Date | null;
   isUserSubmitted?: boolean;
   userSubmittedPaths?: string[];
   userSubmittedMessageFieldPaths?: { path: string; field: string }[];
@@ -78,7 +83,7 @@ export type ForegroundHistoryMessage = InternalMessage &
     | 'isUserSubmitted'
     | 'userSubmittedPaths'
     | 'userSubmittedMessageFieldPaths'
-  > & { pendingClientCalls?: FunctionCallItem[] };
+  > & { pendingClientCalls?: FunctionCallItem[]; responseReasoning?: ResponseReasoningReceipt[] };
 
 const responseOrigin = z.object({ responseId: z.string(), callIds: z.array(z.string()).min(1) });
 
@@ -167,13 +172,24 @@ function historyRole(message: ResponseHistoryMessage): InternalMessage['role'] {
 }
 
 /** A lookup outage is not an empty conversation; model history must fail closed. */
+const reasoningLayout = z.object({ outputLayout: z.array(z.unknown()) });
+const reasoningEntry = z.object({
+  type: z.literal('reasoning'),
+  id: z.string(),
+  encryptedContent: z.string().startsWith('lc_reason_1.').max(1024000),
+});
+
 export async function loadForegroundResponseHistory(
   input: { conversationId: string; userId: string; previousResponseId?: string },
   deps: {
-    getMessages: (query: {
-      conversationId: string;
-      user: string;
-    }) => Promise<ResponseHistoryMessage[] | null>;
+    getMessages: (
+      query: {
+        conversationId: string;
+        user: string;
+        messageId?: { $in: string[] };
+      },
+      select?: string,
+    ) => Promise<ResponseHistoryMessage[] | null>;
   },
 ): Promise<ForegroundHistoryMessage[]> {
   try {
@@ -183,6 +199,24 @@ export async function loadForegroundResponseHistory(
     );
     if (input.previousResponseId?.startsWith('resp_') && messages.length === 0)
       throw new ResponsePersistenceError();
+    // Fetch private bytes only for the selected ancestry. Most conversations need no extra query.
+    const replayIds = messages
+      .filter((m) => m.isUserSubmitted && m.metadata?.responseHasFileReplay === true)
+      .map((m) => m.messageId);
+    const envelopes = new Map<string, string>();
+    if (replayIds.length) {
+      const rows = await deps.getMessages(
+        { conversationId: input.conversationId, user: input.userId, messageId: { $in: replayIds } },
+        'messageId expiredAt +responseFileReplay',
+      );
+      for (const row of rows ?? [])
+        if (
+          row.responseFileReplay &&
+          (row.expiredAt == null || row.expiredAt.getTime() > Date.now())
+        )
+          envelopes.set(row.messageId, row.responseFileReplay);
+      if (replayIds.some((id) => !envelopes.has(id))) throw new ResponsePersistenceError();
+    }
     const sources = new Map<string, FunctionCallItem[]>();
     return messages.map((message) => {
       const content = internalHistoryContent(message);
@@ -207,8 +241,24 @@ export async function loadForegroundResponseHistory(
         matchesClientCalls(content, source)
           ? origin.data
           : undefined;
+      const layout =
+        !message.isUserSubmitted && !message.isCreatedByUser
+          ? reasoningLayout.safeParse(message.metadata?.responseReceipt)
+          : undefined;
+      const responseReasoning = layout?.success
+        ? layout.data.outputLayout.flatMap((item) => {
+            const parsed = reasoningEntry.safeParse(item);
+            return parsed.success
+              ? [{ id: parsed.data.id, encrypted_content: parsed.data.encryptedContent }]
+              : [];
+          })
+        : [];
       return {
+        ...(responseReasoning.length && { responseReasoning }),
         role: historyRole(message),
+        ...(envelopes.has(message.messageId) && {
+          responseFileReplay: envelopes.get(message.messageId),
+        }),
         content,
         ...(calls?.length && { pendingClientCalls: calls }),
         ...(verified && { clientToolOrigin: verified }),
@@ -251,23 +301,37 @@ export function projectStoredResponseMessage(
     parentMessageId,
     metadata: {
       responseReceipt: {
-        outputLayout: response.output.flatMap((item): StoredResponseOutputLayout[] => {
-          if (item.type === 'reasoning') return [];
-          return [
-            {
-              id: item.id,
-              type: item.type,
-              ...(item.type === 'message'
-                ? { textParts: item.content.filter((part) => part.type === 'output_text').length }
-                : {
-                    callId: item.call_id,
-                    ...(item.type === 'function_call' && pending.has(item.call_id)
-                      ? { pendingClientTool: true }
-                      : {}),
-                  }),
-            },
-          ];
-        }),
+        outputLayout: response.output
+          .flatMap((item): StoredResponseOutputLayout[] => {
+            if (item.type === 'reasoning')
+              return item.encrypted_content?.startsWith('lc_reason_1.')
+                ? [{ type: 'reasoning', id: item.id, encryptedContent: item.encrypted_content }]
+                : [];
+            return [
+              {
+                id: item.id,
+                type: item.type,
+                ...(item.type === 'message'
+                  ? describeTextParts(item.content)
+                  : {
+                      callId: item.call_id,
+                      ...(item.type === 'function_call' && pending.has(item.call_id)
+                        ? { pendingClientTool: true }
+                        : {}),
+                    }),
+              },
+            ];
+          })
+          .concat(
+            getPrivateResponseReasoning(response).map(
+              (receipt): StoredResponseOutputLayout => ({
+                type: 'reasoning',
+                id: receipt.id,
+                encryptedContent: receipt.encrypted_content,
+                privateReasoning: true,
+              }),
+            ),
+          ),
         ...(response.accounting && { accounting: response.accounting }),
         status: response.status,
         error: response.error,
@@ -300,6 +364,7 @@ export async function saveForegroundResponseInputs<WriteContext>(
         isUserSubmitted: true;
         metadata: {
           responseInputRole: InternalMessage['role'];
+          responseHasFileReplay?: true;
           responseClientToolOrigin?: InternalMessage['clientToolOrigin'];
         };
         text: string;
@@ -308,7 +373,7 @@ export async function saveForegroundResponseInputs<WriteContext>(
         endpoint: string;
         model: string;
       },
-      options: { context: string },
+      options: { context: string; responseFileReplay?: string },
     ) => Promise<unknown>;
   },
 ): Promise<void> {
@@ -326,6 +391,7 @@ export async function saveForegroundResponseInputs<WriteContext>(
           isUserSubmitted: true,
           metadata: {
             responseInputRole: message.role,
+            ...(message.responseFileReplay && { responseHasFileReplay: true as const }),
             ...(message.clientToolOrigin && { responseClientToolOrigin: message.clientToolOrigin }),
           },
           text:
@@ -342,7 +408,10 @@ export async function saveForegroundResponseInputs<WriteContext>(
           endpoint: EModelEndpoint.agents,
           model: input.agentId,
         },
-        { context: 'Responses API - save response input' },
+        {
+          context: 'Responses API - save response input',
+          ...(message.responseFileReplay && { responseFileReplay: message.responseFileReplay }),
+        },
       ),
       { messageId: message.messageId, conversationId: input.conversationId },
     );
@@ -610,12 +679,13 @@ export interface ResponseStageInput {
 
 /** Only missing, immutable projection facts; private output stays in the terminal receipt. */
 export interface ResponseTurnIntent {
-  version: 1 | 2;
+  version: 1 | 2 | 3;
   inputs: {
     index: number;
     messageId: string;
     parentMessageId: string;
     clientToolOrigin?: InternalMessage['clientToolOrigin'];
+    responseFileReplay?: string;
     mcpServerNames?: Record<string, string>;
   }[];
   parentMessageId: string;
@@ -706,11 +776,12 @@ export function createResponsePersistence(
       }
       const outputServerNames = resolveOutputServerNames(result);
       const intent: ResponseTurnIntent = {
-        version: 2,
+        version: messages.some((m) => m.responseFileReplay) ? 3 : 2,
         inputs: messages.map((message, index) => {
           const inputServerNames = inputServerNamesByIndex?.[index];
           return {
             index,
+            ...(message.responseFileReplay && { responseFileReplay: message.responseFileReplay }),
             messageId: message.messageId,
             parentMessageId: message.parentMessageId,
             ...(message.clientToolOrigin && { clientToolOrigin: message.clientToolOrigin }),

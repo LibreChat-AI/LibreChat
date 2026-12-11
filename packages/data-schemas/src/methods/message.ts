@@ -822,6 +822,9 @@ export interface PrivateTextRead {
 }
 
 interface MessageSaveMetadata {
+  chatCompletionReceipt?: Record<string, unknown>;
+  chatPublicationRow?: string;
+  responseFileReplay?: string;
   artifactEdit?: { index: number; revision: number; version: number | null };
   context?: string;
   privateText?: PrivateTextWrite;
@@ -1441,6 +1444,14 @@ export function createMessageMethods(
       if (reserved == null || (reservation && reservation.id.toHexString() !== reserved.id))
         return null;
     }
+    if (metadata?.chatPublicationRow) {
+      if (!metadata.insertOnly || reservation || reserved) return null;
+      reservation = {
+        id: new mongoose.Types.ObjectId(metadata.chatPublicationRow),
+        token: '',
+        fresh: true,
+      };
+    }
     const target = reserved?.id;
     try {
       const Message = mongoose.models.Message as Model<IMessage>;
@@ -1456,6 +1467,18 @@ export function createMessageMethods(
       delete update.playgroundTurn;
       delete update.playgroundOrigin;
       delete update.snapshotOwner;
+      delete update.chatCompletionReceipt;
+      if (
+        metadata?.chatCompletionReceipt &&
+        params.isCreatedByUser === false &&
+        params.isUserSubmitted === false
+      )
+        update.chatCompletionReceipt = metadata.chatCompletionReceipt;
+      // Only the Responses storage owner may attach a sealed replay envelope.
+      delete update.responseFileReplay;
+      if (params.isUserSubmitted && metadata?.responseFileReplay) {
+        update.responseFileReplay = metadata.responseFileReplay;
+      }
       delete update.privateText;
       delete update.privacyRevision;
       delete update.privateTextTokens;
@@ -1590,6 +1613,12 @@ export function createMessageMethods(
             'checkpointReservation.token': reservation.token,
             'checkpointReservation.until': { $gt: new Date() },
           }),
+        };
+      } else if (metadata?.chatPublicationRow && reservation) {
+        identity = {
+          _id: reservation.id,
+          messageId: metadata.chatPublicationRow,
+          user: { $exists: false },
         };
       } else if (reservation) {
         identity = {
@@ -1880,6 +1909,8 @@ export function createMessageMethods(
         const normalizedMessage = sanitizeMessageUpdate(message);
         delete normalizedMessage.playgroundOrigin;
         delete normalizedMessage.snapshotOwner;
+        delete normalizedMessage.chatCompletionReceipt;
+        delete normalizedMessage.responseFileReplay;
         delete normalizedMessage.privateText;
         delete normalizedMessage.privacyRevision;
         delete normalizedMessage.privateTextTokens;
