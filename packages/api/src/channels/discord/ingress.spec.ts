@@ -72,6 +72,7 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
   const askPhase = new AsyncLocalStorage<'sender'>();
   let simulatedRttMs = 0;
   let fastDelay = 0;
+  let onFinish: ((stage: 'before' | 'after') => Promise<void>) | undefined;
   let onFast: (() => Promise<void>) | undefined;
   let clockBase = 0;
   let virtualElapsedMs = 0;
@@ -207,7 +208,18 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       serviceToken: () => discord,
       slackToken: () => slack,
       security: createDiscordApplicationLookup(db),
-      inbox: createDiscordInboxStorage.bind(null, db),
+      inbox: (...args) => {
+        const storage = createDiscordInboxStorage(db, ...args);
+        return {
+          ...storage,
+          finishDirect: async (...args) => {
+            await onFinish?.('before');
+            const result = await storage.finishDirect(...args);
+            await onFinish?.('after');
+            return result;
+          },
+        };
+      },
       admission: createDiscordAdmissionLookup(db),
       markFlushed: createDiscordAckMarker(db),
       keys: createDiscordDeploymentKeys(process.env),
@@ -284,6 +296,36 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       expect(prepared?.encryptedPayload).toMatch(/^v4:/);
     }
   });
+
+  it.each(['before', 'after'] as const)(
+    'settles once when persistence stalls %s the direct commit',
+    async (stage) => {
+      let release!: () => void;
+      const stall = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const slow = jest.fn(async (phase) => {
+        if (phase === stage) await stall;
+      });
+      onFinish = slow;
+      try {
+        const interaction = { ...event(2), data: { name: 'status', id: '432', type: 1 } };
+        const response = await submit(envelope(interaction))
+          .set('X-Discord-Direct', '1')
+          .expect(200);
+        expect(slow).toHaveBeenCalledWith(stage);
+        expect(response.body.type).toBe(stage === 'before' ? 5 : 4);
+        const row = await db.connection
+          .collection('discordinboxes')
+          .findOne({ applicationId, eventId: interaction.id });
+        expect(row?.state).toBe(stage === 'before' ? 'queued' : 'completed');
+        if (stage === 'after') expect(row).not.toHaveProperty('encryptedPayload');
+      } finally {
+        release();
+        onFinish = undefined;
+      }
+    },
+  );
 
   it('returns a deferred receipt when direct execution exhausts its budget', async () => {
     let release!: () => void;
