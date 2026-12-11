@@ -485,101 +485,118 @@ describe('subagent code routing', () => {
     delete process.env[TOKEN_ENV];
   });
 
+  async function discoverRemoteWorkspace(codeEnvironmentMode?: 'without_attached') {
+    const probe = serveWorkers({ ...allOnline, 'w-laptop': { online: false, workspaces: [] } });
+    const models = { model: 'gpt-4o', apiKey: 'fixture' };
+    const root = {
+      id: 'root',
+      name: 'root',
+      provider: 'openAI',
+      endpoint: 'openAI',
+      instructions: 'Root',
+      model_parameters: models,
+      tools: [],
+      maxContextTokens: 100000,
+      subagents: { enabled: true, allowSelf: false, agent_ids: [reviewer.id] },
+    } as unknown as GraphSubagentHostConfig;
+    const child = {
+      ...reviewer,
+      code_environment_ids: ['buildbox', 'foreign'],
+      subagents: { enabled: true, allowSelf: false, agent_ids: ['leaf'] },
+      _id: 'record',
+      name: 'reviewer',
+      provider: 'openAI',
+      endpoint: 'openAI',
+      model: 'gpt-4o',
+      model_parameters: models,
+      tools: ['execute_code'],
+      stateful_code_sessions: true,
+      stateful_code_environment: 'conversation',
+    } as unknown as Agent;
+    const leaf = { ...child, id: 'leaf', subagents: undefined };
+    const requested = [...sealed, { environmentId: 'foreign', workspaceId: 'outside-tenant' }];
+    const config = {
+      endpoints: {
+        agents: {
+          capabilities: ['subagents', 'execute_code', 'stateful_code_sessions'],
+          statefulCodeSessions: { allowEnvironmentSelection: true, environments },
+        },
+      },
+    } as AppConfig;
+    const params = {
+      req: {
+        user: { id: 'user-1' },
+        config,
+        resolvedConversation: { codeWorkspaces: requested },
+      } as never,
+      res: {} as never,
+      primaryConfig: root,
+      requestBody: { codeWorkspaces: requested, codeEnvironmentMode } as never,
+      conversationId: 'convo-1',
+      allowedProviders: new Set<string>(),
+      getEndpointModels: async () => ({ openAI: ['gpt-4o'] }),
+      loadTools: jest.fn(),
+      codeEnvAvailable: true,
+      agent: { ...child, id: root.id },
+      skillCreateAllowed: false,
+      skillAccess: {
+        accessibleSkillIds: [],
+        editableSkillIds: [],
+        ephemeralSkillsToggle: false,
+        skillsCapabilityEnabled: false,
+      },
+      getRunContext: () => ({
+        userId: 'user-1',
+        memoryAvailable: false,
+        getFormattedMemories: jest.fn(),
+        mcpManager: {} as never,
+      }),
+    };
+    const getEffectivePermissions = jest.fn(async ({ resourceType }) =>
+      resourceType === ResourceType.REMOTE_AGENT ? PermissionBits.VIEW : 0,
+    );
+    const initialize = jest.fn(
+      async ({ agent }: { agent: Agent }) =>
+        ({
+          ...root,
+          id: agent.id,
+          subagents: agent.subagents,
+          instructions: 'Child',
+          codeExecutionContext: { environmentId: agent.code_environment_id },
+        }) as unknown as InitializedAgent,
+    );
+    const getAgent = async ({ id }: { id?: string }) => (id === 'leaf' ? leaf : child);
+    const discovery = await discoverRemoteRunAgents(params, {
+      getAppConfig,
+      getAgent,
+      getVersionedAgent: getAgent,
+      getEffectivePermissions,
+      db: {} as never,
+      initializeAgent: initialize,
+      loadToolsForSignal: () => params.loadTools,
+      canAuthorSkillFiles: () => false,
+      buildAgentToolContext: ({ agent }) => agent.code_environment_id ?? 'primary',
+    });
+    expect(discovery.getToolContext('missing')).toBe(discovery.getToolContext(root.id));
+    return { root, config, initialize, discovery, getEffectivePermissions, probe };
+  }
+
+  it('disables the remote child workspace before probing workers when the conversation opts out', async () => {
+    const { root, initialize, probe } = await discoverRemoteWorkspace('without_attached');
+    const [child] = root.lazySubagentConfigs!;
+    expect(child.codeEnvAvailable).toBe(false);
+    expect(child.statefulCodeSessions).toBe(false);
+    expect(child.codeExecutionContext).toBeUndefined();
+    expect(child.subagentHostArgs).toBeUndefined();
+    expect(probe).not.toHaveBeenCalled();
+    expect(initialize).not.toHaveBeenCalled();
+  });
+
   it.each(['buildbox', 'spare', 'foreign'])(
     'runs remote lazy selection through the SDK with machine %s',
     async (machineId) => {
-      serveWorkers({ ...allOnline, 'w-laptop': { online: false, workspaces: [] } });
-      const models = { model: 'gpt-4o', apiKey: 'fixture' };
-      const root = {
-        id: 'root',
-        name: 'root',
-        provider: 'openAI',
-        endpoint: 'openAI',
-        instructions: 'Root',
-        model_parameters: models,
-        tools: [],
-        maxContextTokens: 100000,
-        subagents: { enabled: true, allowSelf: false, agent_ids: [reviewer.id] },
-      } as unknown as GraphSubagentHostConfig;
-      const child = {
-        ...reviewer,
-        code_environment_ids: ['buildbox', 'foreign'],
-        subagents: { enabled: true, allowSelf: false, agent_ids: ['leaf'] },
-        _id: 'record',
-        name: 'reviewer',
-        provider: 'openAI',
-        endpoint: 'openAI',
-        model: 'gpt-4o',
-        model_parameters: models,
-        tools: ['execute_code'],
-        stateful_code_sessions: true,
-        stateful_code_environment: 'conversation',
-      } as unknown as Agent;
-      const leaf = { ...child, id: 'leaf', subagents: undefined };
-      const requested = [...sealed, { environmentId: 'foreign', workspaceId: 'outside-tenant' }];
-      const config = {
-        endpoints: {
-          agents: {
-            capabilities: ['subagents', 'execute_code', 'stateful_code_sessions'],
-            statefulCodeSessions: { allowEnvironmentSelection: true, environments },
-          },
-        },
-      } as AppConfig;
-      const params = {
-        req: {
-          user: { id: 'user-1' },
-          config,
-          resolvedConversation: { codeWorkspaces: requested },
-        } as never,
-        res: {} as never,
-        primaryConfig: root,
-        requestBody: { codeWorkspaces: requested } as never,
-        conversationId: 'convo-1',
-        allowedProviders: new Set<string>(),
-        getEndpointModels: async () => ({ openAI: ['gpt-4o'] }),
-        loadTools: jest.fn(),
-        codeEnvAvailable: true,
-        agent: { ...child, id: root.id },
-        skillCreateAllowed: false,
-        skillAccess: {
-          accessibleSkillIds: [],
-          editableSkillIds: [],
-          ephemeralSkillsToggle: false,
-          skillsCapabilityEnabled: false,
-        },
-        getRunContext: () => ({
-          userId: 'user-1',
-          memoryAvailable: false,
-          getFormattedMemories: jest.fn(),
-          mcpManager: {} as never,
-        }),
-      };
-      const getEffectivePermissions = jest.fn(async ({ resourceType }) =>
-        resourceType === ResourceType.REMOTE_AGENT ? PermissionBits.VIEW : 0,
-      );
-      const initialize = jest.fn(
-        async ({ agent }: { agent: Agent }) =>
-          ({
-            ...root,
-            id: agent.id,
-            subagents: agent.subagents,
-            instructions: 'Child',
-            codeExecutionContext: { environmentId: agent.code_environment_id },
-          }) as unknown as InitializedAgent,
-      );
-      const getAgent = async ({ id }: { id?: string }) => (id === 'leaf' ? leaf : child);
-      const discovery = await discoverRemoteRunAgents(params, {
-        getAppConfig,
-        getAgent,
-        getVersionedAgent: getAgent,
-        getEffectivePermissions,
-        db: {} as never,
-        initializeAgent: initialize,
-        loadToolsForSignal: () => params.loadTools,
-        canAuthorSkillFiles: () => false,
-        buildAgentToolContext: ({ agent }) => agent.code_environment_id ?? 'primary',
-      });
-      expect(discovery.getToolContext('missing')).toBe(discovery.getToolContext(root.id));
+      const { root, config, initialize, discovery, getEffectivePermissions } =
+        await discoverRemoteWorkspace();
       const [descriptor] = root.lazySubagentConfigs!;
       expect(descriptor.subagentHostArgs?.machine.enum).toEqual(['buildbox']);
       expect(descriptor.description).toContain('Pass "machine"');
