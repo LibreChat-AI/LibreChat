@@ -266,21 +266,19 @@ export function createDiscordPacer(deps: {
       let update: Partial<DiscordPaceState> = {};
       try {
         signal.throwIfAborted();
-        if (init.signal) {
-          const connecting = new AbortController();
-          const expire = () => connecting.abort(timeout.reason);
-          timeout.addEventListener('abort', expire, { once: true });
-          try {
-            response = await deps.fetch(url, {
-              ...init,
-              signal: AbortSignal.any([init.signal, connecting.signal]),
-            });
-          } finally {
-            // After headers, the REST caller owns its bounded body read.
-            timeout.removeEventListener('abort', expire);
-          }
-        } else {
-          response = await deps.fetch(url, { ...init, signal });
+        const connecting = new AbortController();
+        const expire = () => connecting.abort(timeout.reason);
+        timeout.addEventListener('abort', expire, { once: true });
+        try {
+          response = await deps.fetch(url, {
+            ...init,
+            signal: init.signal
+              ? AbortSignal.any([init.signal, connecting.signal])
+              : connecting.signal,
+          });
+        } finally {
+          // After headers, the REST caller owns its bounded body read.
+          timeout.removeEventListener('abort', expire);
         }
         // Reserve the bounded accounting read before cancellation can expose the original body.
         const rateBody = response.status === 429 ? discordRateBody(response.clone()) : undefined;
@@ -313,7 +311,12 @@ export function createDiscordPacer(deps: {
                   before.healthTarget !== target) &&
                   response.ok)),
           );
-          update = { failures, openings, pausedUntil: now + pauseMs };
+          update = {
+            failures,
+            openings,
+            pausedUntil: now + pauseMs,
+            ...(!applicationId && before?.openings && !opens && { healthPending: true }),
+          };
           const persist = report || status === 401 || Boolean(before?.failures || before?.openings);
           const accepted =
             persist &&
@@ -419,9 +422,8 @@ export function createDiscordPacer(deps: {
         // OAuth codes and webhook writes may already be consumed. Retain the lease for recovery.
         return response;
       } finally {
-        if (!completed) {
-          // If a remote response arrived but its accounting failed, keep the lease until expiry.
-          if (!response) {
+        if (!completed && !response) {
+          try {
             const now = await deps.mongo.now();
             await change(deps.mongo, lease, (row) =>
               row.permit !== permit
@@ -436,6 +438,9 @@ export function createDiscordPacer(deps: {
                     }),
                   },
             );
+          } catch {
+            // The permit is bounded even when the database cannot record the failed attempt.
+            deps.warn?.('discord_pacer_accounting_unavailable');
           }
         }
       }
