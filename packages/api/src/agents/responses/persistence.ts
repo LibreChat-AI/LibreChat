@@ -9,6 +9,7 @@ import type { Agents } from 'librechat-data-provider';
 import type { FunctionCallOutputItem, Response } from './types';
 import type { CitationReceipt } from './annotations';
 import type { InternalMessage } from './service';
+import { responseToolRound } from './types';
 
 const rootParent = String(Constants.NO_PARENT);
 
@@ -89,6 +90,7 @@ export function projectResponseMessage(
           id: item.call_id,
           name: item.name,
           args: item.arguments,
+          ...(item[responseToolRound] && { roundId: item[responseToolRound] }),
           ...(mcpServerName ? { mcpServerName } : {}),
           ...(isClientTool && response.status === 'completed'
             ? { clientToolCall: true as const }

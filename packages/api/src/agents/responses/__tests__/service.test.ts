@@ -880,6 +880,7 @@ describe('tool call argument attribution', () => {
 
     handlers.on_run_step.handle('on_run_step', {
       id: 'step_1',
+      roundId: 'model-round',
       stepDetails: { type: 'tool_calls', tool_calls: [{ id: 'call_a', name: 'submit_sql' }] },
     });
     /* A later call of the batch has no run step of its own; its continuation lands on a step the
@@ -905,8 +906,8 @@ describe('tool call argument attribution', () => {
     });
 
     expect([...aggregator.toolCalls.values()]).toEqual([
-      { id: 'call_a', name: 'submit_sql', arguments: '{"sql":"SELECT 1"}' },
-      { id: 'call_b', name: 'submit_sql', arguments: '{"sql":"SELECT 2"}' },
+      { id: 'call_a', name: 'submit_sql', roundId: 'model-round', arguments: '{"sql":"SELECT 1"}' },
+      { id: 'call_b', name: 'submit_sql', roundId: 'model-round', arguments: '{"sql":"SELECT 2"}' },
     ]);
   });
 

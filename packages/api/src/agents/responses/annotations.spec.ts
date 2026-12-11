@@ -6,13 +6,14 @@ import {
   initializeModel,
 } from '@librechat/agents';
 import type { Response as ServerResponse } from 'express';
-import type { ResponseEvent } from './types';
+import type { ModelContent, ResponseEvent } from './types';
 import {
   buildAggregatedResponse,
   createAggregatorEventHandlers,
   createResponseAggregator,
   createResponsesEventHandlers,
 } from './service';
+import { describeTextParts, restoreTextCitations } from './annotations';
 import { createResponseTracker } from './handlers';
 
 const annotation = {
@@ -245,4 +246,29 @@ it('keeps interleaved text blocks and citation offsets independent, including de
     [0, 3],
   ]);
   expect(JSON.stringify(events)).not.toContain('hidden');
+});
+
+it('restores citation ordinals across mixed output content and skips changed text', () => {
+  const refusal = { type: 'refusal' as const, refusal: 'Declined' };
+  const text = (value: string): ModelContent => ({
+    type: 'output_text',
+    text: value,
+    annotations: [],
+    logprobs: [],
+  });
+  const first = text('First');
+  const cited = {
+    ...content,
+    type: 'output_text' as const,
+    annotations: [{ ...annotation, type: 'url_citation' as const }],
+    logprobs: [],
+  };
+  const saved = describeTextParts([refusal, first, refusal, cited]);
+  expect(saved.citations?.[0].part).toBe(1);
+  const restored = [refusal, first, refusal, text('Cited.')];
+  restoreTextCitations(restored, saved.citations);
+  expect(restored).toEqual([refusal, first, refusal, cited]);
+  const changed = [refusal, first, refusal, text('Edited')];
+  restoreTextCitations(changed, saved.citations);
+  expect(changed[3]).toEqual(text('Edited'));
 });

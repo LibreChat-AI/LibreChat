@@ -44,6 +44,11 @@ export class ResponseTextBlocks {
   private readonly steps = new Map<string, Map<number, number>>();
   private nextIndex = 0;
 
+  finishModelTurn(): void {
+    // Named steps can still receive a delayed annotation for an earlier text block.
+    this.steps.delete('');
+  }
+
   clear(): void {
     this.steps.clear();
     this.nextIndex = 0;
@@ -86,13 +91,13 @@ export interface CitationReceipt {
   textHash: string;
   annotations: Annotation[];
 }
-export const citationReceipt: z.ZodType<CitationReceipt> = z.object({
+const citationReceipt: z.ZodType<CitationReceipt> = z.object({
   part: index,
   textHash: z.string(),
   annotations: z.array(annotationSchema),
 });
 
-export function responseTextHash(text: string): string {
+function responseTextHash(text: string): string {
   return createHash('sha256').update(text).digest('hex');
 }
 
@@ -115,4 +120,22 @@ export function describeTextParts(content: ModelContent[]): {
     textParts++;
   }
   return { textParts, ...(citations.length ? { citations } : {}) };
+}
+
+/** Read the same output-text ordinals used by the receipt writer, including in mixed content. */
+export function restoreTextCitations(content: ModelContent[], receipts: unknown): void {
+  if (!Array.isArray(receipts) || receipts.length === 0) return;
+  const texts = content.filter((part) => part.type === 'output_text');
+  if (receipts.length > texts.length) return;
+  const seen = new Set<number>();
+  for (const receipt of receipts) {
+    const part = receipt?.part;
+    if (!Number.isSafeInteger(part) || part < 0 || part >= texts.length || seen.has(part)) continue;
+    seen.add(part);
+    const text = texts[part];
+    if (typeof receipt.textHash !== 'string' || receipt.textHash !== responseTextHash(text.text))
+      continue;
+    const parsed = citationReceipt.safeParse(receipt);
+    if (parsed.success) text.annotations = parsed.data.annotations;
+  }
 }
