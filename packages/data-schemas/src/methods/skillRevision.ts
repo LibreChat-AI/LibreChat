@@ -688,10 +688,14 @@ export function createSkillRevisionMethods(
   async function scrubSkillRevisionUser(userId: string): Promise<number> {
     if (!isValidObjectIdString(userId)) return 0;
     const id = new ObjectId(userId);
-    /** An approval in flight names its approver too, which a recovered commit would credit. */
+    /** An approval in flight names its approver too. It stays theirs and anonymous, so a recovered
+     *  commit credits no one rather than falling back to the editor and their conversation. */
     const [own, approving] = await Promise.all([
       model().updateMany({ userId: id }, { $unset: { userId: '' } }),
-      model().updateMany({ approvedBy: id }, { $unset: { approvedBy: '' } }),
+      model().updateMany(
+        { approvedBy: id },
+        { $unset: { approvedBy: '', userId: '', conversationId: '', messageId: '' } },
+      ),
     ]);
     return own.modifiedCount + approving.modifiedCount;
   }
