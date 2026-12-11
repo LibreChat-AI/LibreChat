@@ -5,8 +5,8 @@ Scheduled chats remain experimental and default-off.
 ## Must-have product follow-ups
 
 - Add one-time and monthly schedules; current cadences are hourly, daily, weekdays, and weekly.
-- Add non-agent chat targets and existing-conversation continuation; current schedules require
-  `agent_id` and always target `new`.
+- Add non-agent chat targets. Current schedules require `agent_id` and start a new chat by
+  default; with fixed-chat dispatch enabled, they can append to an eligible existing agent chat.
 
 ## Client/API parity
 
