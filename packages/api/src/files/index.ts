@@ -17,6 +17,7 @@ export * from './filter';
 export * from './format';
 export * from './mime';
 export * from './mistral/crud';
+export * from './mistral/auth';
 export * from './ocr';
 export * from './parse';
 export * from './preflight';

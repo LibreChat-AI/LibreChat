@@ -722,6 +722,28 @@ describe('initializeCustom – token-config fetch header forwarding', () => {
     expect(cached['openai/gpt-4o']).toEqual({ prompt: 2.5, completion: 10, context: 128000 });
   });
 
+  it('uses a structured-looking custom Anthropic key literally', async () => {
+    const key = JSON.stringify({ GOOGLE_SERVICE_KEY: { project_id: 'project' } });
+    mockGetCustomEndpointConfig.mockReturnValue({
+      apiKey: key,
+      baseURL: 'https://anthropic-proxy.example.com',
+      provider: EModelEndpoint.anthropic,
+    });
+    const params: BaseInitializeParams = {
+      req: {
+        user: { id: 'user-1' },
+        body: {},
+        config: {},
+      } as BaseInitializeParams['req'],
+      endpoint: 'Claude-Proxy',
+      model_parameters: { model: 'claude-sonnet-4-5' },
+      db: { getUserKeyValues: jest.fn() } as unknown as BaseInitializeParams['db'],
+    };
+    const result = await initializeCustom(params);
+    expect(result.llmConfig).toMatchObject({ apiKey: key });
+    expect(result.llmConfig).not.toHaveProperty('createClient');
+  });
+
   it('applies freeOfCharge to native Anthropic custom endpoints', async () => {
     mockGetCustomEndpointConfig.mockReturnValue({
       apiKey: 'sk-test-key',
