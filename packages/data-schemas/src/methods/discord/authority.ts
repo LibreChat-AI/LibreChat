@@ -33,6 +33,7 @@ export async function activeDiscordOwners(
   owners: { createdBy: string; tenantId?: string }[],
 ): Promise<Map<string, string | undefined>> {
   const valid = owners.filter(({ createdBy }) => db.isValidObjectId(createdBy));
+  if (!valid.length) return new Map();
   const keys = new Map(
     valid.map(({ createdBy, tenantId }) => [
       JSON.stringify([createdBy, tenantId]),
