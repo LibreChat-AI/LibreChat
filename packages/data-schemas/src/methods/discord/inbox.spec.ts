@@ -252,6 +252,26 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
     }
   });
 
+  it('reclaims a terminal reservation left by a crashed worker before admitting new work', async () => {
+    const now = new Date();
+    const item = { ...make(now), applicationId: '6074' };
+    const store = createDiscordInboxStorage(db, routingKey, async () => ({
+      maxPendingPerApplication: 1,
+      admissionsPerMinute: { application: 10, actor: 10, channel: 10 },
+    }));
+    expect(await scope(() => store.submit(item, now))).toEqual({ ok: true, duplicate: false });
+    await db.connection
+      .collection('discordinboxes')
+      .updateOne(
+        { applicationId: item.applicationId, eventId: item.eventId },
+        { $set: { state: 'expired' }, $unset: { encryptedPayload: '' } },
+      );
+    expect(await scope(() => store.submit({ ...item, eventId: '23' }, now))).toEqual({
+      ok: true,
+      duplicate: false,
+    });
+  });
+
   it('allows only one quota mode to admit simultaneous writers', async () => {
     const now = new Date();
     const item = { ...make(now), applicationId: '6072' };
