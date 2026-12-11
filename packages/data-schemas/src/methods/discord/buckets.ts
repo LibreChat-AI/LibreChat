@@ -151,7 +151,7 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
                 $set: {
                   members: { $arrayToObject: '$live' },
                   used: { $size: '$live' },
-                  earliest: { $min: '$live.v' },
+                  earliest: { $ifNull: [{ $min: '$live.v' }, '$$REMOVE'] },
                 },
               },
               { $unset: 'live' },
