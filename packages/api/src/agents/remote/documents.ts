@@ -57,6 +57,7 @@ export type FileInputHost = (
   principal: { userId: string; tenantId?: string | null };
   primaryConfig: DocumentRecipient;
   recipients: DocumentRecipient[];
+  selectSdkFiles?: (ownedIds: string[]) => Promise<void>;
   getFiles: FileMethods['getFiles'];
 };
 
@@ -340,7 +341,7 @@ export async function resolveRemoteInputFiles(
   const byFile = new Map(uniqueFiles.map((file, i) => [file, result.documents[i]]));
   const ordered = { content: files.map((file) => byFile.get(file)!) };
   dedupeDocumentNames([ordered], recipients);
-  return new Map(
+  const resolved = new Map<object, DocumentBlock>(
     [...parts.keys()].map((part, i) => {
       const block = ordered.content[i];
       const detail = details.get(part);
@@ -353,6 +354,8 @@ export async function resolveRemoteInputFiles(
       return [part, block];
     }),
   );
+  if (ids.size) await host.selectSdkFiles?.([...ids]);
+  return resolved;
 }
 
 /** Replace only model-bound content. Submitted messages retain their continuation metadata and
@@ -372,7 +375,7 @@ export async function prepareRemoteResponseFileMessages(
 
 type AdmittedFileInput = Pick<
   FileInputHost,
-  'principal' | 'getFiles' | 'signal' | 'primaryConfig' | 'recipients'
+  'principal' | 'getFiles' | 'signal' | 'primaryConfig' | 'recipients' | 'selectSdkFiles'
 >;
 
 export interface RemoteAgentFileServices {

@@ -10,6 +10,7 @@ import type {
 import type { ChatCompletionResponse, OpenAIResponseContext } from '../openai/types';
 import type { AgentExecutionConnection, ExecuteAgentRunParams } from './host';
 import type { ForegroundResponseFailure } from '../responses/foreground';
+import type { createRemoteSdkFileTurn } from '../remoteSdk/attachments';
 import type { resolveToolRoleGrants } from '~/tools/rolePermissions';
 import type { TurnConversationRequest } from '~/conversations/save';
 import type { DiscoverConnectedAgentsParams } from '../discovery';
@@ -22,6 +23,7 @@ import type { RemoteAgentToolServices } from './tools';
 import type { InitializedAgent } from '../initialize';
 import type { ToolExecuteOptions } from '../handlers';
 import type { ParsedServerConfig } from '~/mcp/types';
+import type { AgentRunEnvelope } from '../envelope';
 import type { Response } from '../responses/types';
 import type { RecordUsageResult } from '../usage';
 import type { createRun } from '../run';
@@ -70,6 +72,10 @@ export interface RemoteAgentServices
     RemoteAgentToolServices<RemoteToolExecutionInput, LoadedTools> {
   user: NonNullable<AgentExecutionContext['user']>;
   keyId?: string | null;
+  prepareSdkFileTurn?: (
+    agent: Pick<Agent, 'sdk_runtime'>,
+    principal: AgentRunEnvelope['principal'],
+  ) => ReturnType<typeof createRemoteSdkFileTurn>;
   sdkModelHost?: Parameters<typeof createRun>[0]['sdkModelHost'];
   publishAdmitted: (
     runtime: AgentExecutionContext,

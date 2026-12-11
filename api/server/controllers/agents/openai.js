@@ -323,6 +323,7 @@ const executeOpenAIChatCompletion = async (envelope, { services, output, lifecyc
   /** @type {Promise<import('librechat-data-provider').TAttachment | null>[]} */
   const artifactPromises = [];
   let artifactWritesCovered = false;
+  let sdkFileTurn;
   return executeAgentRun({
     envelope,
     runId: responseId,
@@ -336,6 +337,7 @@ const executeOpenAIChatCompletion = async (envelope, { services, output, lifecyc
      * execution must observe it after durable enrollment and before provider work. */
     isPrincipalActive: db.isSubagentOwnerAdmissible,
     beforeSettle: (execution) => {
+      if (sdkFileTurn) execution.track(sdkFileTurn.session.close());
       if (!artifactWritesCovered && artifactPromises.length > 0) {
         execution.track(
           waitForAgentExecutionWrites(artifactPromises).catch((artifactError) => {
@@ -792,10 +794,12 @@ const executeOpenAIChatCompletion = async (envelope, { services, output, lifecyc
         files: modelBoundFiles,
       });
 
+      sdkFileTurn = services.prepareSdkFileTurn?.(agent, principal);
       const inputFiles = await services.chatInputFiles(request.messages, {
         principal,
         primaryConfig,
         recipients: runAgents,
+        selectSdkFiles: sdkFileTurn?.selectFiles,
         getFiles: db.getFiles,
       });
 
@@ -1058,6 +1062,7 @@ const executeOpenAIChatCompletion = async (envelope, { services, output, lifecyc
           execution,
           model: {
             ...projection.runOptions,
+            ...(sdkFileTurn && { sdkFiles: sdkFileTurn.session }),
             sdkModelHost: services.sdkModelHost,
             agents: runAgents,
             messages: formattedMessages,

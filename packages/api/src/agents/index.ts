@@ -161,7 +161,11 @@ export { createSdkModelHost } from './remoteSdk/builder';
 export type { SdkModelHost } from './remoteSdk/builder';
 export * from './turn';
 
-export { createSdkFileHost, createChatSdkFileSession } from './remoteSdk/attachments';
+export {
+  createSdkFileHost,
+  createChatSdkFileSession,
+  createRemoteSdkFileTurn,
+} from './remoteSdk/attachments';
 export type { SdkFileHost, SdkFileSession } from './remoteSdk/attachments';
 
 export * from './sessions/tools';

@@ -1,3 +1,4 @@
+import { isReservedTenantId, SYSTEM_TENANT_ID, tenantStorage } from '@librechat/data-schemas';
 import type {
   AgentExecutionEnrollment,
   AgentExecutionEnrollmentDeps,
@@ -6,6 +7,24 @@ import type {
 } from './lifecycle';
 import type { AgentRunEnvelope } from '../envelope';
 import { enrollAgentExecution, enrollResumedAgentExecution } from './lifecycle';
+
+/** Scope database and cache operations even when the caller has no HTTP middleware. */
+function runInRemoteAgentScope<T>(envelope: AgentRunEnvelope, run: () => Promise<T>): Promise<T> {
+  const { userId, tenantId } = envelope.principal;
+  const current = tenantStorage.getStore();
+  if (
+    tenantId === SYSTEM_TENANT_ID ||
+    isReservedTenantId(tenantId) ||
+    (current?.tenantId !== undefined && current.tenantId !== tenantId) ||
+    (current?.userId !== undefined && current.userId !== userId)
+  ) {
+    throw new Error('Remote execution identity does not match the active scope');
+  }
+  return tenantStorage.run(
+    { ...current, userId, tenantId, requestId: current?.requestId ?? envelope.requestId },
+    run,
+  );
+}
 
 /** Each admitted protocol uses its own renderer and releases its run-scoped services on every exit. */
 export function createRemoteAgentExecutor<
@@ -19,13 +38,15 @@ export function createRemoteAgentExecutor<
 }): (envelope: AgentRunEnvelope, host: Host) => Promise<Result> {
   return async (envelope: AgentRunEnvelope, host: Host): Promise<Result> => {
     try {
-      if (envelope.protocol === 'chat.completions' && protocols['chat.completions']) {
-        return await protocols['chat.completions'](envelope, host);
-      }
-      if (envelope.protocol === 'responses' && protocols.responses) {
-        return await protocols.responses(envelope, host);
-      }
-      throw new TypeError('Unsupported remote agent protocol');
+      return await runInRemoteAgentScope(envelope, () => {
+        if (envelope.protocol === 'chat.completions' && protocols['chat.completions']) {
+          return protocols['chat.completions'](envelope, host);
+        }
+        if (envelope.protocol === 'responses' && protocols.responses) {
+          return protocols.responses(envelope, host);
+        }
+        throw new TypeError('Unsupported remote agent protocol');
+      });
     } finally {
       await host.services.release?.();
     }

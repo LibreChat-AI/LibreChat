@@ -2,6 +2,7 @@ import express from 'express';
 import jwt from 'jsonwebtoken';
 import request from 'supertest';
 import mongoose from 'mongoose';
+import { once } from 'node:events';
 import { Readable } from 'node:stream';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import {
@@ -17,6 +18,7 @@ import type { RequestHandler } from 'express';
 import type { ServerRequest } from '~/types/http';
 import {
   createBackgroundResponseWorkerAuth,
+  holdResponseWorkerGrantContext,
   mintBackgroundResponseWorkerToken,
   mintResponseResumeWorkerToken,
   getBackgroundResponseWorkerRecord,
@@ -30,6 +32,7 @@ import { projectCanonicalResponseTurn } from './turnProjection';
 import { buildPendingBackgroundResponse } from './background';
 import { createStoredToolContinuation } from './continuation';
 import { sealBackgroundFileRequest } from './fileRequest';
+import { getMCPRequestContext } from '~/mcp/request';
 import { convertInputToMessages } from './service';
 
 const secret = 'worker-test-secret';
@@ -569,7 +572,7 @@ it.each(['', '_', '__SYSTEM__'])('rejects noncanonical wire tenant %p', async (t
 it.each(['_', '__SYSTEM__'])(
   'refuses to mint execution authority for internal partition %p',
   async (tenantId) => {
-    const record = await fixture();
+    const record = await fixture('owner');
     expect(() => mintBackgroundResponseWorkerToken({ ...record, tenantId }, secret)).toThrow();
   },
 );
@@ -577,7 +580,7 @@ it.each(['_', '__SYSTEM__'])(
 it.each(['responses_background', 'responses_resume'])(
   'reports only verified expiration as renewable for %s credentials',
   async (purpose) => {
-    const record = await fixture();
+    const record = await fixture('owner');
     const token = jwt.sign(
       {
         purpose,
@@ -608,7 +611,7 @@ it.each(['responses_background', 'responses_resume'])(
 it.each(['signature', 'audience', 'purpose', 'claims'])(
   'keeps an expired token with invalid %s a permanent authentication denial',
   async (invalid) => {
-    const record = await fixture();
+    const record = await fixture('owner');
     const token = jwt.sign(
       {
         purpose: invalid === 'purpose' ? 'other-worker' : 'responses_background',
@@ -639,7 +642,7 @@ it.each(['signature', 'audience', 'purpose', 'claims'])(
 it.each([true, false])(
   'retries an expired delivery credential through real HTTP without bypassing current source policy: allowed=%s',
   async (allowed) => {
-    const record = await fixture();
+    const record = await fixture('owner');
     let admissions = 0;
     const f = app(undefined, async (req, res) => {
       const admitted = getBackgroundResponseWorkerRecord(req);
@@ -707,3 +710,33 @@ it.each([true, false])(
     }
   },
 );
+it('keeps authenticated tool authority through acknowledgement and releases it after worker settlement', async () => {
+  const record = await fixture('owner');
+  expect(
+    holdResponseWorkerGrantContext({ headers: { 'x-lc-response-worker': '1' } }),
+  ).toBeUndefined();
+  let settled: Promise<void> | undefined;
+  const { server } = app(undefined, (req, res) => {
+    const release = holdResponseWorkerGrantContext(req);
+    expect(release).toBeDefined();
+    const acknowledged = once(res, 'finish');
+    res.status(202).end();
+    settled = (async () => {
+      await acknowledged;
+      const current = getMCPRequestContext(req, res);
+      expect(current?.cleanupStarted).toBe(false);
+      expect(getBackgroundResponseWorkerRecord(req)?.sourceKeyId).toBe(record.sourceKeyId);
+      const disconnect = jest.fn();
+      current?.connections.set('background-tool', { disconnect });
+      await release!();
+      expect(current?.cleanupStarted).toBe(true);
+      expect(disconnect).toHaveBeenCalledTimes(1);
+    })();
+  });
+  await request(server)
+    .post('/')
+    .set('x-lc-response-worker', '1')
+    .set('Authorization', 'Bearer ' + mintBackgroundResponseWorkerToken(record, secret))
+    .expect(202);
+  await settled;
+});

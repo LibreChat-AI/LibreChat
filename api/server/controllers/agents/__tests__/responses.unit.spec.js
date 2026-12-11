@@ -215,6 +215,8 @@ jest.mock('~/server/services/ApiKeys/grants', () => ({
 jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 
 jest.mock('@librechat/api', () => ({
+  createRemoteSdkFileTurn: (...args) =>
+    jest.requireActual('@librechat/api').createRemoteSdkFileTurn(...args),
   createRemoteSubagentCodeRouting: (...args) =>
     jest.requireActual('@librechat/api').createRemoteSubagentCodeRouting(...args),
   createRemoteSubagentHooks: (params) =>
@@ -282,6 +284,8 @@ jest.mock('@librechat/api', () => ({
   executeRemoteAgentModel: jest.requireActual('@librechat/api').executeRemoteAgentModel,
   narrowGrantedTools: jest.requireActual('@librechat/api').narrowGrantedTools,
   scopeRemoteAgentUser: jest.requireActual('@librechat/api').scopeRemoteAgentUser,
+  holdResponseWorkerGrantContext:
+    jest.requireActual('@librechat/api').holdResponseWorkerGrantContext,
   createRemoteAgentToolLoader: jest.requireActual('@librechat/api').createRemoteAgentToolLoader,
   resolveApiConversationProject: jest.fn((...args) =>
     jest.requireActual('@librechat/api').resolveApiConversationProject(...args),

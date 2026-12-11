@@ -414,6 +414,7 @@ const executeResponse = async (envelope, { services, output, lifecycle }) => {
   /** @type {Promise<import('librechat-data-provider').TAttachment | null>[]} */
   const artifactPromises = [];
   let artifactWritesCovered = false;
+  let sdkFileTurn;
   return executeAgentRun({
     captureTerminalOutcome: true,
     envelope,
@@ -434,6 +435,7 @@ const executeResponse = async (envelope, { services, output, lifecycle }) => {
      * execution must observe it after durable enrollment and before provider work. */
     isPrincipalActive: db.isSubagentOwnerAdmissible,
     beforeSettle: (execution, error) => {
+      if (sdkFileTurn) execution.track(sdkFileTurn.session.close());
       if (!artifactWritesCovered && artifactPromises.length > 0) {
         execution.track(
           waitForAgentExecutionWrites(artifactPromises).catch((artifactError) => {
@@ -966,6 +968,7 @@ const executeResponse = async (envelope, { services, output, lifecycle }) => {
       primaryConfig.toolDefinitions = clientTools.toolDefinitions;
       context.tools = clientTools.appliedTools;
 
+      sdkFileTurn = services.prepareSdkFileTurn?.(agent, principal);
       const fileTurn = await prepareStoredResponseFileTurn({
         input: request.input,
         submitted,
@@ -978,6 +981,7 @@ const executeResponse = async (envelope, { services, output, lifecycle }) => {
           principal,
           primaryConfig,
           recipients: runAgents,
+          selectSdkFiles: sdkFileTurn?.selectFiles,
           getFiles: db.getFiles,
         }),
       });
@@ -1210,6 +1214,7 @@ const executeResponse = async (envelope, { services, output, lifecycle }) => {
             runId: responseId,
             execution,
             model: {
+              ...(sdkFileTurn && { sdkFiles: sdkFileTurn.session }),
               sdkModelHost: services.sdkModelHost,
               ...(await responseRuntime.graphOptions(runAgents)),
               agents: runAgents,
@@ -1436,6 +1441,7 @@ const executeResponse = async (envelope, { services, output, lifecycle }) => {
             runId: responseId,
             execution,
             model: {
+              ...(sdkFileTurn && { sdkFiles: sdkFileTurn.session }),
               sdkModelHost: services.sdkModelHost,
               ...(await responseRuntime.graphOptions(runAgents)),
               agents: runAgents,
