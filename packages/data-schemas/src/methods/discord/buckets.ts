@@ -186,7 +186,11 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
       );
       // Expired members can outlive their occurrence when the retention TTL runs during downtime.
       // Only a saturated bucket with expired members pays for filtering its bounded member set.
-      if (!initialized.upsertedCount) {
+      for (
+        let at = now;
+        !initialized.upsertedCount && at < bucket.deadline;
+        at = await readServerTime(db)
+      ) {
         const [snapshot] = await model
           .aggregate<{
             revision?: number;
@@ -194,16 +198,16 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
             expired: string[];
             earliest?: Date;
           }>([
-            { $match: { _id: bucket.id, used: { $gte: bucket.limit }, earliest: { $lte: now } } },
+            { $match: { _id: bucket.id, used: { $gte: bucket.limit }, earliest: { $lte: at } } },
             { $project: { revision: 1, incarnation: 1, members: { $objectToArray: '$members' } } },
             {
               $project: {
                 revision: 1,
                 incarnation: 1,
                 expired: {
-                  $filter: { input: '$members', as: 'm', cond: { $lte: ['$$m.v', now] } },
+                  $filter: { input: '$members', as: 'm', cond: { $lte: ['$$m.v', at] } },
                 },
-                live: { $filter: { input: '$members', as: 'm', cond: { $gt: ['$$m.v', now] } } },
+                live: { $filter: { input: '$members', as: 'm', cond: { $gt: ['$$m.v', at] } } },
               },
             },
             {
@@ -216,24 +220,25 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
             },
           ])
           .read('primary');
-        if (snapshot) {
-          // A concurrent reserve, release or promotion invalidates the snapshot. Live members
-          // stay in Mongo even when every caller hits an out-of-date saturation hint at once.
-          const unset = Object.fromEntries(snapshot.expired.map((key) => ['members.' + key, '']));
-          if (!snapshot.earliest) unset.earliest = '';
-          await model.updateOne(
-            {
-              _id: bucket.id,
-              revision: snapshot.revision ?? { $exists: false },
-              incarnation: snapshot.incarnation ?? { $exists: false },
-            },
-            {
-              $inc: { revision: 1, used: -snapshot.expired.length },
-              ...(snapshot.earliest && { $set: { earliest: snapshot.earliest } }),
-              ...(Object.keys(unset).length && { $unset: unset }),
-            },
-          );
-        }
+        if (!snapshot) break;
+
+        // A concurrent reserve, release or promotion invalidates the snapshot. Live members
+        // stay in Mongo even when every caller hits an out-of-date saturation hint at once.
+        const unset = Object.fromEntries(snapshot.expired.map((key) => ['members.' + key, '']));
+        if (!snapshot.earliest) unset.earliest = '';
+        const cleaned = await model.updateOne(
+          {
+            _id: bucket.id,
+            revision: snapshot.revision ?? { $exists: false },
+            incarnation: snapshot.incarnation ?? { $exists: false },
+          },
+          {
+            $inc: { revision: 1, used: -snapshot.expired.length },
+            ...(snapshot.earliest && { $set: { earliest: snapshot.earliest } }),
+            ...(Object.keys(unset).length && { $unset: unset }),
+          },
+        );
+        if (cleaned.matchedCount) break;
       }
       const at = await readServerTime(db);
       if (bucket.deadline <= at) return false;
