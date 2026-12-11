@@ -1,5 +1,5 @@
 import { Providers } from '@librechat/agents';
-import { AuthKeys, EModelEndpoint } from 'librechat-data-provider';
+import { AuthKeys, EModelEndpoint, ErrorTypes } from 'librechat-data-provider';
 import type { EndpointDbMethods, ServerRequest } from '~/types';
 
 const mockGetGoogleConfig = jest.fn(
@@ -249,8 +249,60 @@ describe('initializeGoogle', () => {
     expect(mockCheckUserKeyExpiry).not.toHaveBeenCalled();
 
     const [credentials] = getGoogleConfigCall();
-    expect(credentials).toBe('user-google-key');
+    expect(credentials).toEqual({ [AuthKeys.GOOGLE_API_KEY]: 'user-google-key' });
   });
+
+  it('rejects unsupported stored Google credential types at use time', async () => {
+    process.env.GOOGLE_KEY = 'user_provided';
+    const db = createDb();
+    jest.mocked(db.getUserKey).mockResolvedValue(
+      JSON.stringify({
+        [AuthKeys.GOOGLE_SERVICE_KEY]: JSON.stringify({ type: 'authorized_user' }),
+      }),
+    );
+    await expect(
+      initializeGoogle({
+        req: createReq(),
+        endpoint: EModelEndpoint.google,
+        model_parameters: { model: 'gemini-2.5-flash' },
+        db,
+      }),
+    ).rejects.toThrow(ErrorTypes.INVALID_USER_KEY);
+    expect(mockGetGoogleConfig).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, 'service_account'])(
+    'uses only safe service-account fields for a stored Google key with type %s',
+    async (type) => {
+      process.env.GOOGLE_KEY = 'user_provided';
+      const db = createDb();
+      jest.mocked(db.getUserKey).mockResolvedValue(
+        JSON.stringify({
+          [AuthKeys.GOOGLE_SERVICE_KEY]: JSON.stringify({
+            type,
+            project_id: 'project',
+            client_email: 'account@example.test',
+            private_key: 'key',
+            token_uri: 'https://custom.example.test',
+            extra: 'ignored',
+          }),
+        }),
+      );
+      await initializeGoogle({
+        req: createReq(),
+        endpoint: EModelEndpoint.google,
+        model_parameters: { model: 'gemini-2.5-flash' },
+        db,
+      });
+      const [credentials] = getGoogleConfigCall();
+      expect(credentials[AuthKeys.GOOGLE_SERVICE_KEY]).toEqual({
+        type: 'service_account',
+        project_id: 'project',
+        client_email: 'account@example.test',
+        private_key: 'key',
+      });
+    },
+  );
 
   it('resolves configured headers at init (merged over endpoints.all) before getGoogleConfig', async () => {
     process.env.GOOGLE_KEY = 'test-api-key';

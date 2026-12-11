@@ -2113,6 +2113,15 @@ describe('getOpenAIConfig', () => {
         expect(result.tools).toEqual([]);
       });
 
+      it('keeps a structured-looking Anthropic default key literal', () => {
+        const key = JSON.stringify({ GOOGLE_SERVICE_KEY: { project_id: 'project' } });
+        const result = getOpenAIConfig(key, {
+          modelOptions: { model: 'claude-sonnet-4-5' },
+          customParams: { defaultParamsEndpoint: EModelEndpoint.anthropic },
+        });
+        expect(result.llmConfig.apiKey).toBe(key);
+      });
+
       it('should apply defaultParams for Anthropic via customParams', () => {
         const result = getOpenAIConfig('test-key', {
           modelOptions: {

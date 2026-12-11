@@ -411,6 +411,22 @@ async function loadAuthConfig(context: OCRContext): Promise<AuthConfig> {
     DEFAULT_MISTRAL_BASE_URL,
   );
 
+  const keyField = apiKeyFromEnv ? getEnvVarName(apiKeyConfig, 'OCR_API_KEY') : undefined;
+  const urlField = baseURLFromEnv
+    ? getEnvVarName(baseURLConfig, DEFAULT_OCR_BASEURL_VAR)
+    : undefined;
+  const userURL =
+    urlField != null &&
+    authValues[urlField] != null &&
+    authValues[urlField] !== process.env[urlField];
+  const userKey =
+    keyField != null &&
+    authValues[keyField] != null &&
+    authValues[keyField] !== process.env[keyField];
+  if (userURL && !userKey) {
+    return { apiKey, baseURL: process.env[urlField] || DEFAULT_MISTRAL_BASE_URL };
+  }
+
   return { apiKey, baseURL };
 }
 

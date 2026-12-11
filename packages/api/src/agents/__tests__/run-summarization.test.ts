@@ -3850,6 +3850,26 @@ describe('custom-endpoint provider resolution', () => {
     expect(configuration.defaultHeaders).toEqual({ 'X-Tenant-ID': 'request-tenant' });
   });
 
+  it('keeps a structured-looking native Anthropic summary key literal', async () => {
+    const key = JSON.stringify({ GOOGLE_SERVICE_KEY: { project_id: 'project' } });
+    const appConfig = makeAppConfig([
+      {
+        name: 'Claude Gateway',
+        provider: EModelEndpoint.anthropic,
+        baseURL: 'https://gateway.example.com/v1',
+        apiKey: key,
+      },
+    ]);
+    const agents = await callAndCapture({
+      summarizationConfig: { provider: 'Claude Gateway', model: 'claude-sonnet-4-5' },
+      appConfig,
+    });
+    const config = agents[0].summarizationConfig as Record<string, unknown>;
+    const parameters = config.parameters as Record<string, unknown>;
+    expect(parameters.apiKey).toBe(key);
+    expect(parameters.createClient).toBeUndefined();
+  });
+
   it('forwards the primary agent id in custom-endpoint summarization headers', async () => {
     const appConfig = makeAppConfig([
       {

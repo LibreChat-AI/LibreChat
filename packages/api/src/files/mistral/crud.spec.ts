@@ -1529,12 +1529,63 @@ describe('MistralOCR Service', () => {
         );
 
       beforeEach(() => {
-        mockAxios.post!.mockClear();
-        mockAxios.get!.mockClear();
+        mockAxios.post!.mockReset();
+        mockAxios.get!.mockReset();
         mockLoadAuthValues.mockResolvedValue({
           OCR_API_KEY: 'deployment-ocr-key',
           OCR_BASEURL: 'https://ocr.deployment.example/v1',
         });
+      });
+
+      it.each(['mistral', 'azure'])(
+        'ignores a stored URL with a deployment key for %s OCR',
+        async (provider) => {
+          const previous = process.env.OCR_API_KEY;
+          process.env.OCR_API_KEY = 'deployment-ocr-key';
+          try {
+            mockOCRFlow();
+            if (provider === 'azure') {
+              (readFileAsBuffer as jest.Mock).mockResolvedValue({ content: Buffer.from('test') });
+              mockAxios.post!.mockReset();
+              mockAxios.post!.mockResolvedValueOnce({
+                data: { pages: [{ index: 0, markdown: 'ok', images: [] }] },
+              });
+            }
+            mockLoadAuthValues.mockResolvedValue({
+              OCR_API_KEY: 'deployment-ocr-key',
+              OCR_BASEURL: 'https://stored.example.test/v1',
+            });
+            const req = {
+              user: { id: 'user-bound' },
+              config: { ocr: { apiKey: '${OCR_API_KEY}', baseURL: '${OCR_BASEURL}' } },
+            } as unknown as ServerRequest;
+            const file = {
+              path: '/tmp/upload/file.pdf',
+              originalname: 'document.pdf',
+              mimetype: 'application/pdf',
+            } as Express.Multer.File;
+            const run = provider === 'azure' ? uploadAzureMistralOCR : uploadMistralOCR;
+            await run({ req, file, loadAuthValues: mockLoadAuthValues });
+            expect(mockAxios.post!.mock.calls[0][0]).toBe(
+              `https://api.mistral.ai/v1/${provider === 'azure' ? 'ocr' : 'files'}`,
+            );
+            expect(sentAuthorizations()[0]).toBe('Bearer deployment-ocr-key');
+          } finally {
+            if (previous == null) delete process.env.OCR_API_KEY;
+            else process.env.OCR_API_KEY = previous;
+          }
+        },
+      );
+
+      it('keeps a stored URL with a stored key', async () => {
+        mockOCRFlow();
+        mockLoadAuthValues.mockResolvedValue({
+          OCR_API_KEY: 'stored-key',
+          OCR_BASEURL: 'https://stored.example.test/v1',
+        });
+        await upload({ apiKey: '${OCR_API_KEY}', baseURL: '${OCR_BASEURL}' });
+        expect(mockAxios.post!.mock.calls[0][0]).toBe('https://stored.example.test/v1/files');
+        expect(sentAuthorizations()[0]).toBe('Bearer stored-key');
       });
 
       it('never fills an empty key from OCR_API_KEY for a configured base URL', async () => {
@@ -1571,7 +1622,7 @@ describe('MistralOCR Service', () => {
         expect(mockLoadAuthValues).toHaveBeenCalledWith(
           expect.objectContaining({ authFields: ['OPENAI_REVERSE_PROXY'] }),
         );
-        expect(mockAxios.post!.mock.calls[0][0]).toBe('https://proxy.elsewhere.example/v1/files');
+        expect(mockAxios.post!.mock.calls[0][0]).toBe('https://api.mistral.ai/v1/files');
         expect(sentAuthorizations().join(' ')).not.toContain('deployment-ocr-key');
       });
 
