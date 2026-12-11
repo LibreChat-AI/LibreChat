@@ -103,6 +103,7 @@ const {
   stripUnusableSummaryParts,
   CHILD_THREAD_READ_ONLY_ERROR,
   executeAgentRun,
+  createBalanceReservations,
   waitForAgentExecutionWrites,
   resolveToolRoleGrants,
   resolveApiConversationProject,
@@ -146,6 +147,7 @@ const {
   getLinkedInstructionsResolver,
 } = require('~/server/services/Endpoints/agents/linkedInstructions');
 const { getEndpointModelsConfig } = require('~/server/controllers/ModelController');
+const agentRunBalance = require('~/server/services/Agents/balance');
 const { filterFilesByAgentAccess } = require('~/server/services/Files/permissions');
 const { resolveConfigServers, getAccessibleMcpServerNames } = require('~/server/services/MCP');
 const { resolveConversationTitle } = require('~/server/services/Endpoints/titlePolicy');
@@ -178,7 +180,9 @@ function handleExecutionError({ error, res, appConfig }) {
   }
   const errorMetadata = getAgentErrorMetadata(error, protectionEnabled);
   const statusCode = errorMetadata?.status ?? 500;
-  const errorType = statusCode >= 400 && statusCode < 500 ? 'invalid_request' : 'server_error';
+  const errorType =
+    errorMetadata?.type ??
+    (statusCode >= 400 && statusCode < 500 ? 'invalid_request' : 'server_error');
   const errorCode = errorMetadata?.code;
   if (errorCode === undefined) {
     sendResponsesErrorResponse(res, statusCode, errorMessage, errorType);
@@ -473,7 +477,8 @@ const executeResponse = async (envelope, { req, res }) => {
   /** @type {Promise<import('librechat-data-provider').TAttachment | null>[]} */
   const artifactPromises = [];
   let artifactWritesCovered = false;
-  return executeAgentRun({
+  const balance = createBalanceReservations();
+  const execution = executeAgentRun({
     captureTerminalOutcome: true,
     envelope,
     runId: responseId,
@@ -953,6 +958,17 @@ const executeResponse = async (envelope, { req, res }) => {
               .filter(Boolean)
               .join('\n\n'),
           });
+        }),
+      );
+
+      await balance.track(
+        agentRunBalance.admit({
+          req,
+          res,
+          user: principal.userId,
+          appConfig,
+          agent: primaryConfig,
+          prompt: [request.instructions, request.input],
         }),
       );
 
@@ -1553,6 +1569,8 @@ const executeResponse = async (envelope, { req, res }) => {
       }
     },
   });
+  // Credits stay held until the run settles and its usage is recorded.
+  return execution.finally(balance.release);
 };
 
 /**

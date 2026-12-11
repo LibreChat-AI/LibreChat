@@ -45,6 +45,7 @@ const {
   createErrorResponse,
   withChatCompletionOutputAdmission,
   recordCollectedUsage,
+  createBalanceReservations,
   createSubagentUsageSink,
   getTransactionsConfig,
   createAgentTokenConfigResolver,
@@ -123,6 +124,7 @@ const {
   getLinkedInstructionsResolver,
 } = require('~/server/services/Endpoints/agents/linkedInstructions');
 const { getEndpointModelsConfig } = require('~/server/controllers/ModelController');
+const agentRunBalance = require('~/server/services/Agents/balance');
 const { filterFilesByAgentAccess } = require('~/server/services/Files/permissions');
 const { resolveConfigServers } = require('~/server/services/MCP');
 const { getMCPManager } = require('~/config');
@@ -215,7 +217,8 @@ function handleExecutionError({ error, res, context, appConfig }) {
   const errorMetadata = getAgentErrorMetadata(error, protectionEnabled);
   const statusCode = errorMetadata?.status ?? 500;
   const errorType =
-    statusCode >= 400 && statusCode < 500 ? 'invalid_request_error' : 'server_error';
+    errorMetadata?.type ??
+    (statusCode >= 400 && statusCode < 500 ? 'invalid_request_error' : 'server_error');
   const errorCode = errorMetadata?.code ?? null;
   sendErrorResponse(res, statusCode, errorMessage, errorType, errorCode);
 }
@@ -348,7 +351,8 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
   /** @type {Promise<import('librechat-data-provider').TAttachment | null>[]} */
   const artifactPromises = [];
   let artifactWritesCovered = false;
-  return executeAgentRun({
+  const balance = createBalanceReservations();
+  const execution = executeAgentRun({
     envelope,
     runId: responseId,
     conversationId,
@@ -792,6 +796,17 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
         files: modelBoundFiles,
       });
 
+      await balance.track(
+        agentRunBalance.admit({
+          req,
+          res,
+          user: principal.userId,
+          appConfig,
+          agent: primaryConfig,
+          prompt: request.messages,
+        }),
+      );
+
       // Determine if streaming is enabled (check both request and agent config)
       const streamingDisabled = !!primaryConfig.model_parameters?.disableStreaming;
       const isStreaming = request.stream === true && !streamingDisabled;
@@ -1186,6 +1201,8 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
       }
     },
   });
+  // Credits stay held until the run settles and its usage is recorded.
+  return execution.finally(balance.release);
 };
 
 /**
