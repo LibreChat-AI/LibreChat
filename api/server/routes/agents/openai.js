@@ -20,6 +20,7 @@
  */
 const express = require('express');
 const {
+  keyRunContext,
   reportLocatorTraversalFailure,
   createAgentEventBindingHandlers,
   createAgentTriggerIngressHandlers,
@@ -70,6 +71,7 @@ router.use(checkBan);
 router.use(requireTermsAcceptance);
 router.use(configMiddleware);
 router.use(checkRemoteAgentsFeature);
+router.use(keyRunContext);
 
 /**
  * @route POST /v1/events/bindings

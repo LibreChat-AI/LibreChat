@@ -21,7 +21,11 @@
  */
 const express = require('express');
 const { logger } = require('@librechat/data-schemas');
-const { createStoredToolContinuation, admitResponsesOutputProtection } = require('@librechat/api');
+const {
+  keyRunContext,
+  createStoredToolContinuation,
+  admitResponsesOutputProtection,
+} = require('@librechat/api');
 const db = require('~/models');
 const {
   createResponse,
@@ -56,6 +60,7 @@ router.use(checkBan);
 router.use(requireTermsAcceptance);
 router.use(configMiddleware);
 router.use(checkRemoteAgentsFeature);
+router.use(keyRunContext);
 
 /**
  * @route POST /v1/responses

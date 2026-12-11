@@ -17,6 +17,7 @@ const mockCreateAgentTriggerIngressHandlers = jest.fn((dependencies) => {
 });
 
 jest.mock('@librechat/api', () => ({
+  keyRunContext: jest.requireActual('@librechat/api').keyRunContext,
   admitChatCompletionOutputProtection:
     jest.requireActual('@librechat/api').admitChatCompletionOutputProtection,
   createAgentEventBindingHandlers: () => ({

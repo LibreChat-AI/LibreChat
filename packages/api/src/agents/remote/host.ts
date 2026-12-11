@@ -4,6 +4,7 @@ import type {
   ResumedAgentExecutionIdentity,
 } from './lifecycle';
 import type { AgentRunEnvelope } from '../envelope';
+import type { KeyRunRecord } from '../keyRuns';
 import { enrollAgentExecution, enrollResumedAgentExecution } from './lifecycle';
 
 /** Transport connection observed by the execution host for cancellation only. */
@@ -39,6 +40,8 @@ export interface ExecuteAgentRunParams<Result> {
   ) => void | Promise<void>;
   /** A durable pause keeps its checkpoint; it is not a terminal journal outcome. */
   afterPause?: (execution: AgentExecutionEnrollment) => void | Promise<void>;
+  /** The record of the run an API key started, opened once the provider may start. */
+  record?: KeyRunRecord;
 }
 
 /**
@@ -64,6 +67,7 @@ export async function executeAgentRun<Result>(
     onSettlementError,
     afterSettle,
     afterPause,
+    record,
   }: ExecuteAgentRunParams<Result>,
   deps?: AgentExecutionEnrollmentDeps,
 ): Promise<Result> {
@@ -71,6 +75,7 @@ export async function executeAgentRun<Result>(
   let execution: AgentExecutionEnrollment | undefined;
   let executionError: unknown;
   let settlementFailure: unknown;
+  let recorded = false;
   let responseClosed = connection?.isClosed() ?? false;
   const removeCloseListener =
     connection?.onClose(() => {
@@ -104,6 +109,11 @@ export async function executeAgentRun<Result>(
       }
       await onEnrolled?.(execution);
       await execution.beginProviderExecution();
+      // A start-rejected duplicate never gets here, so only the run that executes is recorded.
+      if (record) {
+        recorded = true;
+        await record.start();
+      }
       return await execute(execution);
     } catch (error) {
       executionError = error;
@@ -138,6 +148,15 @@ export async function executeAgentRun<Result>(
     } catch (error) {
       onSettlementError?.(error);
       throw error;
+    } finally {
+      // Settlement waited for the run's usage writes, so its spend is all counted.
+      if (recorded && record) {
+        await record.end({
+          paused: execution.isPaused,
+          aborted: execution.signal.aborted,
+          error: executionError,
+        });
+      }
     }
   }
   if (!outcome.ok) throw outcome.error;

@@ -125,6 +125,7 @@ const {
 const { getEndpointModelsConfig } = require('~/server/controllers/ModelController');
 const { filterFilesByAgentAccess } = require('~/server/services/Files/permissions');
 const { resolveConfigServers } = require('~/server/services/MCP');
+const agentKeyRuns = require('~/server/services/Agents/keyRuns');
 const { getMCPManager } = require('~/config');
 const db = require('~/models');
 
@@ -352,6 +353,12 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
     envelope,
     runId: responseId,
     conversationId,
+    record: agentKeyRuns.open(req, {
+      runId: responseId,
+      agentId,
+      entry: 'chat_completions',
+      background: false,
+    }),
     connection: {
       isClosed: () => res.destroyed === true && res.writableEnded !== true,
       onClose: (listener) => {

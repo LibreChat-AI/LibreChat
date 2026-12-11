@@ -34,6 +34,7 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  keyRunContext: jest.requireActual('@librechat/api').keyRunContext,
   createFixedPauseAccess: jest.requireActual('@librechat/api').createFixedPauseAccess,
   createFixedStreamHandler: jest.requireActual('@librechat/api').createFixedStreamHandler,
   authenticateFixedDispatch: jest.requireActual('@librechat/api').authenticateFixedDispatch,
