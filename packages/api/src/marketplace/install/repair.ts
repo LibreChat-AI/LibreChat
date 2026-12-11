@@ -169,8 +169,10 @@ export function createInstallRepair(deps: InstallRepairDeps): InstallRepair {
     if (!held()) {
       return;
     }
-    if (installer && (await installer.exists(row.targetId))) {
-      await installer.remove(row.targetId);
+    const target = { targetId: row.targetId, userId: row.userId, listingId: row.listingId };
+    /** A shared target's grant is revoked even when already gone: a retry after a failed fence still runs it. */
+    if (installer && (installer.sharedTarget || (await installer.exists(target)))) {
+      await installer.remove(target);
     }
     if (!held()) {
       return;

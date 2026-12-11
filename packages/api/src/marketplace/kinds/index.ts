@@ -1,6 +1,15 @@
 export { createKindRegistry, buildCard, widensCapabilities } from './types';
 export { createPromptKind, createPromptSchema, projectPrompt, promptPayloadSchema } from './prompt';
 export { createSkillKind, createSkillSchema, projectSkill, skillPayloadSchema } from './skill';
+export {
+  payloadHosts,
+  projectMCPServer,
+  checkPayloadHosts,
+  createMCPServerKind,
+  mcpServerCapabilities,
+  mcpServerPayloadSchema,
+} from './mcpServer';
+export type { MCPServerPayload, ListingMCPSource, MCPServerKindDeps } from './mcpServer';
 export type {
   CardInput,
   KindFile,

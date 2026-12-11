@@ -4,7 +4,7 @@ const { getLogStores } = require('~/cache');
 const { distributedLock } = require('~/cache/distributedLock');
 const { getAppConfig } = require('~/server/services/Config');
 const { checkBan } = require('~/server/middleware');
-const { installers } = require('./MarketplaceInstallers');
+const { installers, listingMCP } = require('./MarketplaceInstallers');
 const db = require('~/models');
 
 /** Starts the Marketplace v2 takedown and install repair sweeps; both are no-ops while `marketplace.enabled` is off. */
@@ -20,5 +20,6 @@ module.exports = {
       getUserPrincipals: db.getUserPrincipals,
       checkBan,
       promptCache: getLogStores(CacheKeys.AGENT_LINKED_INSTRUCTIONS),
+      steps: { mcpServer: listingMCP.takedown },
     }),
 };

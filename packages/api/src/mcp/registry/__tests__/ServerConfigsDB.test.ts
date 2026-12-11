@@ -276,6 +276,25 @@ describe('ServerConfigsDB', () => {
       expect(result.config.updatedAt).toBeDefined();
       expect(typeof result.config.updatedAt).toBe('number');
     });
+
+    it('stores a listing server with its listing and no owner ACL row', async () => {
+      const listingId = new mongoose.Types.ObjectId().toString();
+      const result = await serverConfigsDB.addForListing(
+        createSSEConfig('Listing Server'),
+        userId,
+        listingId,
+      );
+
+      const stored = await mongoose.models.MCPServer.findById(result.config.dbId).lean<{
+        listingId?: mongoose.Types.ObjectId;
+      }>();
+      expect(stored?.listingId?.toString()).toBe(listingId);
+      const entries = await mongoose.models.AclEntry.countDocuments({
+        resourceType: ResourceType.MCPSERVER,
+        resourceId: new mongoose.Types.ObjectId(result.config.dbId),
+      });
+      expect(entries).toBe(0);
+    });
   });
 
   describe('update()', () => {

@@ -689,6 +689,31 @@ describe('MCPServer Model Tests', () => {
       expect(await methods.findMCPServerByServerName(created.serverName)).toBeNull();
       expect(await methods.findUserErasableMCPServers(ownerId.toString())).toEqual([]);
     });
+
+    test('creating a second server for one listing returns the first', async () => {
+      await mongoose.models.MCPServer.syncIndexes();
+      const listingId = new mongoose.Types.ObjectId();
+      const config = {
+        type: 'streamable-http' as const,
+        url: 'https://mcp.example.com/mcp',
+        title: 'Shared',
+      };
+      const first = await methods.createMCPServer({ config, author: authorId, listingId });
+      const second = await methods.createMCPServer({ config, author: authorId, listingId });
+
+      expect(second._id.toString()).toBe(first._id.toString());
+      expect(await mongoose.models.MCPServer.countDocuments({ listingId })).toBe(1);
+    });
+
+    test('keeps a marketplace server when its publishing author is erased', async () => {
+      const authorId = new mongoose.Types.ObjectId();
+      await methods.createMCPServer({
+        config: { type: 'streamable-http', url: 'https://mcp.example.com/mcp', title: 'Shared' },
+        author: authorId,
+        listingId: new mongoose.Types.ObjectId(),
+      });
+      expect(await methods.findUserErasableMCPServers(authorId.toString())).toEqual([]);
+    });
   });
 
   describe('findMCPServerViewerUserIds', () => {

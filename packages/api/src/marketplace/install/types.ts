@@ -1,4 +1,4 @@
-import type { ListingKind, ResourceType } from 'librechat-data-provider';
+import type { ListingKind, ResourceType, TListingInstall } from 'librechat-data-provider';
 import type { ServerRequest } from '~/types';
 
 /** The approved version an install builds a copy from. */
@@ -34,6 +34,16 @@ export function assertHeld(context: Pick<InstallContext, 'held'>): void {
   }
 }
 
+/**
+ * Which install a check or removal is about. A copy kind finds its copy by `targetId`; a kind
+ * whose target is shared (one MCP server per listing) finds the user's grant by user and listing.
+ */
+export interface InstallTarget {
+  targetId: string;
+  userId: string;
+  listingId: string;
+}
+
 /** `needsAuth` is for kinds whose copy still needs the user's credentials; prompts and skills never do. */
 export type InstallOutcome = { ok: true; needsAuth?: boolean } | { ok: false; code: string };
 
@@ -45,16 +55,28 @@ export interface MarketplaceInstaller {
   kind: ListingKind;
   /** The resource type the copy is, and the type recorded on the install row. */
   resourceType: ResourceType;
-  /** Whether the copy exists, whole or in part. */
-  exists(targetId: string): Promise<boolean>;
+  /**
+   * The target is shared by every installer (the listing's MCP server), not a copy: the install
+   * row's `targetId` is only its key, and uninstalling always revokes the user's grant.
+   */
+  sharedTarget?: boolean;
+  /** Whether the copy (or the user's grant) exists, whole or in part. */
+  exists(target: InstallTarget): Promise<boolean>;
   /** The ids among `targetIds` whose copy exists, in one query; browse prefers it to `exists` per row. */
-  existing?(targetIds: string[], userId: string): Promise<Set<string>>;
+  existing?(targetIds: string[], userId: string, listingIds?: string[]): Promise<Set<string>>;
   /** Makes the copy under `targetId`. Idempotent: it completes whatever a failed attempt left. */
   create(context: InstallContext): Promise<InstallOutcome>;
   /** Writes the context's version onto the copy. */
   update(context: InstallContext): Promise<InstallOutcome>;
-  /** Deletes the copy through the normal delete path. */
-  remove(targetId: string): Promise<void>;
+  /** Deletes the copy through the normal delete path, or revokes the user's grant. */
+  remove(target: InstallTarget): Promise<void>;
+  /**
+   * Whether the user still has to supply credentials for the copy, read at view time so a user
+   * who connected after installing reads `active`. Without it the recorded state stands.
+   */
+  needsAuth?(target: InstallTarget): Promise<boolean>;
+  /** Extra fields the install view carries for this kind (an MCP server's name). */
+  describe?(target: InstallTarget): Promise<Partial<TListingInstall>>;
 }
 
 export interface InstallerRegistry {
