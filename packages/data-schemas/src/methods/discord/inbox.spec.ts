@@ -277,7 +277,12 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
       const store = createDiscordInboxStorage(db, routingKey);
       const original = 'ac'.repeat(32);
       const changed = 'bd'.repeat(32);
-      const item = { ...common, applicationId: '73745', direct: true, directAuthority: original };
+      const item = {
+        ...common,
+        applicationId: '73745',
+        direct: true as const,
+        directAuthority: original,
+      };
       const admitted = await store.submit(item, now);
       if (!admitted.ok || !admitted.direct) throw new Error('expected direct admission');
       expect(await store.submit({ ...item, directAuthority: changed }, now)).toEqual({
@@ -290,7 +295,7 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
           item.eventId,
           admitted.direct,
           encryptedPayload,
-          now,
+          () => 0,
           changed,
         ),
       ).toBeNull();
@@ -464,7 +469,7 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
           item.eventId,
           first.direct,
           encryptedPayload,
-          now,
+          () => 0,
         ),
       ).toEqual({ state: 'queued' });
       const job = await createDiscordEffectStorage(db).claim(item.applicationId);

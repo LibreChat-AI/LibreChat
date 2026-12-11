@@ -336,6 +336,7 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       fastDelay = 10_000;
       return pending;
     });
+    fastDelay = -5000;
     onFast = entered;
     try {
       const interaction = { ...event(2), data: { name: 'status', id: '432', type: 1 } };
@@ -347,6 +348,8 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
         .findOne({ applicationId, eventId: interaction.id });
       expect(row?.state).toBe('queued');
       expect(row?.encryptedPayload).toMatch(/^v4:/);
+      expect(row?.ackDeadline.getTime()).toBeGreaterThan(Date.now());
+      expect(row?.replyReadyAt).toEqual(row?.ackDeadline);
     } finally {
       release();
       fastDelay = 0;
