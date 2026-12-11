@@ -17,8 +17,8 @@ import { useSkillRevisionQuery } from '~/data-provider';
 import { ErrorCard } from '~/components/ui';
 import diff, { FILE, text } from './diff';
 import { useLocalize } from '~/hooks';
-import Stamp from './Stamp';
 import { cn } from '~/utils';
+import Stamp from './Stamp';
 
 const ACTORS: Record<SkillRevisionActor, TranslationKeys> = {
   agent: 'com_ui_skill_revision_actor_agent',
@@ -94,7 +94,6 @@ export default function Revision({
   const localize = useLocalize();
   const [open, setOpen] = useState(false);
   const Icon = revision.actor === 'agent' ? Bot : RotateCcw;
-  const name = revision.title || when;
 
   return (
     <Collapsible asChild open={open} onOpenChange={setOpen}>
@@ -140,7 +139,7 @@ export default function Revision({
                     type="button"
                     variant="row-action-reveal"
                     size="icon-xs"
-                    aria-label={localize('com_ui_skill_revision_restore_label', { 0: name })}
+                    aria-label={localize('com_ui_skill_revision_restore_label', { 0: when })}
                     disabled={busy}
                     onClick={() => onRestore(revision, false)}
                   >
@@ -160,7 +159,7 @@ export default function Revision({
                       target="_blank"
                       rel="noopener noreferrer"
                       aria-label={localize('com_ui_skill_revision_conversation_label', {
-                        0: name,
+                        0: when,
                       })}
                     >
                       <MessageSquare className="size-3.5" aria-hidden="true" />
@@ -177,7 +176,7 @@ export default function Revision({
                   type="button"
                   variant="row-action-reveal"
                   size="icon-xs"
-                  aria-label={localize('com_ui_skill_revision_delete_label', { 0: name })}
+                  aria-label={localize('com_ui_skill_revision_delete_label', { 0: when })}
                   disabled={busy}
                   onClick={(event) => onDelete(revision, event.currentTarget)}
                 >

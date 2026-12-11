@@ -26,8 +26,8 @@ import { suggestionError } from './errors';
 import diff, { FILE, text } from './diff';
 import { useLocalize } from '~/hooks';
 import { REASONS } from './Held';
-import Stamp from './Stamp';
 import { cn } from '~/utils';
+import Stamp from './Stamp';
 
 /** What the skill's author is yet to decide on: edits an agent proposed in automatic mode that
  *  the server held back. Each opens to its changes against the skill now, with Approve and
@@ -169,7 +169,6 @@ function Suggestion({
   const localize = useLocalize();
   const [open, setOpen] = useState(false);
   const reason = (suggestion.held && REASONS[suggestion.held]) || 'com_ui_skill_held_fallback';
-  const name = suggestion.title || when;
 
   return (
     <Collapsible asChild open={open} onOpenChange={setOpen}>
@@ -208,7 +207,7 @@ function Suggestion({
                     to={`/c/${encodeURIComponent(suggestion.conversationId)}`}
                     target="_blank"
                     rel="noopener noreferrer"
-                    aria-label={localize('com_ui_skill_revision_conversation_label', { 0: name })}
+                    aria-label={localize('com_ui_skill_revision_conversation_label', { 0: when })}
                   >
                     <MessageSquare className="size-3.5" aria-hidden="true" />
                   </Link>
