@@ -311,6 +311,21 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
       expect(revision).not.toHaveProperty('messageId');
     });
 
+    it('forgets an erased approver held on a claim, so recovery cannot restore them', async () => {
+      const skillId = newSkillId();
+      const { id } = await suggest(skillId);
+      await methods.claimSkillSuggestion({ skillId, suggestionId: id, approverId: author });
+      const row = await db.connection
+        .collection('skillrevisions')
+        .findOne({ _id: new Types.ObjectId(id) });
+
+      await methods.scrubSkillRevisionUser(author);
+      await methods.recoverSkillRevision({ skillId, attemptId: row!.attemptId });
+
+      const [revision] = await methods.listSkillRevisions({ skillId });
+      expect(revision.userId).not.toBe(author);
+    });
+
     it('refuses a suggestion beyond the cap and keeps the queued ones', async () => {
       const skillId = newSkillId();
       const ids: string[] = [];
