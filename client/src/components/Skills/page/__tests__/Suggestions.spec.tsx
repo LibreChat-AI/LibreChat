@@ -1,6 +1,6 @@
 import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, within, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { TSkill, TSkillSuggestion } from 'librechat-data-provider';
 import Suggestions from '../Suggestions';
@@ -68,7 +68,8 @@ function mount() {
 /** Opens the section, then the one suggestion, which also reads its content. */
 async function open() {
   await userEvent.click(await screen.findByRole('button', { name: /com_ui_skill_suggestions/ }));
-  await userEvent.click(await screen.findByRole('button', { name: /held_tainted/ }));
+  const [row] = await screen.findAllByRole('listitem');
+  await userEvent.click(within(row).getAllByRole('button')[0]);
 }
 
 describe('Suggestions', () => {

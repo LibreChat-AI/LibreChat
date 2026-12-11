@@ -38,27 +38,28 @@ function Changes({ skillId, id, current }: { skillId: string; id: string; curren
 
   if (changes == null) {
     return query.isError ? (
-      <div className="border-border-medium border-y p-3">
+      <div className="px-3 pb-3">
         <ErrorCard
           message={localize('com_ui_skill_revision_load_error')}
           action={{ label: localize('com_ui_retry'), onClick: () => void query.refetch() }}
         />
       </div>
     ) : (
-      <div className="border-border-medium border-y p-3">
+      <div className="px-3 pb-3">
         <Skeleton className="h-16 w-full rounded-lg" />
       </div>
     );
   }
   if (changes.additions + changes.deletions === 0) {
     return (
-      <p className="text-text-secondary border-border-medium border-y p-3 text-xs">
+      <p className="text-text-secondary px-3 pb-3 text-xs">
         {localize('com_ui_skill_revision_unchanged')}
       </p>
     );
   }
   return (
     <DiffBand
+      bare
       file={FILE}
       parsed={changes}
       localize={localize}
@@ -97,7 +98,7 @@ export default function Revision({
 
   return (
     <Collapsible asChild open={open} onOpenChange={setOpen}>
-      <li className="border-border-medium overflow-hidden not-first:border-t">
+      <li className="rounded-theme-surface overflow-hidden">
         <div className="group flex items-center gap-2 py-2 ps-1 pe-3">
           <CollapsibleTrigger asChild>
             <Button type="button" variant="row-content" className="min-w-0 flex-1">
@@ -188,8 +189,7 @@ export default function Revision({
           </div>
         </div>
         <CollapsibleContent motion="height">
-          {/* The card's own edge closes the band, so its bottom rule steps out of view. */}
-          <div className="-mb-px">
+          <div className="pb-1">
             <Changes skillId={skillId} id={revision._id} current={current} />
           </div>
         </CollapsibleContent>
