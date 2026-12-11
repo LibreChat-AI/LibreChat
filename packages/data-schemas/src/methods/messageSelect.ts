@@ -19,7 +19,7 @@ export const CLIENT_MESSAGE_SELECT: string = [
   '-langfuseDestinationIds',
   '-langfuseRunId',
   '-metadata.thoughtSignatures',
-  '-metadata.responseReceipt.tools',
+  '-metadata.responseReceipt.toolsJson',
   '-content.tool_call.backgroundTask.resultClaim',
   '-content.tool_call.backgroundTask.completionWakeup',
   '-attachments.web_search.knowledgeGraph',
