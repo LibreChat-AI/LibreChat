@@ -61,7 +61,7 @@ describe.each(['standalone', 'replica set'])('Discord private webhook limits on 
     ]);
     expect(JSON.parse(String(request.mock.calls[1][1]?.body))).toEqual({
       flags: 64,
-      content: 'This answer could not be delivered because access changed.',
+      content: 'Access changed. Run /status here.',
       allowed_mentions: { parse: [] },
     });
   });

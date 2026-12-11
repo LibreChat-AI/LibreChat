@@ -84,18 +84,19 @@ test('configures an empty registry, retries a cancelled install and verifies the
   const settings = page.getByRole('dialog', { name: /Settings/ });
   await settings.getByRole('tab', { name: 'Account' }).click();
   await settings.getByRole('button', { name: 'Add Discord application' }).click();
-  await settings.getByLabel('Application ID', { exact: true }).fill(applicationId);
-  await settings.getByLabel('Name', { exact: true }).fill('Support');
-  await settings.getByLabel('Bot token').fill('fixture-token');
-  await settings.getByLabel('Client secret', { exact: true }).fill('fixture-secret');
-  await settings.getByRole('button', { name: 'Save', exact: true }).click();
-  await settings.getByRole('link', { name: 'Install Discord' }).click();
-  await page.getByRole('button', { name: 'Continue' }).click();
+  const editor = page.getByRole('dialog', { name: 'Add Discord application', exact: true });
+  await editor.getByLabel('Application ID', { exact: true }).fill(applicationId);
+  await editor.getByLabel('Name', { exact: true }).fill('Support');
+  await editor.getByLabel('Bot token').fill('fixture-token');
+  await editor.getByLabel('Client secret', { exact: true }).fill('fixture-secret');
+  await editor.getByRole('button', { name: 'Save', exact: true }).click();
+  await settings.getByRole('link', { name: 'Connect a Discord server' }).click();
+  await page.getByRole('button', { name: 'Continue to Discord' }).click();
   await expect(page.getByRole('alert')).toContainText('did not finish');
   if (process.env.E2E_CHANNEL_VISUAL_PREFIX)
     await page.screenshot({ path: process.env.E2E_CHANNEL_VISUAL_PREFIX + '-cancel.png' });
   await page.getByRole('link', { name: 'Retry' }).click();
-  await page.getByRole('button', { name: 'Continue' }).click();
+  await page.getByRole('button', { name: 'Continue to Discord' }).click();
   await expect(page.getByRole('status')).toContainText('Engineering');
   await page.reload();
   await expect(page.getByRole('status')).toContainText('Engineering');
@@ -104,5 +105,5 @@ test('configures an empty registry, retries a cancelled install and verifies the
   expect(starts).toBe(2);
   connected = false;
   await page.reload();
-  await expect(page.getByRole('alert')).toContainText('no longer connected');
+  await expect(page.getByRole('alert')).toContainText('This server is unavailable');
 });
