@@ -183,6 +183,8 @@ export function createDiscordInboxStorage(
       };
       const stored = evaluate(initialRow);
       if (stored) return stored;
+      if (initialRow?.state === 'admitting' || initialRow?.state === 'refused')
+        await reservations.recover(key, databaseNow);
       const switching = await model
         .exists({ ...scope, ...mode, $expr: { $gt: ['$expiresAt', '$$NOW'] } })
         .read('primary');
@@ -211,9 +213,6 @@ export function createDiscordInboxStorage(
       };
       if (limits.admissionsPerMinute) {
         if (parsed.expiresAt <= databaseNow) return { ok: false, code: 'expired' };
-        if (initialRow?.state === 'admitting' || initialRow?.state === 'refused') {
-          await reservations.recover(key, databaseNow);
-        }
         try {
           const outcome = await reservations.admit(
             row,
