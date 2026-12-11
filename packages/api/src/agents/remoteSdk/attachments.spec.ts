@@ -4,8 +4,8 @@ import { agentsEndpointSchema, FileSources } from 'librechat-data-provider';
 import type { TFile } from 'librechat-data-provider';
 import type { SdkFileSession } from './attachments';
 import type { ServerRequest } from '~/types';
+import { createRemoteSdkFileTurn, createSdkFileHost } from './attachments';
 import { resolveStoredS3Key } from '~/storage/s3/crud';
-import { createSdkFileHost } from './attachments';
 
 const identity = {
   runtimeId: 'runtime',
@@ -127,6 +127,14 @@ test.each(['revoked', 'deleted', 'changed'] as const)(
     expect(f.download).toHaveBeenCalledTimes(1);
   },
 );
+
+test('detects a changed local file path when a stored record has an empty storage key', async () => {
+  const original = { ...file, storageKey: '' };
+  const f = setup(undefined, [original]);
+  f.update([{ ...original, filepath: '/different/local-file' }]);
+  await expect(f.read()).rejects.toMatchObject({ code: 'conflict' });
+  expect(f.download).not.toHaveBeenCalled();
+});
 
 test('rejects forged identities, references, revisions, ranges and writes before storage', async () => {
   const f = setup();
@@ -396,4 +404,61 @@ test('isolates failed cleanup and diagnostic errors while retaining disk quota',
     remove.mockRestore();
     await fs.rm(directory, { recursive: true, force: true });
   }
+});
+
+it('never opens storage for an unadmitted owner, disabled registration, or empty turn', async () => {
+  const host = createSdkFileHost(limits)!;
+  const loadFiles = jest.fn(async () => [{ ...file, user: 'foreign' }]);
+  const open = jest.fn();
+  const cfg = agentsEndpointSchema.parse({
+    sdkRuntimes: {
+      runtime: {
+        remote: { url: 'ws://127.0.0.1/sdk', secret: 'a'.repeat(32), hostFiles: true },
+        roles: ['USER'],
+      },
+    },
+  });
+  const deps = {
+    req,
+    host,
+    endpoint: cfg,
+    loadFiles,
+    filterFiles: jest.fn(),
+    getStrategyFunctions: open,
+  };
+  expect(createRemoteSdkFileTurn({ ...deps, agent: {} })).toBeUndefined();
+  const turn = createRemoteSdkFileTurn({
+    ...deps,
+    agent: { sdk_runtime: { id: 'runtime', protocolVersion: 1 } },
+  })!;
+  expect(turn.session.bind(identity).sources).toEqual([]);
+  await expect(turn.selectFiles(['file'])).rejects.toThrow();
+  expect(open).not.toHaveBeenCalled();
+  await turn.session.close();
+});
+
+it('reads an authorized stored file through captured services without an HTTP request', async () => {
+  const openFile = jest.fn(async () => Readable.from([Buffer.from('abcdefgh')]));
+  const session = createSdkFileHost(limits)!.createSession({
+    user: req.user,
+    openFile,
+    getInputs: () => [file],
+    loadFiles: async () => [file],
+    filterFiles: async ({ files }) => files,
+  });
+  sessions.push(session);
+  expect(() => session.bind({ ...identity, tenantId: 'other' })).toThrow();
+  const bound = session.bind(identity);
+  const [source] = bound.sources;
+  const result = await bound.service.read({
+    version: 1,
+    identity,
+    reference: source.reference,
+    revision: source.revision,
+    offset: 0,
+    length: 4,
+  });
+  expect(Buffer.from(result.data).toString()).toBe('abcd');
+  expect(openFile).toHaveBeenCalledWith('local', file.filepath, expect.anything());
+  await session.close();
 });

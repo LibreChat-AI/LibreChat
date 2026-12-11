@@ -2,12 +2,13 @@ import { createHash } from 'node:crypto';
 import { FileSources } from 'librechat-data-provider';
 import { Readable, addAbortSignal } from 'node:stream';
 import { HostFileAdmission, HostFileServiceError, createHostFileService } from '@librechat/agents';
-import type { TAgentsEndpoint, TFile } from 'librechat-data-provider';
+import type { Agent, TAgentsEndpoint, TFile } from 'librechat-data-provider';
 import type { HostFileDescriptor } from '@librechat/agents';
 import type { RunArtifactDescriptor } from '~/files/code/publication';
 import type { TFilterFilesByAgentAccess } from '~/agents/resources';
 import type { ServerRequest, StrategyFunctions } from '~/types';
 import type { RunFileSnapshot } from '~/agents/files/snapshots';
+import type { OpenStoredFile } from '~/files/encode/utils';
 import type { RemoteSdkHostServices } from './types';
 import type { SdkAgentIdentity } from './identity';
 import { assertModelBoundContent } from '~/middleware/modelBoundContent';
@@ -29,14 +30,35 @@ type NativeFile = Pick<
   | 'updatedAt'
   | 'storageKey'
 >;
-interface Inputs {
-  req: ServerRequest;
+interface FileInputs {
   audit?: (event: { action: 'cleanup_failed' }) => void;
   /** Host-selected, already hydrated attachments; never IDs supplied by the worker. */
   getInputs: () => readonly TFile[];
   loadFiles: (ids: string[]) => Promise<TFile[]>;
   filterFiles: TFilterFilesByAgentAccess;
+}
+type HttpAuthority = {
+  req: ServerRequest;
   getStrategyFunctions: (source: string) => StrategyFunctions;
+};
+type FileAuthority = {
+  user: ServerRequest['user'];
+  filters?: NonNullable<ServerRequest['config']>['filters'];
+  openFile: OpenStoredFile;
+  getStorageKey?: (file: NativeFile) => string | undefined;
+};
+type Inputs = FileInputs & (HttpAuthority | FileAuthority);
+function fileAuthority(input: HttpAuthority | FileAuthority): FileAuthority {
+  if (!('req' in input)) return input;
+  const { req, getStrategyFunctions } = input;
+  return {
+    user: req.user,
+    filters: req.config?.filters,
+    openFile: (source, path, signal) =>
+      getStrategyFunctions(source).getDownloadStream(req, path, { signal }),
+    getStorageKey: (file) =>
+      getStrategyFunctions(file.source ?? FileSources.local).getStorageKey?.(file),
+  };
 }
 export interface SdkFileSession {
   bind(identity: Readonly<SdkAgentIdentity>, signal?: AbortSignal): Binding;
@@ -102,23 +124,13 @@ export function createSdkFileHost(limits: Limits | undefined): SdkFileHost | und
   });
   return {
     snapshot: () => ({ operations: operations.snapshot(), snapshots: snapshots.snapshot() }),
-    createSession({
-      req,
-      audit,
-      getInputs,
-      loadFiles,
-      filterFiles,
-      getStrategyFunctions,
-    }): SdkFileSession {
-      const user = req.user;
+    createSession(inputs): SdkFileSession {
+      const { audit, getInputs, loadFiles, filterFiles } = inputs;
+      const { user, filters, openFile, getStorageKey } = fileAuthority(inputs);
       if (!user) throw new HostFileServiceError('forbidden');
       const { id: userId, tenantId, role } = user;
       const fileRevision = (file: NativeFile): string =>
-        revision(
-          file,
-          getStrategyFunctions(file.source ?? FileSources.local).getStorageKey?.(file) ??
-            stableLocator(file),
-        );
+        revision(file, getStorageKey?.(file) ?? stableLocator(file));
       let binding: Binding | undefined;
       let boundIdentity: string | undefined;
       let closed = false;
@@ -144,10 +156,10 @@ export function createSdkFileHost(limits: Limits | undefined): SdkFileHost | und
           if (!item) throw new HostFileServiceError('forbidden');
           const opening = Promise.resolve().then(() => {
             signal?.throwIfAborted();
-            return getStrategyFunctions(item.file.source ?? FileSources.local).getDownloadStream(
-              req,
+            return openFile(
+              item.file.source ?? FileSources.local,
               resolveDownloadPath(item.file),
-              { signal },
+              signal,
             );
           });
           openings.set(source, opening);
@@ -193,7 +205,7 @@ export function createSdkFileHost(limits: Limits | undefined): SdkFileHost | und
         if (!current) throw new HostFileServiceError('forbidden');
         if (fileRevision(current) !== item.descriptor.revision)
           throw new HostFileServiceError('conflict');
-        assertModelBoundContent({ filters: req.config?.filters, files: [current] });
+        assertModelBoundContent({ filters, files: [current] });
         item.file.filepath = current.filepath;
         item.file.storageKey = current.storageKey;
       }
@@ -210,9 +222,9 @@ export function createSdkFileHost(limits: Limits | undefined): SdkFileHost | und
           const inputs = [...new Map(getInputs().map((file) => [file.file_id, file])).values()];
           if (inputs.length > limits.maxSnapshotFiles) throw new HostFileServiceError('overflow');
           // Raw byte reads cannot substitute metadata inspection for content transformation.
-          if (inputs.length && hasActiveFilePolicy(req.config?.filters))
+          if (inputs.length && hasActiveFilePolicy(filters))
             throw new HostFileServiceError('forbidden');
-          assertModelBoundContent({ filters: req.config?.filters, files: inputs });
+          assertModelBoundContent({ filters, files: inputs });
           selected.clear();
           const sources = inputs.map((file): HostFileDescriptor => {
             if (!nativeSources.has(file.source ?? FileSources.local))
@@ -362,4 +374,42 @@ export function createChatSdkFileSession({
   ...inputs
 }: Inputs & { host?: SdkFileHost }): SdkFileSession | undefined {
   return host?.createSession(inputs);
+}
+
+/** Bind only storage-backed documents admitted for this caller. Inline bytes and external
+ * URLs have no native storage authority and cannot become worker-readable references. */
+export function createRemoteSdkFileTurn({
+  agent,
+  endpoint,
+  host,
+  ...inputs
+}: Omit<FileInputs, 'getInputs'> &
+  (HttpAuthority | FileAuthority) & {
+    agent: Pick<Agent, 'sdk_runtime'>;
+    endpoint?: Pick<TAgentsEndpoint, 'sdkRuntimes'>;
+    host?: SdkFileHost;
+  }): { session: SdkFileSession; selectFiles: (ids: string[]) => Promise<void> } | undefined {
+  const binding = agent.sdk_runtime;
+  const registry = endpoint?.sdkRuntimes;
+  if (!host || !binding || !registry || !Object.prototype.hasOwnProperty.call(registry, binding.id))
+    return;
+  const registration = registry[binding.id];
+  if (!('remote' in registration) || !registration.remote.hostFiles) return;
+  const { user } = fileAuthority(inputs);
+  if (!user) throw new HostFileServiceError('forbidden');
+  let selected: TFile[] = [];
+  return {
+    session: host.createSession({ ...inputs, getInputs: () => selected }),
+    async selectFiles(ids) {
+      const files = await inputs.loadFiles(ids);
+      const available = new Map(
+        files.filter((file) => String(file.user) === user.id).map((file) => [file.file_id, file]),
+      );
+      selected = ids.map((id) => {
+        const file = available.get(id);
+        if (!file) throw new HostFileServiceError('forbidden');
+        return file;
+      });
+    },
+  };
 }

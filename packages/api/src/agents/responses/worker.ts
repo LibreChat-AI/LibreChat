@@ -13,6 +13,11 @@ import type { TurnConversationRequest } from '~/conversations/save';
 import type { ResponseResumeAdmissionResult } from './types';
 import type { ContextRequest } from '~/middleware/tenant';
 import type { ServerRequest } from '~/types/http';
+import {
+  getMCPRequestContext,
+  retainMCPRequestContext,
+  cleanupMCPRequestContextForReq,
+} from '~/mcp/request';
 import { checkpointOwnerNamespacePrefix } from '~/stream/checkpoints';
 import { responseTenantId, isResponseTenantId } from './scope';
 import { rejectResponsesOutputProtection } from './admission';
@@ -153,6 +158,18 @@ export function getBackgroundResponseWorkerRecord(req: object): StoredResponseRe
 
 export function getBackgroundResponseWorkerAdmission(req: Request): WorkerAdmission | undefined {
   return admitted.get(req);
+}
+
+/** The internal delivery is acknowledged before the graph prepares its tool grants. */
+export function holdResponseWorkerGrantContext(req: object): (() => Promise<void>) | undefined {
+  if (!admitted.has(req)) return;
+  const context = getMCPRequestContext(req, undefined, { cleanupOnResponse: false });
+  if (!context) throw new Error('Response worker tool context is unavailable');
+  const release = retainMCPRequestContext(context);
+  return async () => {
+    release();
+    await cleanupMCPRequestContextForReq(req);
+  };
 }
 
 /** Installed only on Responses ingress. Ordinary bearer authentication stays unchanged. */

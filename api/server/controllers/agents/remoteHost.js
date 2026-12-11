@@ -1,8 +1,14 @@
+const { ResourceType, FileSources } = require('librechat-data-provider');
+const { logger } = require('@librechat/data-schemas');
+const { filterFilesByAgentAccess } = require('~/server/services/Files/permissions');
+const db = require('~/models');
 const {
   getRemoteRunKeyId,
+  holdResponseWorkerGrantContext,
   narrowGrantedTools,
   resolveToolRoleGrants,
   createRemoteAgentFileServices,
+  createRemoteSdkFileTurn,
   isGranted,
   isTemporaryTurn,
 } = require('@librechat/api');
@@ -25,7 +31,25 @@ const { resolveConfigServers } = require('~/server/services/MCP');
  * @returns {import('@librechat/api').RemoteAgentServices}
  */
 function createRemoteAgentHttpServices(req, res) {
+  const openFile = (source, path, signal) =>
+    getStrategyFunctions(source).getDownloadStream(req, path, signal ? { signal } : undefined);
   return {
+    release: holdResponseWorkerGrantContext(req),
+    prepareSdkFileTurn: (agent, principal) =>
+      createRemoteSdkFileTurn({
+        agent,
+        endpoint: req.config?.endpoints?.agents,
+        host: req.app?.locals?.sdkFileHost,
+        user: req.user,
+        filters: req.config?.filters,
+        openFile,
+        getStorageKey: (file) =>
+          getStrategyFunctions(file.source ?? FileSources.local).getStorageKey?.(file),
+        loadFiles: (ids) => db.getRunFileCandidates(ids, principal.tenantId, { storageOnly: true }),
+        filterFiles: (params) =>
+          filterFilesByAgentAccess({ ...params, resourceType: ResourceType.REMOTE_AGENT }),
+        audit: (event) => logger.warn('[agents:sdk-files]', event),
+      }),
     user: req.user,
     appConfig: req.config,
     keyId: getRemoteRunKeyId(req),
@@ -71,9 +95,7 @@ function createRemoteAgentHttpServices(req, res) {
     responseToolEnd: (options) => createResponsesToolEndCallback({ ...options, req, res }),
     summarizationHandlers: (isStreaming) => buildSummarizationHandlers({ isStreaming, res }),
     getConfigServers: () => resolveConfigServers(req),
-    ...createRemoteAgentFileServices(req.config, (source, path, signal) =>
-      getStrategyFunctions(source).getDownloadStream(req, path, signal ? { signal } : undefined),
-    ),
+    ...createRemoteAgentFileServices(req.config, openFile),
   };
 }
 

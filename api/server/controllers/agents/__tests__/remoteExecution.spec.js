@@ -20,6 +20,10 @@ jest.mock('~/models', () => ({
   getCacheMultiplier: jest.fn(() => 1),
   bulkInsertTransactions: jest.fn(async () => {}),
   updateBalance: jest.fn(async () => {}),
+  reserveChatPublication: jest.fn(),
+  renewChatPublication: jest.fn(),
+  acknowledgeChatPublication: jest.fn(),
+  reconcileChatPublication: jest.fn(),
   saveConvo: jest.fn(async (_context, fields) => fields),
   saveMessage: jest.fn(async (_context, value) => value),
 }));
@@ -97,7 +101,7 @@ function makeFixture(protocol, stream, store, granted) {
   const payload =
     protocol === 'responses'
       ? { model: agent.id, input: 'Hello', stream, store }
-      : { model: agent.id, messages: [{ role: 'user', content: 'Hello' }], stream };
+      : { model: agent.id, messages: [{ role: 'user', content: 'Hello' }], stream, store };
   const envelope = createAgentRunEnvelope({
     protocol,
     payload,
@@ -219,6 +223,74 @@ describe('remote execution using an in-process host', () => {
     },
   );
 
+  it('publishes retained direct Chat to native Mongo under the authenticated owner and tenant', async () => {
+    const { MongoMemoryReplSet } = require('mongodb-memory-server');
+    const { Mongoose } = require('mongoose');
+    const { tenantStorage, createMethods, createModels } = require('@librechat/data-schemas');
+    const { createStoredChatReader } = require('@librechat/api');
+    const { envelope, host, json } = makeFixture('chat.completions', false, true);
+    await expect(
+      tenantStorage.run({ tenantId: 'different-org' }, () => executeRemoteAgent(envelope, host)),
+    ).rejects.toThrow(/scope/);
+    expect(db.reserveChatPublication).not.toHaveBeenCalled();
+
+    const mongo = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+    const connection = new Mongoose();
+    try {
+      createModels(connection);
+      await connection.connect(mongo.getUri());
+      const native = createMethods(connection);
+      for (const operation of [
+        'reserveChatPublication',
+        'renewChatPublication',
+        'acknowledgeChatPublication',
+        'reconcileChatPublication',
+        'saveConvo',
+        'saveMessage',
+      ]) {
+        db[operation].mockImplementation(native[operation]);
+      }
+      await executeRemoteAgent(envelope, host);
+      const completion = json.mock.calls[0][0];
+      const terminal = await connection.connection.collection('messages').findOne({
+        messageId: completion.id,
+        user: user.id,
+        tenantId: user.tenantId,
+      });
+      expect(terminal.chatCompletionReceipt.version).toBe(1);
+      const parent = await connection.connection.collection('conversations').findOne({
+        conversationId: terminal.conversationId,
+        user: user.id,
+        tenantId: user.tenantId,
+      });
+      expect(parent.messages.map(String)).toContain(String(terminal._id));
+      expect(
+        await connection.connection.collection('chatpublicationrepairs').countDocuments(),
+      ).toBe(0);
+
+      const read = createStoredChatReader(native);
+      const view = { json: jest.fn(), status: jest.fn().mockReturnThis() };
+      const request = { user, params: { id: completion.id }, query: {} };
+      await tenantStorage.run({ userId: user.id, tenantId: user.tenantId }, () =>
+        read(request, view),
+      );
+      expect(view.json).toHaveBeenCalledWith(completion);
+      const stranger = { ...user, id: 'other-owner' };
+      await tenantStorage.run({ userId: stranger.id, tenantId: stranger.tenantId }, () =>
+        read({ ...request, user: stranger }, view),
+      );
+      expect(view.status).toHaveBeenCalledWith(404);
+    } finally {
+      db.reserveChatPublication.mockReset();
+      db.renewChatPublication.mockReset();
+      db.acknowledgeChatPublication.mockReset();
+      db.reconcileChatPublication.mockReset();
+      db.saveConvo.mockReset().mockImplementation(async (_context, fields) => fields);
+      db.saveMessage.mockReset().mockImplementation(async (_context, fields) => fields);
+      await connection.disconnect();
+      await mongo.stop();
+    }
+  });
   it.each([
     ['chat.completions', false],
     ['chat.completions', true],

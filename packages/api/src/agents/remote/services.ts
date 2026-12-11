@@ -4,6 +4,7 @@ import type { AgentKeyMCPGrantHost } from '~/apiKeys/grants';
 import type { OpenStoredFile } from '~/files/encode/utils';
 import type { RemoteAgentToolCatalog } from './tools';
 import type { AgentRunEnvelope } from '../envelope';
+import { createRemoteSdkFileTurn } from '../remoteSdk/attachments';
 import { resolveToolRoleGrants } from '~/tools/rolePermissions';
 import { isTemporaryTurn } from '~/conversations/retention';
 import { createRemoteAgentFileServices } from './documents';
@@ -30,6 +31,15 @@ export interface RemoteAgentServiceOptions
     > {
   grantHost: Pick<AgentKeyMCPGrantHost, 'prepareContext'>;
   openFile: OpenStoredFile;
+  sdkFiles?: Pick<
+    Parameters<typeof createRemoteSdkFileTurn>[0],
+    'host' | 'filterFiles' | 'audit'
+  > & {
+    loadFiles: (
+      ids: string[],
+      tenantId: AgentRunEnvelope['principal']['tenantId'],
+    ) => ReturnType<Parameters<typeof createRemoteSdkFileTurn>[0]['loadFiles']>;
+  };
   catalog: RemoteAgentToolCatalog<
     RemoteToolExecutionInput,
     Awaited<ReturnType<RemoteAgentServices['loadToolsForExecution']>>
@@ -45,6 +55,7 @@ export function createNativeRemoteAgentServices(
 ): RemoteAgentServices {
   const {
     grantHost,
+    sdkFiles,
     openFile,
     catalog,
     retention,
@@ -64,6 +75,18 @@ export function createNativeRemoteAgentServices(
   };
   const services: RemoteAgentServices = {
     ...deployment,
+    ...(sdkFiles && {
+      prepareSdkFileTurn: (agent: Parameters<typeof createRemoteSdkFileTurn>[0]['agent']) =>
+        createRemoteSdkFileTurn({
+          ...sdkFiles,
+          loadFiles: (ids) => sdkFiles.loadFiles(ids, envelope.principal.tenantId),
+          agent,
+          endpoint: appConfig?.endpoints?.agents,
+          user,
+          filters: appConfig?.filters,
+          openFile,
+        }),
+    }),
     ...createRemoteAgentFileServices(appConfig, openFile),
     ...createRemoteAgentToolServices(scope, catalog),
     prepareGrant: scope.prepareGrant,
