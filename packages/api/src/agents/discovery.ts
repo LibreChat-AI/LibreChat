@@ -63,8 +63,6 @@ import { resolveModelSpecSkillIds } from './skills';
 import { detachOnAbort } from '~/utils/promises';
 import { getProviderConfig } from '~/endpoints';
 
-const SUBAGENT_GRAPH_LOAD_CONCURRENCY = 4;
-
 /**
  * Callback invoked after a sub-agent is successfully initialized.
  * Used by callers that need to track per-agent tool context (e.g., for
@@ -439,7 +437,9 @@ export async function resolveSubagentGraphs(
     fresh.forEach((id) => reserved.add(id));
     return true;
   }
-  const load = createConcurrencyLimiter(SUBAGENT_GRAPH_LOAD_CONCURRENCY);
+  const load = createConcurrencyLimiter(
+    getLookupConcurrency(params.req.config, 'connectedAgentLoads'),
+  );
   let userMCPAuthMap: Record<string, Record<string, string>> | undefined;
   const mergeAuth = (config: InitializedAgent) => {
     if (config.userMCPAuthMap) {
@@ -497,6 +497,7 @@ export async function resolveSubagentGraphs(
     let read = snapshots.get(id);
     if (!read) {
       read = load(async () => {
+        params.signal?.throwIfAborted();
         try {
           return await readViewableAgent(id, params, directDeps);
         } catch (error) {
@@ -551,6 +552,7 @@ export async function resolveSubagentGraphs(
       }),
       deps.codeRouting?.describe(agent, codeFlags, params.signal),
     ]);
+    params.signal?.throwIfAborted();
     const history = await detachOnAbort(
       deps.getLazyHistory?.({
         agent,
@@ -606,7 +608,10 @@ export async function resolveSubagentGraphs(
   function getMetadata(agent: Agent) {
     let metadata = metadataById.get(agent.id);
     if (!metadata) {
-      metadata = project(agent);
+      metadata = load(() => {
+        params.signal?.throwIfAborted();
+        return project(agent);
+      });
       metadataById.set(agent.id, metadata);
     }
     return metadata;
@@ -628,11 +633,15 @@ export async function resolveSubagentGraphs(
     },
     selected: DiscoverConnectedAgentsParams,
     context: SubagentCodeCallContext,
+    shared?: GraphSubagentHostConfig,
   ) {
+    selected.signal?.throwIfAborted();
     const agent = await readViewableAgent(member.id, selected, directDeps);
     if (!agent || getLazySubagentConfigId(agent) !== member.configId) {
       throw new Error(`Subagent ${member.id} is no longer available for this run.`);
     }
+    // A shared node keeps its admitted workspace when another execution includes it in a team.
+    if (shared) return { agent, config: shared, reused: true };
     const placement = await deps.codeRouting?.place({
       agent,
       flags: member.codeFlags,
@@ -649,7 +658,7 @@ export async function resolveSubagentGraphs(
       );
       selected.signal?.throwIfAborted();
       if (placement) deps.onAgentInitialized?.(placed.id, placed, config, { context, placement });
-      return { agent: placed, config: config as GraphSubagentHostConfig };
+      return { agent: placed, config: config as GraphSubagentHostConfig, reused: false };
     };
     return placement && deps.codeRouting
       ? deps.codeRouting.settle(placement, initialize())
@@ -685,16 +694,27 @@ export async function resolveSubagentGraphs(
       }),
     );
     for (const { agent, existing } of candidates) {
+      if (agent || existing) countDescriptor();
+      if (agent)
+        deps.checkDescriptorContent?.({ name: agent.name, description: agent.description });
+    }
+    // Only independent projections run concurrently. Attach and expand in declaration order.
+    const projected = await detachOnAbort(
+      Promise.all(
+        candidates.map(async (candidate) => ({
+          ...candidate,
+          metadata: candidate.agent ? await getMetadata(candidate.agent) : undefined,
+        })),
+      ),
+      params.signal,
+    );
+    for (const { agent, existing, metadata } of projected) {
       if (existing) {
-        countDescriptor();
         await descriptors(existing, path);
         tree.subagentAgentConfigs.push(existing);
         continue;
       }
-      if (!agent) continue;
-      countDescriptor();
-      const metadata = await getMetadata(agent);
-      deps.checkDescriptorContent?.({ name: metadata.name, description: metadata.description });
+      if (!agent || !metadata) continue;
       const nested = await descriptors(agent, path);
       const teams: Array<{
         definition: AgentSubagentGraph;
@@ -744,11 +764,16 @@ export async function resolveSubagentGraphs(
                   for (const member of members) {
                     let entry = loaded.get(member.id);
                     if (!entry) {
-                      entry = await initializePinned(member, selected, {
-                        signal,
-                        parentRunId: context.executionId,
-                        executionId: `${context.executionId}:graph:${member.id}`,
-                      });
+                      entry = await initializePinned(
+                        member,
+                        selected,
+                        {
+                          signal,
+                          parentRunId: context.executionId,
+                          executionId: `${context.executionId}:graph:${member.id}`,
+                        },
+                        configById.get(member.id),
+                      );
                       loaded.set(member.id, entry);
                     }
                     memberConfigs.push(entry.config);
@@ -757,6 +782,7 @@ export async function resolveSubagentGraphs(
                 }
                 signal.throwIfAborted();
                 for (const entry of loaded.values()) {
+                  if (entry.reused) continue;
                   mergeAuth(entry.config);
                   if (!deps.codeRouting)
                     deps.onAgentInitialized?.(entry.config.id, entry.agent, entry.config);

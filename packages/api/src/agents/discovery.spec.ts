@@ -1757,6 +1757,122 @@ describe('resolveSubagentGraphs', () => {
     expect(mockInitializeAgent).not.toHaveBeenCalled();
   });
 
+  it.each(['complete', 'cancel'])(
+    'bounds sibling projection and preserves order on %s',
+    async (mode) => {
+      const ids = ['a', 'b', 'c', 'd'];
+      const root: GraphSubagentHostConfig = {
+        ...makeConfig('root'),
+        subagents: { enabled: true, allowSelf: false, agent_ids: ids },
+      };
+      const owner = new AbortController();
+      const pending = new Map<string, () => void>();
+      const started: string[] = [];
+      const history = {
+        alwaysApplySkillPrimes: [],
+        historicalToolNames: [],
+        historicalMcpServerNames: [],
+        skillAuthoringAvailable: false,
+      };
+      const discovering = resolveSubagentGraphs(
+        {
+          ...directParams(root),
+          req: {
+            ...makeReq(),
+            config: { concurrency: { connectedAgentLoads: 2 } },
+          } as ServerRequest,
+          signal: owner.signal,
+        },
+        {
+          getAgent: async ({ id }) => ({
+            ...makeAgent(id),
+            ...(id === 'a' && { subagents: { enabled: true, allowSelf: false, agent_ids: ['d'] } }),
+          }),
+          checkPermission: async () => true,
+          getLazyHistory: async ({ agent }) => {
+            started.push(agent.id);
+            await new Promise<void>((resolve) => pending.set(agent.id, resolve));
+            return history;
+          },
+          db: {} as never,
+        },
+      );
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(started).toEqual(ids.slice(0, 2));
+      if (mode === 'cancel') {
+        owner.abort(new Error('Cancelled discovery'));
+        await expect(discovering).rejects.toThrow('Cancelled discovery');
+        pending.forEach((release) => release());
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(started).toEqual(ids.slice(0, 2));
+        return;
+      }
+      pending.get('b')!();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(started).toEqual(ids.slice(0, 3));
+      pending.get('c')!();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(started).toEqual(ids);
+      pending.forEach((release) => release());
+      await discovering;
+      expect(root.lazySubagentConfigs?.map(({ id }) => id)).toEqual(ids);
+      expect(root.lazySubagentConfigs?.[0].lazySubagentConfigs?.map(({ id }) => id)).toEqual(['d']);
+      expect(started).toEqual(ids);
+    },
+  );
+
+  it('keeps primary and handoff configs on their admitted routes when a selected child reuses them', async () => {
+    const root: GraphSubagentHostConfig = {
+      ...makeConfig('root'),
+      subagents: { enabled: true, allowSelf: false, agent_ids: ['relay'] },
+    };
+    const handoff = makeConfig('handoff');
+    const team = {
+      type: 'team',
+      name: 'Team',
+      description: 'Work',
+      agent_ids: ['relay', 'root', 'handoff'],
+      entry_agent_id: 'relay',
+      result_agent_id: 'handoff',
+      edges: [],
+    };
+    const getAgent = jest.fn(async ({ id }: { id: string }) => ({
+      ...makeAgent(id),
+      ...(id === 'relay' && { subagents: { enabled: true, graphs: [team] } }),
+    }));
+    const revoked = new Set<string>();
+    const checkPermission = jest.fn(async ({ resourceId }) => !revoked.has(resourceId));
+    const onAgentInitialized = jest.fn();
+    await resolveSubagentGraphs(
+      { ...directParams(root), rootConfigs: [root, handoff] },
+      {
+        getAgent,
+        checkPermission,
+        onAgentInitialized,
+        db: {} as never,
+      },
+    );
+    const [relay] = root.lazySubagentConfigs!;
+    for (let i = 0; i < 2; i++) {
+      const selected = await relay.resolve(select());
+      const members = selected.subagentGraphConfigs![0].memberConfigs;
+      expect(members[0]).toBe(selected);
+      expect(members[1]).toBe(root);
+      expect(members[2]).toBe(handoff);
+    }
+    revoked.add('mongo-handoff');
+    await expect(relay.resolve(select())).rejects.toThrow('no longer available');
+    revoked.clear();
+    getAgent.mockImplementation(async ({ id }) => ({
+      ...makeAgent(id),
+      ...(id === 'root' && { instructions: 'edited' }),
+      ...(id === 'relay' && { subagents: { enabled: true, graphs: [team] } }),
+    }));
+    await expect(relay.resolve(select())).rejects.toThrow('no longer available');
+    expect(mockInitializeAgent.mock.calls.every(([{ agent }]) => agent.id === 'relay')).toBe(true);
+    expect(onAgentInitialized.mock.calls.map(([id]) => id)).toEqual(['relay', 'relay']);
+  });
+
   it('checks saved teams hosted by a lazy child and initializes their members only on selection', async () => {
     const root: GraphSubagentHostConfig = {
       ...makeConfig('root'),
