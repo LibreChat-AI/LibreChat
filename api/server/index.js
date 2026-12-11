@@ -43,6 +43,7 @@ const {
   excludeRumBodyParser,
   GenerationJobManager,
   checkDiscordWorkerStreams,
+  startDiscordApiWorker,
   createFixedDrainRecorder,
   createConversationClaims,
   conversationClaimsEnabled,
@@ -739,9 +740,7 @@ const startServer = async () => {
       registerShutdownTask('channel feedback export', stopChannelFeedback, { priority: 100 });
       registerShutdownTask('channel authority cleanup', stopChannelCleanup, { priority: 100 });
       await initializeChannelCleanup();
-      const discord = require('~/server/services/DiscordControl');
-      discord.startWorker();
-      registerShutdownTask('Discord workers', discord.stopWorker, { priority: 100 });
+      startDiscordApiWorker(require('~/server/services/DiscordControl'));
       scheduleEngineState = scheduleEngineArmed ? 'armed' : 'unavailable';
       if (!scheduleEngineArmed) {
         // Terminal, not transient: arming is attempted once, so schedule writes are refused

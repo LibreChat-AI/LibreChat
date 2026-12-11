@@ -15,6 +15,14 @@ export function checkDiscordWorkerStreams(
   if (placement === 'external' && !shared) throw new Error(sharedStreamsRequired);
 }
 
+export function startDiscordApiWorker(control: {
+  startWorker: () => void;
+  stopWorker: () => Promise<void>;
+}): void {
+  registerShutdownTask('Discord workers', control.stopWorker, { priority: 100 });
+  control.startWorker();
+}
+
 export async function runDiscordWorker(deps: {
   connect: () => Promise<unknown>;
   disconnect: () => Promise<void>;

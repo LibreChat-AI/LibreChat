@@ -224,4 +224,8 @@ export * from './channels/summary';
 export * from './tracking/request';
 
 export { createDiscordQueue } from './channels/discord/queue';
-export { checkDiscordWorkerStreams, runDiscordWorker } from './channels/discord/process';
+export {
+  checkDiscordWorkerStreams,
+  startDiscordApiWorker,
+  runDiscordWorker,
+} from './channels/discord/process';
