@@ -80,14 +80,24 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
       const id = modeKey(applicationId);
       const now = await readServerTime(db);
       if (expires <= now) return;
-      const active = (at: Date) =>
-        model
+      const active = async (at: Date) => {
+        const filter = { _id: id, mode, purgeAt: { $gt: at } };
+        const current = await model
           .findOneAndUpdate(
-            { _id: id, mode, routing: { $in: routes }, purgeAt: { $gt: at } },
+            { ...filter, routing: routes[0] },
             { $max: { purgeAt: expires } },
             { projection: { routing: 1 }, returnDocument: 'after' },
           )
           .lean();
+        if (current || routes.length === 1) return current;
+        // A rotating writer may share the retiring lane until its existing pin ends.
+        // Only a writer still using that generation as primary can extend the drain.
+        return model
+          .findOne({ ...filter, routing: { $in: routes.slice(1) } })
+          .select('routing')
+          .read('primary')
+          .lean();
+      };
       const current = await active(now);
       if (current?.routing) return current.routing;
       if (!(await compatible())) return;

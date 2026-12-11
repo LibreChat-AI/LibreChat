@@ -239,11 +239,35 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
         if (limit === 1) expect(result).toEqual({ ok: false, code: 'capacity' });
         else {
           expect(result.ok).toBe(true);
+          expect(await first.submit({ ...item, eventId: '52' }, now)).toMatchObject({
+            ok: true,
+            duplicate: true,
+          });
           expect(await effects.claim(applicationId)).toBeNull();
         }
         expect(await effects.discard(running)).toBe(true);
         if (limit === 3) expect((await effects.claim(applicationId))?.eventId).toBe('52');
       }
+    }));
+
+  it('drains live pre-upgrade slots before selecting a new lane generation', () =>
+    scope(async () => {
+      const now = new Date();
+      const applicationId = '71833';
+      const original = createDiscordInboxStorage(db, routingKey);
+      const rotated = createDiscordInboxStorage(db, [randomBytes(32), routingKey]);
+      const effects = createDiscordEffectStorage(db);
+      const item = { ...make(now), applicationId };
+      expect((await original.submit({ ...item, eventId: '51' }, now)).ok).toBe(true);
+      const current = await effects.claim(applicationId);
+      if (!current) throw new Error('expected live legacy claim');
+      await db.models.DiscordBucket.collection.deleteOne({
+        _id: JSON.stringify(['inbox', applicationId]) + '/mode',
+      });
+      const next = { ...item, eventId: '52' };
+      expect(await rotated.submit(next, now)).toEqual({ ok: false, code: 'busy' });
+      expect(await effects.discard(current)).toBe(true);
+      expect((await rotated.submit(next, now)).ok).toBe(true);
     }));
 
   it('releases pending capacity on settlement while keeping the minute charge', async () => {

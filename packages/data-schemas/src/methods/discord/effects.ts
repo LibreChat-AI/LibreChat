@@ -130,10 +130,7 @@ export function createDiscordEffectStorage(
           expiresAt: { $lte: now },
           $or: [
             { applicationSlot: { $exists: true } },
-            {
-              state: 'processing',
-              'reservation.attempt': { $exists: true },
-            },
+            { 'reservation.attempt': { $exists: true } },
           ],
           state: { $in: ['queued', 'processing', 'reply'] },
         },
