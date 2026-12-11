@@ -235,6 +235,7 @@ export function createResponseExecutionRuntime(
   const completion = admission
     ? createResponseCompletion({
         storage: admission.storage,
+        getFileCipher: admission.getFileCipher,
         cleanupCheckpoint: cleanupResponseCheckpoint,
         confirmExecution: createResponseExecutionConfirmation(continuation.jobs!),
         releaseExecution: createResponseExecutionRelease(continuation.jobs!),
@@ -363,6 +364,7 @@ export function createResponseExecutionRuntime(
           }
           const stopped = await createResponseRetirement({
             storage: admission.storage,
+            recoverTerminal: completion!.finish,
             jobs: continuation.jobs!,
             cleanupCheckpoint: cleanupResponseCheckpoint,
           })(admission.record, admission.record.responseId);

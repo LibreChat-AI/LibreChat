@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { ResponseOwner, ResponseStorage, StoredResponseRecord } from '@librechat/data-schemas';
+import type { ResponseFileCipherFactory } from '../remote/fileCipher';
 import type { ResponsesRunEnvelope, JsonValue } from '../envelope';
 import type { ResponseCompletionRecord } from './completion';
 import type { Response } from './types';
@@ -8,6 +9,8 @@ import {
   createResponseAggregator,
   buildAggregatedResponse,
 } from './service';
+import { hasNonPersistableDocumentUrl } from '../remote/documentUrl';
+import { sealBackgroundFileRequest } from './fileRequest';
 import { publishResponseDispatch } from './outbox';
 
 export type BackgroundResponseResult =
@@ -16,6 +19,7 @@ export type BackgroundResponseResult =
 
 /** The host supplies the existing durable queue and Responses execution runtime. */
 export interface BackgroundResponseDependencies {
+  getFileCipher?: ResponseFileCipherFactory;
   storage: ResponseStorage;
   /** Recheck current credential/owner/Agent authority; possession of a response ID is not authority. */
   authorize: (owner: ResponseOwner, agentId: string, sourceKeyId?: string) => Promise<boolean>;
@@ -180,6 +184,8 @@ export function createBackgroundResponseService(deps: BackgroundResponseDependen
       const request = envelope.payload;
       if (request.background !== true || request.store === false || request.stream === true)
         return { ok: false, status: 400, code: 'invalid_background_request' };
+      if (hasNonPersistableDocumentUrl(request.input))
+        return { ok: false, status: 400, code: 'invalid_background_request' };
       if (idempotencyKey != null && (!idempotencyKey.trim() || idempotencyKey.length > 256))
         return { ok: false, status: 400, code: 'invalid_idempotency_key' };
       const owner = envelope.principal;
@@ -188,15 +194,27 @@ export function createBackgroundResponseService(deps: BackgroundResponseDependen
       const normalized = { ...request, store: true };
       const requestJSON = canonicalResponseJSON(normalized);
       const continuation = await deps.resolveContinuation(owner, request.previous_response_id);
+      const responseId = `resp_${randomUUID().replaceAll('-', '')}`;
+      const sealedRequest = sealBackgroundFileRequest(
+        normalized,
+        requestJSON,
+        {
+          ...owner,
+          ...continuation,
+          agentId: request.model,
+          responseId,
+        },
+        deps.getFileCipher,
+      );
       const result = await deps.storage.reserve({
         ...owner,
         ...continuation,
         agentId: request.model,
         ...(sourceKeyId == null ? {} : { sourceKeyId }),
-        responseId: `resp_${randomUUID().replaceAll('-', '')}`,
+        responseId,
         requestKey: idempotencyKey ?? randomUUID(),
         fingerprint: createHash('sha256').update(requestJSON).digest('hex'),
-        requestJSON,
+        requestJSON: sealedRequest,
         dispatch: true,
       });
       if (!result.ok) return { ok: false, status: 409, code: result.code };

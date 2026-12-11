@@ -4,11 +4,13 @@ import type {
   StoredResponseRecord,
   ResponseTerminalReceipt,
 } from '@librechat/data-schemas';
+import type { ResponseFileCipherFactory } from '../remote/fileCipher';
 import type { ResponseTurnIntent } from './foreground';
 import type { InternalMessage } from './service';
 import type { Response } from './types';
 import { projectStoredResponseMessage } from './foreground';
 import { projectResponseInputContent } from './persistence';
+import { readBackgroundFileRequest } from './fileRequest';
 import { convertInputToMessages } from './service';
 
 function isServerNameMap(value: unknown): value is Record<string, string> {
@@ -20,11 +22,12 @@ function isServerNameMap(value: unknown): value is Record<string, string> {
 export function projectCanonicalResponseTurn(
   record: StoredResponseRecord,
   receipt: ResponseTerminalReceipt,
+  getFileCipher?: ResponseFileCipherFactory,
 ): ResponseTurnWrites | undefined {
   if (!receipt.turnJSON) return undefined; // Failures before turn preparation have no history to materialize.
   const intent = JSON.parse(receipt.turnJSON) as ResponseTurnIntent;
   if (
-    (intent.version !== 1 && intent.version !== 2) ||
+    (intent.version !== 1 && intent.version !== 2 && intent.version !== 3) ||
     intent.context.userId !== record.userId ||
     intent.conversation.conversationId !== record.conversationId ||
     intent.conversation.agent_id !== record.agentId ||
@@ -33,8 +36,8 @@ export function projectCanonicalResponseTurn(
     (intent.mcpServerNames !== undefined && !isServerNameMap(intent.mcpServerNames))
   )
     throw new Error('Response turn projection identity changed');
-  const request = JSON.parse(record.requestJSON);
-  const inputs = convertInputToMessages(request.input, intent.version);
+  const request = readBackgroundFileRequest(record, getFileCipher);
+  const inputs = convertInputToMessages(request.input, intent.version === 1 ? 1 : 2);
   if (
     (!record.resume && inputs.length !== intent.inputs.length) ||
     (record.resume && intent.inputs.length !== 0)
@@ -61,12 +64,15 @@ export function projectCanonicalResponseTurn(
       throw new Error('Response tool ancestry changed');
     return {
       messageId: layout.messageId,
+      ...(intent.version === 3 &&
+        layout.responseFileReplay && { responseFileReplay: layout.responseFileReplay }),
       parentMessageId: layout.parentMessageId,
       conversationId: record.conversationId,
       isCreatedByUser: message.role === 'user',
       isUserSubmitted: true,
       metadata: {
         responseInputRole: message.role,
+        ...(intent.version === 3 && layout.responseFileReplay && { responseHasFileReplay: true }),
         ...(origin && { responseClientToolOrigin: origin }),
       },
       text: typeof message.content === 'string' ? message.content : JSON.stringify(message.content),

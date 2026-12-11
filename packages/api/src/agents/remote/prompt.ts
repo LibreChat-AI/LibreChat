@@ -10,11 +10,12 @@ import type { AgentContentInput, FileContentInput } from '~/protection/adapters/
 import type { InjectSkillPrimesParams, SkillInstructionLocationAgent } from '../skills';
 import type { LocatorTraversalReporter } from '~/protection/diagnostics';
 import type { MCPLookupUser, ParsedServerConfig } from '~/mcp/types';
-import type { ConvertedChatMessage } from '../openai/service';
 import type { InternalMessage } from '../responses/service';
+import type { InputItem } from '../responses/types';
 import type { ChatMessage } from '../openai/types';
 import type { MCPManager } from '~/mcp/MCPManager';
 import type { ServerRequest } from '~/types/http';
+import type { FileInputHost } from './documents';
 import type { AgentWithTools } from '../context';
 import type { RunToolSetConfig } from '../tools';
 import {
@@ -35,6 +36,8 @@ import { buildInlineMemoryContext as defaultBuildInlineMemoryContext } from '../
 import { applyContextToAgent as defaultApplyContextToAgent } from '../context';
 import { injectSkillPrimes as defaultInjectSkillPrimes } from '../skills';
 import { buildRunToolSet as defaultBuildRunToolSet } from '../tools';
+import { prepareStoredResponseFileTurn } from './fileReplay';
+import { resolveRemoteInputFiles } from './documents';
 
 type InlineMemoryAgentParam = Parameters<typeof defaultBuildInlineMemoryContext>[0]['agent'];
 type ModelBoundSubmittedMessages = Parameters<
@@ -86,7 +89,7 @@ export interface PrepareOpenAIRunPromptParams {
 }
 
 export interface PrepareOpenAIRunPromptDeps {
-  convertMessages?: (messages: ChatMessage[]) => ConvertedChatMessage[];
+  convertMessages?: typeof defaultConvertMessages;
   buildRunToolSet?: typeof defaultBuildRunToolSet;
   formatAgentMessages?: typeof defaultFormatAgentMessages;
   stripActivityLabelParts?: typeof defaultStripActivityLabelParts;
@@ -370,5 +373,57 @@ export function prepareResponseRunPrompt(
     initialSummary,
     indexTokenCountMap,
     modelBoundFiles,
+  };
+}
+
+/** Admit remote file references before a streaming response commits its HTTP status. */
+export async function prepareRemoteChatPrompt(
+  params: PrepareOpenAIRunPromptParams,
+  deps: PrepareOpenAIRunPromptDeps & { files: FileInputHost },
+): Promise<PreparedOpenAIRunPrompt> {
+  const files = await resolveRemoteInputFiles('chat', params.messages, deps.files);
+  const convert = deps.convertMessages ?? defaultConvertMessages;
+  return prepareOpenAIRunPrompt(params, {
+    ...deps,
+    convertMessages: (messages) => convert(messages, files),
+  });
+}
+
+/** Prepare model and storage histories under one file admission and persistence decision. */
+export async function prepareRemoteResponsePrompt<
+  T extends InternalMessage & { messageId: string },
+  H extends InternalMessage & { messageId: string },
+>(
+  params: Omit<PrepareResponseRunPromptParams, 'previousMessages'> & {
+    previousMessages: H[];
+    input: string | InputItem[];
+    chain: T[];
+    store?: boolean;
+    background: boolean;
+    conversationId: string;
+  },
+  deps: PrepareResponseRunPromptDeps & { files: FileInputHost },
+): Promise<
+  PreparedResponseRunPrompt & {
+    storedMessages: Omit<H, 'responseFileReplay'>[];
+    inputChainMessages: T[];
+  }
+> {
+  const turn = await prepareStoredResponseFileTurn({
+    input: params.input,
+    submitted: params.submitted,
+    chain: params.chain,
+    history: params.previousMessages,
+    store: params.store === true || params.background,
+    conversationId: params.conversationId,
+    host: deps.files,
+  });
+  return {
+    ...prepareResponseRunPrompt(
+      { ...params, previousMessages: turn.previousMessages, submitted: turn.submitted },
+      deps,
+    ),
+    storedMessages: turn.previousMessages,
+    inputChainMessages: turn.messages,
   };
 }

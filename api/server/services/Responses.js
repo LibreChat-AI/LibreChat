@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const {
   createInteractiveResponsesHost,
+  createPrivateTextCipher,
   createAgentTriggerProducerBinding,
   checkRemoteAgentAccess,
   getRemoteAgentPermissions,
@@ -51,6 +52,7 @@ const dependencies = {
   enqueue: producer.enqueue,
   isQueueReady: producer.isReady,
   signingSecret: () => process.env.JWT_SECRET,
+  getFileCipher: () => createPrivateTextCipher(process.env.CREDS_KEY),
   onError: (error) =>
     logger.error('[Responses background] Operation failed', getSafeErrorMetadata(error)),
 };
