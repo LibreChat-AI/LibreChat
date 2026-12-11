@@ -42,6 +42,7 @@ const {
   handleJsonParseError,
   excludeRumBodyParser,
   GenerationJobManager,
+  checkDiscordWorkerStreams,
   createFixedDrainRecorder,
   createConversationClaims,
   conversationClaimsEnabled,
@@ -660,6 +661,10 @@ const startServer = async () => {
   app.use(ErrorController);
 
   configureGenerationStreams();
+  checkDiscordWorkerStreams(
+    appConfig?.endpoints?.agents?.channels?.discord?.worker?.placement,
+    GenerationJobManager.isRedis,
+  );
 
   configureBackgroundResponseQueue({
     enqueue: enqueueAgentTrigger,

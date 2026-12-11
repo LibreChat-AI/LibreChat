@@ -69,6 +69,7 @@ const {
   configureAgentEventRuntime,
   rejectClusteredAgentEvents,
   GenerationJobManager,
+  checkDiscordWorkerStreams,
   createAgentEventTerminalHandler,
   createCompactionRetirement,
   startCodeEnvironmentLifecycleReconciler,
@@ -541,6 +542,10 @@ if (cluster.isMaster) {
     await initializeFavorites(await loadCustomConfig(false, { storageSelection: true }));
     registerShutdownTask('favorites persistence', closeFavorites, { priority: -100 });
     const appConfig = await getAppConfig({ baseOnly: true });
+    checkDiscordWorkerStreams(
+      appConfig?.endpoints?.agents?.channels?.discord?.worker?.placement,
+      GenerationJobManager.isRedis,
+    );
     const { checks: readinessChecks, openIdReadiness } = createServerReadinessSettings(
       appConfig?.config,
       {

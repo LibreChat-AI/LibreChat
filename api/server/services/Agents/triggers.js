@@ -170,6 +170,7 @@ const purgeAgentTriggerDeliveriesForUser = async (userId) => {
 
 module.exports = {
   isAgentTriggerServiceReady: service.isReady,
+  bindAgentTriggerDispatch: service.bindDispatch,
   initializeAgentTriggerService,
   stopAgentTriggerService,
   dispatchAgentTrigger: service.dispatch,
