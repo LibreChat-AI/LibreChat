@@ -471,25 +471,46 @@ export function createSkillRevisionMethods(
     try {
       /** The edit came from its editor's conversation. Once someone else approves it, the row is
        *  credited to them, so the editor's conversation ids go, or History would show them as the
-       *  approver's own. */
+       *  approver's own. Each step matches the approver the claim stored, so an erasure that
+       *  cleared it in between is kept: the row then commits credited to no one. */
       const same = await model().updateOne(
-        { ...claimed, userId: approver },
+        { ...claimed, approvedBy: approver, userId: approver },
         { $set: set, $unset: { proposed: '', claimedAt: '', approvedBy: '' } },
       );
       if (same.modifiedCount === 1) {
         return true;
       }
-      const other = await model().updateOne(claimed, {
-        $set: set,
-        $unset: {
-          proposed: '',
-          claimedAt: '',
-          approvedBy: '',
-          conversationId: '',
-          messageId: '',
+      const other = await model().updateOne(
+        { ...claimed, approvedBy: approver },
+        {
+          $set: set,
+          $unset: {
+            proposed: '',
+            claimedAt: '',
+            approvedBy: '',
+            conversationId: '',
+            messageId: '',
+          },
         },
-      });
-      return other.modifiedCount === 1;
+      );
+      if (other.modifiedCount === 1) {
+        return true;
+      }
+      const { userId: _erased, ...anonymous } = set;
+      const erased = await model().updateOne(
+        { ...claimed, approvedBy: null },
+        {
+          $set: anonymous,
+          $unset: {
+            proposed: '',
+            claimedAt: '',
+            userId: '',
+            conversationId: '',
+            messageId: '',
+          },
+        },
+      );
+      return erased.modifiedCount === 1;
     } catch (error) {
       if (isDuplicateKeyError(error)) return false;
       throw error;
