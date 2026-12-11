@@ -21,8 +21,10 @@ interface PendingChat {
   conversationId: string;
   checkAfter: Date;
   repairOwner?: string;
+  published?: boolean;
   messageRefs: string[];
 }
+type TerminalIdentity = Pick<PendingChat, '_id' | 'target' | 'messageRefs' | 'user' | 'tenantId'>;
 const REPAIR_AFTER_MS = 10 * 60 * 1000;
 
 export interface ChatPublicationMethods {
@@ -53,6 +55,8 @@ export function createChatPublicationMethods(
       conversationId: string;
       messages?: Types.ObjectId[];
       chatWriteReservations?: string[];
+      chatPublishedTickets?: string[];
+      chatMembershipRevision?: number;
     }>('conversations');
   const pending = () => mongoose.connection.collection<PendingChat>('chatpublicationrepairs');
   let ready: Promise<unknown> | undefined;
@@ -66,12 +70,7 @@ export function createChatPublicationMethods(
     });
     return ready;
   }
-  async function revoke(
-    user: string,
-    conversationId: string,
-    publication: ChatPublication,
-    tenantId: string | null,
-  ) {
+  async function revoke(user: string, publication: ChatPublication, tenantId: string | null) {
     const scope = {
       _id: new mongoose.Types.ObjectId(publication.target),
       tenantId,
@@ -85,53 +84,99 @@ export function createChatPublicationMethods(
       });
     } else {
       await collection().updateOne(
-        { ...scope, user, conversationId },
+        { ...scope, user },
         { $pull: { chatWriteReservations: publication.token } },
       );
     }
   }
-  async function reconcile(ticket: PendingChat) {
-    const publication = {
-      target: ticket.target,
-      token: ticket._id,
-      fresh: ticket.fresh,
-      messageRefs: ticket.messageRefs,
-    };
-    await revoke(ticket.user, ticket.conversationId, publication, ticket.tenantId);
-    const scope = {
-      user: ticket.user,
-      tenantId: ticket.tenantId,
-      conversationId: ticket.conversationId,
-    };
-    // One surviving reference proves that the entire atomic append committed,
-    // including when later native edits or deletion changed the terminal row.
-    const committed =
-      ticket.messageRefs?.length &&
-      (await collection().findOne(
-        {
-          ...scope,
-          _id: new mongoose.Types.ObjectId(ticket.target),
-          messages: { $in: ticket.messageRefs.map((ref) => new mongoose.Types.ObjectId(ref)) },
-        },
+  const parentIdentity = (ticket: PendingChat) => ({
+    _id: new mongoose.Types.ObjectId(ticket.target),
+    user: ticket.user,
+    tenantId: ticket.tenantId,
+  });
+  const terminalIdentity = (ticket: TerminalIdentity) => ({
+    _id: new mongoose.Types.ObjectId(ticket.messageRefs[ticket.messageRefs.length - 1]),
+    user: ticket.user,
+    tenantId: ticket.tenantId,
+    'chatCompletionReceipt.publication': ticket._id,
+    'chatCompletionReceipt.target': ticket.target,
+  });
+
+  // The guarded append created the only commit proof. Save its outcome in the
+  // journal before moving it to the terminal, so recovery survives a later
+  // native rename or deletion of that terminal at any point during housekeeping.
+  async function finishPublished(ticket: PendingChat): Promise<void> {
+    await pending().updateOne({ _id: ticket._id }, { $set: { published: true } });
+    await mongoose.connection
+      .collection('messages')
+      .updateOne(terminalIdentity(ticket), { $set: { 'chatCompletionReceipt.sealed': true } });
+    await collection().updateOne(
+      { ...parentIdentity(ticket), chatPublishedTickets: ticket._id },
+      { $pull: { chatPublishedTickets: ticket._id } },
+    );
+    await pending().deleteOne({ _id: ticket._id, published: true });
+  }
+
+  async function hasParentProof(ticket: PendingChat): Promise<boolean> {
+    return Boolean(
+      await collection().findOne(
+        { ...parentIdentity(ticket), chatPublishedTickets: ticket._id },
         { projection: { _id: 1 } },
-      ));
-    if (!committed) {
-      await tenantStorage.run(
-        { userId: ticket.user, tenantId: ticket.tenantId ?? undefined },
-        async () => {
-          await mongoose.models.Message.deleteMany({
-            tenantId: ticket.tenantId,
-            _id: { $in: ticket.messageRefs.map((ref) => new mongoose.Types.ObjectId(ref)) },
-            $or: [
-              { user: ticket.user, conversationId: ticket.conversationId },
-              { user: { $exists: false }, messageId: { $in: ticket.messageRefs } },
-            ],
-          });
-        },
-      );
+      ),
+    );
+  }
+
+  async function hasSealedTerminal(ticket: TerminalIdentity): Promise<boolean> {
+    return Boolean(
+      await mongoose.connection
+        .collection('messages')
+        .findOne(
+          { ...terminalIdentity(ticket), 'chatCompletionReceipt.sealed': true },
+          { projection: { _id: 1 } },
+        ),
+    );
+  }
+
+  async function reconcile(ticket: PendingChat) {
+    await revoke(
+      ticket.user,
+      {
+        target: ticket.target,
+        token: ticket._id,
+        fresh: ticket.fresh,
+        messageRefs: ticket.messageRefs,
+      },
+      ticket.tenantId,
+    );
+    const published = ticket.published || (await hasParentProof(ticket));
+    // A concurrent acknowledger records its decision before removing the parent
+    // proof. Once the journal disappears the winner already finished cleanup.
+    const latest = published ? ticket : await pending().findOne({ _id: ticket._id });
+    if (!latest) return hasSealedTerminal(ticket);
+    if (published || latest.published) {
+      await finishPublished(ticket);
+      return true;
     }
+
+    const refs = ticket.messageRefs.map((ref) => new mongoose.Types.ObjectId(ref));
+    await tenantStorage.run({ userId: ticket.user, tenantId: ticket.tenantId ?? undefined }, () =>
+      mongoose.models.Message.deleteMany({
+        tenantId: ticket.tenantId,
+        _id: { $in: refs },
+        $or: [
+          { user: ticket.user },
+          { user: { $exists: false }, messageId: { $in: ticket.messageRefs } },
+        ],
+      }).exec(),
+    );
+    // Ordinary native history can reference a staged row. Remove only this
+    // ticket's ids, after physical deletion, and invalidate earlier rebuilds.
+    await collection().updateOne(parentIdentity(ticket), {
+      $pullAll: { messages: refs },
+      $inc: { chatMembershipRevision: 1 },
+    });
     await pending().deleteOne({ _id: ticket._id });
-    return Boolean(committed);
+    return false;
   }
   async function repairChatPublications(limit: number): Promise<void> {
     await ensureIndex();
@@ -220,12 +265,32 @@ export function createChatPublicationMethods(
           expiredAt: new Date(Date.now() + GENERATION_PLACEHOLDER_TTL_MS),
         })),
       );
+      // A paused reservation can resume after a worker already reclaimed its
+      // journal. Only admit an active ticket after the last placeholder exists.
+      // No message writer has received these ids yet, so only placeholders can
+      // remain when the reserving process loses this check.
+      if (
+        !(await pending().findOne(
+          { _id: token, repairOwner: { $exists: false } },
+          { projection: { _id: 1 } },
+        ))
+      ) {
+        await revoke(user, publication, tenantId);
+        await mongoose.connection.collection('messages').deleteMany({
+          _id: { $in: messageRefs },
+          tenantId,
+          user: { $exists: false },
+        });
+        return null;
+      }
       return publication;
     },
     /** A failed housekeeping delete is recoverable from the durable ticket. */
     async acknowledgeChatPublication(token: string): Promise<void> {
       try {
-        await pending().deleteOne({ _id: token });
+        const ticket = await pending().findOne({ _id: token });
+        if (ticket && (ticket.published || (await hasParentProof(ticket))))
+          await finishPublished(ticket);
       } catch {
         logger.warn('[stored Chat] Completion receipt cleanup deferred');
       }
@@ -258,8 +323,14 @@ export function createChatPublicationMethods(
         tenantId: getTenantId() ?? null,
       });
       if (!ticket) {
-        await revoke(user, conversationId, publication, getTenantId() ?? null);
-        return false;
+        await revoke(user, publication, getTenantId() ?? null);
+        return hasSealedTerminal({
+          _id: publication.token,
+          target: publication.target,
+          messageRefs: publication.messageRefs,
+          user,
+          tenantId: getTenantId() ?? null,
+        });
       }
       return reconcile(ticket);
     },

@@ -81,6 +81,12 @@ import { decrementTagCounts } from './conversationTag';
 import { fixedScheduleClaim } from './fixedSchedule';
 import logger from '~/config/winston';
 
+const CHAT_PUBLICATION_FIELDS = [
+  'chatWriteReservations',
+  'chatPublishedTickets',
+  'chatMembershipRevision',
+];
+
 const ACTOR_CHECKPOINT_FIELDS = [
   'agentEventActor',
   'messageDeletionInProgress',
@@ -415,6 +421,8 @@ type SaveConversationContext = {
 type ConversationProjection = {
   /** Require this native message reference before returning the conversation. */
   requiredMessageRef?: string;
+  chatPublicationTarget?: string;
+  requiredChatTicket?: string;
   /** Omit message references from the MongoDB result, not from the stored conversation. */
   omitMessages?: boolean;
 };
@@ -988,6 +996,8 @@ export function createConversationMethods(
           user,
           conversationId,
           ...(options?.requiredMessageRef && { messages: options.requiredMessageRef }),
+          ...(options?.chatPublicationTarget && { _id: options.chatPublicationTarget }),
+          ...(options?.requiredChatTicket && { chatPublishedTickets: options.requiredChatTicket }),
         },
         options?.omitMessages ? { messages: 0 } : undefined,
       )
@@ -2642,7 +2652,7 @@ export function createConversationMethods(
 
       const appendMessageIds = metadata?.appendMessageIds;
       const update: Record<string, unknown> = { ...convo, user: userId };
-      delete update.chatWriteReservations;
+      stripFields(update, CHAT_PUBLICATION_FIELDS);
       delete update.generationWriteEpoch;
       delete update.isTemporary;
       delete update.expiredAt;
@@ -2684,12 +2694,23 @@ export function createConversationMethods(
         'fixedScheduleHold',
         'fixedScheduleClaim',
       ]);
-      if (appendMessageIds == null) {
-        update.messages = await getMessages({ conversationId, user: userId }, '_id');
-      } else {
-        delete update.messages;
-      }
+      delete update.messages;
+      const historyScope = { conversationId, user: userId };
+      const readMembership = () =>
+        Conversation.findOne(historyScope)
+          .select({ _id: 1, chatMembershipRevision: 1 })
+          .session(deps?.saveSession ?? null)
+          .lean<Pick<IConversation, '_id' | 'chatMembershipRevision'>>();
+      // Only full rebuilds take a versioned snapshot. Explicit native appends
+      // and metadata-only writes never read the parent or the messages here.
+      const readHistory = async (parent: Awaited<ReturnType<typeof readMembership>>) => ({
+        parent,
+        messages: await getMessages(historyScope, '_id'),
+      });
+      let history =
+        appendMessageIds == null ? await readHistory(await readMembership()) : undefined;
       const unsetFields: Record<string, number> = { ...(metadata?.unsetFields ?? {}) };
+      stripFields(unsetFields, CHAT_PUBLICATION_FIELDS);
       delete unsetFields.generationWriteEpoch;
       delete unsetFields.lastResponseIsManual;
       delete unsetFields.isMarkedUnread;
@@ -2968,7 +2989,7 @@ export function createConversationMethods(
         operation: Record<string, unknown>,
         upsert: boolean,
       ) => {
-        const write = (
+        const updateParent = (
           where: Record<string, unknown>,
           update: Record<string, unknown>,
           insert: boolean,
@@ -2986,11 +3007,65 @@ export function createConversationMethods(
               timestamps: { createdAt: false, updatedAt: timestampOptions.timestamps !== false },
             }),
           }) as unknown as Promise<ConversationUpdateResult>;
+        const write = async (
+          where: Record<string, unknown>,
+          changes: Record<string, unknown>,
+          insert: boolean,
+          materializing = false,
+        ): Promise<ConversationUpdateResult> => {
+          if (!history) return updateParent(where, changes, insert, materializing);
+          // Each publication or rollback advances the revision only after the
+          // rows that the next scan should observe are already durable. A late
+          // scan cannot drop a completed append or restore a deleted reference.
+          for (let attempt = 0; attempt < 4; attempt++) {
+            const revision = history.parent?.chatMembershipRevision;
+            const guarded = {
+              ...where,
+              ...(history.parent && where._id == null && { _id: history.parent._id }),
+              chatMembershipRevision: revision ?? { $exists: false },
+            };
+            const next = {
+              ...changes,
+              $set: { ...(changes.$set as object), messages: history.messages },
+            };
+            let result: ConversationUpdateResult | undefined;
+            try {
+              result = await updateParent(guarded, next, insert && !history.parent, materializing);
+              if (result.value) return result;
+            } catch (error) {
+              // A first native upsert can race a Chat-created parent at the
+              // unique owner/tenant/conversation index. Recheck that identity.
+              if (!insert || (error as { code?: number }).code !== 11000) throw error;
+            }
+            const current = await readMembership();
+            if (
+              String(current?._id) === String(history.parent?._id) &&
+              current?.chatMembershipRevision === revision
+            ) {
+              if (result) return result;
+              throw new Error('Conflicting conversation identity');
+            }
+            history = await readHistory(current);
+          }
+          throw new Error('Conversation membership changed during history rebuild');
+        };
         const chat = metadata?.chatPublication;
         if (chat) {
           if (target && target !== chat.target)
             throw new Error('Conflicting Chat write destination');
+          if (
+            appendMessageIds?.length !== chat.messageRefs.length ||
+            appendMessageIds.some((id, index) => String(id) !== chat.messageRefs[index])
+          ) {
+            throw new Error('Chat publication references do not match the reservation');
+          }
           const owned = { _id: chat.target, chatWriteReservations: chat.token };
+          // The terminal proof and membership change share the guarded parent write.
+          operation.$addToSet = {
+            ...(operation.$addToSet as object),
+            chatPublishedTickets: chat.token,
+          };
+          operation.$inc = { ...(operation.$inc as object), chatMembershipRevision: 1 };
           const removeTicket = { chatWriteReservations: chat.token };
           if (!chat.fresh)
             return write({ ...filter, ...owned }, { ...operation, $pull: removeTicket }, false);
@@ -4092,6 +4167,7 @@ export function createConversationMethods(
         delete sanitized.codeApprovalModeChangedAt;
         delete sanitized.initial_agent_id;
         delete sanitized.toolApprovalAllows;
+        stripFields(sanitized, CHAT_PUBLICATION_FIELDS);
         stripFields(sanitized, LANE_PRIVATE_FIELDS);
         delete sanitized.codeEnvironmentRevision;
         stripActorCheckpointFields(sanitized);

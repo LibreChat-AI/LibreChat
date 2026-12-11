@@ -33,6 +33,9 @@ const storedFilename = z.object({
 });
 const receipt = z.object({
   version: z.literal(1),
+  publication: z.string().regex(/^[a-f0-9]{24}$/),
+  target: z.string().regex(/^[a-f0-9]{24}$/),
+  sealed: z.literal(true).optional(),
   created: z.number().int(),
   model: z.string(),
   finish: z.enum(['stop', 'length', 'tool_calls', 'content_filter']).nullable(),
@@ -111,7 +114,12 @@ interface ReadDeps {
   getConvo(
     user: string,
     conversationId: string,
-    options?: { omitMessages: boolean; requiredMessageRef?: string },
+    options?: {
+      omitMessages: boolean;
+      requiredMessageRef?: string;
+      chatPublicationTarget?: string;
+      requiredChatTicket?: string;
+    },
   ): Promise<{ tenantId?: string; expiredAt?: Date } | null>;
 }
 function nativeCall(id: string, name: string, args: string, output?: string): Part {
@@ -273,6 +281,8 @@ export async function saveStoredChatCompletion(
           chatPublicationRow: reservation.messageRefs[savedIds.length],
           chatCompletionReceipt: {
             version: 1,
+            publication: reservation.token,
+            target: reservation.target,
             created: response.created,
             model: response.model,
             finish: choice.finish_reason,
@@ -414,17 +424,37 @@ export function createStoredChatReader(deps: ReadDeps, messages = false): Reques
     try {
       if (principal?.tenantId != null && principal.tenantId !== tenantId) return void missing();
       const scope = { user, tenantId: tenantId ?? null };
-      const [row] =
-        (await deps.getMessages({ ...scope, messageId: id }, '+chatCompletionReceipt')) ?? [];
+      const loadTerminal = async () =>
+        (await deps.getMessages({ ...scope, messageId: id }, '+chatCompletionReceipt'))?.[0];
+      const row = await loadTerminal();
       if (!row?._id || !validRow(row, user, tenantId) || row.isCreatedByUser || row.isUserSubmitted)
         return void missing();
       const parsed = receipt.safeParse(row.chatCompletionReceipt);
       if (!parsed.success) return void missing();
       const data = parsed.data;
-      const convo = await deps.getConvo(user, row.conversationId, {
-        omitMessages: true,
-        requiredMessageRef: String(row._id),
-      });
+      const readParent = (sealed?: boolean) =>
+        deps.getConvo(user, row.conversationId, {
+          omitMessages: true,
+          requiredMessageRef: String(row._id),
+          chatPublicationTarget: data.target,
+          ...(!sealed && { requiredChatTicket: data.publication }),
+        });
+      let convo = await readParent(data.sealed);
+      if (!convo && !data.sealed) {
+        // Acknowledgement may have sealed this same physical terminal and cleared
+        // its transient parent proof between the two reads.
+        const refreshed = await loadTerminal();
+        const latest = receipt.safeParse(refreshed?.chatCompletionReceipt);
+        if (
+          String(refreshed?._id) === String(row._id) &&
+          latest.success &&
+          latest.data.sealed &&
+          latest.data.publication === data.publication &&
+          latest.data.target === data.target
+        ) {
+          convo = await readParent(true);
+        }
+      }
       if (
         !convo ||
         (convo.tenantId ?? null) !== (tenantId ?? null) ||

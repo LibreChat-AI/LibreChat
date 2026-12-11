@@ -290,6 +290,13 @@ function getMissingProvenanceFilter(): Record<string, unknown> {
   };
 }
 
+function stripChatReceipt(update: Record<string, unknown>) {
+  for (const key of Object.keys(update)) {
+    if (key === 'chatCompletionReceipt' || key.startsWith('chatCompletionReceipt.'))
+      delete update[key];
+  }
+}
+
 function isDuplicateKeyError(err: unknown): boolean {
   return (err as { code?: number }).code === 11000;
 }
@@ -1466,7 +1473,7 @@ export function createMessageMethods(
       delete update.playgroundTurn;
       delete update.playgroundOrigin;
       delete update.snapshotOwner;
-      delete update.chatCompletionReceipt;
+      stripChatReceipt(update);
       if (
         metadata?.chatCompletionReceipt &&
         params.isCreatedByUser === false &&
@@ -1904,7 +1911,7 @@ export function createMessageMethods(
         const normalizedMessage = sanitizeMessageUpdate(message);
         delete normalizedMessage.playgroundOrigin;
         delete normalizedMessage.snapshotOwner;
-        delete normalizedMessage.chatCompletionReceipt;
+        stripChatReceipt(normalizedMessage);
         delete normalizedMessage.privateText;
         delete normalizedMessage.privacyRevision;
         delete normalizedMessage.privateTextTokens;
@@ -3089,6 +3096,7 @@ export function createMessageMethods(
     const claim = fixedScheduleClaim(deps);
     try {
       const { messageId, ...update } = message;
+      stripChatReceipt(update);
       delete update.checkpointReservation;
       delete update.playgroundEdge;
       delete update.playgroundSequence;
