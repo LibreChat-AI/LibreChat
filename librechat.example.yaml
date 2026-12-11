@@ -785,6 +785,15 @@ registration:
 #   agentEvents:
 #     userMax: 40
 #     userWindowInMinutes: 1
+#   # Runs started through /api/agents/v1/chat/completions and /api/agents/v1/responses.
+#   # Over a limit the caller gets HTTP 429 with Retry-After and nothing starts. Uses Redis when enabled.
+#   agentRuns:
+#     userMax: 40              # runs one user may start per window, across all of their keys
+#     userWindowInMinutes: 1
+#     keyMax: 40               # runs one API key may start per window
+#     keyWindowInMinutes: 1
+#     concurrentMax: 10        # runs one user may have in flight at once, background runs included
+#     concurrentLeaseInSeconds: 300  # how long a crashed server can hold a slot (min 30)
 #   fileUploads:
 #     ipMax: 100
 #     ipWindowInMinutes: 60  # Rate limit window for file uploads per IP

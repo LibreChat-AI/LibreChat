@@ -8,6 +8,11 @@ jest.mock('@librechat/api', () => ({
   limiterCache: jest.fn((prefix) => ({ prefix })),
   removePorts: jest.fn(),
   createAgentEventLimiter: jest.fn(() => mockEventLimiter),
+  createAgentRunRateLimiters: jest.fn(() => []),
+  createAgentRunConcurrency: jest.fn(() => ({})),
+  createRunSlots: jest.fn(() => ({})),
+  cacheConfig: { USE_REDIS: false },
+  getSafeErrorMetadata: jest.fn(),
   getRateLimitReset: jest.requireActual('../../../../packages/api/src/utils/limiter.ts')
     .getRateLimitReset,
 }));
