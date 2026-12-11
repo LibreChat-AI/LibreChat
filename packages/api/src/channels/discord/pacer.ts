@@ -368,7 +368,8 @@ export function createDiscordPacer(deps: {
           await change(
             rates,
             mapping,
-            (row) => ({ ...row, bucket: alias }),
+            (row) =>
+              (row.observedAt ?? 0) > observedAt ? null : { ...row, bucket: alias, observedAt },
             Math.max(retention, pause + 1000),
           );
         }
