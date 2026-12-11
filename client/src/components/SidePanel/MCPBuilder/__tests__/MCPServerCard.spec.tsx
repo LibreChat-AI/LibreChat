@@ -72,10 +72,10 @@ describe('MCPServerCard contact', () => {
     );
 
     expect(screen.getByText('Description')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Platform Support' })).toHaveAttribute(
-      'href',
-      'mailto:support@example.com',
-    );
+    const link = screen.getByRole('link', { name: 'Platform Support' });
+    expect(link).toHaveAttribute('href', 'mailto:support@example.com');
+    /** Workspace tiles disable pointer events on their content; the link must opt back in. */
+    expect(link.closest('div')).toHaveClass('[&_a]:pointer-events-auto');
   });
 
   it('renders owner fallback as plain text', () => {

@@ -19,9 +19,7 @@ const {
   findShadowedServerNames,
   redactServerSecrets,
   sanitizeMcpIconPath,
-  redactAllServerSecrets,
-  resolveMCPServerOwnerContacts,
-  attachMCPServerOwnerContacts,
+  listMCPServers,
   createMCPServerAuditor,
   settleMCPCommit,
   getMCPErrorResponse,
@@ -361,17 +359,15 @@ const getMCPServersList = async (req, res) => {
     }
 
     const serverConfigs = await resolveAllMcpConfigs(userId, req.user);
-    const [canEditByServer, ownerContacts] = await Promise.all([
-      computeCanEditByServer(req, serverConfigs, { skipCapabilityWithoutDbIds: true }),
-      resolveMCPServerOwnerContacts(serverConfigs, {
-        enabled: req.config?.interfaceConfig?.mcpServerContact === true,
-        getFirstOwnerIdsByResource: db.getFirstOwnerIdsByResource,
-        findOwnerContactUsers: db.findOwnerContactUsers,
-        logger,
-      }),
-    ]);
-    const response = redactAllServerSecrets(serverConfigs, { canEditByServer });
-    return res.json(attachMCPServerOwnerContacts(response, ownerContacts));
+    const response = await listMCPServers(serverConfigs, {
+      enabled: req.config?.interfaceConfig?.mcpServerContact === true,
+      computeCanEdit: (configs) =>
+        computeCanEditByServer(req, configs, { skipCapabilityWithoutDbIds: true }),
+      getFirstOwnerIdsByResource: db.getFirstOwnerIdsByResource,
+      findOwnerContactUsers: db.findOwnerContactUsers,
+      logger,
+    });
+    return res.json(response);
   } catch (error) {
     logger.error('[getMCPServersList]', error);
     res.status(500).json({ error: error.message });

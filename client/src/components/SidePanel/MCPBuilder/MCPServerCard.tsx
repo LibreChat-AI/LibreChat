@@ -212,7 +212,7 @@ export default function MCPServerCard({
           }
         />
       )}
-      <MCPServerContact server={server} className="text-xs" />
+      <MCPServerContact server={server} className="text-xs [&_a]:pointer-events-auto" />
     </div>
   );
 

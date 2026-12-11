@@ -1,7 +1,11 @@
 import { ResourceType } from 'librechat-data-provider';
 import type { MCPOwnerContactDeps } from '~/mcp/contact';
 import type { ParsedServerConfig } from '~/mcp/types';
-import { attachMCPServerOwnerContacts, resolveMCPServerOwnerContacts } from '~/mcp/contact';
+import {
+  listMCPServers,
+  attachMCPServerOwnerContacts,
+  resolveMCPServerOwnerContacts,
+} from '~/mcp/contact';
 
 type ServerContactConfig = Pick<ParsedServerConfig, 'dbId' | 'author' | 'support_contact'>;
 
@@ -186,5 +190,45 @@ describe('attachMCPServerOwnerContacts', () => {
     );
 
     expect(response).toEqual({ listed: { title: 'Listed', owner_contact: { name: 'Owner' } } });
+  });
+});
+
+describe('listMCPServers', () => {
+  const configs = {
+    db: {
+      type: 'sse',
+      url: 'https://db.test',
+      title: 'DB',
+      dbId: 'resource-1',
+      author: 'author-1',
+    },
+  } as unknown as Record<string, ParsedServerConfig>;
+
+  it('redacts with edit permissions and adds the owner contact when enabled', async () => {
+    const deps = {
+      ...createDeps({
+        findOwnerContactUsers: jest.fn().mockResolvedValue([{ _id: 'author-1', name: 'Owner' }]),
+      }),
+      computeCanEdit: jest.fn().mockResolvedValue(new Map([['db', false]])),
+    };
+
+    const result = await listMCPServers(configs, deps);
+
+    expect(deps.computeCanEdit).toHaveBeenCalledWith(configs);
+    expect(result.db.title).toBe('DB');
+    expect(result.db.url).toBeUndefined();
+    expect(result.db.owner_contact).toEqual({ name: 'Owner' });
+  });
+
+  it('skips the owner lookup when disabled', async () => {
+    const deps = {
+      ...createDeps({ enabled: false }),
+      computeCanEdit: jest.fn().mockResolvedValue(new Map()),
+    };
+
+    const result = await listMCPServers(configs, deps);
+
+    expect(deps.getFirstOwnerIdsByResource).not.toHaveBeenCalled();
+    expect(result.db.owner_contact).toBeUndefined();
   });
 });

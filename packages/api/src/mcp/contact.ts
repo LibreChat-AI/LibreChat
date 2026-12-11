@@ -1,8 +1,10 @@
 import { ResourceType } from 'librechat-data-provider';
 import type { MCPServerOwnerContact } from 'librechat-data-provider';
 import type { AgentOwnerContactSource } from '~/agents/contact';
+import type { RedactedServerConfig } from '~/mcp/utils';
 import type { ParsedServerConfig } from '~/mcp/types';
 import { hasSupportContact, resolveAgentOwnerContact } from '~/agents/contact';
+import { redactAllServerSecrets } from '~/mcp/utils';
 
 type MCPContactConfig = Pick<ParsedServerConfig, 'dbId' | 'author' | 'support_contact'>;
 
@@ -104,4 +106,33 @@ export function attachMCPServerOwnerContacts<T extends { owner_contact?: MCPServ
     }
   }
   return response;
+}
+
+export type MCPServerListEntry = RedactedServerConfig & { owner_contact?: MCPServerOwnerContact };
+
+export interface MCPServerListDeps extends MCPOwnerContactDeps {
+  /** Which servers the requesting user may edit, keyed by server name. */
+  computeCanEdit: (
+    servers: Record<string, ParsedServerConfig>,
+  ) => Promise<ReadonlyMap<string, boolean>>;
+}
+
+/**
+ * Builds the `GET /api/mcp/servers` response: redacts each server for the requesting user
+ * and, when contacts are enabled, adds the owner fallback contact. The edit-permission
+ * check and the owner lookup run in parallel.
+ */
+export async function listMCPServers(
+  servers: Record<string, ParsedServerConfig>,
+  deps: MCPServerListDeps,
+): Promise<Record<string, MCPServerListEntry>> {
+  const { computeCanEdit, ...contactDeps } = deps;
+  const [canEditByServer, contacts] = await Promise.all([
+    computeCanEdit(servers),
+    resolveMCPServerOwnerContacts(servers, contactDeps),
+  ]);
+  const response: Record<string, MCPServerListEntry> = redactAllServerSecrets(servers, {
+    canEditByServer,
+  });
+  return attachMCPServerOwnerContacts(response, contacts);
 }
