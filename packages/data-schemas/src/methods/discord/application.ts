@@ -28,6 +28,7 @@ interface Application {
   botUserId: string;
   publicKey: string;
   name?: string;
+  healthStatus?: 'token_invalid';
 }
 
 type Write =
@@ -46,6 +47,7 @@ function metadata(record: ApplicationRecord): Application {
     revision: record.revision,
     botUserId: record.botUserId,
     publicKey: record.publicKey,
+    ...(record.healthStatus && { healthStatus: record.healthStatus }),
     ...(record.name == null ? {} : { name: record.name }),
   };
 }
@@ -333,7 +335,7 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
             {
               $set: { ...fields, revision, generation: current.generation ?? expectedRevision },
               $inc: { credentialEpoch: 1 },
-              $unset: { registrationChange: '' },
+              $unset: { registrationChange: '', healthStatus: '' },
             },
             { new: true, overwriteImmutable: true },
           )
@@ -508,4 +510,22 @@ export function createDiscordPublicKeys(db: typeof import('mongoose')) {
       resumeAfter = cursor;
       return result;
     });
+}
+
+/** A delayed breaker transition can update only the sealed credential it examined. */
+export function createDiscordHealthWriter(db: typeof import('mongoose')) {
+  const model = createApplicationModel(db);
+  return async (id: string, revision: string, seal: string, invalid: boolean): Promise<void> => {
+    await model.updateOne(
+      {
+        tenantId: tenant() ?? null,
+        _id: id,
+        revision,
+        encryptedBotToken: seal,
+        pendingUntil: { $exists: false },
+      },
+      invalid ? { $set: { healthStatus: 'token_invalid' } } : { $unset: { healthStatus: '' } },
+      { writeConcern: { w: 'majority', j: true } },
+    );
+  };
 }

@@ -1,0 +1,64 @@
+import { Schema } from 'mongoose';
+import type { Model } from 'mongoose';
+import { createChannelIndexGate } from '../channelIndexes';
+import { readServerTime } from './clock';
+
+/** Only internal, hashed routing keys and bounded numerical metadata are stored. */
+export interface DiscordPaceState {
+  version: string;
+  permit?: string;
+  leasedUntil?: number;
+  pausedUntil?: number;
+  bucket?: string;
+  remaining?: number;
+  failures?: number;
+  openings?: number;
+  invalid401?: number;
+  invalid403?: number;
+  invalid429?: number;
+}
+export interface DiscordPaceStore {
+  now(): Promise<number>;
+  read(key: string): Promise<DiscordPaceState | null>;
+  write(
+    key: string,
+    version: string | undefined,
+    next: DiscordPaceState,
+    ttl: number,
+  ): Promise<boolean>;
+}
+interface Document {
+  _id: string;
+  state?: DiscordPaceState;
+  expires: Date;
+}
+export function createDiscordPaceStore(db: typeof import('mongoose')): DiscordPaceStore {
+  const schema = new Schema<Document>(
+    { _id: String, state: Schema.Types.Mixed, expires: Date },
+    { versionKey: false, writeConcern: { w: 'majority', j: true } },
+  );
+  schema.index({ expires: 1 }, { expireAfterSeconds: 0 });
+  const model: Model<Document> =
+    db.models.DiscordPacer ?? db.model<Document>('DiscordPacer', schema);
+  const ready = createChannelIndexGate(() => [model]);
+  return {
+    now: async () => +(await readServerTime(db)),
+    async read(key) {
+      await ready();
+      const row = await model.findById(key).read('primary').readConcern('majority').lean();
+      return row?.state ?? null;
+    },
+    async write(key, version, next, ttl) {
+      await ready();
+      const expires = new Date(+(await readServerTime(db)) + ttl);
+      if (!version) {
+        await model.updateOne({ _id: key }, { $setOnInsert: { expires } }, { upsert: true });
+      }
+      const result = await model.updateOne(
+        { _id: key, 'state.version': version ?? { $exists: false } },
+        { $set: { state: next, expires } },
+      );
+      return result.modifiedCount === 1;
+    },
+  };
+}
