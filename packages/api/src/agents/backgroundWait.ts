@@ -210,6 +210,9 @@ async function probeAny(sources: WaitSources): Promise<WaitProbe | undefined> {
   };
 }
 
+/** A bounded read that the deadline or an abort ended first. */
+const INTERRUPTED: unique symbol = Symbol('interrupted');
+
 /**
  * One wake-up channel for a whole wait: subscribed before the first state read, so a
  * settle or abort that lands while a read is in flight is latched and ends the next
@@ -256,6 +259,43 @@ class Wake {
     });
   }
 
+  /**
+   * Settles with `read`, or with `INTERRUPTED` at `deadline` or when a signal aborts:
+   * a slow listing cannot hold the wait past its deadline or delay a stop. An
+   * abandoned read runs to completion unobserved; it only reads.
+   */
+  bound<T>(read: Promise<T>, deadline: number): Promise<T | typeof INTERRUPTED> {
+    return new Promise((resolve, reject) => {
+      const interrupt = (): void => {
+        cleanup();
+        resolve(INTERRUPTED);
+      };
+      const timer = setTimeout(interrupt, Math.max(0, deadline - Date.now()));
+      const cleanup = (): void => {
+        clearTimeout(timer);
+        for (const signal of this.signals) {
+          signal.removeEventListener('abort', interrupt);
+        }
+      };
+      for (const signal of this.signals) {
+        signal.addEventListener('abort', interrupt, { once: true });
+      }
+      if (this.signals.some((signal) => signal.aborted)) {
+        interrupt();
+      }
+      read.then(
+        (value) => {
+          cleanup();
+          resolve(value);
+        },
+        (error: unknown) => {
+          cleanup();
+          reject(error);
+        },
+      );
+    });
+  }
+
   close(): void {
     this.release?.();
     this.unsubscribe();
@@ -285,11 +325,18 @@ export async function waitForBackgroundTask(
     return 'aborted';
   }
   const wake = new Wake(params, [signal, shutdownSignal]);
+  const interrupted = (): BackgroundWaitOutcome => (isAborted(signal) ? 'aborted' : 'timed_out');
   try {
     let probe: WaitProbe | undefined;
     try {
-      probe =
-        params.taskId == null ? await probeAny(params) : await probeTask(params, params.taskId);
+      const initial = await wake.bound(
+        params.taskId == null ? probeAny(params) : probeTask(params, params.taskId),
+        deadline,
+      );
+      if (initial === INTERRUPTED) {
+        return interrupted();
+      }
+      probe = initial;
     } catch (error) {
       logger.warn('[background] Could not read task state to wait on; polling instead:', error);
       probe = undefined;
@@ -307,8 +354,16 @@ export async function waitForBackgroundTask(
       if (isAborted(signal)) {
         return 'aborted';
       }
+      /** A local check is free; a remote listing is not started once the deadline passed. */
+      if (probe.polled && Date.now() >= deadline) {
+        return 'timed_out';
+      }
       try {
-        if (!(await probe.pending())) {
+        const pending = await wake.bound(probe.pending(), deadline);
+        if (pending === INTERRUPTED) {
+          return interrupted();
+        }
+        if (!pending) {
           probe = undefined;
         }
       } catch (error) {

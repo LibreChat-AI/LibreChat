@@ -336,6 +336,53 @@ describe('checkBackgroundTask wait races', () => {
   });
 });
 
+describe('checkBackgroundTask slow reads', () => {
+  const slowPending = (): Parameters<typeof checkBackgroundTask>[0]['pendingCompletions'] => ({
+    list: jest.fn(
+      () =>
+        new Promise((resolve) =>
+          setTimeout(() => resolve({ completions: [], dead: [], complete: true }), 3_000),
+        ),
+    ),
+    listSubagentWakeups: jest.fn(async () => ({ taskIds: [], complete: true })),
+    discard: jest.fn(async () => 'not_pending' as const),
+    settleClaimed: jest.fn(async () => true),
+  });
+
+  it('ends at its deadline even while a listing is still in flight', async () => {
+    const ids = scope();
+    const startedAt = Date.now();
+    const outcome = await waitForBackgroundTask({
+      registry: backgroundTaskRegistry,
+      ...ids,
+      taskId: 'slow-task',
+      waitMs: 100,
+      pendingCompletions: slowPending(),
+    });
+
+    expect(outcome).toBe('timed_out');
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+  });
+
+  it('ends promptly on a stop while a listing is still in flight', async () => {
+    const ids = scope();
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 30);
+    const startedAt = Date.now();
+    const outcome = await waitForBackgroundTask({
+      registry: backgroundTaskRegistry,
+      ...ids,
+      taskId: 'slow-task',
+      waitMs: 10_000,
+      pendingCompletions: slowPending(),
+      signal: controller.signal,
+    });
+
+    expect(outcome).toBe('aborted');
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+  });
+});
+
 describe('checkBackgroundTask wait-for-any', () => {
   it('returns once any task running at the start finishes', async () => {
     const ids = scope();
