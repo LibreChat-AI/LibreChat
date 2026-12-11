@@ -127,12 +127,14 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
     },
     async canRecover(applicationId: string, cooldown: number) {
       const now = await readServerTime(db);
+      const until = new Date(+now + cooldown);
       const row = await model.updateOne(
         {
           _id: modeKey(applicationId),
+          purgeAt: { $gte: until },
           $or: [{ recoveryAt: { $exists: false } }, { recoveryAt: { $lte: now } }],
         },
-        { $set: { recoveryAt: new Date(+now + cooldown) } },
+        { $set: { recoveryAt: until } },
       );
       return row.matchedCount === 1;
     },
@@ -243,7 +245,7 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
       const member = 'members.' + attempt;
       const extended = await model.updateMany(
         { _id: { $in: ids }, [member]: { $gt: await readServerTime(db) } },
-        { $set: { [member]: expires }, $max: { purgeAt: expires }, $inc: { revision: 1 } },
+        { $max: { [member]: expires, purgeAt: expires }, $inc: { revision: 1 } },
       );
       return extended.matchedCount === ids.length;
     },
