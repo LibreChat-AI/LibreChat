@@ -228,8 +228,11 @@ export function createDiscordIngressRuntime(deps: {
                   now,
                   true,
                 );
-                if (restored.ok)
-                  return restored.direct ? ('unavailable' as const) : ('duplicate' as const);
+                if (restored.ok) {
+                  if (restored.direct) return 'unavailable' as const;
+                  deps.queue?.wake(event.applicationId, event.eventId);
+                  return 'duplicate' as const;
+                }
                 if (restored.code === 'capacity') return 'capacity' as const;
                 return 'unavailable' as const;
               }
@@ -300,7 +303,9 @@ export function createDiscordIngressRuntime(deps: {
               directAuthority,
             );
             if (!queued) return 'unavailable';
-            return queued.state === 'direct' ? replay(queued.reply) : 'accepted';
+            if (queued.state === 'direct') return replay(queued.reply);
+            deps.queue?.wake(event.applicationId, event.eventId);
+            return 'accepted';
           }
           deps.queue?.wake(event.applicationId, event.eventId);
           const state = result.duplicate ? 'duplicate' : 'accepted';

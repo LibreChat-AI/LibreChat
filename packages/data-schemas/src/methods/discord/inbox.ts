@@ -143,9 +143,10 @@ export function createDiscordInboxStorage(
       remainingMs: () => number,
       authority?: string,
     ): Promise<Settlement> {
+      const limits = discordChannelConfigSchema.shape.inbox.parse(await readPolicy());
       const key = { tenantId: tenant() ?? null, applicationId, eventId, fingerprint };
       const now = await readServerTime(db);
-      const ack = new Date(+now + Math.max(0, remainingMs()));
+      const received = +now - Math.max(0, 3000 - remainingMs());
       const row = await model.updateOne(
         // A redelivery supplies a fresh sealed payload even if the original execution lease ended.
         // Recovery and deferral race on the same state and only one can release or queue its permit.
@@ -160,8 +161,8 @@ export function createDiscordInboxStorage(
           $set: {
             state: 'queued',
             encryptedPayload: discordInboxCiphertext.parse(payload),
-            replyReadyAt: ack,
-            ackDeadline: ack,
+            replyReadyAt: new Date(+received + limits.receiptFallbackMs),
+            ackDeadline: new Date(+received + 3000),
           },
           $unset: { direct: '', leaseUntil: '' },
         },
