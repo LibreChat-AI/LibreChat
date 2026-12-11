@@ -20,10 +20,10 @@ export interface StartupMigrationChecks {
  * its own failure and none stops the others or startup.
  */
 export async function checkStartupMigrations(checks: StartupMigrationChecks): Promise<void> {
+  void checks.probeInsights();
   await Promise.all([
     checks.probeSearchTokens(),
     checks.probeAgentFavoriteCounts(),
-    checks.probeInsights(),
     checks
       .checkAgentPermissions()
       .then(logAgentMigrationWarning)

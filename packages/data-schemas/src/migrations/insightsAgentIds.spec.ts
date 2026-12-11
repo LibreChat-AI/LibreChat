@@ -381,6 +381,42 @@ describe('warnOnUnbackfilledInsights', () => {
     expect(error).not.toHaveBeenCalled();
   });
 
+  it('says so when it runs out of time, giving each lookup only what is left', async () => {
+    const { Conversation, Message } = mongoose.models;
+    const started = Date.now();
+    await Message.collection.insertMany(
+      Array.from({ length: 1000 }, (_, index) => ({
+        conversationId: `deleted-${index}`,
+        user: owner.toString(),
+        messageId: `deleted-${index}`,
+        createdAt: new Date(started),
+      })),
+    );
+    const clock = jest.spyOn(Date, 'now');
+    const find = Conversation.find.bind(Conversation);
+    const limits: unknown[] = [];
+    const reads = jest.spyOn(Conversation, 'find').mockImplementation(((
+      ...args: Parameters<typeof find>
+    ) => {
+      clock.mockReturnValue(started + 60_000);
+      const query = find(...args);
+      limits.push(query.getOptions().maxTimeMS);
+      return query;
+    }) as never);
+
+    await warnOnUnbackfilledInsights(mongoose);
+    reads.mockRestore();
+    clock.mockRestore();
+
+    expect(warn.mock.calls).toEqual([
+      [expect.stringContaining('npm run migrate:insights:dry-run')],
+    ]);
+    expect(error).not.toHaveBeenCalled();
+    expect(limits).toHaveLength(1);
+    expect(limits[0]).toBeGreaterThan(0);
+    expect(limits[0]).toBeLessThanOrEqual(5_000);
+  });
+
   it('warns about a missing index only once there is something to report', async () => {
     const { collection } = mongoose.models.Message;
     await collection.dropIndex('insights_root_period');

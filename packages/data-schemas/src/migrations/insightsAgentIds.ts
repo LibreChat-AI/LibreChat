@@ -146,7 +146,7 @@ async function finishBatch<T extends Document>(
 async function needsBackfill(
   mongoose: typeof import('mongoose'),
   name: 'messages' | 'transactions',
-): Promise<boolean> {
+): Promise<boolean | null> {
   const collection = mongoose.connection.db!.collection(name);
   const indexes = await collection.indexes().catch((error: { codeName?: string }) => {
     if (error?.codeName === 'NamespaceNotFound') return null;
@@ -158,13 +158,14 @@ async function needsBackfill(
   }
   const bounded = { maxTimeMS: STARTUP_PROBE_MAX_TIME_MS };
   const tenants: unknown[] = await collection.distinct('tenantId', {}, bounded);
+  const deadline = Date.now() + STARTUP_PROBE_MAX_TIME_MS;
   const belongToAgent = async (records: InsightsRecordIdentity[]) => {
+    const maxTimeMS = Math.max(1, deadline - Date.now());
     const attributions = await runAsSystem(async () =>
-      resolveInsightsAttributions(mongoose, records, { preview: true }),
+      resolveInsightsAttributions(mongoose, records, { preview: true, maxTimeMS }),
     );
     return [...attributions.values()].some((agentId) => agentId !== '');
   };
-  const deadline = Date.now() + STARTUP_PROBE_MAX_TIME_MS;
   const unattributed = collection
     .find<InsightsRecordIdentity>(
       { tenantId: { $in: [null, ...tenants] }, insightsAgentId: null },
@@ -180,7 +181,7 @@ async function needsBackfill(
     batch.push(record);
     if (batch.length < STARTUP_PROBE_BATCH_SIZE) continue;
     if (await belongToAgent(batch)) return true;
-    if (Date.now() >= deadline) return false;
+    if (Date.now() >= deadline) return null;
     batch = [];
   }
   return belongToAgent(batch);
@@ -197,6 +198,10 @@ export async function warnOnUnbackfilledInsights(
     if (pending.includes(true)) {
       logger.warn(
         '[InsightsMigration] Some messages or usage lack their stored agent or its index; agent reports leave them out until you run: npm run migrate:insights',
+      );
+    } else if (pending.includes(null)) {
+      logger.warn(
+        '[InsightsMigration] The startup check ran out of time, so some messages or usage may lack their stored agent; to check them all, run: npm run migrate:insights:dry-run',
       );
     }
   } catch (error) {

@@ -18,10 +18,13 @@ require('~/db/models');
 (async () => {
   let exitCode = 0;
   try {
-    await connect();
     const dryRun = process.argv.includes('--dry-run');
     const batchArg = process.argv.find((arg) => arg.startsWith('--batch-size='));
-    const batchSize = (batchArg && parseInt(batchArg.split('=')[1], 10)) || 1000;
+    const batchSize = batchArg ? Number(batchArg.split('=')[1]) : 1000;
+    if (!Number.isInteger(batchSize) || batchSize < 1) {
+      throw new Error('--batch-size must be a positive integer');
+    }
+    await connect();
     if (!dryRun) {
       await createInsightsIndexes(mongoose);
     }
