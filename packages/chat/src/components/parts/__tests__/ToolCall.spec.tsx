@@ -1004,3 +1004,43 @@ describe('generated single-tool label', () => {
     expect(screen.getByTestId('tool-call-info')).toBeInTheDocument();
   });
 });
+
+describe('a host body for the expanded card', () => {
+  it('draws the host body in place of the parameters and output, with the same call', () => {
+    const renderInfo = jest.fn(({ name, args, output }) => (
+      <div data-testid="host-body">{`${name}|${args}|${output}`}</div>
+    ));
+    render(
+      <Host autoExpand>
+        <ToolCall
+          name="run_select_query"
+          args={{ query: 'SELECT 1' }}
+          output="[1]"
+          initialProgress={1}
+          isSubmitting={false}
+          renderInfo={renderInfo}
+        />
+      </Host>,
+    );
+    expect(screen.getByTestId('host-body')).toHaveTextContent(
+      'run_select_query|{ "query": "SELECT 1" }|[1]',
+    );
+    expect(screen.queryByTestId('tool-call-info')).not.toBeInTheDocument();
+    expect(screen.getByTestId('progress-text')).toHaveTextContent('Ran run_select_query');
+  });
+
+  it('keeps the package body when the host gives none', () => {
+    render(
+      <Host autoExpand>
+        <ToolCall
+          name="run_select_query"
+          args='{"query":"SELECT 1"}'
+          output="[1]"
+          initialProgress={1}
+          isSubmitting={false}
+        />
+      </Host>,
+    );
+    expect(screen.getByTestId('tool-call-info')).toHaveTextContent('SELECT 1');
+  });
+});

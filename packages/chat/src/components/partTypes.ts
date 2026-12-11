@@ -37,7 +37,20 @@ export type ToolRenderProps = PartRenderProps<ToolCallPart> & {
   toolCall: AgentToolCall;
   /** The provider's id for the call, when it has one. */
   toolCallId: string | undefined;
+  /** The host's body for this tool's expanded card, from `PartRenderers.toolInfo`. */
+  renderInfo?: ToolInfoRenderer;
 };
+
+/** What a tool card's expanded body draws: the call's arguments and its result. */
+export type ToolInfoProps = {
+  name: string;
+  /** The arguments as JSON text, as the card's own parameters view reads them. */
+  args: string;
+  output?: string | null;
+};
+
+/** Draws the expanded body of the package's tool card, in place of its parameters and output. */
+export type ToolInfoRenderer = (props: ToolInfoProps) => ReactNode;
 
 /** Draws one agent tool call. */
 export type ToolRenderer = (props: ToolRenderProps) => ReactNode;
@@ -58,6 +71,12 @@ export type PartRenderers = {
   matchTool?: (toolCall: AgentToolCall) => ToolRenderer | undefined;
   /** Agent tool calls no other entry claims. */
   defaultTool: ToolRenderer;
+  /**
+   * Bodies for the package's tool card by tool name. The card keeps its header, status, expand
+   * and attachments and draws this in place of its parameters and output. A tool with an entry
+   * in `tools` draws that card instead.
+   */
+  toolInfo?: Record<string, ToolInfoRenderer>;
   /** Wraps every agent tool call's card, for state shared by all of them. */
   wrapTool?: (card: ReactNode, props: ToolRenderProps) => ReactNode;
 };

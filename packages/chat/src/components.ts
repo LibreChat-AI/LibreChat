@@ -63,8 +63,10 @@ export type {
   ToolRenderer,
   AgentToolCall,
   PartRenderers,
+  ToolInfoProps,
   PartRenderProps,
   ToolRenderProps,
+  ToolInfoRenderer,
 } from './components/partTypes';
 
 export {

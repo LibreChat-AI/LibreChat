@@ -266,6 +266,30 @@ const renderers = extendPartRenderers({
 />;
 ```
 
+To keep the package's tool card and change only what it shows when expanded, give a body by tool
+name in `toolInfo` instead of a whole card in `tools`. The card keeps its header, status, expand,
+attachments and sign-in prompt, and draws the body in place of its parameters and output:
+
+```tsx
+import { ChatPanel } from '@librechat/chat/host';
+import { extendPartRenderers } from '@librechat/chat/components';
+import type { ToolInfoProps } from '@librechat/chat/components';
+
+function QueryTabs({ args, output }: ToolInfoProps) {
+  /* `args` is the call's arguments as JSON text; `output` is the tool's result. */
+  return <Tabs query={JSON.parse(args || '{}').query} results={output} />;
+}
+
+/* Built once, outside render: `slots` must stay the same object. */
+const slots = { renderers: extendPartRenderers({ toolInfo: { run_select_query: QueryTabs } }) };
+
+<ChatPanel baseUrl={url} headers={headers} sessionKey={account} slots={slots} />;
+```
+
+A name is looked up as the table's own entry, so message data cannot reach an inherited member. A
+tool with an entry in `tools` draws that card and ignores its `toolInfo`. With no `toolInfo`, every
+card draws as before.
+
 An error part draws the package's `ErrorMessage`; see [Errors](#errors). A web search draws the
 package's card, with the message's streaming results from `SearchContext` and the image, shopping
 and place strips under it. A subagent call draws the package's card: it finds the agent it runs as

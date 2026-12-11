@@ -8,6 +8,7 @@ import {
 } from 'librechat-data-provider';
 import type { PartMetadata, TAttachment } from 'librechat-data-provider';
 import type { CSSProperties, ReactNode } from 'react';
+import type { ToolInfoRenderer } from '../partTypes';
 import {
   LoneGroupContext,
   SoleToolContext,
@@ -58,6 +59,8 @@ export type ToolCallProps = {
   toolDispatchedAt?: PartMetadata['toolDispatchedAt'];
   toolPreparationDurationMs?: PartMetadata['toolPreparationDurationMs'];
   toolExecutionDurationMs?: PartMetadata['toolExecutionDurationMs'];
+  /** Draws the expanded body in place of the parameters and output. */
+  renderInfo?: ToolInfoRenderer;
 };
 
 export default function ToolCall({
@@ -80,6 +83,7 @@ export default function ToolCall({
   toolDispatchedAt,
   toolPreparationDurationMs,
   toolExecutionDurationMs,
+  renderInfo,
 }: ToolCallProps): ReactNode {
   const {
     localize,
@@ -519,7 +523,11 @@ export default function ToolCall({
         <div className="min-h-0 overflow-hidden" ref={expandRef}>
           {hasInfo && shouldRenderBody && (
             <div className={INFO_PANEL_CLASS}>
-              <ToolCallInfo input={args ?? ''} output={output} />
+              {renderInfo ? (
+                renderInfo({ name, args: args ?? '', output })
+              ) : (
+                <ToolCallInfo input={args ?? ''} output={output} />
+              )}
             </div>
           )}
         </div>
