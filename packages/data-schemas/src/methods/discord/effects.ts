@@ -58,6 +58,20 @@ export function createDiscordEffectStorage(
   const model = createDiscordInboxModel(db);
   const ready = createChannelIndexGate(() => [model]);
   const reservations = createDiscordReservations(db, model, createDiscordBuckets(db));
+  async function releaseTerminal(fence: DiscordEffectLease, state: 'completed' | 'expired') {
+    const row = await model
+      .findOne({
+        tenantId: tenant() ?? null,
+        applicationId: fence.applicationId,
+        eventId: fence.eventId,
+        state,
+        'reservation.attempt': { $exists: true },
+      })
+      .select('tenantId applicationId eventId state reservation')
+      .read('primary')
+      .lean();
+    if (row?.reservation) await reservations.release(row);
+  }
   function owned(fence: DiscordEffectLease, now: Date) {
     return {
       tenantId: tenant() ?? null,
@@ -99,6 +113,7 @@ export function createDiscordEffectStorage(
         )
         .lean();
       if (result?.reservation) await reservations.release(result);
+      else if (!result) await releaseTerminal(fence, 'expired');
       return result != null;
     },
     async claim(applicationId: string): Promise<DiscordEffectClaim | null> {
@@ -264,6 +279,7 @@ export function createDiscordEffectStorage(
         )
         .lean();
       if (result?.reservation) await reservations.release(result);
+      else if (!result) await releaseTerminal(fence, 'completed');
       return result != null;
     },
   };
