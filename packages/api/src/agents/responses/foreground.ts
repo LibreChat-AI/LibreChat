@@ -289,6 +289,7 @@ export function projectStoredResponseMessage(
   metadata: {
     responseReceipt: Pick<Response, 'accounting' | 'usage' | 'status' | 'error' | 'background'> & {
       toolsJson?: string;
+      incompleteDetails?: Response['incomplete_details'];
       previousResponseId: Response['previous_response_id'];
       createdAt: number;
       completedAt: number | null;
@@ -336,6 +337,7 @@ export function projectStoredResponseMessage(
           ),
         ...(response.accounting && { accounting: response.accounting }),
         status: response.status,
+        ...(response.incomplete_details && { incompleteDetails: response.incomplete_details }),
         error: response.error,
         background: response.background,
         usage: response.usage,

@@ -364,19 +364,23 @@ export async function prepareRemoteResponseFileMessages(
   input: string | InputItem[],
   submitted: InternalMessage[],
   host: FileInputHost,
+  groupAssistantParts = false,
+  failedTools?: ReadonlySet<string>,
 ): Promise<InternalMessage[]> {
   const files = await resolveRemoteInputFiles('responses', input, host);
   if (!files) return submitted;
-  return convertInputToMessages(input, 2, files).map((message, index) => ({
-    ...submitted[index],
-    content: message.content,
-  }));
+  return convertInputToMessages(input, 2, files, groupAssistantParts, failedTools).map(
+    (message, index) => ({
+      ...submitted[index],
+      content: message.content,
+    }),
+  );
 }
 
 type AdmittedFileInput = Pick<
   FileInputHost,
   'principal' | 'getFiles' | 'signal' | 'primaryConfig' | 'recipients' | 'selectSdkFiles'
->;
+> & { groupAssistantParts?: boolean; failedTools?: ReadonlySet<string> };
 
 export interface RemoteAgentFileServices {
   fileInputHost: (admitted: AdmittedFileInput) => FileInputHost;

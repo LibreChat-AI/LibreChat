@@ -22,6 +22,7 @@ import type {
   Usage,
 } from './types';
 import type { McpServerNameResolveContext } from '../mcpIdentity';
+import { messagesTransport } from '../anthropic/transport';
 import { writeGuarded } from '~/utils/events';
 
 /* =============================================================================
@@ -108,6 +109,8 @@ export function createResponseTracker(): ResponseTracker {
  * The `event:` field matches the `type` in the data payload.
  */
 export function writeEvent(res: ServerResponse, event: ResponseEvent): void {
+  const messages = messagesTransport(res);
+  if (messages) return messages.event(event);
   writeGuarded(res, `event: ${event.type}\n`);
   writeGuarded(res, `data: ${JSON.stringify(event)}\n\n`);
 }
@@ -116,6 +119,8 @@ export function writeEvent(res: ServerResponse, event: ResponseEvent): void {
  * Write the terminal [DONE] event
  */
 export function writeDone(res: ServerResponse): void {
+  const messages = messagesTransport(res);
+  if (messages) return messages.done();
   writeGuarded(res, 'data: [DONE]\n\n');
 }
 

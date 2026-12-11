@@ -74,6 +74,7 @@ const {
 const { getFiles } = require('~/models');
 const stop = require('~/server/services/Agents/stop');
 const responses = require('./responses');
+const anthropic = require('./anthropic');
 const {
   reviewBackgroundResponse,
   submitBackgroundResponseReview,
@@ -135,6 +136,7 @@ const router = express.Router();
  * @see https://openresponses.org/specification
  */
 router.use('/v1/responses', responses);
+router.use('/v1/messages', anthropic);
 
 /**
  * Machine-authenticated Agent Management routes.

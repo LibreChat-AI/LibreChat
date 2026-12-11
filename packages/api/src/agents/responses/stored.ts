@@ -75,6 +75,10 @@ function readTools(json?: string) {
 }
 const receiptSchema = z.object({
   toolsJson: z.string().optional().catch(undefined),
+  incompleteDetails: z
+    .object({ reason: z.enum(['max_output_tokens', 'max_tool_calls', 'content_filter', 'other']) })
+    .optional()
+    .catch(undefined),
   status: z
     .enum(['queued', 'in_progress', 'completed', 'failed', 'incomplete', 'cancelled'])
     .optional(),
@@ -168,7 +172,11 @@ export interface StoredForegroundResponseDependencies {
 }
 
 /** Project canonical message content rather than retaining an unredacted duplicate response body. */
-function output(message: SavedMessage, pending: ReadonlySet<string>): OutputItem[] {
+function output(
+  message: SavedMessage,
+  pending: ReadonlySet<string>,
+  interrupted?: { calls: Set<string>; names: Set<string> },
+): OutputItem[] {
   const items: OutputItem[] = [];
   for (const [index, part] of (message.content ?? []).entries()) {
     const text = textPart.safeParse(part);
@@ -186,7 +194,12 @@ function output(message: SavedMessage, pending: ReadonlySet<string>): OutputItem
     if (!parsed.success) continue;
     const call = parsed.data.tool_call;
     if (typeof call.name !== 'string') continue;
-    if (call.output == null && !pending.has(call.id)) continue;
+    if (
+      call.output == null &&
+      !pending.has(call.id) &&
+      !(interrupted?.calls.has(call.id) && interrupted.names.has(call.name))
+    )
+      continue;
     items.push({
       type: 'function_call',
       id: `fc_${message.messageId}_${index}`,
@@ -386,8 +399,26 @@ export function createStoredForegroundResponseReader(
       if (receipt.success) context.tools = readTools(receipt.data.toolsJson);
       context.stored = true;
       const response: Response = buildAggregatedResponse(context, createResponseAggregator());
+      // An interrupted caller tool can be visible without becoming eligible for continuation.
+      const interrupted =
+        receipt.success && receipt.data.status === 'incomplete' && receipt.data.incompleteDetails
+          ? {
+              calls: new Set(
+                receipt.data.outputLayout?.flatMap((item) =>
+                  item.type === 'function_call' && item.callId ? [item.callId] : [],
+                ),
+              ),
+              names: new Set(
+                context.tools?.flatMap((tool) => (tool.type === 'function' ? [tool.name] : [])),
+              ),
+            }
+          : undefined;
       response.output = restoreOutputIdentity(
-        output(message, new Set(storedClientToolCalls(message)?.map((call) => call.call_id))),
+        output(
+          message,
+          new Set(storedClientToolCalls(message)?.map((call) => call.call_id)),
+          interrupted,
+        ),
         receipt.success ? receipt.data.outputLayout : undefined,
       );
       const legacyTokens = count.safeParse(message.tokenCount);
@@ -408,6 +439,7 @@ export function createStoredForegroundResponseReader(
           : createResponseAccountingCollector().snapshot();
       if (receipt.success) {
         response.status = receipt.data.status ?? response.status;
+        response.incomplete_details = receipt.data.incompleteDetails ?? null;
         response.error = receipt.data.error ?? null;
       }
       response.previous_response_id = receipt.success ? receipt.data.previousResponseId : null;

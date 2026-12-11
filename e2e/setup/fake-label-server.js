@@ -238,6 +238,32 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (req.method === 'GET' && url.pathname === '/v1/models') {
+    sendJson(res, 200, {
+      data: [
+        {
+          type: 'model',
+          id: 'claude-sonnet-4-6',
+          display_name: 'Fixture',
+          created_at: '2026-01-01T00:00:00Z',
+        },
+      ],
+      has_more: false,
+    });
+    return;
+  }
+  if (req.method === 'POST' && url.pathname === '/v1/messages') {
+    const body = await readBody(req);
+    requests.push({
+      protocol: 'messages',
+      prompt: flattenPrompt(body.messages),
+      messages: body.messages,
+      tools: body.tools,
+      thinking: body.thinking,
+    });
+    require('./anthropic-messages-provider.cjs').sendFixtureMessage(res, body);
+    return;
+  }
   if (req.method === 'POST' && url.pathname === '/v1/responses') {
     const body = await readBody(req);
     const { sendReasoningResponse } = require('./remote-reasoning-fixture');
@@ -251,6 +277,7 @@ const server = http.createServer(async (req, res) => {
     const prompt = flattenPrompt(body.messages);
     const recorded = {
       model: body.model,
+      maxTokens: body.max_completion_tokens ?? body.max_tokens,
       stream: body.stream === true,
       prompt,
       messages: body.messages ?? [],

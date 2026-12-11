@@ -193,6 +193,11 @@ const vanillaOverrides = {
    *  login page load spends a passkey request on autofill; the defaults allow 2 and 20. */
   RESET_PASSWORD_MAX: '100',
   PASSKEY_MAX: '500',
+  ...(process.env.E2E_ANTHROPIC_MESSAGES === 'true' && {
+    ANTHROPIC_API_KEY: 'local-messages-fixture',
+    ANTHROPIC_REVERSE_PROXY: 'http://127.0.0.1:' + LABEL_PORT,
+    ANTHROPIC_MODELS: 'claude-sonnet-4-6',
+  }),
   OPENAI_API_KEY: 'user_provided',
   OPENID_CLIENT_ID: '',
   OPENID_ISSUER: '',
@@ -297,6 +302,12 @@ function writeRuntimeMockConfig() {
     config = config.replace(
       '    minIntervalMinutes: 1',
       '    minIntervalMinutes: 1\n    fixed: true\n    fixedDispatch: true',
+    );
+  }
+  if (process.env.E2E_ACCEPTANCE_BACKGROUND === 'true') {
+    config = config.replace(
+      '    remoteApi:\n',
+      '    remoteApi:\n      background: { enabled: true }\n',
     );
   }
   if (process.env.E2E_SESSION_HANDOFF === 'true') {
@@ -476,7 +487,7 @@ function writeRuntimeMockConfig() {
    *  every activity-label request went to the wrong port. */
   const sdkPort = positiveIntegerEnv('E2E_REMOTE_SDK_PORT');
   if (sdkPort != null)
-    config = config.replace('127.0.0.1:8804/sdk', '127.0.0.1:' + sdkPort + '/sdk');
+    config = config.replaceAll('127.0.0.1:8804/sdk', '127.0.0.1:' + sdkPort + '/sdk');
   if (LABEL_PORT !== '8889') {
     config = config.split('127.0.0.1:8889').join(`127.0.0.1:${LABEL_PORT}`);
   }

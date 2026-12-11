@@ -87,6 +87,7 @@ import type { MCPToolAlias } from '~/tools/classification';
 import type { ReviewedToolApprovals } from './hitl/modes';
 import type { SubagentUsageEvent } from '~/agents/usage';
 import type { ProvisionState } from '~/agents/resources';
+import type { MessageLimits } from './anthropic/limits';
 import type { SdkModelHost } from './remoteSdk/builder';
 import type { SessionSend } from './sessions/contract';
 import type { RunFileSession } from './files/session';
@@ -200,6 +201,7 @@ import { createStepBudgetHook } from '~/agents/stepBudget';
 import { buildHITLRunWiring } from '~/agents/hitl/runtime';
 import { createRunPolicy } from '~/agents/authority/run';
 import { limitToolSurfaceForModel } from '~/tools/clamp';
+import { applyMessageLimits } from './anthropic/limits';
 import { buildLangfuseConfig } from '~/langfuse/config';
 import { getCustomEndpointConfig } from '~/app/config';
 import { isStableContextEnabled } from './promptCache';
@@ -2662,6 +2664,7 @@ function resolveRunTraceContext({
 }
 
 export async function createRun({
+  messageLimits,
   runId,
   signal,
   conversationId,
@@ -2726,6 +2729,7 @@ export async function createRun({
   interactiveAssistant = false,
   eagerToolExecution = true,
 }: {
+  messageLimits?: MessageLimits;
   agents: RunAgent[];
   signal: AbortSignal;
   runId?: string;
@@ -3243,6 +3247,13 @@ export async function createRun({
       ) as t.RunLLMConfig,
       agentCallbacks,
     );
+    if (messageLimits) {
+      applyMessageLimits(
+        llmConfig,
+        provider,
+        agent.id === agents[0]?.id ? messageLimits : { ...messageLimits, choice: undefined },
+      );
+    }
     /**
      * The cache partition identity, taken from the authenticated user of this run rather than
      * from the `user` field the request happens to carry.

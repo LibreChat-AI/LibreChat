@@ -4639,7 +4639,18 @@ module.exports = function fakeModelHook(run, context) {
   }
 
   const text = getLatestUserText(context?.messages);
-  if (text?.startsWith('E2E_NATIVE_REASONING:')) return;
+  const cancellation = /^E2E_SLOW_REPLY:matrix-((?:chat|messages|responses)-[0-9a-f-]{36})$/.exec(
+    text,
+  );
+  if (cancellation && graph.signal) {
+    const audit = path.resolve(__dirname, '../.generated', 'matrix-cancel-' + cancellation[1]);
+    fs.writeFileSync(audit + '.started', 'started');
+    graph.signal.addEventListener('abort', () => fs.writeFileSync(audit, 'aborted'), {
+      once: true,
+    });
+  }
+
+  if (text?.startsWith('E2E_NATIVE_REASONING:') || text?.includes('E2E_ANTHROPIC_WIRE:')) return;
   // Protection and scheduled-admission fixtures use the loopback provider, even with policy off.
   if (
     text?.startsWith('E2E_ASSISTANT_OUTPUT:') &&
