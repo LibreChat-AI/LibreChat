@@ -629,6 +629,7 @@ describe('cancel2FASetup', () => {
 
 const ORIGINAL_JWT_SECRET = process.env.JWT_SECRET;
 const ORIGINAL_ENFORCE_2FA = process.env.ENFORCE_TWO_FACTOR_AUTHENTICATION;
+const ORIGINAL_AZURE_ACCOUNT = process.env.AZURE_STORAGE_ACCOUNT_NAME;
 
 function mockResponse() {
   const res: { status: jest.Mock; json: jest.Mock } = {
@@ -687,6 +688,39 @@ describe('createEnrollmentControllers authMethod', () => {
     } else {
       process.env.ENFORCE_TWO_FACTOR_AUTHENTICATION = ORIGINAL_ENFORCE_2FA;
     }
+    if (ORIGINAL_AZURE_ACCOUNT === undefined) delete process.env.AZURE_STORAGE_ACCOUNT_NAME;
+    else process.env.AZURE_STORAGE_ACCOUNT_NAME = ORIGINAL_AZURE_ACCOUNT;
+  });
+
+  it('filters a stored Azure avatar after a two-factor challenge', async () => {
+    process.env.AZURE_STORAGE_ACCOUNT_NAME = 'account';
+    const url = 'https://account.blob.core.windows.net/files/images/user-1/avatar.png';
+    const user = {
+      ...makeUser({ twoFactorEnabled: true, totpSecret: 'encrypted-secret' }),
+      avatar: `${url}?sv=1&sig=placeholder&manual=true`,
+    };
+    const tempToken = generateTwoFactorLoginChallengeToken(
+      'user-1',
+      process.env.JWT_SECRET!,
+      undefined,
+      'local',
+    );
+    const deps = makeDeps({
+      getUserById: jest.fn().mockResolvedValue(user),
+      getTOTPSecret: jest.fn().mockResolvedValue('plain-secret'),
+      verifyTOTP: jest.fn().mockResolvedValue(true),
+    });
+    const { verify2FAWithTempToken } = createEnrollmentControllers(deps);
+    const req = { body: { tempToken, token: '123456' } } as unknown as Parameters<
+      typeof verify2FAWithTempToken
+    >[0];
+    const res = mockResponse();
+    await verify2FAWithTempToken(req, res);
+    expect(res.json).toHaveBeenCalledWith({
+      token: 'jwt-token',
+      user: expect.objectContaining({ avatar: `${url}?manual=true` }),
+    });
+    expect(user.avatar).toContain('sig=');
   });
 
   it('records local when a password login completes a TOTP challenge', async () => {

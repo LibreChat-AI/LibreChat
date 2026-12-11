@@ -42,10 +42,19 @@ test('dry-run, batched updates and rerun cover file metadata and stored copies',
     .insertOne({ files: [{ filepath: signed, source: 'azure_blob' }] });
   await db.collection('files').insertOne({ source: 's3', filepath: `${signed}` });
   await db.collection('files').insertOne({ filepath: 'https://other.example/a?sv=1&sig=secret' });
-  const before = await migrateAzureBlobURLs(mongoose.connection, { dryRun: true, batchSize: 1 });
+  await db.collection('groups').insertOne({
+    avatar: 'https://another.blob.core.windows.net/files/avatar.png?sv=1&sig=other',
+    source: 'local',
+  });
+  const endpoint = 'https://acct.blob.core.windows.net/files';
+  const before = await migrateAzureBlobURLs(mongoose.connection, {
+    dryRun: true,
+    batchSize: 1,
+    endpoint,
+  });
   expect(before.files).toEqual({ pending: 1, updated: 0, skipped: 0 });
   expect((await files.findOne({ _id: file.insertedId }))?.filepath).toBe(signed);
-  const written = await migrateAzureBlobURLs(mongoose.connection, { batchSize: 1 });
+  const written = await migrateAzureBlobURLs(mongoose.connection, { batchSize: 1, endpoint });
   for (const name of [
     'files',
     'skillfiles',
@@ -60,6 +69,9 @@ test('dry-run, batched updates and rerun cover file metadata and stored copies',
   }
   expect((await files.findOne({ _id: file.insertedId }))?.filepath).toBe(plain);
   expect((await db.collection('users').findOne())?.avatar).toBe(`${plain}?manual=true`);
+  expect(
+    (await db.collection('groups').findOne({ source: 'local', avatar: /another/ }))?.avatar,
+  ).toBe('https://another.blob.core.windows.net/files/avatar.png?sv=1&sig=other');
   expect((await db.collection('agents').findOne())?.versions).toMatchObject([
     { avatar: { filepath: plain } },
     { name: 'other' },
@@ -84,7 +96,7 @@ test('dry-run, batched updates and rerun cover file metadata and stored copies',
   expect((await files.findOne({ filepath: /other.example/ }))?.filepath).toBe(
     'https://other.example/a?sv=1&sig=secret',
   );
-  const again = await migrateAzureBlobURLs(mongoose.connection);
+  const again = await migrateAzureBlobURLs(mongoose.connection, { endpoint });
   expect(Object.values(again).every(({ pending, updated }) => pending === 0 && updated === 0)).toBe(
     true,
   );

@@ -31,7 +31,7 @@ function clean(value: string, avatar: boolean, source?: string, endpoint?: URL):
       url.pathname.startsWith(`${endpoint.pathname.replace(/\/$/, '')}/`));
   const azure =
     source === 'azure_blob' ||
-    (source == null && (/\.blob\.core\.windows\.net$/i.test(url.hostname) || matches));
+    (source == null && (matches || (!avatar && /\.blob\.core\.windows\.net$/i.test(url.hostname))));
   if (!azure) return value;
   const flags = avatar ? [...value.matchAll(/[?&]manual=(true|false)(?=[&#]|$)/g)] : [];
   const manual = flags[flags.length - 1]?.[1];

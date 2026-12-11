@@ -461,7 +461,14 @@ router.get('/:conversationId', prepareMessageRequestValidation, async (req, res)
     }
 
     const messages = messagesResult?.messages ?? [];
-    res.status(200).json(await previewToolCalls(messages));
+    res
+      .status(200)
+      .json(
+        sanitizeAzureMessages(
+          await previewToolCalls(messages),
+          getAzureResponseEndpoint(process.env),
+        ),
+      );
   } catch (error) {
     return sendHistoryReadError(res, error, logger);
   }
@@ -525,7 +532,7 @@ router.get('/:conversationId/:messageId', validateMessageReq, async (req, res) =
     if (!message) {
       return res.status(404).json({ error: 'Message not found' });
     }
-    res.status(200).json(message);
+    res.status(200).json(sanitizeAzureMessages(message, getAzureResponseEndpoint(process.env)));
   } catch (error) {
     return sendHistoryReadError(res, error, logger);
   }

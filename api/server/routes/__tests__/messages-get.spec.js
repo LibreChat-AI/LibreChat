@@ -293,6 +293,35 @@ describe('message route conversation ownership filters', () => {
     app.use('/api/messages', messagesRouter);
   });
 
+  it.each(['/api/messages/convo-1', '/api/messages/convo-1/message-1'])(
+    'filters stored Azure file references on %s',
+    async (path) => {
+      const { FileSources, ContentTypes } = require('librechat-data-provider');
+      const url = 'https://account.blob.core.windows.net/files/images/owner/avatar.png';
+      const file = { filepath: `${url}?sv=1&sig=placeholder`, source: FileSources.azure_blob };
+      const part = {
+        type: ContentTypes.STEER,
+        steer: 'use this',
+        files: [{ filepath: file.filepath }],
+      };
+      const row = { messageId: 'message-1', files: [file], content: [part] };
+      const original = process.env.AZURE_STORAGE_ACCOUNT_NAME;
+      process.env.AZURE_STORAGE_ACCOUNT_NAME = 'account';
+      try {
+        getMessages.mockResolvedValue([row]);
+        const response = await request(app).get(path);
+        expect(response.status).toBe(200);
+        const message = response.body[0];
+        expect(message.files[0].filepath).toBe(url);
+        expect(message.content[0].files[0].filepath).toBe(url);
+        expect(row.files[0].filepath).toBe(file.filepath);
+      } finally {
+        if (original === undefined) delete process.env.AZURE_STORAGE_ACCOUNT_NAME;
+        else process.env.AZURE_STORAGE_ACCOUNT_NAME = original;
+      }
+    },
+  );
+
   it('returns a retryable conflict when the history read crosses repeated publications', async () => {
     const { PlaygroundHistoryBusy } = jest.requireActual('@librechat/data-schemas');
     getConvoOwnership.mockResolvedValue({ user: 'user-1' });

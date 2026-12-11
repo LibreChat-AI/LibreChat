@@ -31,6 +31,7 @@ import {
   verifyTwoFactorLoginChallengeToken,
   readTwoFactorConfig,
 } from './twoFactor';
+import { getAzureResponseEndpoint, sanitizeAzureUser } from '~/cdn/response';
 import { getAuthorizingCredential } from './gates';
 import { getRefreshGraceMs } from './localRefresh';
 import { sanitizeUserForResponse } from './user';
@@ -158,7 +159,7 @@ export interface EnrollmentControllerDependencies
 }
 
 const sanitizeUser = (user: StoredTwoFactorAccount) => ({
-  ...sanitizeUserForResponse(user),
+  ...sanitizeAzureUser(sanitizeUserForResponse(user), getAzureResponseEndpoint(process.env)),
   id: user._id.toString(),
 });
 
