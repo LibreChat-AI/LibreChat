@@ -349,17 +349,20 @@ export function createDiscordPacer(deps: {
           );
         }
         if (pause) {
-          let id = bucket(alias);
-          if (whole) id = global;
-          else if (limited && raw === 'shared') id = shared(alias);
-          await change(
-            rates,
-            id,
-            (row) => ({
-              ...row,
-              pausedUntil: Math.max(row.pausedUntil ?? 0, now + pause),
-            }),
-            Math.max(retention, pause + 1000),
+          const scoped = limited && raw === 'shared' ? shared : bucket;
+          const ids = whole ? [global] : [...new Set([scoped(alias), scoped(scope.alias)])];
+          await Promise.all(
+            ids.map((id) =>
+              change(
+                rates,
+                id,
+                (row) => ({
+                  ...row,
+                  pausedUntil: Math.max(row.pausedUntil ?? 0, now + pause),
+                }),
+                Math.max(retention, pause + 1000),
+              ),
+            ),
           );
         }
         if (status === 401 || status === 403 || (limited && raw !== 'shared')) {
