@@ -13,11 +13,16 @@ const entries = z.array(z.tuple([z.string(), z.array(z.string())]));
 const claimed = z.tuple([z.string(), entries]).rest(z.unknown());
 const messages = z.array(z.tuple([z.string(), entries])).nullable();
 
+interface DiscordQueue {
+  wake(application: string, event: string): void;
+  start(work: () => Promise<boolean>, standalone: boolean): void;
+  stop(): Promise<void>;
+}
 export function createDiscordQueue(deps: {
   redis: RedisClient | null;
   policy: () => Promise<Settings>;
   warn: (event: string) => void;
-}) {
+}): DiscordQueue {
   const name = randomUUID();
   let policy = discordChannelConfigSchema.shape.worker.parse({});
   let reader: RedisClient | undefined;
