@@ -488,7 +488,12 @@ export function createDiscordInboxStorage(
           }
           if (parsed.expiresAt <= (await readServerTime(db))) {
             await model.updateOne(
-              { ...key, fingerprint, state: parsed.direct ? 'direct' : 'queued' },
+              {
+                ...key,
+                fingerprint: replay ?? fingerprint,
+                state: parsed.direct ? 'direct' : 'queued',
+                ...(replay && { state: 'reply' }),
+              },
               { $set: { state: 'expired' }, $unset: discordInboxRelease },
             );
             return { ok: false, code: 'expired' };
