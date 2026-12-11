@@ -45,7 +45,6 @@ const {
   createErrorResponse,
   withChatCompletionOutputAdmission,
   recordCollectedUsage,
-  createBalanceReservations,
   createSubagentUsageSink,
   getTransactionsConfig,
   createAgentTokenConfigResolver,
@@ -351,8 +350,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
   /** @type {Promise<import('librechat-data-provider').TAttachment | null>[]} */
   const artifactPromises = [];
   let artifactWritesCovered = false;
-  const balance = createBalanceReservations();
-  const execution = executeAgentRun({
+  return executeAgentRun({
     envelope,
     runId: responseId,
     conversationId,
@@ -391,7 +389,8 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
       terminalRunError.log(error, signal);
       return handleExecutionError({ error, res, context, appConfig });
     },
-    execute: async (execution) => {
+    balance: agentRunBalance,
+    execute: async (execution, scope) => {
       const agentPromise = db.getAgent({ id: agentId });
       // Validation may return before this promise is awaited; preserve the original
       // promise for the later await while avoiding an unhandled speculative rejection.
@@ -796,16 +795,14 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
         files: modelBoundFiles,
       });
 
-      await balance.track(
-        agentRunBalance.admit({
-          req,
-          res,
-          user: principal.userId,
-          appConfig,
-          agent: primaryConfig,
-          prompt: request.messages,
-        }),
-      );
+      await scope.admitBalance({
+        req,
+        res,
+        user: principal.userId,
+        appConfig,
+        agent: primaryConfig,
+        prompt: request.messages,
+      });
 
       // Determine if streaming is enabled (check both request and agent config)
       const streamingDisabled = !!primaryConfig.model_parameters?.disableStreaming;
@@ -1201,8 +1198,6 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
       }
     },
   });
-  // Credits stay held until the run settles and its usage is recorded.
-  return execution.finally(balance.release);
 };
 
 /**

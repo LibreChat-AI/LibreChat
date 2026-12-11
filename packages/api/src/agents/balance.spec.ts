@@ -117,6 +117,37 @@ describe('createAgentRunBalance against a real balance store', () => {
     expect(logViolation).not.toHaveBeenCalled();
   });
 
+  it('refuses an image-only prompt from an empty balance, whose text estimate is nothing', async () => {
+    const { balance } = setup();
+    const imageOnly = [
+      { role: 'user', content: [{ type: 'image_url', image_url: { url: 'https://x/y.png' } }] },
+    ];
+    const bare = { model: agent.model, endpoint: agent.endpoint };
+    const empty = await owner(0);
+    const funded = await owner(1_000_000);
+
+    await expect(
+      balance.admit({
+        req: {},
+        res: {},
+        user: empty,
+        appConfig: enabled,
+        agent: bare,
+        prompt: imageOnly,
+      }),
+    ).rejects.toBeInstanceOf(AgentRunBalanceError);
+    const reservation = await balance.admit({
+      req: {},
+      res: {},
+      user: funded,
+      appConfig: enabled,
+      agent: bare,
+      prompt: imageOnly,
+    });
+    expect(await reserved(funded)).toBeGreaterThan(0);
+    await reservation?.release();
+  });
+
   it('prices the prompt, so a balance that covers a short one refuses a long one', async () => {
     const { balance } = setup();
     const user = await owner(1000);

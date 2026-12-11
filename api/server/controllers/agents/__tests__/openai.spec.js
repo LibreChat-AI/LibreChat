@@ -200,8 +200,6 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').createGeneratedFileQueue(...args),
   getAgentErrorMetadata: (...args) =>
     jest.requireActual('@librechat/api').getAgentErrorMetadata(...args),
-  createBalanceReservations: (...args) =>
-    jest.requireActual('@librechat/api').createBalanceReservations(...args),
   loadSkillAccess: (...args) => jest.requireActual('@librechat/api').loadSkillAccess(...args),
   isTemporaryTurn: (...args) => jest.requireActual('@librechat/api').isTemporaryTurn(...args),
   /* Provisioning moved into this package; the controllers build the callback from it. */
@@ -386,9 +384,17 @@ jest.mock('@librechat/api', () => ({
     connection,
     isPrincipalActive,
     execute,
+    balance,
     handleExecutionError,
     beforeSettle,
   }) => {
+    // As the real host does: holds the run's balance admission until it settles.
+    const holds = jest.requireActual('@librechat/api').createBalanceReservations();
+    const scope = {
+      admitBalance: async (admission) => {
+        if (balance) await holds.track(balance.admit(admission));
+      },
+    };
     let execution;
     let executionError;
     let closed = connection?.isClosed() ?? false;
@@ -408,7 +414,7 @@ jest.mock('@librechat/api', () => ({
       });
       if (closed || connection?.isClosed() === true) execution.abort();
       await execution.beginProviderExecution();
-      return await execute(execution);
+      return await execute(execution, scope);
     } catch (error) {
       executionError = error;
       if (handleExecutionError) return await handleExecutionError(error, execution?.signal);
@@ -419,6 +425,7 @@ jest.mock('@librechat/api', () => ({
         await beforeSettle?.(execution, executionError);
         await execution.settle(executionError);
       }
+      await holds.release();
     }
   },
   waitForAgentExecutionWrites: async (writes) => {
@@ -629,7 +636,7 @@ describe('OpenAIChatCompletionController', () => {
           res,
           user: 'user-123',
           appConfig: req.config,
-          prompt: req.body.messages,
+          prompt: [],
         }),
       );
       expect(res.status).toHaveBeenCalledWith(429);
@@ -643,15 +650,21 @@ describe('OpenAIChatCompletionController', () => {
     },
   );
 
-  it('holds the balance reservation until the run settles, then releases it', async () => {
+  it('admits the run against its owner and primary agent through the run host', async () => {
     const balance = require('~/server/services/Agents/balance');
-    const release = jest.fn(async () => undefined);
-    balance.admit.mockResolvedValueOnce({ reservationId: 'hold', release });
 
     await OpenAIChatCompletionController(req, res);
 
+    expect(balance.admit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        req,
+        res,
+        user: req.user.id,
+        prompt: [],
+        agent: expect.objectContaining({ id: 'agent-123' }),
+      }),
+    );
     expect(require('@librechat/api').createRun).toHaveBeenCalled();
-    expect(release).toHaveBeenCalledTimes(1);
   });
 
   it('withholds a provider error that uses the local model-policy code', async () => {

@@ -257,8 +257,6 @@ jest.mock('@librechat/api', () => ({
   getPluginHookSource: () => jest.requireActual('@librechat/api').getPluginHookSource(),
   getAgentErrorMetadata: (...args) =>
     jest.requireActual('@librechat/api').getAgentErrorMetadata(...args),
-  createBalanceReservations: (...args) =>
-    jest.requireActual('@librechat/api').createBalanceReservations(...args),
   loadSkillAccess: (...args) => jest.requireActual('@librechat/api').loadSkillAccess(...args),
   getConversationWriteContext: (...args) =>
     jest.requireActual('@librechat/api').getConversationWriteContext(...args),
@@ -528,10 +526,18 @@ jest.mock('@librechat/api', () => ({
       connection,
       isPrincipalActive,
       execute,
+      balance,
       handleExecutionError,
       beforeSettle,
       afterSettle,
     } = params;
+    // As the real host does: holds the run's balance admission until it settles.
+    const holds = jest.requireActual('@librechat/api').createBalanceReservations();
+    const scope = {
+      admitBalance: async (admission) => {
+        if (balance) await holds.track(balance.admit(admission));
+      },
+    };
     let execution;
     let executionError;
     let closed = connection?.isClosed() ?? false;
@@ -551,7 +557,7 @@ jest.mock('@librechat/api', () => ({
       });
       if (closed || connection?.isClosed() === true) execution.abort();
       await execution.beginProviderExecution();
-      return await execute(execution);
+      return await execute(execution, scope);
     } catch (error) {
       executionError = error;
       if (handleExecutionError) return await handleExecutionError(error, execution?.signal);
@@ -563,6 +569,7 @@ jest.mock('@librechat/api', () => ({
         await execution.settle(executionError);
         await afterSettle?.(execution, executionError);
       }
+      await holds.release();
     }
   },
   waitForAgentExecutionWrites: async (writes) => {

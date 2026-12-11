@@ -148,7 +148,9 @@ export function createAgentRunBalance(deps: AgentRunBalanceDeps): AgentRunBalanc
           model,
           endpoint: agent.endpoint,
           endpointTokenConfig: agent.endpointTokenConfig,
-          amount: await estimatePromptTokens(agent.instructions, prompt),
+          // At least one token: a free estimate (an image-only prompt) must not pass an
+          // empty balance, which a reservation of zero would.
+          amount: Math.max(1, await estimatePromptTokens(agent.instructions, prompt)),
         },
         deps,
       );
