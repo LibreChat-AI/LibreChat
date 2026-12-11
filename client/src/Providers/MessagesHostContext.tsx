@@ -130,8 +130,14 @@ function useAppConversationMessages(
 }
 
 function useAppMessageFeedback(conversationId: string, messageId: string): MessageFeedbackWrite {
-  const { mutate } = useUpdateFeedbackMutation(conversationId, messageId);
-  return mutate;
+  const { mutateAsync } = useUpdateFeedbackMutation(conversationId, messageId);
+  const last = useRef<Promise<unknown>>(Promise.resolve());
+  return useCallback(
+    (payload, events) => {
+      last.current = last.current.then(() => mutateAsync(payload, events)).catch(() => null);
+    },
+    [mutateAsync],
+  );
 }
 
 function useAppHasPendingTurn(conversationId: string): boolean {
