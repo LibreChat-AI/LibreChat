@@ -1,12 +1,13 @@
 import { Providers, initializeModel } from '@librechat/agents';
 import { BedrockRuntimeClient } from '@aws-sdk/client-bedrock-runtime';
-import { AIMessage, HumanMessage, ToolMessage } from '@librechat/agents/langchain/messages';
+import { AIMessage, HumanMessage } from '@librechat/agents/langchain/messages';
 import type { Response as ServerResponse } from 'express';
 import type { Response as ResponsesBody } from './types';
 import {
   buildAggregatedResponse,
   createAggregatorEventHandlers,
   createResponseAggregator,
+  convertInputToMessages,
 } from './service';
 import {
   createResponseReasoning,
@@ -300,7 +301,9 @@ it('restores a signed caller tool round only when its original text, arguments a
   };
   const redacted = { type: 'redacted_thinking', data: 'redacted-original' };
   const call = { id: 'toolu_fixture', name: 'lookup', args: { key: 'a' } };
+  const sibling = { id: 'toolu_second', name: 'lookup', args: { key: 'b' } };
   const input = { type: 'tool_use', id: call.id, name: call.name, input: call.args };
+  const second = { type: 'tool_use', id: sibling.id, name: sibling.name, input: sibling.args };
   const text = { type: 'text' as const, text: 'I will look it up.' };
   const wire: { messages: unknown[] }[] = [];
   const fetch = jest.fn(async (_url: unknown, options?: RequestInit) => {
@@ -310,7 +313,7 @@ it('restores a signed caller tool round only when its original text, arguments a
       id: 'msg_fixture',
       model: agent.model,
       role: 'assistant',
-      content: [block, redacted, text, input],
+      content: [block, redacted, text, input, second],
       stop_reason: 'tool_use',
       stop_sequence: null,
       usage: { input_tokens: 1, output_tokens: 1 },
@@ -330,19 +333,63 @@ it('restores a signed caller tool round only when its original text, arguments a
   session.capture(first, { langgraph_node: 'agent=agent' });
   const response = empty();
   session.append(response);
-  const history = [
-    new AIMessage({ content: [text], tool_calls: [call] }),
-    new ToolMessage({ content: 'the caller result', tool_call_id: call.id }),
+  const output = [
+    {
+      type: 'message' as const,
+      role: 'assistant' as const,
+      content: [{ type: 'output_text' as const, text: text.text, annotations: [], logprobs: [] }],
+    },
+    ...[call, sibling].flatMap((tool) => [
+      {
+        type: 'function_call' as const,
+        id: 'fc_' + tool.id,
+        call_id: tool.id,
+        name: tool.name,
+        arguments: JSON.stringify(tool.args),
+      },
+      { type: 'function_call_output' as const, call_id: tool.id, output: 'result ' + tool.id },
+    ]),
+    ...response.output,
   ];
-  context(agent).restore(history, [], response.output);
+  const replay = (items: typeof output) => {
+    const wireInput = JSON.parse(JSON.stringify(items));
+    const canonical = formatResponseMessages(
+      convertInputToMessages(wireInput),
+      new Set(['lookup']),
+      true,
+    ).messages;
+    return context(agent).prepareProviderPrompt(canonical, [], wireInput, undefined, false);
+  };
+  expect(replay(output.slice(0, -1)).map((m) => m.getType())).toEqual([
+    'ai',
+    'ai',
+    'tool',
+    'ai',
+    'tool',
+  ]);
+  const history = replay(output);
   await model.invoke(history);
   expect(wire[1].messages).toEqual([
-    { role: 'assistant', content: [block, redacted, text, input] },
+    { role: 'assistant', content: [block, redacted, text, input, second] },
     {
       role: 'user',
-      content: [{ type: 'tool_result', tool_use_id: call.id, content: 'the caller result' }],
+      content: [call, sibling].map((tool) => ({
+        type: 'tool_result',
+        tool_use_id: tool.id,
+        content: 'result ' + tool.id,
+      })),
     },
   ]);
+  for (const bad of [
+    [...output, ...output.slice(0, 5)],
+    [
+      output[0],
+      { type: 'message', role: 'user', content: 'intervening caller' },
+      ...output.slice(1),
+    ],
+    [output[0], ...output.slice(3, 5), ...output.slice(1, 3), ...output.slice(5)],
+  ])
+    expect(() => replay(bad as typeof output)).toThrow(ResponseReasoningError);
   for (const bad of [
     new AIMessage({ content: 'edited', tool_calls: [call] }),
     new AIMessage({ content: [text], tool_calls: [{ ...call, args: { key: 'b' } }] }),
