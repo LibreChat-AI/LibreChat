@@ -31,17 +31,29 @@ const composer =
   'composer-text m-0 w-full resize-none overflow-y-auto bg-transparent px-5 py-3.25 md:py-3.5 placeholder:text-text-tertiary scrollbar-hover focus:outline-hidden focus:ring-0 focus:ring-offset-0 transition-[max-height] duration-200 motion-reduce:transition-none disabled:cursor-not-allowed data-listening:caret-transparent data-listening:placeholder:text-transparent data-locked:select-none';
 
 /** The control is bare by default and the caller draws it. `field` is a form field like `Textarea`,
- *  with its outline and focus ring, that grows with its text, and `field-filled` is that field on
- *  the secondary surface, as `Textarea` draws it by default. `framed` is the bordered, rounded
+ *  with its outline and focus ring, that grows with its text, `field-filled` is that field on
+ *  the secondary surface, as `Textarea` draws it by default, and `field-tray` is `field` set on a
+ *  tray's secondary fill. `framed` is the bordered, rounded
  *  editor box, `flush` draws no border or ring because the surrounding frame owns the indicator,
  *  `embedded` fills a list or popover row edge to edge, and `composer` is the chat draft. */
 const AUTOSIZE_VARIANTS: Record<
-  'default' | 'field' | 'field-filled' | 'framed' | 'filled' | 'flush' | 'embedded' | 'composer',
+  | 'default'
+  | 'field'
+  | 'field-filled'
+  | 'field-tray'
+  | 'framed'
+  | 'filled'
+  | 'flush'
+  | 'embedded'
+  | 'composer',
   string
 > = {
   default: '',
   field: fieldBase,
   'field-filled': fieldFilled,
+  /* The stock dark palette draws `border-control` in the tray's own secondary fill; `border-medium`
+   * stays visible there, and high contrast palettes hold it to 3:1 on that fill too. */
+  'field-tray': `${fieldBase} border-border-medium`,
   framed,
   filled,
   flush: `${FIELD_OWN_FOCUS} ${fieldFlush}`,

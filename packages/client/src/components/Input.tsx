@@ -9,9 +9,18 @@ import './Field.css';
  *  theme sizes fields and buttons apart. `floating` is the sign-in form field whose label rests
  *  inside it and lifts on focus. `flush` draws no border or ring because the surrounding frame owns
  *  the indicator, and `embedded` fills a list or popover row edge to edge. `seated` leaves room at
- *  its end for one icon Button drawn inside the field, which a phone draws larger. */
+ *  its end for one icon Button drawn inside the field, which a phone draws larger. `tray` keeps the
+ *  outline visible on a tray's secondary fill. */
 export const INPUT_VARIANTS: Record<
-  'default' | 'inline' | 'title' | 'title-sm' | 'floating' | 'flush' | 'embedded' | 'seated',
+  | 'default'
+  | 'inline'
+  | 'title'
+  | 'title-sm'
+  | 'floating'
+  | 'flush'
+  | 'embedded'
+  | 'seated'
+  | 'tray',
   string
 > = {
   default: '',
@@ -22,6 +31,9 @@ export const INPUT_VARIANTS: Record<
   flush: fieldFlush,
   embedded: fieldEmbedded,
   seated: 'pe-10 max-md:pe-12',
+  /* The stock dark palette draws `border-control` in the tray's own secondary fill; `border-medium`
+   * stays visible there, and high contrast palettes hold it to 3:1 on that fill too. */
+  tray: 'border-border-medium',
 };
 
 export type InputProps = React.InputHTMLAttributes<HTMLInputElement> & {
