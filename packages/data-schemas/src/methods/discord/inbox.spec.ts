@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { randomBytes } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import { discordChannelConfigSchema } from 'librechat-data-provider';
 import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
 import { createDiscordInboxModel } from '~/models/discord/inbox';
@@ -49,6 +50,14 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
     });
     const before = Date.now();
     const times = await Promise.all(Array.from({ length: 16 }, () => readServerTime(db)));
+    const elapsed = jest.spyOn(performance, 'now');
+    const tick = performance.now();
+    elapsed.mockReturnValue(tick + 500);
+    try {
+      expect(+(await readServerTime(db)) - +times[0]).toBeGreaterThanOrEqual(499);
+    } finally {
+      elapsed.mockRestore();
+    }
     times.push(await readServerTime(db));
     const after = Date.now();
     expect(
@@ -84,6 +93,7 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
       for (const rows of [
         [first, second],
         [second, first],
+        [{ ...second, localTime: new Date(9000) }, first],
       ]) {
         await shards.deleteMany({});
         await shards.insertMany(rows);
