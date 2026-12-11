@@ -5,10 +5,10 @@ import type { DiscordApplicationAuthority } from './admission';
 import { consentCleared, createConsentModel } from '~/models/discord/consent';
 import { createApplicationModel } from '~/models/discord/application';
 import { runAsSystem, tenantStorage } from '~/config/tenantContext';
+import { activeDiscordOwners, active, tenant } from './authority';
 import { createChannelIndexGate } from '../channelIndexes';
 import { finishDiscordConfirmation } from './confirmation';
 import { createGuildModel } from '~/models/discord/guild';
-import { active, tenant } from './authority';
 import { readServerTime } from './clock';
 
 interface Credentials {
@@ -456,30 +456,40 @@ export function createDiscordApplicationLookup(db: typeof import('mongoose')) {
 /** The edge receives only keys whose application and owner pass the ordinary ingress lookup. */
 export function createDiscordPublicKeys(db: typeof import('mongoose')) {
   const model = createApplicationModel(db);
-  const lookup = createDiscordApplicationLookup(db);
-  return async (limit: number): Promise<Array<{ id: string; key: string }>> => {
-    const rows = await runAsSystem(() =>
-      model
-        .find({ pendingUntil: { $exists: false }, publicKey: { $exists: true } })
-        .select('_id')
-        .sort({ _id: 1 })
-        .limit(limit + 1)
-        .read('primary')
-        .lean()
-        .exec(),
-    );
-    if (rows.length > limit)
-      throw new Error('Discord application key manifest exceeds configured size');
-    const result: Array<{ id: string; key: string }> = [];
-    for (let offset = 0; offset < rows.length; offset += 8) {
-      const group = await Promise.all(
-        rows.slice(offset, offset + 8).map(async (row) => {
-          const app = await lookup(row._id);
-          return app ? { id: row._id, key: app.publicKey } : null;
-        }),
-      );
-      for (const app of group) if (app) result.push(app);
-    }
-    return result;
-  };
+  return (limit: number): Promise<Array<{ id: string; key: string }>> =>
+    runAsSystem(async () => {
+      const result: Array<{ id: string; key: string }> = [];
+      let cursor: string | undefined;
+      const size = Math.min(256, limit + 1);
+      for (;;) {
+        const rows = await model
+          .find({
+            ...(cursor && { _id: { $gt: cursor } }),
+            pendingUntil: { $exists: false },
+            publicKey: { $exists: true },
+            botUserId: { $exists: true },
+          })
+          .select('tenantId createdBy publicKey botUserId')
+          .sort({ _id: 1 })
+          .limit(size)
+          .read('primary')
+          .lean();
+        if (!rows.length) return result;
+        const owners = await activeDiscordOwners(db, rows);
+        for (const row of rows) {
+          if (
+            row.publicKey &&
+            row.botUserId &&
+            owners.has(row.createdBy) &&
+            owners.get(row.createdBy) === (row.tenantId || undefined)
+          ) {
+            result.push({ id: row._id, key: row.publicKey });
+            if (result.length > limit)
+              throw new Error('Discord application key manifest exceeds configured size');
+          }
+        }
+        if (rows.length < size) return result;
+        cursor = rows[rows.length - 1]._id;
+      }
+    });
 }

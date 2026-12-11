@@ -90,11 +90,13 @@ export class DiscordEdgeKeys {
     if (raw.length > this.maxBytes) return 413;
     const key = this.applications.get(id);
     if (
-      !key ||
       Date.now() >= this.expiresAt ||
       Math.abs(Date.now() - Number(timestamp) * 1000) > this.tolerance
     )
       return 401;
+    // A just-registered application may arrive before the next refresh. The API
+    // verifies the original bytes with the current key before it can answer.
+    if (!key) return 'relay';
     if (
       !verify(
         null,

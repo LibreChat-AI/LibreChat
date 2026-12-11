@@ -54,7 +54,7 @@ export function createDiscordInboxModel(db: typeof import('mongoose')): Model<Di
       applicationId: { type: String, required: true, immutable: true },
       eventId: { type: String, required: true, immutable: true },
       fingerprint: { type: String, required: true, immutable: true, select: false },
-      direct: { type: Boolean, immutable: true },
+      direct: Boolean,
       publicReply: { type: Boolean, immutable: true },
       encryptedPayload: { type: String, select: false },
       actorKey: String,

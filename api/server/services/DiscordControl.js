@@ -49,6 +49,7 @@ const common = {
   serviceToken: () => process.env.DISCORD_SERVICE_TOKEN,
   slackToken: () => process.env.CHANNEL_SERVICE_TOKEN,
   credentialKey: () => process.env.CREDS_KEY,
+  previousCredentialKey: () => process.env.CREDS_KEY_PREVIOUS,
   keys: createDiscordDeploymentKeys(process.env),
 };
 const access = createDiscordAgentAccess({ access: db, findUser: db.findUser });

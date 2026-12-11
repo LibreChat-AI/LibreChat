@@ -72,7 +72,7 @@ export function createDiscordCommandService(deps: {
   }>;
   components: DiscordComponents;
   key: Buffer;
-  directTokens?: (event: AdmittedInteraction) => string[];
+  previousKey?: Buffer;
   webBase: string;
   now?: () => number;
 }) {
@@ -159,10 +159,10 @@ export function createDiscordCommandService(deps: {
       };
     const url = discordWebOrigin(deps.webBase);
     if (!url) return { content: copy.unconfigured };
-    const tokens =
-      'fingerprint' in fence && deps.directTokens
-        ? deps.directTokens(event)
-        : [discordConsentReference(deps.key, 'browser', event.applicationId + '/' + event.eventId)];
+    const keys = deps.previousKey ? [deps.key, deps.previousKey] : [deps.key];
+    const tokens = keys.map((key) =>
+      discordConsentReference(key, 'browser', event.applicationId + '/' + event.eventId),
+    );
     // A newer /link replaces a ticket the browser accepted but never proved.
     const ticket = await deps.consent.issue(destination, fence, {
       linkId: randomUUID(),

@@ -106,7 +106,36 @@ export function createDiscordInboxStorage(
   const buckets = createDiscordBuckets(db);
   const reservations = createDiscordReservations(db, model, buckets, rateStore);
   return {
-    async finishDirect(applicationId: string, eventId: string, fingerprint: string): Promise<void> {
+    async deferDirect(
+      applicationId: string,
+      eventId: string,
+      fingerprint: string,
+      payload: string,
+      ack: Date,
+    ): Promise<boolean> {
+      const key = { tenantId: tenant() ?? null, applicationId, eventId, fingerprint };
+      const row = await model.updateOne(
+        { ...key, direct: true, state: 'direct', $expr: { $gt: ['$expiresAt', '$$NOW'] } },
+        {
+          $set: {
+            state: 'queued',
+            encryptedPayload: discordInboxCiphertext.parse(payload),
+            replyReadyAt: ack,
+            ackDeadline: ack,
+          },
+          $unset: { direct: '' },
+        },
+      );
+      return (
+        row.modifiedCount === 1 ||
+        !!(await model.exists({ ...key, direct: { $exists: false } }).read('primary'))
+      );
+    },
+    async finishDirect(
+      applicationId: string,
+      eventId: string,
+      fingerprint: string,
+    ): Promise<boolean> {
       const row = await model
         .findOneAndUpdate(
           {
@@ -125,6 +154,19 @@ export function createDiscordInboxStorage(
         )
         .lean();
       if (row?.reservation) await reservations.release(row);
+      return (
+        !!row ||
+        !!(await model
+          .exists({
+            tenantId: tenant() ?? null,
+            applicationId,
+            eventId,
+            fingerprint,
+            direct: true,
+            state: 'completed',
+          })
+          .read('primary'))
+      );
     },
     async submit(input: DiscordInboxSubmission, now: Date): Promise<Outcome> {
       const parsed = admission.parse(input);

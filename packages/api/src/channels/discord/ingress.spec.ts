@@ -245,7 +245,8 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       const interaction = { ...event(2), channel_id: channelId, data: { name, id, type: 1 } };
       const signed = envelope(interaction);
       const send = () => submit(signed).set('X-Discord-Direct', '1').expect(200);
-      const response = await send();
+      const [response, simultaneous] = await Promise.all([send(), send()]);
+      expect(simultaneous.body).toEqual(response.body);
       expect(response.body).toMatchObject({
         type: 4,
         data: { flags: 64, allowed_mentions: { parse: [] } },
@@ -261,6 +262,25 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
         .findOne({ applicationId, eventId: interaction.id });
       expect(row).toMatchObject({ state: 'completed', direct: true });
       expect(row).not.toHaveProperty('encryptedPayload');
+    }
+  });
+
+  it('returns a deferred receipt when direct admission uses its execution budget', async () => {
+    simulatedRttMs = 250;
+    clockBase = Date.now();
+    virtualElapsedMs = 0;
+    try {
+      const interaction = { ...event(2), data: { name: 'status', id: '432', type: 1 } };
+      const response = await submit(envelope(interaction)).set('X-Discord-Direct', '1').expect(200);
+      expect(response.body).toMatchObject({ type: 5, data: { flags: 64 } });
+      const row = await db.connection
+        .collection('discordinboxes')
+        .findOne({ applicationId, eventId: interaction.id });
+      expect(row?.state).toBe('queued');
+      expect(row?.encryptedPayload).toMatch(/^v4:/);
+    } finally {
+      simulatedRttMs = 0;
+      openWave = null;
     }
   });
 
