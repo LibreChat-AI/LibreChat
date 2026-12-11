@@ -97,7 +97,10 @@ export interface RemoteAgentServices
 }
 
 export interface RemoteAgentLifecycle
-  extends Pick<ExecuteAgentRunParams<unknown>, 'onEnrolled' | 'onProviderStarted' | 'afterSettle'> {
+  extends Pick<
+    ExecuteAgentRunParams<unknown>,
+    'onEnrolled' | 'onProviderStarted' | 'afterSettle' | 'captureTerminalOutcome'
+  > {
   /** Host-selected Chat run identity. Responses receives its identity from its execution runtime. */
   runId?: string;
   /** Trusted trace fields and model observers. Ingress policy callbacks always run first. */

@@ -143,6 +143,7 @@ export async function executeAgentRun<Result>(
           createdAt: generationCreatedAt,
           providerExecutionId,
         });
+        execution.signal.throwIfAborted();
       }
       return await execute(execution);
     } catch (error) {

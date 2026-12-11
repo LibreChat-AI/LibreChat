@@ -1,4 +1,4 @@
-const { createRemoteAgentExecutor } = require('@librechat/api');
+const { createRemoteAgentExecutor, createRemoteAgentDispatcher } = require('@librechat/api');
 const { executeOpenAIChatCompletion } = require('./openai');
 const { executeResponse } = require('./responses');
 
@@ -7,4 +7,6 @@ const executeRemoteAgent = createRemoteAgentExecutor({
   responses: executeResponse,
 });
 
-module.exports = { executeRemoteAgent };
+const dispatchRemoteAgent = createRemoteAgentDispatcher(executeRemoteAgent);
+
+module.exports = { executeRemoteAgent, dispatchRemoteAgent };
