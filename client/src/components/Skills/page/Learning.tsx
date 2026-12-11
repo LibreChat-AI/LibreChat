@@ -1,4 +1,5 @@
 import { useId } from 'react';
+import { CheckIcon } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Dropdown, useToastContext } from '@librechat/client';
 import { QueryKeys, skillLearningModes } from 'librechat-data-provider';
@@ -16,7 +17,7 @@ const LABELS: Record<SkillLearningMode, TranslationKeys> = {
   automatic: 'com_ui_skill_learning_auto',
 };
 
-/** What the selected mode does, shown under the selector so the three read differently. */
+/** What each mode does, listed in the hint beside the selector with the chosen one marked. */
 const SUMMARIES: Record<SkillLearningMode, TranslationKeys> = {
   off: 'com_ui_skill_learning_off_summary',
   review: 'com_ui_skill_learning_review_summary',
@@ -32,7 +33,6 @@ const isMode = (value: string): value is SkillLearningMode =>
 export default function Learning({ skill, portal }: { skill: TSkill; portal: boolean }) {
   const localize = useLocalize();
   const id = useId();
-  const summaryId = useId();
   const queryClient = useQueryClient();
   const { user } = useAuthContext();
   const { showToast } = useToastContext();
@@ -82,7 +82,23 @@ export default function Learning({ skill, portal }: { skill: TSkill; portal: boo
       <RowHead
         id={id}
         label={localize('com_ui_skill_learning')}
-        info={localize('com_ui_skill_learning_info')}
+        info={localize('com_ui_skill_learning')}
+        infoContent={
+          <>
+            <p>{localize('com_ui_skill_learning_info')}</p>
+            <dl className="space-y-2">
+              {skillLearningModes.map((value) => (
+                <div key={value} aria-current={value === mode ? 'true' : undefined}>
+                  <dt className="text-text-primary flex items-center gap-1 font-medium">
+                    {localize(LABELS[value])}
+                    {value === mode && <CheckIcon className="size-3.5" aria-hidden="true" />}
+                  </dt>
+                  <dd>{localize(SUMMARIES[value])}</dd>
+                </div>
+              ))}
+            </dl>
+          </>
+        }
       >
         <div className="w-44 shrink-0 sm:w-52">
           <Dropdown
@@ -90,7 +106,6 @@ export default function Learning({ skill, portal }: { skill: TSkill; portal: boo
             options={options}
             onChange={choose}
             aria-labelledby={id}
-            aria-describedby={summaryId}
             testId="skill-learning"
             variant="field"
             portal={portal}
@@ -99,9 +114,6 @@ export default function Learning({ skill, portal }: { skill: TSkill; portal: boo
           />
         </div>
       </RowHead>
-      <p id={summaryId} className="text-text-secondary pb-2 text-xs">
-        {localize(SUMMARIES[mode])}
-      </p>
       {mode === 'automatic' && <Held skillId={skill._id} />}
     </div>
   );
