@@ -9,7 +9,7 @@ import {
 import { decryptCredential } from '~/crypto/credentials';
 
 export type DiscordSealPurpose = 'cred' | 'inbox';
-export type DiscordMacPurpose = 'route' | 'component';
+export type DiscordMacPurpose = 'route' | 'component' | 'ticket';
 export type DiscordKeyErrorCode = 'key_unavailable' | 'unknown_key' | 'malformed' | 'tampered';
 
 /** Carries a stable code only; key material and ciphertext never reach the message. */

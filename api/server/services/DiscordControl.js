@@ -3,6 +3,7 @@ const { CacheKeys } = require('librechat-data-provider');
 const {
   createDiscordDeploymentKeys,
   createDiscordIngressRuntime,
+  createDiscordCommandExecutor,
   createDiscordRateStore,
   ioredisClient,
   createDiscordLinkRuntime,
@@ -22,6 +23,7 @@ const {
 const {
   configureDiscordClock,
   createDiscordApplicationLookup,
+  createDiscordPublicKeys,
   createDiscordApplicationStorage,
   createDiscordGuildStorage,
   createDiscordAdmissionLookup,
@@ -96,6 +98,17 @@ module.exports = {
   ...createDiscordIngressRuntime({
     ...common,
     channels: descriptor.channels,
+    fast: createDiscordCommandExecutor({
+      ...common,
+      consent,
+      bindings,
+      access: db,
+      findUser: db.findUser,
+      readAppConfig: getAppConfig,
+      webBase: process.env.DOMAIN_CLIENT || process.env.DOMAIN_SERVER,
+    }),
+    publicKeys: createDiscordPublicKeys(mongoose),
+    signingKey: () => process.env.DISCORD_EDGE_SIGNING_KEY,
     sender: createDiscordAskSender({ ...common, bindings, consent, canUse: access }),
     readSettings,
     markFlushed: createDiscordAckMarker(mongoose),

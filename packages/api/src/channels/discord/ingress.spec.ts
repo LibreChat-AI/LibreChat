@@ -23,10 +23,10 @@ import {
   createDiscordConsentStorage,
   createDiscordBindingStorage,
 } from '@librechat/data-schemas';
+import { createDiscordCommandAuthority, createDiscordAskSender } from './commandAuthority';
 import { createDiscordBrowserConsent, createDiscordConsentScope } from './browser';
 import { createDiscordCommandService, discordConsentReference } from './commands';
 import { createDiscordDeploymentKeys, discordInboxScope } from './keys';
-import { createDiscordAskSender } from './commandAuthority';
 import { normalizeDiscordInteraction } from './normalize';
 import { encryptCredential } from '~/crypto/credentials';
 import { createDiscordProviderFactory } from './runtime';
@@ -183,6 +183,19 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
     const runtime = createDiscordIngressRuntime({
       channels: { normalize: normalizeDiscordInteraction },
       sender,
+      fast: createDiscordCommandService({
+        consent: createDiscordConsentStorage(db),
+        current: createDiscordCommandAuthority({
+          security: createDiscordApplicationLookup(db),
+          admission: createDiscordAdmissionLookup(db),
+          bindings: createDiscordBindingStorage(db),
+        }),
+        canUse: async () => true,
+        settings: policy('oauth'),
+        key: Buffer.alloc(32, 1),
+        webBase: 'https://app.example.test',
+        components,
+      }),
       now: () => (simulatedRttMs > 0 ? clockBase + virtualElapsedMs : Date.now()),
       readSettings: async () => discordChannelConfigSchema.parse({ enabled, linking: { mode } }),
       serviceToken: () => discord,
@@ -202,6 +215,53 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
   afterAll(async () => {
     await db.disconnect();
     await mongo?.stop();
+  });
+
+  it('returns private status and link replies directly and stores no webhook token or worker job', async () => {
+    const channelId = '881';
+    const guild = await tenantStorage.run({ tenantId }, () =>
+      createDiscordGuildStorage(db).read(applicationId, '456'),
+    );
+    if (!guild) throw new Error('Expected test installation');
+    const bound = await tenantStorage.run({ tenantId }, () =>
+      createDiscordBindingStorage(db).assign({
+        applicationId,
+        installationId: guild.installationId,
+        guildId: '456',
+        externalChannelId: channelId,
+        agentId: 'agent',
+        actorId: String(actor),
+        channelName: 'direct',
+        operationId: randomUUID(),
+        installationRevision: guild.revision,
+        applicationRevision: revision,
+      }),
+    );
+    expect(bound.ok).toBe(true);
+    for (const [name, id] of [
+      ['status', '432'],
+      ['link', '431'],
+    ]) {
+      const interaction = { ...event(2), channel_id: channelId, data: { name, id, type: 1 } };
+      const signed = envelope(interaction);
+      const send = () => submit(signed).set('X-Discord-Direct', '1').expect(200);
+      const response = await send();
+      expect(response.body).toMatchObject({
+        type: 4,
+        data: { flags: 64, allowed_mentions: { parse: [] } },
+      });
+      if (name === 'link')
+        expect(response.body.data.components[0].components[0].url).toMatch(
+          /^https:\/\/app\.example\.test\/channels\/link#discord\./,
+        );
+      const replay = await send();
+      expect(replay.body).toEqual(response.body);
+      const row = await db.connection
+        .collection('discordinboxes')
+        .findOne({ applicationId, eventId: interaction.id });
+      expect(row).toMatchObject({ state: 'completed', direct: true });
+      expect(row).not.toHaveProperty('encryptedPayload');
+    }
   });
 
   it('projects only a private label and rejects the wrong account, tenant or stale binding', () =>

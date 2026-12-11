@@ -58,6 +58,53 @@ export function createDiscordAgentAccess(
   };
 }
 
+export function createDiscordCommandExecutor(
+  deps: Authority &
+    ConfigReader &
+    Pick<Management, 'access' | 'findUser'> & {
+      credentialKey: () => string | undefined;
+      consent: ReturnType<typeof createDiscordConsentStorage>;
+      keys: Pick<DiscordKeyring, 'mac' | 'macs' | 'verify'>;
+      webBase?: string;
+    },
+): ReturnType<typeof createDiscordCommandService> {
+  const current = createDiscordCommandAuthority(deps);
+  const canUse = createDiscordAgentAccess(deps);
+  const settings = async () => {
+    const config = await deps.readAppConfig({ baseOnly: true, failClosed: true });
+    const policy = channelConfigSchema.parse(config.endpoints?.agents?.channels ?? {});
+    if (!policy.enabled || !policy.discord?.enabled) throw new Error('Discord disabled');
+    return policy;
+  };
+  return (event, fence) => {
+    const key = deps.credentialKey();
+    if (!key || !/^[a-f0-9]{64}$/i.test(key)) throw new Error('Discord consent key unavailable');
+    const execute = createDiscordCommandService({
+      consent: deps.consent,
+      current,
+      canUse,
+      settings: async () => {
+        const policy = await settings();
+        const linking = policy.discord?.linking;
+        return {
+          ticketLifetimeMs: policy.ticketLifetimeMs,
+          linkLifetimeMs: policy.linkLifetimeMs,
+          mode: linking?.mode ?? 'oauth',
+          pinAttempts: linking?.pinAttempts ?? 5,
+        };
+      },
+      components: createDiscordComponents(deps.keys),
+      webBase: deps.webBase ?? '',
+      key: discordConsentKey(key),
+      directTokens: (event) =>
+        deps.keys
+          .macs('ticket', event.applicationId + '/' + event.eventId)
+          .map((mac) => mac.toString('base64url')),
+    });
+    return execute(event, fence);
+  };
+}
+
 export function createDiscordExecutionRuntime(
   deps: Authority &
     ConfigReader &
@@ -92,7 +139,6 @@ export function createDiscordExecutionRuntime(
       telemetry.rate(scope);
     },
   });
-  const current = createDiscordCommandAuthority(deps);
   const canUse = createDiscordAgentAccess(deps);
   const work = createDiscordCommandWorker({
     effects: deps.effects(async () => (await settings()).discord?.inbox ?? {}),
@@ -123,29 +169,7 @@ export function createDiscordExecutionRuntime(
         webBase: deps.webBase ?? '',
       },
     }),
-    execute: (event, fence) => {
-      const key = deps.credentialKey();
-      if (!key || !/^[a-f0-9]{64}$/i.test(key)) throw new Error('Discord consent key unavailable');
-      const execute = createDiscordCommandService({
-        consent: deps.consent,
-        current,
-        canUse,
-        settings: async () => {
-          const policy = await settings();
-          const linking = policy.discord?.linking;
-          return {
-            ticketLifetimeMs: policy.ticketLifetimeMs,
-            linkLifetimeMs: policy.linkLifetimeMs,
-            mode: linking?.mode ?? 'oauth',
-            pinAttempts: linking?.pinAttempts ?? 5,
-          };
-        },
-        components: createDiscordComponents(deps.keys),
-        webBase: deps.webBase ?? '',
-        key: discordConsentKey(key),
-      });
-      return execute(event, fence);
-    },
+    execute: createDiscordCommandExecutor(deps),
     keys: deps.keys,
     scoped: (tenantId, run) => tenantStorage.run({ tenantId }, run),
     timeoutMs: async () => {

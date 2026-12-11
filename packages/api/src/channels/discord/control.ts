@@ -6,6 +6,7 @@ import type { DiscordChannelConfig } from 'librechat-data-provider';
 import type { RequestHandler } from 'express';
 import type { DiscordChannels, DiscordCommand, DiscordScope } from './normalize';
 import type { DiscordIngressDecision, DiscordIngressReason } from './telemetry';
+import type { DiscordPrivateReply } from './webhook';
 import type { DiscordSyncReply } from './component';
 import { acceptsChannelServiceToken } from '../service';
 import { discordTraceId } from './telemetry';
@@ -22,7 +23,8 @@ export type DiscordAdmission =
   | 'rate_limited'
   | 'conflict'
   | 'unavailable'
-  | { state: 'accepted' | 'duplicate'; publicReply: true };
+  | { state: 'accepted' | 'duplicate'; publicReply: true }
+  | { state: 'direct'; reply: DiscordPrivateReply };
 
 const signed = z.object({
   application_id: channelSnowflakeSchema,
@@ -41,12 +43,14 @@ export function createDiscordControl(deps: {
     security: DiscordApplicationAuthority,
     bodyHash: string,
     publicCheckDeadline: number,
+    direct?: boolean,
   ) => Promise<DiscordAdmission>;
   flushed: (
     applicationId: string,
     eventId: string,
     security: DiscordApplicationAuthority,
   ) => Promise<void>;
+  manifest?: () => Promise<{ payload: string; signature: string }>;
   now?: () => number;
   /** Answers the code button at once with the linking modal, or with a private notice. */
   component?: (
@@ -57,7 +61,12 @@ export function createDiscordControl(deps: {
   /** The provider's normalizer, called only after the service token, signature and application pass. */
   channels: Pick<DiscordChannels, 'normalize'>;
   observe?: (decision: DiscordIngressDecision) => void;
-}): { bootstrap: RequestHandler; interaction: RequestHandler; flushed: RequestHandler } {
+}): {
+  manifest: RequestHandler;
+  bootstrap: RequestHandler;
+  interaction: RequestHandler;
+  flushed: RequestHandler;
+} {
   const authorize: (header: string | undefined) => boolean = (header) => {
     const expected = deps.serviceToken();
     return (
@@ -66,6 +75,16 @@ export function createDiscordControl(deps: {
     );
   };
   return {
+    manifest: async (req, res) => {
+      res.set('Cache-Control', 'no-store');
+      if (!authorize(req.get('authorization'))) return void res.sendStatus(401);
+      if (!deps.manifest) return void res.sendStatus(404);
+      try {
+        res.json(await deps.manifest());
+      } catch {
+        res.sendStatus(503);
+      }
+    },
     flushed: async (req, res) => {
       res.set('Cache-Control', 'no-store');
       if (!authorize(req.get('authorization'))) return void res.sendStatus(401);
@@ -214,7 +233,22 @@ export function createDiscordControl(deps: {
           security,
           createHash('sha256').update(raw).digest('hex'),
           now + Math.floor(settings.interactionTimeoutMs * 0.6),
+          req.get('X-Discord-Direct') === '1',
         );
+        if (typeof result === 'object' && result.state === 'direct') {
+          seen.path = 'fast';
+          const { content, components } = result.reply;
+          res.json({
+            type: 4,
+            data: {
+              content,
+              ...(components && { components }),
+              flags: 64,
+              allowed_mentions: { parse: [] },
+            },
+          });
+          return report(200, 'ok', 'accepted');
+        }
         const state = typeof result === 'object' ? result.state : result;
         if (state !== 'accepted' && state !== 'duplicate') {
           const statuses = {

@@ -452,3 +452,34 @@ export function createDiscordApplicationLookup(db: typeof import('mongoose')) {
       : null;
   };
 }
+
+/** The edge receives only keys whose application and owner pass the ordinary ingress lookup. */
+export function createDiscordPublicKeys(db: typeof import('mongoose')) {
+  const model = createApplicationModel(db);
+  const lookup = createDiscordApplicationLookup(db);
+  return async (limit: number): Promise<Array<{ id: string; key: string }>> => {
+    const rows = await runAsSystem(() =>
+      model
+        .find({ pendingUntil: { $exists: false }, publicKey: { $exists: true } })
+        .select('_id')
+        .sort({ _id: 1 })
+        .limit(limit + 1)
+        .read('primary')
+        .lean()
+        .exec(),
+    );
+    if (rows.length > limit)
+      throw new Error('Discord application key manifest exceeds configured size');
+    const result: Array<{ id: string; key: string }> = [];
+    for (let offset = 0; offset < rows.length; offset += 8) {
+      const group = await Promise.all(
+        rows.slice(offset, offset + 8).map(async (row) => {
+          const app = await lookup(row._id);
+          return app ? { id: row._id, key: app.publicKey } : null;
+        }),
+      );
+      for (const app of group) if (app) result.push(app);
+    }
+    return result;
+  };
+}
