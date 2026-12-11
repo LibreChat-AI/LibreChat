@@ -100,7 +100,8 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
       };
       const current = await active(now);
       if (current?.routing) return current.routing;
-      if (!(await compatible())) return;
+      // Another writer may have created the pin and published work since our first read.
+      if (!(await compatible())) return (await active(await readServerTime(db)))?.routing;
       const partition = tenant() ?? null;
       await runAsSystem(() =>
         model
