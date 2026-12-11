@@ -12,7 +12,12 @@ type Input = Omit<DiscordOccurrence, 'state' | 'createdAt'> & {
 type Result = 'accepted' | 'capacity' | 'rate_limited' | 'busy';
 type Scope = { tenantId: string | null; applicationId: string };
 interface Reservations {
-  recover: (scope: Scope & { eventId?: string }, now: Date, bucket?: string) => Promise<void>;
+  recover: (
+    scope: Scope & { eventId?: string },
+    now: Date,
+    limit: number,
+    bucket?: string,
+  ) => Promise<void>;
   release: (row: Row) => Promise<void>;
   admit: (
     row: Input,
@@ -59,7 +64,12 @@ export function createDiscordReservations(
     else await model.updateOne(key, { $unset: { reservation: '' } });
   }
 
-  async function recover(scope: Scope & { eventId?: string }, now: Date, bucket?: string) {
+  async function recover(
+    scope: Scope & { eventId?: string },
+    now: Date,
+    limit: number,
+    bucket?: string,
+  ) {
     const candidates = await model
       .find({
         ...scope,
@@ -74,7 +84,7 @@ export function createDiscordReservations(
         ],
       })
       .select('tenantId applicationId eventId state reservation')
-      .limit(8)
+      .limit(limit)
       .read('primary')
       .lean();
     await Promise.all(
@@ -180,12 +190,13 @@ export function createDiscordReservations(
         const one = async (bucket: DiscordQuota) => {
           if (await reserve(bucket)) return true;
           repair ??= (async () => {
-            if (!(await counters.canRecover(partition.applicationId))) return false;
-            await recover(partition, await readServerTime(db));
+            if (!(await counters.canRecover(partition.applicationId, policy.recoveryCooldownMs)))
+              return false;
+            await recover(partition, await readServerTime(db), policy.recoveryScanLimit);
             return true;
           })();
           if (!(await repair)) return false;
-          await recover(partition, await readServerTime(db), bucket.id);
+          await recover(partition, await readServerTime(db), policy.recoveryScanLimit, bucket.id);
           return reserve(bucket);
         };
         for (const bucket of group) if (!(await one(bucket))) return false;
@@ -245,7 +256,12 @@ export function createDiscordReservations(
         },
         { $set: { state: 'queued' } },
       );
-      if (accepted.matchedCount) return 'accepted';
+      if (accepted.matchedCount) {
+        const published = await readServerTime(db);
+        if (row.expiresAt > published) return 'accepted';
+        await recover({ ...partition, eventId: row.eventId }, published, policy.recoveryScanLimit);
+        return 'busy';
+      }
       await refuse();
       return 'busy';
     },

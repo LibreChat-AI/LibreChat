@@ -184,7 +184,7 @@ export function createDiscordInboxStorage(
       const stored = evaluate(initialRow);
       if (stored) return stored;
       if (initialRow?.state === 'refused' || initialRow?.state === 'admitting')
-        await reservations.recover(key, databaseNow);
+        await reservations.recover(key, databaseNow, limits.recoveryScanLimit);
       const holdMode = (at: Date) => {
         const until = limits.admissionsPerMinute
           ? new Date(Math.max(+parsed.expiresAt, (Math.floor(+at / 60_000) + 1) * 60_000))
