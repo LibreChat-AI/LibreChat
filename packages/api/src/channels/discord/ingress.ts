@@ -253,10 +253,11 @@ export function createDiscordIngressRuntime(deps: {
                 result.direct,
                 sealed,
               );
-              if (!finished) return 'unavailable';
-              if (finished.state === 'queued') return 'duplicate';
-              if (finished.reply === sealed) return { state: 'direct' as const, reply };
-              return replay(finished.reply);
+              if (finished?.state === 'queued') return 'duplicate';
+              if (finished?.state === 'direct') {
+                if (finished.reply === sealed) return { state: 'direct' as const, reply };
+                return replay(finished.reply);
+              }
             }
             const queued = await inbox.deferDirect(
               event.applicationId,

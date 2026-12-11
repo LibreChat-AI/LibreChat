@@ -139,7 +139,9 @@ export function createDiscordInboxStorage(
     ): Promise<Settlement> {
       const key = { tenantId: tenant() ?? null, applicationId, eventId, fingerprint };
       const row = await model.updateOne(
-        { ...key, direct: true, state: 'direct', ...(await liveDirect()) },
+        // A redelivery supplies a fresh sealed payload even if the original execution lease ended.
+        // Recovery and deferral race on the same state and only one can release or queue its permit.
+        { ...key, direct: true, state: 'direct', expiresAt: { $gt: await readServerTime(db) } },
         {
           $set: {
             state: 'queued',
