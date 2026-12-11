@@ -155,17 +155,14 @@ export function createDiscordReservations(
         state: 'admitting' as const,
       };
       await model.create({ ...row, state: 'admitting', reservation });
-      let recovered = false;
+      let mayRecover: boolean | undefined;
       const take = async (group: DiscordQuota[], store: DiscordBucketStore) => {
         for (const bucket of group) {
           if (await store.reserve(bucket, attempt)) continue;
-          if (!recovered) {
-            recovered = true;
-            if (!(await counters.canRecover(partition.applicationId, now))) return false;
-            await recover(partition, await readServerTime(db), bucket.id);
-            if (await store.reserve(bucket, attempt)) continue;
-          }
-          return false;
+          mayRecover ??= await counters.canRecover(partition.applicationId, now);
+          if (!mayRecover) return false;
+          await recover(partition, await readServerTime(db), bucket.id);
+          if (!(await store.reserve(bucket, attempt))) return false;
         }
         return true;
       };
