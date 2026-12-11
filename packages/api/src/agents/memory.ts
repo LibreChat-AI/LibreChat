@@ -35,13 +35,20 @@ import type {
   FormattedMemoriesResult,
   AppConfig,
 } from '@librechat/data-schemas';
-import type { Agent, TAttachment, FiltersConfig, MemoryArtifact } from 'librechat-data-provider';
+import type {
+  Agent,
+  TAttachment,
+  FiltersConfig,
+  MemoryArtifact,
+  TToolApprovalPolicy,
+} from 'librechat-data-provider';
 import type { BaseMessage, ToolMessage } from '@librechat/agents/langchain/messages';
 import type { DynamicStructuredTool } from '@librechat/agents/langchain/tools';
 import type { Response as ServerResponse } from 'express';
 import type { LangfuseTraceContext } from '~/langfuse/identity';
 import type { ServerRequest, RunLLMConfig } from '~/types';
 import { resolveConfigHeaders, createSafeUser, getSafeErrorMetadata, writeGuarded } from '~/utils';
+import { isToolBlockedByApprovalPolicy, isToolApprovalPauseCapable } from '~/agents/hitl/policy';
 import { contentFilterModelBoundBlockResponse } from '~/middleware/contentFilter';
 import { extractMemoryContent } from '~/protection/adapters/submissions';
 import { assertModelBoundContent } from '~/middleware/modelBoundContent';
@@ -882,6 +889,22 @@ export class BasicToolEndHandler implements EventHandler {
   }
 }
 
+/**
+ * Whether an unattended background `processMemory` run must omit `toolName`
+ * because the endpoint `toolApproval` policy blocks it or requires explicit
+ * user approval (which a background side-effect run cannot pause for).
+ */
+function isMemoryToolRestrictedByApproval(
+  policy: TToolApprovalPolicy | undefined,
+  toolName: string,
+  hasProgrammaticHooks: boolean,
+): boolean {
+  return (
+    isToolBlockedByApprovalPolicy(policy, toolName) ||
+    isToolApprovalPauseCapable(policy, hasProgrammaticHooks, [toolName])
+  );
+}
+
 export async function processMemory({
   res,
   userId,
@@ -969,22 +992,54 @@ export async function processMemory({
       memories,
     });
 
-    const memoryTool = createMemoryTool({
-      userId,
-      agentId,
-      tokenLimit,
-      setMemory,
-      validKeys,
-      totalTokens,
-      tokenCountsByKey,
-      filters,
-    });
-    const deleteMemoryTool = createDeleteMemoryTool({
-      userId,
-      agentId,
-      validKeys,
-      deleteMemory,
-    });
+    const toolApprovalPolicy = appConfig?.endpoints?.[EModelEndpoint.agents]?.toolApproval;
+    const hasProgrammaticHooks = (toolApprovalPolicy?.hooks?.length ?? 0) > 0;
+    const backgroundTools: DynamicStructuredTool[] = [];
+
+    if (
+      !isMemoryToolRestrictedByApproval(
+        toolApprovalPolicy,
+        SET_MEMORY_TOOL_NAME,
+        hasProgrammaticHooks,
+      )
+    ) {
+      backgroundTools.push(
+        createMemoryTool({
+          userId,
+          agentId,
+          tokenLimit,
+          setMemory,
+          validKeys,
+          totalTokens,
+          tokenCountsByKey,
+          filters,
+        }),
+      );
+    }
+
+    if (
+      !isMemoryToolRestrictedByApproval(
+        toolApprovalPolicy,
+        DELETE_MEMORY_TOOL_NAME,
+        hasProgrammaticHooks,
+      )
+    ) {
+      backgroundTools.push(
+        createDeleteMemoryTool({
+          userId,
+          agentId,
+          validKeys,
+          deleteMemory,
+        }),
+      );
+    }
+
+    if (backgroundTools.length === 0) {
+      logger.debug(
+        '[memory] Skipping background processMemory because all memory tools require approval or are blocked by toolApproval policy',
+      );
+      return [];
+    }
 
     const currentMemoryTokens = totalTokens;
 
@@ -1144,7 +1199,7 @@ ${memory ?? 'No existing memories'}`;
       graphConfig: {
         type: 'standard',
         llmConfig: finalLLMConfig,
-        tools: [memoryTool, deleteMemoryTool],
+        tools: backgroundTools,
         instructions: graphInstructions,
         additional_instructions: graphAdditionalInstructions,
         toolEnd: true,
