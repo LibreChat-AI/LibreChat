@@ -116,7 +116,6 @@ export function createDiscordInboxStorage(
         bodyHash: parsed.bodyHash,
       };
       const fingerprints = keys.map((key) => sign(key, identity));
-      const fingerprint = fingerprints[0];
       const known = new Set(fingerprints);
       const limits = discordChannelConfigSchema.shape.inbox.parse(await readPolicy());
       await ready();
@@ -127,12 +126,6 @@ export function createDiscordInboxStorage(
           .readConcern('majority')
           .read('primary')
           .lean();
-      const mode = limits.admissionsPerMinute
-        ? { applicationSlot: { $exists: true } }
-        : {
-            'reservation.attempt': { $exists: true },
-            state: { $in: ['admitting', 'queued', 'processing', 'reply'] as const },
-          };
       const [initialRow, databaseNow] = await Promise.all([readOwn(), readServerTime(db)]);
       const evaluate = (
         row: {
@@ -195,13 +188,19 @@ export function createDiscordInboxStorage(
           routes,
           async () =>
             !(await model
-              .exists({ ...scope, ...mode, expiresAt: { $gt: await readServerTime(db) } })
+              .exists({
+                ...scope,
+                state: { $in: ['admitting', 'queued', 'processing', 'reply'] },
+                expiresAt: { $gt: await readServerTime(db) },
+              })
               .read('primary')),
         );
       };
       const route = await holdMode(databaseNow);
       if (!route) return { ok: false, code: 'busy' };
-      const laneKey = keys[routes.indexOf(route)];
+      const generation = routes.indexOf(route);
+      const laneKey = keys[generation];
+      const fingerprint = fingerprints[generation];
       const lane = (key: Buffer) => ({
         actor: sign(key, { ...scope, actor: parsed.actorId }),
         channel: sign(key, { ...scope, channel: parsed.channelId, guild: parsed.guildId }),
