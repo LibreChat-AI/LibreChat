@@ -15,6 +15,7 @@ import usePromptGroupPermissions from '~/hooks/Prompts/usePromptGroupPermissions
 import PromptResolvedBody from '~/components/Prompts/display/PromptResolvedBody';
 import LangfusePromptMeta from '~/components/Prompts/display/LangfusePromptMeta';
 import { SaveButton, SaveBar } from '~/components/Workspace/Page/Save';
+import { usePromptOpened } from '~/hooks/Prompts/usePromptTracking';
 import { Section } from '~/components/Workspace/Page/Section';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
@@ -70,6 +71,15 @@ export default function PromptPage({ promptId, onLeave, onOpen }: PromptPageProp
     enabled: hasAccess && promptId !== '' && !isNew,
   });
   const permissions = usePromptGroupPermissions(query.data);
+  usePromptOpened(
+    'editor',
+    !isNew &&
+      !query.isLoading &&
+      !permissions.isLoading &&
+      permissions.canView &&
+      Boolean(query.data?._id),
+    query.data?._id,
+  );
 
   const group = query.data;
   const readOnly = !permissions.canEdit || permissions.isExternal;

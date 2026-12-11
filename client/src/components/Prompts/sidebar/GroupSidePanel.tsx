@@ -5,6 +5,7 @@ import { Button, Sidebar, Spinner, TooltipAnchor } from '@librechat/client';
 import type { PromptGroupListResponse } from 'librechat-data-provider';
 import { INSIGHTS_PATH, isPagePath } from '~/components/Workspace/paths';
 import { useLocalize, useNavScrolling, activateCatalog } from '~/hooks';
+import { usePromptOpened } from '~/hooks/Prompts/usePromptTracking';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import PromptGroupSkeleton from '../lists/PromptGroupSkeleton';
 import { usePromptGroupsContext } from '~/Providers';
@@ -42,6 +43,8 @@ export default function GroupSidePanel({
    * panel while the atom stays true, so visibility is atom AND route */
   const panelVisible =
     workspace || (sidebarExpanded && !isPagePath(location.pathname, INSIGHTS_PATH));
+  /** The workspace renders this panel as the prompts page, so its opens count as route opens */
+  usePromptOpened(workspace ? 'route' : 'sidebar', panelVisible);
 
   /** The panel stays mounted while hidden, so only a visible panel releases
    * its catalog ahead of the background warmup schedule */

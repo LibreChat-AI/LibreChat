@@ -1,5 +1,6 @@
 import { useCallback } from 'react';
 import type {
+  ProductPromptReference,
   TPromptGroup,
   PromptSelection,
   TResolvedPromptResponse,
@@ -10,6 +11,7 @@ import {
   PromptRevisionNotFoundError,
 } from '~/utils';
 import { useGetPrompts, useResolvePromptGroup, useResolvePromptGroupFn } from '~/data-provider';
+import { getProductPromptReference } from './reference';
 
 export interface PromptContent {
   /** The prompt text to use: the selected revision's text for a native group,
@@ -129,14 +131,24 @@ export default function usePromptContent(
  * group's text once (for example a slash-command submit) rather than
  * rendering against a query. Native resolution never requests the server.
  */
-export function usePromptContentResolver(): (group: TPromptGroup) => Promise<string> {
+export function usePromptContentResolver(): (
+  group: TPromptGroup,
+  onResolved?: (reference: ProductPromptReference | undefined) => void,
+) => Promise<string> {
   const fetchResolved = useResolvePromptGroupFn();
   return useCallback(
-    (group: TPromptGroup): Promise<string> => {
+    (
+      group: TPromptGroup,
+      onResolved?: (reference: ProductPromptReference | undefined) => void,
+    ): Promise<string> => {
       if (!isExternalPromptGroup(group)) {
+        onResolved?.(getProductPromptReference(group));
         return Promise.resolve(group.productionPrompt?.prompt ?? '');
       }
-      return fetchResolved(group._id ?? '').then((resolved) => resolved.prompt);
+      return fetchResolved(group._id ?? '').then((resolved) => {
+        onResolved?.(getProductPromptReference(group, resolved));
+        return resolved.prompt;
+      });
     },
     [fetchResolved],
   );
