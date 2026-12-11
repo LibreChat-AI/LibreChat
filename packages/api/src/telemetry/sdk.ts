@@ -12,9 +12,9 @@ import type { NodeSDKConfiguration } from '@opentelemetry/sdk-node';
 import type { Span, Attributes } from '@opentelemetry/api';
 import type { RequestOptions } from 'node:http';
 import type { TelemetryConfig, TelemetryStatus } from './config';
+import { isChatTelemetryCandidate, isSearchTelemetryCandidate } from '../protection/telemetry';
 import { startMemoryTelemetry, stopMemoryTelemetry } from './memory';
 import { emitTelemetryWarning, getErrorMessage } from './warnings';
-import { isChatTelemetryCandidate } from '../protection/telemetry';
 import { attachLogsTransport, detachLogsTransport } from './logs';
 import { registerShutdownTask } from '../app/shutdown';
 import { getTelemetryConfig } from './config';
@@ -59,7 +59,8 @@ function shouldIgnoreIncomingRequest(request: IncomingMessage, healthPath: strin
   return (
     request.url === healthPath ||
     request.url?.startsWith(`${healthPath}?`) === true ||
-    isChatTelemetryCandidate(request.method, request.url)
+    isChatTelemetryCandidate(request.method, request.url) ||
+    isSearchTelemetryCandidate(request.method, request.url)
   );
 }
 

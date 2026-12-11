@@ -84,6 +84,7 @@ export * from './middleware';
 export * from './security';
 /* Content protection */
 export * from './protection';
+export { protectSearchTelemetry } from './protection/telemetry';
 /* Protected search */
 export * from './search/live';
 export { mountProtectedSearch } from './search/mount';
