@@ -170,7 +170,6 @@ export function createDiscordPacer(deps: {
       received = resolve;
     });
     let response: Response | undefined;
-    let accounting: Promise<unknown> | undefined;
     const run = async () => {
       const lease = 'credential/' + scope.credential;
       const global = 'global/' + scope.global;
@@ -406,9 +405,8 @@ export function createDiscordPacer(deps: {
           const name = ({ 401: 'invalid401', 403: 'invalid403', 429: 'invalid429' } as const)[
             status as 401 | 403 | 429
           ];
-          const id =
-            'invalid/' + (applicationId ?? scope.credential) + '/' + Math.floor(now / 600_000);
-          accounting = change(
+          const id = 'invalid/' + (target ?? scope.credential) + '/' + Math.floor(now / 600_000);
+          void change(
             metrics,
             id,
             (row) => ({ ...row, [name]: (row[name] ?? 0) + 1 }),
@@ -456,9 +454,7 @@ export function createDiscordPacer(deps: {
         signal.throwIfAborted();
         return Promise.race([run(), aborted]);
       });
-      const result = await Promise.race([queued, aborted, acknowledged]);
-      if (accounting) await Promise.race([accounting, aborted]);
-      return result;
+      return await Promise.race([queued, aborted, acknowledged]);
     } finally {
       signal.removeEventListener('abort', cancel);
     }

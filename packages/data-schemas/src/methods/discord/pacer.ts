@@ -65,7 +65,7 @@ export function createDiscordPaceStore(db: typeof import('mongoose')): DiscordPa
       }
       const result = await model.updateOne(
         { _id: key, 'state.version': version ?? { $exists: false } },
-        { $set: { state: next, expires } },
+        { $set: { state: next }, $max: { expires } },
       );
       return result.modifiedCount === 1;
     },
