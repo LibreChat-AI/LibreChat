@@ -236,7 +236,7 @@ export function createDiscordInboxStorage(
       const primary = lane(keys[0]);
       const [route, firstSlots] = await Promise.all([
         holdMode(databaseNow),
-        !limits.admissionsPerMinute && keys.length === 1 ? slots(primary, true) : undefined,
+        !limits.admissionsPerMinute ? slots(primary, true) : undefined,
       ]);
       if (!route)
         return {
@@ -301,7 +301,9 @@ export function createDiscordInboxStorage(
       // Retry an index collision a bounded number of times before asking the ingress to retry.
       for (let attempt = 0; attempt < 8; attempt++) {
         const [applications, actors, channels] =
-          attempt === 0 && firstSlots ? firstSlots : await slots(identityKeys, attempt === 0);
+          attempt === 0 && generation === 0 && firstSlots
+            ? firstSlots
+            : await slots(identityKeys, attempt === 0);
         if (parsed.expiresAt <= (await readServerTime(db))) return { ok: false, code: 'expired' };
         const applicationSlot = free(applications, limits.maxPendingPerApplication);
         const actorSlot = free(actors, limits.maxPendingPerActor);
