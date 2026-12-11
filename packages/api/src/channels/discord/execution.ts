@@ -8,6 +8,7 @@ import {
 } from 'librechat-data-provider';
 import type {
   createDiscordConsentStorage,
+  DiscordApplicationAuthority,
   createDiscordEffectStorage,
   createDiscordWebhookPause,
 } from '@librechat/data-schemas';
@@ -63,11 +64,17 @@ export function createDiscordCommandExecutor(
     ConfigReader &
     Pick<Management, 'access' | 'findUser'> & {
       credentialKey: () => string | undefined;
+      previousCredentialKey?: () => string | undefined;
       consent: ReturnType<typeof createDiscordConsentStorage>;
       keys: Pick<DiscordKeyring, 'mac' | 'macs' | 'verify'>;
       webBase?: string;
     },
-): ReturnType<typeof createDiscordCommandService> {
+): (
+  ...args: [
+    ...Parameters<ReturnType<typeof createDiscordCommandService>>,
+    verified?: DiscordApplicationAuthority,
+  ]
+) => ReturnType<ReturnType<typeof createDiscordCommandService>> {
   const current = createDiscordCommandAuthority(deps);
   const canUse = createDiscordAgentAccess(deps);
   const settings = async () => {
@@ -76,12 +83,13 @@ export function createDiscordCommandExecutor(
     if (!policy.enabled || !policy.discord?.enabled) throw new Error('Discord disabled');
     return policy;
   };
-  return (event, fence) => {
+  return (event, fence, verified) => {
     const key = deps.credentialKey();
     if (!key || !/^[a-f0-9]{64}$/i.test(key)) throw new Error('Discord consent key unavailable');
+    const previous = deps.previousCredentialKey?.();
     const execute = createDiscordCommandService({
       consent: deps.consent,
-      current,
+      current: (input) => current(input, verified),
       canUse,
       settings: async () => {
         const policy = await settings();
@@ -96,10 +104,8 @@ export function createDiscordCommandExecutor(
       components: createDiscordComponents(deps.keys),
       webBase: deps.webBase ?? '',
       key: discordConsentKey(key),
-      directTokens: (event) =>
-        deps.keys
-          .macs('ticket', event.applicationId + '/' + event.eventId)
-          .map((mac) => mac.toString('base64url')),
+      ...(previous &&
+        /^[a-f0-9]{64}$/i.test(previous) && { previousKey: discordConsentKey(previous) }),
     });
     return execute(event, fence);
   };
@@ -118,6 +124,7 @@ export function createDiscordExecutionRuntime(
       serviceToken: () => string | undefined;
       slackToken: () => string | undefined;
       credentialKey: () => string | undefined;
+      previousCredentialKey?: () => string | undefined;
       keys: Pick<DiscordKeyring, 'seal' | 'open' | 'mac' | 'macs' | 'verify'>;
       generation?: Parameters<typeof createDiscordAskGeneration>[0];
       webBase?: string;

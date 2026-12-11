@@ -286,11 +286,12 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
           ? row
           : null;
       if (!(deadline > publishNow && expiresAt > publishNow)) return null;
-      return model
+      const published = await model
         .findOneAndUpdate(
           {
             ...key,
             revision: row.revision,
+            $expr: { $lt: ['$$NOW', deadline] },
             $or: [
               { state: { $in: ['empty', 'pending', 'revoked'] } },
               ...(input.replace ? [{ state: 'accepted' as const }] : []),
@@ -322,6 +323,18 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
           },
           { returnDocument: 'after', writeConcern: majority },
         )
+        .lean();
+      if (published) return published;
+      // A simultaneous redelivery may have published this event from the same empty slot.
+      return model
+        .findOne({
+          ...current,
+          issuedBy: eventId,
+          state: 'pending',
+          $expr: { $and: [{ $gt: ['$expiresAt', '$$NOW'] }, { $lt: ['$$NOW', deadline] }] },
+        })
+        .read('primary')
+        .readConcern('majority')
         .lean();
     },
     async accept(

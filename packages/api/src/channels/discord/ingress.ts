@@ -4,6 +4,7 @@ import { discordKeyManifest } from 'librechat-data-provider';
 import type {
   DiscordBucketStore,
   DiscordDirectAdmission,
+  DiscordApplicationAuthority,
   createDiscordAdmissionLookup,
   createDiscordApplicationLookup,
   createDiscordInboxStorage,
@@ -41,6 +42,7 @@ export function createDiscordIngressRuntime(deps: {
   fast?: (
     event: AdmittedInteraction,
     fence: DiscordDirectAdmission,
+    verified?: DiscordApplicationAuthority,
   ) => Promise<DiscordPrivateReply>;
   sender?: (
     event: AdmittedInteraction,
@@ -158,8 +160,22 @@ export function createDiscordIngressRuntime(deps: {
           }
         }
         const fast = Boolean(
-          direct && deps.fast && (event.command === 'status' || event.command === 'link'),
+          direct &&
+            deps.fast &&
+            clock() < publicCheckDeadline &&
+            (event.command === 'status' || event.command === 'link'),
         );
+        const seal = () =>
+          deps.keys.seal(
+            'inbox',
+            JSON.stringify({
+              ...captured,
+              ...(event.ask && { ask: { ...event.ask, public: Boolean(sender) } }),
+              // Stored under the name every release reads; see the worker's payload schema.
+              ...(sender ? { askOwner: sender } : {}),
+            }),
+            discordInboxScope(security.tenantId, event.applicationId, event.eventId),
+          );
         const result = await inbox.submit(
           {
             applicationId: event.applicationId,
@@ -175,31 +191,54 @@ export function createDiscordIngressRuntime(deps: {
             ...(fast
               ? { direct: true as const }
               : {
-                  encryptedPayload: deps.keys.seal(
-                    'inbox',
-                    JSON.stringify({
-                      ...captured,
-                      ...(event.ask && { ask: { ...event.ask, public: Boolean(sender) } }),
-                      // Stored under the name every release reads; see the worker's payload schema.
-                      ...(sender ? { askOwner: sender } : {}),
-                    }),
-                    discordInboxScope(security.tenantId, event.applicationId, event.eventId),
-                  ),
+                  encryptedPayload: seal(),
                 }),
           },
           now,
         );
         if (result.ok) {
           if (result.direct) {
-            if (!fast || !deps.fast || clock() >= publicCheckDeadline) return 'unavailable';
-            const reply = await deps.fast(captured, {
-              eventId: event.eventId,
-              fingerprint: result.direct,
-              deadline: new Date(publicCheckDeadline),
-            });
-            await inbox.finishDirect(event.applicationId, event.eventId, result.direct);
-            if (clock() >= publicCheckDeadline) return 'unavailable';
-            return { state: 'direct' as const, reply };
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            let reply: DiscordPrivateReply | undefined;
+            try {
+              if (fast && deps.fast && clock() < publicCheckDeadline) {
+                reply = await Promise.race([
+                  deps.fast(
+                    captured,
+                    {
+                      eventId: event.eventId,
+                      fingerprint: result.direct,
+                      deadline: new Date(publicCheckDeadline),
+                    },
+                    security,
+                  ),
+                  new Promise<undefined>((resolve) => {
+                    timer = setTimeout(resolve, publicCheckDeadline - clock());
+                  }),
+                ]);
+              }
+            } catch {
+              // The durable worker rechecks authority and can retry transient execution failures.
+            } finally {
+              clearTimeout(timer);
+            }
+            if (reply && clock() < publicCheckDeadline) {
+              const finished = await inbox.finishDirect(
+                event.applicationId,
+                event.eventId,
+                result.direct,
+              );
+              if (finished) return { state: 'direct' as const, reply };
+              return 'duplicate';
+            }
+            const queued = await inbox.deferDirect(
+              event.applicationId,
+              event.eventId,
+              result.direct,
+              seal(),
+              new Date(+now + 3000),
+            );
+            return queued ? 'accepted' : 'unavailable';
           }
           const state = result.duplicate ? 'duplicate' : 'accepted';
           return result.publicReply ? ({ state, publicReply: true } as const) : state;

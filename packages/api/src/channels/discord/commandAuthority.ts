@@ -1,6 +1,7 @@
 import { getTenantId } from '@librechat/data-schemas';
 import type {
   createDiscordApplicationLookup,
+  DiscordApplicationAuthority,
   createDiscordAdmissionLookup,
   createDiscordBindingStorage,
   createDiscordConsentStorage,
@@ -12,10 +13,13 @@ export function createDiscordCommandAuthority(deps: {
   security: ReturnType<typeof createDiscordApplicationLookup>;
   admission: ReturnType<typeof createDiscordAdmissionLookup>;
   bindings: Pick<ReturnType<typeof createDiscordBindingStorage>, 'read'>;
-}): (event: AdmittedInteraction) => Promise<DiscordConsentAuthority | null> {
-  return async (event) => {
+}): (
+  event: AdmittedInteraction,
+  verified?: DiscordApplicationAuthority,
+) => Promise<DiscordConsentAuthority | null> {
+  return async (event, verified) => {
     if (!event.bindingRevision || !event.registrationGeneration) return null;
-    const application = await deps.security(event.applicationId);
+    const application = verified ?? (await deps.security(event.applicationId));
     if (
       !application ||
       application.revision !== event.applicationRevision ||

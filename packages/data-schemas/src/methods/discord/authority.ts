@@ -1,5 +1,6 @@
+import { responseScopeKeys, isResponseScopeClosed } from '../responseScope';
 import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
-import { isResponseScopeClosed } from '../responseScope';
+import { createResponseScopeModel } from '~/models/responseScope';
 import { createUserModel } from '~/models/user';
 
 export function tenant(): string | undefined {
@@ -24,4 +25,45 @@ export async function active(
     isResponseScopeClosed(db, { userId, tenantId }, ''),
   ]);
   return user != null && !closed;
+}
+
+/** Return each eligible owner's actual tenant. An application must match both values. */
+export async function activeDiscordOwners(
+  db: typeof import('mongoose'),
+  owners: { createdBy: string; tenantId?: string }[],
+): Promise<Map<string, string | undefined>> {
+  const valid = owners.filter(({ createdBy }) => db.isValidObjectId(createdBy));
+  const keys = new Map(
+    valid.map(({ createdBy, tenantId }) => [
+      JSON.stringify([createdBy, tenantId]),
+      responseScopeKeys({ userId: createdBy, tenantId }, ''),
+    ]),
+  );
+  const [users, closed] = await Promise.all([
+    createUserModel(db)
+      .find({
+        _id: { $in: valid.map((row) => row.createdBy) },
+        agentTriggerDeletionStartedAt: { $exists: false },
+      })
+      .select('_id tenantId')
+      .read('primary')
+      .lean(),
+    createResponseScopeModel(db)
+      .find({
+        _id: { $in: [...keys.values()].flat() },
+        $or: [{ closed: true }, { expiredAt: { $lte: new Date() } }],
+      })
+      .select('_id')
+      .read('primary')
+      .lean(),
+  ]);
+  const denied = new Set(closed.map((row) => row._id));
+  const active = new Map<string, string | undefined>();
+  for (const user of users) {
+    const id = String(user._id);
+    const partition = user.tenantId || undefined;
+    const checks = keys.get(JSON.stringify([id, partition]));
+    if (checks && checks.every((key) => !denied.has(key))) active.set(id, partition);
+  }
+  return active;
 }
