@@ -214,20 +214,25 @@ export function createDiscordInboxStorage(
       if (limits.admissionsPerMinute) {
         if (parsed.expiresAt <= databaseNow) return { ok: false, code: 'expired' };
         try {
-          const outcome = await reservations.admit(
-            row,
-            limits,
-            limits.admissionsPerMinute,
-            databaseNow,
-            keys.map((routingKey) => ({
-              actor: sign(routingKey, { ...scope, actor: parsed.actorId }),
-              channel: sign(routingKey, {
-                ...scope,
-                channel: parsed.channelId,
-                guild: parsed.guildId,
-              }),
-            })),
-          );
+          const identities = keys.map((routingKey) => ({
+            actor: sign(routingKey, { ...scope, actor: parsed.actorId }),
+            channel: sign(routingKey, {
+              ...scope,
+              channel: parsed.channelId,
+              guild: parsed.guildId,
+            }),
+          }));
+          const rateLimits = limits.admissionsPerMinute;
+          const reserve = (at: Date) => reservations.admit(row, limits, rateLimits, at, identities);
+          let outcome = await reserve(databaseNow);
+          if (outcome === 'busy') {
+            const retry = await readServerTime(db);
+            if (
+              retry < parsed.expiresAt &&
+              Math.floor(+retry / 60_000) !== Math.floor(+databaseNow / 60_000)
+            )
+              outcome = await reserve(retry);
+          }
           if (outcome !== 'accepted') return { ok: false, code: outcome };
           return {
             ok: true,
