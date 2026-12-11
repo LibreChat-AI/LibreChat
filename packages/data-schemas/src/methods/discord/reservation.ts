@@ -81,6 +81,7 @@ export function createDiscordReservations(
         }),
         $or: [
           { state: 'admitting', 'reservation.deadline': { $lte: now } },
+          { state: 'direct', leaseUntil: { $lte: now } },
           { state: { $in: ['direct', 'queued', 'processing', 'reply'] }, expiresAt: { $lte: now } },
           { state: { $in: ['refused', 'completed', 'expired'] } },
         ],
@@ -106,7 +107,14 @@ export function createDiscordReservations(
             eventId: row.eventId,
             state: row.state,
             'reservation.attempt': row.reservation.attempt,
-            ...(staging ? { 'reservation.deadline': { $lte: now } } : { expiresAt: { $lte: now } }),
+            ...(staging
+              ? { 'reservation.deadline': { $lte: now } }
+              : {
+                  $or: [
+                    { expiresAt: { $lte: now } },
+                    { state: 'direct', leaseUntil: { $lte: now } },
+                  ],
+                }),
           },
           {
             $set: { state: next },
@@ -186,7 +194,7 @@ export function createDiscordReservations(
             state: 'completed',
             fingerprint: row.replay,
             reservation: { $exists: false },
-            $expr: { $gt: ['$expiresAt', '$$NOW'] },
+            expiresAt: { $gt: await readServerTime(db) },
           },
           {
             $set: {

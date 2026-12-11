@@ -219,6 +219,7 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
       const eventId = channelSnowflakeSchema.parse(fence.eventId);
       const deadline = z.date().parse('deadline' in fence ? fence.deadline : fence.leaseUntil);
       if ('fingerprint' in fence) {
+        const now = await readServerTime(db);
         const admitted = await createDiscordInboxModel(db)
           .exists({
             ...scope(),
@@ -227,7 +228,8 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
             fingerprint: digest.parse(fence.fingerprint),
             direct: true,
             state: { $in: ['direct', 'completed'] },
-            expiresAt: { $gt: await readServerTime(db) },
+            expiresAt: { $gt: now },
+            $or: [{ leaseUntil: { $exists: false } }, { leaseUntil: { $gt: now } }],
           })
           .read('primary');
         if (!admitted) return null;
@@ -291,7 +293,6 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
           {
             ...key,
             revision: row.revision,
-            $expr: { $lt: ['$$NOW', deadline] },
             $or: [
               { state: { $in: ['empty', 'pending', 'revoked'] } },
               ...(input.replace ? [{ state: 'accepted' as const }] : []),
@@ -324,6 +325,8 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
           { returnDocument: 'after', writeConcern: majority },
         )
         .lean();
+      const settledAt = await readServerTime(db);
+      if (deadline <= settledAt || expiresAt <= settledAt) return null;
       if (published) return published;
       // A simultaneous redelivery may have published this event from the same empty slot.
       return model
@@ -331,7 +334,7 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
           ...current,
           issuedBy: eventId,
           state: 'pending',
-          $expr: { $and: [{ $gt: ['$expiresAt', '$$NOW'] }, { $lt: ['$$NOW', deadline] }] },
+          expiresAt: { $gt: settledAt },
         })
         .read('primary')
         .readConcern('majority')

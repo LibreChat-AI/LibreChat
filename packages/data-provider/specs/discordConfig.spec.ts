@@ -26,6 +26,7 @@ describe('Discord deployment policy', () => {
         ingressConcurrency: 32,
         workerPollMs: 1000,
       },
+      edge: { manifestLifetimeMs: 30000, maxApplications: 1024 },
       inbox: {
         leaseMs: 30000,
         scanLimit: 20,

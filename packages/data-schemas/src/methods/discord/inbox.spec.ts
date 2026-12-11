@@ -350,7 +350,12 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
         state: 'direct',
         reply: saved,
       });
-      expect(await store.submit(item, now, true)).toMatchObject({ ok: true });
+      const retries = await Promise.all([
+        store.submit(item, now, true),
+        store.submit(item, now, true),
+      ]);
+      expect(retries).toContainEqual({ ok: true, duplicate: false });
+      expect(retries).toContainEqual({ ok: true, duplicate: true });
       const effects = createDiscordEffectStorage(db);
       const claim = await effects.claim(item.applicationId);
       expect(claim).toMatchObject({ stage: 'reply', encryptedPayload, encryptedReply: saved });
@@ -362,6 +367,40 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
       });
     });
   });
+
+  it.each([false, true])(
+    'releases a crashed direct execution lease with rate buckets %s',
+    async (rates) => {
+      const now = new Date();
+      const item = { ...make(now), applicationId: rates ? '6097' : '6098' };
+      const limits = {
+        maxPendingPerActor: 1,
+        ...(rates && { admissionsPerMinute: { application: 5, actor: 5, channel: 5 } }),
+      };
+      const store = createDiscordInboxStorage(db, routingKey, async () => limits);
+      const { encryptedPayload: _unused, ...direct } = item;
+      await scope(async () => {
+        const first = await store.submit({ ...direct, direct: true }, now);
+        if (!first.ok || !first.direct) throw new Error('Expected direct admission');
+        await createDiscordInboxModel(db).updateOne(
+          { applicationId: item.applicationId, eventId: item.eventId },
+          { $set: { leaseUntil: new Date(+now - 1000) } },
+        );
+        expect(await store.submit({ ...item, eventId: '23' }, now)).toEqual({
+          ok: true,
+          duplicate: false,
+        });
+        expect(
+          await store.finishDirect(
+            item.applicationId,
+            item.eventId,
+            first.direct,
+            'v3:' + 'ee'.repeat(16) + ':dead',
+          ),
+        ).toBeNull();
+      });
+    },
+  );
 
   it('reclaims a terminal reservation left by a crashed worker before admitting new work', async () => {
     const now = new Date();

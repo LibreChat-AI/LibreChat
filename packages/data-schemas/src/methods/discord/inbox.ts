@@ -122,6 +122,13 @@ export function createDiscordInboxStorage(
       return { state: 'direct', reply: row.encryptedReply };
     return row && !row.direct ? { state: 'queued' } : null;
   }
+  async function liveDirect() {
+    const now = await readServerTime(db);
+    return {
+      expiresAt: { $gt: now },
+      $or: [{ leaseUntil: { $exists: false } }, { leaseUntil: { $gt: now } }],
+    };
+  }
   return {
     async deferDirect(
       applicationId: string,
@@ -132,7 +139,7 @@ export function createDiscordInboxStorage(
     ): Promise<Settlement> {
       const key = { tenantId: tenant() ?? null, applicationId, eventId, fingerprint };
       const row = await model.updateOne(
-        { ...key, direct: true, state: 'direct', $expr: { $gt: ['$expiresAt', '$$NOW'] } },
+        { ...key, direct: true, state: 'direct', ...(await liveDirect()) },
         {
           $set: {
             state: 'queued',
@@ -140,7 +147,7 @@ export function createDiscordInboxStorage(
             replyReadyAt: ack,
             ackDeadline: ack,
           },
-          $unset: { direct: '' },
+          $unset: { direct: '', leaseUntil: '' },
         },
       );
       return row.modifiedCount === 1 ? { state: 'queued' } : settled(key);
@@ -158,7 +165,7 @@ export function createDiscordInboxStorage(
           {
             ...key,
             state: 'direct',
-            $expr: { $gt: ['$expiresAt', '$$NOW'] },
+            ...(await liveDirect()),
             direct: true,
           },
           {
@@ -215,7 +222,8 @@ export function createDiscordInboxStorage(
         if (!row.fingerprint || !known.has(row.fingerprint))
           return { ok: false, code: 'event_conflict' };
         if (row.state === 'admitting' || row.state === 'refused') return null;
-        if (row.expiresAt <= databaseNow) return { ok: false, code: 'expired' };
+        if (row.state === 'expired' || row.expiresAt <= databaseNow)
+          return { ok: false, code: 'expired' };
         return {
           ok: true,
           duplicate: true,
@@ -251,11 +259,19 @@ export function createDiscordInboxStorage(
         }
         return { ok: false, code: 'busy' };
       };
+      const replayWinner = async (): Promise<Outcome> => {
+        const winner = await resolveEventCollision();
+        return winner.ok && winner.direct ? { ok: false, code: 'busy' } : winner;
+      };
       const stored = evaluate(initialRow);
       const replay =
         deliverSaved && !parsed.direct && stored?.ok && stored.reply ? stored.direct : undefined;
       if (stored && !replay) return stored;
-      if (initialRow?.state === 'refused' || initialRow?.state === 'admitting' || (replay && initialRow?.reservation))
+      if (
+        initialRow?.state === 'refused' ||
+        initialRow?.state === 'admitting' ||
+        (replay && initialRow?.reservation)
+      )
         await reservations.recover(key, databaseNow, limits.recoveryScanLimit);
       const holdMode = (at: Date) => {
         const until = limits.admissionsPerMinute
@@ -305,7 +321,10 @@ export function createDiscordInboxStorage(
                   {
                     ...scope,
                     state: { $in: ['direct', 'queued', 'processing', 'reply'] },
-                    expiresAt: { $lte: databaseNow },
+                    $or: [
+                      { expiresAt: { $lte: databaseNow } },
+                      { state: 'direct', leaseUntil: { $lte: databaseNow } },
+                    ],
                     applicationSlot: { $exists: true },
                   },
                   { $set: { state: 'expired' }, $unset: discordInboxRelease },
@@ -337,7 +356,10 @@ export function createDiscordInboxStorage(
         channelKey,
         ...(replay && { replay }),
         ...(parsed.direct
-          ? { direct: true as const }
+          ? {
+              direct: true as const,
+              leaseUntil: new Date(Math.min(+parsed.expiresAt, +databaseNow + limits.leaseMs)),
+            }
           : { encryptedPayload: parsed.encryptedPayload }),
         ...(parsed.awaitFlush
           ? { replyReadyAt: new Date(time + 3000), ackDeadline: new Date(time + 3000) }
@@ -354,6 +376,7 @@ export function createDiscordInboxStorage(
           const rateLimits = limits.admissionsPerMinute;
           const reserve = (at: Date) => reservations.admit(row, limits, rateLimits, at, identities);
           let outcome = await reserve(databaseNow);
+          if (outcome === 'busy' && replay) return replayWinner();
           if (outcome === 'busy') {
             const retry = await readServerTime(db);
             if (retry >= parsed.expiresAt) return { ok: false, code: 'expired' };
@@ -414,7 +437,7 @@ export function createDiscordInboxStorage(
                 direct: true,
                 state: 'completed',
                 fingerprint: replay,
-                $expr: { $gt: ['$expiresAt', '$$NOW'] },
+                expiresAt: { $gt: await readServerTime(db) },
               },
               {
                 $set: {
@@ -428,10 +451,10 @@ export function createDiscordInboxStorage(
                   replyReadyAt: row.replyReadyAt,
                   state: 'reply',
                 },
-                $unset: { direct: '' },
+                $unset: { direct: '', leaseUntil: '' },
               },
             );
-            if (!queued.matchedCount) return { ok: false, code: 'busy' };
+            if (!queued.matchedCount) return replayWinner();
           } else {
             await model.create({
               ...row,
