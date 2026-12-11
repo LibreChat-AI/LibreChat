@@ -20,6 +20,7 @@ export interface DiscordOccurrence {
     rates: string[];
     backend?: 'mongo' | 'redis';
     deadline: Date;
+    chargedAt?: Date;
   };
   state: 'admitting' | 'refused' | 'queued' | 'processing' | 'reply' | 'completed' | 'expired';
   createdAt: Date;
@@ -59,6 +60,7 @@ export function createDiscordInboxModel(db: typeof import('mongoose')): Model<Di
             rates: [String],
             backend: { type: String, enum: ['mongo', 'redis'] },
             deadline: { type: Date, required: true },
+            chargedAt: Date,
           },
           { _id: false },
         ),

@@ -8,6 +8,7 @@ import { configureDiscordClock, readServerTime } from './clock';
 import { tenantStorage } from '~/config/tenantContext';
 import { createDiscordEffectStorage } from './effects';
 import { createDiscordInboxStorage } from './inbox';
+import { createDiscordBuckets } from './buckets';
 import logger from '~/config/winston';
 import * as clock from './clock';
 
@@ -250,6 +251,33 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
     } finally {
       sample.mockRestore();
     }
+  });
+
+  it('recovers saturated capacity when expired members outlive their inbox rows', async () => {
+    const buckets = createDiscordBuckets(db);
+    const now = new Date();
+    const id = 'inbox-orphan-recovery';
+    const quota = {
+      id,
+      limit: 1,
+      deadline: new Date(+now + 30_000),
+      expires: new Date(+now + 60_000),
+    };
+    await scope(async () => {
+      expect(await buckets.reserve(quota, 'original')).toBe(true);
+      await db.connection
+        .db!.collection<{
+          _id: string;
+          earliest: Date;
+          members: Record<string, Date>;
+        }>('discordbuckets')
+        .updateOne({ _id: id }, { $set: { earliest: now, 'members.original': now } });
+      expect(await buckets.reserve(quota, 'replacement')).toBe(true);
+      await buckets.release([id], 'original');
+      expect(await buckets.reserve(quota, 'another')).toBe(false);
+      await buckets.release([id], 'replacement');
+      expect(await buckets.reserve(quota, 'another')).toBe(true);
+    });
   });
 
   it('reclaims a terminal reservation left by a crashed worker before admitting new work', async () => {
