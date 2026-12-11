@@ -87,7 +87,13 @@ export function createDiscordPaceStore(db: typeof import('mongoose')): DiscordPa
           {
             $replaceWith: {
               $cond: [
-                { $lte: [{ $ifNull: ['$state.observedAt', -1] }, observedAt] },
+                {
+                  // Equal server milliseconds across credentials use a stable bucket tie-breaker.
+                  $lte: [
+                    [{ $ifNull: ['$state.observedAt', -1] }, { $ifNull: ['$state.bucket', ''] }],
+                    [observedAt, { $literal: bucket }],
+                  ],
+                },
                 next,
                 '$$ROOT',
               ],

@@ -338,7 +338,7 @@ export function createDiscordPacer(deps: {
                 ((before?.healthPending ||
                   !before?.healthKnown ||
                   before.healthTarget !== target) &&
-                  (response.ok || (before?.healthPending && status === 403)))),
+                  (response.ok || status === 403))),
           );
           update = {
             failures,
