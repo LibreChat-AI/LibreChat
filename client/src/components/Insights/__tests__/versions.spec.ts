@@ -1,5 +1,5 @@
 import type { TInsightsAgentVersion } from 'librechat-data-provider';
-import { getVersionBuckets } from '../versions';
+import { getVersionBuckets, getVersionNotes } from '../versions';
 
 const days = ['2026-10-01', '2026-10-02', '2026-10-03', '2026-10-04'].map((date) => ({ date }));
 const version = (
@@ -85,5 +85,26 @@ describe('getVersionBuckets', () => {
       ).map(({ marked }) => marked);
     expect(marked('Europe/Lisbon')).toEqual([false, false, false, true]);
     expect(marked('UTC')).toEqual([false, false, true, false]);
+  });
+});
+
+describe('getVersionNotes', () => {
+  const localize = (key: string, values?: { versionNumber?: number }) =>
+    `${key}:${values?.versionNumber}`;
+
+  it('names a version saved and the older one restored on the same day', () => {
+    const versions = [
+      version(1, '2026-09-20T10:00:00.000Z', true),
+      version(2, '2026-10-04T10:00:00.000Z'),
+    ];
+    const now = new Date('2026-10-04T18:00:00.000Z');
+    const notes = getVersionNotes(getVersionBuckets(days, versions, 'UTC', now), localize);
+    expect(notes.slice(2)).toEqual([
+      { label: 'com_ui_agent_version_title:1' },
+      {
+        label: 'com_insights_version_saved_marker:2 · com_insights_version_restored:1',
+        tag: 'com_insights_version_tag:2',
+      },
+    ]);
   });
 });
