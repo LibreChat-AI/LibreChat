@@ -4,6 +4,7 @@ import { discordChannelConfigSchema } from 'librechat-data-provider';
 import type { DiscordChannelConfig } from 'librechat-data-provider';
 import type { Cluster, Redis } from 'ioredis';
 import { duplicateIoRedisClient } from '~/cache/redisUtils';
+import { evalScript } from '~/cache/redisScript';
 
 type RedisClient = Redis | Cluster;
 type Settings = Pick<DiscordChannelConfig, 'enabled' | 'worker'>;
@@ -61,7 +62,14 @@ export function createDiscordQueue(deps: {
     const client = reader;
     if (!initialized) {
       try {
-        await client.xgroup('CREATE', stream, group, '0', 'MKSTREAM');
+        // ioredis does not identify XGROUP's stream argument as a key for prefixing or cluster routing.
+        await evalScript(
+          client,
+          "return redis.call('XGROUP','CREATE',KEYS[1],ARGV[1],'0','MKSTREAM')",
+          1,
+          stream,
+          group,
+        );
       } catch (error) {
         if (!(error instanceof Error && error.message.startsWith('BUSYGROUP'))) throw error;
       }
