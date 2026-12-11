@@ -259,6 +259,8 @@ export interface AgentTriggerDeliveryPersistence {
 export interface AgentTriggerService {
   /** Canonical producer admission capability, including shutdown and durable queue readiness. */
   isReady: () => boolean;
+  /** Set the dispatch origin without starting a queue consumer or maintenance. */
+  bindDispatch: (address: AgentTriggerServiceOptions['address']) => void;
   initialize: (options?: AgentTriggerServiceOptions) => Promise<void>;
   stop: () => Promise<void>;
   dispatch: (
@@ -444,6 +446,9 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
     throw new TypeError('purgeRecoveryLimit must be a positive integer');
   }
   let boundOrigin: string | undefined;
+  const bindDispatch = (address: AgentTriggerServiceOptions['address']) => {
+    boundOrigin = selfOriginFromAddress(address) ?? boundOrigin;
+  };
   let backgroundCompletionResultBatchSize = 8;
   let backgroundCompletionReceiptBatching = AGENT_BACKGROUND_COMPLETION_RECEIPT_BATCHING_DEFAULT;
   let completionSettleMs = AGENT_COMPLETION_SETTLE_MS_DEFAULT;
@@ -758,6 +763,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
 
   return {
     isReady: () => readyMethods() != null,
+    bindDispatch,
     initialize: (options = {}) => {
       backgroundCompletionResultBatchSize = options.completionResultBatchSize ?? 8;
       backgroundCompletionReceiptBatching =
@@ -765,7 +771,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
       completionSettleMs = options.completionSettleMs ?? AGENT_COMPLETION_SETTLE_MS_DEFAULT;
       completionWaitMaxIntervalMs =
         options.idlePolling?.completionWaitMaxIntervalMs ?? WAITING_RETRY_CAP_MS;
-      boundOrigin = selfOriginFromAddress(options.address) ?? boundOrigin;
+      bindDispatch(options.address);
       if (deps.methods == null || deliveryReady) {
         return Promise.resolve();
       }
