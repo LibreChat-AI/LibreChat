@@ -155,20 +155,24 @@ export function createDiscordReservations(
         state: 'admitting' as const,
       };
       await model.create({ ...row, state: 'admitting', reservation });
-      let mayRecover: boolean | undefined;
+      let repair: Promise<boolean> | undefined;
       const take = async (group: DiscordQuota[], store: DiscordBucketStore) => {
-        for (const bucket of group) {
-          if (await store.reserve(bucket, attempt)) continue;
-          mayRecover ??= await counters.canRecover(partition.applicationId);
-          if (!mayRecover) return false;
+        const one = async (bucket: DiscordQuota) => {
+          if (await store.reserve(bucket, attempt)) return true;
+          repair ??= (async () => {
+            if (!(await counters.canRecover(partition.applicationId))) return false;
+            await recover(partition, await readServerTime(db));
+            return true;
+          })();
+          if (!(await repair)) return false;
           await recover(partition, await readServerTime(db), bucket.id);
-          if (!(await store.reserve(bucket, attempt))) return false;
-        }
-        return true;
+          return store.reserve(bucket, attempt);
+        };
+        if (group.length && !(await one(group[0]))) return false;
+        const outcomes = await Promise.allSettled(group.slice(1).map(one));
+        for (const outcome of outcomes) if (outcome.status === 'rejected') throw outcome.reason;
+        return outcomes.every((outcome) => outcome.status === 'fulfilled' && outcome.value);
       };
-      let result: 'accepted' | 'capacity' | 'rate_limited' = 'accepted';
-      if (!(await take(rates, rateStore))) result = 'rate_limited';
-      else if (!(await take(pending, counters))) result = 'capacity';
       const refuse = async () => {
         const refused = await model.updateOne(owner, {
           $set: { state: 'refused' },
@@ -176,6 +180,14 @@ export function createDiscordReservations(
         });
         if (refused.matchedCount) await release({ ...row, state: 'refused', reservation });
       };
+      let result: 'accepted' | 'capacity' | 'rate_limited' = 'accepted';
+      try {
+        if (!(await take(rates, rateStore))) result = 'rate_limited';
+        else if (!(await take(pending, counters))) result = 'capacity';
+      } catch (error) {
+        await refuse();
+        throw error;
+      }
       if (result !== 'accepted') {
         await refuse();
         return (await readServerTime(db)) >= deadline ? 'busy' : result;
