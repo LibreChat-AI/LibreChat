@@ -1,8 +1,8 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Alert, Button, ThemeSelector } from '@librechat/client';
 import type { TranslationKeys } from '~/hooks';
-import { readLinkTicket } from '~/utils/linkTicket';
+import { discardExpiredLink, readLinkTicket } from '~/utils/linkTicket';
 import { withBasePath } from '~/utils/redirect';
 import { useLocalize } from '~/hooks';
 
@@ -27,11 +27,23 @@ export default function ChannelLinkResult() {
   const linked = params.get('provider') === 'discord' && params.get('result') === 'linked';
   const code = params.get('error') ?? '';
   const message = Object.hasOwn(errors, code) ? errors[code] : 'com_ui_discord_link_result_unknown';
+  const [pending, setPending] = useState(() => readLinkTicket().pending);
+  useEffect(() => {
+    if (!pending) {
+      discardExpiredLink();
+      return;
+    }
+    const timer = window.setTimeout(
+      () => setPending(readLinkTicket().pending),
+      Math.max(0, pending.expiresAtMs - Date.now()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [pending]);
   const retry =
     params.get('provider') === 'discord' &&
     !linked &&
     resumable.includes(code) &&
-    readLinkTicket()?.ticket.startsWith('discord.');
+    pending?.ticket.startsWith('discord.');
   return (
     <main className="bg-surface-primary text-text-primary flex min-h-screen flex-col items-center justify-center px-4 py-8">
       <section className="w-full max-w-lg space-y-5 p-2 sm:p-5">

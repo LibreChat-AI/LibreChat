@@ -14,28 +14,43 @@ export function fromFragment(fragment: string): PendingTicket | undefined {
   return { ticket: fragment, savedAt, expiresAtMs: savedAt + maxAgeMs };
 }
 
-export function readLinkTicket(): PendingTicket | undefined {
+interface StoredLink {
+  pending?: PendingTicket;
+  expiredDiscord: boolean;
+}
+
+export function readLinkTicket(): StoredLink {
   try {
     const saved = JSON.parse(window.sessionStorage.getItem(linkTicketKey) ?? 'null');
+    const now = Date.now();
     if (
       saved &&
       typeof saved.ticket === 'string' &&
       ticketPattern.test(saved.ticket) &&
       Number.isSafeInteger(saved.savedAt) &&
-      saved.savedAt <= Date.now() &&
-      Date.now() - saved.savedAt < maxAgeMs
+      saved.savedAt <= now
     ) {
-      const expiresAtMs = saved.expiresAtMs ?? saved.savedAt + maxAgeMs;
-      if (Number.isSafeInteger(expiresAtMs) && expiresAtMs > Date.now())
+      const limit = saved.savedAt + maxAgeMs;
+      const expiresAtMs = saved.expiresAtMs ?? limit;
+      if (Number.isSafeInteger(expiresAtMs)) {
+        const deadline = Math.min(expiresAtMs, limit);
+        if (deadline <= now) return { expiredDiscord: saved.ticket.startsWith('discord.') };
         return {
-          ticket: saved.ticket,
-          savedAt: saved.savedAt,
-          expiresAtMs: Math.min(expiresAtMs, saved.savedAt + maxAgeMs),
+          pending: { ticket: saved.ticket, savedAt: saved.savedAt, expiresAtMs: deadline },
+          expiredDiscord: false,
         };
+      }
     }
-    window.sessionStorage.removeItem(linkTicketKey);
   } catch {
-    /* Invalid or blocked tab storage is treated as an absent ticket. */
+    /* Tab storage can be blocked. */
   }
-  return undefined;
+  return { expiredDiscord: false };
+}
+
+export function discardExpiredLink() {
+  try {
+    if (!readLinkTicket().pending) window.sessionStorage.removeItem(linkTicketKey);
+  } catch {
+    /* Tab storage can be blocked. */
+  }
 }

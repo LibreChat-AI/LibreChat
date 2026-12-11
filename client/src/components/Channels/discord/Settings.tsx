@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from 'react';
+import { useId, useRef, useMemo, useState } from 'react';
 import axios from 'axios';
 import { Link } from 'react-router-dom';
 import { CopyButton } from '@librechat/chat/components';
@@ -67,7 +67,13 @@ function Management({
   };
   const [commands, setCommands] = useState<string>();
   const [removing, setRemoving] = useState<DiscordGuildSummary | null>(null);
-  const applications = query.data?.pages.flatMap((page) => page.applications) ?? [];
+  const { applications, names } = useMemo(() => {
+    const applications = query.data?.pages.flatMap((page) => page.applications) ?? [];
+    return {
+      applications,
+      names: new Map(applications.map((app) => [app.applicationId, app.name])),
+    };
+  }, [query.data]);
   const callback = query.data?.pages[0]?.setup.oauthCallbackUrl;
   const guilds = useInfiniteQuery(
     [QueryKeys.discordGuilds, principal],
@@ -278,8 +284,7 @@ function Management({
                 <span className="min-w-0 flex-1">
                   <span className="block font-medium">{guild.name}</span>
                   <span className="text-text-secondary text-xs">
-                    {applications.find((app) => app.applicationId === guild.applicationId)?.name ||
-                      guild.applicationId}
+                    {names.get(guild.applicationId) || guild.applicationId}
                   </span>
                 </span>
                 {guild.state === 'active' ? (

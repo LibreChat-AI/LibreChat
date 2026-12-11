@@ -1,6 +1,6 @@
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import ChannelLinkResult from '../ChannelLinkResult';
 
 jest.mock('~/hooks', () => ({ useLocalize: () => (key: string) => key }));
@@ -90,4 +90,25 @@ it.each([
     screen.queryByRole('link', { name: 'com_ui_discord_link_result_retry' }),
   ).not.toBeInTheDocument();
   sessionStorage.clear();
+});
+
+it('replaces Resume linking with restart instructions when the ticket expires on this page', () => {
+  jest.useFakeTimers();
+  try {
+    const savedAt = Date.now();
+    sessionStorage.setItem(
+      'channel_link_pending_ticket',
+      JSON.stringify({ ticket: 'discord.' + 'A'.repeat(43), savedAt, expiresAtMs: savedAt + 1000 }),
+    );
+    open('provider=discord&error=denied');
+    expect(
+      screen.getByRole('link', { name: 'com_ui_discord_link_result_retry' }),
+    ).toBeInTheDocument();
+    act(() => jest.advanceTimersByTime(1000));
+    expect(screen.queryByRole('link', { name: 'com_ui_discord_link_result_retry' })).toBeNull();
+    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_discord_link_restart');
+  } finally {
+    sessionStorage.clear();
+    jest.useRealTimers();
+  }
 });
