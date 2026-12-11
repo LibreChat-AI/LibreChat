@@ -714,6 +714,80 @@ describe('Insights methods', () => {
     expect(models.map(({ replies }) => replies?.responses)).toEqual([4]);
   });
 
+  it.each([
+    {
+      charged: true,
+      sizes: [1000, 1000, 500],
+      expected: [
+        ['', 833, 833, 0, 833],
+        ['model-x', 834, 834, 0, 834],
+        ['model-y', 833, 0, 833, 833],
+      ],
+    },
+    { charged: false, sizes: [], expected: [['Agent A', 2500, 1667, 833, 2500]] },
+  ])(
+    'counts the replies of a busy agent by model in bounded batches (charged: $charged)',
+    async ({ charged, sizes, expected }) => {
+      const createdAt = new Date(Date.now() - 60_000);
+      const user = new mongoose.Types.ObjectId();
+      const total = 2500;
+      const charges = [{ model: 'model-x' }, { model: 'model-y' }, null];
+      const replies = Array.from({ length: total }, (_, index) => ({
+        conversationId: `busy-${index % 50}`,
+        messageId: `reply-${index}`,
+        createdAt,
+      }));
+      await fixtures.conversations.insertMany(
+        Array.from({ length: 50 }, (_, index) => ({
+          conversationId: `busy-${index}`,
+          user: user.toString(),
+          initial_agent_id: 'agent-a',
+          createdAt,
+        })),
+      );
+      await fixtures.messages.insertMany(
+        replies.map((reply, index) => ({
+          ...reply,
+          user: user.toString(),
+          isCreatedByUser: false,
+          error: index % 3 === 1,
+          feedback: { rating: 'thumbsUp' },
+        })),
+      );
+      if (charged) {
+        await mongoose.models.Transaction.collection.insertMany(
+          replies.flatMap((reply, index) => {
+            const charge = charges[index % 3];
+            if (!charge) return [];
+            return [
+              { ...reply, ...charge, user, tokenType: 'completion', tokenValue: -1, rawAmount: -1 },
+            ];
+          }),
+        );
+      }
+      const reads = jest.spyOn(mongoose.models.Transaction, 'aggregate');
+      const listed = jest.spyOn(mongoose.models.Message, 'aggregate');
+      const { models } = await createScopedInsightsMethods().getInsights({ details: false });
+      const fetches = listed.mock.results.map(({ value }) => value.options.batchSize);
+      listed.mockRestore();
+      expect(fetches.filter((size) => size != null)).toEqual([1000]);
+      const batches = reads.mock.calls.flatMap(([pipeline]) => {
+        const stage = pipeline?.[0] as { $match?: { messageId?: { $in: string[] } } };
+        return stage.$match?.messageId?.$in.length ?? [];
+      });
+      reads.mockRestore();
+      expect(batches).toEqual(sizes);
+      const outcomes = models.map(({ model, replies: counted }) => [
+        model,
+        counted?.responses,
+        counted?.completedResponses,
+        counted?.failedResponses,
+        counted?.thumbsUp,
+      ]);
+      expect(outcomes.sort(([a], [b]) => String(a).localeCompare(String(b)))).toEqual(expected);
+    },
+  );
+
   it('isolates spend by conversation owner, tenant and eligibility before combining agents', async () => {
     const now = new Date();
     const first = new mongoose.Types.ObjectId();

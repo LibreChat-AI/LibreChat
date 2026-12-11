@@ -139,6 +139,7 @@ const defaultLimit = 8;
 /** How many conversations without message ids one message query checks at a time. */
 const recoveryBatch = 1000;
 const maxLimit = 50;
+const replyBatch = 1000;
 const replyUsageWindowMs = dayMs;
 const replyUsageContexts = ['message', 'abort', 'incomplete', 'reasoning', null];
 
@@ -392,6 +393,8 @@ const emptyReplies = (): TInsightsReplies => ({
 });
 
 const modelName = (model: unknown): string => (typeof model === 'string' ? model : '');
+const replyKey = ({ conversationId, user, messageId }: ReplyIdentity): string =>
+  JSON.stringify([conversationId, user, messageId]);
 
 const unorderedSettings = ['capabilities', 'skills', 'tools'];
 const presentationSettings = ['avatar', 'category', 'support_contact'];
@@ -685,6 +688,102 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
     const transactions = (match: Record<string, unknown>) =>
       scopedRecords({ ...tenant, ...match }, scope, agentIds);
 
+    const spendQuery = Transaction.aggregate<SpendRow>([
+      ...transactions({ tokenType: { $in: ['prompt', 'completion'] }, createdAt: both }),
+      {
+        $group: {
+          _id: { model: '$model', current: isCurrent, date: bucketKey },
+          promptTokens: {
+            $sum: {
+              $cond: [
+                { $eq: ['$tokenType', 'prompt'] },
+                { $abs: { $ifNull: ['$rawAmount', 0] } },
+                0,
+              ],
+            },
+          },
+          completionTokens: {
+            $sum: {
+              $cond: [
+                { $eq: ['$tokenType', 'completion'] },
+                { $abs: { $ifNull: ['$rawAmount', 0] } },
+                0,
+              ],
+            },
+          },
+          cost: { $sum: { $abs: { $ifNull: ['$tokenValue', 0] } } },
+          calls: sumWhen({ $eq: ['$tokenType', 'completion'] }),
+        },
+      },
+    ]).exec();
+    const findReplyModels = async (replies: Reply[]) => {
+      const rows = await Transaction.aggregate<ReplyModel>([
+        ...transactions({
+          tokenType: 'completion',
+          context: { $in: replyUsageContexts },
+          conversationId: { $in: [...new Set(replies.map((reply) => reply.conversationId))] },
+          messageId: { $in: replies.map((reply) => reply.messageId) },
+        }),
+        { $sort: { createdAt: 1, _id: 1 } },
+        {
+          $group: {
+            _id: {
+              conversationId: '$conversationId',
+              user: { $convert: { input: '$user', to: 'string', onError: null, onNull: null } },
+              messageId: '$messageId',
+            },
+            model: { $last: '$model' },
+          },
+        },
+      ]);
+      return new Map(rows.map((row) => [replyKey(row._id), row.model]));
+    };
+    const countReplies = async () => {
+      const counts = new Map<string, TInsightsReplies>();
+      const count = async (replies: Reply[]) => {
+        if (replies.length === 0) return;
+        const spent = (await spendQuery).some(({ _id }) => _id.current);
+        const models = spent ? await findReplyModels(replies) : null;
+        for (const reply of replies) {
+          const model = modelName(models ? models.get(replyKey(reply)) : reply.model);
+          const row = counts.get(model) ?? emptyReplies();
+          counts.set(model, row);
+          row.responses += 1;
+          if (reply.outcome === 'completed') row.completedResponses += 1;
+          if (reply.outcome === 'failed') row.failedResponses += 1;
+          if (reply.outcome === 'interrupted') row.interruptedResponses += 1;
+          if (reply.rating === 'thumbsUp') row.thumbsUp += 1;
+          if (reply.rating === 'thumbsDown') row.thumbsDown += 1;
+        }
+      };
+      const cursor = Message.aggregate<Reply>([
+        ...messages({ createdAt: current, isCreatedByUser: false }),
+        {
+          $project: {
+            _id: 0,
+            conversationId: 1,
+            user: 1,
+            messageId: 1,
+            model: 1,
+            outcome: responseOutcome,
+            rating: responseRating,
+          },
+        },
+        { $match: { outcome: { $ne: null } } },
+      ])
+        .option({ batchSize: replyBatch })
+        .cursor();
+      let batch: Reply[] = [];
+      for await (const reply of cursor) {
+        batch.push(reply);
+        if (batch.length < replyBatch) continue;
+        await count(batch);
+        batch = [];
+      }
+      await count(batch);
+      return counts;
+    };
+
     /** Each question is its own pipeline rather than one `$facet`, which DocumentDB lacks;
      *  they run together, so the wait is the slowest of them. */
     const [
@@ -698,8 +797,7 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
       spendRows,
       newUsers,
       churnedRows,
-      replyRows,
-      replyModelRows,
+      repliesByModel,
       commentRows,
       agentVersions,
     ] = await Promise.all([
@@ -794,34 +892,7 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
           },
         },
       ]),
-      Transaction.aggregate<SpendRow>([
-        ...transactions({ tokenType: { $in: ['prompt', 'completion'] }, createdAt: both }),
-        {
-          $group: {
-            _id: { model: '$model', current: isCurrent, date: bucketKey },
-            promptTokens: {
-              $sum: {
-                $cond: [
-                  { $eq: ['$tokenType', 'prompt'] },
-                  { $abs: { $ifNull: ['$rawAmount', 0] } },
-                  0,
-                ],
-              },
-            },
-            completionTokens: {
-              $sum: {
-                $cond: [
-                  { $eq: ['$tokenType', 'completion'] },
-                  { $abs: { $ifNull: ['$rawAmount', 0] } },
-                  0,
-                ],
-              },
-            },
-            cost: { $sum: { $abs: { $ifNull: ['$tokenValue', 0] } } },
-            calls: sumWhen({ $eq: ['$tokenType', 'completion'] }),
-          },
-        },
-      ]),
+      spendQuery,
       scope === 'all'
         ? Promise.all([
             User.countDocuments({ ...tenant, createdAt: current }),
@@ -840,47 +911,7 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
             { $limit: limit },
           ])
         : Promise.resolve([] as ChurnedUserActivity[]),
-      scope === 'agents'
-        ? Message.aggregate<Reply>([
-            ...messages({ createdAt: current, isCreatedByUser: false }),
-            {
-              $project: {
-                _id: 0,
-                conversationId: 1,
-                user: 1,
-                messageId: 1,
-                model: 1,
-                outcome: responseOutcome,
-                rating: responseRating,
-              },
-            },
-            { $match: { outcome: { $ne: null } } },
-          ])
-        : Promise.resolve([] as Reply[]),
-      scope === 'agents'
-        ? Transaction.aggregate<ReplyModel>([
-            ...transactions({
-              tokenType: 'completion',
-              context: { $in: replyUsageContexts },
-              messageId: { $exists: true, $nin: [null, ''] },
-              createdAt: {
-                $gte: new Date(from.getTime() - replyUsageWindowMs),
-                $lte: new Date(to.getTime() + replyUsageWindowMs),
-              },
-            }),
-            { $sort: { createdAt: 1, _id: 1 } },
-            {
-              $group: {
-                _id: {
-                  conversationId: '$conversationId',
-                  user: { $convert: { input: '$user', to: 'string', onError: null, onNull: null } },
-                  messageId: '$messageId',
-                },
-                model: { $last: '$model' },
-              },
-            },
-          ])
-        : Promise.resolve([] as ReplyModel[]),
+      scope === 'agents' ? countReplies() : Promise.resolve(new Map<string, TInsightsReplies>()),
       Message.aggregate<CommentRow>([
         ...messages({
           createdAt: current,
@@ -1113,21 +1144,8 @@ export function createInsightsMethods(mongoose: typeof import('mongoose')): Insi
         });
       }
     }
-    const replyKey = ({ conversationId, user, messageId }: ReplyIdentity) =>
-      JSON.stringify([conversationId, user, messageId]);
-    const replyModels = new Map(replyModelRows.map((row) => [replyKey(row._id), row.model]));
-    for (const reply of replyRows) {
-      const target = modelRow(
-        modelName(spent.length > 0 ? replyModels.get(replyKey(reply)) : reply.model),
-      );
-      const replies = target.replies ?? emptyReplies();
-      target.replies = replies;
-      replies.responses += 1;
-      if (reply.outcome === 'completed') replies.completedResponses += 1;
-      if (reply.outcome === 'failed') replies.failedResponses += 1;
-      if (reply.outcome === 'interrupted') replies.interruptedResponses += 1;
-      if (reply.rating === 'thumbsUp') replies.thumbsUp += 1;
-      if (reply.rating === 'thumbsDown') replies.thumbsDown += 1;
+    for (const [model, replies] of repliesByModel) {
+      modelRow(model).replies = replies;
     }
     const modelRows = [...listed.values()]
       .sort(

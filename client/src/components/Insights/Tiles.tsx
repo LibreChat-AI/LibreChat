@@ -97,7 +97,8 @@ function Delta({
 /** The headline numbers, each against the same length of time just before. */
 export default function Tiles({ data, locale }: { data: TInsightsResponse; locale: string }) {
   const localize = useLocalize();
-  const tiles = [users, conversations, messages, data.summary.totalCost != null ? spend : tokens];
+  const recordedCost = data.summary.totalCost ?? data.previous.totalCost;
+  const tiles = [users, conversations, messages, recordedCost != null ? spend : tokens];
   return (
     <div className="grid grid-cols-2 gap-3 @5xl/insights:grid-cols-4">
       {tiles.map((tile) => {

@@ -182,6 +182,13 @@ describe('within a turn', () => {
     await conversations.stampForcedRetention(ephemeral, { conversationId });
   };
   const save = () => conversations.saveConvo(ephemeral, { conversationId, endpoint: 'agents' });
+  const createChat = async () => {
+    await conversations.saveConvo(
+      { userId },
+      { conversationId, endpoint: 'agents', agent_id: 'agent-a' },
+      { initialAgentId: 'agent-a' },
+    );
+  };
   const storedHints = (model: 'Message' | 'Transaction') =>
     mongoose.models[model].collection.distinct('insightsAgentId');
   const failConversion = (before: () => Promise<void> = async () => {}) => {
@@ -605,13 +612,7 @@ describe('within a turn', () => {
     ],
   ])('counts a %s that is saved right after its new chat', async (_kind, charge, before) => {
     await mongoose.models.Conversation.deleteMany({});
-    const late = before(() =>
-      conversations.saveConvo(
-        { userId },
-        { conversationId, endpoint: 'agents', agent_id: 'agent-a' },
-        { initialAgentId: 'agent-a' },
-      ),
-    );
+    const late = before(createChat);
     await runTurn(async () => {
       await charge();
     });
@@ -619,6 +620,46 @@ describe('within a turn', () => {
     expect(await mongoose.models.Transaction.collection.distinct('insightsAgentId')).toEqual([
       'agent-a',
     ]);
+  });
+
+  it.each([
+    ['new', []],
+    ['stored', ['early']],
+  ])('counts a %s message that is saved right after its new chat', async (_kind, stored) => {
+    const { Conversation, Message } = mongoose.models;
+    await Conversation.deleteMany({});
+    await runTurn(async () => {
+      for (const messageId of stored) await reply(messageId);
+    });
+    const findOneAndUpdate = Message.findOneAndUpdate.bind(Message);
+    const late = jest.spyOn(Message, 'findOneAndUpdate').mockImplementationOnce((async (
+      ...args: Parameters<typeof findOneAndUpdate>
+    ) => {
+      await runTurn(createChat);
+      return findOneAndUpdate(...args);
+    }) as never);
+    await runTurn(async () => {
+      await reply('early');
+    });
+    late.mockRestore();
+    expect(await storedHints('Message')).toEqual(['agent-a']);
+  });
+
+  it('counts messages saved together right after their new chat', async () => {
+    const { Conversation, Message } = mongoose.models;
+    await Conversation.deleteMany({});
+    const bulkWrite = Message.bulkWrite.bind(Message);
+    const late = jest.spyOn(Message, 'bulkWrite').mockImplementationOnce((async (
+      ...args: Parameters<typeof bulkWrite>
+    ) => {
+      await runTurn(createChat);
+      return bulkWrite(...args);
+    }) as never);
+    await runTurn(async () => {
+      await messages.bulkSaveMessages([{ messageId: 'early', conversationId, user: userId }]);
+    });
+    late.mockRestore();
+    expect(await storedHints('Message')).toEqual(['agent-a']);
   });
 
   it('records one exclusion per converted chat and nothing more in its later turns', async () => {
@@ -852,7 +893,7 @@ describe('within a turn', () => {
       lean: async () => {
         const rows = await find(...args).lean();
         lookups += 1;
-        if (lookups === 2) {
+        if (lookups === 1) {
           await Conversation.collection.updateOne(
             { conversationId, user: userId },
             { $set: { isTemporary: true } },
@@ -863,7 +904,7 @@ describe('within a turn', () => {
     })) as never);
     expect(await report()).toEqual({ conversations: 0, messages: 0, counted: false });
     lookup.mockRestore();
-    expect(lookups).toBeGreaterThan(2);
+    expect(lookups).toBeGreaterThan(1);
     expect(await storedHints('Message')).toEqual(['']);
     expect(await storedHints('Transaction')).toEqual(['']);
   });
@@ -1090,18 +1131,43 @@ describe('within a turn', () => {
     expect(await storedHints('Transaction')).toEqual(['agent-a']);
   });
 
-  it('only reads the exclusions of chats in the report, by index', async () => {
+  const excludeOthers = async (length: number) => {
     await exclusions().collection.insertMany(
-      Array.from({ length: 300 }, (_, index) => ({
+      Array.from({ length }, (_, index) => ({
         conversationId: `other-${index}`,
         user: userId,
         createdAt: new Date(),
       })),
     );
+  };
+
+  it('checks only the excluded chats while they are few, without reading the whole report', async () => {
+    const { Message, Transaction } = mongoose.models;
+    await runTurn(async () => {
+      await reply('reply');
+      await bill('reply');
+      await convert();
+    });
+    await excludeOthers(999);
+    for (const model of [Message, Transaction]) {
+      await model.collection.updateMany({}, { $set: { insightsAgentId: 'agent-a' } });
+    }
+    const scans = [jest.spyOn(Message, 'aggregate'), jest.spyOn(Transaction, 'aggregate')];
+    expect(await totals()).toEqual({ messages: 0, spend: null });
+    expect(JSON.stringify(scans.map((scan) => scan.mock.calls))).not.toContain(
+      '{"$group":{"_id":"$conversationId"}}',
+    );
+    scans.forEach((scan) => scan.mockRestore());
+    expect(await storedHints('Message')).toEqual(['']);
+    expect(await storedHints('Transaction')).toEqual(['']);
+  });
+
+  it('only reads the exclusions of chats in the report once they are many, by index', async () => {
+    await excludeOthers(1001);
     await reply('reply');
     const reads = jest.spyOn(exclusions(), 'find');
     expect((await totals()).messages).toBe(1);
-    const filter = reads.mock.results[0].value.getFilter();
+    const filter = reads.mock.results[1].value.getFilter();
     reads.mockRestore();
     expect(await exclusions().countDocuments(filter)).toBe(0);
     const plan = await exclusions().find(filter).explain();
@@ -1114,7 +1180,7 @@ describe('within a turn', () => {
     const reads = jest.spyOn(exclusions(), 'find');
     expect((await totals()).messages).toBe(1);
     expect(JSON.stringify(aggregate.mock.calls)).not.toContain('$nor');
-    expect(reads).not.toHaveBeenCalled();
+    expect(reads).toHaveBeenCalledTimes(1);
     [aggregate, reads].forEach((spy) => spy.mockRestore());
   });
 
@@ -1123,6 +1189,7 @@ describe('within a turn', () => {
       await reply('reply');
       await convert();
     });
+    await excludeOthers(1000);
     const createdAt = new Date();
     await mongoose.models.Message.collection.insertMany(
       Array.from({ length: 2500 }, (_, index) => ({
@@ -1136,9 +1203,9 @@ describe('within a turn', () => {
     );
     const reads = jest.spyOn(exclusions(), 'find');
     expect((await totals()).messages).toBe(2500);
-    const sizes = reads.mock.results.map(
-      ({ value }) => value.getFilter().conversationId.$in.length as number,
-    );
+    const sizes = reads.mock.results
+      .slice(1)
+      .map(({ value }) => value.getFilter().conversationId.$in.length as number);
     reads.mockRestore();
     expect(sizes.length).toBeGreaterThanOrEqual(3);
     expect(Math.max(...sizes)).toBeLessThanOrEqual(1000);
@@ -1156,7 +1223,7 @@ describe('within a turn', () => {
       await bill('reply');
     });
     writes.forEach((write) => expect(write).not.toHaveBeenCalled());
-    expect(reads).toHaveBeenCalledTimes(1);
+    expect(reads).toHaveBeenCalledTimes(2);
     [...writes, reads].forEach((spy) => spy.mockRestore());
     expect(await storedHints('Message')).toEqual(['']);
     expect(await storedHints('Transaction')).toEqual(['']);

@@ -24,15 +24,15 @@ import type { FixedScheduleWrites } from './fixedSchedule';
 import type { GenerationTarget } from './generationFence';
 import type { FileReferences } from './fileReferences';
 import {
-  insightsIdentityKey,
-  clearTemporaryRecords,
-  lookupInsightsAttributions,
-} from './insightsAttribution';
-import {
   getGenerationWrites,
   clearGenerationFences,
   createGenerationFenceStorage,
 } from './generationFence';
+import {
+  settleRecords,
+  insightsIdentityKey,
+  lookupInsightsAttributions,
+} from './insightsAttribution';
 import { createChatExpirationDate, createTempChatExpirationDate } from '~/utils/tempChatRetention';
 import { activeExpirationFilter, createFallbackRetentionDate } from '~/utils/retention';
 import { FixedScheduleConflict, noFixedScheduleHold } from './fixedSchedule';
@@ -1361,7 +1361,7 @@ export function createMessageMethods(
         );
         if (fast.value) {
           options.onWrite?.(fast.lastErrorObject?.updatedExisting === false, fast.value._id);
-          await clearTemporaryRecords(mongoose, written, deps.saveSession);
+          await settleRecords(mongoose, written, deps.saveSession);
           return fast.value;
         }
       } catch (error) {
@@ -1382,7 +1382,7 @@ export function createMessageMethods(
           prepareAppUpdate(sanitized, current, options.unsetContextMeta, options.retentionOnInsert),
       },
     );
-    if (merged) await clearTemporaryRecords(mongoose, written, deps.saveSession);
+    if (merged) await settleRecords(mongoose, written, deps.saveSession);
     return merged;
   }
 
@@ -1710,7 +1710,7 @@ export function createMessageMethods(
         );
         if (!existingOrInserted.value) return null;
         if (existingOrInserted.lastErrorObject?.updatedExisting === false) {
-          await clearTemporaryRecords(
+          await settleRecords(
             mongoose,
             [{ ...attributionIdentity, insightsAgentId }],
             deps.saveSession,
@@ -2074,7 +2074,7 @@ export function createMessageMethods(
           result = failure.result;
           for (const { index } of failure.writeErrors) guarded.push(ordinary[index]);
         } finally {
-          await clearTemporaryRecords(
+          await settleRecords(
             mongoose,
             attributionIdentities.map((identity) => ({
               ...identity,

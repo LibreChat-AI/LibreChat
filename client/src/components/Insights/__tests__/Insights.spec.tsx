@@ -285,6 +285,22 @@ describe('Insights side panel', () => {
     expect(screen.queryByText('com_insights_empty_period_detail')).not.toBeInTheDocument();
   });
 
+  it.each([
+    ['this period', { summary: { ...quiet, totalCost: 2 }, previous: quiet }],
+    ['the previous period', { summary: quiet, previous: { ...quiet, totalCost: 2 } }],
+  ])('shows spend that is the only activity, in %s', (_period, totals) => {
+    mockInsightsQuery.mockImplementation(() => ({
+      ...loaded,
+      data: { ...insights, ...totals, churnedUsers: [] },
+    }));
+    renderPanel();
+
+    expect(screen.queryByText('com_insights_empty_period_detail')).not.toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'com_insights_cost' })).toHaveTextContent(
+      /com_insights_vs_previous_period/,
+    );
+  });
+
   it('counts the models past the ranking limit as Other rather than leaving them out', () => {
     mockInsightsQuery.mockImplementation(() => ({
       ...loaded,

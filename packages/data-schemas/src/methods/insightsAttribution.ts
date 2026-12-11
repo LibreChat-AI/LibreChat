@@ -362,7 +362,7 @@ function chatsOf(records: readonly WrittenRecord[]): Map<string, ExcludedChat> {
   return chats;
 }
 
-export async function clearTemporaryRecords(
+async function clearTemporaryRecords(
   mongoose: typeof import('mongoose'),
   records: readonly WrittenRecord[],
   session?: ClientSession,
@@ -394,13 +394,17 @@ export async function clearTemporaryRecords(
   });
 }
 
-export async function settleCharges(
+const isAttributed = ({ insightsAgentId }: WrittenRecord): boolean =>
+  typeof insightsAgentId === 'string';
+
+export async function settleRecords(
   mongoose: typeof import('mongoose'),
-  charges: readonly WrittenRecord[],
+  records: readonly WrittenRecord[],
+  session?: ClientSession,
 ): Promise<void> {
-  const settled = charges.filter(({ insightsAgentId }) => typeof insightsAgentId === 'string');
-  const early = chatsOf(charges.filter((charge) => !settled.includes(charge)));
-  if (early.size > 0) {
+  const settled = records.filter(isAttributed);
+  const early = chatsOf(records.filter((record) => !isAttributed(record)));
+  if (early.size > 0 && !session?.inTransaction()) {
     const { hints } = await lookupInsightsAttributions(mongoose, [...early.values()]);
     for (const [key, chat] of early) {
       const insightsAgentId = hints.get(key);
@@ -409,12 +413,12 @@ export async function settleCharges(
         await storeAttribution(mongoose, chat, insightsAgentId, { created: true });
         settled.push({ ...chat, insightsAgentId });
       } catch (error) {
-        logger.error('[settleCharges] Failed to attribute a charge', error);
+        logger.error('[settleRecords] Failed to attribute a record', error);
         await markForRepair(mongoose, [chat]);
       }
     }
   }
-  await clearTemporaryRecords(mongoose, settled);
+  await clearTemporaryRecords(mongoose, settled, session);
 }
 
 const exclusionBatchSize = 1000;
@@ -425,16 +429,13 @@ export async function clearExcludedRecords(
   reported: Partial<Record<'Message' | 'Transaction', QueryFilter<IMessage>>>,
 ): Promise<ExcludedPair[]> {
   const Exclusion = createInsightsExclusionModel(mongoose);
-  if (!(await Exclusion.exists(tenant))) return [];
+  const fields = { _id: 0, conversationId: 1, user: 1 };
+  const marked = await Exclusion.find(tenant, fields)
+    .limit(exclusionBatchSize + 1)
+    .lean<ExcludedPair[]>();
   const pending = new Map<string, ExcludedPair>();
-  const clear = async (conversationIds: string[]) => {
-    if (conversationIds.length === 0) return;
-    const exclusions = await Exclusion.find(
-      { ...tenant, conversationId: { $in: conversationIds } },
-      { _id: 0, conversationId: 1, user: 1 },
-    ).lean();
-    if (exclusions.length === 0) return;
-    const pairs = exclusions.map(({ conversationId, user }) => ({ conversationId, user }));
+  const clear = async (pairs: ExcludedPair[]) => {
+    if (pairs.length === 0) return;
     const live = await (mongoose.models.Conversation as Model<IConversation>)
       .find({ ...tenant, $or: pairs }, { _id: 0, conversationId: 1, user: 1, isTemporary: 1 })
       .lean<Array<Pick<IConversation, 'conversationId' | 'user' | 'isTemporary'>>>();
@@ -471,6 +472,15 @@ export async function clearExcludedRecords(
       { timestamps: false },
     );
   };
+  if (marked.length <= exclusionBatchSize) {
+    await clear(marked);
+    return [...pending.values()];
+  }
+  const check = async (conversationIds: string[]) => {
+    if (conversationIds.length === 0) return;
+    const inReport = { ...tenant, conversationId: { $in: conversationIds } };
+    await clear(await Exclusion.find(inReport, fields).lean<ExcludedPair[]>());
+  };
   for (const [name, match] of Object.entries(reported)) {
     let batch: string[] = [];
     const conversations = mongoose.models[name]
@@ -479,10 +489,10 @@ export async function clearExcludedRecords(
     for await (const { _id } of conversations) {
       if (typeof _id === 'string') batch.push(_id);
       if (batch.length < exclusionBatchSize) continue;
-      await clear(batch);
+      await check(batch);
       batch = [];
     }
-    await clear(batch);
+    await check(batch);
   }
   return [...pending.values()];
 }

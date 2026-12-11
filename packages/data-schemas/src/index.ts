@@ -301,6 +301,7 @@ export {
   warnOnMissingSearchTokens,
   backfillInsightsAttribution,
   createInsightsIndexes,
+  warnOnUnbackfilledInsights,
   backfillAgentFavoriteCounts,
   migrateAgentMCPGrants,
   warnOnUnbackfilledAgentFavoriteCounts,

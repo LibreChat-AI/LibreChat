@@ -1,6 +1,10 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { backfillInsightsAttribution, createInsightsIndexes } from './insightsAgentIds';
+import {
+  backfillInsightsAttribution,
+  createInsightsIndexes,
+  warnOnUnbackfilledInsights,
+} from './insightsAgentIds';
 import { createInsightsExclusionModel } from '~/models/insightsExclusion';
 import { createTransactionModel } from '~/models/transaction';
 import { createInsightsMethods } from '~/methods/insights';
@@ -8,6 +12,7 @@ import { createConversationModel } from '~/models/convo';
 import { createMessageModel } from '~/models/message';
 import { createAgentModel } from '~/models/agent';
 import { createUserModel } from '~/models/user';
+import logger from '~/config/winston';
 
 const conversationId = '11111111-1111-4111-8111-111111111111';
 const owner = new mongoose.Types.ObjectId();
@@ -179,6 +184,7 @@ it('backfills in resumable batches, fixes legacy roots and is idempotent', async
 
 it.each([
   ['without an agent', {}],
+  ['with an empty agent', { insightsAgentId: null }],
   ['with an outdated agent', { insightsAgentId: 'stale-agent' }],
 ])(
   'leaves a charge %s cleared when its chat becomes temporary during the backfill',
@@ -224,6 +230,32 @@ it.each([
   },
 );
 
+it('fills in an agent stored as null', async () => {
+  const { Conversation, Message } = mongoose.models;
+  await Conversation.collection.insertOne({
+    conversationId,
+    user: owner.toString(),
+    initial_agent_id: 'agent-a',
+    createdAt: new Date(),
+  });
+  await Message.collection.insertOne({
+    conversationId,
+    user: owner.toString(),
+    messageId: 'reply',
+    createdAt: new Date(),
+    insightsAgentId: null,
+  });
+  const { updated } = await backfillInsightsAttribution(mongoose, {
+    collection: 'messages',
+    batchSize: 10,
+    apply: true,
+  });
+  expect(updated).toBe(1);
+  expect((await Message.collection.findOne({ messageId: 'reply' }))?.insightsAgentId).toBe(
+    'agent-a',
+  );
+});
+
 it('keeps the spend of a deleted conversation when the backfill runs again', async () => {
   await mongoose.models.Transaction.collection.insertOne({
     user: owner,
@@ -244,4 +276,142 @@ it('keeps the spend of a deleted conversation when the backfill runs again', asy
     details: false,
   });
   expect(summary.totalCost).toBeGreaterThan(0);
+});
+
+describe('warnOnUnbackfilledInsights', () => {
+  const warning = expect.stringContaining('npm run migrate:insights');
+  const chat = (fields: object) =>
+    mongoose.models.Conversation.collection.insertOne({
+      conversationId,
+      user: owner.toString(),
+      createdAt: new Date(),
+      ...fields,
+    });
+  const message = (fields: object = {}) =>
+    mongoose.models.Message.collection.insertOne({
+      conversationId,
+      user: owner.toString(),
+      messageId: 'a',
+      createdAt: new Date(),
+      ...fields,
+    });
+  const charge = (fields: object = {}) =>
+    mongoose.models.Transaction.collection.insertOne({
+      conversationId,
+      user: owner,
+      tokenType: 'prompt',
+      tokenValue: -1,
+      createdAt: new Date(),
+      ...fields,
+    });
+  let warn: jest.SpyInstance;
+  let error: jest.SpyInstance;
+
+  beforeEach(async () => {
+    await createInsightsIndexes(mongoose);
+    warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+    error = jest.spyOn(logger, 'error').mockImplementation(() => logger);
+  });
+  afterEach(() => {
+    warn.mockRestore();
+    error.mockRestore();
+  });
+
+  it.each([
+    ['a message of an agent chat', message, { initial_agent_id: 'agent-a' }],
+    ['a charge of an agent chat', charge, { initial_agent_id: 'agent-a' }],
+    ['a message of a legacy agent chat', message, { agent_id: 'agent-a' }],
+    ['a message in a tenant', message, { initial_agent_id: 'agent-a', tenantId: 'tenant-a' }],
+  ])('warns until the migration gives %s its agent', async (_kind, record, fields) => {
+    const { tenantId } = fields as { tenantId?: string };
+    await chat(fields);
+    await record(tenantId ? { tenantId } : {});
+
+    await warnOnUnbackfilledInsights(mongoose);
+    expect(warn).toHaveBeenCalledWith(warning);
+
+    warn.mockClear();
+    for (const collection of ['conversations', 'messages', 'transactions'] as const) {
+      await backfillInsightsAttribution(mongoose, { collection, batchSize: 10, apply: true });
+    }
+    await warnOnUnbackfilledInsights(mongoose);
+    expect(warn).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a chat without an agent', { initial_agent_id: null }],
+    ['a legacy chat without an agent', {}],
+    ['a temporary chat', { initial_agent_id: 'agent-a', isTemporary: true }],
+  ])('stays quiet about %s', async (_kind, fields) => {
+    await chat(fields);
+    await message();
+    await charge();
+
+    await warnOnUnbackfilledInsights(mongoose);
+
+    expect(warn).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it('stays quiet about messages whose chat was deleted', async () => {
+    await message();
+
+    await warnOnUnbackfilledInsights(mongoose);
+
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('warns about an agent chat older than many messages of deleted chats', async () => {
+    const now = Date.now();
+    await chat({ initial_agent_id: 'agent-a' });
+    await message({ createdAt: new Date(now - 60_000) });
+    await mongoose.models.Message.collection.insertMany(
+      Array.from({ length: 2500 }, (_, index) => ({
+        conversationId: `deleted-${index}`,
+        user: owner.toString(),
+        messageId: `deleted-${index}`,
+        createdAt: new Date(now),
+      })),
+    );
+
+    await warnOnUnbackfilledInsights(mongoose);
+
+    expect(warn).toHaveBeenCalledWith(warning);
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it('warns about a missing index only once there is something to report', async () => {
+    const { collection } = mongoose.models.Message;
+    await collection.dropIndex('insights_root_period');
+
+    await warnOnUnbackfilledInsights(mongoose);
+    expect(warn).not.toHaveBeenCalled();
+
+    await message({ insightsAgentId: 'agent-a' });
+    await warnOnUnbackfilledInsights(mongoose);
+    expect(warn).toHaveBeenCalledWith(warning);
+  });
+
+  it('stays quiet when nothing has been saved yet', async () => {
+    const { Message, Transaction } = mongoose.models;
+    await Promise.all([Message.collection.drop(), Transaction.collection.drop()]);
+
+    await warnOnUnbackfilledInsights(mongoose);
+
+    expect(warn).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it('logs a failed check and never throws', async () => {
+    const failure = new Error('unavailable');
+    const broken = jest.spyOn(mongoose.connection.db!, 'collection').mockImplementationOnce(() => {
+      throw failure;
+    });
+
+    await warnOnUnbackfilledInsights(mongoose);
+
+    expect(error).toHaveBeenCalledWith(expect.any(String), failure);
+    broken.mockRestore();
+  });
 });

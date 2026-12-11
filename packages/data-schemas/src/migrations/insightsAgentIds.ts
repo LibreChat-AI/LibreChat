@@ -5,8 +5,15 @@ import { resolveInsightsAttributions, insightsIdentityKey } from '~/methods/insi
 import { createInsightsExclusionModel } from '~/models/insightsExclusion';
 import { runAsSystem } from '~/config/tenantContext';
 import { buildIndexWithRetry } from '~/utils/retry';
+import logger from '~/config/winston';
 
-type IndexedRecord = InsightsRecordIdentity & { _id: Types.ObjectId; insightsAgentId?: string };
+const STARTUP_PROBE_MAX_TIME_MS = 5_000;
+const STARTUP_PROBE_BATCH_SIZE = 1_000;
+
+type IndexedRecord = InsightsRecordIdentity & {
+  _id: Types.ObjectId;
+  insightsAgentId?: string | null;
+};
 type BatchResult = { processed: number; updated: number; nextAfter?: string };
 
 type InsightsBackfillOptions = {
@@ -74,7 +81,7 @@ export async function backfillInsightsAttribution(
           conversationId: record.conversationId ?? { $exists: false },
           user: record.user ?? { $exists: false },
           tenantId: record.tenantId ?? { $exists: false },
-          insightsAgentId: record.insightsAgentId ?? { $exists: false },
+          insightsAgentId: record.insightsAgentId ?? null,
         },
         update: { $set: { insightsAgentId: hint } },
       },
@@ -134,4 +141,65 @@ async function finishBatch<T extends Document>(
       nextAfter: documents[documents.length - 1]?._id.toString(),
     }),
   };
+}
+
+async function needsBackfill(
+  mongoose: typeof import('mongoose'),
+  name: 'messages' | 'transactions',
+): Promise<boolean> {
+  const collection = mongoose.connection.db!.collection(name);
+  const indexes = await collection.indexes().catch((error: { codeName?: string }) => {
+    if (error?.codeName === 'NamespaceNotFound') return null;
+    throw error;
+  });
+  if (indexes == null) return false;
+  if (!indexes.some((index) => index.name === 'insights_root_period')) {
+    return (await collection.findOne({}, { projection: { _id: 1 } })) != null;
+  }
+  const bounded = { maxTimeMS: STARTUP_PROBE_MAX_TIME_MS };
+  const tenants: unknown[] = await collection.distinct('tenantId', {}, bounded);
+  const belongToAgent = async (records: InsightsRecordIdentity[]) => {
+    const attributions = await runAsSystem(async () =>
+      resolveInsightsAttributions(mongoose, records, { preview: true }),
+    );
+    return [...attributions.values()].some((agentId) => agentId !== '');
+  };
+  const deadline = Date.now() + STARTUP_PROBE_MAX_TIME_MS;
+  const unattributed = collection
+    .find<InsightsRecordIdentity>(
+      { tenantId: { $in: [null, ...tenants] }, insightsAgentId: null },
+      {
+        projection: { _id: 0, conversationId: 1, user: 1, tenantId: 1 },
+        batchSize: STARTUP_PROBE_BATCH_SIZE,
+        ...bounded,
+      },
+    )
+    .sort({ createdAt: -1 });
+  let batch: InsightsRecordIdentity[] = [];
+  for await (const record of unattributed) {
+    batch.push(record);
+    if (batch.length < STARTUP_PROBE_BATCH_SIZE) continue;
+    if (await belongToAgent(batch)) return true;
+    if (Date.now() >= deadline) return false;
+    batch = [];
+  }
+  return belongToAgent(batch);
+}
+
+export async function warnOnUnbackfilledInsights(
+  mongoose: typeof import('mongoose'),
+): Promise<void> {
+  try {
+    const pending = await Promise.all([
+      needsBackfill(mongoose, 'messages'),
+      needsBackfill(mongoose, 'transactions'),
+    ]);
+    if (pending.includes(true)) {
+      logger.warn(
+        '[InsightsMigration] Some messages or usage lack their stored agent or its index; agent reports leave them out until you run: npm run migrate:insights',
+      );
+    }
+  } catch (error) {
+    logger.error('[InsightsMigration] Failed to check the Insights migration:', error);
+  }
 }
