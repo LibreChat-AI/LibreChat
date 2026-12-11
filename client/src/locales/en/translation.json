@@ -4346,6 +4346,8 @@
   "com_insights_change_none": "No change from the previous period",
   "com_insights_change_up": "Up {{value}} from the previous period",
   "com_insights_choose_dates": "Choose dates",
+  "com_insights_choose_scope": "Choose what to show",
+  "com_insights_choose_scope_detail": "Pick all activity, all agents or one agent to load their statistics.",
   "com_insights_conversation": "Conversation",
   "com_insights_conversations_error": "These conversations could not be loaded.",
   "com_insights_cost": "Spend",

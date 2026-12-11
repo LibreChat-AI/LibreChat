@@ -4,7 +4,11 @@ import { RecoilRoot } from 'recoil';
 import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
-import type { TInsightsParams, TInsightsResponse } from 'librechat-data-provider';
+import type {
+  TInsightsParams,
+  TInsightsResponse,
+  TInsightsSelectionResponse,
+} from 'librechat-data-provider';
 import Conversations from '../Conversations';
 import Insights from '../Insights';
 
@@ -169,8 +173,9 @@ describe('Insights side panel', () => {
       '3',
     );
     expect(mockInsightsQuery).toHaveBeenLastCalledWith(
-      expect.objectContaining({ scope: 'all', range: '7d' }),
+      expect.not.objectContaining({ scope: expect.anything() }),
     );
+    expect(mockInsightsQuery).toHaveBeenLastCalledWith(expect.objectContaining({ range: '7d' }));
 
     await user.click(screen.getByRole('combobox', { name: 'com_insights_scope' }));
     await user.click(await screen.findByRole('option', { name: 'Sales Coach' }));
@@ -211,7 +216,61 @@ describe('Insights side panel', () => {
         expect.not.objectContaining({ agentIds: expect.anything() }),
       ),
     );
-    expect(mockInsightsQuery).toHaveBeenLastCalledWith(expect.objectContaining({ scope: 'all' }));
+    expect(mockInsightsQuery).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({ scope: expect.anything() }),
+    );
+  });
+
+  it('asks an administrator what to load, then loads the choice', async () => {
+    const user = userEvent.setup();
+    const selection: TInsightsSelectionResponse = {
+      selectionRequired: true,
+      agents: insights.agents,
+    };
+    mockInsightsQuery.mockImplementation((params) =>
+      params.scope == null ? { ...loaded, data: selection } : loaded,
+    );
+    renderPanel();
+
+    expect(screen.getByText('com_insights_choose_scope_detail')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('region', { name: 'com_insights_active_users' }),
+    ).not.toBeInTheDocument();
+    const picker = screen.getByRole('combobox', { name: 'com_insights_scope' });
+    expect(picker).toHaveTextContent('com_insights_choose_scope');
+
+    await user.click(picker);
+    await user.click(await screen.findByRole('option', { name: 'com_insights_scope_all' }));
+
+    await waitFor(() =>
+      expect(mockInsightsQuery).toHaveBeenLastCalledWith(expect.objectContaining({ scope: 'all' })),
+    );
+    expect(screen.getByRole('region', { name: 'com_insights_active_users' })).toBeInTheDocument();
+    expect(screen.queryByText('com_insights_choose_scope_detail')).not.toBeInTheDocument();
+  });
+
+  it('shows no choice of the last answer while the one just picked loads', async () => {
+    const user = userEvent.setup();
+    const selection: TInsightsSelectionResponse = {
+      selectionRequired: true,
+      agents: insights.agents,
+    };
+    mockInsightsQuery.mockImplementation((params) => ({
+      ...loaded,
+      data: selection,
+      isPreviousData: params.scope != null,
+    }));
+    renderPanel();
+
+    await user.click(screen.getByRole('combobox', { name: 'com_insights_scope' }));
+    await user.click(await screen.findByRole('option', { name: 'Sales Coach' }));
+
+    await waitFor(() =>
+      expect(screen.queryByText('com_insights_choose_scope_detail')).not.toBeInTheDocument(),
+    );
+    expect(screen.getByRole('combobox', { name: 'com_insights_scope' })).toHaveTextContent(
+      'Sales Coach',
+    );
   });
 
   it('keeps the comparison of a quiet period instead of calling it empty', () => {

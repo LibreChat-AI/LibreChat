@@ -71,10 +71,12 @@ export function ScopePicker({
   scopes,
   agents,
   dense = false,
+  unchosen = false,
 }: {
   scopes: InsightsScope[];
   agents: TInsightsAgent[];
   dense?: boolean;
+  unchosen?: boolean;
 }) {
   const localize = useLocalize();
   const [filters, setFilters] = useAtom(insightsFiltersAtom);
@@ -112,7 +114,8 @@ export function ScopePicker({
       })),
     ];
   }, [agents, localize, scopes]);
-  const selected = items.find((item) => item.value === choice) ?? items[0];
+  const current = items.find((item) => item.value === choice) ?? items[0];
+  const selected = unchosen ? null : current;
 
   return (
     <ControlCombobox
@@ -123,7 +126,7 @@ export function ScopePicker({
       setValue={(value) => setFilters((current) => ({ ...current, scope: value as ScopeChoice }))}
       ariaLabel={localize('com_insights_scope')}
       searchPlaceholder={localize('com_insights_search_agents')}
-      selectPlaceholder={localize('com_insights_scope')}
+      selectPlaceholder={localize(unchosen ? 'com_insights_choose_scope' : 'com_insights_scope')}
       isCollapsed={false}
       showCarat
       portal

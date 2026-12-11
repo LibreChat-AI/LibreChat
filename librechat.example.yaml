@@ -484,12 +484,16 @@ interface:
   # Show administrators the Insights dashboard (default: true). false leaves Insights to the
   # ENABLE_INSIGHTS environment variable, which opens it to everyone with agent access.
   # The object form also sets how many rows each ranking (models, agents, people) returns, whether
-  # user names, emails and message content are shown (showDetails), how many of the latest written
-  # feedback comments are listed (1-100), and how many agent version markers one chart draws (1-30):
+  # user names, emails and message content are shown (showDetails, default: false), whether
+  # everything loads as soon as an administrator or a holder of the global READ_INSIGHTS capability
+  # opens Insights (adminAutoSelectAllAgents, default: false, so they choose first), how many of
+  # the latest written feedback comments are listed (1-100), and how many agent version markers one
+  # chart draws (1-30):
   # insights:
   #   enabled: true
   #   limit: 8
-  #   showDetails: true
+  #   showDetails: false
+  #   adminAutoSelectAllAgents: false
   #   commentLimit: 20
   #   versionMarkerLimit: 5
   insights: true

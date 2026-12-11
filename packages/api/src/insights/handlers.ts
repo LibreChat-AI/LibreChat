@@ -5,7 +5,11 @@ import {
   INSIGHTS_AGENT_ID_MAX_LENGTH,
   resolveInsightsConfig,
 } from 'librechat-data-provider';
-import type { InsightsScope, TInsightsParams } from 'librechat-data-provider';
+import type {
+  InsightsScope,
+  TInsightsParams,
+  TInsightsSelectionResponse,
+} from 'librechat-data-provider';
 import type { InsightsMethods } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { InsightsAccess, InsightsAccessOptions } from './access';
@@ -111,11 +115,16 @@ async function readRequest(
   ) {
     return { status: 403 as const };
   }
-  const { limit, showDetails, commentLimit } = insightsConfig(req);
+  const { limit, showDetails, commentLimit, adminAutoSelectAllAgents } = insightsConfig(req);
   const agentIds = requestedAgentIds.length > 0 ? requestedAgentIds : [...authorizedAgentIds];
   const inspectable = new Set(access.detailAgentIds);
   return {
     status: 200 as const,
+    selectionRequired:
+      !adminAutoSelectAllAgents &&
+      access.scopes.includes('all') &&
+      requestedScope == null &&
+      requestedAgentIds.length === 0,
     options: {
       scope,
       agents: access.agents,
@@ -167,6 +176,14 @@ export function createInsightsHandler({
       const request = await readRequest(req, resolveAccess);
       if (request.status !== 200) {
         res.status(request.status).json(refusals[request.status]);
+        return;
+      }
+      if (request.selectionRequired) {
+        const selection: TInsightsSelectionResponse = {
+          selectionRequired: true,
+          agents: request.options.agents,
+        };
+        res.json(selection);
         return;
       }
       res.json(await getInsights(request.options));

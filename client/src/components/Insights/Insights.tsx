@@ -2,8 +2,8 @@ import { useEffect, useId, useMemo } from 'react';
 import { useSetAtom } from 'jotai';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
-import { BarChart3, LockKeyhole } from 'lucide-react';
 import { resolveInsightsConfig } from 'librechat-data-provider';
+import { BarChart3, ListFilter, LockKeyhole } from 'lucide-react';
 import { Alert, Button, EmptyState, RetryableError, Skeleton } from '@librechat/client';
 import type { TInsightsParams, TInsightsResponse } from 'librechat-data-provider';
 import { useGetStartupConfig, useInsightsAccessQuery, useInsightsQuery } from '~/data-provider';
@@ -145,7 +145,10 @@ export default function Insights() {
   const scopes = access.data?.scopes ?? [];
   const params = useInsightsParams(scopes);
   const insights = useInsightsQuery(params, { enabled: scopes.length > 0, retry: false });
-  const data = insights.data;
+  const response = insights.data;
+  const choosing = response != null && 'selectionRequired' in response;
+  const data = choosing ? null : response;
+  const unchosen = choosing && params.scope == null;
   const setFilters = useSetAtom(insightsFiltersAtom);
   const forbidden = insights.isError && responseStatus(insights.error) === 403;
   const pickedAgent = (params.agentIds?.length ?? 0) > 0;
@@ -182,7 +185,9 @@ export default function Insights() {
     }
   }, [forbidden, pickedAgent, setFilters]);
 
-  const scope = data ? <ScopePicker scopes={scopes} agents={data.agents} dense={narrow} /> : null;
+  const scope = response ? (
+    <ScopePicker scopes={scopes} agents={response.agents} dense={narrow} unchosen={unchosen} />
+  ) : null;
 
   /** A failed refresh keeps the last figures, and says so above whatever they show. */
   const refreshError =
@@ -220,6 +225,15 @@ export default function Insights() {
           icon={LockKeyhole}
           title={localize('com_insights_no_access')}
           description={localize('com_insights_no_access_detail')}
+        />
+      );
+    }
+    if (unchosen && !insights.isError) {
+      return (
+        <EmptyState
+          icon={ListFilter}
+          title={localize('com_insights_choose_scope')}
+          description={localize('com_insights_choose_scope_detail')}
         />
       );
     }
@@ -299,7 +313,9 @@ export default function Insights() {
         )}
       </PanelHeader>
       <PanelContent
-        isLoading={access.isLoading || (scopes.length > 0 && insights.isLoading)}
+        isLoading={
+          access.isLoading || (scopes.length > 0 && insights.isLoading) || (choosing && !unchosen)
+        }
         skeleton={<Loading panel={panel} />}
       >
         {renderContent()}

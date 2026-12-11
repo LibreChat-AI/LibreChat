@@ -63,6 +63,7 @@ import type {
   TInsightsParams,
   TInsightsResponse,
   TInsightsAccessResponse,
+  TInsightsSelectionResponse,
   TInsightsConversationsParams,
   TInsightsConversationsResponse,
 } from './types/insights';
@@ -490,7 +491,9 @@ function insightsQuery(params: TInsightsConversationsParams): string {
   return suffix ? `?${suffix}` : '';
 }
 
-export function getInsights(params: TInsightsParams = {}): Promise<TInsightsResponse> {
+export function getInsights(
+  params: TInsightsParams = {},
+): Promise<TInsightsResponse | TInsightsSelectionResponse> {
   return request.get(`${endpoints.insights()}${insightsQuery(params)}`);
 }
 

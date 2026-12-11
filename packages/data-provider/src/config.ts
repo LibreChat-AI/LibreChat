@@ -4077,6 +4077,7 @@ const insightsConfigSchema = z.union([
       enabled: z.boolean().optional(),
       limit: z.number().int().min(1).max(50).optional(),
       showDetails: z.boolean().optional(),
+      adminAutoSelectAllAgents: z.boolean().optional(),
       commentLimit: z.number().int().min(1).max(INSIGHTS_COMMENT_LIMIT_MAX).optional(),
       versionMarkerLimit: z.number().int().min(1).max(INSIGHTS_MAX_RANGE_DAYS).optional(),
     })
@@ -4088,6 +4089,7 @@ export type TResolvedInsightsConfig = {
   enabled: boolean;
   limit?: number;
   showDetails: boolean;
+  adminAutoSelectAllAgents: boolean;
   commentLimit: number;
   versionMarkerLimit: number;
 };
@@ -4096,7 +4098,8 @@ export function resolveInsightsConfig(config?: TInsightsConfig | null): TResolve
   if (typeof config !== 'object' || config == null) {
     return {
       enabled: config !== false,
-      showDetails: true,
+      showDetails: false,
+      adminAutoSelectAllAgents: false,
       commentLimit: INSIGHTS_COMMENT_LIMIT,
       versionMarkerLimit: INSIGHTS_VERSION_MARKER_LIMIT,
     };
@@ -4104,7 +4107,8 @@ export function resolveInsightsConfig(config?: TInsightsConfig | null): TResolve
   return {
     enabled: config.enabled !== false,
     ...(config.limit != null && { limit: config.limit }),
-    showDetails: config.showDetails ?? true,
+    showDetails: config.showDetails ?? false,
+    adminAutoSelectAllAgents: config.adminAutoSelectAllAgents ?? false,
     commentLimit: config.commentLimit ?? INSIGHTS_COMMENT_LIMIT,
     versionMarkerLimit: config.versionMarkerLimit ?? INSIGHTS_VERSION_MARKER_LIMIT,
   };

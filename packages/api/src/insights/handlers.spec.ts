@@ -24,6 +24,7 @@ const adminAccess: InsightsAccess = {
   agents,
   detailAgentIds,
 };
+const withDetails = { insights: { showDetails: true } };
 const insights = { agents } as TInsightsResponse;
 const page = { conversations: [], page: 1, pageSize: 10, pages: 1, total: 0 };
 
@@ -153,7 +154,7 @@ describe('Insights handlers', () => {
       scope: 'agents',
       agents,
       agentIds: ['agent-a', 'agent-b'],
-      details: true,
+      details: false,
       commentLimit: 20,
       tenantId: 'tenant-a',
       range: '30d',
@@ -180,7 +181,7 @@ describe('Insights handlers', () => {
       const { handler, getInsights } = dashboard();
 
       await handler(
-        createRequest(selected.length > 0 ? { agentIds: [...selected] } : {}),
+        createRequest(selected.length > 0 ? { agentIds: [...selected] } : {}, withDetails),
         createResponse().response,
       );
 
@@ -194,23 +195,48 @@ describe('Insights handlers', () => {
     },
   );
 
-  it('hides details from everyone when interface.insights.showDetails is false', async () => {
+  it('hides details from everyone unless interface.insights.showDetails is on', async () => {
+    resolveAccess.mockResolvedValue(adminAccess);
+    const { handler, getInsights } = dashboard();
+
+    await handler(createRequest({ scope: 'all' }), createResponse().response);
+    await handler(createRequest({ scope: 'all' }, withDetails), createResponse().response);
+
+    expect(getInsights).toHaveBeenNthCalledWith(1, expect.objectContaining({ details: false }));
+    expect(getInsights).toHaveBeenNthCalledWith(2, expect.objectContaining({ details: true }));
+  });
+
+  it('returns only the agent choices until an administrator picks what to load', async () => {
+    resolveAccess.mockResolvedValue(adminAccess);
+    const { handler, getInsights } = dashboard();
+    const { response, json } = createResponse();
+
+    await handler(createRequest(), response);
+
+    expect(json).toHaveBeenCalledWith({ selectionRequired: true, agents });
+    expect(getInsights).not.toHaveBeenCalled();
+  });
+
+  it.each([{ scope: 'all' }, { scope: 'agents' }, { agentIds: ['agent-a'] }])(
+    'loads what an administrator picked: %p',
+    async (query) => {
+      resolveAccess.mockResolvedValue(adminAccess);
+      const { handler, getInsights } = dashboard();
+
+      await handler(createRequest(query), createResponse().response);
+
+      expect(getInsights).toHaveBeenCalledWith(expect.objectContaining(query));
+    },
+  );
+
+  it('loads the whole deployment for an administrator when adminAutoSelectAllAgents is on', async () => {
     resolveAccess.mockResolvedValue(adminAccess);
     const { handler, getInsights } = dashboard();
 
     await handler(
-      createRequest({}, { insights: { showDetails: false } }),
+      createRequest({}, { insights: { adminAutoSelectAllAgents: true } }),
       createResponse().response,
     );
-
-    expect(getInsights).toHaveBeenCalledWith(expect.objectContaining({ details: false }));
-  });
-
-  it('defaults an administrator to the whole deployment', async () => {
-    resolveAccess.mockResolvedValue(adminAccess);
-    const { handler, getInsights } = dashboard();
-
-    await handler(createRequest(), createResponse().response);
 
     expect(getInsights).toHaveBeenCalledWith(expect.objectContaining({ scope: 'all' }));
   });
@@ -281,11 +307,14 @@ describe('Insights handlers', () => {
     const { handler, getInsightsConversations } = conversations();
 
     await handler(
-      createRequest({ page: '3', pageSize: '500', search: `  ${'message'.repeat(40)}  ` }),
+      createRequest(
+        { page: '3', pageSize: '500', search: `  ${'message'.repeat(40)}  ` },
+        withDetails,
+      ),
       createResponse().response,
     );
     await handler(
-      createRequest({ page: '-1', pageSize: 'invalid', search: 'ab' }),
+      createRequest({ page: '-1', pageSize: 'invalid', search: 'ab' }, withDetails),
       createResponse().response,
     );
 
@@ -309,7 +338,7 @@ describe('Insights handlers', () => {
     const { handler, getInsightsConversations } = conversations();
     const { response, status } = createResponse();
 
-    await handler(createRequest(), response);
+    await handler(createRequest({}, withDetails), response);
 
     expect(status).toHaveBeenCalledWith(403);
     expect(getInsightsConversations).not.toHaveBeenCalled();

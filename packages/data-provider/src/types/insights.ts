@@ -170,6 +170,11 @@ export type TInsightsResponse = {
   churnedUsers: TInsightsChurnedUser[];
 };
 
+export type TInsightsSelectionResponse = {
+  selectionRequired: true;
+  agents: TInsightsAgent[];
+};
+
 export type TInsightsConversationsResponse = {
   conversations: TInsightsConversation[];
   page: number;

@@ -174,7 +174,7 @@ describe('Insights configuration', () => {
 
   it.each([
     { enabled: 'true' },
-    { adminAutoSelectAllAgents: false },
+    { adminAutoSelectAllAgents: 'false' },
     { enabled: true, showDetail: false },
     { limit: 0 },
     { limit: 51 },
@@ -190,10 +190,11 @@ describe('Insights configuration', () => {
     );
   });
 
-  it('resolves missing flags to the administrator default with details shown', () => {
+  it('resolves missing flags to the administrator default with details hidden', () => {
     const defaults = {
       enabled: true,
-      showDetails: true,
+      showDetails: false,
+      adminAutoSelectAllAgents: false,
       commentLimit: 20,
       versionMarkerLimit: 5,
     };
@@ -204,11 +205,12 @@ describe('Insights configuration', () => {
     expect(resolveInsightsConfig({ enabled: false })).toEqual({ ...defaults, enabled: false });
   });
 
-  it('accepts ranking, comment and version marker limits within bounds', () => {
+  it('accepts every setting, with limits within bounds', () => {
     const insights = {
       enabled: true,
       limit: 50,
-      showDetails: false,
+      showDetails: true,
+      adminAutoSelectAllAgents: true,
       commentLimit: 100,
       versionMarkerLimit: 30,
     };

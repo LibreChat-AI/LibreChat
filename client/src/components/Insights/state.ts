@@ -37,14 +37,25 @@ export function resolveChoice(choice: ScopeChoice | null, scopes: InsightsScope[
   return choice;
 }
 
+function requestedScope(
+  scope: ScopeChoice | null,
+  scopes: InsightsScope[],
+): Pick<TInsightsParams, 'scope' | 'agentIds'> {
+  if (scope == null && scopes.includes('all')) {
+    return {};
+  }
+  const choice = resolveChoice(scope, scopes);
+  if (choice.startsWith('agent:')) {
+    return { scope: 'agents', agentIds: [choice.slice('agent:'.length)] };
+  }
+  return { scope: choice as InsightsScope };
+}
+
 /** The request every card reads. */
 export function useInsightsParams(scopes: InsightsScope[]): TInsightsParams {
   const filters = useAtomValue(insightsFiltersAtom);
   return useMemo(() => {
-    const choice = resolveChoice(filters.scope, scopes);
-    const params: TInsightsParams = choice.startsWith('agent:')
-      ? { scope: 'agents', agentIds: [choice.slice('agent:'.length)], timeZone }
-      : { scope: choice as InsightsScope, timeZone };
+    const params: TInsightsParams = { ...requestedScope(filters.scope, scopes), timeZone };
     if (filters.custom) {
       return {
         ...params,
