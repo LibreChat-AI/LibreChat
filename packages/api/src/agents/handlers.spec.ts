@@ -2010,6 +2010,33 @@ describe('createToolExecuteHandler', () => {
       );
     });
 
+    it.each([
+      ['a queue timeout', 503, '{"code":"WORKSPACE_QUEUE_TIMEOUT"}', 'environment'],
+      ['a quarantine', 409, '{"code":"WORKSPACE_QUARANTINED"}', 'environment'],
+      ['an offline worker', 503, '{"code":"WORKER_OFFLINE"}', 'environment'],
+      ['an expired assignment', 504, '{"code":"ASSIGNMENT_EXPIRED"}', 'environment'],
+      ['a refused request', 422, '{"code":"INVALID_REQUEST"}', undefined],
+      ['a missing path', 422, '{"code":"NOT_FOUND"}', undefined],
+    ])('marks %s thrown by a loaded tool by its cause', async (_case, status, body, kind) => {
+      const loadTools: ToolExecuteOptions['loadTools'] = jest.fn(async () => ({
+        loadedTools: [
+          {
+            name: 'workspace_command',
+            invoke: jest.fn(async () => {
+              throw new WorkspaceToolHttpError('rejected', status, body);
+            }),
+          },
+        ] as never[],
+      }));
+      const errorSpy = jest.spyOn(logger, 'error').mockReturnValue(logger);
+      const [result] = await invokeHandler(createToolExecuteHandler({ loadTools }), [
+        { id: 'call_command_error', name: 'workspace_command', args: {} },
+      ]);
+      errorSpy.mockRestore();
+      expect(result).toMatchObject({ status: 'error', toolCallId: 'call_command_error' });
+      expect('errorKind' in result ? result.errorKind : undefined).toBe(kind);
+    });
+
     it('returns actionable schema feedback and distinct log identity for a misrouted poll', async () => {
       const execute = jest.fn(async () => 'executed');
       const bash = tool(execute, {
@@ -7848,6 +7875,31 @@ describe('createToolExecuteHandler', () => {
       expect(result.errorMessage).toBe(
         'The edit to "workspace/src/app.ts" did not apply, so nothing was written: old_text was not found; its first line is at line 1, but the lines after it differ.',
       );
+    });
+
+    it('marks a quarantined edit as an environment failure', async () => {
+      const errorSpy = jest.spyOn(logger, 'error').mockReturnValue(logger);
+      const [result] = await invokeHandler(
+        conflictingEditHandler(JSON.stringify({ code: 'WORKSPACE_QUARANTINED' })),
+        [conflictCall],
+      );
+      errorSpy.mockRestore();
+      expect(result).toMatchObject({
+        status: 'error',
+        errorMessage: WORKSPACE_QUARANTINED_NOTICE,
+        errorKind: 'environment',
+      });
+    });
+
+    it('leaves an edit conflict unmarked', async () => {
+      const errorSpy = jest.spyOn(logger, 'error').mockReturnValue(logger);
+      const [result] = await invokeHandler(
+        conflictingEditHandler(JSON.stringify({ code: 'EDIT_CONFLICT' })),
+        [conflictCall],
+      );
+      errorSpy.mockRestore();
+      expect(result.status).toBe('error');
+      expect(result).not.toHaveProperty('errorKind');
     });
 
     it('describes a quarantined edit without suggesting a reset or exposing upstream text', async () => {
