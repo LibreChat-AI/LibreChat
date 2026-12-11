@@ -4177,9 +4177,45 @@ function resolveResponses({ graph, messages, text, toolNames }) {
   const session = sessionResponses(text);
   if (session) return session;
 
+  if (text.startsWith('E2E_REMOTE_REASONING:')) {
+    const label = text.slice('E2E_REMOTE_REASONING:'.length);
+    const hasHistory = messages.some((message) =>
+      getContentText(message.content).includes(`history-${label}`),
+    );
+    if (!hasHistory) return { responses: ['missing caller history'] };
+    return { ...activityReplyResponses(label, toolNames), reasoning: `reason-${label}` };
+  }
+  if (text.startsWith('E2E_REMOTE_CONTINUE:')) {
+    const label = text.slice('E2E_REMOTE_CONTINUE:'.length);
+    const hasReasoning = messages.some(
+      (message) =>
+        message.tool_calls?.length &&
+        message.additional_kwargs?.reasoning_content?.includes(`reason-${label}`),
+    );
+    const hasResult = messages.some(
+      (message) =>
+        messageType(message) === 'tool' && getContentText(message.content).includes(label),
+    );
+    return { responses: [JSON.stringify({ hasReasoning, hasResult })] };
+  }
   if (text.startsWith('E2E_STORED_CLIENT_TOOLS:')) {
     const results = messages.filter((message) => messageType(message) === 'tool');
     if (results.length) {
+      if (text.endsWith(':reasoning')) {
+        const assistant = messages.find((message) => message.tool_calls?.length);
+        return {
+          responses: [
+            JSON.stringify({
+              reasoning: assistant?.additional_kwargs?.reasoning_content,
+              calls: assistant?.tool_calls?.map(({ id, name, args }) => ({ id, name, args })),
+              results: results.map((message) => ({
+                id: message.tool_call_id,
+                content: message.content,
+              })),
+            }),
+          ],
+        };
+      }
       return {
         responses: [
           `E2E_CLIENT_RESULTS:${JSON.stringify(
@@ -4195,6 +4231,7 @@ function resolveResponses({ graph, messages, text, toolNames }) {
     const ids = parallel ? ['call_a', 'call_b'] : ['call_a'];
     return {
       responses: [''],
+      ...(text.endsWith(':reasoning') && { reasoning: 'check the client reply' }),
       toolCalls: ids.map((id) => ({
         id,
         name: 'client_lookup',
@@ -4602,6 +4639,7 @@ module.exports = function fakeModelHook(run, context) {
   }
 
   const text = getLatestUserText(context?.messages);
+  if (text?.startsWith('E2E_NATIVE_REASONING:')) return;
   // Protection and scheduled-admission fixtures use the loopback provider, even with policy off.
   if (
     text?.startsWith('E2E_ASSISTANT_OUTPUT:') &&
@@ -4629,6 +4667,7 @@ module.exports = function fakeModelHook(run, context) {
   ) {
     return;
   }
+  if (text?.startsWith('E2E_TYPED_CHAT_HISTORY:')) return;
   const toolNames = collectToolNames(context?.agents);
   const handoffScript = parseHandoffScript(text);
   const {

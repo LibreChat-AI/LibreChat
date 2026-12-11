@@ -1,0 +1,540 @@
+import { Providers, initializeModel } from '@librechat/agents';
+import { BedrockRuntimeClient } from '@aws-sdk/client-bedrock-runtime';
+import { AIMessage, HumanMessage, ToolMessage } from '@librechat/agents/langchain/messages';
+import type { Response as ResponsesBody } from './types';
+import { rememberOpenAITransport } from '~/endpoints/openai/transportIdentity';
+import { createResponseReasoning, ResponseReasoningError } from './reasoning';
+
+const owner = { userId: 'owner', tenantId: 'tenant' };
+const key = '6a'.repeat(32);
+const config = { id: 'agent', provider: 'openAI', model: 'gpt-fixture', endpoint: 'openAI' };
+const empty = () => ({ output: [] }) as unknown as ResponsesBody;
+const context = (agent = config, user = owner) =>
+  createResponseReasoning(user, agent, [agent], key, { includeEncrypted: true, store: false });
+const openaiOutput = {
+  id: 'resp_provider_1',
+  object: 'response',
+  model: config.model,
+  created_at: 1,
+  status: 'completed',
+  store: false,
+  usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+  output: [
+    { type: 'reasoning', id: 'rs_native', summary: [], encrypted_content: 'provider-ciphertext' },
+    {
+      type: 'message',
+      role: 'assistant',
+      status: 'completed',
+      id: 'msg_1',
+      content: [{ type: 'output_text', text: 'original answer', annotations: [], logprobs: [] }],
+    },
+  ],
+};
+
+it('round trips provider-encrypted OpenAI reasoning through a stateless caller without exposing the upstream value', async () => {
+  const wire: Record<string, unknown>[] = [];
+  const fetch = jest.fn(async (_url: unknown, options?: RequestInit) => {
+    wire.push(JSON.parse(String(options?.body)));
+    return Response.json(openaiOutput);
+  });
+  const provider = initializeModel({
+    provider: Providers.OPENAI,
+    clientOptions: {
+      apiKey: 'fixture-key',
+      model: config.model,
+      useResponsesApi: true,
+      streaming: false,
+      configuration: { baseURL: 'https://fixture.invalid/v1', fetch },
+    },
+  });
+  const first = await provider.invoke([new HumanMessage('first question')]);
+  const session = context();
+  session.capture(first, { langgraph_node: 'agent=agent' });
+  const response = empty();
+  session.append(response);
+  expect(response.output).toHaveLength(1);
+  expect(JSON.stringify(response.output)).not.toContain('provider-ciphertext');
+  const history = [new AIMessage('original answer'), new HumanMessage('next question')];
+  context().restore(history, [], response.output);
+  await provider.invoke(history);
+  expect(wire[1].input).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        type: 'reasoning',
+        id: 'rs_native',
+        encrypted_content: 'provider-ciphertext',
+      }),
+    ]),
+  );
+  for (const other of [
+    context(config, { ...owner, userId: 'other' }),
+    context(config, { ...owner, tenantId: 'other' }),
+    context({ ...config, id: 'other' }),
+    context({ ...config, model: 'other' }),
+    context({ ...config, endpoint: 'other' }),
+  ]) {
+    expect(() => other.restore([new AIMessage('original answer')], [], response.output)).toThrow(
+      ResponseReasoningError,
+    );
+  }
+  expect(() => context().restore([new AIMessage('edited answer')], [], response.output)).toThrow(
+    ResponseReasoningError,
+  );
+  expect(() =>
+    context().restore(
+      history,
+      [],
+      [{ type: 'reasoning', id: 'rs_native', encrypted_content: 'provider-ciphertext' }],
+    ),
+  ).toThrow(ResponseReasoningError);
+});
+
+it('restores a Claude signature using the pinned Anthropic serializer', async () => {
+  const agent = {
+    ...config,
+    provider: 'anthropic',
+    model: 'claude-fixture',
+    endpoint: 'anthropic',
+  };
+  const block = {
+    type: 'thinking',
+    thinking: 'protected thought',
+    signature: 'signed-opaque-value',
+  };
+  const redacted = { type: 'redacted_thinking', data: 'redacted-opaque-value' };
+  const raw = {
+    type: 'message',
+    id: 'msg_provider',
+    role: 'assistant',
+    model: agent.model,
+    content: [block, redacted, { type: 'text', text: 'original answer' }],
+    stop_reason: 'end_turn',
+    stop_sequence: null,
+    usage: { input_tokens: 1, output_tokens: 1 },
+  };
+  const wire: Record<string, unknown>[] = [];
+  const fetch = jest.fn(async (_url: unknown, options?: RequestInit) => {
+    wire.push(JSON.parse(String(options?.body)));
+    return Response.json(raw);
+  });
+  const provider = initializeModel({
+    provider: Providers.ANTHROPIC,
+    clientOptions: {
+      apiKey: 'fixture-key',
+      model: agent.model,
+      streaming: false,
+      clientOptions: { baseURL: 'https://fixture.invalid', fetch },
+    },
+  });
+  const first = await provider.invoke([new HumanMessage('question')]);
+  const session = context(agent);
+  session.capture(first, { langgraph_node: 'agent=agent' });
+  const response = empty();
+  session.append(response);
+  expect(response.output).toHaveLength(1);
+  expect(JSON.stringify(response.output)).not.toMatch(
+    /protected thought|signed-opaque-value|redacted-opaque-value/,
+  );
+  const history = [new AIMessage('original answer'), new HumanMessage('next')];
+  context(agent).restore(history, [], response.output);
+  await provider.invoke(history);
+  expect(wire[1].messages).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        role: 'assistant',
+        content: [block, redacted, { type: 'text', text: 'original answer' }],
+      }),
+    ]),
+  );
+});
+
+it('sends original signed and redacted Bedrock blocks through Converse', async () => {
+  const agent = {
+    ...config,
+    model: 'us.anthropic.claude-sonnet-4-20250514-v1:0',
+    provider: 'bedrock',
+    endpoint: 'bedrock',
+    model_parameters: {
+      credentials: { accessKeyId: 'fixture-id', secretAccessKey: 'fixture-key' },
+    },
+  };
+  const signed = {
+    reasoningContent: {
+      reasoningText: { text: 'protected Bedrock thought', signature: 'test-signature' },
+    },
+  };
+  const redacted = { reasoningContent: { redactedContent: Buffer.from([0, 1, 127, 255]) } };
+  const requests: unknown[] = [];
+  const wireContent = [
+    signed,
+    {
+      reasoningContent: {
+        redactedContent: redacted.reasoningContent.redactedContent.toString('base64'),
+      },
+    },
+    { text: 'original answer' },
+  ];
+  const client = new BedrockRuntimeClient({
+    region: 'us-east-1',
+    credentials: { accessKeyId: 'fixture-id', secretAccessKey: 'fixture-key' },
+    requestHandler: {
+      async handle(request: { body?: unknown }) {
+        requests.push(JSON.parse(String(request.body)));
+        const body = {
+          output: { message: { role: 'assistant', content: wireContent } },
+          stopReason: 'end_turn',
+          usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+          metrics: { latencyMs: 1 },
+        };
+        return {
+          response: {
+            statusCode: 200,
+            headers: { 'content-type': 'application/json' },
+            body: Buffer.from(JSON.stringify(body)),
+          },
+        };
+      },
+    },
+  });
+  const model = initializeModel({
+    provider: Providers.BEDROCK,
+    clientOptions: { model: agent.model, region: 'us-east-1', client, streaming: false },
+  });
+  const session = context(agent);
+  session.capture(await model.invoke([new HumanMessage('first')]), {
+    langgraph_node: 'agent=agent',
+  });
+  const response = empty();
+  session.append(response);
+  expect(response.output).toHaveLength(1);
+  expect(JSON.stringify(response)).not.toMatch(/protected Bedrock thought|test-signature|AAF\/\/w/);
+  const history = [new AIMessage('original answer'), new HumanMessage('next')];
+  context(agent).restore(history, [], response.output);
+  await model.invoke(history);
+  expect(requests[1]).toMatchObject({
+    messages: expect.arrayContaining([{ role: 'assistant', content: wireContent }]),
+  });
+});
+
+it('rejects conflicting duplicates, expiry, stored scope changes and protected input without disclosing native values', () => {
+  const capture = (configOverrides: Record<string, unknown> = {}) =>
+    createResponseReasoning(owner, config, [config], key, {
+      includeEncrypted: true,
+      store: true,
+      ...configOverrides,
+    });
+  const raw = {
+    content: 'answer',
+    response_metadata: { ...openaiOutput, __openai_responses_origin__: 'native' },
+  };
+  const first = capture();
+  first.capture(raw, { langgraph_node: 'agent=agent' });
+  const response = empty();
+  first.append(response);
+  const [item] = response.output;
+  if (item?.type !== 'reasoning' || !item.encrypted_content)
+    throw new Error('Expected a sealed test item');
+  const receipt = { id: item.id, encrypted_content: item.encrypted_content };
+  const ai = () =>
+    new AIMessage({ content: 'answer', additional_kwargs: { sourceMessageId: 'resp_owned' } });
+  const history = [{ messageId: 'resp_owned', responseReasoning: [receipt] }];
+  for (const other of [
+    context(config, { ...owner, userId: 'other' }),
+    context(config, { ...owner, tenantId: 'other' }),
+    context({ ...config, model: 'other' }),
+    context({ ...config, endpoint: 'other' }),
+    capture({ protectedInput: true }),
+  ]) {
+    for (const attempt of [
+      () => other.restore([ai()], history, []),
+      () => other.restore([ai()], [], [item]),
+    ]) {
+      expect(attempt).toThrow(ResponseReasoningError);
+      expect(attempt).not.toThrow(/provider-ciphertext|rs_native/);
+    }
+  }
+  expect(() =>
+    capture().restore([ai()], history, [
+      { ...item, encrypted_content: `${item.encrypted_content}invalid` },
+    ]),
+  ).toThrow(ResponseReasoningError);
+  const protectedContext = capture({ protectedInput: true });
+  protectedContext.capture(raw, {});
+  const omitted = empty();
+  protectedContext.append(omitted);
+  expect(omitted.output).toEqual([]);
+  jest.useFakeTimers();
+  try {
+    jest.setSystemTime(Date.now() + 30 * 24 * 60 * 60 * 1000);
+    expect(() => capture().restore([ai()], history, [])).not.toThrow();
+    expect(() => capture().restore([ai()], history, [item])).toThrow(ResponseReasoningError);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+it('restores a signed caller tool round only when its original text, arguments and call ID match', async () => {
+  const agent = {
+    ...config,
+    provider: 'anthropic',
+    endpoint: 'anthropic',
+    model: 'claude-fixture',
+  };
+  const block = {
+    type: 'thinking',
+    thinking: 'native signed thought',
+    signature: 'original-signature',
+  };
+  const redacted = { type: 'redacted_thinking', data: 'redacted-original' };
+  const call = { id: 'toolu_fixture', name: 'lookup', args: { key: 'a' } };
+  const input = { type: 'tool_use', id: call.id, name: call.name, input: call.args };
+  const text = { type: 'text' as const, text: 'I will look it up.' };
+  const wire: { messages: unknown[] }[] = [];
+  const fetch = jest.fn(async (_url: unknown, options?: RequestInit) => {
+    wire.push(JSON.parse(String(options?.body)));
+    return Response.json({
+      type: 'message',
+      id: 'msg_fixture',
+      model: agent.model,
+      role: 'assistant',
+      content: [block, redacted, text, input],
+      stop_reason: 'tool_use',
+      stop_sequence: null,
+      usage: { input_tokens: 1, output_tokens: 1 },
+    });
+  });
+  const model = initializeModel({
+    provider: Providers.ANTHROPIC,
+    clientOptions: {
+      apiKey: 'fixture-key',
+      model: agent.model,
+      streaming: false,
+      clientOptions: { baseURL: 'https://fixture.invalid', fetch },
+    },
+  });
+  const first = await model.invoke([new HumanMessage('lookup')]);
+  const session = context(agent);
+  session.capture(first, { langgraph_node: 'agent=agent' });
+  const response = empty();
+  session.append(response);
+  const history = [
+    new AIMessage({ content: [text], tool_calls: [call] }),
+    new ToolMessage({ content: 'the caller result', tool_call_id: call.id }),
+  ];
+  context(agent).restore(history, [], response.output);
+  await model.invoke(history);
+  expect(wire[1].messages).toEqual([
+    { role: 'assistant', content: [block, redacted, text, input] },
+    {
+      role: 'user',
+      content: [{ type: 'tool_result', tool_use_id: call.id, content: 'the caller result' }],
+    },
+  ]);
+  for (const bad of [
+    new AIMessage({ content: 'edited', tool_calls: [call] }),
+    new AIMessage({ content: [text], tool_calls: [{ ...call, args: { key: 'b' } }] }),
+    new AIMessage({ content: [text], tool_calls: [{ ...call, id: 'toolu_other' }] }),
+  ])
+    expect(() => context(agent).restore([bad], [], response.output)).toThrow(
+      ResponseReasoningError,
+    );
+});
+
+it('captures only primary model completions with isolated children and excludes shared handoffs', () => {
+  const child = { ...config, id: 'child' };
+  const primary = { ...config, subagentAgentConfigs: [child] };
+  const raw = {
+    content: 'answer',
+    response_metadata: { ...openaiOutput, __openai_responses_origin__: 'native' },
+  };
+  const isolated = createResponseReasoning(owner, primary, [primary], key, {
+    includeEncrypted: true,
+    store: true,
+  });
+  for (const source of [
+    { langgraph_node: 'agent=child' },
+    { langgraph_node: 'agent=agent', ls_model_name: 'alternate' },
+    { langgraph_node: 'summarize' },
+    {},
+  ])
+    isolated.capture(raw, source);
+  isolated.capture(raw, { langgraph_node: 'agent=agent', ls_model_name: primary.model });
+  const response = empty();
+  isolated.append(response);
+  expect(response.output).toHaveLength(1);
+  const primaryTurn = [new AIMessage('answer')];
+  isolated.restore(primaryTurn, [], response.output);
+  expect(primaryTurn[0].additional_kwargs.reasoning).toMatchObject({ id: 'rs_native' });
+  const shared = createResponseReasoning(owner, primary, [primary, child], key, {
+    includeEncrypted: true,
+    store: true,
+  });
+  expect(() => shared.restore([new AIMessage('answer')], [], response.output)).toThrow(
+    ResponseReasoningError,
+  );
+});
+
+it('keeps private replay out of shared fallback and alternate summarization histories', () => {
+  const raw = {
+    content: 'answer',
+    response_metadata: { ...openaiOutput, __openai_responses_origin__: 'native' },
+  };
+  const primary = context();
+  primary.capture(raw, { langgraph_node: 'agent=agent' });
+  const issued = empty();
+  primary.append(issued);
+  const sessions = [
+    createResponseReasoning(
+      owner,
+      { ...config, model_parameters: { fallbacks: [{ provider: 'other' }] } },
+      [config],
+      key,
+      { includeEncrypted: true, store: true },
+    ),
+    createResponseReasoning(owner, config, [config], key, {
+      includeEncrypted: true,
+      store: true,
+      summarization: { enabled: true, provider: 'other' },
+    }),
+  ];
+  for (const session of sessions) {
+    const history = [new AIMessage('answer')];
+    expect(() => session.restore(history, [], issued.output)).toThrow(ResponseReasoningError);
+    expect(history[0].additional_kwargs.reasoning).toBeUndefined();
+  }
+});
+
+it.each(['anthropic', 'bedrock'])(
+  'never issues an unreadable %s signed-block carrier above its block limit',
+  (provider) => {
+    const agent = {
+      ...config,
+      provider,
+      model_parameters: {
+        credentials: { accessKeyId: 'fixture-id', secretAccessKey: 'fixture-key' },
+      },
+    };
+    const content = Array.from({ length: 257 }, () =>
+      provider === 'anthropic'
+        ? { type: 'redacted_thinking', data: 'redacted' }
+        : { type: 'reasoning_content', redactedContent: 'cmVkYWN0ZWQ=' },
+    );
+    const session = context(agent);
+    session.capture(
+      { content: [...content, { type: 'text', text: 'answer' }] },
+      { langgraph_node: 'agent=agent' },
+    );
+    const result = empty();
+    session.append(result);
+    expect(result.output).toEqual([]);
+  },
+);
+
+it('binds resolved routing, authentication headers, query and credentials and declines dynamic transports', () => {
+  const options = {
+    baseURL: 'https://fixture.invalid/v1',
+    defaultHeaders: { Authorization: 'fixture-secret', 'x-tenant': 'first' },
+    defaultQuery: { deployment: 'one' },
+  };
+  const configured = (model_parameters: Record<string, unknown>) => {
+    const agent = { ...config, model_parameters };
+    return createResponseReasoning(owner, agent, [agent], key, {
+      includeEncrypted: true,
+      store: true,
+    });
+  };
+  const raw = {
+    content: 'answer',
+    response_metadata: { ...openaiOutput, __openai_responses_origin__: 'native' },
+  };
+  const source = configured({ configuration: options, apiKey: 'first-key' });
+  source.capture(raw, { langgraph_node: 'agent=agent' });
+  const completion = empty();
+  source.append(completion);
+  expect(completion.output).toHaveLength(1);
+  expect(JSON.stringify(completion)).not.toMatch(
+    /fixture-secret|first-key|x-tenant|fixture.invalid/,
+  );
+  const same = configured({
+    apiKey: 'first-key',
+    configuration: {
+      ...options,
+      defaultHeaders: { 'x-tenant': 'first', Authorization: 'fixture-secret' },
+    },
+  });
+  const history = [new AIMessage('answer')];
+  same.restore(history, [], completion.output);
+  expect(history[0].additional_kwargs.reasoning).toMatchObject({ id: 'rs_native' });
+  for (const changed of [
+    {
+      configuration: {
+        ...options,
+        defaultHeaders: { ...options.defaultHeaders, 'x-tenant': 'second' },
+      },
+      apiKey: 'first-key',
+    },
+    {
+      configuration: {
+        ...options,
+        defaultHeaders: { ...options.defaultHeaders, Authorization: 'other-secret' },
+      },
+      apiKey: 'first-key',
+    },
+    { configuration: { ...options, defaultQuery: { deployment: 'two' } }, apiKey: 'first-key' },
+    { configuration: options, apiKey: 'second-key' },
+    {
+      configuration: options,
+      apiKey: 'first-key',
+      clientOptions: { defaultHeaders: { 'x-tenant': 'first' } },
+    },
+    { configuration: options, apiKey: 'first-key', azureADTokenProvider: async () => 'rotating' },
+    { configuration: { ...options, fetch: jest.fn() }, apiKey: 'first-key' },
+    { configuration: options, apiKey: 'first-key', credentials: async () => ({}) },
+  ])
+    expect(() =>
+      configured(changed).restore([new AIMessage('answer')], [], completion.output),
+    ).toThrow(ResponseReasoningError);
+  for (const factory of [
+    { createClient: () => ({}) },
+    { client: new Map() },
+    { credentials: async () => ({}) },
+    { configuration: { defaultHeaders: () => ({}) } },
+  ]) {
+    const dynamic = configured(factory);
+    dynamic.capture(raw, { langgraph_node: 'agent=agent' });
+    const omitted = empty();
+    dynamic.append(omitted);
+    expect(omitted.output).toEqual([]);
+  }
+});
+
+it('accepts a host-built fixed transport only while its actual functions and dispatcher match', () => {
+  const configOptions = {
+    baseURL: 'https://fixture.invalid',
+    fetch: jest.fn(),
+    fetchOptions: { dispatcher: new Map() },
+  };
+  rememberOpenAITransport(configOptions, {
+    baseURL: configOptions.baseURL,
+    proxy: 'example-proxy',
+  });
+  const agent = { ...config, model_parameters: { configuration: configOptions } };
+  const session = () =>
+    createResponseReasoning(owner, agent, [agent], key, { includeEncrypted: true, store: false });
+  const turn = session();
+  turn.capture(
+    {
+      content: 'answer',
+      response_metadata: { ...openaiOutput, __openai_responses_origin__: 'native' },
+    },
+    { langgraph_node: 'agent=agent' },
+  );
+  const response = empty();
+  turn.append(response);
+  expect(response.output).toHaveLength(1);
+  expect(() => session().restore([new AIMessage('answer')], [], response.output)).not.toThrow();
+  configOptions.fetch = jest.fn();
+  expect(() => session().restore([new AIMessage('answer')], [], response.output)).toThrow(
+    ResponseReasoningError,
+  );
+});

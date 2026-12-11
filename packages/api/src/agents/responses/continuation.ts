@@ -18,13 +18,39 @@ const references = new WeakMap<
   ResponseOwner & ContinuationReference & { responseId: string }
 >();
 
+/** The stored handoff and the caller's validated results are two rows of one assistant tool round. */
+function joinClientToolRounds(payload: InternalMessage[]): InternalMessage[] {
+  const history: InternalMessage[] = [];
+  for (const message of payload) {
+    const previous = history[history.length - 1];
+    if (
+      message.clientToolOrigin &&
+      previous?.role === 'assistant' &&
+      previous.messageId === message.clientToolOrigin.responseId &&
+      Array.isArray(previous.content) &&
+      Array.isArray(message.content)
+    ) {
+      history[history.length - 1] = {
+        ...message,
+        messageId: previous.messageId,
+        content: [...previous.content, ...message.content],
+      };
+    } else history.push(message);
+  }
+  return history;
+}
+
 export function formatResponseMessages(
   payload: InternalMessage[],
   tools: Set<string>,
+  preserveReasoningContent = false,
 ): ReturnType<typeof formatAgentMessages> {
   const aliases = new Map<string, { name: string; itemId?: string }>();
   let prefix: string | undefined;
-  const history = payload.map((message) => {
+  const rounds = payload.some((message) => message.clientToolOrigin)
+    ? joinClientToolRounds(payload)
+    : payload;
+  const history = rounds.map((message) => {
     if (message.role !== 'assistant' || !Array.isArray(message.content)) return message;
     const ids = message.clientToolOrigin && new Set(message.clientToolOrigin.callIds);
     let content: typeof message.content | undefined;
@@ -46,8 +72,15 @@ export function formatResponseMessages(
     }
     return content ? { ...message, content } : message;
   });
-  if (aliases.size === 0) return formatAgentMessages(payload, {}, tools);
-  const formatted = formatAgentMessages(history, {}, new Set([...tools, ...aliases.keys()]));
+  const options = preserveReasoningContent ? { preserveReasoningContent: true } : undefined;
+  if (aliases.size === 0) return formatAgentMessages(rounds, {}, tools, undefined, options);
+  const formatted = formatAgentMessages(
+    history,
+    {},
+    new Set([...tools, ...aliases.keys()]),
+    undefined,
+    options,
+  );
   for (const message of formatted.messages) {
     if ('tool_calls' in message) {
       const items: Array<[string, string]> = [];
