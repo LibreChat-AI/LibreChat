@@ -414,7 +414,7 @@ async function loadAuthConfig(context: OCRContext): Promise<AuthConfig> {
     : undefined;
   const userURL = urlField != null && authValues[urlField]?.source === 'user';
   const userKey = keyField != null && authValues[keyField]?.source === 'user';
-  if (userURL && !userKey) {
+  if (userURL && apiKey && !userKey) {
     return { apiKey, baseURL: trustedBaseURL || DEFAULT_MISTRAL_BASE_URL };
   }
 
