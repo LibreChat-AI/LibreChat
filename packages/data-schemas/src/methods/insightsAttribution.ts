@@ -353,6 +353,17 @@ export async function includeInInsights(
   await Exclusion.deleteOne({ ...exclusionOf(chat), holders: { $lte: 0 } }, { session });
 }
 
+export async function releaseUnconverted(
+  mongoose: typeof import('mongoose'),
+  chats: ExcludedChat[],
+): Promise<void> {
+  if (chats.length === 0) return;
+  await createInsightsExclusionModel(mongoose).deleteMany({
+    $or: chats.map(exclusionOf),
+    unfinished: true,
+  });
+}
+
 type WrittenRecord = InsightsRecordIdentity & { insightsAgentId?: unknown };
 
 function chatsOf(records: readonly WrittenRecord[]): Map<string, ExcludedChat> {
@@ -380,8 +391,8 @@ async function clearTemporaryRecords(
   await runAfterTransaction(session, async () => {
     try {
       const marked = await createInsightsExclusionModel(mongoose)
-        .find({ $or: [...chats.values()].map(exclusionOf) }, { ...fields, unfinished: 1 })
-        .lean<Array<ExcludedChat & Pick<InsightsExclusion, 'unfinished'>>>();
+        .find({ $or: [...chats.values()].map(exclusionOf) }, fields)
+        .lean<ExcludedChat[]>();
       if (marked.length === 0) return;
       const live = await (mongoose.models.Conversation as Model<IConversation>)
         .find({ $or: marked.map(exclusionOf) }, { ...fields, isTemporary: 1 })
@@ -390,9 +401,9 @@ async function clearTemporaryRecords(
         live.map((chat) => [insightsIdentityKey(chat), chat.isTemporary === true]),
       );
       const { hints } = getTurn();
-      for (const { unfinished, ...chat } of marked) {
+      for (const chat of marked) {
         const key = insightsIdentityKey(chat);
-        if (!(temporary.get(key) ?? !unfinished)) continue;
+        if (temporary.get(key) === false) continue;
         hints.set(key, '');
         await storeAttribution(mongoose, chat, '', {});
       }
@@ -464,8 +475,8 @@ export async function clearExcludedRecords(
         pending.set(key, pair);
         return;
       }
-      if (converted || !unfinished) excluded.push(pair);
-      if (converted && unfinished) unconfirmed.push(pair);
+      excluded.push(pair);
+      if (unfinished) unconfirmed.push(pair);
     });
     if (unconfirmed.length > 0) {
       await Exclusion.updateMany({ ...tenant, $or: unconfirmed }, { $unset: { unfinished: 1 } });

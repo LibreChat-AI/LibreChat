@@ -511,6 +511,26 @@ describe('within a turn', () => {
     },
   );
 
+  it('leaves out a chat gone before its conversion was confirmed', async () => {
+    await runTurn(async () => {
+      await reply('reply');
+      await bill('before');
+      await exclusions().collection.insertOne({
+        conversationId,
+        user: userId,
+        createdAt: new Date(),
+        holders: 1,
+        unfinished: true,
+      });
+      await expire();
+      await bill('late');
+    });
+    const late = await mongoose.models.Transaction.collection.findOne({ messageId: 'late' });
+    expect(late?.insightsAgentId).toBe('');
+    expect(await totals()).toEqual({ messages: 0, spend: null });
+    expect(await exclusions().countDocuments({ unfinished: true })).toBe(0);
+  });
+
   it.each(['Message', 'Transaction'] as const)(
     'never counts what a failed %s cleanup left behind',
     async (model) => {

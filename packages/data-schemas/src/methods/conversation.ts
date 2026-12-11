@@ -53,15 +53,16 @@ import {
   createResponseConversationReplacement,
 } from './responseScope';
 import {
+  rememberInsightsRoot,
+  releaseUnconverted,
+  isUnmigratedInsightsChat,
+  syncInsightsAttribution,
+} from './insightsAttribution';
+import {
   activeExpirationFilter,
   buildRetentionVisibilityFilter,
   createFallbackRetentionDate,
 } from '~/utils/retention';
-import {
-  rememberInsightsRoot,
-  isUnmigratedInsightsChat,
-  syncInsightsAttribution,
-} from './insightsAttribution';
 import {
   refreshChatProjectStatsForUser,
   updateChatProjectLastConversationForUser,
@@ -4720,7 +4721,7 @@ export function createConversationMethods(
       const userFilter = { ...filter, user };
       type DeletionConversation = Pick<
         IConversation,
-        'conversationId' | 'tenantId' | 'chatProjectId' | 'tags'
+        'conversationId' | 'tenantId' | 'chatProjectId' | 'tags' | 'isTemporary'
       >;
       const retryCascadeOperation = async <T>(operation: () => PromiseLike<T> | T): Promise<T> => {
         let lastError: unknown;
@@ -4737,7 +4738,7 @@ export function createConversationMethods(
         throw lastError;
       };
       let conversations = await Conversation.find(userFilter)
-        .select('conversationId tenantId chatProjectId tags')
+        .select('conversationId tenantId chatProjectId tags isTemporary')
         .lean<DeletionConversation[]>();
       const recoveryConversationIds: string[] = [];
       const recoveryResponseScopes: DeletionConversation[] = [];
@@ -4779,7 +4780,7 @@ export function createConversationMethods(
               user,
               'subagentThread.rootConversationId': filter.conversationId,
             })
-              .select('conversationId tenantId chatProjectId tags')
+              .select('conversationId tenantId chatProjectId tags isTemporary')
               .lean<DeletionConversation[]>(),
           ),
           getMessages({ user, conversationId: filter.conversationId }, '_id', { limit: 1 }),
@@ -4896,6 +4897,20 @@ export function createConversationMethods(
           } catch (error) {
             logger.error('[deleteConvos] Watch removal deferred to expiry', error);
           }
+          try {
+            await releaseUnconverted(
+              mongoose,
+              wave
+                .filter(({ isTemporary }) => isTemporary !== true)
+                .map(({ conversationId, tenantId }) => ({
+                  conversationId,
+                  user,
+                  ...(tenantId != null && { tenantId }),
+                })),
+            );
+          } catch (error) {
+            logger.error('[deleteConvos] Failed to release the Insights exclusions', error);
+          }
           /** Result erasure is irreversible. Keep receipts intact when a
            * pre-delete hook or the conversation delete itself fails, so a
            * retained conversation cannot lose a receipt-only completion. */
@@ -4917,7 +4932,7 @@ export function createConversationMethods(
             user,
             'subagentThread.parentConversationId': { $in: waveIds },
           })
-            .select('conversationId tenantId chatProjectId tags')
+            .select('conversationId tenantId chatProjectId tags isTemporary')
             .lean<DeletionConversation[]>(),
         );
       }
