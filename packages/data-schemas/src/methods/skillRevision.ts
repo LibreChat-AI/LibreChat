@@ -447,25 +447,35 @@ export function createSkillRevisionMethods(
     if (!isValidObjectIdString(params.skillId) || !isValidObjectIdString(params.suggestionId)) {
       return false;
     }
+    const approver = new ObjectId(params.userId);
+    const claimed: QueryFilter<ISkillRevisionDocument> = {
+      _id: new ObjectId(params.suggestionId),
+      skillId: new ObjectId(params.skillId),
+      status: 'applying',
+      claimedAt: params.claim,
+    };
+    const set: Partial<ISkillRevision> = {
+      status: 'committed',
+      toVersion: params.toVersion,
+      userId: approver,
+      expiresAt: params.expiresAt,
+    };
     try {
-      const result = await model().updateOne(
-        {
-          _id: new ObjectId(params.suggestionId),
-          skillId: new ObjectId(params.skillId),
-          status: 'applying',
-          claimedAt: params.claim,
-        },
-        {
-          $set: {
-            status: 'committed',
-            toVersion: params.toVersion,
-            userId: new ObjectId(params.userId),
-            expiresAt: params.expiresAt,
-          },
-          $unset: { proposed: '', claimedAt: '' },
-        },
+      /** The edit came from its editor's conversation. Once someone else approves it, the row is
+       *  credited to them, so the editor's conversation ids go, or History would show them as the
+       *  approver's own. */
+      const same = await model().updateOne(
+        { ...claimed, userId: approver },
+        { $set: set, $unset: { proposed: '', claimedAt: '' } },
       );
-      return result.modifiedCount === 1;
+      if (same.modifiedCount === 1) {
+        return true;
+      }
+      const other = await model().updateOne(claimed, {
+        $set: set,
+        $unset: { proposed: '', claimedAt: '', conversationId: '', messageId: '' },
+      });
+      return other.modifiedCount === 1;
     } catch (error) {
       if (isDuplicateKeyError(error)) return false;
       throw error;
