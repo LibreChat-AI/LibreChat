@@ -39,6 +39,7 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
     compatible: () => Promise<boolean>,
   ): Promise<boolean>;
   canRecover(applicationId: string): Promise<boolean>;
+  extend(ids: string[], attempt: string, expires: Date): Promise<boolean>;
 } {
   const existing: Model<Bucket> | undefined = db.models.DiscordBucket;
   const schema = new Schema<Bucket>(
@@ -188,6 +189,15 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
       if (bucket.deadline <= at) return false;
       if ((await model.updateOne(available, increment)).matchedCount) return true;
       return Boolean(await model.exists({ _id: bucket.id, [member]: { $gt: at } }).read('primary'));
+    },
+    async extend(ids, attempt, expires) {
+      if (!ids.length) return true;
+      const member = 'members.' + attempt;
+      const extended = await model.updateMany(
+        { _id: { $in: ids }, [member]: { $exists: true } },
+        { $set: { [member]: expires }, $max: { purgeAt: expires } },
+      );
+      return extended.matchedCount === ids.length;
     },
     async release(ids: string[], attempt: string): Promise<void> {
       if (!ids.length) return;

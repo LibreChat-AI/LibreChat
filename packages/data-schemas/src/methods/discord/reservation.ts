@@ -41,7 +41,7 @@ export function createDiscordReservations(
     const refused = row.state === 'refused';
     if (refused && rates.length) {
       // Older records lack a store marker. Refund both reachable stores before removing them.
-      if (reservation.backend !== 'redis') await counters.release(rates, attempt);
+      await counters.release(rates, attempt);
       if (reservation.backend !== 'mongo') {
         if (rateStore.backend === 'redis') await rateStore.release(rates, attempt);
         else {
@@ -170,8 +170,19 @@ export function createDiscordReservations(
       await model.create({ ...row, state: 'admitting', reservation });
       let repair: Promise<boolean> | undefined;
       const take = async (group: DiscordQuota[], store: DiscordBucketStore) => {
+        // Acquire common scopes in the same order so contenders cannot split the last permits.
+        const reserve = async (bucket: DiscordQuota) => {
+          // A recovered staging writer can only recreate an expired hold. Promotion below
+          // can extend an existing member, but cannot recreate one which recovery removed.
+          const hold = counters.reserve({ ...bucket, expires: deadline }, attempt);
+          if (store.backend === 'mongo') return hold;
+          // The durable minute charge remains authoritative across Redis eviction or restart.
+          const attempts = await Promise.allSettled([hold, store.reserve(bucket, attempt)]);
+          for (const result of attempts) if (result.status === 'rejected') throw result.reason;
+          return attempts.every((result) => result.status === 'fulfilled' && result.value);
+        };
         const one = async (bucket: DiscordQuota) => {
-          if (await store.reserve(bucket, attempt)) return true;
+          if (await reserve(bucket)) return true;
           repair ??= (async () => {
             if (!(await counters.canRecover(partition.applicationId))) return false;
             await recover(partition, await readServerTime(db));
@@ -179,17 +190,19 @@ export function createDiscordReservations(
           })();
           if (!(await repair)) return false;
           await recover(partition, await readServerTime(db), bucket.id);
-          return store.reserve(bucket, attempt);
+          return reserve(bucket);
         };
         for (const bucket of group) if (!(await one(bucket))) return false;
         return true;
       };
       const refuse = async () => {
-        const refused = await model.updateOne(owner, {
+        await model.updateOne(owner, {
           $set: { state: 'refused' },
           $unset: { encryptedPayload: '' },
         });
-        if (refused.matchedCount) await release({ ...row, state: 'refused', reservation });
+        // Recovery can win the state transition while an earlier network write is in flight.
+        // Releasing this attempt again is idempotent and only touches its own memberships.
+        await release({ ...row, state: 'refused', reservation });
       };
       let result: 'accepted' | 'capacity' | 'rate_limited' = 'accepted';
       try {
@@ -203,12 +216,23 @@ export function createDiscordReservations(
         await refuse();
         return (await readServerTime(db)) >= deadline ? 'busy' : result;
       }
+      const extended = await Promise.all([
+        counters.extend(reservation.pending, attempt, row.expiresAt),
+        counters.extend(reservation.rates, attempt, reset),
+      ]);
+      if (!extended.every(Boolean)) {
+        await refuse();
+        return 'busy';
+      }
       // Stamp the point where all counters are held on the database primary. A delayed
       // request cannot publish an admission charged after its minute or lease ended.
       const stamped = await model.updateOne(owner, {
         $currentDate: { 'reservation.chargedAt': true },
       });
-      if (!stamped.matchedCount) return 'busy';
+      if (!stamped.matchedCount) {
+        await refuse();
+        return 'busy';
+      }
       const at = await readServerTime(db);
       const accepted = await model.updateOne(
         {
