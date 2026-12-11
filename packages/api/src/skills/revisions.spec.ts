@@ -459,6 +459,35 @@ describe('skill revision endpoints', () => {
     return custom;
   }
 
+  it('records an approval that resumes after its suggestion was dismissed', async () => {
+    const skill = await createSkill('stalled');
+    const id = skill._id.toString();
+    const suggestionId = await suggest(id, author.toString());
+    /** The approval stalls past its claim's lease, and the author dismisses the suggestion. */
+    const stalled = approvingWith({
+      claimSkillSuggestion: (async (params: Parameters<AllMethods['claimSkillSuggestion']>[0]) => {
+        const claimed = await db.claimSkillSuggestion(params);
+        await collection('skillrevisions').updateOne(
+          { _id: new Types.ObjectId(suggestionId) },
+          { $set: { claimedAt: new Date(Date.now() - 86_400_000) } },
+        );
+        await request(app).delete(`/skills/${id}/suggestions/${suggestionId}`).expect(204);
+        return claimed;
+      }) as AllMethods['claimSkillSuggestion'],
+    });
+
+    await request(stalled).post(`/skills/${id}/suggestions/${suggestionId}/approve`);
+
+    /** The compare-and-swap still let the edit apply; it must keep its revision and Undo. */
+    expect((await loadSkill(id)).body).toBe('Proposed body');
+    const list = await request(app).get(`/skills/${id}/revisions`).expect(200);
+    expect(list.body.revisions).toMatchObject([{ fromVersion: 1, toVersion: 2 }]);
+    const revision = await request(app)
+      .get(`/skills/${id}/revisions/${list.body.revisions[0]._id}`)
+      .expect(200);
+    expect(revision.body.preImage.body).toBe(skill.body);
+  });
+
   it('records a landed approval instead of deleting it when the suggestion is dismissed', async () => {
     const skill = await createSkill('dismissed-landed');
     const id = skill._id.toString();
