@@ -61,7 +61,7 @@ function normalizeDomainTarget(value: string | undefined): string {
   }
 }
 
-function getSpecServerTarget(rawSpec: string | undefined): string {
+export function getSpecServerTarget(rawSpec: string | undefined): string {
   if (!rawSpec) {
     return '';
   }

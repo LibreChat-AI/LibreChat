@@ -230,6 +230,12 @@ export interface CreateAgentContext {
   config?: AppConfig;
   /** Forwarded to the linked-prompt check so its role lookup reuses the request cache. */
   request?: InstructionsPromptAccessRequest;
+  /**
+   * Server-owned fields merged over the validated record, never read from `input`: a caller that
+   * pre-allocates the agent's `_id` or marks it a Marketplace copy passes them here, and a retry
+   * lands on the same document.
+   */
+  fixed?: Record<string, unknown>;
   deps: CreateAgentDeps;
 }
 
@@ -413,6 +419,7 @@ async function runCreateAgent(input: unknown, ctx: CreateAgentContext): Promise<
     ...agentRecord,
     author: user.id,
     tools: authorizedTools,
+    ...ctx.fixed,
   };
   if (hasMCPTools) {
     persisted.mcpServerNames = Array.from(resolvedServerNames);

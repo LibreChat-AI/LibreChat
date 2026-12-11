@@ -62,6 +62,7 @@ const {
   getSafeErrorMetadata,
   getUserFacingProviderError,
   getAgentErrorMetadata,
+  createMarketplaceAwareAgentLoader,
   createToolExecuteHandler,
   createOwnedToolEndHandler,
   resolveRecursionLimit,
@@ -151,6 +152,7 @@ const { resolveConfigServers, getAccessibleMcpServerNames } = require('~/server/
 const { resolveConversationTitle } = require('~/server/services/Endpoints/titlePolicy');
 const { getMCPManager } = require('~/config');
 const db = require('~/models');
+const getAgent = createMarketplaceAwareAgentLoader(db.getAgent);
 
 const filterFilesByRemoteAgentAccess = (params) =>
   filterFilesByAgentAccess({ ...params, resourceType: ResourceType.REMOTE_AGENT });
@@ -501,7 +503,7 @@ const executeResponse = async (envelope, { req, res }) => {
       return handleExecutionError({ error, res, appConfig });
     },
     execute: async (execution) => {
-      const agentPromise = db.getAgent({ id: agentId });
+      const agentPromise = getAgent({ id: agentId });
       // Validation may return before this promise is awaited; preserve the original
       // promise for the later await while avoiding an unhandled speculative rejection.
       agentPromise.catch(() => {});
@@ -845,7 +847,7 @@ const executeResponse = async (envelope, { req, res }) => {
           memoryAvailable,
         };
         const discoveryDeps = {
-          getAgent: db.getAgent,
+          getAgent,
           checkPermission: async ({ userId, role, resourceId, requiredPermission }) => {
             const permissions = await getRemoteAgentPermissions(
               { getEffectivePermissions },

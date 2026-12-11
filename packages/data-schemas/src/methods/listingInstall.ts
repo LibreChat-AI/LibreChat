@@ -38,7 +38,7 @@ const toRecord = (row: IInstall): InstallRecord => ({
 /** The approved version an install is built from. */
 export type InstallableVersion = Pick<
   IListingVersion,
-  'version' | 'payload' | 'capabilities' | 'files'
+  'version' | 'payload' | 'capabilities' | 'files' | 'requires'
 > & { _id: Types.ObjectId };
 
 export interface InstallableListing {
@@ -171,6 +171,7 @@ export interface ListingInstallMethods {
 const COPY_MODELS: Partial<Record<ResourceType, string>> = {
   [ResourceType.PROMPTGROUP]: 'PromptGroup',
   [ResourceType.SKILL]: 'Skill',
+  [ResourceType.AGENT]: 'Agent',
 };
 
 const NOT_FOUND = { ok: false, error: { code: ListingErrorCodes.NOT_FOUND } } as const;
@@ -213,7 +214,7 @@ export function createListingInstallMethods(
       pref(
         Version().findOne(
           { _id: listing.latestVersionId, listingId, 'review.state': 'approved' },
-          { version: 1, payload: 1, capabilities: 1, files: 1 },
+          { version: 1, payload: 1, capabilities: 1, files: 1, requires: 1 },
         ),
       ).lean<InstallableVersion>(),
       open

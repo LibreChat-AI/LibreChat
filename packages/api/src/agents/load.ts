@@ -206,6 +206,24 @@ export async function loadEphemeralAgent(
 }
 
 /**
+ * Treats a Marketplace copy a takedown disabled as not found. The flag rides on the document
+ * every agent load path already reads, so each of them calls this on what it loaded.
+ */
+export function withoutDisabledCopy<T extends { marketplace?: { disabled?: boolean } | null }>(
+  agent: T | null | undefined,
+): T | null {
+  return !agent || agent.marketplace?.disabled === true ? null : agent;
+}
+
+/** Wraps a `getAgent` lookup so a takedown-disabled Marketplace copy resolves to `null`. */
+export function createMarketplaceAwareAgentLoader<
+  Q,
+  T extends { marketplace?: { disabled?: boolean } | null },
+>(getAgent: (query: Q) => Promise<T | null | undefined>): (query: Q) => Promise<T | null> {
+  return async (query: Q): Promise<T | null> => withoutDisabledCopy(await getAgent(query));
+}
+
+/**
  * Load an agent based on the provided ID.
  * For ephemeral agents, builds a synthetic agent from request parameters.
  * For persistent agents, fetches from the database.
@@ -221,7 +239,7 @@ export async function loadAgent(
   if (isEphemeralAgentId(agent_id)) {
     return loadEphemeralAgent({ req, spec, endpoint, model_parameters }, deps);
   }
-  const agent = await deps.getAgent({ id: agent_id });
+  const agent = withoutDisabledCopy(await deps.getAgent({ id: agent_id }));
 
   if (!agent) {
     return null;
@@ -239,7 +257,7 @@ export async function loadPrimaryAgent(
   const { req, agent_id, endpoint } = params;
   const agent = takeAuthorizedPrimaryAgent(req, agent_id);
   if (agent && isAgentsEndpoint(endpoint) && !isEphemeralAgentId(agent_id)) {
-    return agent;
+    return withoutDisabledCopy(agent);
   }
   return loadAgent(params, deps);
 }

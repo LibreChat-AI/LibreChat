@@ -31,6 +31,17 @@ export interface KindLimits {
   maxAllowedTools?: number;
   /** Longest `allowedTools` entry; `marketplace.skills.maxAllowedToolLength`. */
   maxAllowedToolLength?: number;
+  /** The agent payload bounds; `marketplace.agents`. */
+  agents?: AgentBounds;
+}
+
+/** The configurable bounds of an agent payload. */
+export interface AgentBounds {
+  maxTools: number;
+  maxInstructionsLength: number;
+  maxActions: number;
+  maxSpecLength: number;
+  maxDependencies: number;
 }
 
 export interface KindFailure {
@@ -67,6 +78,8 @@ export interface MarketplaceKind {
   ): Promise<KindResult<Projection>>;
   /** What the payload lets its copy do; any new entry against the approved version widens it. */
   capabilities(projection: Projection): ListingCapability[];
+  /** Listings the copy depends on; the version stores them as `requires`. */
+  requires?(projection: Projection): Array<{ listingId: string; minVersion: number }>;
   /** The card to show: author input first, then the base card, then what the payload offers. */
   card(projection: Projection, input?: CardInput, base?: TListingCard): TListingCard;
   /** The same text as tenant content filters see it. */
