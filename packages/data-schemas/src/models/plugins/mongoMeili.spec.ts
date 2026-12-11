@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
-import { EModelEndpoint } from 'librechat-data-provider';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { Constants, EModelEndpoint } from 'librechat-data-provider';
 import type { Filter, Document as MongoDocument } from 'mongodb';
 import type { SchemaWithMeiliMethods } from '~/models/plugins/mongoMeili';
 import mongoMeili, {
@@ -190,6 +190,60 @@ describe('Meilisearch Mongoose plugin', () => {
     expect(result.hits[0]).toMatchObject({ messageId, privacyRevision: 'private' });
     expect(result.hits[0]).not.toHaveProperty('privateText');
     expect(result.hits[0]).not.toHaveProperty('_meiliIndex');
+  });
+
+  test('withholds private and display-only messages from incremental and batch writes', async () => {
+    const model = createMessageModel(mongoose);
+    const index = model as unknown as SchemaWithMeiliMethods;
+    const common = {
+      user: 'projection-owner',
+      conversationId: 'projection-chat',
+      isTemporary: false,
+    };
+    const privateRow = {
+      ...common,
+      messageId: 'private-projection',
+      isCreatedByUser: true,
+      text: 'withheld private text',
+      privacyRevision: 'revision',
+    };
+    const prefix = {
+      ...common,
+      messageId: 'prefix-projection',
+      isCreatedByUser: false,
+      text: 'withheld prefix',
+      finish_reason: String(Constants.ASSISTANT_OUTPUT_BLOCKED_FINISH_REASON),
+    };
+    const ordinary = {
+      ...common,
+      messageId: 'ordinary-projection',
+      isCreatedByUser: true,
+      text: 'ordinary',
+    };
+    await model.create(privateRow);
+    await model.create(prefix);
+    await waitForCondition(
+      async () =>
+        (await model.countDocuments({
+          messageId: { $in: [privateRow.messageId, prefix.messageId] },
+          _meiliIndexAttempted: { $exists: false },
+        })) === 2,
+    );
+    expect(mockDeleteDocument.mock.calls.map(([id]) => id)).toEqual(
+      expect.arrayContaining([privateRow.messageId, prefix.messageId]),
+    );
+    expect(mockAddDocuments).not.toHaveBeenCalled();
+    expect(mockUpdateDocuments).not.toHaveBeenCalled();
+
+    const batch = [privateRow, prefix, ordinary].map((row) => ({
+      ...row,
+      _id: new mongoose.Types.ObjectId(),
+    }));
+    await index.processSyncBatch(mockIndex(), batch);
+    expect(mockDeleteDocuments).toHaveBeenCalledWith([privateRow.messageId, prefix.messageId]);
+    expect(mockAddDocumentsInBatches.mock.calls[0][0]).toEqual([
+      expect.objectContaining({ messageId: ordinary.messageId, text: ordinary.text }),
+    ]);
   });
 
   test('saving conversation indexes w/ meilisearch', async () => {
@@ -755,7 +809,7 @@ describe('Meilisearch Mongoose plugin', () => {
     });
     const storedDoc = await conversationModel.collection.findOne({ conversationId });
 
-    expect(mockDeleteDocument).toHaveBeenCalledTimes(2);
+    expect(mockDeleteDocument.mock.calls.filter(([id]) => id === conversationId)).toHaveLength(2);
     expect(mockWaitForTask).toHaveBeenCalledWith(2, {
       timeOutMs: 10000,
       intervalMs: 100,
