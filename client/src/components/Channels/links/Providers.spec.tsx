@@ -309,8 +309,8 @@ describe('manage dialog', () => {
     const { user } = setup();
     const dialog = await openDiscord(user);
     const [active, revoked] = await within(dialog).findAllByRole('listitem');
-    expect(within(active).getByRole('paragraph')).toHaveTextContent(/^Expires .+ · Last used /);
-    expect(within(revoked).getByRole('paragraph')).toHaveTextContent(/^Last used /);
+    expect(within(active).getByText(/Last used/)).toHaveTextContent(/^Expires .+ · Last used /);
+    expect(within(revoked).getByText(/Last used/)).toHaveTextContent(/^Last used /);
   });
 
   test('holds Disconnect all until a summary that failed to refresh is read again', async () => {
