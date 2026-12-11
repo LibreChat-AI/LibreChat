@@ -28,6 +28,7 @@ const state = z.strictObject({
   remaining: z.number().optional(),
   failures: z.number().optional(),
   healthPending: z.boolean().optional(),
+  healthKnown: z.boolean().optional(),
   observedAt: z.number().optional(),
   openings: z.number().optional(),
   invalid401: z.number().optional(),
@@ -211,7 +212,22 @@ export function createDiscordPacer(deps: {
       let update: Partial<DiscordPaceState> = {};
       try {
         signal.throwIfAborted();
-        response = await deps.fetch(url, { ...init, signal });
+        if (init.signal) {
+          const connecting = new AbortController();
+          const expire = () => connecting.abort(timeout.reason);
+          timeout.addEventListener('abort', expire, { once: true });
+          try {
+            response = await deps.fetch(url, {
+              ...init,
+              signal: AbortSignal.any([init.signal, connecting.signal]),
+            });
+          } finally {
+            // After headers, the REST caller owns its bounded body read.
+            timeout.removeEventListener('abort', expire);
+          }
+        } else {
+          response = await deps.fetch(url, { ...init, signal });
+        }
         const now = await deps.mongo.now();
         const status = response.status;
         let health: { token: string; invalid: boolean } | undefined;
@@ -227,7 +243,9 @@ export function createDiscordPacer(deps: {
             : 0;
           const report = Boolean(
             applicationId &&
-              (opens || before?.openings || before?.healthPending || (!before && response.ok)),
+              (opens ||
+                (before?.openings && !inconclusive) ||
+                ((before?.healthPending || !before?.healthKnown) && response.ok)),
           );
           update = { failures, openings, pausedUntil: now + pauseMs };
           if (report && scope.auth && applicationId) {
@@ -304,7 +322,8 @@ export function createDiscordPacer(deps: {
                 ...update,
                 permit: undefined,
                 leasedUntil: 0,
-                healthPending: undefined,
+                healthPending: health ? undefined : row.healthPending,
+                ...(health && { healthKnown: true }),
               },
         );
         completed = true;

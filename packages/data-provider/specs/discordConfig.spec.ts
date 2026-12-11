@@ -35,6 +35,12 @@ describe('Discord deployment policy', () => {
         streamLength: 4096,
         maxPendingSignals: 64,
       },
+      pacer: {
+        invalidThreshold: 3,
+        probeDelayMs: 60000,
+        maxProbeDelayMs: 3600000,
+        timeoutMs: 30000,
+      },
       inbox: {
         receiptFallbackMs: 1500,
         leaseMs: 30000,
