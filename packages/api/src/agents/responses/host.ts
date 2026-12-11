@@ -15,9 +15,9 @@ import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { BackgroundResponseAuthorityDependencies } from './authority';
 import type { BackgroundResponseTransportDependencies } from './transport';
 import type { BackgroundResponseWorkerDependencies } from './worker';
-import type { BackgroundResponseHttpDependencies } from './http';
 import type { AgentTriggerService } from '../triggers/service';
 import type { BackgroundResponseResult } from './background';
+import type { AgentRunConcurrency } from '../limits/runs';
 import type { GetAppConfigOptions } from '~/app/service';
 import type { BackgroundResponseQueue } from './queue';
 import type { ServerRequest } from '~/types/http';
@@ -69,6 +69,8 @@ export interface BackgroundResponsesHostDependencies
   signingSecret: () => string;
   onError: (error: unknown) => void;
   fetch?: BackgroundResponseTransportDependencies['fetch'];
+  /** Run concurrency: a queued response holds its admitting request's slot until a worker takes it. */
+  runs?: Pick<AgentRunConcurrency, 'transfer' | 'release'>;
   decisions?: Pick<ResponseDecisionDependencies, 'validate' | 'enqueue'>;
   /** Install together: owner validation, durable dispatch, and same-checkpoint worker admission. */
   interactive?: {
@@ -94,10 +96,7 @@ export interface BackgroundResponsesHost {
   sourceDispatchers: BackgroundResponseQueue['sourceDispatchers'];
   initialize: (address: BoundAddress | string | null) => void;
   authenticate: (ordinary: RequestHandler) => RequestHandler;
-  handlers: (
-    ordinary: { create: RequestHandler; retrieve: RequestHandler },
-    runs?: BackgroundResponseHttpDependencies['runs'],
-  ) => {
+  handlers: (ordinary: { create: RequestHandler; retrieve: RequestHandler }) => {
     create: RequestHandler;
     retrieve: RequestHandler;
     cancel: RequestHandler;
@@ -221,6 +220,7 @@ export function createBackgroundResponsesHost(
 
   function service(req?: Request, channelStop = false) {
     const user = (req as ServerRequest | undefined)?.user;
+    const runs = deps.runs;
     return createBackgroundResponseService({
       storage: deps.storage,
       enqueue: queue.enqueue,
@@ -265,6 +265,8 @@ export function createBackgroundResponsesHost(
       cancel: async (record) => {
         await retire(record, record.responseId, channelStop ? isRestartOrphan : undefined);
       },
+      ...(runs && req ? { queued: (record) => runs.transfer(req, record.responseId) } : {}),
+      ...(runs ? { cancelled: (owner, responseId) => runs.release(owner.userId, responseId) } : {}),
     });
   }
 
@@ -377,12 +379,11 @@ export function createBackgroundResponsesHost(
         },
         ordinary,
       ),
-    handlers: (ordinary, runs) =>
+    handlers: (ordinary) =>
       createBackgroundResponseHttpHandlers({
         isAdmissionReady,
         service,
         ordinary,
-        runs,
         onError: deps.onError,
       }),
   };

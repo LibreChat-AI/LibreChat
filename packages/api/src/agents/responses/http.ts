@@ -3,7 +3,6 @@ import { EModelEndpoint } from 'librechat-data-provider';
 import type { Request, RequestHandler, Response as HttpResponse } from 'express';
 import type { ResponseOwner } from '@librechat/data-schemas';
 import type { createBackgroundResponseService, BackgroundResponseResult } from './background';
-import type { AgentRunConcurrency } from '../limits/runs';
 import type { ServerRequest } from '~/types/http';
 import { validateResponseRequest, sendResponsesErrorResponse } from './service';
 import { createAgentRunEnvelope, AgentRunEnvelopeError } from '../envelope';
@@ -16,20 +15,12 @@ export interface BackgroundResponseHttpDependencies {
   service: (req: Request) => ReturnType<typeof createBackgroundResponseService>;
   /** Foreground-only fallback; canonical background history remains journal-owned. */
   ordinary: { create: RequestHandler; retrieve: RequestHandler };
-  /** Run concurrency: a newly queued response keeps the admitting request's slot. */
-  runs?: Pick<AgentRunConcurrency, 'transfer' | 'release'>;
   onError: (error: unknown) => void;
 }
 
 function owner(req: Request): ResponseOwner | null {
   const user = (req as ServerRequest).user;
   return user?.id ? { userId: user.id, tenantId: responseTenantId(user.tenantId) } : null;
-}
-
-function isTerminal(result: BackgroundResponseResult): boolean {
-  return (
-    result.ok && ['completed', 'failed', 'incomplete', 'cancelled'].includes(result.response.status)
-  );
 }
 
 function send(res: HttpResponse, result: BackgroundResponseResult, accepted = false): void {
@@ -108,12 +99,11 @@ export function createBackgroundResponseHttpHandlers(deps: BackgroundResponseHtt
           principal: { id: principal.userId, tenantId: principal.tenantId },
           payload: validation.request,
         });
-        const result = await deps.service(req).create(envelope, idempotency, key.toString());
-        // Only queued work takes the request's slot. A replay of a running or paused response
-        // leaves the request's own slot to be freed when the request ends.
-        if (result.ok && result.response.status === 'queued')
-          await deps.runs?.transfer(req, result.response.id);
-        return send(res, result, true);
+        return send(
+          res,
+          await deps.service(req).create(envelope, idempotency, key.toString()),
+          true,
+        );
       } catch (error) {
         if (error instanceof AgentRunEnvelopeError)
           return void sendResponsesErrorResponse(
@@ -142,9 +132,7 @@ export function createBackgroundResponseHttpHandlers(deps: BackgroundResponseHtt
       if (!principal)
         return void sendResponsesErrorResponse(res, 401, 'Unauthorized', 'invalid_request');
       try {
-        const result = await deps.service(req).cancel(principal, req.params.id);
-        if (isTerminal(result)) await deps.runs?.release(principal.userId, req.params.id);
-        return send(res, result);
+        return send(res, await deps.service(req).cancel(principal, req.params.id));
       } catch (error) {
         return unavailable(res, error);
       }

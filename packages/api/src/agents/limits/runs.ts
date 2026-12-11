@@ -5,6 +5,7 @@ import type { RunSlots } from './slots';
 import { getBackgroundResponseWorkerRecord } from '../responses/worker';
 import { createErrorResponse } from '../openai/service';
 import { createAgentRateLimiter } from './rate';
+import { QUEUED_HOLDER } from './slots';
 
 /** Defaults when neither librechat.yaml nor the environment sets a value. */
 export const AGENT_RUN_LIMIT_DEFAULTS = {
@@ -106,13 +107,17 @@ export interface AgentRunConcurrency {
   run: (handler: RequestHandler) => RequestHandler;
   /** Hands this request's slot to a background response that outlives the request. */
   transfer: (req: Request, responseId: string) => Promise<void>;
-  /** Frees a background response's slot, e.g. when it is cancelled before a worker takes it. */
+  /** Frees the queue's hold on a background response, e.g. when it is cancelled before a worker takes it. */
   release: (owner: string, responseId: string) => Promise<void>;
 }
 
 interface Hold {
   owner: string;
   id: string;
+  /** This request's own lease of the slot, apart from any other request holding the same run. */
+  holder: string;
+  /** A worker's run id is durable, so freeing it marks it released against a late transfer. */
+  worker: boolean;
   timer?: NodeJS.Timeout;
   renewal: Promise<void>;
   /** The final handler started; from then on it, not the response, decides when the run ended. */
@@ -134,7 +139,10 @@ function parse(value: string | undefined, fallback: number): number {
  *
  * A queued background response keeps the slot of the request that admitted it; the worker that
  * executes it re-enters the route with the same response id and holds that same slot without
- * counting it again. A run paused for a person's decision is not in flight, so it frees its slot.
+ * counting it again; a duplicate worker for the same response leases it alongside and frees only
+ * its own lease. A worker that finishes before the admitting request has handed its slot over
+ * marks the response released, so the late hand-over frees the request's slot instead of holding
+ * the response again. A run paused for a person's decision is not in flight, so it frees its slot.
  * A worker whose slot is gone (a paused run resuming, or a queue wait longer than one lease) takes
  * a new one under the limit, and is refused like any caller when none is free; its queue retries
  * it later without spending an attempt.
@@ -150,11 +158,19 @@ export function createAgentRunConcurrency({
   const leaseMs = parse(lease, AGENT_RUN_LIMIT_DEFAULTS.leaseSeconds) * 1000;
   const holds = new WeakMap<Request, Hold>();
 
-  const hold = (owner: string, id: string): Hold => {
-    const held: Hold = { owner, id, renewal: Promise.resolve(), entered: false, done: false };
+  const hold = (owner: string, id: string, holder: string, worker: boolean): Hold => {
+    const held: Hold = {
+      owner,
+      id,
+      holder,
+      worker,
+      renewal: Promise.resolve(),
+      entered: false,
+      done: false,
+    };
     held.timer = setInterval(
       () => {
-        held.renewal = slots.adopt(owner, id, leaseMs).catch(onError);
+        held.renewal = slots.adopt(owner, id, holder, leaseMs).catch(onError);
       },
       Math.max(1000, Math.floor(leaseMs / 3)),
     );
@@ -173,7 +189,9 @@ export function createAgentRunConcurrency({
 
   const finish = async (held: Hold): Promise<void> => {
     if (!(await stop(held))) return;
-    await slots.release(held.owner, held.id).catch(onError);
+    await slots
+      .release(held.owner, held.id, held.holder, held.worker ? leaseMs : undefined)
+      .catch(onError);
   };
 
   const watch = (req: Request, res: Response, held: Hold) => {
@@ -187,11 +205,13 @@ export function createAgentRunConcurrency({
     const worker = getWorker(req);
     const owner = worker?.userId ?? userId(req);
     if (owner == null) return next();
-    // A worker keeps the slot its response already holds; a new request takes a fresh one.
+    // A worker keeps the slot its response already holds; a new request takes a fresh one. Each
+    // request leases under its own holder, so a duplicate worker frees only its own lease.
     const id = worker?.responseId ?? randomUUID();
+    const holder = randomUUID();
     let result;
     try {
-      result = await slots.acquire(owner, id, limit, leaseMs);
+      result = await slots.acquire(owner, id, holder, limit, leaseMs);
     } catch (error) {
       // An outage of the shared store must not stop every run; the rate limits still apply.
       onError(error);
@@ -210,7 +230,7 @@ export function createAgentRunConcurrency({
         );
       return;
     }
-    const held = hold(owner, id);
+    const held = hold(owner, id, holder, worker != null);
     watch(req, res, held);
     if (res.destroyed) {
       await finish(held);
@@ -233,10 +253,10 @@ export function createAgentRunConcurrency({
     async transfer(req, responseId) {
       const held = holds.get(req);
       if (held == null || !(await stop(held))) return;
-      await slots.transfer(held.owner, held.id, responseId, leaseMs).catch(onError);
+      await slots.transfer(held.owner, held.id, held.holder, responseId, leaseMs).catch(onError);
     },
     async release(owner, responseId) {
-      await slots.release(owner, responseId).catch(onError);
+      await slots.release(owner, responseId, QUEUED_HOLDER, leaseMs).catch(onError);
     },
   };
 }

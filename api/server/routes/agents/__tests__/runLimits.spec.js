@@ -91,11 +91,8 @@ jest.mock('../middleware', () => ({
   checkAgentTriggerPermission: (_req, _res, next) => next(),
 }));
 
-const { agentRunConcurrency } = require('~/server/middleware');
 const openai = require('../openai');
 const responses = require('../responses');
-/** Captured at load: the routers build their handlers once, before any test runs. */
-const [backgroundArgs] = mockCreateBackgroundHandlers.mock.calls;
 
 const paths = {
   completion: '/api/agents/v1/chat/completions',
@@ -122,10 +119,6 @@ describe('agent run route limits', () => {
 
   beforeEach(() => {
     mockOrder = [];
-  });
-
-  it('hands the shared concurrency gate to the background Responses handlers', () => {
-    expect(backgroundArgs[1]).toBe(agentRunConcurrency);
   });
 
   it.each(Object.entries(paths))(

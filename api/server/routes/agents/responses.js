@@ -47,10 +47,10 @@ const {
 } = require('./middleware');
 
 const router = express.Router();
-const background = createBackgroundResponseHandlers(
-  { create: createResponse, retrieve: getResponse },
-  agentRunConcurrency,
-);
+const background = createBackgroundResponseHandlers({
+  create: createResponse,
+  retrieve: getResponse,
+});
 const continueTools = createStoredToolContinuation({
   getMessage: db.getMessage,
   logger,

@@ -52,8 +52,8 @@ describe('createAgentRunConcurrency', () => {
   /** Slots `owner` holds now, read by taking and returning one more. */
   async function held(owner = 'user-1'): Promise<number> {
     const id = `probe-${Math.random()}`;
-    const probe = await slots.acquire(owner, id, 1000, 60_000);
-    await slots.release(owner, id);
+    const probe = await slots.acquire(owner, id, 'probe', 1000, 60_000);
+    await slots.release(owner, id, 'probe');
     return probe.held - 1;
   }
 
@@ -92,7 +92,10 @@ describe('createAgentRunConcurrency', () => {
     await request(app).post('/runs').expect(200);
     await request(app).post('/runs').expect(200);
 
-    expect(await slots.acquire('user-1', 'next', 1, 60_000)).toEqual({ ok: true, held: 1 });
+    expect(await slots.acquire('user-1', 'next', 'probe', 1, 60_000)).toEqual({
+      ok: true,
+      held: 1,
+    });
   });
 
   it('refuses a run over the limit with an OpenAI 429 and Retry-After, and starts nothing', async () => {
@@ -321,6 +324,99 @@ describe('createAgentRunConcurrency', () => {
     expect(await held()).toBe(1);
 
     await request(app).post('/runs').set('x-test-worker', 'resp_1').expect(202);
+    await waitFor(async () => (await held()) === 0);
+    expect(await held()).toBe(0);
+  });
+
+  it('keeps the slot of a running worker when a duplicate worker for its response ends', async () => {
+    const enrolled = deferred();
+    const finish = deferred();
+    const { app, concurrency } = build({
+      handler: async (req, res) => {
+        if (!req.get('x-test-worker')) {
+          await concurrency.transfer(req, 'resp_1');
+          return void res.status(202).json({ id: 'resp_1', status: 'queued' });
+        }
+        if (req.get('x-test-duplicate')) return void res.status(409).json({ ok: false });
+        res.status(202).json({ id: 'resp_1', status: 'in_progress' });
+        enrolled.resolve();
+        await finish.promise;
+      },
+    });
+
+    await request(app).post('/runs').expect(202);
+    const work = request(app)
+      .post('/runs')
+      .set('x-test-worker', 'resp_1')
+      .then((r) => r);
+    await enrolled.promise;
+    // A redelivery loses the provider-start claim and ends while the first worker still runs.
+    await request(app)
+      .post('/runs')
+      .set('x-test-worker', 'resp_1')
+      .set('x-test-duplicate', '1')
+      .expect(409);
+
+    expect(await held()).toBe(1);
+    await request(app).post('/runs').expect(429);
+    finish.resolve();
+    await work;
+    await waitFor(async () => (await held()) === 0);
+    expect(await held()).toBe(0);
+  });
+
+  it('frees the admitting slot when the worker finished before the hand-over', async () => {
+    const queued = deferred();
+    const handOver = deferred();
+    const { app, concurrency } = build({
+      handler: async (req, res) => {
+        if (req.get('x-test-worker')) return void res.status(202).json({ ok: true });
+        queued.resolve();
+        await handOver.promise;
+        await concurrency.transfer(req, 'resp_1');
+        res.status(202).json({ id: 'resp_1', status: 'queued' });
+      },
+      max: '2',
+    });
+
+    const admitting = request(app)
+      .post('/runs')
+      .then((r) => r);
+    await queued.promise;
+    // The worker picks the response up and settles before the admitting request hands over.
+    await request(app).post('/runs').set('x-test-worker', 'resp_1').expect(202);
+    await waitFor(async () => (await held()) === 1);
+    handOver.resolve();
+    await admitting;
+
+    expect(await held()).toBe(0);
+  });
+
+  it('holds a paused response again when its resumed worker takes it after the release mark', async () => {
+    const { app } = build({
+      handler: async (_req, res) => {
+        res.status(202).json({ ok: true });
+      },
+    });
+
+    await request(app).post('/runs').set('x-test-worker', 'resp_paused').expect(202);
+    await waitFor(async () => (await held()) === 0);
+    const finish = deferred();
+    const resumed = build({
+      handler: async (_req, res) => {
+        res.status(202).json({ ok: true });
+        await finish.promise;
+      },
+    });
+    const work = request(resumed.app)
+      .post('/runs')
+      .set('x-test-worker', 'resp_paused')
+      .then((r) => r);
+
+    await waitFor(async () => (await held()) === 1);
+    expect(await held()).toBe(1);
+    finish.resolve();
+    await work;
     await waitFor(async () => (await held()) === 0);
     expect(await held()).toBe(0);
   });

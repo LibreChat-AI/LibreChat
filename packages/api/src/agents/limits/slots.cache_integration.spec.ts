@@ -43,7 +43,13 @@ describeRedis('run slots (real Redis)', () => {
   test('replicas share one count and admit exactly the limit under a race', async () => {
     const results = await Promise.all(
       Array.from({ length: 20 }, (_, index) =>
-        (index % 2 === 0 ? replica : otherReplica).acquire(owner, `run-${index}`, 5, 60_000),
+        (index % 2 === 0 ? replica : otherReplica).acquire(
+          owner,
+          `run-${index}`,
+          'holder',
+          5,
+          60_000,
+        ),
       ),
     );
 
@@ -52,52 +58,131 @@ describeRedis('run slots (real Redis)', () => {
   });
 
   test('holding an id again renews it without counting it twice', async () => {
-    expect(await replica.acquire(owner, 'run-1', 1, 60_000)).toEqual({ ok: true, held: 1 });
-    expect(await otherReplica.acquire(owner, 'run-1', 1, 60_000)).toEqual({ ok: true, held: 1 });
-    await otherReplica.adopt(owner, 'run-1', 60_000);
+    expect(await replica.acquire(owner, 'run-1', 'holder', 1, 60_000)).toEqual({
+      ok: true,
+      held: 1,
+    });
+    expect(await otherReplica.acquire(owner, 'run-1', 'holder', 1, 60_000)).toEqual({
+      ok: true,
+      held: 1,
+    });
+    await otherReplica.adopt(owner, 'run-1', 'holder', 60_000);
 
-    expect(await replica.acquire(owner, 'run-2', 1, 60_000)).toEqual({ ok: false, held: 1 });
+    expect(await replica.acquire(owner, 'run-2', 'holder', 1, 60_000)).toEqual({
+      ok: false,
+      held: 1,
+    });
   });
 
   test('adopting admitted work ignores the limit', async () => {
-    await replica.acquire(owner, 'run-1', 1, 60_000);
+    await replica.acquire(owner, 'run-1', 'holder', 1, 60_000);
 
-    await otherReplica.adopt(owner, 'resp_resumed', 60_000);
+    await otherReplica.adopt(owner, 'resp_resumed', 'holder', 60_000);
 
     expect(await redis.zcard(key())).toBe(2);
   });
 
   test('a slot whose replica crashed lapses after its lease', async () => {
-    await replica.acquire(owner, 'run-crashed', 1, 300);
-    expect(await otherReplica.acquire(owner, 'run-2', 1, 60_000)).toEqual({ ok: false, held: 1 });
+    await replica.acquire(owner, 'run-crashed', 'holder', 1, 300);
+    expect(await otherReplica.acquire(owner, 'run-2', 'holder', 1, 60_000)).toEqual({
+      ok: false,
+      held: 1,
+    });
 
     await new Promise((done) => setTimeout(done, 400));
 
-    expect(await otherReplica.acquire(owner, 'run-2', 1, 60_000)).toEqual({ ok: true, held: 1 });
+    expect(await otherReplica.acquire(owner, 'run-2', 'holder', 1, 60_000)).toEqual({
+      ok: true,
+      held: 1,
+    });
   });
 
   test('the set expires with its longest lease, and goes away once empty', async () => {
-    await replica.acquire(owner, 'short', 10, 1_000);
-    await replica.acquire(owner, 'long', 10, 60_000);
-    await replica.acquire(owner, 'short', 10, 1_000);
+    await replica.acquire(owner, 'short', 'holder', 10, 1_000);
+    await replica.acquire(owner, 'long', 'holder', 10, 60_000);
+    await replica.acquire(owner, 'short', 'holder', 10, 1_000);
 
     const ttl = await redis.pttl(key());
     expect(ttl).toBeGreaterThan(50_000);
     expect(ttl).toBeLessThanOrEqual(60_000);
 
-    await otherReplica.release(owner, 'short');
-    await otherReplica.release(owner, 'long');
+    await otherReplica.release(owner, 'short', 'holder');
+    await otherReplica.release(owner, 'long', 'holder');
     expect(await redis.exists(key())).toBe(0);
   });
 
   test('a transfer moves the slot to the durable id without changing the count', async () => {
-    await replica.acquire(owner, 'request-1', 1, 60_000);
+    await replica.acquire(owner, 'request-1', 'holder', 1, 60_000);
 
-    await replica.transfer(owner, 'request-1', 'resp_1', 60_000);
+    await replica.transfer(owner, 'request-1', 'holder', 'resp_1', 60_000);
 
-    expect(await redis.zrange(key(), 0, -1)).toEqual(['resp_1']);
-    await otherReplica.release(owner, 'resp_1');
-    expect(await otherReplica.acquire(owner, 'run-2', 1, 60_000)).toEqual({ ok: true, held: 1 });
+    expect(await redis.zrange(key(), 0, -1)).toEqual(['resp_1\nqueued']);
+    await otherReplica.release(owner, 'resp_1', 'queued');
+    expect(await otherReplica.acquire(owner, 'run-2', 'holder', 1, 60_000)).toEqual({
+      ok: true,
+      held: 1,
+    });
+  });
+
+  test('a duplicate holder frees only its own lease', async () => {
+    await replica.acquire(owner, 'resp_1', 'worker', 1, 60_000);
+    expect(await otherReplica.acquire(owner, 'resp_1', 'duplicate', 1, 60_000)).toEqual({
+      ok: true,
+      held: 1,
+    });
+
+    await otherReplica.release(owner, 'resp_1', 'duplicate', 60_000);
+
+    expect(await otherReplica.acquire(owner, 'run-2', 'holder', 1, 60_000)).toEqual({
+      ok: false,
+      held: 1,
+    });
+    await replica.release(owner, 'resp_1', 'worker', 60_000);
+    expect(await otherReplica.acquire(owner, 'run-2', 'holder', 1, 60_000)).toEqual({
+      ok: true,
+      held: 1,
+    });
+  });
+
+  test('a worker takes over the queued lease, so its release frees the slot', async () => {
+    await replica.acquire(owner, 'request-1', 'request', 1, 60_000);
+    await replica.transfer(owner, 'request-1', 'request', 'resp_1', 60_000);
+
+    await otherReplica.acquire(owner, 'resp_1', 'worker', 1, 60_000);
+    expect(await redis.zrange(key(), 0, -1)).toEqual(['resp_1\nworker']);
+    await otherReplica.release(owner, 'resp_1', 'worker', 60_000);
+
+    expect(await replica.acquire(owner, 'run-2', 'holder', 1, 60_000)).toEqual({
+      ok: true,
+      held: 1,
+    });
+  });
+
+  test('a late transfer to a run that already finished frees only the request', async () => {
+    await replica.acquire(owner, 'request-1', 'request', 2, 60_000);
+    await otherReplica.acquire(owner, 'resp_1', 'worker', 2, 60_000);
+    await otherReplica.release(owner, 'resp_1', 'worker', 60_000);
+
+    await replica.transfer(owner, 'request-1', 'request', 'resp_1', 60_000);
+
+    expect(await redis.zrange(key(), 0, -1)).toEqual(['resp_1\n~released']);
+    expect(await replica.acquire(owner, 'run-2', 'holder', 1, 60_000)).toEqual({
+      ok: true,
+      held: 1,
+    });
+  });
+
+  test('a transfer to a run a worker already holds frees the request without a second lease', async () => {
+    await replica.acquire(owner, 'request-1', 'request', 2, 60_000);
+    await otherReplica.acquire(owner, 'resp_1', 'worker', 2, 60_000);
+
+    await replica.transfer(owner, 'request-1', 'request', 'resp_1', 60_000);
+    await otherReplica.release(owner, 'resp_1', 'worker', 60_000);
+
+    expect(await replica.acquire(owner, 'run-2', 'holder', 1, 60_000)).toEqual({
+      ok: true,
+      held: 1,
+    });
   });
 
   test('a background response admitted on one replica runs on another without a second slot', async () => {
@@ -149,12 +234,13 @@ describeRedis('run slots (real Redis)', () => {
       .then((r) => r);
     await new Promise((done) => setTimeout(done, 50));
 
-    expect(await redis.zrange(key(), 0, -1)).toEqual(['resp_1']);
+    expect(await redis.zrange(key(), 0, -1)).toEqual([expect.stringMatching(/^resp_1\n/)]);
     await request(admitting).post('/runs').expect(429);
     finish();
     await work;
     await new Promise((done) => setTimeout(done, 50));
-    expect(await redis.exists(key())).toBe(0);
+    // Only the release mark is left, which holds no slot.
+    expect(await redis.zrange(key(), 0, -1)).toEqual(['resp_1\n~released']);
     await request(admitting).post('/runs').expect(202);
   });
 });

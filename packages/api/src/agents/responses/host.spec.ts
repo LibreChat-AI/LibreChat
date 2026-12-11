@@ -162,6 +162,7 @@ async function fixture(
   const host = createBackgroundResponsesHost({
     decisions,
     interactive,
+    runs: concurrency,
     storage: new Proxy(storage, {
       get(target, property, receiver) {
         if (property === 'reserve')
@@ -197,101 +198,94 @@ async function fixture(
     isPrincipalActive: async () => true,
     enrollmentRequired: () => false,
   });
-  const handlers = host.handlers(
-    {
-      create: async (req, res) => {
-        const current = (req as ServerRequest).user!;
-        const envelope = createAgentRunEnvelope({
-          protocol: 'responses',
-          requestId: 'http-request',
-          receivedAt: Date.now(),
-          principal: { id: current.id, tenantId: current.tenantId },
-          payload: req.body,
-        });
-        const runtime = createResponseExecutionRuntime(req, res, {
-          getMessage: db.getMessage,
-          jobs: GenerationJobManager,
-        });
-        const continuation = await runtime.resolveContinuation(envelope);
-        const turn = createResponseTurn({
-          runtime,
-          context: createResponseContext(envelope.payload, runtime.responseId),
-          requestedStore: true,
-          logger: { error: (message, metadata) => errors.push({ message, metadata }) },
-        });
-        const execution = executeAgentRun({
-          envelope,
-          runId: runtime.responseId,
-          conversationId: continuation.conversationId,
-          connection: runtime.connection,
-          ...turn.hooks,
-          captureTerminalOutcome: true,
-          isPrincipalActive: async () => true,
-          execute: async (execution) => {
-            inputs.push(envelope.payload);
-            const text = await generate(
-              execution.signal,
-              runtime.toolContext(execution),
+  const handlers = host.handlers({
+    create: async (req, res) => {
+      const current = (req as ServerRequest).user!;
+      const envelope = createAgentRunEnvelope({
+        protocol: 'responses',
+        requestId: 'http-request',
+        receivedAt: Date.now(),
+        principal: { id: current.id, tenantId: current.tenantId },
+        payload: req.body,
+      });
+      const runtime = createResponseExecutionRuntime(req, res, {
+        getMessage: db.getMessage,
+        jobs: GenerationJobManager,
+      });
+      const continuation = await runtime.resolveContinuation(envelope);
+      const turn = createResponseTurn({
+        runtime,
+        context: createResponseContext(envelope.payload, runtime.responseId),
+        requestedStore: true,
+        logger: { error: (message, metadata) => errors.push({ message, metadata }) },
+      });
+      const execution = executeAgentRun({
+        envelope,
+        runId: runtime.responseId,
+        conversationId: continuation.conversationId,
+        connection: runtime.connection,
+        ...turn.hooks,
+        captureTerminalOutcome: true,
+        isPrincipalActive: async () => true,
+        execute: async (execution) => {
+          inputs.push(envelope.payload);
+          const text = await generate(execution.signal, runtime.toolContext(execution), execution);
+          if (typeof text !== 'string') return;
+          const aggregator = createResponseAggregator();
+          aggregator.addText(text);
+          await turn.stage(
+            {
+              request: {
+                ...(req as ServerRequest),
+                body: { isTemporary: envelope.payload.isTemporary },
+              },
+              run: { getInterrupt: () => undefined, getRunMessages: () => [] },
               execution,
-            );
-            if (typeof text !== 'string') return;
-            const aggregator = createResponseAggregator();
-            aggregator.addText(text);
-            await turn.stage(
-              {
-                request: {
-                  ...(req as ServerRequest),
-                  body: { isTemporary: envelope.payload.isTemporary },
-                },
-                run: { getInterrupt: () => undefined, getRunMessages: () => [] },
-                execution,
-                agents: [],
-                response: buildAggregatedResponse(
-                  createResponseContext(envelope.payload, runtime.responseId),
-                  aggregator,
+              agents: [],
+              response: buildAggregatedResponse(
+                createResponseContext(envelope.payload, runtime.responseId),
+                aggregator,
+              ),
+              conversationId: continuation.conversationId,
+              agentId: envelope.payload.model,
+              agent: { id: envelope.payload.model, name: 'HTTP Test Agent' },
+              ...runtime.inputChain(
+                buildResponseInputChain(
+                  convertInputToMessages(envelope.payload.input),
+                  continuation.parentMessageId,
                 ),
-                conversationId: continuation.conversationId,
-                agentId: envelope.payload.model,
-                agent: { id: envelope.payload.model, name: 'HTTP Test Agent' },
-                ...runtime.inputChain(
-                  buildResponseInputChain(
-                    convertInputToMessages(envelope.payload.input),
-                    continuation.parentMessageId,
-                  ),
-                ),
-                transport: { type: 'json', response: res },
+              ),
+              transport: { type: 'json', response: res },
+            },
+            {
+              saveConvo: db.saveConvo,
+              saveMessage: async (...args) => {
+                const saved = await db.saveMessage(...args);
+                return saved
+                  ? { conversationId: saved.conversationId, messageId: saved.messageId }
+                  : null;
               },
-              {
-                saveConvo: db.saveConvo,
-                saveMessage: async (...args) => {
-                  const saved = await db.saveMessage(...args);
-                  return saved
-                    ? { conversationId: saved.conversationId, messageId: saved.messageId }
-                    : null;
-                },
-                announceReply: async () => {},
-                resolveTitle: () => null,
-                traceFields: async () => ({ langfuseSampled: false }),
-              },
-            );
-          },
-          handleExecutionError: () => {
-            if (!res.writableEnded) res.status(409).json({ error: { code: 'execution_failed' } });
-          },
-          onSettlementError: (error) => {
-            errors.push(error);
-          },
-        });
-        onExecution?.(execution);
-        await execution;
-      },
-      retrieve: (req, res) => {
-        ordinaryRetrievals.push(req.params.id);
-        res.status(404).json({ error: { code: 'ordinary_response_not_found' } });
-      },
+              announceReply: async () => {},
+              resolveTitle: () => null,
+              traceFields: async () => ({ langfuseSampled: false }),
+            },
+          );
+        },
+        handleExecutionError: () => {
+          if (!res.writableEnded) res.status(409).json({ error: { code: 'execution_failed' } });
+        },
+        onSettlementError: (error) => {
+          errors.push(error);
+        },
+      });
+      onExecution?.(execution);
+      await execution;
     },
-    concurrency,
-  );
+    retrieve: (req, res) => {
+      ordinaryRetrievals.push(req.params.id);
+      res.status(404).json({ error: { code: 'ordinary_response_not_found' } });
+    },
+  });
   const app = express();
   app.use(express.json());
   const browserAuth: RequestHandler = (req, _res, next) => {
@@ -1745,8 +1739,8 @@ describe('run concurrency for background responses', () => {
   /** Slots the test user holds now, read by taking and returning one more. */
   async function held(): Promise<number> {
     const owner = String(user._id);
-    const probe = await slots.acquire(owner, 'probe', 1000, 60_000);
-    await slots.release(owner, 'probe');
+    const probe = await slots.acquire(owner, 'probe', 'probe', 1000, 60_000);
+    await slots.release(owner, 'probe', 'probe');
     return probe.held - 1;
   }
 
@@ -1758,15 +1752,24 @@ describe('run concurrency for background responses', () => {
     throw new Error(`run slots never reached ${count}; holding ${await held()}`);
   }
 
-  async function limited() {
+  /** With `parkWorkers`, every worker is refused a slot, so its response stays queued. */
+  async function limited({ parkWorkers = false } = {}) {
     slots = createRunSlots();
+    const store = slots;
+    const gated: RunSlots = {
+      ...store,
+      acquire: async (owner, id, holder, max, leaseMs) =>
+        parkWorkers && id.startsWith('resp_')
+          ? { ok: false, held: max }
+          : store.acquire(owner, id, holder, max, leaseMs),
+    };
     const errors: unknown[] = [];
     const f = await fixture(
       undefined,
       undefined,
       undefined,
       undefined,
-      createAgentRunConcurrency({ slots, max: '1', onError: (error) => errors.push(error) }),
+      createAgentRunConcurrency({ slots: gated, max: '1', onError: (error) => errors.push(error) }),
     );
     const create = (input: string) =>
       f.client
@@ -1848,6 +1851,33 @@ describe('run concurrency for background responses', () => {
     await f.readUntil(created.body.id, 'cancelled');
     await heldBecomes(0);
     expect(await held()).toBe(0);
+  });
+
+  it.each([
+    [
+      'the owner cancels it in the browser',
+      async (f: Awaited<ReturnType<typeof fixture>>, id: string) => {
+        await f.client.post(`/api/agents/responses/${id}/cancel`).send({}).expect(200);
+      },
+    ],
+    [
+      'a channel member stops it',
+      async (f: Awaited<ReturnType<typeof fixture>>, id: string) => {
+        const stopped = await f.host.cancelResponse({ userId: user.id, tenantId }, id);
+        expect(stopped).toMatchObject({ ok: true, response: { status: 'cancelled' } });
+      },
+    ],
+  ])('frees the slot of a queued response when %s', async (_case, cancel) => {
+    const { f, create } = await limited({ parkWorkers: true });
+    const created = await create('never picked up');
+    expect(created.status).toBe(202);
+    expect(await held()).toBe(1);
+
+    await cancel(f, created.body.id);
+
+    await f.readUntil(created.body.id, 'cancelled');
+    expect(await held()).toBe(0);
+    expect(f.inputs).toHaveLength(0);
   });
 
   it('does not give a replayed paused response a slot it gave up', async () => {
