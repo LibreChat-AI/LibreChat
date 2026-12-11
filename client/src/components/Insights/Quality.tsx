@@ -58,13 +58,15 @@ export default function Quality({ data, locale }: { data: TInsightsResponse; loc
           note={localize('com_insights_ratings_split', { positive, negative })}
           tone="good"
         />
-        <Row
-          label={localize('com_insights_completed')}
-          value={responses > 0 ? percent(completed / responses, locale) : '–'}
-          share={responses > 0 ? completed / responses : 0}
-          note={localize('com_insights_completed_of', { count: completed, total: responses })}
-          tone="good"
-        />
+        {completed != null && (
+          <Row
+            label={localize('com_insights_completed')}
+            value={responses > 0 ? percent(completed / responses, locale) : '–'}
+            share={responses > 0 ? completed / responses : 0}
+            note={localize('com_insights_completed_of', { count: completed, total: responses })}
+            tone="good"
+          />
+        )}
         <Row
           label={localize('com_insights_error_rate')}
           value={responses > 0 ? percent(errors / responses, locale) : '–'}
@@ -72,13 +74,15 @@ export default function Quality({ data, locale }: { data: TInsightsResponse; loc
           note={localize('com_insights_errors_of', { count: errors, total: responses })}
           tone="bad"
         />
-        <Row
-          label={localize('com_insights_interrupted')}
-          value={responses > 0 ? percent(interrupted / responses, locale) : '–'}
-          share={responses > 0 ? interrupted / responses : 0}
-          note={localize('com_insights_interrupted_of', { count: interrupted, total: responses })}
-          tone="bad"
-        />
+        {interrupted != null && (
+          <Row
+            label={localize('com_insights_interrupted')}
+            value={responses > 0 ? percent(interrupted / responses, locale) : '–'}
+            share={responses > 0 ? interrupted / responses : 0}
+            note={localize('com_insights_interrupted_of', { count: interrupted, total: responses })}
+            tone="bad"
+          />
+        )}
       </ul>
     </Card>
   );

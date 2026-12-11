@@ -524,6 +524,41 @@ describe('Agent statistics', () => {
     ]);
   });
 
+  it.each(['all', 'agents'] as const)(
+    'keeps the figures an older server sends for %s and leaves the new ones out',
+    (scope) => {
+      const { comments: _comments, details: _details, ...older } = insights;
+      const { totalUsers, totalConversations, totalMessages, totalTokens, totalCost, newUsers } =
+        insights.summary;
+      const summary = {
+        totalUsers,
+        totalConversations,
+        totalMessages,
+        totalTokens,
+        totalCost,
+        newUsers,
+      };
+      mockInsightsQuery.mockImplementation(() => ({
+        ...loaded,
+        data: { ...older, scope, summary, previous: summary },
+      }));
+      renderPanel();
+
+      expect(screen.getByRole('region', { name: 'com_insights_active_users' })).toHaveTextContent(
+        '3',
+      );
+      expect(card('com_insights_quality').getAllByRole('listitem')).toHaveLength(2);
+      for (const name of [
+        'com_insights_feedback_categories',
+        'com_insights_feedback_comments',
+        'com_insights_response_outcomes',
+        'com_insights_models',
+      ]) {
+        expect(screen.queryByRole('region', { name })).not.toBeInTheDocument();
+      }
+    },
+  );
+
   it('says when the agents were last used', () => {
     const summary = { ...insights.summary, lastUsed: '2026-12-08T09:00:00.000Z' };
     show({ scope: 'agents', summary });

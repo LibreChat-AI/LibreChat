@@ -59,7 +59,9 @@ function cards(data: TInsightsResponse, params: TInsightsParams, locale: string,
       : []),
     { id: 'quality', node: <Quality data={data} locale={locale} /> },
     { id: 'rhythm', node: <Rhythm data={data} locale={locale} dense={narrow} /> },
-    { id: 'feedback', node: <Feedback data={data} locale={locale} /> },
+    ...(data.summary.feedback
+      ? [{ id: 'feedback', node: <Feedback data={data} locale={locale} /> }]
+      : []),
   ];
 }
 
@@ -98,6 +100,7 @@ function Dashboard({
     return getVersionNotes(buckets, localize);
   }, [data, localize, params.timeZone, versionMarkerLimit]);
   const list = cards(data, params, locale, narrow);
+  const updated = data.summary.feedback != null;
   /** Six cards read as two rows of three; five as three over two, with the heatmap taking the
    *  wider slot; four as a square. */
   const columns = list.length === 4 ? '@4xl/insights:grid-cols-2' : '@4xl/insights:grid-cols-3';
@@ -118,9 +121,9 @@ function Dashboard({
           </div>
         ))}
       </div>
-      <Outcomes data={data} locale={locale} notes={notes} />
-      {data.scope === 'agents' && <ModelTable data={data} locale={locale} />}
-      <Comments data={data} locale={locale} />
+      {updated && <Outcomes data={data} locale={locale} notes={notes} />}
+      {updated && data.scope === 'agents' && <ModelTable data={data} locale={locale} />}
+      {updated && <Comments data={data} locale={locale} />}
       {data.details && <People data={data} locale={locale} dense={panel} />}
       {data.details && !panel && (
         <Conversations key={JSON.stringify(params)} params={params} locale={locale} />
