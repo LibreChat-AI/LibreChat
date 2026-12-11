@@ -244,7 +244,7 @@ export async function authorizeAgentRestore({
     ...plan,
     tools,
     mcpServerNames,
-    ...(prior != null || grants.length === mcpServerNames.length
+    ...(prior != null || grants.length > 0 || mcpServerNames.length === 0
       ? { mcpServerGrants: grants }
       : {}),
   };

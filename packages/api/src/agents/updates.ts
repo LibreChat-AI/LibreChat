@@ -304,8 +304,8 @@ async function applyMCPToolAccess(
   }
   updateData.mcpServerNames = Array.from(resolvedServerNames);
   const grants = retainAgentMCPGrants(resolvedServerNames, resolvedServerGrants, prior ?? []);
-  /** Leave an incomplete legacy index for the migration's live author checks. */
-  if (prior != null || grants.length === resolvedServerNames.size) {
+  /** Keep unresolved legacy names indexed without granting access to them. */
+  if (prior != null || grants.length > 0 || resolvedServerNames.size === 0) {
     updateData.mcpServerGrants = grants;
   }
 }

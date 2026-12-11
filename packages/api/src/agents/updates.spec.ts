@@ -10,6 +10,7 @@ import {
   Constants,
   ErrorTypes,
   Permissions,
+  PrincipalType,
   ResourceType,
   PermissionBits,
   PermissionTypes,
@@ -26,6 +27,7 @@ import type {
   AgentUpdateHandlerDeps,
   AgentManagementUpdateDeps,
 } from './updates';
+import type { AgentToolAuthorization } from './authorizeTools';
 import type { AuthorizedAgent } from './access';
 import {
   updateAgent,
@@ -35,6 +37,7 @@ import {
   createAgentManagementUpdateHandler,
 } from './updates';
 import { authorizeAgent, createAgentAccessMiddleware } from './access';
+import { ServerConfigsDB } from '~/mcp/registry/db/ServerConfigsDB';
 import { authorizeAgentTools } from './authorizeTools';
 import { authorizeAgentRestore } from './restore';
 
@@ -150,6 +153,97 @@ function expectRefusal(result: UpdateAgentResult) {
 const storedName = async (id: string) => (await methods.getAgent({ id }))?.name;
 
 describe('legacy MCP grants', () => {
+  it.each(['tool save', 'restore'])(
+    'persists the newly authorized grant before migration after a %s',
+    async (operation) => {
+      const db = mongoose.connection.db!;
+      const author = new Types.ObjectId(ownerId);
+      const viewer = new Types.ObjectId();
+      const legacy = `legacy-${new Types.ObjectId().toString()}`;
+      const added = `added-${new Types.ObjectId().toString()}`;
+      const tools = [legacy, added].map((name) => `search${Constants.mcp_delimiter}${name}`);
+      const saved = await saveAgent({ tools: [tools[0]], mcpServerNames: [legacy] });
+      const { id } = saved;
+      const [current] = await methods.getAgents({ id });
+      const { insertedIds } = await db.collection('mcpservers').insertMany(
+        [legacy, added].map((serverName) => ({
+          serverName,
+          config: { type: 'sse', url: 'https://example.com/mcp' },
+        })),
+      );
+      await db
+        .collection('users')
+        .updateOne({ _id: author }, { $set: { role: 'USER' } }, { upsert: true });
+      await db.collection('aclentries').insertMany([
+        ...Object.values(insertedIds).map((resourceId) => ({
+          resourceId,
+          resourceType: ResourceType.MCPSERVER,
+          principalType: PrincipalType.USER,
+          principalId: author,
+          permBits: PermissionBits.VIEW,
+        })),
+        {
+          resourceId: current._id,
+          resourceType: ResourceType.AGENT,
+          principalType: PrincipalType.USER,
+          principalId: viewer,
+          permBits: PermissionBits.VIEW,
+        },
+      ]);
+      const registry = new ServerConfigsDB(mongoose);
+      const filter = (
+        request: Omit<AgentToolAuthorization, 'userId' | 'availableTools' | 'configServers'>,
+      ) =>
+        authorizeAgentTools(
+          { ...request, userId: ownerId, availableTools: {} },
+          {
+            getAllServerConfigs: (userId) => registry.getAll(userId),
+            canUseServers: async () => true,
+          },
+        );
+      if (operation === 'restore') {
+        await mongoose.models.Agent.updateOne({ id }, { $set: { 'versions.0.tools': tools } });
+        const [snapshot] = await methods.getAgents({ id });
+        const principals = await methods.getUserPrincipals({ userId: ownerId });
+        const plan = await authorizeAgentRestore({
+          agent: snapshot,
+          versionTools: snapshot.versions?.[0].tools,
+          authorizeTools: filter,
+          listAgentIdsForServer: methods.getAgentIdsByMCPServerName,
+          getPermissions: (type, ids) =>
+            methods.getEffectivePermissionsForResources(principals, type, ids.map(String)),
+        });
+        await methods.revertAgentVersion({ id }, 0, plan);
+      } else {
+        const result = await updateAgent(
+          await authorize(id),
+          { tools },
+          makeContext(makeDeps({ filterAuthorizedTools: filter })),
+        );
+        expect(result.ok).toBe(true);
+      }
+
+      const grant = { name: added, source: 'user', dbId: insertedIds[1].toString() };
+      const before = await methods.getAgent({ id });
+      expect(before).toMatchObject({ tools, mcpServerGrants: [grant] });
+      expect(before?.mcpServerNames?.slice().sort()).toEqual([added, legacy]);
+      const visible = await registry.getAll(viewer.toString());
+      expect(visible[legacy]).toBeUndefined();
+      expect(visible[added]).toMatchObject({ dbId: grant.dbId, consumeOnly: true });
+
+      expect(await migrateAgentMCPGrants(mongoose.connection)).toEqual({
+        pending: 0,
+        repairs: 1,
+        updated: 1,
+        skipped: 0,
+      });
+      expect((await methods.getAgent({ id }))?.mcpServerGrants).toEqual([
+        grant,
+        { name: legacy, source: 'user', dbId: insertedIds[0].toString() },
+      ]);
+    },
+  );
+
   it.each(['owner save', 'limited editor save', 'restore'])(
     'leaves a retained server for migration after %s',
     async (operation) => {
