@@ -8,8 +8,8 @@ import { Alert, Button, EmptyState, RetryableError, Skeleton } from '@librechat/
 import type { TInsightsAgent, TInsightsParams, TInsightsResponse } from 'librechat-data-provider';
 import { useGetStartupConfig, useInsightsAccessQuery, useInsightsQuery } from '~/data-provider';
 import { insightsFiltersAtom, useApplyInsightsLink, useInsightsParams } from './state';
+import { getVersionBuckets, getVersionNotes, savedWithin } from './versions';
 import { useWorkspace } from '~/components/Workspace/presentation';
-import { getVersionBuckets, getVersionNotes } from './versions';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { PanelContent, PanelHeader } from '~/components/ui';
 import { useAuthContext, useLocalize } from '~/hooks';
@@ -271,7 +271,12 @@ export default function Insights() {
      *  period still has its comparison and the people who stopped. */
     const idle = (summary: TInsightsResponse['summary']) =>
       summary.totalMessages === 0 && summary.totalConversations === 0 && !summary.totalCost;
-    if (idle(data.summary) && idle(data.previous) && data.churnedUsers.length === 0) {
+    if (
+      idle(data.summary) &&
+      idle(data.previous) &&
+      data.churnedUsers.length === 0 &&
+      !savedWithin(data.agentVersions ?? [], data.range)
+    ) {
       return (
         <>
           {refreshError}

@@ -28,25 +28,45 @@ function bucketKey(instant: Date, timeZone: string, hourly: boolean): string {
 }
 
 /** A restore has no saved date, so a restored older version only shows on the current bucket. */
+type Range = Pick<TInsightsResponse['range'], 'from' | 'to'>;
+
+function within(range?: Range) {
+  const from = parseValidDate(range?.from);
+  const to = parseValidDate(range?.to);
+  return (saved: Date) => (!from || saved >= from) && (!to || saved <= to);
+}
+
+export function savedWithin(versions: TInsightsAgentVersion[], range: Range): boolean {
+  const inRange = within(range);
+  return versions.some(({ savedAt }) => {
+    const saved = parseValidDate(savedAt);
+    return saved != null && inRange(saved);
+  });
+}
+
 export function getVersionBuckets(
   timeline: Array<{ date: string }>,
   versions: TInsightsAgentVersion[],
   timeZone: string,
   now: Date = new Date(),
   limit: number = INSIGHTS_VERSION_MARKER_LIMIT,
-  range?: Pick<TInsightsResponse['range'], 'from' | 'to'>,
+  range?: Range,
 ): VersionBucket[] {
   const hourly = timeline.some(({ date }) => date.includes('T'));
-  const from = parseValidDate(range?.from);
-  const to = parseValidDate(range?.to);
+  const inRange = within(range);
   const dated = versions
     .flatMap((version) => {
       const saved = parseValidDate(version.savedAt);
       if (!saved) {
         return [];
       }
-      const inRange = (!from || saved >= from) && (!to || saved <= to);
-      return [{ version: version.version, bucket: bucketKey(saved, timeZone, hourly), inRange }];
+      return [
+        {
+          version: version.version,
+          bucket: bucketKey(saved, timeZone, hourly),
+          inRange: inRange(saved),
+        },
+      ];
     })
     .sort((left, right) => left.version - right.version);
   const latest = dated.at(-1)?.version ?? null;

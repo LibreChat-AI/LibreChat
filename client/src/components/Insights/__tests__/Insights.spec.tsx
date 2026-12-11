@@ -63,6 +63,8 @@ const insights: TInsightsResponse = {
   churnedUsers: [],
 };
 
+type Point = TInsightsResponse['timeline'][number];
+
 const loaded = {
   data: insights,
   isLoading: false,
@@ -428,26 +430,74 @@ describe('Agent statistics', () => {
     expect(card('com_insights_activity').queryByRole('radio', radio)).not.toBeInTheDocument();
     cleanup();
 
-    show({ summary: { ...insights.summary, totalCost: 2 } });
+    show({
+      summary: { ...insights.summary, totalCost: 2 },
+      timeline: [{ ...point('2026-12-08', 5), cost: 2 }],
+    });
     expect(card('com_insights_activity').getByRole('radio', radio)).toBeInTheDocument();
     cleanup();
 
-    show({ previous: { ...quiet, totalCost: 2 } });
+    show({
+      previous: { ...quiet, totalCost: 2 },
+      previousTimeline: [{ ...point('2026-12-01', 2), cost: 2 }],
+    });
     expect(card('com_insights_activity').getByRole('radio', radio)).toBeInTheDocument();
   });
 
-  it('shows spend below a cent instead of rounding it to nothing', async () => {
+  it('shows spend below a cent beside larger amounts instead of rounding it to nothing', async () => {
     const user = userEvent.setup();
     show({
-      summary: { ...insights.summary, totalCost: 0.002 },
-      timeline: [{ ...point('2026-12-08', 5), cost: 0.002 }],
+      summary: { ...insights.summary, totalCost: 1.002 },
+      timeline: [
+        { ...point('2026-12-07', 4), cost: 1 },
+        { ...point('2026-12-08', 5), cost: 0.002 },
+      ],
       previousTimeline: [],
     });
 
     const activity = card('com_insights_activity');
     const group = activity.getByRole('radiogroup', { name: 'com_insights_metric_label' });
     await user.click(within(group).getByRole('radio', { name: 'com_insights_cost' }));
-    expect(activity.getByRole('rowheader').closest('tr')).toHaveTextContent('$0.002');
+    const rows = activity.getAllByRole('rowheader').map((header) => header.closest('tr'));
+    expect(rows[0]).toHaveTextContent('$1.00');
+    expect(rows[1]).toHaveTextContent('$0.002');
+  });
+
+  it('shows a model cost below a cent', () => {
+    show({
+      scope: 'agents',
+      models: [
+        {
+          model: 'model-x',
+          messages: 1,
+          promptTokens: 10,
+          completionTokens: 10,
+          totalTokens: 20,
+          cost: 0.002,
+        },
+      ],
+    });
+
+    expect(card('com_insights_models').getAllByRole('cell').at(-1)).toHaveTextContent('$0.002');
+  });
+
+  it('shows the versions saved in a period without activity', () => {
+    const idle = {
+      scope: 'agents' as const,
+      summary: quiet,
+      previous: quiet,
+      churnedUsers: [],
+    };
+    const saved = (savedAt: string) => [{ agentId: 'agent-a', version: 1, savedAt, active: true }];
+    show({ ...idle, agentVersions: saved('2026-12-07T12:00:00.000Z') });
+    expect(screen.queryByText('com_insights_empty_period_detail')).not.toBeInTheDocument();
+    expect(
+      card('com_insights_activity').getByText('com_insights_version_tag:1'),
+    ).toBeInTheDocument();
+    cleanup();
+
+    show({ ...idle, agentVersions: saved('2026-11-01T12:00:00.000Z') });
+    expect(screen.getByText('com_insights_empty_period_detail')).toBeInTheDocument();
   });
 
   it('keeps the version markers on a chart whose values are all zero', async () => {
@@ -583,19 +633,33 @@ describe('Agent statistics', () => {
     'keeps the figures an older server sends for %s and leaves the new ones out',
     (scope) => {
       const { comments: _comments, details: _details, ...older } = insights;
-      const { totalUsers, totalConversations, totalMessages, totalTokens, totalCost, newUsers } =
+      const { totalUsers, totalConversations, totalMessages, totalTokens, newUsers } =
         insights.summary;
       const summary = {
         totalUsers,
         totalConversations,
         totalMessages,
         totalTokens,
-        totalCost,
+        totalCost: 2,
         newUsers,
       };
+      const bare = ({ date, conversations, users, messages, totalTokens: tokens }: Point) => ({
+        date,
+        conversations,
+        users,
+        messages,
+        totalTokens: tokens,
+      });
       mockInsightsQuery.mockImplementation(() => ({
         ...loaded,
-        data: { ...older, scope, summary, previous: summary },
+        data: {
+          ...older,
+          scope,
+          summary,
+          previous: summary,
+          timeline: insights.timeline.map(bare),
+          previousTimeline: insights.previousTimeline.map(bare),
+        },
       }));
       renderPanel();
 
@@ -603,6 +667,9 @@ describe('Agent statistics', () => {
         '3',
       );
       expect(card('com_insights_quality').getAllByRole('listitem')).toHaveLength(2);
+      expect(
+        card('com_insights_activity').queryByRole('radio', { name: 'com_insights_cost' }),
+      ).not.toBeInTheDocument();
       expect(screen.getByRole('region', { name: 'com_insights_people' })).toBeInTheDocument();
       for (const name of [
         'com_insights_feedback_categories',
@@ -614,6 +681,13 @@ describe('Agent statistics', () => {
       }
     },
   );
+
+  it('leaves out a last use it cannot read', () => {
+    show({ scope: 'agents', summary: { ...insights.summary, lastUsed: 'not-a-date' } });
+
+    expect(screen.getByRole('region', { name: 'com_insights_activity' })).toBeInTheDocument();
+    expect(screen.queryByText(/com_insights_last_used/)).not.toBeInTheDocument();
+  });
 
   it('says when the agents were last used', () => {
     const lastUsed = '2026-12-08T09:00:00.000Z';

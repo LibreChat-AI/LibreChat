@@ -5,6 +5,7 @@ import type { BarNote } from '@librechat/client';
 import type { ReactNode } from 'react';
 import type { TranslationKeys } from '~/hooks';
 import { bucketLabel, compact, currency, currencyDigits, exact } from './format';
+import { parseValidDate } from './dates';
 import { useLocalize } from '~/hooks';
 import Card, { Quiet } from './Card';
 import { cn } from '~/utils';
@@ -125,7 +126,7 @@ function Timeline({
   const empty = largest === 0 && !notes.some((note) => note?.tag);
   const digits = currencyDigits(largest);
   const display = (value: number) =>
-    metric === 'cost' ? currency(value, locale, digits) : exact(value, locale);
+    metric === 'cost' ? currency(value, locale, currencyDigits(value)) : exact(value, locale);
   const options = measures.map((item) => ({ value: item.value, label: localize(item.label) }));
 
   return (
@@ -167,7 +168,9 @@ function Timeline({
           notes={notes}
           label={localize('com_insights_activity_chart', { metric: localize(selected.label) })}
           format={display}
-          axisFormat={(value) => (metric === 'cost' ? display(value) : compact(value, locale))}
+          axisFormat={(value) =>
+            metric === 'cost' ? currency(value, locale, digits) : compact(value, locale)
+          }
           /* Shorter in a narrow card, so the bars fill the plot instead of empty headroom. */
           className="h-44 @xl/insights:h-64"
         />
@@ -186,7 +189,9 @@ export default function Activity(props: TimelineProps) {
   const localize = useLocalize();
   const { lastUsed, totalCost } = data.summary;
   const recordedCost = totalCost ?? data.previous.totalCost;
-  const measures = recordedCost == null ? activity : [...activity, spend];
+  const charted = [...data.timeline, ...data.previousTimeline].some((point) => point.cost != null);
+  const measures = recordedCost != null && charted ? [...activity, spend] : activity;
+  const used = parseValidDate(lastUsed);
 
   return (
     <Timeline
@@ -194,12 +199,12 @@ export default function Activity(props: TimelineProps) {
       title={localize('com_insights_activity')}
       measures={measures}
       footer={
-        data.scope === 'agents' && lastUsed != null ? (
+        data.scope === 'agents' && used ? (
           <p className="text-text-secondary">
             {localize('com_insights_last_used')}{' '}
-            <time dateTime={lastUsed}>
+            <time dateTime={used.toISOString()}>
               {new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(
-                new Date(lastUsed),
+                used,
               )}
             </time>
           </p>
