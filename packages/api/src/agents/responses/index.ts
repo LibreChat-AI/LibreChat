@@ -13,6 +13,7 @@ export {
   projectResponseMessage,
   resolveResponseContinuation,
 } from './persistence';
+export { createResponseReasoning, ResponseReasoningError } from './reasoning';
 export { admitResponsesOutputProtection } from './admission';
 export { createBackgroundResponseService } from './background';
 export { createBackgroundResponsesHost } from './host';

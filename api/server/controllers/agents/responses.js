@@ -79,6 +79,8 @@ const {
   emitResponseCreated,
   createResponseContext,
   createResponseTracker,
+  createResponseReasoning,
+  ResponseReasoningError,
   setupStreamingResponse,
   emitResponseInProgress,
   convertInputToMessages,
@@ -953,7 +955,7 @@ const executeResponse = async (envelope, { req, res }) => {
       primaryConfig.toolDefinitions = clientTools.toolDefinitions;
       context.tools = clientTools.appliedTools;
 
-      const { formattedMessages, initialSummary, indexTokenCountMap, modelBoundFiles } =
+      let { formattedMessages, initialSummary, indexTokenCountMap, modelBoundFiles } =
         prepareResponseRunPrompt(
           {
             primaryConfig,
@@ -976,6 +978,46 @@ const executeResponse = async (envelope, { req, res }) => {
             reportLocatorTraversalFailure,
           },
         );
+
+      const reasonState = createResponseReasoning(
+        principal,
+        primaryConfig,
+        // Detached subagents start from their own task or persisted child transcript.
+        // Ordinary handoffs share the prompt and therefore participate in the replay gate.
+        runAgents,
+        process.env.CREDS_KEY,
+        {
+          includeEncrypted: request.include?.includes('reasoning.encrypted_content') === true,
+          summarization: primaryConfig.summarization ?? summarizationConfig,
+          store: request.store === true || request.background === true,
+          protectedInput: hasModelBoundContentProtection(
+            appConfig?.filters,
+            appConfig?.messageFilter?.pii,
+          ),
+        },
+      );
+      try {
+        const messages = reasonState.prepareProviderPrompt(
+          formattedMessages,
+          previousMessages,
+          request.input,
+          request.previous_response_id,
+          !initialSummary &&
+            !primaryConfig.manualSkillPrimes?.length &&
+            !primaryConfig.alwaysApplySkillPrimes?.length,
+        );
+        if (messages !== formattedMessages) indexTokenCountMap = undefined;
+        formattedMessages = messages;
+      } catch (error) {
+        if (!(error instanceof ResponseReasoningError)) throw error;
+        return sendResponsesErrorResponse(
+          res,
+          error.status,
+          error.message,
+          'invalid_request',
+          error.code,
+        );
+      }
 
       /* Stable for the turn: the primary prime list is fixed once
        `initializeAgent` resolves and is used as the fallback when a
@@ -1102,11 +1144,14 @@ const executeResponse = async (envelope, { req, res }) => {
         // Combine handlers
         const handlers = {
           on_message_delta: responsesHandlers.on_message_delta,
-          on_reasoning_delta: responsesHandlers.on_reasoning_delta,
+          on_reasoning_delta: reasonState.hideSignedDeltas
+            ? { handle: () => {} }
+            : responsesHandlers.on_reasoning_delta,
           on_run_step: clientTools.wrapRunStep(responsesHandlers.on_run_step),
           on_run_step_delta: clientTools.wrapRunStepDelta(responsesHandlers.on_run_step_delta),
           on_chat_model_end: {
             handle: (event, data, metadata, graph) => {
+              reasonState.capture(data?.output, metadata);
               responsesHandlers.on_chat_model_end.handle(event, data);
               const usage = getModelEndUsage(data?.output);
               if (usage) {
@@ -1235,6 +1280,7 @@ const executeResponse = async (envelope, { req, res }) => {
 
         const accountingSnapshot = snapshotAccounting();
         const finalResponse = prepareStreamResponse(usage, accountingSnapshot);
+        reasonState.append(finalResponse, handlerConfig);
         await turn.stage(
           {
             run,
@@ -1353,11 +1399,14 @@ const executeResponse = async (envelope, { req, res }) => {
 
         const handlers = {
           on_message_delta: aggregatorHandlers.on_message_delta,
-          on_reasoning_delta: aggregatorHandlers.on_reasoning_delta,
+          on_reasoning_delta: reasonState.hideSignedDeltas
+            ? { handle: () => {} }
+            : aggregatorHandlers.on_reasoning_delta,
           on_run_step: clientTools.wrapRunStep(aggregatorHandlers.on_run_step),
           on_run_step_delta: clientTools.wrapRunStepDelta(aggregatorHandlers.on_run_step_delta),
           on_chat_model_end: {
             handle: (event, data, metadata, graph) => {
+              reasonState.capture(data?.output, metadata);
               aggregatorHandlers.on_chat_model_end.handle(event, data);
               const usage = getModelEndUsage(data?.output);
               if (usage) {
@@ -1496,6 +1545,7 @@ const executeResponse = async (envelope, { req, res }) => {
           buildResponsesUsage(collectedUsage),
           snapshotAccounting(),
         );
+        reasonState.append(response);
         await turn.stage(
           {
             run,

@@ -34,15 +34,26 @@ async function completed(response: APIResponse, stream: boolean): Promise<Respon
   return terminal!.response;
 }
 
-async function remote(request: APIRequestContext, token: string) {
+async function remote(
+  request: APIRequestContext,
+  token: string,
+  reasoning = false,
+  responsesApi = false,
+  childId?: string,
+) {
+  const endpoint = responsesApi
+    ? ['Mock Responses Transport', 'mock-native']
+    : ['Mock Provider A', 'mock-model-a'];
+  if (reasoning) endpoint.splice(0, 2, 'Mock Provider B', 'mock-model-b');
   const headers = { Authorization: `Bearer ${token}` };
   const created = await request.post('/api/agents', {
     headers,
     data: {
       name: `Client tools ${randomUUID()}`,
-      provider: 'Mock Provider A',
-      model: 'mock-model-a',
+      provider: endpoint[0],
+      model: endpoint[1],
       model_parameters: {},
+      ...(childId && { subagents: { enabled: true, allowSelf: false, agent_ids: [childId] } }),
       tools: [],
     },
   });
@@ -71,6 +82,47 @@ const scenarios: Record<string, string> = {
   'true-false': '@scenario:responses-stored-client-tools-true-false',
   'true-true': '@scenario:responses-stored-client-tools-true-true',
 };
+
+test('a stored caller-tool reply restores its reasoning, arguments and exact result @scenario:responses-client-reasoning', async ({
+  playwright,
+  baseURL,
+}) => {
+  const request = await playwright.request.newContext({ baseURL });
+  const client = await remote(request, await loginAdmin(request), true);
+  try {
+    for (const stream of [false, true]) {
+      const post = (data: Record<string, unknown>) =>
+        request.post('/api/agents/v1/responses', {
+          headers: client.headers,
+          data: { model: client.agentId, stream, store: true, ...data },
+        });
+      const first = await completed(
+        await post({ tools, input: 'E2E_STORED_CLIENT_TOOLS:reasoning' }),
+        stream,
+      );
+      const call = first.output.find((item) => item.type === 'function_call');
+      expect(call?.call_id).toBe('call_a');
+      const next = await completed(
+        await post({
+          previous_response_id: first.id,
+          input: [
+            { type: 'function_call_output', call_id: call!.call_id, output: 'result from caller' },
+          ],
+        }),
+        stream,
+      );
+      const text = next.output.find((item) => item.type === 'message')?.content?.[0]?.text;
+      expect(JSON.parse(text!)).toMatchObject({
+        reasoning: 'check the client reply',
+        calls: [{ id: 'call_a', name: 'client_lookup', args: { key: 'call_a' } }],
+        results: [{ id: 'call_a', content: 'result from caller' }],
+      });
+    }
+  } finally {
+    await client.cleanup();
+    await request.dispose();
+  }
+});
 
 for (const stream of [false, true])
   for (const parallel of [false, true]) {
@@ -257,6 +309,118 @@ test('another authenticated API-key owner cannot retrieve or continue the handof
     await client.cleanup();
     await cleanupUser(user);
     await strangerRequest.dispose();
+    await request.dispose();
+  }
+});
+
+test('stored and stateless continuations reach the real OpenAI Responses transport @scenario:remote-native-reasoning', async ({
+  playwright,
+  baseURL,
+}) => {
+  const request = await playwright.request.newContext({ baseURL });
+  const admin = await loginAdmin(request);
+  const child = await remote(request, admin);
+  const client = await remote(request, admin, false, true, child.agentId);
+  try {
+    for (const stream of [false, true]) {
+      for (const store of [false, true]) {
+        const nonce = randomUUID();
+        const marker = `E2E_NATIVE_REASONING:${nonce}`;
+        const kind = store ? 'stored' : 'stateless';
+        const post = (data: Record<string, unknown>) =>
+          request.post('/api/agents/v1/responses', {
+            headers: client.headers,
+            data: { model: client.agentId, store, stream, ...data },
+          });
+        const firstReply = await post({
+          input: `${marker}:first:${kind}`,
+          ...(!store && { include: ['reasoning.encrypted_content'] }),
+        });
+        const first = await completed(firstReply, stream);
+        const citation = {
+          type: 'url_citation',
+          title: 'Continuity source',
+          url: 'https://example.org/continuity',
+          start_index: 0,
+          end_index: 5,
+        };
+        expect(first.output.find((item) => item.type === 'message')?.content).toMatchObject([
+          { text: `First answer ${nonce}`, annotations: [citation] },
+        ]);
+        if (stream) {
+          const events = (await firstReply.text())
+            .split('\n')
+            .filter((line) => line.startsWith('data: {'))
+            .map((line) => JSON.parse(line.slice(6)));
+          expect(
+            events.filter((event) => event.type === 'response.output_text.annotation.added'),
+          ).toMatchObject([{ content_index: 0, annotation_index: 0, annotation: citation }]);
+        }
+        expect(JSON.stringify(first)).toContain(`First answer ${nonce}`);
+        expect(JSON.stringify(first)).not.toMatch(/fixture-private-|resp_provider_/);
+        const opaque = first.output.filter((i) => 'encrypted_content' in i);
+        if (store) {
+          expect(opaque).toHaveLength(0);
+          const read = await request.get(`/api/agents/v1/responses/${first.id}`, {
+            headers: client.headers,
+          });
+          expect(read.status()).toBe(200);
+          expect((await read.json()).output).toEqual(first.output);
+        } else {
+          expect(opaque).toHaveLength(1);
+          expect(opaque[0]).toMatchObject({
+            type: 'reasoning',
+            summary: [],
+            encrypted_content: expect.stringMatching(/^lc_reason_1\./),
+          });
+        }
+        const result = await completed(
+          await post(
+            store
+              ? { previous_response_id: first.id, input: `${marker}:next:${kind}` }
+              : { input: [...first.output, { role: 'user', content: `${marker}:next:${kind}` }] },
+          ),
+          stream,
+        );
+        expect(JSON.stringify(result)).toContain('Verified provider wire');
+        if (store) {
+          await withMongo(async (db) => {
+            const edit = await db
+              .collection('messages')
+              .updateOne(
+                { messageId: first.id, 'content.type': 'text' },
+                { $set: { 'content.$.text': 'Edited after citation' } },
+              );
+            expect(edit.modifiedCount).toBe(1);
+          });
+          const read = await request.get(`/api/agents/v1/responses/${first.id}`, {
+            headers: client.headers,
+          });
+          expect(read.status()).toBe(200);
+          const edited = (await read.json()) as Response;
+          expect(edited.output.find((item) => item.type === 'message')?.content).toMatchObject([
+            { text: 'Edited after citation', annotations: [] },
+          ]);
+        } else {
+          const forged = first.output.map((item) =>
+            item.type === 'reasoning'
+              ? { ...item, encrypted_content: 'lc_reason_1.invalid' }
+              : item,
+          );
+          const denial = await post({
+            stream: false,
+            input: [...forged, { role: 'user', content: `${marker}:next:stateless` }],
+          });
+          expect(denial.status()).toBe(400);
+          expect(await denial.json()).toMatchObject({
+            error: { code: 'invalid_reasoning_continuation' },
+          });
+        }
+      }
+    }
+  } finally {
+    await client.cleanup();
+    await child.cleanup();
     await request.dispose();
   }
 });

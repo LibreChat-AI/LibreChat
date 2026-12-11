@@ -1034,14 +1034,15 @@ export function* extractMessageContent(
           typeof submittedPart === 'object' ? (submittedPart as ExternalMessagePart) : undefined;
         const nestedValue: unknown = submittedPart;
 
-        const directText =
-          typeof part?.text === 'string' && !isDataUri(part.text) ? part.text : undefined;
+        const textField = role === 'assistant' && part?.type === 'refusal' ? 'refusal' : 'text';
+        const value = part?.[textField];
+        const directText = typeof value === 'string' && !isDataUri(value) ? value : undefined;
         if (directText != null) {
           appendAssembledText(directText);
           appendFragment(
             createMessageFragment(
               `external-message.${messageIndex}.part.${partIndex}`,
-              `/${messageIndex}/content/${partIndex}/text`,
+              `/${messageIndex}/content/${partIndex}/${textField}`,
               directText,
               'message',
               'content_part',
@@ -1051,7 +1052,7 @@ export function* extractMessageContent(
             appendFragment(
               createMessageFragment(
                 `external-message.${messageIndex}.part.${partIndex}.instruction`,
-                `/${messageIndex}/content/${partIndex}/text`,
+                `/${messageIndex}/content/${partIndex}/${textField}`,
                 directText,
                 'agent_instruction',
                 'instructions',
@@ -1062,7 +1063,7 @@ export function* extractMessageContent(
             appendFragment(
               createMessageFragment(
                 `external-message.${messageIndex}.part.${partIndex}.tool-output`,
-                `/${messageIndex}/content/${partIndex}/text`,
+                `/${messageIndex}/content/${partIndex}/${textField}`,
                 directText,
                 'tool_argument',
                 'output',

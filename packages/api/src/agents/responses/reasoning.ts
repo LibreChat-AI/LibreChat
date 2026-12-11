@@ -1,0 +1,510 @@
+import { z } from 'zod';
+import { createHash, randomUUID } from 'node:crypto';
+import { AIMessage } from '@librechat/agents/langchain/messages';
+import { inspectProviderSourceMessageIds } from '@librechat/agents';
+import type { BaseMessage } from '@librechat/agents/langchain/messages';
+import type { InputItem, ReasoningItem, Response } from './types';
+import type { StreamHandlerConfig } from './handlers';
+import { getOpenAITransportTarget } from '~/endpoints/openai/transportIdentity';
+import { createPrivateTextCipher } from '~/protection/private/crypto';
+import { writeEvent } from './handlers';
+
+const LIMIT = 512_000;
+const ttlSeconds = 28 * 24 * 60 * 60;
+const string = z.string().max(LIMIT);
+const nonempty = string.min(1);
+const anthropic = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('thinking'), thinking: string, signature: nonempty }),
+  z.object({ type: z.literal('redacted_thinking'), data: nonempty }),
+]);
+const bedrock = z.union([
+  z.object({ type: z.literal('reasoning'), reasoning: string, signature: nonempty }),
+  z.object({
+    type: z.literal('reasoning_content'),
+    reasoningText: z.object({ text: string, signature: nonempty }),
+  }),
+  z.object({ type: z.literal('reasoning_content'), redactedContent: nonempty }),
+]);
+const nativeState = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('openai'),
+    id: nonempty,
+    encrypted_content: string.optional(),
+    responseId: nonempty.optional(),
+    stored: z.boolean(),
+  }),
+  z.object({ kind: z.literal('anthropic'), blocks: z.array(anthropic).min(1).max(256) }),
+  z.object({ kind: z.literal('bedrock'), blocks: z.array(bedrock).min(1).max(256) }),
+]);
+type NativeState = z.infer<typeof nativeState>;
+const record = z.object({
+  anchor: z.string().length(64),
+  expires: z.number().int(),
+  state: nativeState,
+});
+const marker = 'lc_reason_1.';
+
+interface MessageView {
+  content?: unknown;
+  tool_calls?: unknown;
+  response_metadata?: unknown;
+  additional_kwargs?: unknown;
+}
+interface AgentView {
+  id: string;
+  provider?: string;
+  endpoint?: string;
+  model?: string;
+  model_parameters?: Record<string, unknown>;
+}
+interface Owner {
+  userId: string;
+  tenantId?: string | null;
+}
+export interface ResponseReasoningReceipt {
+  id: string;
+  encrypted_content: string;
+}
+interface HistoryView {
+  messageId?: string;
+  responseReasoning?: ResponseReasoningReceipt[];
+}
+const privateReceipts = new WeakMap<Response, ResponseReasoningReceipt[]>();
+export const getPrivateResponseReasoning = (response: Response): ResponseReasoningReceipt[] =>
+  privateReceipts.get(response) ?? [];
+
+function object(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+function digest(value: unknown): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify(value, (_k, v: unknown) =>
+        v && typeof v === 'object' && !Array.isArray(v)
+          ? Object.fromEntries(
+              Object.keys(v)
+                .sort()
+                .map((name) => [name, object(v)[name]]),
+            )
+          : v,
+      ),
+    )
+    .digest('hex');
+}
+/** SDK configuration fields that select a provider address, deployment, identity or transport. */
+const targetFields = [
+  'baseURL',
+  'endpoint',
+  'endpointHost',
+  'region',
+  'organization',
+  'project',
+  'apiKey',
+  'openAIApiKey',
+  'anthropicApiKey',
+  'anthropicApiUrl',
+  'authToken',
+  'azureOpenAIApiKey',
+  'azureOpenAIEndpoint',
+  'azureOpenAIBasePath',
+  'azureOpenAIApiInstanceName',
+  'azureOpenAIApiDeploymentName',
+  'azureADTokenProvider',
+  'apiVersion',
+  'api_version',
+  'credentials',
+  'credentialDefaultProvider',
+  'profile',
+  'applicationInferenceProfile',
+  'headers',
+  'defaultHeaders',
+  'query',
+  'defaultQuery',
+  'fetch',
+  'fetchOptions',
+  'createClient',
+  'client',
+  'token',
+  'requestHandler',
+  'credentialProvider',
+  'httpAgent',
+  'dispatcher',
+] as const;
+
+/** Reject callbacks, clients, getters and recursive structures whose live route is not represented in JSON. */
+function stableTransportValue(value: unknown, parents = new Set<object>()): boolean {
+  if (value == null || ['string', 'number', 'boolean'].includes(typeof value)) return true;
+  if (typeof value !== 'object' || parents.has(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  if (!Array.isArray(value) && prototype !== Object.prototype && prototype !== null) return false;
+  parents.add(value);
+  const stable = Object.values(Object.getOwnPropertyDescriptors(value)).every(
+    (property) => 'value' in property && stableTransportValue(property.value, parents),
+  );
+  parents.delete(value);
+  return stable;
+}
+
+/** The initialized model supplies these values after per-request header interpolation. */
+function providerTarget(agent: AgentView, provider: string, model: string): string | undefined {
+  const params = object(agent.model_parameters);
+  if (provider === 'bedrock' && !object(params.credentials).accessKeyId) return;
+  const options: Record<string, unknown>[] = [];
+  for (const source of [
+    params,
+    params.configuration,
+    params.clientOptions,
+    params.clientConfig,
+    params.invocationKwargs,
+  ]) {
+    const fields: Record<string, unknown> = {};
+    for (const name of targetFields) {
+      const descriptor = Object.getOwnPropertyDescriptor(object(source), name);
+      if (!descriptor) continue;
+      if (!('value' in descriptor)) return;
+      const value = getOpenAITransportTarget(object(source), name, descriptor.value);
+      if (!stableTransportValue(value)) return;
+      fields[name] = value;
+    }
+    options.push(fields);
+  }
+  return digest([
+    provider,
+    model,
+    agent.endpoint,
+    params.zdrEnabled,
+    object(params.modelKwargs).store,
+    options,
+  ]);
+}
+function visibleAnchor(message: MessageView): string | undefined {
+  let text = typeof message.content === 'string' ? message.content : '';
+  if (Array.isArray(message.content)) {
+    text = message.content
+      .map(object)
+      .filter((part) => part.type === 'text' && typeof part.text === 'string')
+      .map((part) => part.text)
+      .join('');
+  }
+  if (Array.isArray(message.tool_calls) && message.tool_calls.length) {
+    const calls = message.tool_calls.map(object);
+    if (calls.some((c) => typeof c.id !== 'string' || typeof c.name !== 'string')) return;
+    return digest([text, calls.map((c) => [c.id, c.name, c.args])]);
+  }
+  if (text) return digest(text);
+}
+function nativeReasoning(output: MessageView, provider: string): NativeState[] {
+  const metadata = object(output.response_metadata);
+  if (typeof metadata.__openai_responses_origin__ === 'string' && Array.isArray(metadata.output)) {
+    return metadata.output.flatMap((raw) => {
+      const item = object(raw);
+      if (
+        item.type !== 'reasoning' ||
+        typeof item.id !== 'string' ||
+        (!item.encrypted_content && metadata.store !== true)
+      )
+        return [];
+      const state = nativeState.safeParse({
+        kind: 'openai',
+        id: item.id,
+        encrypted_content: item.encrypted_content ?? undefined,
+        responseId: metadata.id,
+        stored: metadata.store === true,
+      });
+      return state.success ? [state.data] : [];
+    });
+  }
+  if (!Array.isArray(output.content)) return [];
+  if (provider === 'anthropic') {
+    const blocks = output.content
+      .map((part) => anthropic.safeParse(part))
+      .flatMap((v) => (v.success ? [v.data] : []));
+    return blocks.length && blocks.length <= 256 ? [{ kind: 'anthropic', blocks }] : [];
+  }
+  if (provider === 'bedrock') {
+    const blocks = output.content
+      .map((part) => bedrock.safeParse(part))
+      .flatMap((v) => (v.success ? [v.data] : []));
+    return blocks.length && blocks.length <= 256 ? [{ kind: 'bedrock', blocks }] : [];
+  }
+  return [];
+}
+
+export class ResponseReasoningError extends Error {
+  readonly status = 400;
+  readonly code = 'invalid_reasoning_continuation';
+  constructor() {
+    super(
+      'The reasoning item is unavailable for this owner, agent, model or conversation history.',
+    );
+  }
+}
+
+/** Only the server can mint a token. No provider identifier, signed text, credential or signature is exposed in public metadata. */
+export function createResponseReasoning(
+  owner: Owner,
+  agent: AgentView,
+  sharedHistoryAgents: readonly AgentView[],
+  key: string | undefined,
+  policy: {
+    includeEncrypted: boolean;
+    store: boolean;
+    protectedInput?: boolean;
+    summarization?: unknown;
+  },
+): {
+  hideSignedDeltas: boolean;
+  capture(output: unknown, metadata: unknown): void;
+  prepareProviderPrompt(
+    messages: BaseMessage[],
+    history: readonly HistoryView[],
+    input: string | InputItem[],
+    previousResponseId: string | undefined,
+    allowPrevious: boolean,
+  ): BaseMessage[];
+  restore(
+    messages: BaseMessage[],
+    history: readonly HistoryView[],
+    input: string | InputItem[],
+    previousResponseId?: string,
+  ): { previousResponseId: string; startIndex: number } | undefined;
+  append(response: Response, stream?: StreamHandlerConfig): void;
+} {
+  const params = object(agent.model_parameters);
+  const provider = String(agent.provider ?? '').toLowerCase();
+  const model = String(params.model ?? params.modelName ?? agent.model ?? '');
+  const summary = object(policy.summarization);
+  const usesAlternateSummary =
+    summary.enabled !== false &&
+    ((summary.model != null && summary.model !== model) ||
+      (summary.provider != null &&
+        summary.provider !== agent.provider &&
+        summary.provider !== agent.endpoint) ||
+      Object.keys(object(summary.parameters)).length > 0);
+  const allowed = Boolean(
+    !policy.protectedInput &&
+      !usesAlternateSummary &&
+      owner.userId &&
+      model &&
+      sharedHistoryAgents.length > 0 &&
+      !(Array.isArray(params.fallbacks) && params.fallbacks.length > 0) &&
+      sharedHistoryAgents.every((other) => other.id === agent.id),
+  );
+  // A credential, endpoint or deployment rotation invalidates the token without disclosing the old value.
+  const target = providerTarget(agent, provider, model);
+  const binding = (id: string) => [
+    'remote-responses-provider-reasoning-v1',
+    owner.tenantId ?? '',
+    owner.userId,
+    agent.id,
+    target ?? '',
+    id,
+  ];
+  const cipher =
+    allowed && target && key && /^[a-f\d]{64}$/i.test(key)
+      ? createPrivateTextCipher(key)
+      : undefined;
+  const issued: ReasoningItem[] = [];
+  let bytes = 0;
+  return {
+    hideSignedDeltas: ['anthropic', 'bedrock'].includes(provider),
+    capture(raw, metadata) {
+      if ((!policy.includeEncrypted && !policy.store) || !cipher || !raw || typeof raw !== 'object')
+        return;
+      const { langgraph_node: node, ls_model_name: servedModel } = object(metadata);
+      if (
+        node !== `agent=${agent.id}` ||
+        (typeof servedModel === 'string' && servedModel !== model)
+      )
+        return;
+      const output = raw as MessageView;
+      const anchor = visibleAnchor(output);
+      if (!anchor) return;
+      for (const state of nativeReasoning(output, provider)) {
+        const body = JSON.stringify({
+          anchor,
+          expires: Math.floor(Date.now() / 1000) + ttlSeconds,
+          state,
+        });
+        bytes += Buffer.byteLength(body);
+        if (bytes > LIMIT || issued.length >= 64)
+          throw new Error('Response reasoning state exceeds the supported size.');
+        const id = `rs_${randomUUID().replaceAll('-', '')}`;
+        issued.push({
+          type: 'reasoning',
+          id,
+          status: 'completed',
+          summary: [],
+          encrypted_content: marker + cipher.seal(body, binding(id)),
+        });
+      }
+    },
+    prepareProviderPrompt(messages, history, input, previousResponseId, allowPrevious) {
+      const modelKwargs = object(params.modelKwargs);
+      if (policy.includeEncrypted && !policy.protectedInput && params.useResponsesApi === true) {
+        const include = modelKwargs.include ?? params.include;
+        params.modelKwargs = {
+          ...modelKwargs,
+          include: [
+            ...new Set([...(Array.isArray(include) ? include : []), 'reasoning.encrypted_content']),
+          ],
+        };
+      }
+      const prior = this.restore(messages, history, input, previousResponseId);
+      if (
+        !prior ||
+        !allowPrevious ||
+        messages.length <= prior.startIndex ||
+        messages.slice(0, prior.startIndex).some((message) => message.getType() === 'system')
+      )
+        return messages;
+      params.modelKwargs = {
+        ...object(params.modelKwargs),
+        previous_response_id: prior.previousResponseId,
+      };
+      return messages.slice(prior.startIndex);
+    },
+    restore(messages, history, input, previousResponseId) {
+      const submitted = Array.isArray(input)
+        ? input.flatMap((item) =>
+            item.type === 'reasoning' && item.encrypted_content != null
+              ? [{ id: item.id, encrypted_content: item.encrypted_content }]
+              : [],
+          )
+        : [];
+      const submittedIds = new Set(submitted.map((receipt) => receipt.id));
+      const receipts = [
+        ...history.flatMap((message) =>
+          (message.responseReasoning ?? []).map((receipt) => ({
+            ...receipt,
+            source: message.messageId,
+          })),
+        ),
+        ...submitted.map((receipt) => ({ ...receipt, source: undefined })),
+      ];
+      if (!receipts.length) return;
+      const assistants = messages.filter((message) => message.getType() === 'ai');
+      const anchors = new Map<string, BaseMessage[]>();
+      for (const message of assistants) {
+        const anchor = visibleAnchor(message);
+        if (anchor) {
+          const prior = anchors.get(anchor);
+          if (prior) prior.push(message);
+          else anchors.set(anchor, [message]);
+        }
+      }
+      const seen = new Map<string, string>();
+      let previous: { previousResponseId: string; anchor: BaseMessage } | undefined;
+      let inputBytes = 0;
+      for (const receipt of receipts) {
+        const { id, encrypted_content: token } = receipt;
+        if (
+          typeof id !== 'string' ||
+          !/^rs_[a-f\d]{32}$/.test(id) ||
+          typeof token !== 'string' ||
+          !token.startsWith(marker) ||
+          !cipher
+        )
+          throw new ResponseReasoningError();
+        const prior = seen.get(id);
+        if (prior !== undefined) {
+          if (prior !== token) throw new ResponseReasoningError();
+          continue;
+        }
+        seen.set(id, token);
+        inputBytes += token.length;
+        if (seen.size > 256 || inputBytes > 4 * LIMIT || token.length > 2 * LIMIT)
+          throw new ResponseReasoningError();
+        let decoded: z.infer<typeof record>;
+        try {
+          decoded = record.parse(JSON.parse(cipher.open(token.slice(marker.length), binding(id))));
+        } catch {
+          throw new ResponseReasoningError();
+        }
+        if (decoded.expires < Math.floor(Date.now() / 1000)) {
+          if (receipt.source && !submittedIds.has(id)) continue;
+          throw new ResponseReasoningError();
+        }
+        const candidates = anchors.get(decoded.anchor);
+        const matches = receipt.source
+          ? candidates?.filter((candidate) => {
+              const ids = inspectProviderSourceMessageIds(candidate);
+              return ids.status === 'valid' && ids.sourceMessageIds.includes(receipt.source!);
+            })
+          : candidates;
+        if (matches?.length !== 1) throw new ResponseReasoningError();
+        const message = matches[0];
+        const state = decoded.state;
+        if (state.kind === 'openai') {
+          if (
+            receipt.source &&
+            receipt.source === previousResponseId &&
+            state.stored &&
+            state.responseId?.startsWith('resp_') &&
+            params.zdrEnabled !== true &&
+            object(params.modelKwargs).store !== false
+          ) {
+            previous = {
+              previousResponseId: state.responseId,
+              anchor: message,
+            };
+          }
+          // The pinned stateless serializer accepts a single reasoning item per AIMessage.
+          // Split additional native items without duplicating assistant text or tool calls.
+          if (message.additional_kwargs.reasoning) {
+            const target = new AIMessage({
+              content: [],
+              additional_kwargs: { reasoning: message.additional_kwargs.reasoning },
+            });
+            messages.splice(messages.indexOf(message), 0, target);
+          }
+          message.additional_kwargs.reasoning = {
+            type: 'reasoning',
+            id: state.id,
+            summary: [],
+            ...(state.encrypted_content && { encrypted_content: state.encrypted_content }),
+          };
+        } else {
+          let original = message.content;
+          if (typeof original === 'string')
+            original = original ? [{ type: 'text', text: original }] : [];
+          message.content = [...state.blocks, ...original];
+        }
+      }
+      if (previous)
+        return {
+          previousResponseId: previous.previousResponseId,
+          startIndex: messages.indexOf(previous.anchor) + 1,
+        };
+    },
+    append(response, stream) {
+      if (!policy.includeEncrypted) {
+        if (policy.store && issued.length)
+          privateReceipts.set(
+            response,
+            issued.map(({ id, encrypted_content }) => ({
+              id,
+              encrypted_content: encrypted_content!,
+            })),
+          );
+        return;
+      }
+      for (const item of issued) {
+        const index = response.output.push(item) - 1;
+        if (!stream) continue;
+        for (const type of ['response.output_item.added', 'response.output_item.done'] as const)
+          writeEvent(stream.res, {
+            type,
+            sequence_number: stream.tracker.nextSequence(),
+            output_index: index,
+            item:
+              type === 'response.output_item.added'
+                ? { type: 'reasoning', id: item.id, status: 'in_progress', summary: [] }
+                : item,
+          });
+      }
+    },
+  };
+}
