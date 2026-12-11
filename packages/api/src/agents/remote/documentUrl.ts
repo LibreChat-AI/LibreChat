@@ -7,10 +7,10 @@ import { countPdfPages } from '~/files/validation';
 import { isBinaryBuffer } from '~/skills/binary';
 
 export class FileInputError extends Error {
-  readonly code = 'invalid_file_input';
   constructor(
     message: string,
     readonly status = 400,
+    readonly code: 'invalid_file_input' | 'file_storage_unavailable' = 'invalid_file_input',
   ) {
     super(message);
   }

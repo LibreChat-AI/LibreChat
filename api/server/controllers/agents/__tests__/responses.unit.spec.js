@@ -215,6 +215,8 @@ jest.mock('~/server/services/ApiKeys/grants', () => ({
 jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 
 jest.mock('@librechat/api', () => ({
+  createPrivateTextCipher: (...args) =>
+    jest.requireActual('@librechat/api').createPrivateTextCipher(...args),
   discoverRemoteRunAgents: (params, deps) => {
     const {
       discoverConnectedAgents,
@@ -268,8 +270,8 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').createResponseAccountingSnapshot(...args),
   withResponsePersistenceErrors: (...args) =>
     jest.requireActual('@librechat/api').withResponsePersistenceErrors(...args),
-  prepareResponseRunPrompt: (...args) =>
-    jest.requireActual('@librechat/api').prepareResponseRunPrompt(...args),
+  prepareRemoteResponsePrompt: (...args) =>
+    jest.requireActual('@librechat/api').prepareRemoteResponsePrompt(...args),
   createFileProvisionRecovery: () =>
     jest.requireActual('@librechat/api').createFileProvisionRecovery(),
   ...jest.requireActual('../../../../../packages/api/src/agents/responses/persistence'),
@@ -447,8 +449,6 @@ jest.mock('@librechat/api', () => ({
   isContentTraversalProtected: jest.fn().mockReturnValue(true),
   isContentTraversalLimitError: jest.fn((error) => error?.code === 'content_filter_uninspectable'),
   prependContentTraversalFragments: jest.fn(),
-  prepareStoredResponseFileTurn: (...args) =>
-    jest.requireActual('@librechat/api').prepareStoredResponseFileTurn(...args),
   assertModelBoundContent: jest.fn(),
   hasModelBoundContentProtection: mockHasModelBoundContentProtection,
   isContentFilterError: jest.fn((error) => error?.code === 'content_filter_block'),

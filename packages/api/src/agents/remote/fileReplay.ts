@@ -4,11 +4,12 @@ import type {
   InternalToolCallPart,
 } from '../responses/service';
 import type { InputFileContent, InputItem } from '../responses/types';
+import type { ResponseFileCipherFactory } from './fileCipher';
 import type { FileInputHost } from './documents';
 import type { DocumentBlock } from '~/types';
 import { assertInspectableFileInput } from '~/middleware/modelBoundContent';
-import { createPrivateTextCipher } from '~/protection/private/crypto';
 import { convertInputToMessages } from '../responses/service';
+import { requireResponseFileCipher } from './fileCipher';
 import { resolveRemoteInputFiles } from './documents';
 import { FileInputError } from './documentUrl';
 
@@ -24,17 +25,6 @@ function binding(owner: Principal, conversationId: string, messageId: string) {
     conversationId,
     messageId,
   ];
-}
-
-function cipher() {
-  try {
-    return createPrivateTextCipher(process.env.CREDS_KEY ?? '');
-  } catch {
-    throw new FileInputError(
-      'Stored file inputs require a configured deployment credential key. Use store:false for an unstored run.',
-      503,
-    );
-  }
 }
 
 /** The converter can group several function calls on one assistant row. Track exact object identity
@@ -87,9 +77,14 @@ function filePositions(
   });
 }
 
-function readPositions(row: Row, owner: Principal, conversationId: string): Position[] {
+function readPositions(
+  row: Row,
+  owner: Principal,
+  conversationId: string,
+  getFileCipher?: ResponseFileCipherFactory,
+): Position[] {
   if (!row.responseFileReplay) return [];
-  const codec = cipher();
+  const codec = requireResponseFileCipher(getFileCipher);
   try {
     const decoded = JSON.parse(
       codec.open(row.responseFileReplay, binding(owner, conversationId, row.messageId)),
@@ -198,7 +193,7 @@ export async function prepareStoredResponseFileTurn<T extends Row, H extends Row
 }> {
   const { input, submitted, chain, history, host, conversationId } = params;
   const replay = history.some((row) => row.responseFileReplay)
-    ? history.map((row) => readPositions(row, host.principal, conversationId))
+    ? history.map((row) => readPositions(row, host.principal, conversationId, host.getFileCipher))
     : [];
   const priorFiles = replay.flatMap((entries) => entries.map(({ file }) => file));
   if (priorFiles.length) assertInspectableFileInput(host.req.config?.filters, priorFiles);
@@ -220,7 +215,9 @@ export async function prepareStoredResponseFileTurn<T extends Row, H extends Row
       }))
     : submitted;
   const positions = params.store && resolved ? filePositions(input, digests) : undefined;
-  const codec = positions?.some((parts) => parts.length) ? cipher() : undefined;
+  const codec = positions?.some((parts) => parts.length)
+    ? requireResponseFileCipher(host.getFileCipher)
+    : undefined;
   return {
     submitted: current,
     previousMessages: priorFiles.length

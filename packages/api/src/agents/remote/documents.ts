@@ -1,3 +1,4 @@
+import { logger } from '@librechat/data-schemas';
 import { randomUUID, createHash } from 'node:crypto';
 import {
   EModelEndpoint,
@@ -9,6 +10,7 @@ import type { FileMethods } from '@librechat/data-schemas';
 import type { Providers } from '@librechat/agents';
 import type { DocumentInputFile, DocumentRecipient } from '~/files/encode/document';
 import type { DocumentBlock, ServerRequest, StrategyFunctions } from '~/types';
+import type { ResponseFileCipherFactory } from './fileCipher';
 import type { InternalMessage } from '../responses/service';
 import type { InputItem } from '../responses/types';
 import {
@@ -32,10 +34,12 @@ import { filterFilesByEndpointRuntimeConfig } from '~/files/filter';
 import { convertInputToMessages } from '../responses/service';
 import { assertAgentAttachmentLimits } from '../attachments';
 import { configuredRequestBudget } from '~/utils/timeouts';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { collectReachableAgents } from '../traversal';
 export interface FileInputHost {
   req: ServerRequest;
   signal?: AbortSignal;
+  getFileCipher?: ResponseFileCipherFactory;
   documentDigests?: Map<object, string>;
   principal: { userId: string; tenantId?: string | null };
   primaryConfig: DocumentRecipient;
@@ -183,13 +187,23 @@ export async function resolveRemoteInputFiles(
     for (const policy of policies)
       assertAgentAttachmentLimits({ attachments: knownSizes, req, ...policy });
   }
-  const stored = ids.size
-    ? await host.getFiles({
+  let stored: Awaited<ReturnType<FileMethods['getFiles']>> = [];
+  if (ids.size) {
+    try {
+      stored = await host.getFiles({
         file_id: { $in: [...ids] },
         user: principal.userId,
         $and: [{ tenantId: principal.tenantId ?? null }],
-      })
-    : [];
+      });
+    } catch (error) {
+      logger.error('[Remote file input] Metadata lookup failed', getSafeErrorMetadata(error));
+      throw new FileInputError(
+        'Document storage could not be read.',
+        502,
+        'file_storage_unavailable',
+      );
+    }
+  }
   const byId = new Map((stored ?? []).map((file) => [file.file_id, file]));
   const files = submitted.map((value) => {
     if (typeof value !== 'string') return value;
@@ -211,11 +225,11 @@ export async function resolveRemoteInputFiles(
     assertInspectableFileInput(req.config?.filters, input);
     const config = mergeFileConfig(req.config?.fileConfig);
     let totalLimit = MAX_REMOTE_DOCUMENT_BYTES;
-    let fileLimit = Math.min(MAX_REMOTE_DOCUMENT_BYTES, config.serverFileSizeLimit ?? Infinity);
+    let fileLimit = Math.min(MAX_REMOTE_DOCUMENT_BYTES, config.serverFileSizeLimit || Infinity);
     for (const policy of policies) {
       const limits = getEndpointFileConfig({ fileConfig: config, ...policy });
-      fileLimit = Math.min(fileLimit, limits.fileSizeLimit ?? Infinity);
-      totalLimit = Math.min(totalLimit, limits.totalSizeLimit ?? Infinity);
+      fileLimit = Math.min(fileLimit, limits.fileSizeLimit || Infinity);
+      totalLimit = Math.min(totalLimit, limits.totalSizeLimit || Infinity);
     }
     let remaining = totalLimit - admittedBytes;
     const transferSignal = configuredRequestBudget(req.config, 'fileFetchMs', host.signal).signal;
@@ -287,11 +301,13 @@ export async function resolveRemoteInputFiles(
         useResponsesApi: model_parameters?.useResponsesApi === true,
         recipients,
         inlineContent: inline,
+        signal: host.signal,
         requireAll: true,
       },
       host.getStrategyFunctions,
     );
   } catch (error) {
+    if (host.signal?.aborted) throw new FileInputError('Document request cancelled.');
     if (isAttachmentObjectNotFoundError(error)) throw new FileInputError('File not found.', 404);
     if (error instanceof DocumentValidationError) {
       throw new FileInputError(
@@ -302,7 +318,11 @@ export async function resolveRemoteInputFiles(
       throw new FileInputError('Document input exceeds the configured size limit.', 413);
     }
     // Storage SDK errors can contain signed URLs or credentials.
-    throw new FileInputError('Document storage could not be read.', 502);
+    throw new FileInputError(
+      'Document storage could not be read.',
+      502,
+      'file_storage_unavailable',
+    );
   }
   if (result.documents.length !== uniqueFiles.length) {
     throw new FileInputError('File input cannot be delivered to the configured provider.');

@@ -240,3 +240,23 @@ it('applies opaque file content policy before opening a remote connection', asyn
   ).rejects.toThrow();
   expect(transport).not.toHaveBeenCalled();
 });
+
+it.each([{ fileSizeLimit: 0 }, { totalSizeLimit: 0 }, { fileSizeLimit: 0, totalSizeLimit: 0 }])(
+  'retains the protocol cap for unlimited endpoint settings %j',
+  async (limits) => {
+    transport.mockResolvedValue(textResponse('document'));
+    const configured = {
+      ...host,
+      req: {
+        config: { fileConfig: { remoteDocumentOrigins: [origin], endpoints: { default: limits } } },
+      } as unknown as ServerRequest,
+    };
+    const result = await resolveRemoteInputFiles(
+      'responses',
+      input(origin + '/readme.txt'),
+      configured,
+    );
+    expect(result?.size).toBe(1);
+    expect(transport.mock.lastCall?.[1]?.size).toBeGreaterThan(0);
+  },
+);

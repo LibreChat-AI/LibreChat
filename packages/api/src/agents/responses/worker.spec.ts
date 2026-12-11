@@ -20,10 +20,12 @@ import {
   mintBackgroundResponseWorkerToken,
   mintResponseResumeWorkerToken,
   getBackgroundResponseWorkerRecord,
+  getBackgroundResponseWorkerAdmission,
   RESPONSE_WORKER_TOKEN_EXPIRED,
 } from './worker';
 import { createBackgroundResponseEnvelope, createResponseResumeEnvelope } from './queue';
 import { prepareRemoteResponseFileMessages } from '../remote/documents';
+import { createPrivateTextCipher } from '~/protection/private/crypto';
 import { prepareStoredResponseFileTurn } from '../remote/fileReplay';
 import { createBackgroundResponseTransport } from './transport';
 import { projectCanonicalResponseTurn } from './turnProjection';
@@ -31,6 +33,8 @@ import { buildPendingBackgroundResponse } from './background';
 import { createStoredToolContinuation } from './continuation';
 import { sealBackgroundFileRequest } from './fileRequest';
 import { convertInputToMessages } from './service';
+
+const getFileCipher = () => createPrivateTextCipher('ab'.repeat(32));
 
 const secret = 'worker-test-secret';
 const userId = new mongoose.Types.ObjectId().toString();
@@ -88,6 +92,7 @@ async function fixture(
             payload as Parameters<typeof sealBackgroundFileRequest>[0],
             serialized,
             { ...owner, responseId, conversationId: 'conversation', agentId: 'agent' },
+            getFileCipher,
           )
         : serialized,
     });
@@ -131,98 +136,95 @@ it.each([1, 2] as const)('recovers a v%s turn receipt with role-only input', asy
 });
 
 it('recovers the exact sealed file envelope from a v3 terminal receipt through worker authentication', async () => {
-  const key = process.env.CREDS_KEY;
-  process.env.CREDS_KEY = '34'.repeat(32);
-  try {
-    const input = [
-      {
-        role: 'user' as const,
-        content: [
+  const input = [
+    {
+      role: 'user' as const,
+      content: [
+        {
+          type: 'input_file' as const,
+          filename: 'r.txt',
+          file_data: 'data:text/plain;base64,aGVsbG8=',
+        },
+      ],
+    },
+  ];
+  const record = await fixture('owner', input, undefined, true);
+  expect(record.requestJSON).not.toContain('aGVsbG8=');
+  const { server } = app('owner', async (req, res) => {
+    const admission = getBackgroundResponseWorkerAdmission(req);
+    const admitted = admission?.record;
+    if (!admitted) throw new Error('Missing authenticated worker');
+    const recipient = { provider: 'anthropic' };
+    const host = {
+      getFileCipher: admission?.getFileCipher,
+      req: req as ServerRequest,
+      principal: admitted,
+      primaryConfig: recipient,
+      recipients: [recipient],
+      getFiles: methods.getFiles,
+      getStrategyFunctions: jest.fn(),
+    };
+    const submitted = convertInputToMessages(req.body.input);
+    const chain = [{ ...submitted[0], messageId: 'input', parentMessageId: 'root' }];
+    const prepared = await prepareStoredResponseFileTurn({
+      input: req.body.input,
+      submitted,
+      chain,
+      history: [],
+      store: true,
+      conversationId: record.conversationId,
+      host,
+    });
+    const response = buildPendingBackgroundResponse(record);
+    const receipt = {
+      generationCreatedAt: 1,
+      providerExecutionId: 'p',
+      status: 'completed' as const,
+      responseJSON: JSON.stringify({ ...response, status: 'completed' }),
+      turnJSON: JSON.stringify({
+        version: 3,
+        context: { userId },
+        conversation: {
+          conversationId: record.conversationId,
+          agent_id: 'agent',
+          endpoint: 'agents',
+        },
+        initialAgentId: 'agent',
+        parentMessageId: 'input',
+        inputs: [
           {
-            type: 'input_file' as const,
-            filename: 'r.txt',
-            file_data: 'data:text/plain;base64,aGVsbG8=',
+            index: 0,
+            messageId: 'input',
+            parentMessageId: 'root',
+            responseFileReplay: prepared.messages[0].responseFileReplay,
           },
         ],
-      },
-    ];
-    const record = await fixture('owner', input, undefined, true);
-    expect(record.requestJSON).not.toContain('aGVsbG8=');
-    const { server } = app('owner', async (req, res) => {
-      const admitted = getBackgroundResponseWorkerRecord(req);
-      if (!admitted) throw new Error('Missing authenticated worker');
-      const recipient = { provider: 'anthropic' };
-      const host = {
-        req: req as ServerRequest,
-        principal: admitted,
-        primaryConfig: recipient,
-        recipients: [recipient],
-        getFiles: methods.getFiles,
-        getStrategyFunctions: jest.fn(),
-      };
-      const submitted = convertInputToMessages(req.body.input);
-      const chain = [{ ...submitted[0], messageId: 'input', parentMessageId: 'root' }];
-      const prepared = await prepareStoredResponseFileTurn({
-        input: req.body.input,
-        submitted,
-        chain,
-        history: [],
-        store: true,
-        conversationId: record.conversationId,
-        host,
-      });
-      const response = buildPendingBackgroundResponse(record);
-      const receipt = {
-        generationCreatedAt: 1,
-        providerExecutionId: 'p',
-        status: 'completed' as const,
-        responseJSON: JSON.stringify({ ...response, status: 'completed' }),
-        turnJSON: JSON.stringify({
-          version: 3,
-          context: { userId },
-          conversation: {
-            conversationId: record.conversationId,
-            agent_id: 'agent',
-            endpoint: 'agents',
-          },
-          initialAgentId: 'agent',
-          parentMessageId: 'input',
-          inputs: [
-            {
-              index: 0,
-              messageId: 'input',
-              parentMessageId: 'root',
-              responseFileReplay: prepared.messages[0].responseFileReplay,
-            },
-          ],
-        }),
-      };
-      const projected = projectCanonicalResponseTurn(record, receipt);
-      expect(projectCanonicalResponseTurn(record, receipt)).toEqual(projected);
-      const row = projected!.messages[0];
-      expect(row.responseFileReplay).toBe(prepared.messages[0].responseFileReplay);
-      expect(JSON.stringify(row)).not.toContain('aGVsbG8=');
-      const restored = await prepareStoredResponseFileTurn({
-        input: 'again',
-        submitted: convertInputToMessages('again'),
-        history: [{ ...chain[0], responseFileReplay: row.responseFileReplay }],
-        chain: [],
-        store: false,
-        conversationId: record.conversationId,
-        host,
-      });
-      res.json({ content: restored.previousMessages[0].content });
+      }),
+    };
+    const projected = projectCanonicalResponseTurn(record, receipt, admission?.getFileCipher);
+    expect(projectCanonicalResponseTurn(record, receipt, admission?.getFileCipher)).toEqual(
+      projected,
+    );
+    const row = projected!.messages[0];
+    expect(row.responseFileReplay).toBe(prepared.messages[0].responseFileReplay);
+    expect(JSON.stringify(row)).not.toContain('aGVsbG8=');
+    const restored = await prepareStoredResponseFileTurn({
+      input: 'again',
+      submitted: convertInputToMessages('again'),
+      history: [{ ...chain[0], responseFileReplay: row.responseFileReplay }],
+      chain: [],
+      store: false,
+      conversationId: record.conversationId,
+      host,
     });
-    const result = await request(server)
-      .post('/')
-      .set('x-lc-response-worker', '1')
-      .auth(mintBackgroundResponseWorkerToken(record, secret), { type: 'bearer' });
-    expect(result.status).toBe(200);
-    expect(result.body.content[0].source.data).toBe('hello');
-  } finally {
-    if (key === undefined) delete process.env.CREDS_KEY;
-    else process.env.CREDS_KEY = key;
-  }
+    res.json({ content: restored.previousMessages[0].content });
+  });
+  const result = await request(server)
+    .post('/')
+    .set('x-lc-response-worker', '1')
+    .auth(mintBackgroundResponseWorkerToken(record, secret), { type: 'bearer' });
+  expect(result.status).toBe(200);
+  expect(result.body.content[0].source.data).toBe('hello');
 });
 
 it('uses the stored admitted continuation without rereading the original parent', async () => {
@@ -380,7 +382,7 @@ function app(contextTenant?: string, onWorker?: RequestHandler) {
   server.use((req, res, next) => tenantStorage.run({ tenantId: contextTenant }, next));
   server.use(
     createBackgroundResponseWorkerAuth(
-      { storage, signingSecret: () => secret, findUser, authorize, onError },
+      { storage, getFileCipher, signingSecret: () => secret, findUser, authorize, onError },
       (req, res) => {
         res.status(403).end();
       },

@@ -18,6 +18,7 @@ import type { ResumeContentProtectionDependencies } from '../hitl/protection';
 import type { ResolveChatProjectContextDeps } from '~/projects/context';
 import type { Response, ResponseResumeAdmissionResult } from './types';
 import type { JobMetadataPatch } from '~/stream/interfaces/IJobStore';
+import type { ResponseFileCipherFactory } from '../remote/fileCipher';
 import type { ResponseDecisionDependencies } from './decision';
 import type { GenerationJob } from '~/types/stream';
 import {
@@ -44,6 +45,7 @@ import { isResponseTenantId } from './scope';
 import { responseTenantId } from './scope';
 
 export interface ResponseResumeValidationDependencies {
+  getFileCipher?: ResponseFileCipherFactory;
   findUser: (userId: string) => Promise<IUser | null>;
   getConfig: (user: IUser) => Promise<AppConfig>;
   content: ResumeContentProtectionDependencies;
@@ -79,7 +81,7 @@ export function createResponseResumeValidation(deps: ResponseResumeValidationDep
       return;
     }
     if (!retained.success) return;
-    const originalRequest = readBackgroundFileRequest(record);
+    const originalRequest = readBackgroundFileRequest(record, deps.getFileCipher);
     if (
       !action.requestFingerprint ||
       !action.requestFingerprintV2 ||

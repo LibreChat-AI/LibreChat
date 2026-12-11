@@ -1,4 +1,5 @@
 import { Readable } from 'node:stream';
+import { logger } from '@librechat/data-schemas';
 import {
   Providers,
   formatAgentMessages,
@@ -450,3 +451,71 @@ it.each([
     }
   },
 );
+
+it.each(['chat', 'responses'] as const)(
+  'redacts file metadata lookup diagnostics on %s',
+  async (protocol) => {
+    const log = jest.spyOn(logger, 'error').mockImplementation(() => logger);
+    try {
+      const deps = host();
+      const error = Object.assign(new Error('private-driver-diagnostic'), {
+        status: 503,
+        details: 'private-storage-location',
+      });
+      deps.getFiles.mockRejectedValue(error);
+      const part =
+        protocol === 'chat'
+          ? { type: 'file', file: { file_id: 'f' } }
+          : { type: 'input_file', file_id: 'f' };
+      await expect(
+        resolveRemoteInputFiles(protocol, [{ role: 'user', content: [part] }], deps),
+      ).rejects.toMatchObject({
+        status: 502,
+        code: 'file_storage_unavailable',
+        message: 'Document storage could not be read.',
+      });
+      expect(log).toHaveBeenCalledWith('[Remote file input] Metadata lookup failed', {
+        type: 'Error',
+        status: 503,
+      });
+      expect(JSON.stringify(log.mock.calls)).not.toContain('private-');
+      expect(deps.getStrategyFunctions).not.toHaveBeenCalled();
+    } finally {
+      log.mockRestore();
+    }
+  },
+);
+
+it('cancels a pending uploaded document read with the execution signal', async () => {
+  const abort = new AbortController();
+  const { promise: started, resolve: opened } = Promise.withResolvers<AbortSignal>();
+  const deps = host(Providers.GOOGLE);
+  deps.getFiles.mockResolvedValue([
+    {
+      file_id: 'f',
+      source: 'local',
+      filepath: 'f.txt',
+      filename: 'f.txt',
+      type: 'text/plain',
+      bytes: 5,
+    },
+  ]);
+  const getDownloadStream = jest.fn(async (_req, _path, options: { signal: AbortSignal }) => {
+    opened(options.signal);
+    await new Promise<void>((_, reject) =>
+      options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true }),
+    );
+    return Readable.from(['works']);
+  });
+  deps.getStrategyFunctions.mockReturnValue({ getDownloadStream });
+  const reading = resolveRemoteInputFiles(
+    'responses',
+    [{ role: 'user', content: [{ type: 'input_file', file_id: 'f' }] }],
+    { ...deps, signal: abort.signal },
+  );
+  const signal = await started;
+  abort.abort();
+  expect(signal.aborted).toBe(true);
+  await expect(reading).rejects.toMatchObject({ message: 'Document request cancelled.' });
+  expect(getDownloadStream).toHaveBeenCalledTimes(1);
+});

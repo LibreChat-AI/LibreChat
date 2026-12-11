@@ -7,6 +7,7 @@ import {
   loadForegroundResponseHistory,
   saveForegroundResponseInputs,
 } from '../responses/foreground';
+import { createPrivateTextCipher } from '~/protection/private/crypto';
 import { buildResponseInputChain } from '../responses/persistence';
 import { convertInputToMessages } from '../responses/service';
 import { prepareStoredResponseFileTurn } from './fileReplay';
@@ -44,6 +45,7 @@ const url = {
 const getFiles = jest.fn();
 const stream = jest.fn();
 const host: FileInputHost = {
+  getFileCipher: () => createPrivateTextCipher('ab'.repeat(32)),
   req: request,
   principal: owner,
   primaryConfig: provider,
@@ -52,14 +54,6 @@ const host: FileInputHost = {
   getStrategyFunctions: () => ({ getDownloadStream: stream }),
 };
 const network = jest.mocked(fetch);
-const key = process.env.CREDS_KEY;
-beforeAll(() => {
-  process.env.CREDS_KEY = 'ab'.repeat(32);
-});
-afterAll(() => {
-  if (key === undefined) delete process.env.CREDS_KEY;
-  else process.env.CREDS_KEY = key;
-});
 beforeEach(() => {
   jest.clearAllMocks();
   getFiles.mockResolvedValue([uploaded]);
@@ -192,4 +186,12 @@ it('preserves the placeholder behavior of rows saved without an envelope', async
   const { rows, history } = await saved([{ role: 'user', content: [inline] }]);
   const legacy = history.map(({ responseFileReplay: _, ...row }) => row);
   expect((await run('again', legacy)).previousMessages[0].content).toEqual(rows[0].content);
+});
+
+it('requires a host cipher only when persisting or decrypting a file turn', async () => {
+  const noCipher = { ...host, getFileCipher: undefined };
+  const input = [{ role: 'user' as const, content: [inline] }];
+  await expect(run(input, [], noCipher)).rejects.toMatchObject({ status: 503 });
+  await expect(run(input, [], noCipher, false)).resolves.toHaveProperty('submitted');
+  await expect(run('legacy text', [], noCipher)).resolves.toHaveProperty('messages');
 });

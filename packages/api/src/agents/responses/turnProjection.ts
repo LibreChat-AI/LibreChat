@@ -4,6 +4,7 @@ import type {
   StoredResponseRecord,
   ResponseTerminalReceipt,
 } from '@librechat/data-schemas';
+import type { ResponseFileCipherFactory } from '../remote/fileCipher';
 import type { ResponseTurnIntent } from './foreground';
 import type { InternalMessage } from './service';
 import type { Response } from './types';
@@ -21,6 +22,7 @@ function isServerNameMap(value: unknown): value is Record<string, string> {
 export function projectCanonicalResponseTurn(
   record: StoredResponseRecord,
   receipt: ResponseTerminalReceipt,
+  getFileCipher?: ResponseFileCipherFactory,
 ): ResponseTurnWrites | undefined {
   if (!receipt.turnJSON) return undefined; // Failures before turn preparation have no history to materialize.
   const intent = JSON.parse(receipt.turnJSON) as ResponseTurnIntent;
@@ -34,7 +36,7 @@ export function projectCanonicalResponseTurn(
     (intent.mcpServerNames !== undefined && !isServerNameMap(intent.mcpServerNames))
   )
     throw new Error('Response turn projection identity changed');
-  const request = readBackgroundFileRequest(record);
+  const request = readBackgroundFileRequest(record, getFileCipher);
   const inputs = convertInputToMessages(request.input, intent.version === 1 ? 1 : 2);
   if (
     (!record.resume && inputs.length !== intent.inputs.length) ||

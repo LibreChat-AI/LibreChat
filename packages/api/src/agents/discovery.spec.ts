@@ -1602,10 +1602,12 @@ describe('resolveSubagentGraphs', () => {
     [EModelEndpoint.azureOpenAI, true, false, false],
     [EModelEndpoint.azureOpenAI, false, true, true],
     [EModelEndpoint.azureOpenAI, false, true, 'serverless'],
+    [EModelEndpoint.azureOpenAI, undefined, true, undefined, true],
+    [EModelEndpoint.azureOpenAI, undefined, false, undefined, false],
     ['Removed Gateway', undefined, false, undefined],
   ] as const)(
     'applies document capabilities of lazy %s (Responses %s, permitted %s, admin override %s)',
-    async (provider, useResponsesApi, allowed, override) => {
+    async (provider, useResponsesApi, allowed, override, webSearch = false) => {
       const root: GraphSubagentHostConfig = {
         ...makeConfig('root'),
         provider: EModelEndpoint.openAI,
@@ -1638,7 +1640,7 @@ describe('resolveSubagentGraphs', () => {
           ...makeAgent('child'),
           provider,
           model: provider === EModelEndpoint.openAI ? 'gpt-6-sol' : 'gpt-4o',
-          model_parameters: { useResponsesApi } as Agent['model_parameters'],
+          model_parameters: { useResponsesApi, web_search: webSearch } as Agent['model_parameters'],
         }),
         checkPermission: async () => true,
         db: {} as never,

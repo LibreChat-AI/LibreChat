@@ -33,11 +33,14 @@ import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTr
 import { buildResponseInputChain, resolveResponseContinuation } from './persistence';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
+import { createPrivateTextCipher } from '~/protection/private/crypto';
 import { prepareStoredResponseFileTurn } from '../remote/fileReplay';
 import { createStoredForegroundResponseReader } from './stored';
 import { stopUserGenerations } from '~/user/generations';
 import { createAgentRunEnvelope } from '../envelope';
 import { executeAgentRun } from '../remote/host';
+
+const getFileCipher = () => createPrivateTextCipher('ab'.repeat(32));
 
 const owner = { userId: '507f1f77bcf86cd799439011', tenantId: 'foreground' };
 const conversationId = '43528be3-42bb-47b8-b0e8-7cc02ef32f45';
@@ -834,98 +837,92 @@ it('persists mcpServerName on stored responses and turn intents without leaking 
   }));
 
 it('preserves an authorized document on the retained owner row and rechecks trash before replay', async () => {
-  const priorKey = process.env.CREDS_KEY;
-  process.env.CREDS_KEY = '12'.repeat(32);
-  try {
-    await scoped(async () => {
-      const expiredAt = new Date(Date.now() + 3600000);
-      const fileId = new mongoose.Types.ObjectId().toString();
-      await mongoose.models.File.collection.insertOne({
-        file_id: fileId,
-        user: new mongoose.Types.ObjectId(owner.userId),
-        tenantId: owner.tenantId,
-        filename: 'note.txt',
-        type: 'text/plain',
-        bytes: 5,
-        filepath: fileId,
-        source: 'local',
-        trashedAt: null,
-      });
-      const config = { provider: 'anthropic', endpoint: 'anthropic' };
-      const read = jest.fn(async () => Readable.from(['works']));
-      const host = {
-        req: { config: {} } as ServerRequest,
-        principal: owner,
-        primaryConfig: config,
-        recipients: [config],
-        getFiles: db.getFiles,
-        getStrategyFunctions: () => ({ getDownloadStream: read }),
-      };
-      const input: InputItem[] = [
-        { role: 'user', content: [{ type: 'input_file', file_id: fileId }] },
-      ];
-      const submitted = convertInputToMessages(input);
-      const chain = buildResponseInputChain(submitted, '00000000-0000-0000-0000-000000000000');
-      const initial = await prepareStoredResponseFileTurn({
-        input,
-        submitted,
-        chain: chain.messages,
-        history: [],
-        store: true,
-        conversationId,
-        host,
-      });
-      await saveForegroundResponseInputs(
-        {
-          context: { userId: owner.userId, expiredAt },
-          conversationId,
-          messages: initial.messages,
-          agentId: 'agent',
-        },
-        db,
-      );
-      const filter = { conversationId, user: owner.userId };
-      expect((await db.getMessages(filter))?.[0]).not.toHaveProperty('responseFileReplay');
-      expect((await db.getMessages(filter, CLIENT_MESSAGE_SELECT))?.[0]).not.toHaveProperty(
-        'responseFileReplay',
-      );
-      const durable = (await db.getMessages(filter, '+responseFileReplay'))?.[0];
-      expect(durable?.responseFileReplay).toMatch(/^v1:/);
-      expect(durable?.expiredAt).toEqual(expiredAt);
-      const previous = await loadForegroundResponseHistory(
-        { conversationId, userId: owner.userId },
-        db,
-      );
-      const next = {
-        input: 'continue',
-        submitted: convertInputToMessages('continue'),
-        chain: [],
-        history: previous,
-        store: false,
-        conversationId,
-        host,
-      };
-      expect((await prepareStoredResponseFileTurn(next)).previousMessages[0].content).toEqual(
-        initial.submitted[0].content,
-      );
-      await mongoose.models.File.collection.updateOne(
-        { file_id: fileId },
-        { $set: { trashedAt: new Date() } },
-      );
-      read.mockClear();
-      await expect(prepareStoredResponseFileTurn(next)).rejects.toMatchObject({ status: 404 });
-      expect(read).not.toHaveBeenCalled();
-      await mongoose.models.Message.collection.updateOne(
-        { messageId: chain.messages[0].messageId },
-        { $set: { expiredAt: new Date(Date.now() - 100) } },
-      );
-      await expect(
-        loadForegroundResponseHistory({ conversationId, userId: owner.userId }, db),
-      ).rejects.toThrow();
-      expect(read).not.toHaveBeenCalled();
+  await scoped(async () => {
+    const expiredAt = new Date(Date.now() + 3600000);
+    const fileId = new mongoose.Types.ObjectId().toString();
+    await mongoose.models.File.collection.insertOne({
+      file_id: fileId,
+      user: new mongoose.Types.ObjectId(owner.userId),
+      tenantId: owner.tenantId,
+      filename: 'note.txt',
+      type: 'text/plain',
+      bytes: 5,
+      filepath: fileId,
+      source: 'local',
+      trashedAt: null,
     });
-  } finally {
-    if (priorKey === undefined) delete process.env.CREDS_KEY;
-    else process.env.CREDS_KEY = priorKey;
-  }
+    const config = { provider: 'anthropic', endpoint: 'anthropic' };
+    const read = jest.fn(async () => Readable.from(['works']));
+    const host = {
+      getFileCipher,
+      req: { config: {} } as ServerRequest,
+      principal: owner,
+      primaryConfig: config,
+      recipients: [config],
+      getFiles: db.getFiles,
+      getStrategyFunctions: () => ({ getDownloadStream: read }),
+    };
+    const input: InputItem[] = [
+      { role: 'user', content: [{ type: 'input_file', file_id: fileId }] },
+    ];
+    const submitted = convertInputToMessages(input);
+    const chain = buildResponseInputChain(submitted, '00000000-0000-0000-0000-000000000000');
+    const initial = await prepareStoredResponseFileTurn({
+      input,
+      submitted,
+      chain: chain.messages,
+      history: [],
+      store: true,
+      conversationId,
+      host,
+    });
+    await saveForegroundResponseInputs(
+      {
+        context: { userId: owner.userId, expiredAt },
+        conversationId,
+        messages: initial.messages,
+        agentId: 'agent',
+      },
+      db,
+    );
+    const filter = { conversationId, user: owner.userId };
+    expect((await db.getMessages(filter))?.[0]).not.toHaveProperty('responseFileReplay');
+    expect((await db.getMessages(filter, CLIENT_MESSAGE_SELECT))?.[0]).not.toHaveProperty(
+      'responseFileReplay',
+    );
+    const durable = (await db.getMessages(filter, '+responseFileReplay'))?.[0];
+    expect(durable?.responseFileReplay).toMatch(/^v1:/);
+    expect(durable?.expiredAt).toEqual(expiredAt);
+    const previous = await loadForegroundResponseHistory(
+      { conversationId, userId: owner.userId },
+      db,
+    );
+    const next = {
+      input: 'continue',
+      submitted: convertInputToMessages('continue'),
+      chain: [],
+      history: previous,
+      store: false,
+      conversationId,
+      host,
+    };
+    expect((await prepareStoredResponseFileTurn(next)).previousMessages[0].content).toEqual(
+      initial.submitted[0].content,
+    );
+    await mongoose.models.File.collection.updateOne(
+      { file_id: fileId },
+      { $set: { trashedAt: new Date() } },
+    );
+    read.mockClear();
+    await expect(prepareStoredResponseFileTurn(next)).rejects.toMatchObject({ status: 404 });
+    expect(read).not.toHaveBeenCalled();
+    await mongoose.models.Message.collection.updateOne(
+      { messageId: chain.messages[0].messageId },
+      { $set: { expiredAt: new Date(Date.now() - 100) } },
+    );
+    await expect(
+      loadForegroundResponseHistory({ conversationId, userId: owner.userId }, db),
+    ).rejects.toThrow();
+    expect(read).not.toHaveBeenCalled();
+  });
 });

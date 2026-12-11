@@ -614,6 +614,7 @@ export async function encodeAndFormatDocuments(
     inlineContent?: ReadonlyMap<DocumentInputFile, string>;
     /** Remote callers need a request error when any recipient cannot receive a submitted document. */
     requireAll?: boolean;
+    signal?: AbortSignal;
   },
   getStrategyFunctions: (source: string) => StrategyFunctions,
 ): Promise<DocumentResult> {
@@ -717,7 +718,7 @@ export async function encodeAndFormatDocuments(
           file,
           encodingMethods,
           getStrategyFunctions,
-          configuredRequestBudget(req.config, 'fileFetchMs'),
+          configuredRequestBudget(req.config, 'fileFetchMs', params.signal),
           params.requireAll
             ? Math.min(file.bytes, readLimits[index] ?? Infinity)
             : readLimits[index],
