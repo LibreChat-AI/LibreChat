@@ -4,6 +4,7 @@ import type {
   AnthropicConfigOptions,
   ProviderInitializeParams,
 } from '~/types';
+import type { AnthropicCredentials, AnthropicVertexCredentials } from '~/types/anthropic';
 import { loadAnthropicVertexCredentials, getVertexCredentialOptions } from './vertex';
 import { checkUserKeyExpiry, isEnabled, mergeHeaders } from '~/utils';
 import { resolveEndpointRuntime } from '~/types';
@@ -26,7 +27,7 @@ export async function initializeAnthropic(
   const { ANTHROPIC_API_KEY, ANTHROPIC_REVERSE_PROXY, PROXY } = process.env;
   const { key: expiresAt } = requestBody;
 
-  let credentials: Record<string, unknown> = {};
+  let credentials: AnthropicCredentials | AnthropicVertexCredentials = {};
   let vertexOptions: { region?: string; projectId?: string } | undefined;
 
   /** @type {undefined | import('librechat-data-provider').TVertexAIConfig} */

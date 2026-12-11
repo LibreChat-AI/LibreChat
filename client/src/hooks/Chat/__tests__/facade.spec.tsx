@@ -214,7 +214,7 @@ describe('useChat', () => {
     expect(result.current.status).toBe('streaming');
   });
 
-  it('reads the error text of an Assistants error part', () => {
+  it('reads the error text of a historical error part', () => {
     const failed = response({
       content: [{ type: ContentTypes.ERROR, text: { value: 'Run failed' } }],
     });

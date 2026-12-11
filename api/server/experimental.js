@@ -19,7 +19,15 @@ const mongoose = require('mongoose');
 const passport = require('passport');
 const compression = require('compression');
 const cookieParser = require('cookie-parser');
-const { logger, runAsSystem, createRoleChangeSource } = require('@librechat/data-schemas');
+const {
+  logger,
+  runAsSystem,
+  createRoleChangeSource,
+  createSearchSourceStorage,
+  createSearchOwnerReader,
+  createSearchTitleReader,
+  createPostgresDatabase,
+} = require('@librechat/data-schemas');
 const { CacheKeys } = require('librechat-data-provider');
 const getLogStores = require('~/cache/getLogStores');
 const mongoSanitize = require('express-mongo-sanitize');
@@ -46,6 +54,7 @@ const {
   readBundledThemeBoot,
   createDeploymentThemeShell,
   preAuthTenantMiddleware,
+  mountImages,
   requestContextMiddleware,
   configureServerTimeouts,
   setupGracefulShutdown,
@@ -64,6 +73,7 @@ const {
   createCompactionRetirement,
   startCodeEnvironmentLifecycleReconciler,
   startMeiliRetention,
+  mountProtectedSearch,
   waitForKeyvRedisClient,
   createCodeApiUploadRegistry,
   createSdkFileHost,
@@ -72,9 +82,11 @@ const {
   createClusteredFileSweep,
   createRequestSanitizer,
   createStartupReadiness,
+  createServerReadinessSettings,
   keyvRedisClient,
   ioredisClient,
   createProductTrackingMiddleware,
+  protectSearchTelemetry,
   getAgentCheckpointer,
   parseTrustedProxyHops,
 } = require('@librechat/api');
@@ -406,11 +418,6 @@ if (cluster.isMaster) {
    */
   const app = express();
   app.locals.automationsUnavailable = 'clustered';
-  const readiness = createStartupReadiness({
-    useRedis: cacheConfig.USE_REDIS,
-    ioredis: ioredisClient,
-    keyv: keyvRedisClient,
-  });
   app.locals.codeApiUploadRegistry = createCodeApiUploadRegistry();
   // The clustered entrypoint deliberately does not arm the v1 schedule engine,
   // but an already-fired scheduled generation can still reach HITL here. Settle
@@ -534,6 +541,39 @@ if (cluster.isMaster) {
     await initializeFavorites(await loadCustomConfig(false, { storageSelection: true }));
     registerShutdownTask('favorites persistence', closeFavorites, { priority: -100 });
     const appConfig = await getAppConfig({ baseOnly: true });
+    const { checks: readinessChecks, openIdReadiness } = createServerReadinessSettings(
+      appConfig?.config,
+      {
+        socialLoginEnabled: isEnabled(ALLOW_SOCIAL_LOGIN),
+        clientId: process.env.OPENID_CLIENT_ID,
+        clientSecret: process.env.OPENID_CLIENT_SECRET,
+        issuer: process.env.OPENID_ISSUER,
+        scope: process.env.OPENID_SCOPE,
+        sessionSecret: process.env.OPENID_SESSION_SECRET,
+        usePkce: isEnabled(process.env.OPENID_USE_PKCE),
+      },
+    );
+    const readiness = createStartupReadiness(
+      {
+        useRedis: cacheConfig.USE_REDIS,
+        ioredis: ioredisClient,
+        keyv: keyvRedisClient,
+      },
+      { checks: readinessChecks, isOpenIdReady: openIdReadiness.isReady },
+    );
+    await mountProtectedSearch(
+      app,
+      appConfig,
+      {
+        storage: createSearchSourceStorage(mongoose),
+        readOwner: createSearchOwnerReader(mongoose),
+        readTitles: createSearchTitleReader(mongoose),
+        readConfig: getAppConfig,
+        warn: () => logger.warn('[search] Protected search unavailable or rebuild failed'),
+      },
+      createPostgresDatabase,
+      process.env.PROTECTED_SEARCH_POSTGRES_URL,
+    );
     registerShutdownTask(
       'Meili retention',
       startMeiliRetention(appConfig?.config?.meiliRetention, {
@@ -672,6 +712,7 @@ if (cluster.isMaster) {
     app.use('/api', readiness.gate);
 
     /** Middleware */
+    app.use(protectSearchTelemetry);
     app.use(createProductTrackingMiddleware(appConfig.config?.telemetry));
     app.use(requestContextMiddleware);
     app.use(noIndex);
@@ -723,7 +764,7 @@ if (cluster.isMaster) {
     }
 
     if (isEnabled(ALLOW_SOCIAL_LOGIN)) {
-      await configureSocialLogins(app, appConfig);
+      await configureSocialLogins(app, appConfig, openIdReadiness);
     }
 
     app.use(capabilityContextMiddleware);
@@ -754,10 +795,10 @@ if (cluster.isMaster) {
     app.use('/api/balance', routes.balance);
     app.use('/api/models', routes.models);
     app.use('/api/config', preAuthTenantMiddleware, optionalJwtAuth, routes.config);
-    app.use('/api/assistants', routes.assistants);
     app.use('/api/files', await routes.files.initialize());
-    app.use(
-      '/images/',
+    mountImages(
+      app,
+      optionalJwtAuth,
       createValidateImageRequest({
         secureImageLinks: appConfig.secureImageLinks,
       }),

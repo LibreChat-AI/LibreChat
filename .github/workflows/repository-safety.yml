@@ -25,7 +25,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
       - name: Test symlink guard
         run: node --test .github/scripts/check-symlinks.test.mjs
       - name: Reject out-of-bounds symlinks
@@ -44,7 +44,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
       - name: Test casing check
         run: node --test scripts/casing.test.mts
       - name: Reject paths that collide on case-insensitive file systems

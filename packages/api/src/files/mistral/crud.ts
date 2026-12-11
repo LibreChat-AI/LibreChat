@@ -20,6 +20,7 @@ import type {
   OCRResult,
   OCRImage,
 } from '~/types';
+import type { OCRAuthParams, OCRAuthResult } from './auth';
 import {
   getOutboundTimeout,
   outboundRequestBudget,
@@ -57,11 +58,7 @@ interface OCRContext {
   signal?: AbortSignal;
   req: ServerRequest;
   file: Express.Multer.File;
-  loadAuthValues: (params: {
-    userId: string;
-    authFields: string[];
-    optional?: Set<string>;
-  }) => Promise<Record<string, string | undefined>>;
+  loadOCRAuthValues: (params: OCRAuthParams) => Promise<OCRAuthResult>;
 }
 
 function createProtectedProviderError(
@@ -336,7 +333,7 @@ function isDefaultOCRDestination(baseURL: string): boolean {
 async function resolveConfigValue(
   configValue: string,
   defaultEnvName: string,
-  authValues: Record<string, string | undefined>,
+  authValues: OCRAuthResult['values'],
   defaultValue?: string,
 ): Promise<string> {
   // If it's a hardcoded value (not env var and not empty), use it directly
@@ -346,7 +343,7 @@ async function resolveConfigValue(
 
   // Otherwise, get from auth values
   const envVarName = getEnvVarName(configValue, defaultEnvName);
-  return authValues[envVarName] || defaultValue || '';
+  return authValues[envVarName]?.value || defaultValue || '';
 }
 
 /**
@@ -395,7 +392,7 @@ async function loadAuthConfig(context: OCRContext): Promise<AuthConfig> {
     authFields.push(getEnvVarName(apiKeyConfig, 'OCR_API_KEY'));
   }
 
-  const authValues = await context.loadAuthValues({
+  const { values: authValues, trustedBaseURL } = await context.loadOCRAuthValues({
     userId: context.req.user?.id || '',
     authFields,
     optional: new Set([DEFAULT_OCR_BASEURL_VAR]),
@@ -410,6 +407,16 @@ async function loadAuthConfig(context: OCRContext): Promise<AuthConfig> {
     authValues,
     DEFAULT_MISTRAL_BASE_URL,
   );
+
+  const keyField = apiKeyFromEnv ? getEnvVarName(apiKeyConfig, 'OCR_API_KEY') : undefined;
+  const urlField = baseURLFromEnv
+    ? getEnvVarName(baseURLConfig, DEFAULT_OCR_BASEURL_VAR)
+    : undefined;
+  const userURL = urlField != null && authValues[urlField]?.source === 'user';
+  const userKey = keyField != null && authValues[keyField]?.source === 'user';
+  if (userURL && apiKey && !userKey) {
+    return { apiKey, baseURL: trustedBaseURL || DEFAULT_MISTRAL_BASE_URL };
+  }
 
   return { apiKey, baseURL };
 }

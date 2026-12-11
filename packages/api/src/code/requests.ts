@@ -65,6 +65,7 @@ export interface DurableWorkspaceTransport<TRequest, TResult> {
   insufficient: () => Error;
   timeout: () => Error;
   wait: (ms: number, signal?: AbortSignal) => Promise<void>;
+  beforeSubmit?: () => void;
   onRequest?: (method: string) => void;
   onRateLimitRejection?: () => void;
   onRateLimitWait?: (waitMs: number) => void;
@@ -151,6 +152,7 @@ export async function executeDurableWorkspaceRequest<TRequest, TResult>(
         // observing it until Stop/deadline.
         return;
       }
+      options.beforeSubmit?.();
       submissionStarted = true;
     }
     activeMethod = method;

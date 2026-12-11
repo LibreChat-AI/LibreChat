@@ -1,5 +1,8 @@
 const {
   createAgentTriggerService,
+  createSessionStartAuthorization,
+  createSessionRunBudgetReader,
+  isEnabled,
   createManualActivity,
   createDeadLetters,
   createCheckpointDeletionReclaimer,
@@ -98,6 +101,9 @@ const queuedTurnLifecycle = createAgentQueuedTurnLifecycle({
   completeSteerHandoff: (handoff) =>
     completePromotedSteerHandoff(GenerationJobManager.steering, handoff),
   authorizeEphemeralRun: ephemeralRunAccess.authorize,
+  getSessionRunBudget: createSessionRunBudgetReader((options) =>
+    require('~/server/services/Config/app').getAppConfig(options),
+  ),
   getGenerationAdmissionEvidence,
   enqueue: (...args) => service.enqueue(...args),
   retireDelivery: (...args) => service.retire(...args),
@@ -107,6 +113,18 @@ const queuedTurnLifecycle = createAgentQueuedTurnLifecycle({
 service = createAgentTriggerService({
   sourceDispatchers: require('../Responses').backgroundResponseSourceDispatchers,
   methods,
+  authorizeSource: createSessionStartAuthorization({
+    db: methods,
+    moderationEnabled: isEnabled(process.env.OPENAI_MODERATION),
+    getConfig: ({ id, tenantId, role, idOnTheSource }) =>
+      require('~/server/services/Config/app').getAppConfig({
+        userId: id,
+        tenantId,
+        role,
+        idOnTheSource,
+        failClosed: true,
+      }),
+  }),
   recordManualActivity: createManualActivity({
     getSubscription: subscriptions.get,
     getAppConfig: (...args) => require('~/server/services/Config/app').getAppConfig(...args),

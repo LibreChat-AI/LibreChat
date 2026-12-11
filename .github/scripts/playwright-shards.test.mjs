@@ -248,12 +248,15 @@ function shardStep(shard) {
  */
 function runStep(
   t,
-  { files, shard, reserve = '', skip = '', status = 0, config = 'e2e/playwright.config.mock.ts' },
+  { files, shard, reserve = '', status = 0, config = 'e2e/playwright.config.mock.ts' },
 ) {
   const dir = scratch(t);
   mkdirSync(join(dir, '.github', 'scripts'), { recursive: true });
   copyFileSync(script, join(dir, '.github', 'scripts', 'playwright-shards.mjs'));
   writeFileSync(join(dir, 'listing.json'), JSON.stringify(listing(files)));
+  /** The file the shard's timings step resolved; the step hands the run step its path. */
+  const timings = join(dir, 'timings.json');
+  writeFileSync(timings, JSON.stringify({ files: recorded }));
   mkdirSync(join(dir, 'bin'));
   const npx = join(dir, 'bin', 'npx');
   writeFileSync(
@@ -281,10 +284,9 @@ function runStep(
       env: {
         ...process.env,
         PATH: [join(dir, 'bin'), dirname(process.execPath), process.env.PATH].join(delimiter),
-        E2E_SKIP: skip,
         E2E_SHARD_RESERVE: reserve,
         E2E_CONFIG: config,
-        E2E_SHARD_TIMINGS: JSON.stringify({ files: recorded }),
+        E2E_SHARD_TIMINGS: timings,
       },
     },
   );

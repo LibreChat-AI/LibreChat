@@ -117,14 +117,17 @@ export type AgentManagementError = {
 export const agentManagementCreateSchema: z.ZodType<
   AgentManagementCreate,
   AgentManagementCreateInput
-> = agentCreateSchema.omit({ instructionsPrompt: true }).extend({ model: z.string() }).strict();
+> = agentCreateSchema
+  .omit({ instructionsPrompt: true })
+  .extend({ model: z.string().min(1) })
+  .strict();
 export const agentManagementUpdateSchema: z.ZodType<AgentManagementUpdate> = agentUpdateSchema
   .omit({ instructionsPrompt: true })
   .extend({
     name: z.string().optional(),
     description: z.string().optional(),
     instructions: z.string().optional(),
-    model: z.string().optional(),
+    model: z.string().min(1).optional(),
     avatar: z.null().optional(),
   })
   .strict();

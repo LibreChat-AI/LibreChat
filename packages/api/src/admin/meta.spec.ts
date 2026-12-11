@@ -1229,6 +1229,7 @@ const FEATURE_PROBES: Record<AdminConfigFeatureFlag, () => Promise<boolean>> = {
       reserveRoleRename: jest.fn().mockResolvedValue('migration'),
       settleRoleRename: jest.fn().mockResolvedValue(undefined),
       prepareRoleMembers: jest.fn().mockResolvedValue(undefined),
+      getMembershipGrants: jest.fn().mockResolvedValue([]),
       findConfigByPrincipal: (type, id) => store.read({ principalType: type, principalId: id }),
       renameConfigPrincipal: (_type, from, to) => operations.movePrincipal(role(from), role(to)),
       moveGrantsToPrincipal,

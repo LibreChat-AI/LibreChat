@@ -4,6 +4,7 @@ import type { GenerationJobManagerClass, TerminalJobClaim } from './GenerationJo
 import type { ErrorTurnSnapshot } from '../conversations/announce';
 import { filterPersistableAbortContent, hasPersistableAbortContent } from './abortContent';
 import { savePrivateTextErrorTurn } from '../protection/private/submission';
+import { isConversationClaimLost } from '../schedules/claim';
 import { isRedisStreamInterrupted } from './redisOutage';
 
 type Jobs = Pick<
@@ -13,7 +14,8 @@ type Jobs = Pick<
   | 'claimTerminalJob'
   | 'completeJob'
   | 'markProviderExecutionDrained'
->;
+> &
+  Partial<Pick<GenerationJobManagerClass, 'beginFencedChatProvider'>>;
 
 type Response = { text?: string; content?: unknown; unfinished?: boolean };
 type Content = ReturnType<typeof filterPersistableAbortContent>;
@@ -48,15 +50,21 @@ export function createChatFinalization<T>({
   createdAt,
   provider,
   signal,
+  legacyHandoff,
   failure,
+  assertClaim,
 }: {
   jobs: Jobs;
-  config?: Partial<Pick<TAgentsEndpoint, 'redisFinalizationRecoveryTimeoutMs'>>;
+  config?: Partial<
+    Pick<TAgentsEndpoint, 'redisFinalizationRecoveryTimeoutMs' | 'redisGenerationLease'>
+  >;
   streamId: string;
   createdAt: number;
   provider?: string;
   signal: AbortSignal;
+  legacyHandoff?: boolean;
   failure: Failure<T>;
+  assertClaim?: () => void;
 }): ChatFinalization {
   const redis = jobs.isRedis && provider != null;
   const scope = redis ? { expectedProviderExecutionId: provider } : undefined;
@@ -77,13 +85,27 @@ export function createChatFinalization<T>({
     });
   return {
     async begin() {
+      assertClaim?.();
       if (!provider) return;
       const timeout =
         config?.redisFinalizationRecoveryTimeoutMs ??
         DEFAULT_REDIS_FINALIZATION_RECOVERY_TIMEOUT_MS;
-      const started = redis
-        ? await jobs.beginProviderExecution(streamId, createdAt, provider, undefined, timeout)
-        : await jobs.beginProviderExecution(streamId, createdAt, provider);
+      const lease = redis ? config?.redisGenerationLease : undefined;
+      let started: boolean | undefined;
+      if (redis && !legacyHandoff && jobs.beginFencedChatProvider && lease !== false) {
+        started = await jobs.beginFencedChatProvider(streamId, createdAt, provider, timeout, lease);
+      } else if (redis) {
+        started = await jobs.beginProviderExecution(
+          streamId,
+          createdAt,
+          provider,
+          undefined,
+          timeout,
+        );
+      } else {
+        started = await jobs.beginProviderExecution(streamId, createdAt, provider);
+      }
+      assertClaim?.();
       if (!started) {
         throw Object.assign(new Error('Generation stopped before provider startup'), {
           code: 'RUN_REPLACED',
@@ -114,7 +136,9 @@ export function createChatFinalization<T>({
       return claim;
     },
     stopped: (error) =>
-      !interrupted() && (signal.aborted || error.message?.includes('abort') === true),
+      !interrupted() &&
+      !isConversationClaimLost(signal) &&
+      (signal.aborted || error.message?.includes('abort') === true),
     fail,
     async failBackground(error, describe, { pausePersistenceFailed, isCompaction }) {
       // A failed pause save can only be terminalized by its exact action/epoch barrier.

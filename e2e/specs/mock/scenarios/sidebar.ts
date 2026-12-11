@@ -63,8 +63,8 @@ export async function openSidebar(page: Page) {
 const NARROW_MAX_WIDTH = 768;
 
 /**
- * Shows the conversation list on either layout: the rail's Chat History panel on desktop, and
- * on mobile the opened drawer switched to Chat History, which a previous panel (the agent
+ * Shows the conversation list on either layout: the rail's Chats panel on desktop, and
+ * on mobile the opened drawer switched to Chats, which a previous panel (the agent
  * builder, say) may have replaced.
  */
 export async function openChatHistory(page: Page) {
@@ -73,18 +73,18 @@ export async function openChatHistory(page: Page) {
   if (!narrow) {
     /* The rail button of the panel already showing collapses the sidebar, so it is pressed
        only to switch panels. */
-    const trigger = page.getByRole('button', { name: 'Chat History' });
+    const trigger = page.getByTestId('nav-panel-conversations');
     if ((await trigger.getAttribute('aria-pressed')) !== 'true') {
       await trigger.click();
     }
     return;
   }
   const switcher = page.getByTestId('panel-switcher-button');
-  if (!(await switcher.textContent())?.includes('Chat History')) {
+  if (!(await switcher.textContent())?.includes('Chats')) {
     await switcher.click();
-    await page.getByRole('menuitemcheckbox', { name: 'Chat History' }).click();
+    await page.getByRole('menuitemcheckbox', { name: 'Chats', exact: true }).click();
   }
-  await expect(switcher).toContainText('Chat History');
+  await expect(switcher).toContainText('Chats');
 }
 
 /** The row mounts its real menu on the first mouse enter (`Convo.tsx`). Hovering is what a

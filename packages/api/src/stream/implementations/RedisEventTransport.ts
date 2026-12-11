@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { logger } from '@librechat/data-schemas';
+import { getProtectedTelemetryScope, logger } from '@librechat/data-schemas';
 import type { Redis, Cluster } from 'ioredis';
 import type { IEventTransport, PreemptMessage } from '~/stream/interfaces/IJobStore';
 import type { ChunkPublicationOptions } from '~/stream/internal/chunkPublication';
@@ -24,6 +24,7 @@ import {
 import { GenerationPublicationFencedError } from '~/stream/interfaces/IJobStore';
 import { instrumentIORedisClient, RedisUseCases } from '~/cache/redisTelemetry';
 import { PUBLISH_REPLAY_LUA, READ_REPLAY_LUA } from '../internal/replay';
+import { runWithReplayProtection } from '~/protection/telemetry';
 import { retryRedisFinalization } from '../redisOutage';
 
 /**
@@ -273,6 +274,8 @@ interface ChannelSubscriptionState {
  */
 interface StreamSubscribers {
   count: number;
+  /** Sticky until the attachment drains, including gaps buffered for mixed viewers. */
+  protectedReplay?: true;
   handlers: Map<
     string,
     {
@@ -943,6 +946,13 @@ export class RedisEventTransport implements IEventTransport {
       return;
     }
 
+    if (streamState.protectedReplay) {
+      return runWithReplayProtection(() => this.deliverIncoming(streamId, streamState, message));
+    }
+    this.deliverIncoming(streamId, streamState, message);
+  }
+
+  private deliverIncoming(streamId: string, streamState: StreamSubscribers, message: string): void {
     try {
       const parsed = JSON.parse(message) as PubSubMessage;
       if (
@@ -1141,7 +1151,7 @@ export class RedisEventTransport implements IEventTransport {
       return;
     }
 
-    buffer.flushTimeout = setTimeout(() => {
+    const flush = () => {
       buffer.flushTimeout = null;
       if (buffer.pending.size > 0) {
         logger.warn(
@@ -1149,6 +1159,10 @@ export class RedisEventTransport implements IEventTransport {
         );
         this.forceFlushBuffer(streamId, streamState);
       }
+    };
+    buffer.flushTimeout = setTimeout(() => {
+      if (streamState.protectedReplay) runWithReplayProtection(flush);
+      else flush();
     }, REDIS_EVENT_REORDER_TIMEOUT_MS);
   }
 
@@ -1252,6 +1266,7 @@ export class RedisEventTransport implements IEventTransport {
 
   private detachStreamSubscribers(streamId: string, state: StreamSubscribers): void {
     this.resetReorderBuffer(streamId);
+    delete state.protectedReplay;
     this.releaseSubscriptionFrontiers(streamId);
 
     this.unsubscribeUnusedChannel(streamId, state);
@@ -1361,6 +1376,7 @@ export class RedisEventTransport implements IEventTransport {
       else if (message.type === EventTypes.ERROR)
         handlers.onError?.(message.error ?? 'Unknown error');
     };
+    if (getProtectedTelemetryScope() != null) state.protectedReplay = true;
     state.count++;
     state.handlers.set(id, {
       ...handlers,
@@ -1448,6 +1464,7 @@ export class RedisEventTransport implements IEventTransport {
       streamState.reorderBuffer.deliveryDeferred =
         options?.deferSequenceDelivery === true || options?.deferDeliveryUntilSynchronized === true;
     }
+    if (getProtectedTelemetryScope() != null) streamState.protectedReplay = true;
     streamState.count++;
     streamState.handlers.set(subscriberId, handlers);
 

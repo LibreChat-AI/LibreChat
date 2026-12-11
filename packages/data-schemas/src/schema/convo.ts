@@ -19,6 +19,7 @@ import { IConversation } from '~/types';
 
 const convoSchema: Schema<IConversation> = new Schema(
   {
+    generationWriteEpoch: { type: Number, select: false },
     conversationId: {
       type: String,
       required: true,
@@ -54,7 +55,10 @@ const convoSchema: Schema<IConversation> = new Schema(
       ),
       select: false,
     },
+    fixedScheduleHold: { type: String, select: false },
+    fixedScheduleClaim: { type: String, select: false },
     messageHistoryRevision: { type: String },
+    sessionStarted: { type: Boolean, select: false },
     messageDeletionInProgress: { type: String, select: false },
     user: {
       type: String,
@@ -68,6 +72,7 @@ const convoSchema: Schema<IConversation> = new Schema(
     },
     ...conversationPreset,
     codeEnvironmentRevision: { type: Number, select: false },
+    codeApprovalModeChangedAt: { type: Date, select: false },
     codeRestoreGrant: {
       type: new Schema({ token: String, fingerprint: String }, { _id: false }),
       select: false,

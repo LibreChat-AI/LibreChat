@@ -1,5 +1,6 @@
 export * from './access';
 export * from './avatars';
+export * from './authorizeTools';
 export * from './attachments';
 export * from './attachable';
 export * from './chain';
@@ -22,6 +23,7 @@ export * from './conversation';
 export * from './creates';
 export * from './deletion';
 export * from './discovery';
+export * from './duplicateMCP';
 export * from './edges';
 export * from './errors';
 export * from './eventRetention';
@@ -63,6 +65,7 @@ export * from './execution';
 export * from './files';
 export * from './handlers';
 export * from './guard';
+export * from './grants';
 export * from './harvest';
 export * from './backgroundCompletion';
 export * from './backgroundClaims';
@@ -162,3 +165,10 @@ export { createSdkFileHost, createChatSdkFileSession } from './remoteSdk/attachm
 export type { SdkFileHost, SdkFileSession } from './remoteSdk/attachments';
 
 export * from './sessions/tools';
+export * from './sessions/contract';
+export * from './sessions/send';
+
+export * from './sessions/start';
+
+export * from './sessions/budget';
+export * from './sessions/spend';

@@ -23,6 +23,7 @@ import type { ReplayLimits, ReplayPublication } from '../internal/replay';
 import type { ResolvedAskUserQuestion } from '~/agents/hitl/resume';
 import type { ErrorTurnSnapshot } from '~/conversations/announce';
 import type { RedisFinalizationRecovery } from '../redisOutage';
+import type { ProviderLease } from '../internal/providerLease';
 import type { RecoveredSteerPayload } from '../SteerRecovery';
 import type { AuthoredSkillBinding } from '~/agents/authored';
 import type { RunTrigger } from '~/agents/authority/trigger';
@@ -97,6 +98,7 @@ export function toWireRunSteps(steps: readonly RunStep[]): Agents.RunStep[] {
  */
 export const PAUSE_PERSISTENCE_TIMEOUT_MS = 30_000;
 export const PAUSE_PERSISTENCE_TIMEOUT_ERROR = 'Paused response persistence timed out';
+export const APPROVAL_EXPIRED_ERROR = 'Approval expired before a decision was made';
 export const REAPED_JOB_ERROR = 'Generation timed out';
 export const SHUTDOWN_JOB_ERROR = 'Generation interrupted because its server shut down';
 /** Maximum time a terminal provider owner may remain undrained before its
@@ -141,6 +143,9 @@ export interface SerializableJobData {
   tenantId?: string;
   status: JobStatus;
   createdAt: number;
+  sessionBudgetExecutionId?: string;
+  sessionMessageCapable?: true;
+  sessionMessage?: true;
   generationProtocolVersion?: GenerationProtocolVersion;
   /** Saver-level checkpoint scope for this exact generation. New jobs use a
    * globally unique opaque identity; LangGraph still sees an empty root
@@ -249,8 +254,12 @@ export interface SerializableJobData {
   compactionSemanticIndex?: ICompactionSemanticIndexProjection;
   /** Calibration and fading state captured atomically with a HITL pause, so a resume seeds its rebuilt pruner from the same tier. */
   contextMeta?: IAgentEventActorContextMeta;
+  /** This generation requires an assistant output policy even after reattachment. */
+  assistantProtected?: true;
   /** Partial output from this generation is display-only. */
   assistantBatch?: true;
+  /** Digest of the policy that approved this generation’s streamed prefixes. */
+  assistantPolicyDigest?: string;
   /**
    * Whether the replica that OWNS this generation can seal mid-stream
    * (`PreemptBoundary` wiring). Recorded at createJob because the steer route
@@ -295,6 +304,11 @@ export interface SerializableJobData {
   /** False while the identified provider segment can still mutate user data;
    * true before provider startup and after the owner has fully unwound. */
   providerDrained?: boolean;
+  providerWritesFenced?: true;
+  providerWriteEpoch?: number;
+  providerLeasePolicy?: Pick<ProviderLease, 'ttlMs' | 'graceMs'>;
+  /** Exact segment certified by the host-loss recovery CAS, not by ordinary drain. */
+  providerOwnerLossExecutionId?: string;
 
   /** Whether the user-message created event has been emitted */
   createdEventEmitted?: boolean;
@@ -310,6 +324,8 @@ export interface SerializableJobData {
   /** Trusted schedule identity copied atomically into the generation job. */
   scheduleId?: string;
   scheduledFor?: string;
+  /** Server-only authority for this occurrence’s fixed destination. */
+  fixedScheduleToken?: string;
   scheduleConfigRevision?: number;
   scheduleManual?: boolean;
   /** Original schedule root for a legacy completion, never occurrence bookkeeping. */
@@ -413,6 +429,8 @@ export interface SerializableJobData {
   agentEventSuspension?: import('~/agents/triggers/types').AgentEventSuspensionProjection;
   /** Exact durable legacy-turn fence carried across a HITL pause/resume. */
   agentEventLegacyTurnToken?: string;
+  /** Server-only marker for observation, never resume/admission authority. */
+  handoffReceiptId?: string;
 
   /**
    * Set when status is `requires_action`. Describes the human review the
@@ -469,7 +487,7 @@ export type ReplacedGeneration = Pick<
   | 'providerAbortReady'
   | 'providerExecutionId'
   | 'providerDrained'
->;
+> & { providerLeaseExpired?: true };
 
 /** Latest generation epoch checked by a conditional create. A retained epoch
  * can outlive its job hash, so inactive mismatches intentionally omit job-only
@@ -514,7 +532,11 @@ export class JobCreationSupersededError extends Error {
 export class JobPredecessorMismatchError extends Error {
   readonly code = 'GENERATION_PREDECESSOR_MISMATCH';
 
-  constructor(readonly currentJob: GenerationPredecessorState) {
+  constructor(
+    readonly currentJob: GenerationPredecessorState,
+    /** The store observed a refusal with no possibly applied create for this attempt. */
+    readonly definiteRefusal = false,
+  ) {
     super('Generation predecessor changed before creation');
     this.name = 'JobPredecessorMismatchError';
   }
@@ -581,6 +603,7 @@ export type JobMetadataPatch = Partial<
     | 'trigger'
     | 'scheduleId'
     | 'scheduledFor'
+    | 'fixedScheduleToken'
     | 'scheduleConfigRevision'
     | 'scheduleManual'
     | 'scheduleMCPCompletion'
@@ -595,12 +618,17 @@ export type JobMetadataPatch = Partial<
     | 'activityPhaseSnapshot'
     | 'compactionSemanticIndex'
     | 'contextMeta'
+    | 'assistantProtected'
     | 'assistantBatch'
+    | 'assistantPolicyDigest'
     | 'preemptCapable'
     | 'steerQuotesCapable'
     | 'steerQuotesExecutionId'
     | 'providerExecutionId'
     | 'providerDrained'
+    | 'providerWriteEpoch'
+    | 'sessionBudgetExecutionId'
+    | 'sessionMessageCapable'
     | 'generationProtocolVersion'
     | 'resolvedAskUserQuestions'
   >
@@ -632,6 +660,7 @@ export function isPendingActionStale(job: Pick<SerializableJobData, 'pendingActi
  * PostToolBatch hook at the next tool-batch boundary.
  */
 export interface SteerQueueItem {
+  sessionExecutionId?: string;
   steerId: string;
   /** Client-generated correlation id. It lets a terminal event that beats the
    *  202 ACK match the server item to its optimistic local chip. */
@@ -801,6 +830,11 @@ export class JobStatusTransitionDeadlineError extends Error {
 /**
  * Arguments for an atomic {@link IJobStore.transitionStatus} compare-and-set.
  */
+export interface FixedResumeOutcome {
+  status: 'success' | 'interrupted' | 'error';
+  error?: string;
+}
+
 export interface JobStatusTransition {
   /** Only fire the transition if the job is currently in this status. */
   from: JobStatus;
@@ -824,6 +858,8 @@ export interface JobStatusTransition {
   expectCreatedAt?: number;
   /** Fence an old provider segment after the same generation has resumed. */
   expectProviderExecutionId?: string;
+  /** Require a running reservation whose provider-start CAS has not won. */
+  requireUnstartedProvider?: true;
   /** Allow the Redis store to resume this exact persistence-owning terminal CAS. */
   redisRecovery?: RedisFinalizationRecovery;
   /**
@@ -1072,6 +1108,19 @@ export interface ScheduleCleanupScope {
 }
 
 export interface IJobStore {
+  revokeExpiredPausedLease?(
+    streamId: string,
+    createdAt: number,
+    provider: string,
+  ): Promise<boolean>;
+
+  renewProviderLease?(
+    streamId: string,
+    createdAt: number,
+    providerExecutionId: string,
+    lease: ProviderLease,
+  ): Promise<boolean>;
+
   /** The latest observed epoch, or zero when no generation evidence exists. */
   getGenerationEpoch?(streamId: string): Promise<number>;
 
@@ -1306,12 +1355,13 @@ export interface IJobStoreV2 extends IJobStore {
     expectedCreatedAt?: number,
   ): Promise<void>;
 
-  /** Atomically marks only the exact provider segment as fully unwound. */
+  /** Atomically marks only the exact provider segment drained, with its fixed-resume outcome. */
   markProviderExecutionDrained(
     streamId: string,
     expectedCreatedAt: number,
     providerExecutionId: string,
     terminalPersistencePending?: true,
+    outcome?: FixedResumeOutcome,
   ): Promise<boolean>;
 
   /** Activates the provider only while its exact generation is still running. */
@@ -1320,6 +1370,7 @@ export interface IJobStoreV2 extends IJobStore {
     expectedCreatedAt: number,
     providerExecutionId: string,
     ownerId?: string,
+    lease?: ProviderLease,
   ): Promise<boolean>;
 
   /** Includes terminal jobs whose provider still owns user-data writes. */

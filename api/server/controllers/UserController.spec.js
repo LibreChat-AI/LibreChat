@@ -61,7 +61,7 @@ jest.mock('~/models', () => {
     findUserErasableMCPServers: jest.fn().mockResolvedValue([]),
     deleteMCPServersWithAcl: jest.fn().mockResolvedValue(0),
     updateUserPlugins: jest.fn(),
-    deleteAssistants: jest.fn().mockResolvedValue(undefined),
+    deleteLegacyAssistants: jest.fn().mockResolvedValue(undefined),
     deleteUserById: jest.fn().mockResolvedValue({ deletedCount: 1 }),
     deleteAllUserPluginAuths: jest.fn().mockResolvedValue(undefined),
     beginAgentTriggerUserDeletion: jest.fn().mockResolvedValue('acquired'),
@@ -433,6 +433,33 @@ describe('getUserController', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+  });
+
+  it('removes stored Azure avatar credentials only at the configured endpoint', async () => {
+    const previous = process.env.AZURE_STORAGE_ACCOUNT_NAME;
+    process.env.AZURE_STORAGE_ACCOUNT_NAME = 'example';
+    try {
+      const avatar = 'https://example.blob.core.windows.net/files/avatar.png?sv=secret&manual=true';
+      const user = { id: 'user-id', avatar };
+      await getUserController({ config: {}, user }, mockRes);
+      expect(mockRes.send).toHaveBeenCalledWith({
+        id: 'user-id',
+        avatar: 'https://example.blob.core.windows.net/files/avatar.png?manual=true',
+      });
+      expect(user.avatar).toBe(avatar);
+      mockRes.send.mockClear();
+      await getUserController(
+        { config: {}, user: { ...user, avatar: 'https://other.example/avatar.png?sv=keep' } },
+        mockRes,
+      );
+      expect(mockRes.send).toHaveBeenCalledWith({
+        id: 'user-id',
+        avatar: 'https://other.example/avatar.png?sv=keep',
+      });
+    } finally {
+      if (previous === undefined) delete process.env.AZURE_STORAGE_ACCOUNT_NAME;
+      else process.env.AZURE_STORAGE_ACCOUNT_NAME = previous;
+    }
   });
 
   it('should only expose public user response fields from the request user', async () => {

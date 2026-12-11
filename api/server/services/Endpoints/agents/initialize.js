@@ -3,6 +3,11 @@ const { createContentAggregator, GraphNodeKeys } = require('@librechat/agents');
 const {
   resolveSender,
   createSessionReadTools,
+  createSessionSend,
+  createSessionStart,
+  START_SESSION,
+  SEND_MESSAGE,
+  isEnabled,
   copyToolApprovalAdmissionMetadata,
   resolveRunConversation,
   resolveAdmittedCodeEnvironmentDecision,
@@ -70,6 +75,7 @@ const {
   hasEntityEmbeddings,
   isStableContextEnabled,
   AgentNotFoundError,
+  admitResolvedAgent,
 } = require('@librechat/api');
 const {
   resolveSubagents,
@@ -259,6 +265,7 @@ const initializeClientWithProvider = async ({
   upstreamTokenProvider,
   upstreamTokenProviderResolver,
   isResume,
+  admitAgent,
 }) => {
   if (!endpointOption) {
     throw new Error('Endpoint option not provided');
@@ -390,6 +397,7 @@ const initializeClientWithProvider = async ({
       if (!primaryAgent) {
         throw new AgentNotFoundError();
       }
+      await admitResolvedAgent(primaryAgent, admitAgent);
 
       const validationResult = await validateAgentModel({
         req,
@@ -2178,6 +2186,52 @@ const initializeClientWithProvider = async ({
     subagentTasks,
     runFiles: runFileBindings.session,
     sessionReads: createSessionReadTools(req, primaryConfig.id, process.env.JWT_SECRET, db),
+    sessionStart: await createSessionStart(
+      req,
+      {
+        agentId: primaryConfig.id,
+        conversationId,
+        createdAt: jobCreatedAt,
+        selected: primaryAgent.tools?.includes(START_SESSION),
+        triggered: runContext?.source != null,
+      },
+      {
+        db,
+        read: db.getSessionStartState,
+        jobs: GenerationJobManager,
+        moderationEnabled: isEnabled(process.env.OPENAI_MODERATION),
+        getConfig: ({ id, tenantId, role, idOnTheSource }) =>
+          getAppConfig({ userId: id, tenantId, role, idOnTheSource, failClosed: true }),
+        enqueue: (...args) =>
+          require('~/server/services/Agents/triggers').enqueueAgentTrigger(...args),
+      },
+    ),
+    sessionSend: createSessionSend(
+      req,
+      {
+        agentId: primaryConfig.id,
+        conversationId,
+        createdAt: jobCreatedAt,
+        selected: primaryAgent.tools?.includes(SEND_MESSAGE),
+        triggered: runContext?.source != null,
+      },
+      {
+        db,
+        jobs: GenerationJobManager,
+        moderationEnabled: isEnabled(process.env.OPENAI_MODERATION),
+        getConfig: ({ id, tenantId, role, idOnTheSource }) =>
+          getAppConfig({ userId: id, tenantId, role, idOnTheSource, failClosed: true }),
+        queue: {
+          methods: db,
+          lifecycle: {
+            schedule: (...args) =>
+              require('~/server/services/Agents/triggers').scheduleAgentQueuedTurn(...args),
+            cancel: (...args) =>
+              require('~/server/services/Agents/triggers').cancelAgentQueuedTurn(...args),
+          },
+        },
+      },
+    ),
     watch: await resolveWatchTools({ user: req.user, agentId: primaryConfig.id, conversationId }),
     sdkFiles: createChatSdkFileSession({
       audit: (event) => logger.warn('[agents:sdk-files]', event),

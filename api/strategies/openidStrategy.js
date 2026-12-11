@@ -30,7 +30,11 @@ const {
   getOpenIdProxyDispatcher,
   getOpenIdRoleSyncOptions,
   preserveAdminOAuthState,
+  getOpenIDAuthorizationAudience,
   getOpenIdRolesForOpenIdSync,
+  getOpenIdAdminRoleOutcome,
+  getOpenIDRoleSource,
+  getOpenIDRequiredRoleSource,
   getLibreChatRolesForOpenIdSync,
   DEFAULT_OAUTH_TOKEN_TTL_SECONDS,
 } = require('@librechat/api');
@@ -118,12 +122,6 @@ This violates RFC 7235 and may cause issues with strict OAuth clients. Removing 
 /** @typedef {Configuration | null}  */
 let openidConfig = null;
 
-const getOpenIdAuthorizationAudience = () =>
-  (process.env.OPENID_AUDIENCE ?? '')
-    .split(',')
-    .map((value) => value.trim())
-    .find(Boolean);
-
 /**
  * Custom OpenID Strategy
  *
@@ -144,7 +142,7 @@ class CustomOpenIDStrategy extends OpenIDStrategy {
       params.set('state', options.state);
     }
 
-    const authorizationAudience = getOpenIdAuthorizationAudience();
+    const authorizationAudience = getOpenIDAuthorizationAudience(process.env.OPENID_AUDIENCE);
     if (authorizationAudience) {
       params.set('audience', authorizationAudience);
       logger.debug(
@@ -489,31 +487,8 @@ async function resolveGroupsFromOverage(accessToken, sub) {
   }
 }
 
-/**
- * Resolve the source object (decoded token or userinfo) for a role check
- * based on the configured token kind. Throws on invalid configuration so
- * misconfiguration surfaces loudly instead of silently denying every login.
- *
- * @param {string} kind - One of 'access', 'id', or 'userinfo'
- * @param {string} label - Human-readable label for error messages (e.g. 'required role')
- * @param {Object} tokenset - The OpenID tokenset
- * @param {Object} userinfo - Merged userinfo (id-token claims + UserInfo endpoint response)
- */
-function getRoleSource(kind, label, tokenset, userinfo) {
-  if (kind === 'access') {
-    return jwtDecode(tokenset.access_token);
-  }
-  if (kind === 'id') {
-    return jwtDecode(tokenset.id_token);
-  }
-  if (kind === 'userinfo') {
-    return userinfo;
-  }
-  logger.error(
-    `[openidStrategy] Invalid ${label} token kind: ${kind}. Must be one of 'access', 'id', or 'userinfo'.`,
-  );
-  throw new Error(`Invalid ${label} token kind`);
-}
+const getRoleSource = (kind, label, tokenset, userinfo) =>
+  getOpenIDRoleSource(kind, label, tokenset, userinfo, jwtDecode);
 
 /**
  * Returns the role generic OpenID role sync gives `account`, or its current role when sync is
@@ -613,14 +588,12 @@ async function hasOpenIdAdminRole({ tokenset, claims, userinfo, resolvedOverageG
     }
   }
 
-  let adminRoleValues = [];
-  if (Array.isArray(adminRoles)) {
-    adminRoleValues = adminRoles;
-  } else if (typeof adminRoles === 'string') {
-    adminRoleValues = adminRoles.split(/[\s,]+/).filter(Boolean);
-  }
-
-  return Boolean(adminRoles && (adminRoles === true || adminRoleValues.includes(adminRole)));
+  return getOpenIdAdminRoleOutcome({
+    kind: adminRoleTokenKind,
+    source: adminRoleObject,
+    roles: adminRoles,
+    adminRole,
+  });
 }
 
 /**
@@ -731,16 +704,20 @@ async function processOpenIDAuth(tokenset, existingUsersOnly = false) {
   const requiredRole = process.env.OPENID_REQUIRED_ROLE;
   let resolvedOverageGroups = null;
 
-  if (requiredRole) {
+  const requiredRoleTokenKind = process.env.OPENID_REQUIRED_ROLE_TOKEN_KIND;
+  const decodedToken = getOpenIDRequiredRoleSource(
+    requiredRole,
+    requiredRoleTokenKind,
+    tokenset,
+    userinfo,
+    jwtDecode,
+  );
+  if (decodedToken !== undefined) {
     const requiredRoles = requiredRole
       .split(',')
       .map((role) => role.trim())
       .filter(Boolean);
     const requiredRoleParameterPath = process.env.OPENID_REQUIRED_ROLE_PARAMETER_PATH;
-    const requiredRoleTokenKind = process.env.OPENID_REQUIRED_ROLE_TOKEN_KIND;
-
-    const decodedToken = getRoleSource(requiredRoleTokenKind, 'required role', tokenset, userinfo);
-
     let roles = get(decodedToken, requiredRoleParameterPath);
 
     // Handle Azure AD group overage for ID token groups: when hasgroups or _claim_* indicate overage,

@@ -1,6 +1,6 @@
 import React from 'react';
 import { Users, X, ExternalLink } from 'lucide-react';
-import { ResourceType } from 'librechat-data-provider';
+import { ResourceType, PrincipalType } from 'librechat-data-provider';
 import { Button, Checkbox, InfoHoverCard, TooltipAnchor } from '@librechat/client';
 import type { TPrincipal, AccessRoleIds } from 'librechat-data-provider';
 import AccessRolesPicker from '~/components/Sharing/AccessRolesPicker';
@@ -15,8 +15,24 @@ interface SelectedPrincipalsListProps {
   onRoleChange?: (principalKey: string, newRoleId: AccessRoleIds) => void;
   onInsightsAccessChange?: (principalKey: string, enabled: boolean) => void;
   showInsightsAccess?: boolean;
+  /** Whether the user can still grant this principal type; saved grants of a type they cannot keep their role locked. */
+  canGrant?: (type: PrincipalType) => boolean;
   resourceType?: ResourceType;
   className?: string;
+}
+
+function RolePicker({ locked, picker }: { locked: boolean; picker: React.ReactNode }) {
+  const localize = useLocalize();
+  if (!locked) {
+    return picker;
+  }
+  return (
+    <TooltipAnchor
+      description={localize('com_ui_share_scope_locked')}
+      side="top"
+      render={<span tabIndex={0}>{picker}</span>}
+    />
+  );
 }
 
 export default function SelectedPrincipalsList({
@@ -26,6 +42,7 @@ export default function SelectedPrincipalsList({
   onRoleChange,
   onInsightsAccessChange,
   showInsightsAccess = false,
+  canGrant,
   resourceType = ResourceType.AGENT,
 }: SelectedPrincipalsListProps) {
   const localize = useLocalize();
@@ -33,7 +50,11 @@ export default function SelectedPrincipalsList({
   const getPrincipalDisplayInfo = (principal: TPrincipal) => {
     const displayName = principal.name?.trim() || localize('com_ui_unknown');
     const email = principal.email?.trim() || undefined;
-    const subtitle = email || `${principal.type} (${principal.source || 'local'})`;
+    const subtitle =
+      email ||
+      (principal.type === PrincipalType.GROUP && principal.memberCount != null
+        ? localize('com_ui_group_member_count', { 0: principal.memberCount })
+        : `${principal.type} (${principal.source || 'local'})`);
 
     return { displayName, subtitle, hasEmail: email !== undefined };
   };
@@ -59,6 +80,7 @@ export default function SelectedPrincipalsList({
           const isSharedLink = resourceType === ResourceType.SHARED_LINK;
           const lockOwner = isSharedLink && isOwner;
           const shareKey = principalKey(share);
+          const locked = canGrant?.(share.type) === false;
           const hasAutomaticInsightsAccess = share.isAdmin === true;
           const insightsDescription = localize(
             hasAutomaticInsightsAccess
@@ -136,13 +158,19 @@ export default function SelectedPrincipalsList({
                   ) : (
                     !!share.accessRoleId &&
                     !!onRoleChange && (
-                      <AccessRolesPicker
-                        resourceType={resourceType}
-                        selectedRoleId={share.accessRoleId}
-                        onRoleChange={(newRole) => {
-                          onRoleChange?.(shareKey, newRole);
-                        }}
-                        className="shrink-0"
+                      <RolePicker
+                        locked={locked}
+                        picker={
+                          <AccessRolesPicker
+                            resourceType={resourceType}
+                            selectedRoleId={share.accessRoleId}
+                            disabled={locked}
+                            onRoleChange={(newRole) => {
+                              onRoleChange?.(shareKey, newRole);
+                            }}
+                            className="shrink-0"
+                          />
+                        }
                       />
                     )
                   )}

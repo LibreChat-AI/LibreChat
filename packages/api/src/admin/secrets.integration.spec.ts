@@ -166,22 +166,6 @@ const SECRET_FIELD_CASES: SecretFieldCase[] = [
     siblingPath: 'webSearch.rerankerType',
     siblingValue: 'cohere',
   },
-  {
-    path: 'endpoints.assistants.apiKey',
-    previewPath: 'endpoints.assistants.apiKeyPreview',
-    section: 'endpoints',
-    object: { assistants: { apiKey: SECRET, disableBuilder: true } },
-    siblingPath: 'endpoints.assistants.disableBuilder',
-    siblingValue: false,
-  },
-  {
-    path: 'endpoints.azureAssistants.apiKey',
-    previewPath: 'endpoints.azureAssistants.apiKeyPreview',
-    section: 'endpoints',
-    object: { azureAssistants: { apiKey: SECRET, disableBuilder: true } },
-    siblingPath: 'endpoints.azureAssistants.disableBuilder',
-    siblingValue: false,
-  },
 ];
 
 /** Fields whose values conventionally hold `${ENV_VAR}` placeholder references. */
@@ -190,7 +174,6 @@ const PLACEHOLDER_CASES = [
   { path: 'speech.tts.openai.apiKey', placeholder: '${TTS_API_KEY}' },
   { path: 'webSearch.serperApiKey', placeholder: '${SERPER_API_KEY}' },
   { path: 'webSearch.keenableApiKey', placeholder: '${KEENABLE_API_KEY}' },
-  { path: 'endpoints.assistants.apiKey', placeholder: '${ASSISTANTS_API_KEY}' },
 ];
 
 function mockReq(overrides: Record<string, unknown> = {}): ServerRequest {
@@ -307,7 +290,7 @@ function createRealHandlers(
     toggleConfigActiveTracked: configMethods.toggleConfigActiveTracked,
     hasConfigCapability: async () => true,
     hasAnyConfigReadAccess: async () => true,
-    hasCapability: async () => true,
+    hasCapability: async (_user, _capability, options) => options?.platformOnly !== true,
     overrideEnvAllowlist: ENV_ALLOWLIST,
     ...overrides,
   });

@@ -5,6 +5,8 @@ import type { ScheduleEngineDeps, JobState } from './types';
 import { hasAbortInFlight, hasResumeHandoffInFlight, retainedOutcome } from './types';
 import { isShutdownInProgress, registerShutdownTask } from '~/app/shutdown';
 import { fireSchedule, BALANCE_SKIP_DISABLE_THRESHOLD } from './fire';
+import { withDetachedTelemetry } from '~/protection/detached';
+import { cancelUnstartedFixedOccurrence } from './occurrence';
 import { computeNextRunAt } from './cadence';
 
 const TICK_MS = 30_000;
@@ -54,11 +56,17 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
    * `interrupted`; runs resumed elsewhere become `success` when the job store
    * still shows completion. Long-running generations are left alone.
    */
-  async function reconcile() {
+  const reconcile = withDetachedTelemetry(async (): Promise<void> => {
     try {
       await runAsSystem(async () => deps.reconcileRetainedJobs?.()).catch((error) =>
         logger.warn('[schedules] retained job recovery deferred:', error),
       );
+      await runAsSystem(async () =>
+        deps.reconcileFixedHolds?.(
+          new Date(Date.now() - RECONCILE_MIN_RUN_AGE_MS),
+          RECONCILE_BATCH,
+        ),
+      ).catch((error) => logger.warn('[schedules] fixed hold release deferred:', error));
       const limits = await deps.getLimits();
       const runs = await runAsSystem(() =>
         deps.methods.getRunsForReconciliation(
@@ -73,6 +81,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
           // settles, so it has to make progress on the rest; the examined-at stamp
           // below then rotates failures behind rows this pass did not inspect.
           try {
+            if (run.fixedJob) continue; // Reconciled through the private provider receipt.
             let jobState: Awaited<ReturnType<typeof deps.getJobStatus>> | null = null;
             // Identity-fence the job lookup: a replacement user turn reuses this
             // conversationId but sheds the scheduleId/scheduledFor metadata. Only
@@ -107,6 +116,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
                 scheduleId: run.scheduleId,
                 scheduledFor: run.scheduledFor,
                 ...projection,
+                ...(jobState?.fixedTerminal && { fixedTerminal: jobState.fixedTerminal }),
                 ...(projection.status === 'requires_action' && jobState?.checkpointNamespace != null
                   ? { checkpointNamespace: jobState.checkpointNamespace }
                   : {}),
@@ -281,6 +291,13 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
                 // Admission is still live; the delivery will fire or dead-letter later.
                 continue;
               }
+              if (
+                (deliveryStatus === 'dead' || ageMs > ORPHAN_RUN_AGE_MS) &&
+                run.fixedScheduleTarget != null &&
+                !(await cancelUnstartedFixedOccurrence(run, deps.methods.cancelFixedScheduleRun))
+              ) {
+                continue;
+              }
               if (deliveryStatus === 'dead') {
                 // Definitively failed before a generation ever existed. Record the error
                 // PROMPTLY from the durable lastError and release capacity through the
@@ -396,6 +413,13 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
       await runAsSystem(async () => {
         const deleting = await deps.methods.getDeletingSchedules(RECONCILE_BATCH);
         for (const schedule of deleting) {
+          if (schedule.target === 'fixed' && deps.drainFixedRun) {
+            for (const run of await deps.methods.getActiveRunsForSchedule(schedule.id)) {
+              if (run.fixedJob || run.fixedScheduleTarget) {
+                await deps.drainFixedRun(run, String(schedule.user));
+              }
+            }
+          }
           await (
             deps.eraseSettledSchedule
               ? deps.eraseSettledSchedule(schedule.id)
@@ -450,7 +474,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
     } catch (error) {
       logger.error('[schedules] run reconciliation failed:', error);
     }
-  }
+  }, 'schedule');
 
   /**
    * One claim/fire pass. Claims and cross-tenant reconciliation run in a system
@@ -458,7 +482,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
    * otherwise throw on the unscoped query). The fire itself re-enters the
    * owner's context via `runInTenantContext`.
    */
-  async function runTick(): Promise<number> {
+  const runTick = withDetachedTelemetry(async (): Promise<number> => {
     // GLOBAL kill switch: stop claiming entirely. This is the operator's hard stop
     // (SCHEDULES_DISABLED, or `interface.schedules: false` in the BASE config), which
     // no principal override can widen — distinct from per-principal availability below.
@@ -627,7 +651,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
       throw rejected.reason;
     }
     return fired;
-  }
+  }, 'schedule');
 
   const scheduleNext = () => {
     if (stopped) {
@@ -639,7 +663,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
 
   let activePass: Promise<void> | null = null;
 
-  async function tick() {
+  const tick = withDetachedTelemetry(async (): Promise<void> => {
     if (stopped) {
       return;
     }
@@ -659,7 +683,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
     activePass = pass;
     await pass;
     scheduleNext();
-  }
+  }, 'schedule');
 
   void reconcile();
   scheduleNext();

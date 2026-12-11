@@ -14,9 +14,6 @@ const {
   createAgentPanelCreateHandler,
   getAgentReferenceErrorResponse,
   isCodeInterpreterCapabilityEnabled,
-  splitMCPToolKey,
-  buildServerNameAliases,
-  findShadowedServerNames,
   agentSubagentsSchema,
   resolveAvatarRefresh,
   applyCachedAvatarUrl,
@@ -34,7 +31,7 @@ const {
   stripFileIdsFromToolResources,
   inspectContent,
   inspectContentWithTraversal,
-  extractAssistantActionContent,
+  extractActionContent,
   extractFileContent,
   hasActiveFileFieldPolicy,
   contentFilterBlockResponse,
@@ -51,7 +48,11 @@ const {
   instructionsContentForScan,
   authorizeAgentRestore,
   applySdkAgentBindingWrite,
+  authorizeAgentTools,
+  prepareDuplicateMCP,
   getSdkAgentWriteErrorStatus,
+  sanitizeAzureAgent,
+  sanitizeAzureAgents,
 } = require('@librechat/api');
 const {
   resolveSubagents,
@@ -59,12 +60,9 @@ const {
   Tools,
   SkillsScope,
   CacheKeys,
-  Constants,
   ResourceType,
   AccessRoleIds,
   PrincipalType,
-  isActionTool,
-  AgentCapabilities,
   PermissionBits,
   actionDelimiter,
   EModelEndpoint,
@@ -97,14 +95,6 @@ const { instructionsPromptAccess } = require('~/server/services/Agents/instructi
 const { getMCPServersRegistry } = require('~/config');
 const { getLogStores } = require('~/cache');
 const db = require('~/models');
-
-const systemTools = {
-  [Tools.execute_code]: true,
-  [Tools.file_search]: true,
-  [Tools.web_search]: true,
-  [Tools.memory]: true,
-  [AgentCapabilities.agent_builder]: true,
-};
 
 const MAX_SEARCH_LEN = 100;
 const escapeRegex = (str = '') => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -156,7 +146,7 @@ const blockFilteredActionContent = (req, res, actions) => {
   });
   let traversalError;
   for (const action of filterableActions) {
-    const inspection = inspectContentWithTraversal(() => extractAssistantActionContent(action), {
+    const inspection = inspectContentWithTraversal(() => extractActionContent(action), {
       filters,
     });
     if (inspection.finding != null) {
@@ -430,169 +420,14 @@ const getSubagentReferenceError = async (subagents, req, allowedMissingIds = new
     await checkSubagentReferences(subagents, req, allowedMissingIds),
   );
 
-/**
- * Filters tools to only include those the user is authorized to use.
- * MCP tools must match the exact format `{toolName}_mcp_{serverName}` (exactly 2 segments).
- * Multi-delimiter keys are rejected to prevent authorization/execution mismatch.
- * Non-MCP tools must appear in availableTools (global tool cache) or systemTools.
- *
- * When `existingTools` is provided and the MCP registry is unavailable (e.g. server restart),
- * tools already present on the agent are preserved rather than stripped — they were validated
- * when originally added, and we cannot re-verify them without the registry.
- * @param {object} params
- * @param {string[]} params.tools - Raw tool strings from the request
- * @param {string} params.userId - Requesting user ID for MCP server access check
- * @param {string} [params.role] - Requesting user's role for ACL principal resolution
- * @param {object} [params.user] - Requesting user for MCP server use permission checks
- * @param {{ canUseServers: (user?: object) => Promise<boolean> }} [params.mcpPermissionContext] - Request-scoped MCP permission context
- * @param {Record<string, unknown>} params.availableTools - Global non-MCP tool cache
- * @param {string[]} [params.existingTools] - Tools already persisted on the agent document
- * @param {Record<string, unknown>} [params.configServers] - Config-source MCP servers resolved from appConfig overrides
- * @param {(tool: string, serverName: string, config: object | undefined) => Promise<boolean>} [params.admitMCPTool] - Final gate for each MCP tool the registry approved
- * @returns {Promise<string[]>} Only the authorized subset of tools
- */
-const filterAuthorizedTools = async ({
-  tools,
-  userId,
-  role,
-  user,
-  mcpPermissionContext,
-  availableTools,
-  existingTools,
-  configServers,
-  resolvedServerNames,
-  admitMCPTool,
-}) => {
-  const filteredTools = [];
-  let mcpServerConfigs;
-  /** normalized server name -> the raw key `mcpServerConfigs` is indexed by */
-  let configNamesByNormalized = new Map();
-  let shadowedServerNames = new Set();
-  let registryUnavailable = false;
-  const existingToolSet = existingTools?.length ? new Set(existingTools) : null;
-  const hasMCPTools = tools.some((tool) => tool?.includes(Constants.mcp_delimiter));
-  const canUseMCP = hasMCPTools
-    ? await (mcpPermissionContext
-        ? mcpPermissionContext.canUseServers(user)
-        : userCanUseMCPServers(user))
-    : true;
-  let loggedMCPDenied = false;
-  /** @type {Array<{ position: number, tool: string, serverName: string, admitted: Promise<boolean> }>} */
-  const pendingAdmissions = [];
-
-  for (const tool of tools) {
-    const isActionToolName = typeof tool === 'string' && isActionTool(tool);
-    const isMCPTool = tool?.includes(Constants.mcp_delimiter) && !isActionToolName;
-
-    if (!isMCPTool) {
-      if (availableTools[tool] || systemTools[tool] || isActionToolName) {
-        filteredTools.push(tool);
-      }
-      continue;
-    }
-
-    if (!canUseMCP) {
-      if (!loggedMCPDenied) {
-        logger.warn(`[filterAuthorizedTools] User ${userId} lacks MCP server use permission`);
-        loggedMCPDenied = true;
-      }
-      continue;
-    }
-
-    if (mcpServerConfigs === undefined) {
-      try {
-        mcpServerConfigs =
-          (role
-            ? await getMCPServersRegistry().getAllServerConfigs(userId, configServers, role)
-            : await getMCPServersRegistry().getAllServerConfigs(userId, configServers)) ?? {};
-      } catch (e) {
-        logger.warn(
-          '[filterAuthorizedTools] MCP registry unavailable, filtering all MCP tools',
-          e.message,
-        );
-        mcpServerConfigs = {};
-        registryUnavailable = true;
-      }
-      /** Shared first-wins construction — authorization must resolve a
-       *  colliding normalized key to the SAME server execution routes to,
-       *  or a tool could be authorized against one server and executed
-       *  against another. */
-      configNamesByNormalized = buildServerNameAliases(Object.keys(mcpServerConfigs));
-      shadowedServerNames = findShadowedServerNames(Object.keys(mcpServerConfigs));
-    }
-
-    /** Tool keys embed the normalized server name; the config is keyed by the raw name. */
-    const [, normalizedServerName] = splitMCPToolKey(
-      tool,
-      Array.from(configNamesByNormalized.keys()),
-    );
-    const serverName = configNamesByNormalized.get(normalizedServerName) ?? normalizedServerName;
-    if (!serverName) {
-      logger.warn(
-        `[filterAuthorizedTools] Rejected malformed MCP tool key "${tool}" for user ${userId}`,
-      );
-      continue;
-    }
-
-    if (registryUnavailable && existingToolSet?.has(tool)) {
-      filteredTools.push(tool);
-      continue;
-    }
-
-    if (!Object.hasOwn(mcpServerConfigs, serverName)) {
-      logger.warn(
-        `[filterAuthorizedTools] Rejected MCP tool "${tool}" — server "${serverName}" not accessible to user ${userId}`,
-      );
-      continue;
-    }
-
-    /** A shadowed server's tools (including its `mcp_all` wildcard) produce
-     *  the SAME normalized function names as the winning server's — in-run
-     *  dispatch could execute either. Fail closed at authorization; this map
-     *  is the full accessible set, so DB-vs-config collisions are visible. */
-    if (shadowedServerNames.has(serverName)) {
-      logger.warn(
-        `[filterAuthorizedTools] Rejected MCP tool "${tool}" — server "${serverName}" is shadowed by a name collision; rename one server to use it`,
-      );
-      continue;
-    }
-
-    if (admitMCPTool) {
-      pendingAdmissions.push({
-        position: filteredTools.length,
-        tool,
-        serverName,
-        admitted: admitMCPTool(tool, serverName, mcpServerConfigs[serverName]),
-      });
-      filteredTools.push(tool);
-      continue;
-    }
-
-    resolvedServerNames?.add(serverName);
-    filteredTools.push(tool);
-  }
-
-  if (pendingAdmissions.length === 0) {
-    return filteredTools;
-  }
-
-  /** Admission lookups for distinct servers run concurrently; positions keep tool order. */
-  const admissionResults = await Promise.all(pendingAdmissions.map(({ admitted }) => admitted));
-  const rejectedPositions = new Set();
-  pendingAdmissions.forEach(({ position, tool, serverName }, i) => {
-    if (admissionResults[i]) {
-      resolvedServerNames?.add(serverName);
-      return;
-    }
-    logger.warn(
-      `[filterAuthorizedTools] Rejected MCP tool "${tool}" — no live access to server "${serverName}" for user ${userId} outside the agent being changed`,
-    );
-    rejectedPositions.add(position);
+const filterAuthorizedTools = (params) =>
+  authorizeAgentTools(params, {
+    getAllServerConfigs: (userId, configServers, role) =>
+      role
+        ? getMCPServersRegistry().getAllServerConfigs(userId, configServers, role)
+        : getMCPServersRegistry().getAllServerConfigs(userId, configServers),
+    canUseServers: userCanUseMCPServers,
   });
-  return rejectedPositions.size > 0
-    ? filteredTools.filter((_, i) => !rejectedPositions.has(i))
-    : filteredTools;
-};
 
 /**
  * Removes file IDs from tool resources unless they are already attached to the
@@ -722,7 +557,7 @@ const getAgentHandler = async (req, res, expandProperties) => {
     // Permissions are validated by middleware before calling this function.
     // Load the agent with a `version` count but without the heavy `versions`
     // array; version history is fetched lazily via GET /agents/:id/versions.
-    const agent = await db.getAgentWithVersionCount({ id });
+    const agent = await db.getAgentWithVersionCount({ id }).then(toUpdatableAgent);
 
     if (!agent) {
       return res.status(404).json({ error: 'Agent not found' });
@@ -738,8 +573,6 @@ const getAgentHandler = async (req, res, expandProperties) => {
         logger.warn('[/Agents/:id] Failed to refresh S3 URL', e);
       }
     }
-
-    agent.author = agent.author.toString();
 
     // Check if agent is public
     const isPublic = await hasPublicPermission({
@@ -783,7 +616,7 @@ const getAgentHandler = async (req, res, expandProperties) => {
         responseAgent.owner_contact = agent.owner_contact;
       }
 
-      return res.status(200).json(responseAgent);
+      return res.status(200).json(sanitizeAzureAgent(responseAgent));
     }
 
     // EDIT permission: Full agent details including sensitive configuration
@@ -791,7 +624,7 @@ const getAgentHandler = async (req, res, expandProperties) => {
       user: req.user,
       agent,
     });
-    return res.status(200).json(presentedAgent);
+    return res.status(200).json(sanitizeAzureAgent(presentedAgent));
   } catch (error) {
     logger.error('[/Agents/:id] Error retrieving agent', error);
     res.status(500).json({ error: error.message });
@@ -829,7 +662,7 @@ const getAgentVersionsHandler = async (req, res) => {
       currentLink: currentAgent?.instructionsPrompt ?? null,
     });
 
-    return res.status(200).json(presentedVersions);
+    return res.status(200).json(sanitizeAzureAgents(presentedVersions));
   } catch (error) {
     logger.error('[/Agents/:id/versions] Error retrieving agent versions', error);
     res.status(500).json({ error: 'Failed to get agent versions' });
@@ -872,7 +705,10 @@ const updateAgentForRequest = (req, authorized, input) => {
  * Updates an Agent. `canAccessAgentResource` has authorized and loaded it for EDIT.
  * @route PATCH /Agents/:id
  */
-const updateAgentHandler = createAgentUpdateHandler({ updateAgent: updateAgentForRequest });
+const updateAgentHandler = createAgentUpdateHandler({
+  updateAgent: updateAgentForRequest,
+  sanitizeAgent: sanitizeAzureAgent,
+});
 
 /**
  * Duplicates an Agent based on the provided ID.
@@ -1007,42 +843,14 @@ const duplicateAgentHandler = async (req, res) => {
     });
 
     if (newAgentData.tools?.length) {
-      const [availableTools, configServers] = await Promise.all([
-        getCachedTools().then((t) => t ?? {}),
-        resolveConfigServers(req),
-      ]);
-      const mcpPermissionContext = createMCPPermissionContext(req);
-      /** The duplicate carries the source agent's `mcpServerNames`; replace it with what
-       *  this user is actually authorized for, or the copy would grant the source's servers. */
-      const resolvedServerNames = new Set();
-      newAgentData.tools = await filterAuthorizedTools({
-        tools: newAgentData.tools,
-        userId,
-        role: req.user.role,
-        user: req.user,
-        mcpPermissionContext,
-        availableTools,
-        existingTools: newAgentData.tools,
-        configServers,
-        resolvedServerNames,
-      });
-      /** When the registry is unavailable, `filterAuthorizedTools` grandfathers the
-       *  source's tools without resolving them, so carry forward the source names those
-       *  retained tools still point at rather than blanking the index. */
-      const sourceNames = agent.mcpServerNames ?? [];
-      if (sourceNames.length > 0) {
-        const sourceNameSet = new Set(sourceNames);
-        for (const tool of newAgentData.tools ?? []) {
-          if (typeof tool !== 'string' || !tool.includes(Constants.mcp_delimiter)) {
-            continue;
-          }
-          const [, retainedName] = splitMCPToolKey(tool, sourceNames);
-          if (retainedName && sourceNameSet.has(retainedName)) {
-            resolvedServerNames.add(retainedName);
-          }
-        }
-      }
-      newAgentData.mcpServerNames = Array.from(resolvedServerNames);
+      Object.assign(
+        newAgentData,
+        await prepareDuplicateMCP(
+          newAgentData,
+          agent,
+          getAgentToolFilterDeps(req, createMCPPermissionContext(req)),
+        ),
+      );
     }
 
     if (newAgentData.tool_resources) {
@@ -1158,7 +966,7 @@ const duplicateAgentHandler = async (req, res) => {
     });
 
     return res.status(201).json({
-      agent: presentedAgent,
+      agent: sanitizeAzureAgent(presentedAgent),
       actions: newActionsList,
     });
   } catch (error) {
@@ -1320,7 +1128,7 @@ const getListAgentsHandler = async (req, res) => {
     });
 
     if (!agents.length) {
-      return res.json(data);
+      return res.json({ ...data, data: sanitizeAzureAgents(data.data ?? []) });
     }
 
     const accessibleSkillSet = canReturnSkillConfig
@@ -1348,7 +1156,7 @@ const getListAgentsHandler = async (req, res) => {
       return agent;
     });
 
-    return res.json(data);
+    return res.json({ ...data, data: sanitizeAzureAgents(data.data) });
   } catch (error) {
     const mappedError = mapMarketplaceListError(error);
     if (mappedError) {
@@ -1463,7 +1271,7 @@ const uploadAgentAvatarHandler = async (req, res) => {
       agent: updatedAgent,
     });
 
-    res.status(201).json(presentedAgent);
+    res.status(201).json(sanitizeAzureAgent(presentedAgent));
   } catch (error) {
     const message = 'An error occurred while updating the Agent Avatar';
     logger.error(
@@ -1700,7 +1508,7 @@ const revertAgentVersionHandler = async (req, res) => {
       agent: updatedAgent,
     });
 
-    return res.json(presentedAgent);
+    return res.json(sanitizeAzureAgent(presentedAgent));
   } catch (error) {
     logger.error('[/agents/:id/revert] Error reverting Agent version', error);
     if (error?.statusCode === 409) {

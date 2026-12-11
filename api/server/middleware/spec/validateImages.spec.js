@@ -10,7 +10,6 @@ jest.mock('@librechat/api', () => ({
 jest.mock('~/models', () => ({
   findSession: jest.fn(),
   getAgent: jest.fn(),
-  getAssistant: jest.fn(),
   getUserById: jest.fn(),
   getUserPrincipals: jest.fn(),
   hasCapabilityForPrincipals: jest.fn(),
@@ -24,7 +23,6 @@ const { isEnabled } = require('@librechat/api');
 const {
   findSession,
   getAgent,
-  getAssistant,
   getUserById,
   getUserPrincipals,
   hasCapabilityForPrincipals,
@@ -55,7 +53,6 @@ describe('validateImageRequest middleware', () => {
     // Default: OpenID token reuse disabled
     isEnabled.mockReturnValue(false);
     getAgent.mockResolvedValue(null);
-    getAssistant.mockResolvedValue(null);
     getAppConfig.mockResolvedValue({ endpoints: {} });
     getUserById.mockResolvedValue({ role: 'USER', tenantId: 'tenant-a', idOnTheSource: null });
     findSession.mockResolvedValue({ _id: 'session' });
@@ -284,40 +281,6 @@ describe('validateImageRequest middleware', () => {
         'agent',
         '65cfb246f7ecadb8b1e8036c',
         1,
-      );
-    });
-
-    test('should allow a shared assistant avatar for a different authenticated user', async () => {
-      validateImageRequest = createValidateImageRequest({
-        secureImageLinks: true,
-      });
-      getAppConfig.mockResolvedValue({
-        endpoints: { assistants: { privateAssistants: false } },
-      });
-      const validToken = jwt.sign(
-        { id: validObjectId, exp: Math.floor(Date.now() / 1000) + 3600 },
-        process.env.JWT_REFRESH_SECRET,
-      );
-      req.headers.cookie = `refreshToken=${validToken}`;
-      req.originalUrl = '/images/65cfb246f7ecadb8b1e8036c/assistant-avatar.png';
-      getAssistant.mockResolvedValue({
-        _id: '65cfb246f7ecadb8b1e8036d',
-        assistant_id: 'asst_shared',
-        endpoint: 'assistants',
-      });
-
-      await validateImageRequest(req, res, next);
-
-      expect(next).toHaveBeenCalled();
-      expect(getAssistant).toHaveBeenCalledWith(
-        {
-          avatarFilepath: [
-            '/images/65cfb246f7ecadb8b1e8036c/assistant-avatar.png',
-            '/images/65cfb246f7ecadb8b1e8036c/assistant-avatar.png?manual=false',
-            '/images/65cfb246f7ecadb8b1e8036c/assistant-avatar.png?manual=true',
-          ],
-        },
-        { _id: 1, assistant_id: 1, endpoint: 1, user: 1 },
       );
     });
 

@@ -29,10 +29,24 @@ describe('Code output commits', () => {
     };
   }
 
+  function seedFile(data: CodeFileCommitData, expiresAt?: Date) {
+    const { user, text, textFormat, status, previewError, previewRevision, ...fields } = data;
+    return File.create({
+      ...fields,
+      user: new mongoose.Types.ObjectId(user),
+      ...(text != null && { text }),
+      ...(textFormat != null && { textFormat }),
+      ...(status != null && { status }),
+      ...(previewError != null && { previewError }),
+      ...(previewRevision != null && { previewRevision }),
+      ...(expiresAt != null && { expiresAt }),
+    });
+  }
+
   beforeAll(async () => {
     mongo = await MongoMemoryServer.create();
     await mongoose.connect(mongo.getUri());
-    File = mongoose.model('File', fileSchema);
+    File = mongoose.model<IMongoFile>('File', fileSchema);
     await File.init();
     methods = createFileMethods(mongoose);
   });
@@ -88,7 +102,7 @@ describe('Code output commits', () => {
       status: 'ready',
       previewRevision: 'old-revision',
     });
-    await File.create({ ...data, expiresAt });
+    await seedFile(data, expiresAt);
 
     expect(
       await methods.commitCodeFile({
@@ -125,7 +139,7 @@ describe('Code output commits', () => {
       const data = fileData({
         metadata: stamp == null ? undefined : { sourceDispatchedAt: stamp },
       });
-      await File.create({ ...data, expiresAt: new Date(Date.now() + 3_600_000) });
+      await seedFile(data, new Date(Date.now() + 3_600_000));
 
       expect(
         await methods.commitCodeFile(
@@ -192,7 +206,7 @@ describe('Code output commits', () => {
 
   it('keeps the latest dispatch when competing background writes commit concurrently', async () => {
     const data = fileData({ metadata: { sourceDispatchedAt: 0 } });
-    await File.create(data);
+    await seedFile(data);
 
     const [, newer] = await Promise.all(
       [100, 200].map((stamp) =>

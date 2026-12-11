@@ -258,6 +258,7 @@ describe('setupOpenId', () => {
     delete process.env.OPENID_EMAIL_CLAIM;
     delete process.env.OPENID_AUDIENCE;
     delete process.env.OPENID_RESOURCE;
+    delete process.env.OPENID_ROLE_TOKEN_AUDIENCE;
     delete process.env.OPENID_AVATAR_AUTHORIZED_ORIGINS;
     delete process.env.PROXY;
     delete process.env.OPENID_USE_PKCE;
@@ -273,6 +274,7 @@ describe('setupOpenId', () => {
 
     // Default jwtDecode mock returns a token that includes the required role.
     jwtDecode.mockReturnValue({
+      aud: 'fake_client_id',
       roles: ['requiredRole'],
       permissions: ['admin'],
     });
@@ -981,7 +983,10 @@ describe('setupOpenId', () => {
     );
 
     it.each([
-      ['token kind is not id', { kind: 'access', path: 'groups', decoded: { hasgroups: true } }],
+      [
+        'token kind is not id',
+        { kind: 'access', path: 'groups', decoded: { aud: 'fake_client_id', hasgroups: true } },
+      ],
       ['parameter path is not groups', { kind: 'id', path: 'roles', decoded: { hasgroups: true } }],
       ['decoded token is falsy', { kind: 'id', path: 'groups', decoded: null }],
       [
@@ -2375,6 +2380,7 @@ describe('setupOpenId', () => {
       jwtDecode.mockImplementation((token) => {
         if (token === 'fake_access_token') {
           return {
+            aud: 'fake_client_id',
             realm_access: {
               roles: ['admin', 'user'],
             },
@@ -3049,13 +3055,14 @@ describe('getRoleSource', () => {
   const { getRoleSource } = require('./openidStrategy');
   const { logger } = require('@librechat/data-schemas');
 
-  const accessClaims = { roles: ['from-access'] };
+  const accessClaims = { aud: 'fake_client_id', roles: ['from-access'] };
   const idClaims = { roles: ['from-id'] };
   const userinfo = { roles: ['from-userinfo'] };
   const tokenset = { access_token: 'access.jwt', id_token: 'id.jwt' };
 
   beforeEach(() => {
     jest.clearAllMocks();
+    delete process.env.OPENID_ROLE_TOKEN_AUDIENCE;
     jwtDecode.mockImplementation((token) => {
       if (token === 'access.jwt') return accessClaims;
       if (token === 'id.jwt') return idClaims;
@@ -3069,6 +3076,21 @@ describe('getRoleSource', () => {
     ['userinfo', userinfo],
   ])('returns the expected source object for kind=%s', (kind, expected) => {
     expect(getRoleSource(kind, 'required role', tokenset, userinfo)).toEqual(expected);
+  });
+
+  it('ignores access-token roles with mismatched audience and warns without exposing claims', () => {
+    process.env.OPENID_ROLE_TOKEN_AUDIENCE = 'role-resource';
+    jwtDecode.mockReturnValue({ aud: 'other-resource', azp: 'role-resource', roles: ['admin'] });
+    expect(getRoleSource('access', 'admin role', tokenset, userinfo)).toBeNull();
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('audience mismatch'));
+  });
+
+  it('accepts an access token with a matching audience in a list', () => {
+    process.env.OPENID_ROLE_TOKEN_AUDIENCE = 'role-resource, other-resource';
+    jwtDecode.mockReturnValue({ aud: ['third-resource', 'role-resource'], roles: ['admin'] });
+    expect(getRoleSource('access', 'required role', tokenset, userinfo)).toMatchObject({
+      roles: ['admin'],
+    });
   });
 
   it.each([

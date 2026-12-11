@@ -16,6 +16,9 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  rejectSessionBudgetModeration: jest.requireActual('@librechat/api').rejectSessionBudgetModeration,
+  createFixedPauseAccess: jest.requireActual('@librechat/api').createFixedPauseAccess,
+  createFixedApprovalResolver: jest.requireActual('@librechat/api').createFixedApprovalResolver,
   admitAssistantRequest: (...args) =>
     jest.requireActual('@librechat/api').admitAssistantRequest(...args),
   validateChatMessageIds: jest.requireActual(
@@ -25,8 +28,7 @@ jest.mock('@librechat/api', () => ({
   generateCheckAccess: jest.fn(() => (_req, _res, next) => next()),
   createOpenIDTokenRefresh: jest.fn(() => (_req, _res, next) => next()),
   skipAgentCheck: jest.fn(),
-  createChatResumeContext: jest.requireActual('../../../../../packages/api/src/agents/hitl/context')
-    .createChatResumeContext,
+  createChatResumeContext: jest.requireActual('@librechat/api').createChatResumeContext,
   GenerationJobManager: {
     getJob: jest.fn(),
   },

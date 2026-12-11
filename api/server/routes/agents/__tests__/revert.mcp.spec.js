@@ -89,6 +89,11 @@ describe('POST /agents/:id/revert - MCP server authorization', () => {
     return server.serverName;
   }
 
+  async function grantFor(serverName) {
+    const server = await methods.findMCPServerByServerName(serverName);
+    return [{ name: serverName, source: 'user', dbId: server._id.toString() }];
+  }
+
   /** Alice owns the agent and shares EDIT with Bob. */
   async function shareAgent(agent) {
     await grantPermission({
@@ -148,6 +153,7 @@ describe('POST /agents/:id/revert - MCP server authorization', () => {
       author: alice._id,
       tools: [mcpTool(serverName)],
       mcpServerNames: [serverName],
+      mcpServerGrants: await grantFor(serverName),
     });
     await methods.updateAgent(
       { id: agent.id },
@@ -206,6 +212,7 @@ describe('POST /agents/:id/revert - MCP server authorization', () => {
       author: alice._id,
       tools: [mcpTool(serverName)],
       mcpServerNames: [serverName],
+      mcpServerGrants: await grantFor(serverName),
     });
     await methods.updateAgent(
       { id: agent.id },
@@ -247,6 +254,7 @@ describe('POST /agents/:id/revert - MCP server authorization', () => {
       author: alice._id,
       tools: [mcpTool(serverName)],
       mcpServerNames: [serverName],
+      mcpServerGrants: await grantFor(serverName),
     });
     await shareAgent(agent);
     expect(await bobsServers()).toContain(serverName);
@@ -276,6 +284,7 @@ describe('POST /agents/:id/revert - MCP server authorization', () => {
       author: alice._id,
       tools: [mcpTool(serverName)],
       mcpServerNames: [serverName],
+      mcpServerGrants: await grantFor(serverName),
     });
     await grantPermission({
       principalType: PrincipalType.USER,
@@ -335,6 +344,7 @@ describe('POST /agents/:id/revert - MCP server authorization', () => {
       author: alice._id,
       tools: [kept, restored],
       mcpServerNames: [serverName],
+      mcpServerGrants: await grantFor(serverName),
     });
     await methods.updateAgent(
       { id: agent.id },

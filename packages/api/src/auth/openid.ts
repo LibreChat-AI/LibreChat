@@ -1,7 +1,7 @@
 import { logger } from '@librechat/data-schemas';
 import { ErrorTypes, SystemRoles } from 'librechat-data-provider';
 import type { IUser, AppConfig, UserMethods, UserRecord } from '@librechat/data-schemas';
-import type { FilterQuery } from 'mongoose';
+import type { QueryFilter } from 'mongoose';
 import type {
   GetAppConfig,
   GetBalanceConfig,
@@ -45,7 +45,7 @@ export type OpenIDProfile = {
 };
 
 const OPENID_DISCOVERY_PATH = '/.well-known/openid-configuration';
-const LEGACY_ISSUER_FILTERS: Array<FilterQuery<IUser>['openidIssuer']> = [
+const LEGACY_ISSUER_FILTERS: Array<QueryFilter<IUser>['openidIssuer']> = [
   { $exists: false },
   null,
   '',
@@ -148,7 +148,7 @@ function getIssuerExactCondition(
   field: OpenIdLookupField,
   value: string | undefined,
   openidIssuer: string | undefined,
-): FilterQuery<IUser> | null {
+): QueryFilter<IUser> | null {
   if (!hasOpenIdLookupValue(value) || !openidIssuer) return null;
   return { [field]: value, openidIssuer };
 }
@@ -157,7 +157,7 @@ function getLegacyIssuerConditions(
   field: OpenIdLookupField,
   value: string | undefined,
   openidIssuer: string | undefined,
-): FilterQuery<IUser>[] {
+): QueryFilter<IUser>[] {
   if (!hasOpenIdLookupValue(value) || !isLegacyOpenIdIssuer(openidIssuer)) return [];
   return LEGACY_ISSUER_FILTERS.map((issuerFilter) => ({
     [field]: value,
@@ -169,7 +169,7 @@ export function getIssuerBoundConditions(
   field: OpenIdLookupField,
   value: string | undefined,
   openidIssuer: string | undefined,
-): FilterQuery<IUser>[] {
+): QueryFilter<IUser>[] {
   const exactCondition = getIssuerExactCondition(field, value, openidIssuer);
   if (!exactCondition) return [];
   return [exactCondition, ...getLegacyIssuerConditions(field, value, openidIssuer)];
@@ -179,11 +179,11 @@ function getPrimaryLookupConditions(
   openidId: string | undefined,
   idOnTheSource: string | undefined,
   openidIssuer: string | undefined,
-): FilterQuery<IUser>[] {
+): QueryFilter<IUser>[] {
   const exactConditions = [
     getIssuerExactCondition('openidId', openidId, openidIssuer),
     getIssuerExactCondition('idOnTheSource', idOnTheSource, openidIssuer),
-  ].filter((condition): condition is FilterQuery<IUser> => condition != null);
+  ].filter((condition): condition is QueryFilter<IUser> => condition != null);
 
   return [
     ...exactConditions,
@@ -194,7 +194,7 @@ function getPrimaryLookupConditions(
 
 async function findFirstOpenIdUser(
   findUser: UserMethods['findUser'],
-  conditions: FilterQuery<IUser>[],
+  conditions: QueryFilter<IUser>[],
 ): Promise<IUser | null> {
   for (const condition of conditions) {
     const user = await findUser(condition);

@@ -20,6 +20,8 @@ import { CLAIM_INDEX, CLAIM_INDEX_OPTIONS } from '~/schema/share';
 import { MEILI_SEARCH_LIMIT } from '~/common/search';
 import logger from '~/config/winston';
 
+const NO_PARENT: string = Constants.NO_PARENT;
+
 describe('Share Methods', () => {
   let mongoServer: MongoMemoryServer;
   let shareMethods: ShareMethods;
@@ -835,7 +837,7 @@ describe('Share Methods', () => {
           user: userId,
           text: 'Root prompt',
           isCreatedByUser: true,
-          parentMessageId: Constants.NO_PARENT,
+          parentMessageId: NO_PARENT,
         },
         {
           messageId: targetMessageId,
@@ -931,7 +933,7 @@ describe('Share Methods', () => {
         endpoint,
         model: 'gpt-4o',
         sender,
-        parentMessageId: Constants.NO_PARENT,
+        parentMessageId: NO_PARENT,
       });
       const { shareId } = await shareMethods.createSharedLink(userId, conversationId);
       return { userId, conversationId, shareId };
@@ -1000,7 +1002,7 @@ describe('Share Methods', () => {
         isCreatedByUser: false,
         model: 'gpt-4o',
         sender: 'GPT-4o',
-        parentMessageId: Constants.NO_PARENT,
+        parentMessageId: NO_PARENT,
       });
       const { shareId } = await shareMethods.createSharedLink(userId, conversationId);
 
@@ -1023,7 +1025,7 @@ describe('Share Methods', () => {
         endpoint: EModelEndpoint.openAI,
         model: 'gpt-4o',
         sender: modelSender,
-        parentMessageId: Constants.NO_PARENT,
+        parentMessageId: NO_PARENT,
       });
       await Message.create({
         messageId: `msg_${nanoid()}`,
@@ -1059,7 +1061,7 @@ describe('Share Methods', () => {
           user: userId,
           text: 'Hello',
           isCreatedByUser: true,
-          parentMessageId: Constants.NO_PARENT,
+          parentMessageId: NO_PARENT,
           trigger: {
             event: { type: 'schedule.occurrence', occurredAt: new Date(0) },
             subject: { kind: 'schedule', id: 'schedule-1' },
@@ -1077,7 +1079,7 @@ describe('Share Methods', () => {
             { path: '/content/0/tool_call/output', field: 'decision_reason' },
           ],
           model: 'gpt-4',
-          parentMessageId: Constants.NO_PARENT,
+          parentMessageId: NO_PARENT,
         },
       ]);
 
@@ -1165,7 +1167,7 @@ describe('Share Methods', () => {
           user: userId,
           text: 'Must not be widened into the share',
           isCreatedByUser: true,
-          parentMessageId: Constants.NO_PARENT,
+          parentMessageId: NO_PARENT,
         },
       ]);
 
@@ -1305,7 +1307,7 @@ describe('Share Methods', () => {
           conversationId,
           user: userId,
           text: 'Example: \\ui{literal}',
-          isCreatedByUser: authorFlag,
+          isCreatedByUser: authorFlag as boolean,
           content: [
             { type: ContentTypes.TEXT, text: 'Part: \\ui{literal}' },
             {
@@ -1762,7 +1764,7 @@ describe('Share Methods', () => {
         user: userId,
         text: 'Private root turn',
         isCreatedByUser: true,
-        parentMessageId: Constants.NO_PARENT,
+        parentMessageId: NO_PARENT,
       });
       // An import or a partial delete can leave a branch whose parent is gone.
       const orphan = await Message.create({
@@ -2219,7 +2221,7 @@ describe('Share Methods', () => {
           user: userId,
           text: 'Analyze February 2023 to October 2025',
           isCreatedByUser: true,
-          parentMessageId: Constants.NO_PARENT,
+          parentMessageId: NO_PARENT,
         },
         {
           messageId: oldAnswerId,
@@ -2295,7 +2297,7 @@ describe('Share Methods', () => {
         user: userId,
         text: 'Existing target',
         isCreatedByUser: true,
-        parentMessageId: Constants.NO_PARENT,
+        parentMessageId: NO_PARENT,
       });
 
       const result = await shareMethods.updateSharedLink(userId, shareId);
@@ -2322,7 +2324,7 @@ describe('Share Methods', () => {
           user: userId,
           text: 'First question',
           isCreatedByUser: true,
-          parentMessageId: Constants.NO_PARENT,
+          parentMessageId: NO_PARENT,
         },
         {
           messageId: sharedAnswerId,
@@ -2390,7 +2392,7 @@ describe('Share Methods', () => {
         user: userId,
         text: 'Question',
         isCreatedByUser: true,
-        parentMessageId: Constants.NO_PARENT,
+        parentMessageId: NO_PARENT,
       });
 
       await SharedLink.create({
@@ -2457,7 +2459,7 @@ describe('Share Methods', () => {
         user: userId,
         text: 'Question',
         isCreatedByUser: true,
-        parentMessageId: Constants.NO_PARENT,
+        parentMessageId: NO_PARENT,
       });
       const sharedAnswer = await Message.create({
         messageId: sharedAnswerId,
@@ -2522,7 +2524,7 @@ describe('Share Methods', () => {
         user: userId,
         text: 'Question',
         isCreatedByUser: true,
-        parentMessageId: Constants.NO_PARENT,
+        parentMessageId: NO_PARENT,
       });
       const answer = await Message.create({
         messageId: answerId,
@@ -2595,7 +2597,7 @@ describe('Share Methods', () => {
         user: userId,
         text: 'Question',
         isCreatedByUser: true,
-        parentMessageId: Constants.NO_PARENT,
+        parentMessageId: NO_PARENT,
       });
       await Message.create({
         messageId: abandonedId,
@@ -2778,7 +2780,7 @@ describe('Share Methods', () => {
           user: userId,
           text: 'Root prompt',
           isCreatedByUser: true,
-          parentMessageId: Constants.NO_PARENT,
+          parentMessageId: NO_PARENT,
           createdAt: new Date(targetCreatedAt - 3000),
         },
         {
@@ -3151,7 +3153,7 @@ describe('Share Methods', () => {
       expect(result.conversationId).toBe(conversationId);
     });
 
-    test('should handle messages with assistant_id', async () => {
+    test('anonymizes historical Assistant model IDs', async () => {
       const userId = new mongoose.Types.ObjectId().toString();
       const conversationId = `conv_${nanoid()}`;
       const shareId = `share_${nanoid()}`;
@@ -3263,7 +3265,7 @@ describe('Share Methods', () => {
           user: userId,
           text: 'First message',
           isCreatedByUser: true,
-          parentMessageId: Constants.NO_PARENT,
+          parentMessageId: NO_PARENT,
         },
         {
           messageId: messageId2,
@@ -3306,7 +3308,7 @@ describe('Share Methods', () => {
         user: userId,
         text: 'Same private conversation',
         isCreatedByUser: true,
-        parentMessageId: Constants.NO_PARENT,
+        parentMessageId: NO_PARENT,
       });
       await SharedLink.create([
         {
@@ -3330,7 +3332,6 @@ describe('Share Methods', () => {
     });
 
     test('should handle NO_PARENT constant correctly', async () => {
-      const { Constants } = await import('librechat-data-provider');
       const userId = new mongoose.Types.ObjectId().toString();
       const conversationId = `conv_${nanoid()}`;
       const shareId = `share_${nanoid()}`;
@@ -3341,7 +3342,7 @@ describe('Share Methods', () => {
         user: userId,
         text: 'Root message',
         isCreatedByUser: true,
-        parentMessageId: Constants.NO_PARENT,
+        parentMessageId: NO_PARENT,
       });
 
       await SharedLink.create({
@@ -3353,7 +3354,7 @@ describe('Share Methods', () => {
 
       const result = await shareMethods.getSharedMessages(shareId);
 
-      expect(result?.messages[0].parentMessageId).toBe(Constants.NO_PARENT);
+      expect(result?.messages[0].parentMessageId).toBe(NO_PARENT);
     });
   });
 

@@ -11,8 +11,14 @@ import {
   removeNullishValues,
   removeCodeExecutionCaller,
 } from 'librechat-data-provider';
+import type {
+  AppConfig,
+  IRole,
+  IUser,
+  SystemCapability,
+  AgentMCPGrant,
+} from '@librechat/data-schemas';
 import type { GraphEdge, PermissionBits, AgentInstructionsPrompt } from 'librechat-data-provider';
-import type { AppConfig, IRole, IUser, SystemCapability } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type {
   InstructionsPromptAccess,
@@ -59,6 +65,7 @@ import { validateHandoffReferences } from './specs';
 import { applyAgentInferenceInput } from './input';
 import { applySdkAgentBindingWrite } from './sdk';
 import { agentUpdateSchema } from './validation';
+import { retainAgentMCPGrants } from './grants';
 import { checkAgentContent } from './content';
 import { replaceEdgeSourceId } from './edges';
 
@@ -138,6 +145,7 @@ type AgentUpdateInput = z.infer<typeof agentUpdateSchema>;
 /** The partial write built from the request; `$unset` and `mcpServerNames` are added here. */
 type AgentUpdateData = Partial<AgentUpdateInput> & {
   mcpServerNames?: string[];
+  mcpServerGrants?: AgentMCPGrant[];
   $unset?: Record<string, 1>;
   [key: string]: unknown;
 };
@@ -218,6 +226,7 @@ async function applyMCPToolAccess(
       updateData.tools = effectiveTools.filter((tool) => !isMCPTool(tool));
       /** Every MCP tool just went away, so nothing should stay indexed. */
       updateData.mcpServerNames = [];
+      updateData.mcpServerGrants = [];
     } else if (hasToolUpdate) {
       const existingMCPToolSet = new Set(existingMCPTools);
       const nextTools = (updateData.tools ?? []).filter(
@@ -248,6 +257,7 @@ async function applyMCPToolAccess(
   });
   /** Names resolved during authorization of the newly added tools. */
   const resolvedServerNames = new Set<string>();
+  const resolvedServerGrants = new Map<string, AgentMCPGrant>();
 
   if (newMCPTools.length > 0) {
     const [availableTools, configServers] = await Promise.all([
@@ -259,6 +269,7 @@ async function applyMCPToolAccess(
       availableTools,
       configServers,
       resolvedServerNames,
+      resolvedServerGrants,
     });
     const rejectedSet = new Set(newMCPTools.filter((tool) => !approvedNew.includes(tool)));
     if (rejectedSet.size > 0) {
@@ -270,6 +281,7 @@ async function applyMCPToolAccess(
    *  forward only while some retained tool still resolves to it, so detaching every
    *  tool for a server revokes agent-scoped access to it. The agent's own persisted
    *  names are the candidate set, which needs neither a registry query nor a guess. */
+  const prior = existingAgent.mcpServerGrants;
   const priorNames = existingAgent.mcpServerNames ?? [];
   if (priorNames.length > 0) {
     const priorNameSet = new Set(priorNames);
@@ -280,10 +292,22 @@ async function applyMCPToolAccess(
       const [, retainedName] = splitMCPToolKey(tool, priorNames);
       if (retainedName && priorNameSet.has(retainedName)) {
         resolvedServerNames.add(retainedName);
+        if (
+          prior == null &&
+          existingToolSet.has(tool) &&
+          resolvedServerGrants.get(retainedName)?.source === 'user'
+        ) {
+          resolvedServerGrants.delete(retainedName);
+        }
       }
     }
   }
   updateData.mcpServerNames = Array.from(resolvedServerNames);
+  const grants = retainAgentMCPGrants(resolvedServerNames, resolvedServerGrants, prior ?? []);
+  /** Keep unresolved legacy names indexed without granting access to them. */
+  if (prior != null || grants.length > 0 || resolvedServerNames.size === 0) {
+    updateData.mcpServerGrants = grants;
+  }
 }
 
 /**
@@ -518,6 +542,7 @@ export type UpdateAgentForRequest = (
 
 export interface AgentUpdateHandlerDeps {
   updateAgent: UpdateAgentForRequest;
+  sanitizeAgent?: (agent: UpdatedAgent) => UpdatedAgent;
 }
 
 const AGENT_UPDATE_FAILED_MESSAGE = 'Failed to update agent';
@@ -544,7 +569,7 @@ export function createAgentUpdateHandler(
       }
       const result = await deps.updateAgent(req, authorized, req.body);
       if (result.ok) {
-        return res.json(result.value);
+        return res.json(deps.sanitizeAgent ? deps.sanitizeAgent(result.value) : result.value);
       }
       if (result.error.code === 'invalid_request') {
         logger.error('[/Agents/:id] Validation error', {

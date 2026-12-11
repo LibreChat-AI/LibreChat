@@ -138,7 +138,7 @@ describe('writeIdpRoleChange against MongoDB', () => {
     const Role = mongoose.models.Role;
     const real = Role.findOneAndDelete.bind(Role);
     const spy = jest.spyOn(Role, 'findOneAndDelete').mockImplementationOnce(((
-      filter: mongoose.FilterQuery<unknown>,
+      filter: mongoose.QueryFilter<unknown>,
     ) => {
       const query = real(filter);
       const exec = query.exec.bind(query);

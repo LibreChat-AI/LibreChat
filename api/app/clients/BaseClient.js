@@ -642,6 +642,8 @@ class BaseClient {
       }),
     );
 
+    opts?.beforeTurnStart?.(userMessage, responseMessageId, this.currentMessages.at(-1)?.messageId);
+
     if (typeof opts?.getReqData === 'function') {
       opts.getReqData({
         userMessage,

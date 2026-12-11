@@ -37,7 +37,6 @@ jest.mock('librechat-data-provider', () => ({
   EModelEndpoint: { agents: 'agents' },
   PermissionTypes: { BOOKMARKS: 'bookmarks', MULTI_CONVO: 'multi_convo', TEMPORARY_CHAT: 'temp' },
   Permissions: { USE: 'use' },
-  isAssistantsEndpoint: jest.requireActual('librechat-data-provider').isAssistantsEndpoint,
   isForcedTemporaryRetention:
     jest.requireActual('librechat-data-provider').isForcedTemporaryRetention,
 }));
@@ -45,6 +44,8 @@ jest.mock('~/data-provider', () => ({
   useGetStartupConfig: () => ({ data: mockStartupConfig.current }),
 }));
 jest.mock('~/hooks', () => ({ useHasAccess: () => false }));
+jest.mock('~/hooks/AuthContext', () => ({ useAuthContext: () => ({ user: null }) }));
+jest.mock('../Handoff/action', () => ({ useHandoffAction: () => undefined }));
 jest.mock('~/Providers', () => ({
   useChatContext: () => ({
     conversation: mockConversation.current,
@@ -153,12 +154,11 @@ describe('Header stacking', () => {
     expect(backgroundTasks).not.toHaveBeenCalled();
   });
 
-  test('has the session control list files, except where the endpoint keeps its own copies', () => {
+  test('has the session control list files, except for read-only conversations', () => {
     render(<Header />);
     expect(session.mock.calls[0][0]).toMatchObject({ files: true });
     session.mockClear();
-    mockConversation.current = { ...codeConversation, endpoint: 'assistants' };
-    render(<Header />);
+    render(<Header readOnly />);
     expect(session.mock.calls[0][0]).toMatchObject({ files: false });
   });
 

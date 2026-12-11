@@ -42,7 +42,6 @@ export * from './roles';
 export * from './types';
 export * from './types/agents';
 export * from './types/responseAccounting';
-export * from './types/assistants';
 export * from './types/content';
 export * from './types/tools';
 export * from './types/files';
@@ -58,6 +57,7 @@ export * from './types/graph';
 export * from './types/insights';
 export * from './types/traces';
 export * from './types/transport';
+export * from './handoff';
 export type {
   OutputTextProtectionPolicy,
   OutputProtectionConfig,
@@ -77,6 +77,8 @@ export type { ProviderDescriptor } from './descriptor';
 export * from './types/queuedTurns';
 /* access permissions */
 export * from './accessPermissions';
+/* sharing scopes */
+export * from './sharing';
 /* query/mutation keys */
 export * from './keys';
 /* api call helpers */
@@ -85,7 +87,14 @@ export {
   loginPage,
   registerPage,
   apiBaseUrl,
+  chatResume,
+  fixedScheduleStream,
+  fixedScheduleRunStream,
+  messageToolCallPart,
   sharedFileDownload,
+  filePreview,
+  fileDownload,
+  codeOutputDownload,
   buildLoginRedirectUrl,
 } from './api-endpoints';
 export { default as request } from './request';
@@ -121,6 +130,8 @@ export * from './approval';
 export * from './types/channels';
 export * from './types/responseReview';
 export * from './types/channelIdentity';
+export * from './types/providerLinks';
+export * from './channelProvider';
 export * from './channelLink';
 export * from './types/channelFeedback';
 export * from './types/channelRuns';
@@ -137,3 +148,6 @@ export * from './agents/references';
 export * from './compactionHistory';
 export * from './playground';
 export * from './memory';
+export * from './types/discord';
+
+export * from './protectionPolicy';

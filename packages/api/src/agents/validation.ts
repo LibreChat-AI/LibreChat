@@ -367,8 +367,8 @@ export const agentCreateSchema: z.ZodObject<
     tools: z.ZodDefault<z.ZodOptional<z.ZodArray<z.ZodString>>>;
   }
 > = agentBaseSchema.extend({
-  provider: z.string(),
-  model: z.string().nullable(),
+  provider: z.string().min(1),
+  model: z.string().min(1).nullable(),
   tools: z.array(z.string()).optional().default([]),
 });
 
@@ -388,8 +388,8 @@ export const agentUpdateSchema: z.ZodObject<
   code_additional_workspace_ids: agentAdditionalWorkspaceIdsSchema.optional(),
   repositoryInstructions: z.enum(['prefer', 'defer', 'off']).optional(),
   git_identity: agentGitIdentityUpdateSchema,
-  provider: z.string().optional(),
-  model: z.string().nullable().optional(),
+  provider: z.string().min(1).optional(),
+  model: z.string().min(1).nullable().optional(),
 });
 
 export interface ValidateAgentModelParams {

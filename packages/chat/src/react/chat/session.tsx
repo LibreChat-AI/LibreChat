@@ -5,7 +5,7 @@ import { submissionByIndex, useIsSubmitting } from '../submission';
 import useQueuedTurnReveal from '../steering/useQueuedTurnReveal';
 import { useResumeOnLoad } from '../stream/resume/load';
 import useQueueDrain from '../steering/useQueueDrain';
-import useAdaptiveSSE from '../stream/adaptive';
+import useResumableSSE from '../stream/resumable';
 import { ChatContext } from './context';
 import useChatHelpers from './helpers';
 import { useChatHost } from './host';
@@ -82,7 +82,7 @@ export function ChatSessionProvider({
   const chat = useChatHelpers(index, conversationId);
   const submission = useAtomValue(submissionByIndex(index));
 
-  useAdaptiveSSE(submission, chat, false, index);
+  useResumableSSE(submission, chat, false, index);
 
   /** Resume waits for messages to load AND the warm-cache background revalidation to settle:
    *  a stale invalidated cache mounts with isLoading false while the refetch is in flight, and

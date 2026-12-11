@@ -16,6 +16,12 @@ export interface ISupportContact {
   email?: string;
 }
 
+export interface AgentMCPGrant {
+  name: string;
+  source: 'user' | 'config';
+  dbId?: string;
+}
+
 export interface IAgent extends Omit<Document, 'model'> {
   id: string;
   name?: string;
@@ -65,6 +71,7 @@ export interface IAgent extends Omit<Document, 'model'> {
   is_promoted?: boolean;
   /** MCP server names extracted from tools for efficient querying */
   mcpServerNames?: string[];
+  mcpServerGrants?: AgentMCPGrant[];
   /** Per-tool configuration (defer_loading, allowed_callers, run_in_background, describe_intent) */
   tool_options?: AgentToolOptions;
   /** Subagent spawning configuration — isolated-context child agents. */

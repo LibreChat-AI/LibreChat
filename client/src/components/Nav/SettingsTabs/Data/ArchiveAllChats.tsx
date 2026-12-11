@@ -121,7 +121,9 @@ export const ArchiveAllChats = () => {
 
   return (
     <div className="flex items-center justify-between">
-      <Label id="archive-all-chats-label">{localize('com_nav_archive_all_chats')}</Label>
+      <Label variant="row" id="archive-all-chats-label">
+        {localize('com_nav_archive_all_chats')}
+      </Label>
       <OGDialog open={open} onOpenChange={setOpen}>
         <OGDialogTrigger asChild>
           <Button

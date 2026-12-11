@@ -593,7 +593,7 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
         {
           operatorSuspended: { $exists: false },
           providerStatus: { $exists: false },
-          status: 'suspended',
+          status: 'suspended' as const,
         },
       ],
     };

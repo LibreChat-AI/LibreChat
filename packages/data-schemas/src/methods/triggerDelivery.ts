@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { backgroundResultMetadata, MANUAL_SUBSCRIPTION_EVENT } from 'librechat-data-provider';
 import type { ManualSubscriptionRun } from 'librechat-data-provider';
-import type { FilterQuery, Model, Types } from 'mongoose';
+import type { QueryFilter, Model, Types } from 'mongoose';
 import type {
   AgentBackgroundToolResultReceipt,
   AgentEventActorDetachedAction,
@@ -35,10 +35,14 @@ import {
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V4,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_RUN_BUDGET_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_MESSAGE_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_START_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_RESUME_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2,
+  AGENT_TRIGGER_WORKER_CAPABILITY_FIXED_SCHEDULE_V1,
 } from '~/types/triggerDelivery';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
 import { activeExpirationFilter } from '~/utils/retention';
@@ -100,7 +104,7 @@ const DEAD_SCOPE = {
       capabilityStatus: 'dead',
     },
   ],
-};
+} satisfies QueryFilter<IAgentTriggerDelivery>;
 /** Detached actions whose outcome a later write on the delivery still has to record. */
 const OPEN_DETACHED_ACTIONS: AgentEventActorDetachedAction['status'][] = [
   'reserved',
@@ -160,7 +164,7 @@ const stagingDeliveryScope = {
     { status: { $in: ['staging', 'capability_staging', 'joining'] } },
     { capabilityStatus: 'publishing' },
   ],
-};
+} satisfies QueryFilter<IAgentTriggerDelivery>;
 const capabilityStatusProjection = {
   publishing: 'capability_staging',
   pending: 'capability_pending',
@@ -754,7 +758,7 @@ type DeadLetterRow = Pick<
 };
 
 /** Rows of one tenant partition: the tenant's own, or the tenantless ones when none is named. */
-function tenantPartition(tenantId: string | undefined): FilterQuery<IAgentTriggerDelivery> {
+function tenantPartition(tenantId: string | undefined): QueryFilter<IAgentTriggerDelivery> {
   if (typeof tenantId === 'string' && tenantId.trim().length > 0) {
     return { tenantId };
   }
@@ -762,7 +766,7 @@ function tenantPartition(tenantId: string | undefined): FilterQuery<IAgentTrigge
 }
 
 /** Dead roots of one tenant partition. A batch member is reached through its root. */
-function deadLetterFilter(tenantId: string | undefined): FilterQuery<IAgentTriggerDelivery> {
+function deadLetterFilter(tenantId: string | undefined): QueryFilter<IAgentTriggerDelivery> {
   return { $and: [DEAD_SCOPE, tenantPartition(tenantId)], batchRootId: { $exists: false } };
 }
 
@@ -1573,10 +1577,14 @@ export function createAgentTriggerDeliveryMethods(
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2 &&
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3 &&
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V4 &&
+      input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_RUN_BUDGET_V1 &&
+      input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_MESSAGE_V1 &&
+      input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_START_V1 &&
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_V1 &&
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_RESUME_V1 &&
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1 &&
-      input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2
+      input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2 &&
+      input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_FIXED_SCHEDULE_V1
     ) {
       throw new TypeError('Agent trigger delivery requires an unsupported worker capability');
     }
@@ -1951,7 +1959,7 @@ export function createAgentTriggerDeliveryMethods(
     if (workerCapabilities.some((value) => value.length === 0 || value.length > 128)) {
       throw new TypeError('Agent trigger worker capability is invalid');
     }
-    const capabilityConditions =
+    const capabilityConditions: QueryFilter<IAgentTriggerDelivery>[] =
       workerCapabilities.length === 0
         ? []
         : [
@@ -1988,7 +1996,7 @@ export function createAgentTriggerDeliveryMethods(
               availableAt: { $lte: input.now },
             },
           ];
-    const claimableFilter: FilterQuery<IAgentTriggerDelivery> = {
+    const claimableFilter: QueryFilter<IAgentTriggerDelivery> = {
       $or: [
         {
           requiredWorkerCapability: { $exists: false },
@@ -2441,7 +2449,7 @@ export function createAgentTriggerDeliveryMethods(
   });
 
   const legacyCapabilityFence = (input: AgentTriggerDeliveryFence) => ({
-    status: 'capability_leased',
+    status: 'capability_leased' as const,
     requiredWorkerCapability: { $exists: true },
     leaseBy: input.workerId,
     claimToken: input.claimToken,
@@ -2684,7 +2692,7 @@ export function createAgentTriggerDeliveryMethods(
       status: 'succeeded',
       'result.mode': 'fire',
       'result.status': { $in: ['started', 'resumed', 'settled'] },
-    };
+    } satisfies QueryFilter<IAgentTriggerDelivery>;
     return runAsSystem(async () => {
       const updated = await Delivery().updateOne(
         { ...scope, ...provisional },
@@ -2739,7 +2747,7 @@ export function createAgentTriggerDeliveryMethods(
       backgroundToolCompletionRetired: true,
       reason: input.reason.slice(0, MAX_ERROR_MESSAGE_LENGTH),
     };
-    const statusFence = (() => {
+    const statusFence = ((): QueryFilter<IAgentTriggerDelivery> => {
       if (input.onlyIfDead === true) {
         return {
           $or: [
@@ -2982,7 +2990,7 @@ export function createAgentTriggerDeliveryMethods(
       /** Legacy rows keep results only on the parent message. */
       requiredWorkerCapability: { $in: BACKGROUND_RECEIPT_CAPABILITIES },
     };
-    const read = (filter: FilterQuery<IAgentTriggerDelivery>) =>
+    const read = (filter: QueryFilter<IAgentTriggerDelivery>) =>
       Delivery()
         .find({ ...scope, ...filter })
         .select(
@@ -4410,7 +4418,7 @@ export function createAgentTriggerDeliveryMethods(
           'handling.generationCreatedAt': input.generationCreatedAt,
         },
       ],
-    };
+    } satisfies QueryFilter<IAgentTriggerDelivery>;
     const reserved = await Delivery()
       .findOneAndUpdate(
         {

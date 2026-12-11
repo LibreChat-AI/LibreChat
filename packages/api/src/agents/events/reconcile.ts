@@ -1,6 +1,7 @@
 import { logger, runAsSystem } from '@librechat/data-schemas';
 import type { SubscriptionHost } from './subject';
 import type { RunSettings } from './settings';
+import { withDetachedTelemetry } from '~/protection/detached';
 import { isTopologySafeToArm } from '~/schedules/topology';
 
 /** How often a pass runs: a third of the stale age, between one and ten minutes. */
@@ -31,28 +32,29 @@ export function createSubscriptionReconciler(
   let running: Promise<unknown> | undefined;
   let stopped = false;
 
-  async function pass(): Promise<number> {
-    return runAsSystem(() => host.reconcile());
-  }
+  const pass = withDetachedTelemetry(() => runAsSystem(() => host.reconcile()), 'subscription');
 
-  async function next(): Promise<void> {
+  const next = withDetachedTelemetry(async (): Promise<void> => {
     if (stopped) return;
     const wait = cadence(await host.bounds());
     if (stopped) return;
-    timer = setTimeout(() => {
-      running = pass()
-        .catch((error: unknown) =>
-          logger.error('[events] subscription run reconciliation failed', {
-            error: error instanceof Error ? error.name : 'unknown',
-          }),
-        )
-        .finally(() => {
-          running = undefined;
-          void next();
-        });
-    }, wait);
+    timer = setTimeout(
+      withDetachedTelemetry(() => {
+        running = pass()
+          .catch((error: unknown) =>
+            logger.error('[events] subscription run reconciliation failed', {
+              error: error instanceof Error ? error.name : 'unknown',
+            }),
+          )
+          .finally(() => {
+            running = undefined;
+            void next();
+          });
+      }, 'subscription'),
+      wait,
+    );
     timer.unref?.();
-  }
+  }, 'subscription');
 
   return {
     pass,

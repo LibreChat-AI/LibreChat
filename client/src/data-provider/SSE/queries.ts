@@ -65,8 +65,8 @@ const processedTitles = new Set<string>();
  * `immediate` default. */
 const deferredTitles = new Set<string>();
 
-/** Conversations the title stream could not account for: an older server, an Assistants run,
- * or a stream that kept failing. They poll `/gen_title` instead. */
+/** Conversations the title stream could not account for: an older server or a stream
+ * that kept failing. They poll `/gen_title` instead. */
 const polledTitles = new Set<string>();
 
 /** Conversations re-attached after a reload. Polling cannot tell their pending title from no title
@@ -77,7 +77,7 @@ const restoredTitles = new Set<string>();
 export const TITLE_STREAM_RETRIES = 3;
 const TITLE_STREAM_RETRY_MS = 1_000;
 
-/** Listeners to notify when queue changes (for non-resumable streams like assistants) */
+/** Listeners to notify when queue changes */
 const queueListeners = new Set<() => void>();
 
 /** Queue a conversation for title generation (call when starting new conversation, or with

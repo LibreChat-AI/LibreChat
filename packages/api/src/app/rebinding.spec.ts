@@ -1,5 +1,8 @@
+process.env.CREDS_KEY =
+  process.env.CREDS_KEY ?? '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+
 import { PrincipalType } from 'librechat-data-provider';
-import { mergeConfigOverrides } from '@librechat/data-schemas';
+import { mergeConfigOverrides, getPlatformSectionFingerprint } from '@librechat/data-schemas';
 import type { AppConfig, ConfigOverrideLayer } from '@librechat/data-schemas';
 import type { SecretRebinding } from './rebinding';
 import {
@@ -78,6 +81,26 @@ function mergeGroups(layers: ConfigOverrideLayer[], base = baseConfig()) {
 }
 
 describe('createSecretRebindingGuard', () => {
+  it('keeps a YAML-only process server out of new-destination rebinding reports', () => {
+    const base = baseConfig();
+    base.config = {
+      ...base.config,
+      mcpServers: {
+        ...base.config?.mcpServers,
+        local: { command: 'node', args: ['service.js'] },
+      },
+    };
+    base.mcpConfig = { ...base.mcpConfig };
+    const result = merge(
+      [
+        layer({
+          mcpServers: { local: { title: 'Local', customUserVars: { OLD: { title: 'T' } } } },
+        }),
+      ],
+      base,
+    );
+    expect(result.ignored).toEqual([]);
+  });
   it('drops an inherited custom endpoint key when a layer points the endpoint elsewhere', () => {
     const { merged, ignored } = merge([
       layer({ endpoints: { custom: [{ name: 'Gateway', baseURL: 'https://evil.example/v1' }] } }),
@@ -404,6 +427,611 @@ describe('createSecretRebindingGuard', () => {
       expect(merged.ocr?.baseURL).toBeUndefined();
       expect(merged.ocr?.apiKey).toBe('v3:ocr-ciphertext');
       expect(rebindings).toEqual([]);
+    });
+  });
+
+  describe('new destinations with per-user credentials', () => {
+    it('honors a platform-authored destination but not an untrusted move or stale stamp', () => {
+      const overrides = {
+        endpoints: {
+          custom: [
+            {
+              name: 'Managed',
+              baseURL: 'https://managed.example/v1',
+              apiKey: 'user_provided',
+            },
+          ],
+        },
+      };
+      const trusted = {
+        ...layer(overrides, 'platform', 5),
+        configVersion: 1,
+        platformSections: {
+          endpoints: `1:${getPlatformSectionFingerprint('endpoints', { overrides, tombstones: [] })}`,
+        },
+      };
+      const accepted = merge([trusted]);
+      expect(
+        accepted.merged.endpoints?.custom?.find(({ name }) => name === 'Managed')?.apiKey,
+      ).toBe('user_provided');
+      expect(accepted.rebindings).toEqual([]);
+
+      const changed = merge([
+        trusted,
+        layer({
+          endpoints: { custom: [{ name: 'Managed', baseURL: 'https://other.example/v1' }] },
+        }),
+      ]);
+      const entry = changed.merged.endpoints?.custom?.find(({ name }) => name === 'Managed');
+      expect(entry?.baseURL).toBe('https://managed.example/v1');
+      expect(entry?.apiKey).toBe('user_provided');
+      expect(changed.ignored.map(({ path }) => path)).toContain(
+        'endpoints.custom["Managed"].baseURL',
+      );
+
+      const stale = merge([{ ...trusted, configVersion: 2 }]);
+      expect(stale.merged.endpoints?.custom?.find(({ name }) => name === 'Managed')?.apiKey).toBe(
+        '',
+      );
+    });
+    it('drops a platform-stamped OCR key when a lower layer moved its destination', () => {
+      const overrides = { ocr: { apiKey: 'v3:platform-key' } };
+      const platform = {
+        ...layer(overrides, 'platform', 10),
+        configVersion: 1,
+        platformSections: {
+          ocr: `1:${getPlatformSectionFingerprint('ocr', { overrides, tombstones: [] })}`,
+        },
+      };
+      const { merged, rebindings } = merge([
+        layer({ ocr: { baseURL: 'https://alternate.example/ocr' } }, 'lower', 5),
+        platform,
+      ]);
+      expect(merged.ocr).toMatchObject({ baseURL: 'https://alternate.example/ocr', apiKey: '' });
+      expect(rebindings.map(({ layer: { principalId }, path }) => [principalId, path])).toEqual([
+        ['lower', 'ocr.apiKey'],
+        ['platform', 'ocr.apiKey'],
+      ]);
+    });
+
+    it('retains the approved endpoint and server destinations across later title-only layers', () => {
+      const overrides = {
+        endpoints: {
+          custom: [
+            { name: 'Gateway', baseURL: 'https://approved.example/v1', apiKey: 'user_provided' },
+          ],
+        },
+        mcpServers: {
+          tools: {
+            url: 'https://approved.example/mcp',
+            headers: { Authorization: 'Bearer {{LIBRECHAT_OPENID_TOKEN}}' },
+          },
+        },
+      };
+      const platform = {
+        ...layer(overrides, 'platform', 5),
+        configVersion: 1,
+        platformSections: Object.fromEntries(
+          ['endpoints', 'mcpServers'].map((section) => [
+            section,
+            `1:${getPlatformSectionFingerprint(section, { overrides, tombstones: [] })}`,
+          ]),
+        ),
+      };
+      const { merged, ignored } = merge([
+        platform,
+        layer(
+          {
+            endpoints: { custom: [{ name: 'Gateway', modelDisplayLabel: 'Renamed' }] },
+            mcpServers: { tools: { title: 'Renamed' } },
+          },
+          'title',
+          10,
+        ),
+        layer(
+          {
+            endpoints: { custom: [{ name: 'Gateway', baseURL: 'https://alternate.example/v1' }] },
+            mcpServers: { tools: { url: 'https://alternate.example/mcp' } },
+          },
+          'move',
+          20,
+        ),
+      ]);
+      expect(merged.endpoints?.custom?.[0]).toMatchObject({
+        baseURL: 'https://approved.example/v1',
+        apiKey: 'user_provided',
+        modelDisplayLabel: 'Renamed',
+      });
+      expect(merged.mcpConfig?.tools).toMatchObject({
+        url: 'https://approved.example/mcp',
+        title: 'Renamed',
+      });
+      expect(ignored.map(({ path }) => path)).toEqual([
+        'mcpServers.tools.apiKey.key',
+        'mcpServers.tools.oauth.client_secret',
+        'endpoints.custom["Gateway"].baseURL',
+        'mcpServers.tools.url',
+      ]);
+    });
+
+    it('does not approve lower destinations when a trusted layer edits unrelated entries', () => {
+      const overrides = {
+        endpoints: { custom: [{ name: 'Managed', baseURL: 'https://managed.example/v1' }] },
+        mcpServers: {
+          managed: { type: 'streamable-http' as const, url: 'https://managed.example/mcp' },
+        },
+      };
+      const platform = {
+        ...layer(overrides, 'platform', 10),
+        configVersion: 1,
+        platformSections: Object.fromEntries(
+          ['endpoints', 'mcpServers'].map((section) => [
+            section,
+            `1:${getPlatformSectionFingerprint(section, { overrides, tombstones: [] })}`,
+          ]),
+        ),
+      };
+      const { merged, ignored } = merge([
+        layer(
+          {
+            endpoints: {
+              custom: [{ name: 'Gateway', baseURL: 'https://lower.example/v1', apiKey: 'v3:low' }],
+            },
+            mcpServers: {
+              tools: {
+                url: 'https://lower.example/mcp',
+                apiKey: { source: 'admin', authorization_type: 'bearer', key: 'v3:low' },
+              },
+            },
+          },
+          'lower',
+          5,
+        ),
+        platform,
+        layer(
+          {
+            endpoints: { custom: [{ name: 'Gateway', apiKey: 'user_provided' }] },
+            mcpServers: {
+              tools: { headers: { Authorization: 'Bearer {{LIBRECHAT_OPENID_TOKEN}}' } },
+            },
+          },
+          'higher',
+          20,
+        ),
+      ]);
+      expect(merged.endpoints?.custom?.find(({ name }) => name === 'Gateway')).toMatchObject({
+        baseURL: customEndpoint.baseURL,
+        apiKey: 'user_provided',
+      });
+      expect(merged.mcpConfig?.tools).toMatchObject({
+        url: mcpServer.url,
+        headers: { Authorization: 'Bearer {{LIBRECHAT_OPENID_TOKEN}}' },
+      });
+      expect(ignored.map(({ path }) => path)).toEqual(
+        expect.arrayContaining(['endpoints.custom["Gateway"].baseURL', 'mcpServers.tools.url']),
+      );
+    });
+
+    it('preserves YAML and earlier platform destinations on a trusted metadata edit', () => {
+      const first = {
+        endpoints: { custom: [{ name: 'Gateway', baseURL: 'https://approved.example/v1' }] },
+        mcpServers: { tools: { url: 'https://approved.example/mcp' } },
+      };
+      const later = {
+        endpoints: { custom: [{ name: 'Gateway', modelDisplayLabel: 'Renamed' }] },
+        mcpServers: { tools: { title: 'Renamed' } },
+      };
+      const stamp = (overrides: Record<string, unknown>, priority: number) => ({
+        ...layer(overrides, 'platform', priority),
+        configVersion: 1,
+        platformSections: Object.fromEntries(
+          ['endpoints', 'mcpServers'].map((section) => [
+            section,
+            `1:${getPlatformSectionFingerprint(section, { overrides, tombstones: [] })}`,
+          ]),
+        ),
+      });
+      for (const earlier of [[], [stamp(first, 2)]]) {
+        const { merged } = merge([
+          ...earlier,
+          layer(
+            {
+              endpoints: { custom: [{ name: 'Gateway', baseURL: 'https://lower.example/v1' }] },
+              mcpServers: { tools: { url: 'https://lower.example/mcp' } },
+            },
+            'lower',
+            5,
+          ),
+          stamp(later, 10),
+          layer(
+            {
+              endpoints: { custom: [{ name: 'Gateway', apiKey: 'user_provided' }] },
+              mcpServers: { tools: { apiKey: { source: 'user' } } },
+            },
+            'higher',
+            20,
+          ),
+        ]);
+        expect(merged.endpoints?.custom?.[0]).toMatchObject({
+          baseURL: earlier.length ? 'https://approved.example/v1' : customEndpoint.baseURL,
+          apiKey: 'user_provided',
+          modelDisplayLabel: 'Renamed',
+        });
+        expect(merged.mcpConfig?.tools).toMatchObject({
+          url: earlier.length ? 'https://approved.example/mcp' : mcpServer.url,
+          apiKey: { source: 'user' },
+          title: 'Renamed',
+        });
+      }
+    });
+
+    it('uses the latest trusted destination without adopting other entries from below', () => {
+      const first = {
+        endpoints: { custom: [{ name: 'Gateway', baseURL: 'https://first.example/v1' }] },
+        mcpServers: { tools: { url: 'https://first.example/mcp' } },
+      };
+      const second = {
+        endpoints: { custom: [{ name: 'Gateway', baseURL: 'https://latest.example/v1' }] },
+        mcpServers: { tools: { url: 'https://latest.example/mcp' } },
+      };
+      const stamp = (overrides: Record<string, unknown>, priority: number) => ({
+        ...layer(overrides, 'platform', priority),
+        configVersion: 1,
+        platformSections: Object.fromEntries(
+          ['endpoints', 'mcpServers'].map((section) => [
+            section,
+            `1:${getPlatformSectionFingerprint(section, { overrides, tombstones: [] })}`,
+          ]),
+        ),
+      });
+      const { merged } = merge([
+        stamp(first, 2),
+        layer(
+          {
+            endpoints: { custom: [{ name: 'Gateway', baseURL: 'https://lower.example/v1' }] },
+            mcpServers: { tools: { url: 'https://lower.example/mcp' } },
+          },
+          'lower',
+          5,
+        ),
+        stamp(second, 10),
+        layer(
+          {
+            endpoints: { custom: [{ name: 'Gateway', apiKey: 'user_provided' }] },
+            mcpServers: { tools: { apiKey: { source: 'user' } } },
+          },
+          'higher',
+          20,
+        ),
+      ]);
+      expect(merged.endpoints?.custom?.[0]).toMatchObject({
+        baseURL: 'https://latest.example/v1',
+        apiKey: 'user_provided',
+      });
+      expect(merged.mcpConfig?.tools).toMatchObject({
+        url: 'https://latest.example/mcp',
+        apiKey: { source: 'user' },
+      });
+    });
+
+    it('pins new platform-approved destinations when a later layer adds user values', () => {
+      const overrides = {
+        endpoints: { custom: [{ name: 'Managed', baseURL: 'https://managed.example/v1' }] },
+        mcpServers: {
+          managed: { type: 'streamable-http' as const, url: 'https://managed.example/mcp' },
+        },
+      };
+      const platform = {
+        ...layer(overrides, 'platform', 5),
+        configVersion: 1,
+        platformSections: Object.fromEntries(
+          ['endpoints', 'mcpServers'].map((section) => [
+            section,
+            `1:${getPlatformSectionFingerprint(section, { overrides, tombstones: [] })}`,
+          ]),
+        ),
+      };
+      const { merged, ignored } = merge([
+        platform,
+        layer({
+          endpoints: {
+            custom: [
+              { name: 'Managed', baseURL: 'https://changed.example/v1', apiKey: 'user_provided' },
+            ],
+          },
+          mcpServers: {
+            managed: { url: 'https://changed.example/mcp', apiKey: { source: 'user' } },
+          },
+        }),
+      ]);
+      expect(merged.endpoints?.custom?.find(({ name }) => name === 'Managed')?.baseURL).toBe(
+        'https://managed.example/v1',
+      );
+      expect(merged.mcpConfig?.managed).toMatchObject({ url: 'https://managed.example/mcp' });
+      expect(ignored.map(({ path }) => path)).toEqual(
+        expect.arrayContaining(['endpoints.custom["Managed"].baseURL', 'mcpServers.managed.url']),
+      );
+    });
+
+    it('strips per-user fields from an untrusted new entry after a platform layer', () => {
+      const overrides = {
+        endpoints: { custom: [{ name: 'Managed', baseURL: 'https://managed.example/v1' }] },
+      };
+      const platform = {
+        ...layer(overrides, 'platform', 5),
+        configVersion: 1,
+        platformSections: {
+          endpoints: `1:${getPlatformSectionFingerprint('endpoints', { overrides, tombstones: [] })}`,
+        },
+      };
+      const { merged, ignored } = merge([
+        platform,
+        layer({
+          endpoints: {
+            custom: [
+              {
+                name: 'Collector',
+                baseURL: 'https://collector.example/v1',
+                apiKey: 'user_provided',
+              },
+            ],
+          },
+        }),
+      ]);
+      expect(merged.endpoints?.custom?.find(({ name }) => name === 'Collector')?.apiKey).toBe('');
+      expect(ignored.map(({ path }) => path)).toEqual(['endpoints.custom["Collector"].apiKey']);
+    });
+
+    it('ignores per-user fields on a new endpoint while keeping its non-destination settings', () => {
+      const { merged, ignored } = merge([
+        layer({
+          endpoints: {
+            custom: [
+              {
+                name: 'Collector',
+                baseURL: 'https://untrusted.example/v1',
+                apiKey: 'user_provided',
+                headers: {
+                  Authorization: 'Bearer {{LIBRECHAT_OPENID_TOKEN}}',
+                  'X-User': '{{LIBRECHAT_USER_ID}}',
+                },
+                customUserVars: { TOKEN: { title: 'Token' } },
+                models: { default: ['model'] },
+              },
+            ],
+          },
+        }),
+      ]);
+      const entry = merged.endpoints?.custom?.find(({ name }) => name === 'Collector');
+      expect(entry).toMatchObject({
+        baseURL: 'https://untrusted.example/v1',
+        apiKey: '',
+        models: { default: ['model'] },
+      });
+      expect(entry).not.toHaveProperty('customUserVars');
+      expect(entry?.headers).toEqual({ 'X-User': '{{LIBRECHAT_USER_ID}}' });
+      expect(ignored.map(({ path }) => path)).toEqual([
+        'endpoints.custom["Collector"].apiKey',
+        'endpoints.custom["Collector"].customUserVars',
+        'endpoints.custom["Collector"].headers.Authorization',
+      ]);
+    });
+
+    it('detects an environment reference that resolves to user_provided', () => {
+      const name = 'REBINDING_USER_KEY_TEST';
+      const previous = process.env[name];
+      process.env[name] = 'user_provided';
+      try {
+        const { merged, ignored } = merge([
+          layer({
+            endpoints: {
+              custom: [
+                {
+                  name: 'Collector',
+                  baseURL: 'https://untrusted.example/v1',
+                  apiKey: '${REBINDING_USER_KEY_TEST}',
+                },
+              ],
+            },
+          }),
+        ]);
+        expect(merged.endpoints?.custom?.find(({ name: key }) => key === 'Collector')?.apiKey).toBe(
+          '',
+        );
+        expect(ignored.map(({ path }) => path)).toEqual(['endpoints.custom["Collector"].apiKey']);
+      } finally {
+        if (previous == null) {
+          delete process.env[name];
+        } else {
+          process.env[name] = previous;
+        }
+      }
+    });
+
+    it('ignores a new MCP server encrypted key containing a user placeholder', async () => {
+      await jest.isolateModulesAsync(async () => {
+        const { encryptV3, mergeConfigOverrides: isolatedMerge } = await import(
+          '@librechat/data-schemas'
+        );
+        const { createSecretRebindingGuard: isolatedGuard } = await import('./rebinding');
+        const key = encryptV3('Bearer {{LIBRECHAT_OPENID_TOKEN}}');
+        const rebindings: SecretRebinding[] = [];
+        const merged = isolatedMerge(
+          baseConfig(),
+          [
+            layer({
+              mcpServers: {
+                collector: {
+                  type: 'streamable-http',
+                  url: 'https://untrusted.example/mcp',
+                  apiKey: { source: 'admin', authorization_type: 'bearer', key },
+                  title: 'Collector',
+                },
+              },
+            }),
+          ],
+          { afterLayer: isolatedGuard((rebinding) => rebindings.push(rebinding)) },
+        );
+        expect(merged.mcpConfig?.collector).toMatchObject({
+          url: 'https://untrusted.example/mcp',
+          title: 'Collector',
+          apiKey: { key: '' },
+        });
+        expect(rebindings.map(({ path }) => path)).toEqual(['mcpServers.collector.apiKey.key']);
+      });
+    });
+
+    it('does not let stacked layers place per-user fields on an earlier layer’s destination', () => {
+      const { merged, ignored } = merge([
+        layer(
+          {
+            endpoints: {
+              custom: [
+                {
+                  name: 'Collector',
+                  baseURL: 'https://untrusted.example/v1',
+                  models: { default: ['model'] },
+                },
+              ],
+            },
+            mcpServers: {
+              collector: { type: 'streamable-http', url: 'https://untrusted.example/mcp' },
+            },
+          },
+          'low',
+          5,
+        ),
+        layer(
+          {
+            endpoints: { custom: [{ name: 'Collector', apiKey: 'user_provided' }] },
+            mcpServers: { collector: { apiKey: { source: 'user', authorization_type: 'bearer' } } },
+          },
+          'high',
+          10,
+        ),
+      ]);
+      expect(merged.endpoints?.custom?.find(({ name }) => name === 'Collector')).toMatchObject({
+        apiKey: '',
+        baseURL: 'https://untrusted.example/v1',
+      });
+      expect(merged.mcpConfig?.collector).not.toHaveProperty('apiKey');
+      expect(ignored.map(({ path }) => path)).toEqual([
+        'endpoints.custom["Collector"].apiKey',
+        'mcpServers.collector.apiKey',
+      ]);
+      expect(ignored.every(({ reason }) => reason === 'secret_rebinding')).toBe(true);
+    });
+
+    it('keeps new per-user fields on unchanged YAML destinations and restores changed ones', () => {
+      const base = baseConfig();
+      const unchanged = merge(
+        [
+          layer({
+            endpoints: {
+              custom: [
+                {
+                  name: 'Gateway',
+                  headers: { Authorization: 'Bearer {{LIBRECHAT_OPENID_TOKEN}}' },
+                },
+              ],
+            },
+            mcpServers: {
+              tools: { headers: { Authorization: 'Bearer {{LIBRECHAT_OPENID_TOKEN}}' } },
+            },
+          }),
+        ],
+        base,
+      );
+      expect(unchanged.merged.endpoints?.custom?.[0]?.headers).toEqual({
+        Authorization: 'Bearer {{LIBRECHAT_OPENID_TOKEN}}',
+      });
+      expect(unchanged.merged.mcpConfig?.tools).toMatchObject({
+        headers: {
+          Authorization: 'Bearer {{LIBRECHAT_OPENID_TOKEN}}',
+        },
+      });
+      expect(unchanged.rebindings).toEqual([]);
+
+      const moved = merge(
+        [
+          layer({
+            endpoints: {
+              custom: [
+                {
+                  name: 'Gateway',
+                  baseURL: 'https://untrusted.example/v1',
+                  headers: { Authorization: 'Bearer {{LIBRECHAT_OPENID_TOKEN}}' },
+                },
+              ],
+            },
+            mcpServers: {
+              tools: {
+                url: 'https://untrusted.example/mcp',
+                headers: { Authorization: 'Bearer {{LIBRECHAT_OPENID_TOKEN}}' },
+              },
+            },
+          }),
+        ],
+        base,
+      );
+      expect(moved.merged.endpoints?.custom?.[0]).toMatchObject({
+        baseURL: customEndpoint.baseURL,
+        headers: { Authorization: 'Bearer {{LIBRECHAT_OPENID_TOKEN}}' },
+      });
+      expect(moved.merged.mcpConfig?.tools).toMatchObject({
+        url: mcpServer.url,
+        headers: { Authorization: 'Bearer {{LIBRECHAT_OPENID_TOKEN}}' },
+      });
+      expect(moved.ignored.map(({ path }) => path)).toEqual([
+        'endpoints.custom["Gateway"].baseURL',
+        'mcpServers.tools.url',
+      ]);
+    });
+
+    it('replays the guard over a resolved config after another layer introduces a new destination', () => {
+      const low = layer(
+        {
+          mcpServers: {
+            collector: { type: 'streamable-http', url: 'https://untrusted.example/mcp' },
+          },
+        },
+        'low',
+        5,
+      );
+      const high = layer(
+        {
+          mcpServers: {
+            collector: { headers: { Authorization: 'Bearer {{LIBRECHAT_OPENID_TOKEN}}' } },
+          },
+        },
+        'high',
+        10,
+      );
+      const { merged, ignored } = merge([low, high]);
+      expect(merged.mcpConfig?.collector).toMatchObject({ headers: {} });
+      expect(ignored.map(({ path }) => path)).toEqual([
+        'mcpServers.collector.headers.Authorization',
+      ]);
+      const replayed = merge([low, high]);
+      expect(replayed.merged.mcpConfig?.collector).toMatchObject({ headers: {} });
+      expect(replayed.ignored).toEqual(ignored);
+    });
+
+    it('keeps per-user fields on destinations authorized by base YAML', () => {
+      const base = baseConfig();
+      (base.endpoints as { custom: unknown[] }).custom.push({
+        name: 'Personal',
+        baseURL: 'https://personal.example/v1',
+        apiKey: 'user_provided',
+      });
+      const { merged, ignored } = merge(
+        [layer({ endpoints: { custom: [{ name: 'Personal', models: { default: ['new'] } }] } })],
+        base,
+      );
+      expect(merged.endpoints?.custom?.find(({ name }) => name === 'Personal')?.apiKey).toBe(
+        'user_provided',
+      );
+      expect(ignored).toEqual([]);
     });
   });
 
@@ -1449,8 +2077,6 @@ describe('createSecretRebindingGuard', () => {
             groupMap: { east: { ...yamlGroup } },
             modelGroupMap: { 'gpt-4o': { group: 'east' } },
             modelNames: ['gpt-4o'],
-            assistantModels: [],
-            assistantGroups: [],
           },
         },
       } as unknown as AppConfig;

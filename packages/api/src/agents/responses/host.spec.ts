@@ -28,12 +28,12 @@ import {
   convertInputToMessages,
 } from './service';
 import { createAgentTriggerService, createAgentTriggerProducerBinding } from '../triggers/service';
+import { mintBackgroundResponseWorkerToken, mintResponseResumeWorkerToken } from './worker';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { createCheckpointNamespace } from '~/stream/checkpoints';
 import { createRequireApiKeyAuth } from '~/apiKeys/middleware';
 import { buildPendingBackgroundResponse } from './background';
-import { mintBackgroundResponseWorkerToken } from './worker';
 import { enrollAgentExecution } from '../remote/lifecycle';
 import { createResponseExecutionRuntime } from './runtime';
 import { buildResponseInputChain } from './persistence';
@@ -151,6 +151,7 @@ async function fixture(
     execution: AgentExecutionEnrollment,
   ) => Promise<string | { paused: true }> = async () => '# Real Responses lifecycle';
   let beforeReservation: (() => Promise<void>) | undefined;
+  let onExecution: ((execution: Promise<void>) => void) | undefined;
   const producer = createAgentTriggerProducerBinding();
   const host = createBackgroundResponsesHost({
     decisions,
@@ -172,6 +173,7 @@ async function fixture(
     getRole: async () =>
       new mongoose.models.Role({ name: 'USER', permissions: { REMOTE_AGENTS: { USE: true } } }),
     getConfig: async () => config,
+    getDeploymentConfig: async () => config,
     isPrincipalActive: async () => true,
     getAgentPermissions: async (agentId) => (agentId === 'agent' ? PermissionBits.VIEW : 0),
     getMessage: db.getMessage,
@@ -210,7 +212,7 @@ async function fixture(
         requestedStore: true,
         logger: { error: (message, metadata) => errors.push({ message, metadata }) },
       });
-      await executeAgentRun({
+      const execution = executeAgentRun({
         envelope,
         runId: runtime.responseId,
         conversationId: continuation.conversationId,
@@ -269,6 +271,8 @@ async function fixture(
           errors.push(error);
         },
       });
+      onExecution?.(execution);
+      await execution;
     },
     retrieve: (req, res) => {
       ordinaryRetrievals.push(req.params.id);
@@ -280,6 +284,7 @@ async function fixture(
   const browserAuth: RequestHandler = (req, _res, next) => {
     Object.assign(req, {
       user: browserUser,
+      config,
       _isAgentTrigger: browserMode === 'trigger',
       apiKeyId: browserMode === 'key' ? 'execution-key' : undefined,
     });
@@ -359,6 +364,9 @@ async function fixture(
       beforeReservation = callback;
     },
     stopQueue: () => service.stop(),
+    observeExecution: (observe: NonNullable<typeof onExecution>) => {
+      onExecution = observe;
+    },
     client,
     credential,
     inputs,
@@ -464,6 +472,81 @@ it('requires owner browser authentication and leaves submission closed without a
     await f.client.post(path).send({}).expect(401);
     await f.client.get(path).expect(401);
   }
+});
+
+it('refuses owner and trusted resume submissions before looking up the response', async () => {
+  const validate = jest.fn(async () => true);
+  const enqueue = jest.fn(async () => {});
+  const f = await fixture({ validate, enqueue });
+  const { id, action, owner } = await ownerPause(f.credential.id);
+  f.config.config!.outputProtection = { version: 1, assistantText: { timeoutMs: 5000 } };
+  const path = `/api/agents/responses/${id}/review`;
+  const input = { actionId: action.actionId, answer: 'hello' };
+  const read = jest.spyOn(storage, 'read');
+
+  await f.client.post(path).send(input).expect(400, { error: 'assistant_output_unsupported' });
+  expect(await scoped(() => f.host.submitInteractiveReview(owner, id, input))).toEqual({
+    ok: false,
+    status: 400,
+    code: 'assistant_output_unsupported',
+  });
+  expect(read).not.toHaveBeenCalled();
+  expect(validate).not.toHaveBeenCalled();
+  expect(enqueue).not.toHaveBeenCalled();
+  await f.client.get(path).expect(200);
+});
+
+it('refuses an authenticated resume worker before it admits the saved intent', async () => {
+  const admitResume = jest.fn(async () => ({
+    ok: false as const,
+    code: 'response_resume_unavailable' as const,
+  }));
+  const f = await fixture(undefined, { validate: async () => true, admitResume });
+  const { id, action, owner } = await ownerPause(f.credential.id);
+  const record = await scoped(() => storage.read(owner, id));
+  if (!record?.generationCreatedAt) throw new Error('Missing paused response');
+  const saved = await scoped(() =>
+    storage.reserveResume(
+      owner,
+      id,
+      {
+        generationCreatedAt: record.generationCreatedAt!,
+        actionId: action.actionId,
+        previousProviderExecutionId: record.review!.providerExecutionId,
+        intentId: 'intent',
+        providerExecutionId: 'next-attempt',
+        fingerprint: 'fingerprint',
+        decisionJSON: '{}',
+        resolutionJSON: '{}',
+      },
+      Date.now(),
+    ),
+  );
+  if (!saved.ok) throw new Error('Missing saved resume');
+  const token = mintResponseResumeWorkerToken(saved.record, 'isolated-background-host-secret');
+  const submit = (key: string) =>
+    f.client
+      .post('/api/agents/v1/responses')
+      .set('x-lc-response-worker', '1')
+      .auth(key, { type: 'bearer' })
+      .send({});
+  await submit(token).expect(401);
+  expect(admitResume).toHaveBeenCalledTimes(1);
+  admitResume.mockClear();
+
+  f.config.config!.outputProtection = { version: 1, toolText: { timeoutMs: 5000 } };
+  await submit('invalid-worker-credential').expect(401);
+  const result = await submit(token).expect(400);
+  expect(result.body).toEqual({
+    error: {
+      type: 'invalid_request',
+      code: 'tool_output_unsupported',
+      message: expect.any(String),
+      param: null,
+    },
+  });
+  expect(admitResume).not.toHaveBeenCalled();
+  expect(f.inputs).toEqual([]);
 });
 
 it('submits an owner decision through HTTP once, rechecks the source key, and never executes from the control route', async () => {
@@ -652,6 +735,11 @@ it('accepts a durable owner decision and recovers publication without resubmitti
 
 it('does not publish a completed response while its provider has durably paused for review', async () => {
   const f = await fixture();
+  const worker = Promise.withResolvers<void>();
+  void worker.promise.catch(() => {});
+  const persisted = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  f.observeExecution((execution) => worker.resolve(execution));
   f.setGenerate(async (_signal, _context, execution) => {
     const job = await GenerationJobManager.getJob(execution.runId);
     if (!job?.metadata.conversationId) throw new Error('Missing admitted conversation');
@@ -722,6 +810,8 @@ it('does not publish a completed response while its provider has durably paused 
             },
           ]);
         }
+        persisted.resolve();
+        await release.promise;
       }))
     )
       throw new Error('Pause admission failed');
@@ -731,19 +821,23 @@ it('does not publish a completed response while its provider has durably paused 
     .post('/api/agents/v1/responses')
     .auth(f.credential.key, { type: 'bearer' })
     .send({ model: 'agent', input: 'Ask a question', background: true, store: true })
-    .expect(202);
-  let job = await GenerationJobManager.getJob(created.body.id);
-  for (
-    let attempt = 0;
-    attempt < 150 &&
-    (job?.status !== 'requires_action' ||
-      job.metadata.terminalPersistencePending !== false ||
-      job.metadata.providerDrained !== true);
-    attempt++
-  ) {
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    job = await GenerationJobManager.getJob(created.body.id);
+    .expect(202)
+    .catch((error: unknown) => {
+      release.resolve();
+      throw error;
+    });
+  try {
+    await Promise.race([persisted.promise, worker.promise]);
+    expect(await GenerationJobManager.getJob(created.body.id)).toMatchObject({
+      status: 'requires_action',
+      metadata: { providerDrained: false, terminalPersistencePending: true },
+    });
+  } finally {
+    release.resolve();
   }
+  // HTTP 202 only acknowledges admission. Await the worker's actual settlement.
+  await worker.promise;
+  const job = await GenerationJobManager.getJob(created.body.id);
   expect(job).toMatchObject({
     status: 'requires_action',
     metadata: { providerDrained: true, terminalPersistencePending: false },

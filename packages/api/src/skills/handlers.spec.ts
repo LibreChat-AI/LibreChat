@@ -273,6 +273,28 @@ describe('skill create handler', () => {
   });
 });
 
+describe('skill patch handler', () => {
+  it.each(['github', 'notion'] as const)('rejects edits to a %s-managed skill', async (source) => {
+    const skillId = new Types.ObjectId();
+    const updateSkill = jest.fn();
+    const handlers = createSkillsHandlers({
+      getSkillById: jest.fn(async () => ({ _id: skillId, name: 'managed', source })),
+      updateSkill,
+    } as unknown as SkillsHandlersDeps);
+    const req = {
+      params: { id: skillId.toString() },
+      body: { expectedVersion: 1, body: '# Edited' },
+      user: { id: 'user-1' },
+    } as unknown as ServerRequest;
+    const res = mockResponse();
+
+    await handlers.patch(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(updateSkill).not.toHaveBeenCalled();
+  });
+});
+
 describe('skill file delete handler', () => {
   const id = new Types.ObjectId().toString();
   const file = {

@@ -62,7 +62,13 @@ export function partialAssistantFields(
 
 export function sanitizeJobMetadata(metadata: Partial<GenerationJobMetadata>): JobMetadataPatch {
   const patch: JobMetadataPatch = {};
+  if (metadata.assistantProtected === true) patch.assistantProtected = true;
+  if (metadata.sessionBudgetExecutionId)
+    patch.sessionBudgetExecutionId = metadata.sessionBudgetExecutionId;
+  if (metadata.sessionMessageCapable === true) patch.sessionMessageCapable = true;
   if (metadata.assistantBatch === true) patch.assistantBatch = true;
+  if (metadata.assistantPolicyDigest != null)
+    patch.assistantPolicyDigest = metadata.assistantPolicyDigest;
   if (metadata.terminalPersistenceOwner !== undefined)
     patch.terminalPersistenceOwner = parseTerminalPersistenceOwner(
       metadata.terminalPersistenceOwner,
@@ -165,6 +171,9 @@ export function sanitizeJobMetadata(metadata: Partial<GenerationJobMetadata>): J
   }
   if (metadata.scheduledFor) {
     patch.scheduledFor = metadata.scheduledFor;
+  }
+  if (metadata.fixedScheduleToken && metadata.scheduleId && metadata.scheduledFor) {
+    patch.fixedScheduleToken = metadata.fixedScheduleToken;
   }
   if (metadata.scheduleConfigRevision !== undefined) {
     patch.scheduleConfigRevision = metadata.scheduleConfigRevision;

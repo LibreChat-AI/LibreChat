@@ -459,7 +459,7 @@ test('McpOAuthDialog QR grid and SharePointPickerDialog progress preserve geomet
 }) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
 
-  // 1. McpOAuthDialog QR disclosure grid via MCP Settings panel
+  // 1. McpOAuthDialog QR disclosure grid via MCP Servers panel
   const serverName = 'qa-oauth-srv';
   await page.route('**/api/mcp/servers', (route) =>
     route.fulfill({
@@ -510,7 +510,7 @@ test('McpOAuthDialog QR grid and SharePointPickerDialog progress preserve geomet
 
   await page.goto(NEW_CHAT_PATH, { timeout: 15000 });
   await expect(page.getByTestId('composer-surface')).toBeVisible({ timeout: 15000 });
-  await openPanel(page, 'mcp-builder', 'MCP Settings');
+  await openPanel(page, 'mcp-builder', 'MCP Servers');
 
   const serverCard = page.getByRole('listitem').filter({ hasText: 'QA OAuth Server' }).first();
   await expect(serverCard).toBeVisible({ timeout: 10000 });
