@@ -60,6 +60,7 @@ const messageSchema: Schema<IMessage> = new Schema(
     summary: {
       type: String,
     },
+    chatCompletionReceipt: { type: mongoose.Schema.Types.Mixed, select: false },
     privateText: { type: String, select: false },
     responseFileReplay: { type: String, select: false },
     privacyRevision: { type: String },

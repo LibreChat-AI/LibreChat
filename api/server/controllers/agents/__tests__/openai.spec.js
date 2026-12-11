@@ -213,6 +213,7 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').collectModelBoundAgentFiles(...args),
   projectsAccessFor: () => async () => true,
   projectReaderFor: () => async () => null,
+  ChatStorageError: jest.requireActual('@librechat/api').ChatStorageError,
   createChatCompletionToolProjection: (...args) =>
     jest.requireActual('@librechat/api').createChatCompletionToolProjection(...args),
   getModelEndUsage: (...args) => jest.requireActual('@librechat/api').getModelEndUsage(...args),
