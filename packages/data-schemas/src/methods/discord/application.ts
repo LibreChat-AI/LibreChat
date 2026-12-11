@@ -335,7 +335,7 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
             {
               $set: { ...fields, revision, generation: current.generation ?? expectedRevision },
               $inc: { credentialEpoch: 1 },
-              $unset: { registrationChange: '', healthStatus: '' },
+              $unset: { registrationChange: '', healthStatus: '', healthObservedAt: '' },
             },
             { new: true, overwriteImmutable: true },
           )
@@ -515,7 +515,13 @@ export function createDiscordPublicKeys(db: typeof import('mongoose')) {
 /** A delayed breaker transition can update only the sealed credential it examined. */
 export function createDiscordHealthWriter(db: typeof import('mongoose')) {
   const model = createApplicationModel(db);
-  return async (id: string, revision: string, seal: string, invalid: boolean): Promise<void> => {
+  return async (
+    id: string,
+    revision: string,
+    seal: string,
+    invalid: boolean,
+    observedAt: number,
+  ): Promise<void> => {
     await model.updateOne(
       {
         tenantId: tenant() ?? null,
@@ -523,8 +529,12 @@ export function createDiscordHealthWriter(db: typeof import('mongoose')) {
         revision,
         encryptedBotToken: seal,
         pendingUntil: { $exists: false },
+        $or: [{ healthObservedAt: { $exists: false } }, { healthObservedAt: { $lte: observedAt } }],
       },
-      invalid ? { $set: { healthStatus: 'token_invalid' } } : { $unset: { healthStatus: '' } },
+      {
+        $set: { healthObservedAt: observedAt, ...(invalid && { healthStatus: 'token_invalid' }) },
+        ...(!invalid && { $unset: { healthStatus: '' } }),
+      },
       { writeConcern: { w: 'majority', j: true } },
     );
   };

@@ -27,6 +27,7 @@ const state = z.strictObject({
   remaining: z.number().optional(),
   failures: z.number().optional(),
   healthPending: z.boolean().optional(),
+  observedAt: z.number().optional(),
   openings: z.number().optional(),
   invalid401: z.number().optional(),
   invalid403: z.number().optional(),
@@ -96,8 +97,8 @@ async function change(
   for (;;) {
     const row = await store.read(key);
     const next = alter(row ?? { version: '' });
-    if (!next) return;
-    if (await store.write(key, row?.version, { ...next, version: randomUUID() }, ttl)) return;
+    if (!next) return false;
+    if (await store.write(key, row?.version, { ...next, version: randomUUID() }, ttl)) return true;
   }
 }
 
@@ -107,12 +108,13 @@ export function createDiscordCredentialHealth(deps: {
   write: ReturnType<typeof createDiscordHealthWriter>;
   keys: Pick<DiscordKeyring, 'open'>;
 }) {
-  return async (id: string, token: string, invalid: boolean): Promise<void> => {
+  return async (id: string, token: string, invalid: boolean, observedAt: number): Promise<void> => {
     const row = await deps.applications.credentials(id);
-    if (!row || (row.healthStatus === 'token_invalid') === invalid) return;
+    if (!row) return;
     const aad = discordCredentialScope(getTenantId(), id, row.generation);
     const stored = await deps.keys.open('cred', row.encryptedBotToken, aad);
-    if (stored === token) await deps.write(id, row.revision, row.encryptedBotToken, invalid);
+    if (stored === token)
+      await deps.write(id, row.revision, row.encryptedBotToken, invalid, observedAt);
   };
 }
 
@@ -121,7 +123,12 @@ export function createDiscordPacer(deps: {
   redis: RedisScriptClient | null;
   policy: () => Promise<{ pacer: Policy }>;
   fetch: (url: string, init: RequestInit) => Promise<Response>;
-  health: (applicationId: string, token: string, invalid: boolean) => Promise<void>;
+  health: (
+    applicationId: string,
+    token: string,
+    invalid: boolean,
+    observedAt: number,
+  ) => Promise<void>;
   warn?: (event: string) => void;
 }) {
   const rates = rateStore(deps.redis, deps.mongo);
@@ -132,6 +139,7 @@ export function createDiscordPacer(deps: {
     const timeout = AbortSignal.timeout(pacer.timeoutMs);
     const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
     const deadline = performance.now() + pacer.timeoutMs;
+    let response: Response | undefined;
     const run = async () => {
       const lease = 'credential/' + scope.credential;
       const global = 'global/' + scope.global;
@@ -140,6 +148,7 @@ export function createDiscordPacer(deps: {
       const shared = (id: string) => 'shared/' + digest(JSON.stringify([id, scope.major]));
       const permit = randomUUID();
       let before: DiscordPaceState | null;
+      let observedAt = 0;
       let alias: string;
       let contention = 15;
       for (;;) {
@@ -167,23 +176,25 @@ export function createDiscordPacer(deps: {
         );
         if (until > now) {
           const pause = until - now;
-          if (pause >= deadline - performance.now()) {
-            let limit = 'user';
-            if (until === all?.pausedUntil) limit = 'global';
-            else if (until === resource?.pausedUntil) limit = 'shared';
-            return Response.json(
+          let limit = 'user';
+          if (until === all?.pausedUntil) limit = 'global';
+          else if (until === resource?.pausedUntil) limit = 'shared';
+          const limited = () =>
+            Response.json(
               { retry_after: pause / 1000, global: limit === 'global' },
               {
                 status: 429,
                 headers: { 'Retry-After': String(pause / 1000), 'X-RateLimit-Scope': limit },
               },
             );
-          }
+          if (pause >= deadline - performance.now() || init.signal) return limited();
           await sleep(pause, undefined, { signal });
           continue;
         }
+        observedAt = Math.max(now, (guard?.observedAt ?? 0) + 1);
         const next = {
           ...guard,
+          observedAt,
           version: randomUUID(),
           permit,
           leasedUntil: now + pacer.timeoutMs + 5000,
@@ -194,8 +205,8 @@ export function createDiscordPacer(deps: {
         }
       }
 
-      let response: Response | undefined;
       let completed = false;
+      let update: Partial<DiscordPaceState> = {};
       try {
         signal.throwIfAborted();
         response = await deps.fetch(url, { ...init, signal });
@@ -215,19 +226,12 @@ export function createDiscordPacer(deps: {
             applicationId &&
               (opens || before?.openings || before?.healthPending || (!before && response.ok)),
           );
-          await change(deps.mongo, lease, (row) =>
-            row.permit !== permit
-              ? null
-              : {
-                  ...row,
-                  failures,
-                  openings,
-                  healthPending: report,
-                  pausedUntil: now + pauseMs,
-                },
-          );
+          update = { failures, openings, pausedUntil: now + pauseMs };
           if (report && scope.auth && applicationId) {
-            await deps.health(applicationId, scope.auth.slice(4), opens);
+            const accepted = await change(deps.mongo, lease, (row) =>
+              row.permit !== permit ? null : { ...row, ...update, healthPending: true },
+            );
+            if (accepted) await deps.health(applicationId, scope.auth.slice(4), opens, observedAt);
           }
         }
         const headers = response.headers;
@@ -292,6 +296,7 @@ export function createDiscordPacer(deps: {
             ? null
             : {
                 ...row,
+                ...update,
                 permit: undefined,
                 leasedUntil: 0,
                 healthPending: undefined,
@@ -324,14 +329,19 @@ export function createDiscordPacer(deps: {
       }
     };
     signal.throwIfAborted();
-    return new Promise<Response>((resolve, reject) => {
-      const cancel = () => reject(signal.reason);
+    let cancel!: () => void;
+    const aborted = new Promise<Response>((resolve, reject) => {
+      cancel = () => (response ? resolve(response) : reject(signal.reason));
       signal.addEventListener('abort', cancel, { once: true });
-      void withKeyLock(instance + '/' + scope.credential, () => {
-        signal.removeEventListener('abort', cancel);
-        signal.throwIfAborted();
-        return run();
-      }).then(resolve, reject);
     });
+    try {
+      const queued = withKeyLock(instance + '/' + scope.credential, () => {
+        signal.throwIfAborted();
+        return Promise.race([run(), aborted]);
+      });
+      return await Promise.race([queued, aborted]);
+    } finally {
+      signal.removeEventListener('abort', cancel);
+    }
   };
 }
