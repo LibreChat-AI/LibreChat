@@ -50,6 +50,7 @@ const { mcp_delimiter } = Constants;
  * otherwise higher than any ASCII sentinel like `'zzz_unknown'`.
  */
 const AUTHOR_SORT_SENTINEL = String.fromCodePoint(0x10ffff);
+const maxVersionAttempts = 5;
 
 /**
  * The aggregation-expression shapes the predicate helpers below build: a field path
@@ -2073,21 +2074,31 @@ export function createAgentMethods(
     return result.matchedCount > 0;
   }
 
-  async function saveVersion(agent: IAgent, updatingUserId?: string): Promise<IAgent> {
+  async function saveLinkedFiles(agent: IAgent, updatingUserId?: string): Promise<IAgent> {
     const Agent = mongoose.models.Agent as Model<IAgent>;
-    const actionsHash = _.get(_.last(agent.versions), 'actionsHash');
-    const version = {
-      ..._.omit(agent, ['_id', '__v', 'id', 'author', 'version', 'versions']),
-      updatedAt: new Date(),
-      ...(actionsHash != null && { actionsHash }),
-      ...(updatingUserId && { updatedBy: new mongoose.Types.ObjectId(updatingUserId) }),
-    };
-    const saved = (await Agent.findOneAndUpdate(
-      { _id: agent._id },
-      { $push: { versions: version } },
-      { new: true },
-    ).lean()) as IAgent | null;
-    return saved ?? agent;
+    const linked = ['tools', 'tool_resources'];
+    let current = agent;
+    for (let attempt = 0; attempt < maxVersionAttempts; attempt += 1) {
+      const newest = _.last(current.versions);
+      if (_.isEqual(_.pick(newest, linked), _.pick(current, linked))) return current;
+      const actionsHash = _.get(newest, 'actionsHash');
+      const version = {
+        ..._.omit(current, ['_id', '__v', 'id', 'author', 'version', 'versions']),
+        updatedAt: new Date(),
+        ...(actionsHash != null && { actionsHash }),
+        ...(updatingUserId && { updatedBy: new mongoose.Types.ObjectId(updatingUserId) }),
+      };
+      const saved = (await Agent.findOneAndUpdate(
+        { _id: current._id, updatedAt: _.get(current, 'updatedAt', null) },
+        { $push: { versions: version } },
+        { new: true },
+      ).lean()) as IAgent | null;
+      if (saved) return saved;
+      const changed = (await Agent.findById(current._id).lean()) as IAgent | null;
+      if (!changed) return current;
+      current = changed;
+    }
+    return current;
   }
 
   /**
@@ -2135,12 +2146,7 @@ export function createAgentMethods(
       versionAdditions: true,
     });
     if (updatedAgent) {
-      const linked = ['tools', 'tool_resources'];
-      const recorded = _.isEqual(
-        _.pick(_.last(updatedAgent.versions), linked),
-        _.pick(updatedAgent, linked),
-      );
-      return recorded ? updatedAgent : saveVersion(updatedAgent, updatingUserId);
+      return saveLinkedFiles(updatedAgent, updatingUserId);
     } else {
       throw new Error('Agent not found for adding resource file');
     }
@@ -2189,15 +2195,12 @@ export function createAgentMethods(
       throw new Error('Failed to update agent during file removal (pull step)');
     }
 
-    let unlinked = false;
-    for (const [path, fileIds] of Object.entries(pullAllOps)) {
-      const linked = _.get(agent, path);
-      const kept = _.difference(linked, fileIds);
-      if (kept.length === _.size(linked)) continue;
-      _.set(agent, path, kept);
-      unlinked = true;
-    }
-    return unlinked ? saveVersion(agent) : agent;
+    const unlinked = Object.entries(pullAllOps).some(
+      ([path, fileIds]) => _.intersection(_.get(agent, path), fileIds).length > 0,
+    );
+    if (!unlinked) return agent;
+    const updated = (await Agent.findById(agent._id).lean()) as IAgent | null;
+    return updated ? saveLinkedFiles(updated) : agent;
   }
 
   /**
