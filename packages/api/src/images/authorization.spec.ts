@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import type { Express, NextFunction, Request, RequestHandler, Response } from 'express';
 import type { ImageAuthorizationDeps } from './authorization';
-import { authenticateImageBearer, createImageAuthorizationMiddleware } from './authorization';
+import { createImageAuthorizationMiddleware, mountImages } from './authorization';
 import staticCache from '~/api/server/utils/staticCache';
 
 const VIEWER_ID = '65cfb246f7ecadb8b1e8036b';
@@ -733,15 +733,16 @@ describe('createImageAuthorizationMiddleware', () => {
       it('serves a protected image to its authenticated bearer owner without a cookie', async () => {
         const path = `${basePath}/images/${VIEWER_ID}/profile.png`;
         app = express();
-        app.use(
-          `${basePath}/images`,
+        app.use(`${basePath}/images`, (req, _res, next) => {
+          if (req.headers.cookie === 'session=fixture') {
+            Object.assign(req, { user: { id: VIEWER_ID, tenantId: 'tenant-a' } });
+          }
+          next();
+        });
+        const router = express.Router();
+        mountImages(
+          router,
           (req, _res, next) => {
-            if (req.headers.cookie === 'session=fixture') {
-              Object.assign(req, { user: { id: VIEWER_ID, tenantId: 'tenant-a' } });
-            }
-            next();
-          },
-          authenticateImageBearer((req, _res, next) => {
             if (req.headers.authorization === 'Bearer verified-owner') {
               Object.assign(req, {
                 user: { id: VIEWER_ID, tenantId: 'tenant-a' },
@@ -749,14 +750,16 @@ describe('createImageAuthorizationMiddleware', () => {
               });
             }
             next();
-          }),
+          },
           createImageAuthorizationMiddleware({ secureImageLinks: true }, deps),
           staticCache(imageRoot, { skipGzipScan }) as RequestHandler,
         );
+        app.use(basePath || '/', router);
         const response = await request(app).get(path).set('Authorization', 'Bearer verified-owner');
         expect(response.status).toBe(200);
         expect(response.body).toEqual(ownerBytes);
         expect(response.headers['cache-control']).toBe('private, no-store');
+        await request(app).get(path).expect(401);
         await request(app).get(path).set('Authorization', 'Bearer invalid').expect(401);
         await request(app)
           .get(path)

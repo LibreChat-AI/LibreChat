@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import jwt, { type JwtPayload } from 'jsonwebtoken';
 import { PermissionBits, PrincipalType, ResourceType } from 'librechat-data-provider';
 import { ResourceCapabilityMap, logger, runAsSystem, tenantStorage } from '@librechat/data-schemas';
-import type { Request, Response, NextFunction, RequestHandler } from 'express';
+import type { IRouter, Request, Response, NextFunction, RequestHandler } from 'express';
 import type { IAgent, SystemCapability } from '@librechat/data-schemas';
 import type { QueryFilter, ProjectionType, Types } from 'mongoose';
 import type { TokenIssuance, TwoFactorAccount, TwoFactorTokenCredential } from '~/auth/twoFactor';
@@ -366,6 +366,15 @@ export function authenticateImageBearer(authenticate: RequestHandler): RequestHa
     }
     return authenticate(req, res, next);
   };
+}
+
+export function mountImages(
+  app: IRouter,
+  authenticate: RequestHandler,
+  validate: RequestHandler,
+  serve: RequestHandler,
+): void {
+  app.use('/images/', authenticateImageBearer(authenticate), validate, serve);
 }
 
 export function createImageAuthorizationMiddleware(
