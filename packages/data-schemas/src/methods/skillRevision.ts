@@ -14,7 +14,10 @@ import type {
   ISkillRevisionPreImage,
   ISkillRevisionDocument,
 } from '~/types/skillRevision';
-import { SKILL_REVISION_REASON_MAX_LENGTH } from '~/schema/skillRevision';
+import {
+  SKILL_REVISION_TITLE_MAX_LENGTH,
+  SKILL_REVISION_REASON_MAX_LENGTH,
+} from '~/schema/skillRevision';
 import { isValidObjectIdString } from '~/utils/objectId';
 
 /** The most rows a listing returns, and the default. */
@@ -38,6 +41,8 @@ export type CreatePendingSkillRevisionInput = {
   messageId?: string;
   agentId?: string;
   reason?: string;
+  /** The agent's short name for the change; longer text is cut to the stored limit. */
+  title?: string;
   /** Why an edit in `automatic` mode was held for review first. */
   held?: SkillLearningHoldReason;
   /** Whether the agent edit applied without review or after a person approved it. */
@@ -64,6 +69,8 @@ export type CreateSkillSuggestionInput = {
   messageId?: string;
   agentId?: string;
   reason?: string;
+  /** The agent's short name for the change; longer text is cut to the stored limit. */
+  title?: string;
   /** Why the edit was queued instead of applied. */
   held: SkillLearningHoldReason;
   expiresAt: Date;
@@ -223,6 +230,7 @@ function toSummary(row: RevisionRow): SkillRevisionSummary {
   if (row.messageId) summary.messageId = row.messageId;
   if (row.agentId) summary.agentId = row.agentId;
   if (row.reason) summary.reason = row.reason;
+  if (row.title) summary.title = row.title;
   if (row.held) summary.held = row.held;
   return summary;
 }
@@ -239,6 +247,7 @@ function toSuggestionSummary(row: RevisionRow): SkillSuggestionSummary {
   if (row.messageId) summary.messageId = row.messageId;
   if (row.agentId) summary.agentId = row.agentId;
   if (row.reason) summary.reason = row.reason;
+  if (row.title) summary.title = row.title;
   if (row.held) summary.held = row.held;
   return summary;
 }
@@ -266,6 +275,7 @@ export function createSkillRevisionMethods(
       agentId: input.agentId,
       mode: input.mode,
       reason: input.reason?.slice(0, SKILL_REVISION_REASON_MAX_LENGTH),
+      title: input.title?.slice(0, SKILL_REVISION_TITLE_MAX_LENGTH),
       held: input.held,
       verdict: input.verdict,
       expiresAt: input.expiresAt,
@@ -298,6 +308,7 @@ export function createSkillRevisionMethods(
       agentId: input.agentId,
       mode: input.mode,
       reason: input.reason?.slice(0, SKILL_REVISION_REASON_MAX_LENGTH),
+      title: input.title?.slice(0, SKILL_REVISION_TITLE_MAX_LENGTH),
       held: input.held,
       expiresAt: input.expiresAt,
     });

@@ -17,6 +17,7 @@ import { useSkillRevisionQuery } from '~/data-provider';
 import { ErrorCard } from '~/components/ui';
 import diff, { FILE, text } from './diff';
 import { useLocalize } from '~/hooks';
+import Stamp from './Stamp';
 import { cn } from '~/utils';
 
 const ACTORS: Record<SkillRevisionActor, TranslationKeys> = {
@@ -93,27 +94,23 @@ export default function Revision({
   const localize = useLocalize();
   const [open, setOpen] = useState(false);
   const Icon = revision.actor === 'agent' ? Bot : RotateCcw;
+  const name = revision.title || when;
 
   return (
     <Collapsible asChild open={open} onOpenChange={setOpen}>
-      <li className="border-border-light bg-surface-primary-alt rounded-theme-surface overflow-hidden border">
-        <div className="group flex items-center gap-2 py-2 ps-1 pe-3">
+      <li className="border-border-medium overflow-hidden not-first:border-t">
+        <div className="group text-text-primary flex items-center gap-2 py-2 ps-1 pe-3">
           <CollapsibleTrigger asChild>
             <Button type="button" variant="row-content" className="min-w-0 flex-1">
               <span className="bg-surface-tertiary text-text-secondary flex size-8 shrink-0 items-center justify-center rounded-sm">
                 <Icon className="size-4" strokeWidth={1.75} aria-hidden="true" />
               </span>
-              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <time
-                  dateTime={revision.createdAt}
-                  className="text-text-primary truncate text-sm font-medium"
-                >
-                  {when}
-                </time>
-                <span className="text-text-secondary truncate text-xs">
-                  {localize(ACTORS[revision.actor])}
-                </span>
-              </span>
+              <Stamp
+                title={revision.title}
+                when={when}
+                at={revision.createdAt}
+                detail={localize(ACTORS[revision.actor])}
+              />
               <ChevronRight
                 className={cn(
                   'text-text-tertiary size-3.5 shrink-0 rtl:rotate-180',
@@ -127,9 +124,8 @@ export default function Revision({
             {undoable ? (
               <Button
                 type="button"
-                variant="outline"
+                variant="outline-tray"
                 size="compact"
-                shape="round"
                 disabled={busy}
                 onClick={() => onRestore(revision, true)}
               >
@@ -144,7 +140,7 @@ export default function Revision({
                     type="button"
                     variant="row-action-reveal"
                     size="icon-xs"
-                    aria-label={localize('com_ui_skill_revision_restore_label', { 0: when })}
+                    aria-label={localize('com_ui_skill_revision_restore_label', { 0: name })}
                     disabled={busy}
                     onClick={() => onRestore(revision, false)}
                   >
@@ -158,13 +154,13 @@ export default function Revision({
                 description={localize('com_ui_skill_revision_conversation')}
                 side="top"
                 render={
-                  <Button asChild variant="row-action-reveal" size="icon-xs">
+                  <Button asChild variant="row-action" size="icon-xs">
                     <Link
                       to={`/c/${encodeURIComponent(revision.conversationId)}`}
                       target="_blank"
                       rel="noopener noreferrer"
                       aria-label={localize('com_ui_skill_revision_conversation_label', {
-                        0: when,
+                        0: name,
                       })}
                     >
                       <MessageSquare className="size-3.5" aria-hidden="true" />
@@ -181,7 +177,7 @@ export default function Revision({
                   type="button"
                   variant="row-action-reveal"
                   size="icon-xs"
-                  aria-label={localize('com_ui_skill_revision_delete_label', { 0: when })}
+                  aria-label={localize('com_ui_skill_revision_delete_label', { 0: name })}
                   disabled={busy}
                   onClick={(event) => onDelete(revision, event.currentTarget)}
                 >
