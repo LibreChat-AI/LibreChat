@@ -1,36 +1,20 @@
 const mongoose = require('mongoose');
 const { createGenerationFenceStorage } = require('@librechat/data-schemas');
 const {
-  isEnabled,
-  GenerationJobManager,
-  createFixedDrainRecorder,
-  createConversationClaims,
-  conversationClaimsEnabled,
+  createApiGenerationStorage,
   createStreamServices,
-  createCompactionRetirement,
+  GenerationJobManager,
 } = require('@librechat/api');
-const agentEventMethods = require('~/models');
+const methods = require('~/models');
 const { getAppConfig } = require('./Config');
 
-module.exports = function configureGenerationStorage() {
-  const streamServices = createStreamServices();
-  GenerationJobManager.configure({
-    ...streamServices,
-    generationFence: createGenerationFenceStorage(mongoose),
-    conversationClaims: {
-      enabled: () => getAppConfig({ baseOnly: true }).then(conversationClaimsEnabled),
-      acquire: createConversationClaims({
-        acquireResourceLock: agentEventMethods.acquireResourceLock,
-        renewResourceLock: agentEventMethods.renewResourceLock,
-        releaseResourceLock: agentEventMethods.releaseResourceLock,
-        ...agentEventMethods.fixedScheduleWrites,
-      }),
-    },
-    retireCompaction: createCompactionRetirement(agentEventMethods),
-    recordFixedDrain: createFixedDrainRecorder(agentEventMethods.recordFixedScheduleDrain, {
-      getJob: (streamId) => streamServices.jobStore.getJob(streamId),
-      recordPause: agentEventMethods.recordFixedSchedulePause,
+module.exports = () =>
+  GenerationJobManager.configure(
+    createApiGenerationStorage({
+      streams: createStreamServices(),
+      fence: createGenerationFenceStorage(mongoose),
+      methods,
+      config: () => getAppConfig({ baseOnly: true }),
+      keepCompleted: process.env.STREAM_KEEP_COMPLETED_JOBS,
     }),
-    cleanupOnComplete: !isEnabled(process.env.STREAM_KEEP_COMPLETED_JOBS),
-  });
-};
+  );
