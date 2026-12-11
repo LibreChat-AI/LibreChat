@@ -30,6 +30,7 @@ export function createDiscordQueue(deps: {
   let settingsKnown = false;
   let initial: Promise<Settings> | undefined;
   let enabled = false;
+  let placement: Settings['worker']['placement'] = 'api';
   let reader: RedisClient | undefined;
   let initialized = false;
   let cursor = '0-0';
@@ -118,9 +119,9 @@ export function createDiscordQueue(deps: {
       clearTimeout(timer!);
     }
   }
-  async function rest(ms: number, signal: AbortSignal, interruptible = true) {
+  async function rest(ms: number, signal: AbortSignal) {
     const sleeper = new AbortController();
-    if (interruptible) awaken = () => sleeper.abort();
+    awaken = () => sleeper.abort();
     try {
       await delay(ms, undefined, { signal: AbortSignal.any([signal, sleeper.signal]) });
     } catch (error) {
@@ -144,8 +145,10 @@ export function createDiscordQueue(deps: {
           settingsKnown = true;
         }
         if (!enabled || policy.placement === 'legacy') return;
-        generation++;
-        awaken?.();
+        if (placement === policy.placement) {
+          generation++;
+          awaken?.();
+        }
         if (deps.redis?.status !== 'ready' || writes >= policy.maxPendingSignals) return;
         writes++;
         try {
@@ -167,6 +170,7 @@ export function createDiscordQueue(deps: {
     },
     start(work: () => Promise<boolean>, role?: string) {
       if (running) return;
+      placement = role === 'worker' ? 'external' : 'api';
       controller = new AbortController();
       const signal = controller.signal;
       signal.addEventListener('abort', release, { once: true });
@@ -183,12 +187,9 @@ export function createDiscordQueue(deps: {
             settingsKnown = true;
             if (signal.aborted) break;
             wait = policy.maxPollMs;
-            if (
-              !settings.enabled ||
-              policy.placement !== (role === 'worker' ? 'external' : 'api')
-            ) {
+            if (!settings.enabled || policy.placement !== placement) {
               if (reader) release();
-              await rest(settings.enabled ? wait : Math.max(30_000, wait), signal, false);
+              await rest(settings.enabled ? wait : Math.max(30_000, wait), signal);
               continue;
             }
             const before = generation;
