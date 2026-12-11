@@ -188,6 +188,7 @@ export function createDiscordPacer(deps: {
       const lease = 'credential/' + scope.credential;
       const global = 'global/' + scope.global;
       const mapping = scope.alias + '/' + scope.credential;
+      const hint = 'shared-route/' + scope.alias;
       const bucket = (id: string) =>
         'bucket/' + digest(JSON.stringify([scope.credential, id, scope.major]));
       const shared = (id: string) => 'shared/' + digest(JSON.stringify([id, scope.major]));
@@ -196,13 +197,14 @@ export function createDiscordPacer(deps: {
       let snapshot: DiscordPaceState;
       let observedAt = 0;
       let alias: string;
+      let hintSnapshot: DiscordPaceState | null;
       let mappingSnapshot: DiscordPaceState | null;
       let contention = 15;
       for (;;) {
         signal.throwIfAborted();
-        const [now, [guard, known, all]] = await Promise.all([
+        const [now, [guard, known, all, common]] = await Promise.all([
           deps.mongo.now(),
-          rates.readMany([lease, mapping, global]),
+          rates.readMany([lease, mapping, global, hint]),
         ]);
         if (guard?.openings && (guard.pausedUntil ?? 0) > now) {
           if (
@@ -239,19 +241,32 @@ export function createDiscordPacer(deps: {
         alias = known?.bucket ?? scope.alias;
         const keys = [bucket(alias), shared(alias)];
         if (alias !== scope.alias) keys.push(bucket(scope.alias), shared(scope.alias));
-        const [local, resource, previous, previousShared] = await rates.readMany(keys);
+        // A second credential can encounter the resource before it learns a private bucket.
+        const hinted =
+          common?.bucket && common.bucket !== alias ? shared(common.bucket) : undefined;
+        if (hinted) keys.push(hinted);
+        const floors = await rates.readMany(keys);
+        const [local, resource] = floors;
+        const previous = alias !== scope.alias ? floors[2] : undefined;
+        const previousShared = alias !== scope.alias ? floors[3] : undefined;
+        const commonUntil = hinted ? (floors.at(-1)?.pausedUntil ?? 0) : 0;
         const until = Math.max(
           all?.pausedUntil ?? 0,
           local?.pausedUntil ?? 0,
           resource?.pausedUntil ?? 0,
           previous?.pausedUntil ?? 0,
           previousShared?.pausedUntil ?? 0,
+          commonUntil,
         );
         if (until > now) {
           const pause = until - now;
           let limit = 'user';
           if (until === all?.pausedUntil) limit = 'global';
-          else if (until === resource?.pausedUntil || until === previousShared?.pausedUntil)
+          else if (
+            until === resource?.pausedUntil ||
+            until === previousShared?.pausedUntil ||
+            until === commonUntil
+          )
             limit = 'shared';
           const limited = () =>
             Response.json(
@@ -275,6 +290,7 @@ export function createDiscordPacer(deps: {
           before = guard;
           snapshot = next;
           mappingSnapshot = known ?? null;
+          hintSnapshot = common ?? null;
           break;
         }
       }
@@ -387,6 +403,16 @@ export function createDiscordPacer(deps: {
               (row.observedAt ?? 0) > observedAt ? null : { ...row, bucket: alias, observedAt },
             Math.max(retention, pause + 1000),
             mappingSnapshot,
+          );
+        }
+        if (learned && learned !== hintSnapshot?.bucket) {
+          await change(
+            rates,
+            hint,
+            (row) =>
+              (row.observedAt ?? 0) > observedAt ? null : { ...row, bucket: learned, observedAt },
+            Math.max(retention, pause + 1000),
+            hintSnapshot,
           );
         }
         if (pause) {
