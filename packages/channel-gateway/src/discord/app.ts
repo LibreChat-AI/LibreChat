@@ -235,15 +235,26 @@ export class DiscordGatewayApp {
         },
       }),
       async () => {
-        if (setup.headers.get('x-discord-workers') === '1') {
-          if (!signal.aborted)
-            await new Promise<void>((resolve) =>
-              signal.addEventListener('abort', () => resolve(), { once: true }),
-            );
-          return;
-        }
+        let inApi = setup.headers.get('x-discord-workers') === '1';
+        const refreshMs = Math.max(1000, policy.workerPollMs);
+        let refreshAt = performance.now() + refreshMs;
         while (!signal.aborted) {
           try {
+            if (performance.now() >= refreshAt) {
+              refreshAt = performance.now() + refreshMs;
+              const response = await request(base + '/bootstrap', {
+                headers,
+                redirect: 'error',
+                signal: AbortSignal.any([signal, AbortSignal.timeout(config.API_CALL_TIMEOUT_MS)]),
+              });
+              await response.body?.cancel();
+              if (!response.ok) throw new Error('Discord worker policy unavailable');
+              inApi = response.headers.get('x-discord-workers') === '1';
+            }
+            if (inApi) {
+              await delay(refreshMs, undefined, { signal });
+              continue;
+            }
             const result = await request(base + '/work', {
               method: 'POST',
               headers,
