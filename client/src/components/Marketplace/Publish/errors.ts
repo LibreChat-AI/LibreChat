@@ -30,3 +30,9 @@ export function marketplaceErrorKey(error: unknown): TranslationKeys {
   const { code } = readFailure(error);
   return (code && KEYS[code]) || 'com_marketplace_error_generic';
 }
+
+/** Whether trying the same request again can help: no stable code, or the server's own check was down. */
+export function isTransient(error: unknown): boolean {
+  const { code } = readFailure(error);
+  return code == null || code === ListingErrorCodes.SERVER_UNAVAILABLE;
+}

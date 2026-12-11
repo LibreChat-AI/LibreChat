@@ -12,10 +12,13 @@ const mockUseWatch = jest.fn();
 const mockUseAuthContext = jest.fn();
 const mockUseHasAccess = jest.fn();
 const mockUseResourcePermissions = jest.fn();
+let mockDirty = false;
+const mockPublish = jest.fn();
 
 jest.mock('react-hook-form', () => ({
   useFormContext: () => ({
     control: {},
+    formState: { isDirty: mockDirty },
   }),
   useWatch: (params) => mockUseWatch(params),
 }));
@@ -162,6 +165,10 @@ jest.mock('../Page/unsaved', () => ({
   useUnsaved: () => mockUnsaved,
 }));
 
+jest.mock('~/components/Marketplace/Publish', () => ({
+  usePublishEntry: () => mockPublish(),
+}));
+
 jest.mock('../Page/Menu', () => ({
   __esModule: true,
   default: ({ onStartChat }: { onStartChat?: () => void }) => (
@@ -172,6 +179,7 @@ jest.mock('../Page/Menu', () => ({
 jest.mock('@librechat/client', () => ({
   Spinner: () => <div data-testid="spinner" />,
   useMediaQuery: () => false,
+  TooltipAnchor: ({ render }: { render: React.ReactNode }) => render,
   Button: ({
     children,
     variant: _variant,
@@ -251,6 +259,8 @@ describe('AgentFooter', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockDirty = false;
+    mockPublish.mockReturnValue({ item: null, dialog: null });
     // Reset to default mock implementations
     mockUseWatch.mockImplementation(({ name }) => {
       if (name === 'agent') {
@@ -282,6 +292,33 @@ describe('AgentFooter', () => {
       hasPermission: () => true,
       isLoading: false,
       permissionBits: 0,
+    });
+  });
+
+  describe('Publish entry', () => {
+    const entry = { item: { onClick: jest.fn() }, dialog: <div data-testid="publish-dialog" /> };
+
+    test('opens the publish dialog from the panel and keeps Save', () => {
+      mockPublish.mockReturnValue(entry);
+      render(<AgentFooter {...defaultProps} />);
+      fireEvent.click(screen.getByRole('button', { name: 'com_marketplace_publish' }));
+      expect(entry.item.onClick).toHaveBeenCalled();
+      expect(screen.getByTestId('publish-dialog')).toBeInTheDocument();
+      expect(screen.getByText('Save')).toBeInTheDocument();
+    });
+
+    test('says only the saved version is published while there are unsaved edits', () => {
+      mockPublish.mockReturnValue(entry);
+      mockDirty = true;
+      render(<AgentFooter {...defaultProps} />);
+      expect(
+        screen.getByRole('button', { name: 'com_marketplace_publish_saved' }),
+      ).toBeInTheDocument();
+    });
+
+    test('offers nothing when the hook withholds the entry', () => {
+      render(<AgentFooter {...defaultProps} />);
+      expect(screen.queryByRole('button', { name: /com_marketplace_publish/ })).toBeNull();
     });
   });
 

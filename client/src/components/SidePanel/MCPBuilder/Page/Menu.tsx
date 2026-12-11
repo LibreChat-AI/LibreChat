@@ -5,8 +5,8 @@ import { Button, OGDialog, OGDialogTemplate, Spinner, TooltipAnchor } from '@lib
 import type { MenuItemProps } from '~/common/menus';
 import type { MCPServerDefinition } from '~/hooks';
 import { usePublishEntry } from '~/components/Marketplace/Publish';
-import More, { hasItems } from '~/components/Workspace/Page/More';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
+import { Actions } from '~/components/Workspace/Page/More';
 import { useLocalize } from '~/hooks';
 
 /** What can be done to a stored server besides editing it. Delete and Share sit in the bar as
@@ -50,7 +50,7 @@ export default function Menu({
 
   return (
     <>
-      {hasItems(items) && <More items={items} />}
+      <Actions items={items} />
       {publish.dialog}
       <TooltipAnchor
         description={localize('com_ui_delete')}

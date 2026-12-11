@@ -17,6 +17,7 @@ import {
   OGDialogContent,
   OGDialogTrigger,
   TooltipAnchor,
+  InfoHoverCard,
   useToastContext,
 } from '@librechat/client';
 import type { TPrincipal } from 'librechat-data-provider';
@@ -467,10 +468,18 @@ export default function GenericGrantAccessDialog({
 
                     {peopleUnavailable && (
                       <Alert role="status" variant="info">
-                        <p className="font-medium">{localize('com_ui_share_people_disabled')}</p>
-                        <p className="mt-0.5">
-                          {localize('com_ui_share_people_disabled_hint', { 0: adminName })}
-                        </p>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium">
+                            {localize('com_ui_share_people_disabled')}
+                          </span>
+                          <InfoHoverCard
+                            icon="info"
+                            label={localize('com_ui_share_people_disabled')}
+                            content={localize('com_ui_share_people_disabled_hint', {
+                              0: adminName,
+                            })}
+                          />
+                        </div>
                       </Alert>
                     )}
                     {canManagePrincipals && peopleOff && (

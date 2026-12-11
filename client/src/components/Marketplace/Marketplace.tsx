@@ -1,9 +1,9 @@
 import { useMemo, useRef, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { LISTING_KINDS, LISTING_SORTS } from 'librechat-data-provider';
-import { Alert, Button, Dropdown, EmptyState, Skeleton } from '@librechat/client';
-import { Users, UserRound, ClipboardCheck, ArrowDownWideNarrow } from 'lucide-react';
-import type { ListingKind, ListingSort, TListingSummary } from 'librechat-data-provider';
+import { Radio, Button, Skeleton, EmptyState } from '@librechat/client';
+import { Search, Sparkles, LayoutGrid, ClipboardCheck } from 'lucide-react';
+import type { ListingKind, ListingSort } from 'librechat-data-provider';
 import type React from 'react';
 import {
   useGetStartupConfig,
@@ -12,48 +12,45 @@ import {
 } from '~/data-provider';
 import MarketplaceAdminSettings from '~/components/Agents/MarketplaceAdminSettings';
 import { MARKETPLACE_REVIEW_PATH } from '~/components/Workspace/paths';
+import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
+import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { DEFAULT_APP_TITLE } from '~/utils/documentTitle';
 import { useDocumentTitle, useLocalize } from '~/hooks';
 import SearchBar from '~/components/Agents/SearchBar';
 import AgentGrid from '~/components/Agents/AgentGrid';
-import ListingCard from './ListingCard';
+import PageError, { usePageRetry } from './PageError';
+import Listings, { Featured } from './Listings';
+import Filters, { ALL } from './Filters';
 import { KINDS } from './meta';
 import { cn } from '~/utils';
 
-/** The "All categories" option; a real empty value would render as an empty label. */
-const ALL = '__all__';
-const GRID = 'grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3';
-
-function Grid({ items }: { items: TListingSummary[] }) {
-  return (
-    /** List roles on divs: the global `li a` rule would underline and recolor each card's title. */
-    <div role="list" className={GRID}>
-      {items.map((listing) => (
-        <div role="listitem" key={listing.id} className="min-w-0">
-          <ListingCard listing={listing} />
-        </div>
-      ))}
-    </div>
-  );
-}
-
+/** The list's shape while it loads: a header row and listing rows, announced once. */
 function Skeletons() {
+  const localize = useLocalize();
   return (
-    <div className={GRID} aria-hidden="true">
+    <div className="flex flex-col gap-2" aria-busy="true">
+      <span className="sr-only" role="status">
+        {localize('com_ui_loading')}
+      </span>
+      <Skeleton className="h-8 w-full" />
       {Array.from({ length: 6 }, (_, index) => (
-        <Skeleton key={index} className="h-40" />
+        <Skeleton key={index} className="h-12" />
       ))}
     </div>
   );
 }
 
-/** Browse for Marketplace v2: search, sort, kind and category filters, a promoted rail, a grid. */
+/** Browse for Marketplace v2: kind tabs, a search, one filter menu, the promoted row, a list. */
 export default function Marketplace() {
   const localize = useLocalize();
   const [params, setParams] = useSearchParams();
   const [seen, setSeen] = useState<string[]>([]);
   const scroller = useRef<HTMLDivElement>(null);
   const { data: config } = useGetStartupConfig();
+  const { search } = useLocation();
+  const small = useDrawerViewport();
+  /** Carried to a listing, so its Back returns to this exact search. */
+  const origin = useMemo(() => ({ from: search }), [search]);
   useDocumentTitle(`${localize('com_marketplace_title')} | ${DEFAULT_APP_TITLE}`);
 
   const q = params.get('q') ?? '';
@@ -61,16 +58,19 @@ export default function Marketplace() {
   const kind = (LISTING_KINDS as readonly string[]).includes(kindParam ?? '')
     ? (kindParam as ListingKind)
     : undefined;
-  const sortParam = params.get('sort');
-  const sort: ListingSort = (LISTING_SORTS as readonly string[]).includes(sortParam ?? '')
-    ? (sortParam as ListingSort)
-    : 'newest';
   const category = params.get('category') || undefined;
   const mine = params.get('mine') === '1';
-  const shared = params.get('shared') === '1';
+  /** The server applies Mine alone, in its own order: a stale Shared or sort beside it is dropped. */
+  const shared = params.get('shared') === '1' && !mine;
+  const sortParam = params.get('sort');
+  const sort: ListingSort =
+    !mine && (LISTING_SORTS as readonly string[]).includes(sortParam ?? '')
+      ? (sortParam as ListingSort)
+      : 'newest';
 
   const filters = { kind, category, q: q || undefined, sort, mine, shared };
   const list = useListingsInfiniteQuery(filters);
+  const paging = usePageRetry(list);
   const filtered = kind != null || category != null || q !== '' || mine || shared;
   const promoted = usePromotedListingsQuery({ enabled: !filtered });
 
@@ -111,52 +111,57 @@ export default function Marketplace() {
     setParams(next);
   };
 
-  const sorts = LISTING_SORTS.map((value) => ({
-    value,
-    label: localize(value === 'newest' ? 'com_agents_sort_newest' : 'com_agents_sort_popular'),
-  }));
-  const categoryOptions = [
-    { value: ALL, label: localize('com_marketplace_all_categories') },
-    ...categories.map((value) => ({ value, label: value })),
-  ];
-
   let results: React.ReactNode;
-  if (list.isError) {
+  if (list.isError && !list.data) {
     results = (
-      <Alert variant="error">
-        <span>{localize('com_marketplace_error_load')}</span>
-        <Button variant="outline" size="sm" className="ms-3" onClick={() => list.refetch()}>
-          {localize('com_ui_retry')}
-        </Button>
-      </Alert>
+      <PageError
+        message="com_marketplace_error_load"
+        busy={list.isFetching}
+        onRetry={() => list.refetch()}
+      />
     );
   } else if (list.isLoading) {
     results = <Skeletons />;
   } else if (items.length === 0 && !list.hasNextPage) {
     results =
       rail.length > 0 ? null : (
-        <EmptyState
-          icon={KINDS[kind ?? 'agent'].icon}
-          title={localize('com_marketplace_empty')}
-          description={localize(
-            filtered ? 'com_marketplace_empty_filtered' : 'com_marketplace_empty_all',
+        <div className="flex min-h-64 flex-1 items-center justify-center">
+          {filtered ? (
+            <EmptyState
+              icon={Search}
+              title={localize('com_marketplace_empty_filtered')}
+              action={
+                <Button variant="outline" onClick={() => setParams(new URLSearchParams())}>
+                  {localize('com_marketplace_clear_all')}
+                </Button>
+              }
+            />
+          ) : (
+            <EmptyState
+              icon={LayoutGrid}
+              title={localize('com_marketplace_empty')}
+              description={localize('com_marketplace_empty_all')}
+            />
           )}
-        />
+        </div>
       );
   } else {
     results = (
       <div className={cn(list.isFetching && !list.isFetchingNextPage && 'opacity-70')}>
-        {items.length > 0 && <Grid items={items} />}
+        {items.length > 0 && <Listings items={items} mine={mine} origin={origin} />}
         {truncated && (
           <p className="text-text-tertiary mt-3 text-xs">{localize('com_marketplace_truncated')}</p>
         )}
-        {list.hasNextPage && (
+        {list.isError && (
+          <PageError
+            message="com_marketplace_error_load"
+            busy={list.isFetching}
+            onRetry={paging.retry}
+          />
+        )}
+        {list.hasNextPage && !list.isError && (
           <div className="mt-4 flex justify-center">
-            <Button
-              variant="outline"
-              disabled={list.isFetchingNextPage}
-              onClick={() => list.fetchNextPage()}
-            >
+            <Button variant="outline" disabled={list.isFetchingNextPage} onClick={paging.next}>
               {localize(list.isFetchingNextPage ? 'com_ui_loading' : 'com_marketplace_more')}
             </Button>
           </div>
@@ -165,116 +170,99 @@ export default function Marketplace() {
     );
   }
 
+  const count = items.length + rail.length;
+  /** The v1 list has no shared-only filter, so it would contradict the selected control. */
+  const legacy = kind === 'agent' && !shared;
+  const moderator = config?.marketplaceModerator === true;
+  const heading = 'text-text-primary mb-2 flex items-center gap-1.5 text-sm font-semibold';
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <h1 className="sr-only">{localize('com_marketplace_title')}</h1>
-      <div className="border-border-light shrink-0 border-b p-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <SearchBar
-            value={q}
-            onSearch={(value) => {
-              if (value.trim() !== q) {
-                update({ q: value.trim() || undefined });
-              }
-            }}
-            label={localize('com_marketplace_search')}
-            className="min-w-[min(100%,10rem)] flex-1"
-          />
-          <MarketplaceAdminSettings />
-          <Dropdown
-            value={sort}
-            onChange={(value) => update({ sort: value === 'newest' ? undefined : value })}
-            options={sorts}
-            sizeClasses="w-40 max-w-[calc(100vw-1.5rem)]"
-            icon={<ArrowDownWideNarrow className="size-3.5 shrink-0" aria-hidden="true" />}
-            shape="default"
-            variant="compact"
-            triggerClassName="w-40 max-w-full"
-            ariaLabel={localize('com_agents_sort_label')}
-          />
-          <Button
-            variant="outline-toggle"
-            size="compact"
-            aria-pressed={mine}
-            onClick={() => update({ mine: mine ? undefined : '1' })}
-          >
-            <UserRound className="size-3.5 shrink-0" aria-hidden="true" />
-            {localize('com_marketplace_mine')}
-          </Button>
-          {config?.marketplaceModerator === true && (
-            <Button asChild variant="outline" size="compact">
-              <Link to={MARKETPLACE_REVIEW_PATH}>
-                <ClipboardCheck className="size-3.5 shrink-0" aria-hidden="true" />
-                {localize('com_marketplace_review')}
-              </Link>
-            </Button>
-          )}
-        </div>
-        <div
-          role="group"
-          aria-label={localize('com_marketplace_kind_filter')}
-          className="mt-3 flex flex-wrap items-center gap-1.5"
-        >
-          <Button
-            variant="outline-toggle"
-            size="compact"
-            aria-pressed={kind == null}
-            onClick={() => update({ kind: undefined })}
-          >
-            {localize('com_marketplace_kind_all')}
-          </Button>
-          {LISTING_KINDS.map((value) => (
-            <Button
-              key={value}
-              variant="outline-toggle"
-              size="compact"
-              aria-pressed={kind === value}
-              onClick={() => update({ kind: value })}
-            >
-              {localize(KINDS[value].many)}
-            </Button>
-          ))}
-          <Button
-            variant="outline-toggle"
-            size="compact"
-            aria-pressed={shared}
-            className="ms-auto"
-            onClick={() => update({ shared: shared ? undefined : '1' })}
-          >
-            <Users className="size-3.5 shrink-0" aria-hidden="true" />
-            {localize('com_marketplace_shared')}
-          </Button>
-          {categories.length > 0 && (
-            <Dropdown
-              value={category ?? ALL}
-              onChange={(value) => update({ category: value === ALL ? undefined : value })}
-              options={categoryOptions}
-              sizeClasses="w-44 max-w-[calc(100vw-1.5rem)]"
-              shape="default"
-              variant="compact"
-              triggerClassName="w-44 max-w-full"
-              ariaLabel={localize('com_ui_category')}
-            />
-          )}
-        </div>
-      </div>
-      <div ref={scroller} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto p-3">
+    <div
+      ref={scroller}
+      className="text-text-primary min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
+    >
+      <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-4 py-4 md:px-6">
+        <header className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            {small && <OpenSidebar className="size-9 shrink-0" />}
+            <h1 className="text-text-primary text-xl font-semibold">
+              {localize('com_marketplace_title')}
+            </h1>
+          </div>
+          <div className="flex items-center gap-2">
+            <MarketplaceAdminSettings />
+            {moderator && (
+              <Button asChild variant="outline">
+                <Link to={MARKETPLACE_REVIEW_PATH}>
+                  <ClipboardCheck className="size-4 shrink-0" aria-hidden="true" />
+                  {localize('com_marketplace_review')}
+                </Link>
+              </Button>
+            )}
+          </div>
+        </header>
         {rail.length > 0 && (
-          <section aria-labelledby="marketplace-promoted" className="mb-6">
-            <h2 id="marketplace-promoted" className="text-text-primary mb-2 text-sm font-semibold">
+          <section aria-labelledby="marketplace-promoted">
+            <h2 id="marketplace-promoted" className={heading}>
+              <Sparkles className="text-text-secondary size-4" aria-hidden="true" />
               {localize('com_marketplace_promoted')}
             </h2>
-            <Grid items={rail} />
+            <Featured items={rail} origin={origin} />
           </section>
         )}
-        {results}
-        {/* The v1 list has no shared-only filter, so it would contradict the selected control. */}
-        {kind === 'agent' && !shared && (
-          <section aria-labelledby="marketplace-shared-with-you" className="mt-8">
-            <h2
-              id="marketplace-shared-with-you"
-              className="text-text-primary mb-2 text-sm font-semibold"
+        <div className="flex flex-col gap-3">
+          <Radio
+            wrap
+            size="sm"
+            className="self-start"
+            value={kind ?? ALL}
+            onChange={(value) => update({ kind: value === ALL ? undefined : value })}
+            aria-label={localize('com_marketplace_kind_filter')}
+            options={[ALL, ...LISTING_KINDS].map((value) => ({
+              value,
+              label: localize(
+                value === ALL ? 'com_marketplace_kind_all' : KINDS[value as ListingKind].many,
+              ),
+            }))}
+          />
+          <div className="flex items-center gap-2">
+            <SearchBar
+              value={q}
+              onSearch={(value) => {
+                if (value.trim() !== q) {
+                  update({ q: value.trim() || undefined });
+                }
+              }}
+              label={localize('com_marketplace_search')}
+              instructions={localize('com_marketplace_search_instructions')}
+              className="min-w-0 flex-1"
+            />
+            <Filters
+              sort={sort}
+              mine={mine}
+              shared={shared}
+              category={category}
+              categories={categories}
+              update={update}
+            />
+          </div>
+          {!list.isLoading && !(list.isError && !list.data) && count > 0 && (
+            <p
+              /* The legacy agents list announces its own count under this id. */
+              id={legacy ? undefined : 'search-results-count'}
+              className="text-text-secondary text-sm"
+              role="status"
             >
+              {localize(list.hasNextPage ? 'com_marketplace_count_more' : 'com_marketplace_count', {
+                count,
+              })}
+            </p>
+          )}
+          {results}
+        </div>
+        {legacy && (
+          <section aria-labelledby="marketplace-shared-with-you">
+            <h2 id="marketplace-shared-with-you" className={heading}>
               {localize('com_marketplace_shared_with_you')}
             </h2>
             {/* The v1 list: agents this account can open that were never published as listings. */}

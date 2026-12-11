@@ -38,7 +38,7 @@ export default function usePublishEntry({
   return {
     item: {
       label: localize('com_marketplace_publish'),
-      icon: <Store className="icon-sm text-text-primary me-2" aria-hidden="true" />,
+      icon: <Store className="text-text-secondary size-4" aria-hidden="true" />,
       /** Opens a dialog, so the menu stays mounted and hands it this item to return focus to. */
       hideOnClick: false,
       ref: itemRef,

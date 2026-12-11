@@ -1,14 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { Alert, Button, OGDialog, Spinner, OGDialogClose } from '@librechat/client';
 import { AccessRoleIds, ResourceType, ListingErrorCodes } from 'librechat-data-provider';
 import { useUpdateResourcePermissionsMutation } from 'librechat-data-provider/react-query';
-import {
-  Alert,
-  Button,
-  OGDialog,
-  Spinner,
-  OGDialogClose,
-  OGDialogTemplate,
-} from '@librechat/client';
 import type {
   ListingKind,
   TPublishPreview,
@@ -22,12 +16,15 @@ import {
   usePublishListingMutation,
   readFailure,
 } from '~/data-provider/Marketplace/publish';
-import { DetailsStep, ReviewStep, VisibilityStep, CapabilityList, FindingsList } from './Steps';
+import { DetailsStep, ReviewStep, VisibilityStep, CapabilityList } from './Steps';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
 import { PUBLISH_SOURCE, usePublishAccess } from './access';
-import { marketplaceErrorKey } from './errors';
+import { marketplaceErrorKey, isTransient } from './errors';
+import { listingPath } from '~/components/Workspace/paths';
+import { FindingsList } from '../Review/Content';
 import { useLocalize } from '~/hooks';
 import { parseTags } from './model';
+import Dialog from '../Dialog';
 
 type Step = 'details' | 'review' | 'visibility' | 'done';
 
@@ -48,7 +45,8 @@ function Wizard({
   sourceId,
   name,
   summary = '',
-}: Omit<PublishDialogProps, 'open' | 'onOpenChange' | 'triggerRef'>) {
+  onClose,
+}: Omit<PublishDialogProps, 'open' | 'onOpenChange' | 'triggerRef'> & { onClose: () => void }) {
   const localize = useLocalize();
   const { canShareEveryone, canShare, scope } = usePublishAccess(kind);
   const [step, setStep] = useState<Step>('details');
@@ -69,6 +67,7 @@ function Wizard({
   const [previewFailure, setPreviewFailure] = useState<{
     key: TranslationKeys;
     findings: Finding[];
+    transient: boolean;
   }>();
   const [acknowledged, setAcknowledged] = useState(false);
   const [visibility, setVisibility] = useState<Visibility>('private');
@@ -140,7 +139,11 @@ function Wizard({
             review(other);
             return;
           }
-          setPreviewFailure({ key: marketplaceErrorKey(error), findings: found });
+          setPreviewFailure({
+            key: marketplaceErrorKey(error),
+            findings: found,
+            transient: isTransient(error),
+          });
         },
       },
     );
@@ -204,7 +207,7 @@ function Wizard({
           setStep('review');
         } else if (code === ListingErrorCodes.PREVIEW_CHANGED) {
           review(listingId);
-          setPreviewFailure({ key: marketplaceErrorKey(error), findings: [] });
+          setPreviewFailure({ key: marketplaceErrorKey(error), findings: [], transient: false });
         } else if (code === ListingErrorCodes.ALREADY_LISTED && existing && !versionMode) {
           setListingId(existing);
           review(existing);
@@ -233,11 +236,27 @@ function Wizard({
     setStep(step === 'visibility' ? 'review' : 'details');
   };
 
-  const title = versionMode
-    ? localize('com_marketplace_publish_version')
-    : localize('com_marketplace_publish');
   const submitting = step === lastStep;
   const approved = result?.reviewState === 'approved';
+  const titles: Record<Step, TranslationKeys> = {
+    details: 'com_marketplace_step_details',
+    review: versionMode ? 'com_marketplace_step_review_version' : 'com_marketplace_step_review',
+    visibility: 'com_marketplace_step_audience',
+    done: versionMode ? 'com_marketplace_publish_version' : 'com_marketplace_publish',
+  };
+  const title = localize(titles[step]);
+  let outcome: TranslationKeys = 'com_marketplace_result_pending';
+  if (versionMode) {
+    outcome = approved
+      ? 'com_marketplace_result_version_published'
+      : 'com_marketplace_result_version_pending';
+  } else if (approved) {
+    outcome =
+      visibility === 'private'
+        ? 'com_marketplace_result_private'
+        : 'com_marketplace_result_published';
+  }
+  const live = result?.slug != null && result.listingState === 'published';
 
   let main;
   if (step === 'details') {
@@ -245,6 +264,7 @@ function Wizard({
   } else if (step === 'review') {
     main = (
       <ReviewStep
+        kind={kind}
         draft={draft}
         tags={parsed.tags}
         preview={preview}
@@ -255,10 +275,22 @@ function Wizard({
         failure={
           previewFailure && (
             <Alert variant="error">
-              <div>
+              <div className="flex flex-col gap-2">
                 <p>{localize(previewFailure.key)}</p>
                 {previewFailure.findings.length > 0 && (
                   <FindingsList findings={previewFailure.findings} />
+                )}
+                {previewFailure.transient && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="self-start"
+                    disabled={dryRun.isLoading}
+                    onClick={() => review()}
+                  >
+                    {localize('com_marketplace_retry_preview')}
+                  </Button>
                 )}
               </div>
             </Alert>
@@ -281,15 +313,20 @@ function Wizard({
     main = (
       <div className="flex flex-col gap-4">
         <Alert variant={approved ? 'success' : 'info'} role="status">
-          {approved
-            ? localize('com_marketplace_result_published')
-            : localize('com_marketplace_result_pending')}
+          {localize(outcome)}
         </Alert>
         <CapabilityList capabilities={result?.capabilities ?? []} />
         {!versionMode && visibility !== 'private' && !approved && (
           <p className="text-text-secondary text-sm">
             {localize('com_marketplace_share_after_approval')}
           </p>
+        )}
+        {live && result?.slug && (
+          <Button asChild variant="outline" className="self-start">
+            <Link to={listingPath(result.slug)} onClick={onClose}>
+              {localize('com_marketplace_view_listing')}
+            </Link>
+          </Button>
         )}
         {approved && visibility === 'shared' && result && (
           <>
@@ -321,6 +358,7 @@ function Wizard({
   const error = failure && (
     <Alert variant="error" className="mt-4">
       <div>
+        <p className="font-medium">{localize('com_marketplace_result_failed')}</p>
         <p>{localize(failure.key)}</p>
         {failure.findings.length > 0 && <FindingsList findings={failure.findings} />}
       </div>
@@ -328,10 +366,8 @@ function Wizard({
   );
 
   return (
-    <OGDialogTemplate
+    <Dialog
       title={title}
-      description={step === 'done' ? undefined : localize('com_marketplace_publish_desc')}
-      className="max-w-lg"
       showCancelButton={step !== 'done'}
       cancelDisabled={pending}
       main={
@@ -340,7 +376,7 @@ function Wizard({
           {step !== 'done' && error}
         </>
       }
-      buttons={
+      leftButtons={
         step === 'details' || step === 'done' ? undefined : (
           <Button type="button" variant="outline" onClick={back} disabled={pending}>
             {localize('com_ui_back')}
@@ -365,7 +401,11 @@ function Wizard({
             onClick={submitting ? submit : next}
           >
             {pending && <Spinner className="size-4" />}
-            {submitting ? localize('com_ui_submit') : localize('com_ui_continue')}
+            {submitting
+              ? localize(
+                  versionMode ? 'com_marketplace_submit_version' : 'com_marketplace_submit_listing',
+                )
+              : localize('com_ui_continue')}
           </Button>
         )
       }
@@ -391,7 +431,7 @@ export default function PublishDialog({
   }
   return (
     <OGDialog open={open} onOpenChange={onOpenChange} triggerRef={triggerRef}>
-      <Wizard key={session} {...props} />
+      <Wizard key={session} {...props} onClose={() => onOpenChange(false)} />
     </OGDialog>
   );
 }

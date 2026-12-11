@@ -45,7 +45,9 @@ export default function Dependencies({
     <ul className="flex flex-col gap-2">
       {items.map((dep) => (
         <li key={dep.listingId} className="flex flex-wrap items-center gap-2 text-sm">
-          <span className="text-text-primary min-w-0 break-words">{dep.name ?? dep.listingId}</span>
+          <span className="text-text-primary min-w-0 break-words">
+            {dep.name ?? localize('com_marketplace_dep_hidden')}
+          </span>
           <span className="text-text-tertiary text-xs">
             {localize('com_marketplace_dep_min', { 0: String(dep.minVersion) })}
           </span>

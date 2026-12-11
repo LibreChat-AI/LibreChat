@@ -9,11 +9,12 @@ import {
   OGDialog,
   Textarea,
   Checkbox,
-  OGDialogTemplate,
+  InfoHoverCard,
   useToastContext,
 } from '@librechat/client';
-import type { ListingState, TListingJob } from 'librechat-data-provider';
+import type { ListingState, TListingJob, ListingVisibility } from 'librechat-data-provider';
 import type { MenuItemProps } from '~/common/menus';
+import type { TranslationKeys } from '~/hooks';
 import {
   useListingJobsQuery,
   useListingActionMutation,
@@ -23,6 +24,7 @@ import { listingPath } from '~/components/Workspace/paths';
 import { marketplaceErrorKey } from '../Publish/errors';
 import More from '~/components/Workspace/Page/More';
 import { useLocalize } from '~/hooks';
+import Dialog from '../Dialog';
 
 function Takedown({
   id,
@@ -45,6 +47,14 @@ function Takedown({
   const [choice, setChoice] = useState(removed);
   /** The dialog can outlive the removal, so a removed listing is forced on whatever was picked before. */
   const disableCopies = choice || removed;
+  /** The label names exactly what happens: removal, removal with the copies, or, for a listing
+   *  already removed, only the copies. */
+  let confirm: TranslationKeys = 'com_marketplace_takedown';
+  if (removed) {
+    confirm = 'com_marketplace_takedown_copies';
+  } else if (disableCopies) {
+    confirm = 'com_marketplace_takedown_with_copies';
+  }
   const mutation = useListingActionMutation({
     onSuccess: () => {
       onClose();
@@ -55,15 +65,14 @@ function Takedown({
       showToast({ status: 'error', message: localize(marketplaceErrorKey(error)) }),
   });
   return (
-    <OGDialogTemplate
+    <Dialog
+      width="confirm"
       title={localize('com_marketplace_takedown_title', { 0: name })}
-      description={localize('com_marketplace_takedown_desc')}
-      className="max-w-md"
       cancelDisabled={mutation.isLoading}
       main={
         <div className="flex flex-col gap-4">
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor={field}>{localize('com_marketplace_report_reason')}</Label>
+            <Label htmlFor={field}>{localize('com_marketplace_takedown_reason')}</Label>
             <Textarea
               id={field}
               value={reason}
@@ -72,7 +81,7 @@ function Takedown({
               onChange={(e) => setReason(e.target.value)}
             />
           </div>
-          <div className="flex items-start gap-2">
+          <div className="flex items-center gap-2">
             <Checkbox
               id={`${field}-copies`}
               checked={disableCopies}
@@ -80,9 +89,15 @@ function Takedown({
               onCheckedChange={(value) => setChoice(value === true)}
               aria-labelledby={`${field}-copies-label`}
             />
-            <Label id={`${field}-copies-label`} htmlFor={`${field}-copies`} variant="option">
+            <Label
+              id={`${field}-copies-label`}
+              htmlFor={`${field}-copies`}
+              variant="option"
+              className="w-fit"
+            >
               {localize('com_marketplace_takedown_copies')}
             </Label>
+            <InfoHoverCard icon="info" text={localize('com_marketplace_takedown_desc')} />
           </div>
         </div>
       }
@@ -96,7 +111,7 @@ function Takedown({
           }
         >
           {mutation.isLoading && <Spinner className="size-4" />}
-          {localize('com_marketplace_takedown')}
+          {localize(confirm)}
         </Button>
       }
     />
@@ -157,7 +172,7 @@ export function JobStatus({ id, enabled }: { id: string; enabled: boolean }) {
               })
             }
           >
-            {localize('com_ui_retry')}
+            {localize('com_marketplace_takedown_retry')}
           </Button>
         )}
       </div>
@@ -182,13 +197,27 @@ export default function ModerationActions({
   name,
   slug,
   state,
+  promoted = false,
+  visibility,
   moderator = true,
+  part = 'all',
 }: {
   id: string;
   name: string;
   slug: string;
   state: ListingState;
+  /** Whether the listing is on the promoted rail, which picks Promote or Remove promotion. */
+  promoted?: boolean;
+  /** Only a tenant-visible listing can appear on the rail, so only it can be promoted. */
+  visibility?: ListingVisibility;
   moderator?: boolean;
+  /**
+   * Which actions, laid out for where they sit. `all` is a page bar: a lone action as itself,
+   * several in a menu. In a dialog's action row the takedown is `removal`, the dialog's solid destructive button
+   * at the start of the row, and the rest are `buttons` (each its own outline button) or `menu`
+   * (one outline menu button, or the action itself when there is one).
+   */
+  part?: 'all' | 'removal' | 'buttons' | 'menu';
 }) {
   const navigate = useNavigate();
   const localize = useLocalize();
@@ -207,30 +236,35 @@ export default function ModerationActions({
   const published = state === 'published';
   const items: MenuItemProps[] = [
     {
+      id: 'promote',
       label: localize('com_marketplace_promote'),
       icon: <Star className="text-text-secondary size-4" aria-hidden="true" />,
-      show: moderator && published,
+      show: moderator && published && !promoted && visibility === 'tenant',
       onClick: () => mutation.mutate({ id, action: 'promote' }),
     },
     {
+      id: 'demote',
       label: localize('com_marketplace_demote'),
       icon: <StarOff className="text-text-secondary size-4" aria-hidden="true" />,
-      show: moderator && published,
+      show: moderator && published && promoted,
       onClick: () => mutation.mutate({ id, action: 'demote' }),
     },
     {
+      id: 'unlist',
       label: localize('com_marketplace_unlist'),
       icon: <EyeOff className="text-text-secondary size-4" aria-hidden="true" />,
       show: published,
       onClick: () => mutation.mutate({ id, action: 'unlist' }),
     },
     {
+      id: 'relist',
       label: localize('com_marketplace_relist'),
       icon: <Eye className="text-text-secondary size-4" aria-hidden="true" />,
       show: state === 'unlisted',
       onClick: () => mutation.mutate({ id, action: 'relist' }),
     },
     {
+      id: 'takedown',
       label: localize('com_marketplace_takedown'),
       icon: <Ban className="text-text-destructive size-4" aria-hidden="true" />,
       show: moderator,
@@ -239,9 +273,36 @@ export default function ModerationActions({
       onClick: () => setOpen(true),
     },
   ];
+  const shown = items.filter((item) => item.show !== false);
+  const removal = shown.find((item) => item.id === 'takedown');
+  const rest = part === 'all' ? shown : shown.filter((item) => item.id !== 'takedown');
+  const footer = part !== 'all';
+  /** A lone action is shown as itself: a menu of one hides it behind a click for nothing. */
+  const direct = part === 'buttons' || rest.length === 1 ? rest : [];
   return (
     <>
-      <More items={items} />
+      {part === 'removal' && removal != null && (
+        <Button ref={removal.ref} type="button" variant="destructive" onClick={removal.onClick}>
+          {removal.label}
+        </Button>
+      )}
+      {part !== 'removal' &&
+        direct.map((item) => (
+          <Button
+            key={item.id}
+            ref={item.ref}
+            type="button"
+            variant={footer ? 'outline' : 'ghost'}
+            size={footer ? 'default' : 'sm'}
+            onClick={item.onClick}
+          >
+            {!footer && item.icon}
+            {item.label}
+          </Button>
+        ))}
+      {part !== 'removal' && direct.length === 0 && rest.length > 1 && (
+        <More items={rest} footer={footer} />
+      )}
       <OGDialog open={open} onOpenChange={setOpen} triggerRef={takedownRef}>
         <Takedown
           id={id}

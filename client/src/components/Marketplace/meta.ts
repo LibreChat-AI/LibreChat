@@ -1,6 +1,11 @@
 import { ListingErrorCodes } from 'librechat-data-provider';
 import { Bot, Server, Sparkles, MessageSquareText } from 'lucide-react';
-import type { ListingKind, ListingCapability, ListingReportReason } from 'librechat-data-provider';
+import type {
+  ListingKind,
+  ListingState,
+  ListingCapability,
+  ListingReportReason,
+} from 'librechat-data-provider';
 import type { LucideIcon } from 'lucide-react';
 import type { TranslationKeys } from '~/hooks';
 
@@ -13,6 +18,18 @@ export const REASON_LABELS: Record<ListingReportReason, TranslationKeys> = {
   inappropriate: 'com_marketplace_reason_inappropriate',
   other: 'com_marketplace_reason_other',
 };
+
+/** The label of each state a listing is shown in besides published. */
+export const STATES: Partial<Record<ListingState, TranslationKeys>> = {
+  pending: 'com_marketplace_state_pending',
+  rejected: 'com_marketplace_state_rejected',
+  unlisted: 'com_marketplace_state_unlisted',
+  removed: 'com_marketplace_state_removed',
+  draft: 'com_marketplace_state_draft',
+};
+
+/** Where a listing page was opened from, so Back returns to the same search. */
+export type Origin = { from?: string };
 
 export const KINDS: Record<
   ListingKind,
@@ -79,6 +96,8 @@ export function describeCapabilities(capabilities: ListingCapability[] = []): Ca
         return { id: capability, group: 'hosts', key: 'com_marketplace_cap_network', value };
       case 'oauth':
         return { id: capability, group: 'hosts', key: 'com_marketplace_cap_oauth', value };
+      case 'oauthMismatch':
+        return { id: capability, group: 'hosts', key: 'com_marketplace_cap_oauth_mismatch', value };
       case 'tools':
       case 'allowedTools':
         return { id: capability, group: 'tools', key: 'com_marketplace_cap_tool', value };

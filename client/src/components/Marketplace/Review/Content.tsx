@@ -1,14 +1,21 @@
 import { useState } from 'react';
-import { FileText } from 'lucide-react';
-import { Alert, Button, Skeleton, OGDialog, OGDialogTemplate } from '@librechat/client';
+import { FileText, ChevronRight } from 'lucide-react';
+import {
+  Alert,
+  Button,
+  Skeleton,
+  labelVariants,
+  Collapsible,
+  CollapsibleTrigger,
+  CollapsibleContent,
+} from '@librechat/client';
 import type { TReviewVersion } from 'librechat-data-provider';
-import type { RefObject } from 'react';
 import {
   useReviewVersionQuery,
   useReviewVersionFileQuery,
 } from '~/data-provider/Marketplace/review';
-import { FindingsList } from '../Publish/Steps';
 import { useLocalize } from '~/hooks';
+import { cn } from '~/utils';
 
 const FIELDS = {
   description: 'com_marketplace_field_description',
@@ -24,38 +31,101 @@ const FIELDS = {
   apiKey: 'com_marketplace_field_api_key',
 } as const;
 
-/** Which payload fields each kind shows first, in reading order. */
-const ORDER: Record<TReviewVersion['listing']['kind'], Array<keyof typeof FIELDS>> = {
+/** Authored text each kind leads with, in reading order; shown whole, whitespace kept. */
+const TEXT: Record<TReviewVersion['listing']['kind'], Array<keyof typeof FIELDS>> = {
   prompt: ['prompt'],
   skill: ['description', 'body'],
-  mcpServer: ['url', 'type', 'description', 'oauth', 'apiKey'],
-  agent: ['description', 'instructions', 'tools', 'provider', 'model'],
+  mcpServer: ['description'],
+  agent: ['description', 'instructions'],
+};
+/** Short facts each kind has, read as label and value. */
+const FACTS: Record<TReviewVersion['listing']['kind'], Array<keyof typeof FIELDS>> = {
+  prompt: [],
+  skill: [],
+  mcpServer: ['url', 'type', 'oauth', 'apiKey'],
+  agent: ['provider', 'model', 'tools'],
 };
 const HIDDEN = new Set(['name', 'title']);
 
-const BLOCK =
-  'border-border-light bg-surface-secondary text-text-primary max-h-72 overflow-auto rounded-xl border p-3 text-xs break-words whitespace-pre-wrap';
+/** Whether a value says anything: empty text and empty lists are left out of the main view. */
+const present = (value: unknown) =>
+  value != null && value !== '' && !(Array.isArray(value) && value.length === 0);
 
-function Value({ value }: { value: unknown }) {
-  if (typeof value === 'string') {
-    return <pre className={BLOCK}>{value}</pre>;
+/** Raw fields in full, for whoever needs the exact shape. */
+const RAW = 'text-text-secondary font-mono text-xs break-words whitespace-pre-wrap';
+
+/** A short value as text: lists joined, flags as yes or no, settings objects as present. */
+function Fact({ value }: { value: unknown }) {
+  const localize = useLocalize();
+  if (typeof value === 'boolean') {
+    return <>{localize(value ? 'com_ui_yes' : 'com_ui_no')}</>;
   }
-  if (Array.isArray(value) && value.every((entry) => typeof entry === 'string')) {
-    return (
-      <ul className={`${BLOCK} flex flex-col gap-1 font-mono`}>
-        {(value as string[]).map((entry) => (
-          <li key={entry}>{entry}</li>
-        ))}
-      </ul>
-    );
+  if (Array.isArray(value)) {
+    return <>{value.map((entry) => String(entry)).join(', ')}</>;
   }
-  return <pre className={BLOCK}>{JSON.stringify(value, null, 2)}</pre>;
+  if (typeof value === 'object') {
+    return <>{localize('com_ui_yes')}</>;
+  }
+  return <>{String(value)}</>;
 }
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
+/** A disclosure in the reading flow: rolls open in place, so one body owns the scrolling. Its
+ *  content mounts only while open. */
+export function Disclosure({ title, children }: { title: string; children: React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Collapsible open={open} onOpenChange={setOpen}>
+      <CollapsibleTrigger appearance="disclosure" className="flex items-center">
+        {/* The app's disclosure chevron: pointing at the label while closed, down once open. */}
+        <ChevronRight
+          className={cn(
+            'text-text-secondary size-4 shrink-0 transition-transform duration-200 ease-out motion-reduce:transition-none',
+            open && 'rotate-90',
+          )}
+          aria-hidden="true"
+        />
+        <span className="text-text-primary text-sm font-medium">{title}</span>
+      </CollapsibleTrigger>
+      <CollapsibleContent motion="height" className="overflow-hidden">
+        <div className="pt-2">{children}</div>
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
+/** Scan findings, one file and rule per line. */
+export function FindingsList({ findings }: { findings: Array<{ path: string; rule: string }> }) {
+  return (
+    <ul className="mt-2 flex flex-col gap-1 text-xs">
+      {findings.map((finding) => (
+        <li key={`${finding.path}:${finding.rule}`} className="font-mono break-all">
+          {finding.path} ({finding.rule})
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export function Section({
+  title,
+  nested = false,
+  children,
+}: {
+  title: string;
+  /** A part of a section that already has its own heading: a quieter label, so they do not
+   *  read as two headings in a row. */
+  nested?: boolean;
+  children: React.ReactNode;
+}) {
   return (
     <section className="flex flex-col gap-1.5">
-      <h3 className="text-text-primary text-sm font-medium">{title}</h3>
+      <h3
+        className={
+          nested ? 'text-text-secondary text-xs font-medium' : labelVariants({ variant: 'section' })
+        }
+      >
+        {title}
+      </h3>
       {children}
     </section>
   );
@@ -79,7 +149,7 @@ function File({ versionId, path }: { versionId: string; path: string }) {
       </Alert>
     );
   }
-  return <pre className={BLOCK}>{file.data.content}</pre>;
+  return <pre className={RAW}>{file.data.content}</pre>;
 }
 
 function Files({ versionId, files }: { versionId: string; files: TReviewVersion['files'] }) {
@@ -118,17 +188,99 @@ function Files({ versionId, files }: { versionId: string; files: TReviewVersion[
   );
 }
 
-function Body({ versionId }: { versionId: string }) {
+/**
+ * A version's payload as a reader sees it: the authored text whole, short facts as labels and
+ * values, and every raw field under Technical details. A description equal to the summary shown
+ * above it is not repeated.
+ */
+export function Payload({
+  kind,
+  payload,
+  tools,
+  summary,
+  nested = false,
+}: {
+  kind: TReviewVersion['listing']['kind'];
+  payload: Record<string, unknown>;
+  /** The tool names an approval covers, when the version has any. */
+  tools?: string[];
+  /** The listing summary already on screen. */
+  summary?: string;
+  /** Inside a section of its own, so its parts take the quieter heading. */
+  nested?: boolean;
+}) {
   const localize = useLocalize();
-  const query = useReviewVersionQuery(versionId, true);
+  const text = TEXT[kind].filter(
+    (key) =>
+      present(payload[key]) &&
+      !(key === 'description' && String(payload[key]).trim() === summary?.trim()),
+  );
+  const facts: Array<[string, unknown]> = FACTS[kind]
+    .filter((key) => present(payload[key]))
+    .map((key) => [localize(FIELDS[key]), payload[key]]);
+  if (tools != null && tools.length > 0) {
+    facts.push([localize('com_marketplace_approved_tools'), tools]);
+  }
+  const raw = Object.fromEntries(Object.entries(payload).filter(([key]) => !HIDDEN.has(key)));
+  return (
+    <>
+      {text.map((key) => (
+        <Section key={key} title={localize(FIELDS[key])} nested={nested}>
+          <p className="text-text-primary text-sm break-words whitespace-pre-wrap">
+            {String(payload[key])}
+          </p>
+        </Section>
+      ))}
+      {facts.length > 0 && (
+        <dl className="grid grid-cols-[minmax(0,7rem)_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-sm sm:grid-cols-[minmax(0,10rem)_minmax(0,1fr)]">
+          {facts.map(([label, value]) => (
+            <div key={label} className="contents">
+              <dt className="text-text-secondary truncate">{label}</dt>
+              <dd className="text-text-primary wrap-anywhere">
+                <Fact value={value} />
+              </dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {Object.keys(raw).length > 0 && (
+        <Disclosure title={localize('com_marketplace_technical_details')}>
+          <pre className={RAW}>{JSON.stringify(raw, null, 2)}</pre>
+        </Disclosure>
+      )}
+    </>
+  );
+}
+
+type VersionQuery = ReturnType<typeof useReviewVersionQuery>;
+
+/** One version's content, scrolled with whatever holds it: scan warnings first, what changed,
+ *  the payload and its files. Pass the
+ *  version query when the caller also needs to know whether it loaded (the review panel enables
+ *  Approve on it); otherwise this reads it itself. */
+export function ContentBody({
+  versionId,
+  query: lifted,
+  summary,
+  warnings = true,
+}: {
+  versionId: string;
+  query?: VersionQuery;
+  /** Off when the caller shows the scan findings itself, higher up. */
+  warnings?: boolean;
+  summary?: string;
+}) {
+  const localize = useLocalize();
+  const own = useReviewVersionQuery(versionId, lifted == null);
+  const query = lifted ?? own;
   if (query.isLoading) {
     return (
       <div className="flex flex-col gap-3" aria-busy="true">
         <span className="sr-only" role="status">
           {localize('com_ui_loading')}
         </span>
-        <Skeleton className="h-24 w-full rounded-xl" />
-        <Skeleton className="h-24 w-full rounded-xl" />
+        <Skeleton className="h-6 w-1/3" />
+        <Skeleton className="h-24 w-full" />
       </div>
     );
   }
@@ -137,7 +289,13 @@ function Body({ versionId }: { versionId: string }) {
       <Alert variant="error">
         <div className="flex w-full flex-wrap items-center justify-between gap-2">
           <span>{localize('com_marketplace_content_error')}</span>
-          <Button type="button" size="sm" variant="outline" onClick={() => query.refetch()}>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={query.isFetching}
+            onClick={() => query.refetch()}
+          >
             {localize('com_ui_retry')}
           </Button>
         </div>
@@ -145,20 +303,9 @@ function Body({ versionId }: { versionId: string }) {
     );
   }
   const { payload, listing, changelog, scanWarnings, files } = query.data;
-  const shown = ORDER[listing.kind].filter((key) => payload[key] != null && payload[key] !== '');
-  const rest = Object.fromEntries(
-    Object.entries(payload).filter(
-      ([key, value]) => value != null && !HIDDEN.has(key) && !(shown as string[]).includes(key),
-    ),
-  );
   return (
-    <div className="flex max-h-[60vh] flex-col gap-4 overflow-y-auto pe-1">
-      {changelog && (
-        <Section title={localize('com_marketplace_changelog')}>
-          <p className="text-text-secondary text-sm break-words">{changelog}</p>
-        </Section>
-      )}
-      {scanWarnings.length > 0 && (
+    <div className="flex flex-col gap-4">
+      {warnings && scanWarnings.length > 0 && (
         <Alert variant="warning">
           <div>
             <p className="font-medium">{localize('com_marketplace_scan_warnings')}</p>
@@ -166,44 +313,13 @@ function Body({ versionId }: { versionId: string }) {
           </div>
         </Alert>
       )}
-      {shown.map((key) => (
-        <Section key={key} title={localize(FIELDS[key])}>
-          <Value value={payload[key]} />
-        </Section>
-      ))}
-      {Object.keys(rest).length > 0 && (
-        <Section title={localize('com_marketplace_content_other')}>
-          <Value value={rest} />
+      {changelog && (
+        <Section title={localize('com_marketplace_changelog')}>
+          <p className="text-text-primary text-sm break-words">{changelog}</p>
         </Section>
       )}
+      <Payload kind={listing.kind} payload={payload} summary={summary} />
       {files.length > 0 && <Files versionId={versionId} files={files} />}
     </div>
-  );
-}
-
-/** A read-only view of one version's whole content, so a reviewer reads what they approve. */
-export default function Content({
-  versionId,
-  name,
-  open,
-  onOpenChange,
-  triggerRef,
-}: {
-  versionId: string;
-  name: string;
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  triggerRef: RefObject<HTMLButtonElement>;
-}) {
-  const localize = useLocalize();
-  return (
-    <OGDialog open={open} onOpenChange={onOpenChange} triggerRef={triggerRef}>
-      <OGDialogTemplate
-        title={localize('com_marketplace_content_title', { 0: name })}
-        className="max-w-2xl"
-        showCloseButton
-        main={<Body versionId={versionId} />}
-      />
-    </OGDialog>
   );
 }

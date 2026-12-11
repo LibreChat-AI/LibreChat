@@ -1,5 +1,5 @@
 import { useId } from 'react';
-import { Alert, Button, Switch, Label } from '@librechat/client';
+import { Alert, Button, Switch, Label, InfoHoverCard } from '@librechat/client';
 import useSkillActiveState from '~/hooks/Skills/useSkillActiveState';
 import { useAuthContext, useLocalize } from '~/hooks';
 
@@ -25,9 +25,11 @@ export default function TurnOn({ skillId }: { skillId: string }) {
         </Alert>
       )}
       <div className="border-border-light flex items-center justify-between gap-3 rounded-lg border p-3">
-        <div className="min-w-0">
-          <Label id={id}>{localize('com_marketplace_turn_on')}</Label>
-          <p className="text-text-secondary text-xs">{localize('com_marketplace_turn_on_hint')}</p>
+        <div className="flex min-w-0 items-center gap-1.5">
+          <Label id={id} className="w-fit">
+            {localize('com_marketplace_use_in_chat')}
+          </Label>
+          <InfoHoverCard icon="info" text={localize('com_marketplace_turn_on_hint')} />
         </div>
         <Switch
           aria-labelledby={id}

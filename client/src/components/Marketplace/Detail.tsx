@@ -1,12 +1,21 @@
 import { useState } from 'react';
-import { ArrowLeft, Flag } from 'lucide-react';
-import { Link, useParams } from 'react-router-dom';
+import { Flag, SearchX, ArrowLeft } from 'lucide-react';
 import { ListingErrorCodes } from 'librechat-data-provider';
-import { Alert, Button, Chip, Skeleton } from '@librechat/client';
+import { Link, useParams, useLocation } from 'react-router-dom';
 import { ResourceType, PermissionBits } from 'librechat-data-provider';
-import type { TListingDetail, TListingReview, ListingState } from 'librechat-data-provider';
+import {
+  Chip,
+  Alert,
+  Button,
+  Skeleton,
+  EmptyState,
+  InfoHoverCard,
+  TooltipAnchor,
+} from '@librechat/client';
+import type { InstallState, TListingDetail, TListingReview } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import type { Intent } from './InstallDialog';
+import type { Origin } from './meta';
 import {
   useGetStartupConfig,
   useListingQuery,
@@ -17,47 +26,25 @@ import { useAuthContext, useLocalize, useResourcePermissions } from '~/hooks';
 import { MARKETPLACE_PATH } from '~/components/Workspace/paths';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
 import ModerationActions, { JobStatus } from './Review/Actions';
-import { KINDS, errorCode, formatCount } from './meta';
+import { KINDS, STATES, errorCode, formatCount } from './meta';
+import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
+import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { usePublishAccess } from './Publish';
 import InstallDialog from './InstallDialog';
+import { Payload } from './Review/Content';
 import Dependencies from './Dependencies';
 import ReportDialog from './ReportDialog';
 import Capabilities from './Capabilities';
+import PageError from './PageError';
 import Connect from './Connect';
 
-const STATES: Partial<Record<ListingState, TranslationKeys>> = {
-  pending: 'com_marketplace_state_pending',
-  rejected: 'com_marketplace_state_rejected',
-  unlisted: 'com_marketplace_state_unlisted',
-  removed: 'com_marketplace_state_removed',
-  draft: 'com_marketplace_state_draft',
+/** Where a saved install record stands when it is not a working copy. */
+const INSTALL_STATES: Partial<Record<InstallState, TranslationKeys>> = {
+  pending: 'com_marketplace_install_state_pending',
+  failed: 'com_marketplace_install_state_failed',
+  orphaned: 'com_marketplace_install_state_orphaned',
+  disabled: 'com_marketplace_install_state_disabled',
 };
-
-/** Top-level scalar fields of a payload, so any kind (an agent included) previews generically. */
-function Preview({ payload }: { payload: Record<string, unknown> }) {
-  const localize = useLocalize();
-  const rows = Object.entries(payload).flatMap(([key, value]): Array<[string, string]> => {
-    if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
-      return [[key, String(value).slice(0, 400)]];
-    }
-    return Array.isArray(value)
-      ? [[key, localize('com_marketplace_items', { 0: String(value.length) })]]
-      : [];
-  });
-  if (rows.length === 0) {
-    return null;
-  }
-  return (
-    <dl className="grid grid-cols-[minmax(0,8rem)_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm">
-      {rows.map(([key, value]) => (
-        <div key={key} className="contents">
-          <dt className="text-text-secondary truncate">{key}</dt>
-          <dd className="text-text-primary break-words whitespace-pre-wrap">{value}</dd>
-        </div>
-      ))}
-    </dl>
-  );
-}
 
 function Section({
   id,
@@ -69,7 +56,7 @@ function Section({
   children: React.ReactNode;
 }) {
   return (
-    <section aria-labelledby={id} className="border-border-light border-t pt-4">
+    <section aria-labelledby={id}>
       <h2 id={id} className="text-text-primary mb-2 text-base font-semibold">
         {title}
       </h2>
@@ -128,7 +115,9 @@ function Body({ detail }: { detail: TListingDetail }) {
   const localize = useLocalize();
   const { user } = useAuthContext();
   const { listing, version, versions } = detail;
-  const [intent, setIntent] = useState<Intent | null>(null);
+  /** The intent outlives the dialog's close, so its last view stays on screen while it leaves. */
+  const [intent, setIntent] = useState<Intent>('install');
+  const [installing, setInstalling] = useState(false);
   const [reporting, setReporting] = useState(false);
   const { data: config } = useGetStartupConfig();
   const moderator = config?.marketplaceModerator === true;
@@ -136,6 +125,7 @@ function Body({ detail }: { detail: TListingDetail }) {
   const installed = status.data?.installed === true;
   /** Any install record, usable or not (disabled by a takedown, orphaned, pending), can be removed. */
   const recorded = status.data?.state != null;
+  const recordState = !installed && status.data?.state ? INSTALL_STATES[status.data.state] : null;
   const offered = listing.state === 'published';
   const stateKey = STATES[listing.state];
   const { icon: Icon, one } = KINDS[listing.kind];
@@ -146,87 +136,99 @@ function Body({ detail }: { detail: TListingDetail }) {
   const isOwner = listing.mine === true || (!!user?.id && listing.author?.id === user.id);
   const { canShareEveryone, scope } = usePublishAccess(listing.kind);
   const { hasPermission } = useResourcePermissions(ResourceType.LISTING, listing.id);
+  const open = (next: Intent) => {
+    setIntent(next);
+    setInstalling(true);
+  };
+  const facts = [
+    author != null ? localize('com_marketplace_by', { 0: author }) : null,
+    localize('com_marketplace_installs', {
+      count: listing.installs,
+      0: formatCount(listing.installs),
+    }),
+    listing.version != null
+      ? localize('com_marketplace_version_n', { 0: String(listing.version) })
+      : null,
+  ].filter(Boolean);
 
   return (
-    <article className="mx-auto flex w-full max-w-3xl flex-col gap-4 p-4">
-      <Link
-        to={MARKETPLACE_PATH}
-        className="text-text-secondary hover:text-text-primary inline-flex w-fit items-center gap-1 text-sm"
-      >
-        <ArrowLeft className="size-4 rtl:rotate-180" aria-hidden="true" />
-        {localize('com_ui_back')}
-      </Link>
-      <header className="flex flex-wrap items-start gap-3">
-        <span className="bg-surface-tertiary text-text-secondary flex size-12 shrink-0 items-center justify-center rounded-full">
-          <Icon className="size-6" aria-hidden="true" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <h1 className="text-text-primary text-xl font-semibold break-words">
-            {listing.card.name}
-            {stateKey != null && (
-              <Chip tone="warning" className="ms-2 align-middle">
-                {localize(stateKey)}
-              </Chip>
-            )}
-          </h1>
-          <div className="mt-1 flex flex-wrap items-center gap-1.5">
-            <Chip tone="surface">{localize(one)}</Chip>
-            {installed && <Chip tone="success">{localize('com_marketplace_installed')}</Chip>}
-            <span className="text-text-tertiary text-xs">
-              {author != null && `${localize('com_marketplace_by', { 0: author })} · `}
-              {localize('com_marketplace_installs', { 0: formatCount(listing.installs) })}
-              {listing.version != null &&
-                ` · ${localize('com_marketplace_version_n', { 0: String(listing.version) })}`}
+    <article className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-4 md:px-6">
+      <header className="flex flex-col gap-4">
+        <Back />
+        {/* The name keeps a full line: the actions wrap onto their own row when it needs it. */}
+        <div className="flex flex-wrap items-start gap-x-3 gap-y-3">
+          <div className="flex min-w-[min(100%,18rem)] flex-1 items-start gap-3">
+            <span className="border-border-light text-text-secondary flex size-12 shrink-0 items-center justify-center rounded-xl border">
+              <Icon className="size-6" aria-hidden="true" />
             </span>
+            <div className="min-w-0 flex-1">
+              <h1 className="text-text-primary text-xl font-semibold break-words">
+                {listing.card.name}
+              </h1>
+              <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                <Chip tone="surface">{localize(one)}</Chip>
+                {stateKey != null && <Chip tone="warning">{localize(stateKey)}</Chip>}
+                {installed && <Chip tone="success">{localize('com_marketplace_installed')}</Chip>}
+                {recordState != null && <Chip tone="warning">{localize(recordState)}</Chip>}
+                <span className="text-text-secondary text-xs">{facts.join(' · ')}</span>
+              </div>
+            </div>
           </div>
-        </div>
-        <div className="flex items-center gap-2">
-          {hasPermission(PermissionBits.SHARE) && (
-            <GenericGrantAccessDialog
-              disabled={!offered}
-              resourceDbId={listing.id}
-              resourceId={listing.id}
-              resourceName={listing.card.name}
-              resourceType={ResourceType.LISTING}
-              scopeType={scope}
-              canSharePublic={canShareEveryone}
+          <div className="ms-auto flex flex-wrap items-center gap-2">
+            {offered && !status.isError && status.data?.updateAvailable === true && (
+              <Button variant="submit" onClick={() => open('update')}>
+                {localize('com_marketplace_update')}
+              </Button>
+            )}
+            {!installed && !status.isError && offered && (
+              <Button
+                disabled={version == null || status.isLoading}
+                onClick={() => open('install')}
+              >
+                {localize('com_marketplace_install')}
+              </Button>
+            )}
+            {recorded && (
+              <Button variant="outline" onClick={() => open('uninstall')}>
+                {localize('com_marketplace_uninstall')}
+              </Button>
+            )}
+            {hasPermission(PermissionBits.SHARE) && (
+              <GenericGrantAccessDialog
+                disabled={!offered}
+                resourceDbId={listing.id}
+                resourceId={listing.id}
+                resourceName={listing.card.name}
+                resourceType={ResourceType.LISTING}
+                scopeType={scope}
+                canSharePublic={canShareEveryone}
+              />
+            )}
+            <TooltipAnchor
+              description={localize('com_marketplace_report')}
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label={localize('com_marketplace_report')}
+                  onClick={() => setReporting(true)}
+                >
+                  <Flag className="size-4" aria-hidden="true" />
+                </Button>
+              }
             />
-          )}
-          {offered && !status.isError && status.data?.updateAvailable === true && (
-            <Button variant="submit" onClick={() => setIntent('update')}>
-              {localize('com_marketplace_update')}
-            </Button>
-          )}
-          {recorded && (
-            <Button variant="outline" onClick={() => setIntent('uninstall')}>
-              {localize('com_marketplace_uninstall')}
-            </Button>
-          )}
-          {!installed && !status.isError && offered && (
-            <Button
-              disabled={version == null || status.isLoading}
-              onClick={() => setIntent('install')}
-            >
-              {localize('com_marketplace_install')}
-            </Button>
-          )}
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label={localize('com_marketplace_report')}
-            onClick={() => setReporting(true)}
-          >
-            <Flag className="size-4" aria-hidden="true" />
-          </Button>
-          {(moderator || isOwner || hasPermission(PermissionBits.EDIT)) && (
-            <ModerationActions
-              id={listing.id}
-              name={listing.card.name}
-              slug={listing.slug}
-              state={listing.state}
-              moderator={moderator}
-            />
-          )}
+            {(moderator || isOwner || hasPermission(PermissionBits.EDIT)) && (
+              <ModerationActions
+                id={listing.id}
+                name={listing.card.name}
+                slug={listing.slug}
+                state={listing.state}
+                promoted={listing.promoted}
+                visibility={listing.visibility}
+                moderator={moderator}
+              />
+            )}
+          </div>
         </div>
       </header>
       {moderator && <JobStatus id={listing.id} enabled={listing.state === 'removed'} />}
@@ -244,33 +246,6 @@ function Body({ detail }: { detail: TListingDetail }) {
           </Button>
         </Alert>
       )}
-
-      <Section id="marketplace-overview" title={localize('com_marketplace_overview')}>
-        <p className="text-text-primary mb-3 text-sm break-words">{listing.card.summary}</p>
-        {version != null ? (
-          <Preview payload={version.payload} />
-        ) : (
-          <p className="text-text-secondary text-sm">{localize('com_marketplace_no_version')}</p>
-        )}
-      </Section>
-      <Section id="marketplace-capabilities" title={localize('com_marketplace_capabilities')}>
-        <Capabilities capabilities={version?.capabilities ?? []} />
-      </Section>
-      <Section id="marketplace-versions" title={localize('com_marketplace_versions')}>
-        <ul className="flex flex-col gap-1.5 text-sm">
-          {versions.map((item) => (
-            <li key={item.version} className="text-text-primary break-words">
-              <span className="font-medium">
-                {localize('com_marketplace_version_n', { 0: String(item.version) })}
-              </span>
-              {item.changelog ? ` · ${item.changelog}` : ''}
-            </li>
-          ))}
-        </ul>
-      </Section>
-      <Section id="marketplace-requires" title={localize('com_marketplace_requires')}>
-        <Dependencies requires={version?.requires ?? []} requirements={status.data?.requirements} />
-      </Section>
       {connecting && (
         <Section id="marketplace-connect" title={localize('com_marketplace_needs_auth')}>
           <Connect
@@ -280,19 +255,95 @@ function Body({ detail }: { detail: TListingDetail }) {
           />
         </Section>
       )}
-      {isOwner && <ReviewHistory id={listing.id} />}
-
-      {intent != null && (
-        <InstallDialog
-          listing={listing}
-          detail={detail}
-          intent={intent}
-          open
-          onOpenChange={(open) => !open && setIntent(null)}
-        />
+      <Section id="marketplace-overview" title={localize('com_marketplace_overview')}>
+        <div className="flex flex-col gap-3">
+          <p className="text-text-primary text-sm break-words">{listing.card.summary}</p>
+          {version != null && listing.state !== 'removed' && (
+            <p className="text-text-secondary flex items-center gap-1 text-xs">
+              <span>{localize('com_marketplace_third_party_label')}</span>
+              <InfoHoverCard icon="info" text={localize('com_marketplace_third_party')} />
+            </p>
+          )}
+          {version == null && (
+            <p className="text-text-secondary text-sm">{localize('com_marketplace_no_version')}</p>
+          )}
+        </div>
+      </Section>
+      {/* A pending listing has no approved version: its review comes next, and nothing is shown
+          that only a version could say. */}
+      {isOwner && version == null && <ReviewHistory id={listing.id} />}
+      {version != null && (
+        <>
+          <Section id="marketplace-capabilities" title={localize('com_marketplace_capabilities')}>
+            <Capabilities capabilities={version.capabilities} />
+          </Section>
+          {version.requires.length > 0 && (
+            <Section id="marketplace-requires" title={localize('com_marketplace_requires')}>
+              <Dependencies requires={version.requires} requirements={status.data?.requirements} />
+            </Section>
+          )}
+          <Section id="marketplace-content" title={localize('com_marketplace_content')}>
+            <div className="flex flex-col gap-4">
+              <Payload
+                kind={listing.kind}
+                payload={version.payload}
+                tools={version.approvedTools}
+                summary={listing.card.summary}
+              />
+            </div>
+          </Section>
+        </>
       )}
-      <ReportDialog id={listing.id} open={reporting} onOpenChange={setReporting} />
+      {versions.length > 0 && (
+        <Section id="marketplace-versions" title={localize('com_marketplace_versions')}>
+          <ul className="flex flex-col gap-1.5 text-sm">
+            {versions.map((item) => (
+              <li key={item.version} className="text-text-primary break-words">
+                <span className="font-medium">
+                  {localize('com_marketplace_version_n', { 0: String(item.version) })}
+                </span>
+                {item.changelog ? ` · ${item.changelog}` : ''}
+              </li>
+            ))}
+          </ul>
+        </Section>
+      )}
+      {isOwner && version != null && <ReviewHistory id={listing.id} />}
+
+      <InstallDialog
+        listing={listing}
+        detail={detail}
+        intent={intent}
+        open={installing}
+        onOpenChange={setInstalling}
+      />
+      <ReportDialog
+        id={listing.id}
+        name={listing.card.name}
+        open={reporting}
+        onOpenChange={setReporting}
+      />
     </article>
+  );
+}
+
+/** Back to the marketplace search this listing was opened from, or to all listings. */
+function Back() {
+  const localize = useLocalize();
+  const small = useDrawerViewport();
+  const { state } = useLocation();
+  const from = (state as Origin | null)?.from;
+  return (
+    <div className="flex items-center gap-3">
+      {small && <OpenSidebar className="size-9 shrink-0" />}
+      <Link
+        to={`${MARKETPLACE_PATH}${from ?? ''}`}
+        className="text-text-secondary hover:text-text-primary inline-flex w-fit items-center gap-1 text-sm"
+      >
+        <ArrowLeft className="size-4 rtl:rotate-180" aria-hidden="true" />
+        {localize('com_ui_back')}
+      </Link>
+    </div>
   );
 }
 
@@ -307,34 +358,49 @@ export default function Detail() {
   let content: React.ReactNode;
   if (query.isLoading) {
     content = (
-      <div className="mx-auto flex max-w-3xl flex-col gap-3 p-4" aria-hidden="true">
-        <Skeleton className="h-12 w-2/3" />
+      <div
+        className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 py-4 md:px-6"
+        aria-busy="true"
+      >
+        <span className="sr-only" role="status">
+          {localize('com_ui_loading')}
+        </span>
+        <Skeleton className="h-5 w-16" />
+        <div className="flex items-center gap-3">
+          <Skeleton className="size-12 rounded-xl" />
+          <Skeleton className="h-7 w-1/2" />
+        </div>
+        <Skeleton className="h-4 w-3/4" />
         <Skeleton className="h-40" />
       </div>
     );
   } else if (query.isError && !missing) {
     content = (
-      <div className="mx-auto max-w-3xl p-4">
-        <Alert variant="error">
-          <span>{localize('com_marketplace_error_load')}</span>
-          <Button variant="outline" size="sm" className="ms-3" onClick={() => query.refetch()}>
-            {localize('com_ui_retry')}
-          </Button>
-        </Alert>
+      <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 py-4 md:px-6">
+        <Back />
+        <PageError
+          message="com_marketplace_error_load"
+          busy={query.isFetching}
+          onRetry={() => query.refetch()}
+        />
       </div>
     );
   } else if (query.data == null || missing) {
     content = (
-      <div className="mx-auto max-w-3xl p-4">
-        <Alert variant="error">{localize('com_marketplace_error_not_found')}</Alert>
-        <Link to={MARKETPLACE_PATH} className="text-text-secondary mt-3 inline-block text-sm">
-          {localize('com_ui_back')}
-        </Link>
+      <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col px-4 py-4 md:px-6">
+        <Back />
+        <div className="flex flex-1 items-center justify-center">
+          <EmptyState
+            icon={SearchX}
+            title={localize('com_marketplace_error_not_found')}
+            className="min-h-64"
+          />
+        </div>
       </div>
     );
   } else {
     content = <Body key={query.data.listing.id} detail={query.data} />;
   }
 
-  return <div className="min-h-0 flex-1 overflow-y-auto">{content}</div>;
+  return <div className="text-text-primary min-h-0 flex-1 overflow-y-auto">{content}</div>;
 }

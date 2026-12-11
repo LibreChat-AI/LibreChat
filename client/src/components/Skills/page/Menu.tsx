@@ -5,9 +5,9 @@ import { Button, TooltipAnchor } from '@librechat/client';
 import type { TSkill } from 'librechat-data-provider';
 import type { MenuItemProps } from '~/common/menus';
 import { usePublishEntry } from '~/components/Marketplace/Publish';
-import More, { hasItems } from '~/components/Workspace/Page/More';
 import DeleteSkill from '~/components/Skills/dialogs/DeleteSkill';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
+import { Actions } from '~/components/Workspace/Page/More';
 import { useLocalize } from '~/hooks';
 
 /** What can be done to a skill besides editing it. Delete and Share sit in the bar as
@@ -50,7 +50,7 @@ export default function Menu({
 
   return (
     <>
-      {hasItems(items) && <More items={items} />}
+      <Actions items={items} />
       {publish.dialog}
       {canDelete && (
         <>

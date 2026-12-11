@@ -1,4 +1,4 @@
-import { Alert, Button } from '@librechat/client';
+import { Alert, Button, Skeleton } from '@librechat/client';
 import { Navigate, useLocation, useParams } from 'react-router-dom';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import MarketplaceV1, { MarketplaceHostProvider } from './Marketplace';
@@ -16,14 +16,21 @@ import { useHasAccess, useLocalize } from '~/hooks';
 /** v1 category pages that name no category filter of their own. */
 const UNFILTERED = new Set(['all', 'promoted']);
 
-function Shell({ children }: { children: React.ReactNode }) {
+function Shell({
+  children,
+  trigger = true,
+}: {
+  children: React.ReactNode;
+  /** Pages with their own heading put the sidebar trigger beside it instead. */
+  trigger?: boolean;
+}) {
   const small = useDrawerViewport();
   return (
     <div className="bg-surface-canvas relative flex w-full grow overflow-hidden">
       <SidePanelGroup>
         <MarketplaceHostProvider>
           <main className="flex h-full min-w-0 flex-col overflow-hidden">
-            {small && <OpenSidebar />}
+            {small && trigger && <OpenSidebar />}
             {children}
           </main>
         </MarketplaceHostProvider>
@@ -67,7 +74,20 @@ export default function MarketplaceRoute() {
   }
   /** Until the role is loaded access reads as denied, so a hard reload would fall back to v1. */
   if (isLoading || config == null || !roleLoaded) {
-    return null;
+    return (
+      /* Neutral until the route is known, so neither marketplace flashes in first. */
+      <div className="bg-surface-canvas flex w-full grow flex-col" aria-busy="true">
+        <span className="sr-only" role="status">
+          {localize('com_ui_loading')}
+        </span>
+        <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-4 py-4 md:px-6">
+          <Skeleton className="h-7 w-48" />
+          <Skeleton className="h-9 w-full" />
+          <Skeleton className="h-12 w-full" />
+          <Skeleton className="h-12 w-full" />
+        </div>
+      </div>
+    );
   }
   if (config.marketplaceV2 !== true || !allowed) {
     return slug ? <Navigate to={MARKETPLACE_PATH} replace /> : <MarketplaceV1 />;
@@ -87,5 +107,5 @@ export default function MarketplaceRoute() {
     const search = next.toString();
     return <Navigate to={`${MARKETPLACE_PATH}${search ? `?${search}` : ''}`} replace />;
   }
-  return <Shell>{slug ? <Detail /> : <Marketplace />}</Shell>;
+  return <Shell trigger={false}>{slug ? <Detail /> : <Marketplace />}</Shell>;
 }

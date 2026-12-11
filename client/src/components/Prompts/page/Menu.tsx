@@ -6,7 +6,7 @@ import DeletePrompt from '~/components/Prompts/dialogs/DeletePrompt';
 import DeleteGroup from '~/components/Prompts/dialogs/DeleteGroup';
 import SharePrompt from '~/components/Prompts/dialogs/SharePrompt';
 import { usePublishEntry } from '~/components/Marketplace/Publish';
-import More, { hasItems } from '~/components/Workspace/Page/More';
+import { Actions } from '~/components/Workspace/Page/More';
 import { useLocalize } from '~/hooks';
 
 /** What can be done to a prompt besides editing it. Share sits in the bar as its own
@@ -75,7 +75,7 @@ export default function Menu({
 
   return (
     <>
-      {hasItems(items) && <More items={items} />}
+      <Actions items={items} />
       {publish.dialog}
       {canDelete && (
         <>
