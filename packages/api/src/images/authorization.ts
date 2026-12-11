@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import jwt, { type JwtPayload } from 'jsonwebtoken';
 import { PermissionBits, PrincipalType, ResourceType } from 'librechat-data-provider';
 import { ResourceCapabilityMap, logger, runAsSystem, tenantStorage } from '@librechat/data-schemas';
-import type { Request, Response, NextFunction, RequestHandler } from 'express';
+import type { IRouter, Request, Response, NextFunction, RequestHandler } from 'express';
 import type { IAgent, SystemCapability } from '@librechat/data-schemas';
 import type { QueryFilter, ProjectionType, Types } from 'mongoose';
 import type { TokenIssuance, TwoFactorAccount, TwoFactorTokenCredential } from '~/auth/twoFactor';
@@ -11,6 +11,7 @@ import {
   isTwoFactorEnrollmentRequired,
   TOKEN_RETIREMENT_FIELDS,
 } from '~/auth/twoFactor';
+import { getAuthorizingCredential } from '~/auth/gates';
 
 const MAX_URL_LENGTH = 2048;
 const OBJECT_ID_PATTERN = /^[0-9a-f]{24}$/i;
@@ -39,7 +40,7 @@ type ImagePath = {
   agentId?: string;
 };
 
-type CookieAuthResult =
+type ImageAuthResult =
   | { status: 'missing' }
   | { status: 'invalid' }
   | ({ status: 'authenticated' } & TwoFactorTokenCredential);
@@ -86,6 +87,8 @@ export interface ImageAuthorizationOptions {
 }
 
 type ImageRequest = Request & {
+  user?: { id?: string; tenantId?: string };
+  authStrategy?: string;
   session?: Request['session'] & {
     openidTokens?: { refreshToken?: string };
   };
@@ -212,7 +215,7 @@ function getStoredPathCandidates(imagePath: ImagePath): string[] {
 async function authenticateRequest(
   req: ImageRequest,
   deps: ImageAuthorizationDeps,
-): Promise<CookieAuthResult> {
+): Promise<ImageAuthResult> {
   const cookieHeader = req.headers.cookie;
   if (!cookieHeader) {
     return { status: 'missing' };
@@ -347,12 +350,31 @@ function isStoredUserAvatar(
   return storedAvatar?.canonicalPath === imagePath.canonicalPath;
 }
 
-function denyRequest(res: Response, auth: CookieAuthResult): void {
+function denyRequest(res: Response, auth: ImageAuthResult): void {
   if (auth.status === 'missing') {
     res.status(401).send('Unauthorized');
     return;
   }
   res.status(403).send('Access Denied');
+}
+
+export function authenticateImageBearer(authenticate: RequestHandler): RequestHandler {
+  return (req, res, next) => {
+    if (!/^Bearer\s+/i.test(req.headers.authorization ?? '')) {
+      next();
+      return;
+    }
+    return authenticate(req, res, next);
+  };
+}
+
+export function mountImages(
+  app: IRouter,
+  authenticate: RequestHandler,
+  validate: RequestHandler,
+  serve: RequestHandler,
+): void {
+  app.use('/images/', authenticateImageBearer(authenticate), validate, serve);
 }
 
 export function createImageAuthorizationMiddleware(
@@ -444,7 +466,18 @@ export function createImageAuthorizationMiddleware(
         return;
       }
 
-      const authPromise = authenticateRequest(req, deps);
+      // The bearer middleware has already verified this identity. Recheck the
+      // fresh viewer record below, just as for a cookie-authenticated request.
+      const bearer =
+        req.authStrategy === 'jwt' || req.authStrategy === 'openidJwt' ? req.user : undefined;
+      const bearerId = bearer?.id;
+      const authPromise: Promise<ImageAuthResult> = bearerId
+        ? Promise.resolve({
+            status: 'authenticated',
+            userId: bearerId,
+            ...getAuthorizingCredential(req),
+          })
+        : authenticateRequest(req, deps);
       void authPromise.catch(() => undefined);
       const loadImageConfig = (): Promise<{ secureImageLinks: boolean }> =>
         resolveImageConfig(imagePath.ownerId, owner, options, deps);
@@ -467,7 +500,12 @@ export function createImageAuthorizationMiddleware(
       if (auth.status === 'authenticated') {
         const { userId } = auth;
         viewer = userId === imagePath.ownerId ? owner : await readUser(userId);
-        if (!viewer || isTokenRetired(auth, viewer) || isTwoFactorEnrollmentRequired(viewer)) {
+        if (
+          !viewer ||
+          (bearerId && bearer?.tenantId !== viewer.tenantId) ||
+          isTokenRetired(auth, viewer) ||
+          isTwoFactorEnrollmentRequired(viewer)
+        ) {
           auth = { status: 'invalid' };
           viewer = null;
         }

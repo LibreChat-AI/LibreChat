@@ -23,6 +23,7 @@ import type {
 import type { ChatAbortResult, ChatStreamStatus, ChatTransport } from '../types';
 import { createGenerationTransport } from './generation';
 import { generationProtocolHeaders } from '../protocol';
+import { isLocalImagePath } from '../media';
 import { createSSETransport } from './sse';
 
 export type ChatBackendOptions = {
@@ -40,6 +41,7 @@ export type ChatBackend = ChatTransport & {
   getStartupConfig(signal?: AbortSignal): Promise<Pick<TStartupConfig, 'interface'>>;
   getFilePreview?(fileId: string, signal?: AbortSignal): Promise<TFilePreview>;
   listModels(endpoint?: string, signal?: AbortSignal): Promise<TModelsConfig>;
+  downloadImage?(target: string, signal?: AbortSignal): Promise<Blob>;
   downloadCodeOutput?(target: string, signal?: AbortSignal): Promise<Blob>;
   downloadFile?(owner: string, fileId: string, signal?: AbortSignal): Promise<Blob>;
   loadMessages(
@@ -144,6 +146,11 @@ export function createChatBackend({
     async downloadCodeOutput(target, signal) {
       const url = codeOutputDownload(target, base);
       if (!url) throw new Error('Invalid code output download path');
+      return download(url, signal);
+    },
+    async downloadImage(target, signal) {
+      const url = isLocalImagePath(target) ? `${base}${target}` : codeOutputDownload(target, base);
+      if (!url) throw new Error('Invalid image download path');
       return download(url, signal);
     },
     getToolCallPart(params, signal) {
