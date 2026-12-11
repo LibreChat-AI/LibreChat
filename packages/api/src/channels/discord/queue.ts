@@ -103,7 +103,7 @@ export function createDiscordQueue(deps: {
   return {
     wake(application: string, event: string) {
       void (async () => {
-        if (!settingsKnown) {
+        if (!settingsKnown || !enabled) {
           initial ??= deps.policy().finally(() => {
             initial = undefined;
           });
@@ -156,7 +156,7 @@ export function createDiscordQueue(deps: {
               policy.placement !== (role === 'worker' ? 'external' : 'api')
             ) {
               if (reader) release();
-              await rest(wait, signal);
+              await rest(settings.enabled ? wait : Math.max(30_000, wait), signal);
               continue;
             }
             const before = generation;
