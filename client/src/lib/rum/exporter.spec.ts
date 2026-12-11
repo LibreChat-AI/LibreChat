@@ -71,6 +71,11 @@ it.each([
   ['/api/user//', true],
   ['/api/user/preferences', false],
   ['/api/messages', false],
+  ['/api/messages?search=private', true],
+  ['/app/API/CONVOS//?%73earch=private', true],
+  ['/api/messages/?search%5B0%5D=private', true],
+  ['/api/messages?conversationId=ordinary', false],
+  ['/api/messages/id?search=ordinary', false],
 ])('applies the body policy to every attribute bag for %s', (path, sensitive) => {
   const context = { traceId: 'a'.repeat(32), spanId: 'b'.repeat(16), traceFlags: 1 };
   const bodies = {
@@ -88,7 +93,7 @@ it.each([
     status: { code: 0 },
     attributes: {
       ...bodies,
-      'http.url': `https://app.example${path}?ignored=query`,
+      'http.url': `https://app.example${path}${path.includes('?') ? '&' : '?'}ignored=query`,
       'http.method': 'POST',
       'http.status_code': 200,
     },
@@ -127,7 +132,7 @@ it.each([
     }
   }
   expect(safe.attributes).toMatchObject({
-    'http.url': `https://app.example${path}`,
+    'http.url': `https://app.example${path.split('?')[0]}`,
     'http.method': 'POST',
     'http.status_code': 200,
   });
