@@ -14,14 +14,14 @@ export function sanitizeAzureUser<T extends object>(user: T, endpoint: string | 
   if (!('avatar' in user)) return user;
   const avatar = user.avatar;
   if (typeof avatar !== 'string' || !endpoint || !isAzureURL(avatar, endpoint)) return user;
-  const cleaned = strip(avatar, true);
+  const cleaned = strip(avatar, true, endpoint);
   return cleaned === avatar ? user : { ...user, avatar: cleaned };
 }
 
 /** Points a private container's image at the app's authorized `/images` route. */
-const toImagePath = (value: string, avatar: boolean): string | undefined => {
+const toImagePath = (value: string, avatar: boolean, base?: string): string | undefined => {
   const endpoint = isPrivateAzureRead(process.env)
-    ? getAzureResponseEndpoint(process.env)
+    ? (base ?? getAzureResponseEndpoint(process.env))
     : undefined;
   if (!endpoint || !isAzureURL(value, endpoint)) {
     return undefined;
@@ -36,10 +36,11 @@ const toImagePath = (value: string, avatar: boolean): string | undefined => {
   return avatar ? `${path}${new URL(stripAzureAvatarURL(value)).search}` : path;
 };
 
-const strip = (value: string, avatar = false): string => {
+const strip = (value: string, avatar = false, endpoint?: string): string => {
   try {
     return (
-      toImagePath(value, avatar) ?? (avatar ? stripAzureAvatarURL(value) : stripAzureBlobURL(value))
+      toImagePath(value, avatar, endpoint) ??
+      (avatar ? stripAzureAvatarURL(value) : stripAzureBlobURL(value))
     );
   } catch {
     return value;
@@ -69,7 +70,7 @@ export function sanitizeAzureFile<T extends File>(file: T, endpoint?: string): T
   ) {
     return file;
   }
-  const filepath = strip(file.filepath);
+  const filepath = strip(file.filepath, false, endpoint);
   return filepath === file.filepath ? file : { ...file, filepath };
 }
 
@@ -85,7 +86,7 @@ export function sanitizeAzureAvatar<T extends User>(user: T, endpoint: string | 
     return user;
   }
   if (!isAzureURL(user.avatar, endpoint)) return user;
-  const avatar = strip(user.avatar, true);
+  const avatar = strip(user.avatar, true, endpoint);
   return avatar === user.avatar ? user : { ...user, avatar };
 }
 

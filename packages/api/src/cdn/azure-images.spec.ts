@@ -2,11 +2,16 @@ import express from 'express';
 import jwt from 'jsonwebtoken';
 import request from 'supertest';
 import { Types } from 'mongoose';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Readable } from 'node:stream';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import type { RequestHandler } from 'express';
 import type { ImageAuthorizationDeps } from '~/images/authorization';
 import type { AzureImageDeps } from './azure-images';
 import { createAzureImageHandler, createAzureImageURL } from './azure-images';
 import { createImageAuthorizationMiddleware } from '~/images/authorization';
+import staticCache from '~/api/server/utils/staticCache';
 
 const OWNER_ID = '65cfb246f7ecadb8b1e8036c';
 const VIEWER_ID = '65cfb246f7ecadb8b1e8036b';
@@ -19,7 +24,16 @@ const SAS = 'BlobEndpoint=https://account.blob.core.windows.net/;SharedAccessSig
 const KEY = 'AccountName=account;AccountKey=a2V5;EndpointSuffix=core.windows.net';
 
 const blobs = new Set([`images/${OWNER_ID}/${IMAGE}`, `images/${OWNER_ID}/${AGENT_AVATAR}`]);
+const LOCAL = 'avatar-local.png';
+const LOCAL_BYTES = Buffer.from('LOCAL_IMAGE_BYTES');
+const root = mkdtempSync(join(tmpdir(), 'azure-images-'));
+mkdirSync(join(root, OWNER_ID));
+writeFileSync(join(root, OWNER_ID, LOCAL), LOCAL_BYTES);
+
 const download = jest.fn(async (name: string) => {
+  if (name.endsWith('outage.png') || name.endsWith(LOCAL)) {
+    throw Object.assign(new Error('ServiceUnavailable'), { statusCode: 503 });
+  }
   if (!blobs.has(name)) {
     throw Object.assign(new Error('BlobNotFound'), { statusCode: 404 });
   }
@@ -60,7 +74,12 @@ function createApp(env: NodeJS.ProcessEnv, agentAvatar?: string) {
     hasPermission: async () => true,
   };
   const app = express();
-  app.use('/images', createImageAuthorizationMiddleware({}, deps), createAzureImageHandler(azure));
+  app.use(
+    '/images',
+    createImageAuthorizationMiddleware({}, deps),
+    staticCache(root, { skipGzipScan: true }) as RequestHandler,
+    createAzureImageHandler(azure),
+  );
   return app;
 }
 
@@ -72,6 +91,7 @@ describe('Azure private image reads', () => {
   });
 
   afterAll(() => {
+    rmSync(root, { recursive: true, force: true });
     process.env.JWT_REFRESH_SECRET = JWT_REFRESH_SECRET;
     process.env.ENFORCE_TWO_FACTOR_AUTHENTICATION = ENFORCE_TWO_FACTOR_AUTHENTICATION;
   });
@@ -115,6 +135,18 @@ describe('Azure private image reads', () => {
 
     expect(Buffer.from(response.body)).toEqual(BYTES);
     expect(response.headers['content-type']).toBe('image/png');
+  });
+
+  it('serves local images without waiting on Azure and reports an Azure failure', async () => {
+    const app = createApp(privateSas);
+    const cookie = `refreshToken=${signUser(OWNER_ID)}`;
+    const local = await request(app)
+      .get(`/images/${OWNER_ID}/${LOCAL}`)
+      .set('Cookie', cookie)
+      .expect(200);
+    expect(Buffer.from(local.body)).toEqual(LOCAL_BYTES);
+    await request(app).get(`/images/${OWNER_ID}/outage.png`).set('Cookie', cookie).expect(502);
+    expect(download).toHaveBeenCalledTimes(1);
   });
 
   it('falls through for a missing blob or a path outside the image layout', async () => {

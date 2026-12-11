@@ -72,7 +72,7 @@ export function createAzureImageURL({
 
 /**
  * Streams an authorized `/images/<owner>/<file>` request from a private container. Mount it after
- * image authorization; anything it does not serve falls through to the local static route.
+ * image authorization and the local static files, so local images never wait on Azure.
  */
 export function createAzureImageHandler({ env, getContainer }: AzureImageDeps): RequestHandler {
   return async (req, res, next) => {
