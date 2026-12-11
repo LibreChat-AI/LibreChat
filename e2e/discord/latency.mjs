@@ -1,5 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { createPrivateKey, randomBytes, sign } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { performance } from 'node:perf_hooks';
@@ -13,6 +14,8 @@ const { values } = parseArgs({
     warmup: { type: 'string', default: '100' },
     rate: { type: 'string', default: '20' },
     expect: { type: 'string', default: '4' },
+    verifyStorage: { type: 'boolean', default: false },
+    webhookLog: { type: 'string' },
   },
 });
 const fixture = JSON.parse(await readFile(values.fixture, 'utf8'));
@@ -30,6 +33,10 @@ const rate = Number(values.rate);
 const expected = Number(values.expect);
 assert.ok([samples, rate, warmup].every((n) => Number.isSafeInteger(n) && n > 0));
 assert.ok([4, 5].includes(expected));
+const eventIds = [];
+const countWebhooks = async () =>
+  values.webhookLog ? (await readFile(values.webhookLog, 'utf8')).split('\n').length - 1 : 0;
+const webhookStart = await countWebhooks();
 let serial = BigInt(randomBytes(2).readUInt16BE());
 async function send(command, i) {
   const ms = Date.now();
@@ -38,6 +45,7 @@ async function send(command, i) {
   const user = linked
     ? fixture.linkedActor
     : String(BigInt(fixture.unlinkedActor) + BigInt(i % 64));
+  if (values.verifyStorage) eventIds.push(id);
   const body = JSON.stringify({
     application_id: fixture.applicationId,
     id,
@@ -118,7 +126,50 @@ for (const command of ['status', 'link']) {
   const measured = await run(command, samples);
   results[command] = { cold, warm, measured };
 }
-console.log(JSON.stringify({ origin: endpoint.origin, rate, expected, results }, null, 2));
+let storage;
+if (values.verifyStorage) {
+  assert.equal(expected, 4);
+  const require = createRequire(
+    new URL('../../packages/data-schemas/package.json', import.meta.url),
+  );
+  const mongoose = require('mongoose');
+  try {
+    await mongoose.connect(process.env.MONGO_URI, {
+      autoIndex: false,
+      serverSelectionTimeoutMS: 5000,
+    });
+    const rows = mongoose.connection.collection('discordinboxes');
+    const filter = { applicationId: fixture.applicationId, eventId: { $in: eventIds } };
+    const [total, completedDirect] = await Promise.all([
+      rows.countDocuments(filter),
+      rows.countDocuments({
+        ...filter,
+        state: 'completed',
+        direct: true,
+        encryptedPayload: { $exists: false },
+      }),
+    ]);
+    storage = {
+      sent: eventIds.length,
+      total,
+      completedDirect,
+      durableCount: total - completedDirect,
+    };
+  } finally {
+    await mongoose.disconnect();
+  }
+}
+const webhookCalls = values.webhookLog ? (await countWebhooks()) - webhookStart : undefined;
+console.log(
+  JSON.stringify(
+    { origin: endpoint.origin, rate, expected, results, storage, webhookCalls },
+    null,
+    2,
+  ),
+);
+if (storage && (storage.sent !== storage.total || storage.completedDirect !== storage.total))
+  process.exitCode = 1;
+if (webhookCalls) process.exitCode = 1;
 if (
   Object.values(results).some(
     ({ cold, warm, measured }) =>

@@ -1,13 +1,22 @@
 import http from 'node:http';
 import { strict as assert } from 'node:assert';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { performance } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const require = createRequire(new URL('../../packages/api/package.json', import.meta.url));
-const { createDiscordPacer } = require('@librechat/api');
-const { createDiscordPaceStore } = require('@librechat/data-schemas');
+const {
+  createDiscordPacer,
+  createDiscordDeploymentKeys,
+  createDiscordCredentialHealth,
+  discordCredentialScope,
+} = require('@librechat/api');
+const {
+  createDiscordPaceStore,
+  createDiscordApplicationStorage,
+  createDiscordHealthWriter,
+} = require('@librechat/data-schemas');
 const mongoose = require('mongoose');
 const Redis = require('ioredis');
 
@@ -54,7 +63,7 @@ export async function pacing(uri, socket) {
             'x-ratelimit-bucket': 'channel',
             'content-type': 'application/json',
           })
-          .end(JSON.stringify({ retry_after: 0.1251 }));
+          .end(JSON.stringify({ retry_after: 0.3751 }));
         rate = undefined;
       } else {
         res.writeHead(200).end();
@@ -105,15 +114,165 @@ export async function pacing(uri, socket) {
         });
       }),
     );
-    const call = async (index, auth, path = '/applications/@me', app = '731') => {
+    const call = async (index, auth, path = '/applications/@me', app = '731', signal) => {
       const result = await peers[index % 2](
         'https://discord.com/api/v10' + path,
-        { headers: auth ? { Authorization: auth } : {} },
+        { headers: auth ? { Authorization: auth } : {}, signal },
         app,
       );
       await result.arrayBuffer();
       return result.status;
     };
+    const token = randomUUID();
+    const app = '790';
+    const generation = randomUUID();
+    const owner = new mongoose.Types.ObjectId();
+    const keys = createDiscordDeploymentKeys({ CREDS_KEY: randomBytes(32).toString('hex') });
+    const applications = createDiscordApplicationStorage(databases[0]);
+    const write = createDiscordHealthWriter(databases[0]);
+    const scope = discordCredentialScope(undefined, app, generation);
+    const collection = databases[0].models.DiscordApplication.collection;
+    await databases[0].connection.collection('users').insertOne({ _id: owner });
+    await collection.insertOne({
+      _id: app,
+      createdBy: String(owner),
+      generation,
+      revision: randomUUID(),
+      credentialEpoch: 1,
+      botUserId: '791',
+      publicKey: 'aa'.repeat(32),
+      encryptedClientSecret: keys.seal('cred', randomUUID(), scope),
+      encryptedBotToken: keys.seal('cred', token, scope),
+    });
+    let rotate = false;
+    const health = createDiscordCredentialHealth({
+      applications,
+      keys,
+      write: async (...args) => {
+        if (rotate) {
+          rotate = false;
+          await collection.updateOne(
+            { _id: app },
+            {
+              $set: {
+                revision: randomUUID(),
+                encryptedBotToken: keys.seal('cred', randomUUID(), scope),
+              },
+            },
+          );
+        }
+        return write(...args);
+      },
+    });
+    let status = 401;
+    let upstream = 0;
+    let advanced = 0;
+    const probePeers = databases.map((db) => {
+      const storage = createDiscordPaceStore(db);
+      return createDiscordPacer({
+        mongo: { ...storage, now: async () => (await storage.now()) + advanced },
+        redis: null,
+        health,
+        policy: async () => ({
+          pacer: {
+            invalidThreshold: 3,
+            probeDelayMs: 2000,
+            maxProbeDelayMs: 8000,
+            timeoutMs: 10_000,
+          },
+        }),
+        fetch: async () => {
+          upstream++;
+          if (status === 0) throw new Error('test network interruption');
+          return new Response(null, { status });
+        },
+      });
+    });
+    const testProbe = (i) =>
+      probePeers[i % 2](
+        'https://discord.com/api/v10/applications/@me',
+        { headers: { authorization: 'Bot ' + token }, signal: AbortSignal.timeout(12_000) },
+        app,
+      );
+    for (let i = 0; i < 3; i++) await testProbe(i);
+    assert.equal((await applications.read(app)).healthStatus, 'token_invalid');
+    advanced += 2100;
+    await Promise.all([testProbe(0), testProbe(1)]);
+    assert.equal(upstream, 4);
+    advanced += 4100;
+    status = 0;
+    await assert.rejects(testProbe(0), /test network interruption/);
+    advanced += 2100;
+    assert.equal((await testProbe(1)).status, 401);
+    assert.equal(upstream, 5);
+    advanced += 6100;
+    status = 200;
+    assert.equal((await testProbe(0)).status, 200);
+    assert.equal((await applications.read(app)).healthStatus, undefined);
+    status = 401;
+    await testProbe(0);
+    await testProbe(1);
+    rotate = true;
+    await testProbe(0);
+    assert.equal(rotate, false);
+    assert.equal((await applications.read(app)).healthStatus, undefined);
+    let accountingFaultArrivals = 0;
+    if (socket) {
+      // Fail exactly the second invalid-counter write, then move the two clients beyond the old lease.
+      let fail = false;
+      let offset = 0;
+      const faultPeers = databases.map((db, i) => {
+        const cache = redis[i];
+        const intercepted =
+          (method) =>
+          (...args) => {
+            if (fail && args.length > 3 && String(args[2]).includes('invalid/')) {
+              fail = false;
+              throw new Error('injected accounting failure');
+            }
+            return cache[method](...args);
+          };
+        const store = createDiscordPaceStore(db);
+        return createDiscordPacer({
+          mongo: { ...store, now: async () => (await store.now()) + offset },
+          redis: { eval: intercepted('eval'), evalsha: intercepted('evalsha') },
+          policy: async () => ({
+            pacer: {
+              invalidThreshold: 3,
+              probeDelayMs: 2000,
+              maxProbeDelayMs: 8000,
+              timeoutMs: 10_000,
+            },
+          }),
+          fetch: async () => {
+            accountingFaultArrivals++;
+            return new Response(null, { status: 401 });
+          },
+          health: async () => true,
+        });
+      });
+      const headers = { authorization: 'Bot ' + randomUUID() };
+      for (let i = 0; i < 4; i++) {
+        if (i === 1) fail = true;
+        if (i === 2) offset += 15_500;
+        assert.equal(
+          (
+            await faultPeers[i % 2](
+              'https://discord.com/api/v10/users/@me',
+              { headers, signal: AbortSignal.timeout(12_000) },
+              '776',
+            )
+          ).status,
+          401,
+        );
+      }
+      assert.equal(fail, false);
+      assert.equal(
+        accountingFaultArrivals,
+        3,
+        'a lost telemetry write must not permit a fourth revoked request',
+      );
+    }
     const samples = 128;
     const concurrency = 16;
     for (let offset = 0; offset < samples; offset += concurrency) {
@@ -142,9 +301,19 @@ export async function pacing(uri, socket) {
       rate = scope;
       assert.equal(await call(0, healthy, '/channels/81'), 429);
       const target = scope === 'global' ? '/users/@me' : '/channels/81';
-      assert.equal(await call(1, scope === 'shared' ? second : healthy, target), 200);
+      const before = healthyCalls;
+      const credential = scope === 'shared' ? second : healthy;
+      if (socket) {
+        const cache = redis[0];
+        const records = await cache.keys(prefix + 'discord:pacer:*');
+        for (const id of records) await cache.del(id.slice(prefix.length));
+      }
+      assert.equal(await call(1, credential, target, '731', AbortSignal.timeout(2000)), 429);
+      assert.equal(healthyCalls, before);
+      await delay(Math.max(0, 378 - (performance.now() - since)));
+      assert.equal(await call(1, credential, target, '731', AbortSignal.timeout(2000)), 200);
       resetMs[scope] = Math.round(performance.now() - since);
-      assert.ok(resetMs[scope] >= 126);
+      assert.ok(resetMs[scope] >= 376);
     }
     await delay(2010);
     probe = true;
@@ -159,9 +328,12 @@ export async function pacing(uri, socket) {
       samples,
       concurrency,
       detection401s: detections,
+      accountingFaultArrivals,
       ordinaryPostTripArrivals: leaks,
       halfOpenProbes: probes,
       recoveredHealth,
+      successfulProbeClearedHealth: true,
+      staleCredentialHealthUpdates: 0,
       reconciledApplicationHealth: reconciled,
       healthyCalls,
       isolatedWebhookCalls: webhookCalls,

@@ -63,6 +63,11 @@ const details = z.object({
   retry_after: z.number().finite().nonnegative().optional(),
   global: z.boolean().optional(),
 });
+const suppressed = new WeakSet<Response>();
+export function suppressDiscordRequest(response: Response): Response {
+  suppressed.add(response);
+  return response;
+}
 export async function discordRateBody(
   response: Response,
 ): Promise<{ retry_after?: number; global?: boolean }> {
@@ -189,6 +194,14 @@ export function createDiscordWebhookClient(deps: {
       if (scope === 'global') await deps.pause.extend(new Date(Math.min(at, now() + maxLifetime)));
       return at;
     };
+    if (suppressed.has(response)) {
+      const after = Number(response.headers.get('retry-after'));
+      void response.body?.cancel().catch(() => {});
+      return done(
+        status === 429 ? retry(now() + Math.ceil(after * 1000)) : { state: 'discard' },
+        'paused',
+      );
+    }
     if (status === 429) {
       const exempt = shared(response);
       return done(retry(await limited(response, route)), 'rate_limited', status, exempt);
@@ -229,11 +242,13 @@ export function createDiscordWebhookClient(deps: {
         } catch {
           // A lost acknowledgement must not duplicate this best-effort notice.
         }
-        const code = notice?.status ?? 0;
+        const skipped = notice ? suppressed.has(notice) : false;
+        const code = skipped ? 0 : (notice?.status ?? 0);
         const sent = code >= 200 && code < 300;
         let reason: DiscordDeliveryReason = code >= 500 ? 'server_error' : 'client_error';
         if (code === 429) reason = 'rate_limited';
         if (!notice) reason = 'network';
+        if (skipped) reason = 'paused';
         input.report?.({
           route: 'POST followup',
           httpStatus: code,
@@ -242,7 +257,7 @@ export function createDiscordWebhookClient(deps: {
           ...(shared(notice) && { exempt: true }),
         });
         try {
-          if (notice?.status === 429) await limited(notice, 'POST followup');
+          if (notice?.status === 429 && !skipped) await limited(notice, 'POST followup');
           else void notice?.body?.cancel().catch(() => {});
         } catch {
           // The notice is best effort; its rate limit must not fail the revocation.
