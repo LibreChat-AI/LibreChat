@@ -11,6 +11,7 @@ import type { DiscordChannelConfig } from 'librechat-data-provider';
 import type { RedisScriptClient } from '~/cache/redisScript';
 import type { DiscordKeyring } from './keys';
 import { discordRateBody, suppressDiscordRequest } from './webhook';
+import { createConcurrencyLimiter } from '~/utils/promise';
 import { evalScript } from '~/cache/redisScript';
 import { detachOnAbort } from '~/utils/promises';
 import { discordCredentialScope } from './keys';
@@ -86,6 +87,26 @@ async function change(
   }
 }
 
+function owns(row: DiscordPaceState, permit: string): boolean {
+  return (
+    row.permit === permit ||
+    Boolean(
+      row.readers?.some((reader) => reader.permit === row.permit) &&
+        row.readers.some((reader) => reader.permit === permit),
+    )
+  );
+}
+
+function released(row: DiscordPaceState, permit: string): DiscordPaceState {
+  const readers = row.readers?.filter((reader) => reader.permit !== permit);
+  return {
+    ...row,
+    readers: readers?.length ? readers : undefined,
+    permit: readers?.[0]?.permit,
+    leasedUntil: readers?.length ? Math.max(...readers.map((reader) => reader.until)) : 0,
+  };
+}
+
 /** Reconcile a breaker result only against the credential currently stored for the application. */
 export function createDiscordCredentialHealth(deps: {
   applications: Pick<ReturnType<typeof createDiscordApplicationStorage>, 'credentials'>;
@@ -129,11 +150,25 @@ export function createDiscordPacer(deps: {
       }
     : (id, field, now, ttl) => deps.mongo.increment(id, field, now, ttl);
   const instance = randomUUID();
+  const queues = new Map<
+    string,
+    { limit: ReturnType<typeof createConcurrencyLimiter>; count: number }
+  >();
+  function queueRead(credential: string, run: () => Promise<Response | number>) {
+    // At most three local readers may poll. Mongo enforces the current configured allowance across processes.
+    const queue = queues.get(credential) ?? { limit: createConcurrencyLimiter(3), count: 0 };
+    queue.count++;
+    queues.set(credential, queue);
+    return queue.limit(run).finally(() => {
+      if (--queue.count === 0) queues.delete(credential);
+    });
+  }
   let policyTimeout = discordChannelConfigSchema.shape.pacer.parse({}).timeoutMs;
   let policyObservedAt = -1;
   return async (url: string, init: RequestInit = {}, applicationId?: string): Promise<Response> => {
     init.signal?.throwIfAborted();
     const scope = route(url, init);
+    const read = scope.bot && ['GET', 'HEAD'].includes(scope.method);
     const started = performance.now();
     const settingsTimeout = AbortSignal.timeout(policyTimeout);
     const settingsSignal = init.signal
@@ -164,6 +199,7 @@ export function createDiscordPacer(deps: {
       received = resolve;
     });
     let response: Response | undefined;
+    let contention = 15;
     const run = async () => {
       const lease = 'credential/' + scope.credential;
       const global = 'global/' + scope.global;
@@ -174,94 +210,159 @@ export function createDiscordPacer(deps: {
       const shared = (id: string) => 'shared/' + digest(JSON.stringify([id, scope.major]));
       const permit = randomUUID();
       let before: DiscordPaceState | undefined;
-      let snapshot: DiscordPaceState;
+      let claimed: DiscordPaceState;
       let observedAt = 0;
       let alias: string;
-      let contention = 15;
-      for (;;) {
-        signal.throwIfAborted();
-        const [now, [guard, known, all, common]] = await Promise.all([
-          deps.mongo.now(),
-          rates.readMany([lease, mapping, global, hint]),
-        ]);
-        if (guard?.openings && (guard.pausedUntil ?? 0) > now) {
-          if (
-            target &&
-            applicationId &&
-            scope.auth &&
-            (guard.healthPending || guard.healthTarget !== target)
-          ) {
-            try {
-              const recorded = await deps.health(
-                applicationId,
-                scope.auth.slice(4),
-                true,
-                guard.observedAt ?? now,
-              );
-              if (recorded !== false)
-                await change(deps.mongo, lease, now, (row) =>
-                  row.openings && row.observedAt === guard.observedAt
-                    ? { ...row, healthTarget: target, healthKnown: true, healthPending: undefined }
-                    : null,
+      let waiting = false;
+      try {
+        for (;;) {
+          signal.throwIfAborted();
+          const [now, [guard, known, all, common]] = await Promise.all([
+            deps.mongo.now(),
+            rates.readMany([lease, mapping, global, hint]),
+          ]);
+          if (guard?.openings && (guard.pausedUntil ?? 0) > now) {
+            if (
+              target &&
+              applicationId &&
+              scope.auth &&
+              (guard.healthPending || guard.healthTarget !== target)
+            ) {
+              try {
+                const recorded = await deps.health(
+                  applicationId,
+                  scope.auth.slice(4),
+                  true,
+                  guard.healthObservedAt ?? guard.observedAt ?? now,
                 );
-            } catch {
-              deps.warn?.('discord_pacer_accounting_unavailable');
+                if (recorded !== false)
+                  await change(deps.mongo, lease, now, (row) =>
+                    row.openings &&
+                    (row.healthObservedAt ?? row.observedAt) ===
+                      (guard.healthObservedAt ?? guard.observedAt)
+                      ? {
+                          ...row,
+                          healthTarget: target,
+                          healthKnown: true,
+                          healthPending: undefined,
+                          healthObservedAt: undefined,
+                        }
+                      : null,
+                  );
+              } catch {
+                deps.warn?.('discord_pacer_accounting_unavailable');
+              }
             }
+            return suppressDiscordRequest(new Response(null, { status: 401 }));
           }
-          return suppressDiscordRequest(new Response(null, { status: 401 }));
+          if (all?.pausedUntil && all.pausedUntil > now)
+            return cooldown(all.pausedUntil, now, 'global');
+          alias = known?.bucket ?? scope.alias;
+          const window = guard?.readers?.some((reader) => reader.permit === guard.permit);
+          const readers = window ? (guard?.readers?.filter((r) => r.until > now) ?? []) : [];
+          const routeKey = bucket(scope.alias);
+          const bucketKey = bucket(alias);
+          const suggested =
+            common?.bucket && common.bucket !== alias ? bucket(common.bucket) : undefined;
+          const parallel = read && !guard?.openings;
+          const allowance = Math.min(
+            pacer.readConcurrency ?? 3,
+            pacer.invalidThreshold - (guard?.failures ?? 0),
+          );
+          const busy =
+            !parallel ||
+            readers.length >= allowance ||
+            readers.some(
+              (r) =>
+                r.route === routeKey ||
+                r.bucket === bucketKey ||
+                r.hint === bucketKey ||
+                (suggested && (r.bucket === suggested || r.hint === suggested)),
+            );
+          // Keep the legacy exclusive lease visible to older processes throughout a read window.
+          let leasedUntil = guard?.leasedUntil ?? 0;
+          if (window)
+            leasedUntil = busy && readers.length ? Math.min(...readers.map((r) => r.until)) : 0;
+          const writer = guard?.writer && guard.writer.until > now ? guard.writer : undefined;
+          if (writer && writer.permit !== permit) leasedUntil = Math.max(leasedUntil, writer.until);
+          if (!parallel && guard && readers.length && !writer) {
+            // Reserve the next exclusive turn. Existing readers finish and later readers wait.
+            const until = now + Math.max(1, deadline - performance.now());
+            waiting = await deps.mongo.write(
+              lease,
+              guard.version,
+              { ...guard, version: randomUUID(), writer: { permit, until } },
+              retention,
+              now,
+            );
+            continue;
+          }
+          if (leasedUntil > now) {
+            const delay = Math.min(contention, leasedUntil - now);
+            contention = Math.min(125, contention * 2);
+            // Bucket contention leaves capacity for unrelated routes waiting in this process.
+            if (parallel && window && !writer && readers.length < allowance) return delay;
+            await sleep(delay, undefined, { signal });
+            continue;
+          }
+          const keys = [bucketKey, shared(alias)];
+          if (alias !== scope.alias) keys.push(bucket(scope.alias), shared(scope.alias));
+          // A second credential can encounter the resource before it learns a private bucket.
+          const hinted =
+            common?.bucket && common.bucket !== alias ? shared(common.bucket) : undefined;
+          if (hinted) keys.push(hinted);
+          const floors = await rates.readMany(keys);
+          const [local, resource] = floors;
+          const previous = alias !== scope.alias ? floors[2] : undefined;
+          const previousShared = alias !== scope.alias ? floors[3] : undefined;
+          const commonUntil = hinted ? (floors[floors.length - 1]?.pausedUntil ?? 0) : 0;
+          const until = Math.max(
+            local?.pausedUntil ?? 0,
+            resource?.pausedUntil ?? 0,
+            previous?.pausedUntil ?? 0,
+            previousShared?.pausedUntil ?? 0,
+            commonUntil,
+          );
+          if (until > now) {
+            const acrossCredentials =
+              until === resource?.pausedUntil ||
+              until === previousShared?.pausedUntil ||
+              until === commonUntil;
+            return cooldown(until, now, acrossCredentials ? 'shared' : 'user');
+          }
+          observedAt = Math.max(now, (guard?.observedAt ?? 0) + 1);
+          const untilLease = now + pacer.timeoutMs + 5000;
+          const active = parallel
+            ? [
+                ...readers,
+                { permit, until: untilLease, bucket: bucketKey, route: routeKey, hint: suggested },
+              ]
+            : undefined;
+          const next = {
+            ...guard,
+            observedAt,
+            version: randomUUID(),
+            readers: active,
+            writer: undefined,
+            permit: active?.[0].permit ?? permit,
+            leasedUntil: active ? Math.max(...active.map((r) => r.until)) : untilLease,
+          };
+          if (await deps.mongo.write(lease, guard?.version, next, retention, now)) {
+            before = guard;
+            claimed = next;
+            waiting = false;
+            break;
+          }
         }
-        if (all?.pausedUntil && all.pausedUntil > now)
-          return cooldown(all.pausedUntil, now, 'global');
-        const leasedUntil = guard?.leasedUntil ?? 0;
-        if (leasedUntil > now) {
-          await sleep(Math.min(contention, leasedUntil - now), undefined, { signal });
-          contention = Math.min(125, contention * 2);
-          continue;
-        }
-        alias = known?.bucket ?? scope.alias;
-        const keys = [bucket(alias), shared(alias)];
-        if (alias !== scope.alias) keys.push(bucket(scope.alias), shared(scope.alias));
-        // A second credential can encounter the resource before it learns a private bucket.
-        const hinted =
-          common?.bucket && common.bucket !== alias ? shared(common.bucket) : undefined;
-        if (hinted) keys.push(hinted);
-        const floors = await rates.readMany(keys);
-        const [local, resource] = floors;
-        const previous = alias !== scope.alias ? floors[2] : undefined;
-        const previousShared = alias !== scope.alias ? floors[3] : undefined;
-        const commonUntil = hinted ? (floors[floors.length - 1]?.pausedUntil ?? 0) : 0;
-        const until = Math.max(
-          local?.pausedUntil ?? 0,
-          resource?.pausedUntil ?? 0,
-          previous?.pausedUntil ?? 0,
-          previousShared?.pausedUntil ?? 0,
-          commonUntil,
-        );
-        if (until > now) {
-          const acrossCredentials =
-            until === resource?.pausedUntil ||
-            until === previousShared?.pausedUntil ||
-            until === commonUntil;
-          return cooldown(until, now, acrossCredentials ? 'shared' : 'user');
-        }
-        observedAt = Math.max(now, (guard?.observedAt ?? 0) + 1);
-        const next = {
-          ...guard,
-          observedAt,
-          version: randomUUID(),
-          permit,
-          leasedUntil: now + pacer.timeoutMs + 5000,
-        };
-        if (await deps.mongo.write(lease, guard?.version, next, retention, now)) {
-          before = guard;
-          snapshot = next;
-          break;
-        }
+      } finally {
+        if (waiting)
+          await change(deps.mongo, lease, await deps.mongo.now(), (row) =>
+            row.writer?.permit === permit ? { ...row, writer: undefined } : null,
+          );
       }
 
       let attempted = false;
       let completed = false;
-      let update: Partial<DiscordPaceState> = {};
       try {
         signal.throwIfAborted();
         const connecting = new AbortController();
@@ -298,48 +399,57 @@ export function createDiscordPacer(deps: {
         const now = await deps.mongo.now();
         const status = response.status;
         const details = (await body) ?? {};
-        let health: { token: string; invalid: boolean } | undefined;
+        let health: { token: string; invalid: boolean; at: number } | undefined;
         if (scope.bot) {
-          const failures = status === 401 ? (before?.failures ?? 0) + 1 : 0;
-          // Only Discord's missing-access and missing-permissions codes establish authenticated access.
+          const auth = scope.auth;
+          // Discord's missing-access and missing-permissions codes establish authenticated access.
           const authenticated =
             response.ok || (status === 403 && (details.code === 50001 || details.code === 50013));
-          const opens =
-            failures >= pacer.invalidThreshold || (!!before?.openings && !authenticated);
-          const openings = opens ? (before?.openings ?? 0) + 1 : 0;
-          const pauseMs = opens ? backoff(openings) : 0;
-          const report = Boolean(
-            applicationId &&
-              (opens ||
-                (before?.openings && authenticated) ||
-                ((before?.healthPending ||
-                  !before?.healthKnown ||
-                  before.healthTarget !== target) &&
-                  authenticated)),
+          // A majority read can linearize a healthy no-op without another journaled lease write.
+          // Inspect the current state so a concurrent 401 completed before this response is cleared.
+          const inspect =
+            status !== 401 &&
+            !claimed.healthPending &&
+            !claimed.failures &&
+            !claimed.openings &&
+            (!target || !authenticated || (claimed.healthKnown && target === claimed.healthTarget));
+          const accepted = await change(
+            deps.mongo,
+            lease,
+            now,
+            (row) => {
+              health = undefined;
+              if (!owns(row, permit)) return null;
+              const failures = status === 401 ? (row.failures ?? 0) + 1 : 0;
+              const opens =
+                failures >= pacer.invalidThreshold || Boolean(row.openings && !authenticated);
+              const openings = opens ? (row.openings ?? 0) + 1 : 0;
+              const report =
+                applicationId &&
+                auth &&
+                (opens ||
+                  (row.openings && authenticated) ||
+                  ((row.healthPending || !row.healthKnown || row.healthTarget !== target) &&
+                    authenticated));
+              if (inspect && !report && !row.failures && !row.openings) return null;
+              const at = Math.max(now, (row.observedAt ?? 0) + 1);
+              if (report && auth) health = { token: auth.slice(4), invalid: opens, at };
+              return {
+                ...row,
+                failures,
+                openings,
+                observedAt: at,
+                pausedUntil: now + (opens ? backoff(openings) : 0),
+                ...((report || (!applicationId && (opens || row.openings))) && {
+                  healthPending: true,
+                  healthObservedAt: at,
+                }),
+              };
+            },
+            retention,
+            inspect ? undefined : claimed,
           );
-          update = {
-            failures,
-            openings,
-            pausedUntil: now + pauseMs,
-            ...(!applicationId && (opens || before?.openings) && { healthPending: true }),
-          };
-          const persist = report || status === 401 || Boolean(before?.failures || before?.openings);
-          const accepted =
-            persist &&
-            (await change(
-              deps.mongo,
-              lease,
-              now,
-              (row) =>
-                row.permit !== permit
-                  ? null
-                  : { ...row, ...update, ...(report && { healthPending: true }) },
-              retention,
-              snapshot,
-            ));
-          if (accepted) snapshot = accepted;
-          if (accepted && report && scope.auth)
-            health = { token: scope.auth.slice(4), invalid: opens };
+          if (accepted) claimed = accepted;
         }
         const headers = response.headers;
         const learned = headers.get('x-ratelimit-bucket');
@@ -409,8 +519,7 @@ export function createDiscordPacer(deps: {
         if (health && applicationId) {
           try {
             reported =
-              (await deps.health(applicationId, health.token, health.invalid, observedAt)) !==
-              false;
+              (await deps.health(applicationId, health.token, health.invalid, health.at)) !== false;
           } catch {
             deps.warn?.('discord_pacer_health_unavailable');
           }
@@ -419,19 +528,19 @@ export function createDiscordPacer(deps: {
           deps.mongo,
           lease,
           now,
-          (row) =>
-            row.permit !== permit
-              ? null
-              : {
-                  ...row,
-                  ...update,
-                  permit: undefined,
-                  leasedUntil: 0,
-                  healthPending: reported ? undefined : row.healthPending,
-                  ...(reported && { healthKnown: true, healthTarget: target }),
-                },
+          (row) => {
+            if (!owns(row, permit)) return null;
+            const next = released(row, permit);
+            if (reported && (row.healthObservedAt ?? row.observedAt) === health?.at) {
+              next.healthPending = undefined;
+              next.healthObservedAt = undefined;
+              next.healthKnown = true;
+              next.healthTarget = target;
+            }
+            return next;
+          },
           retention,
-          snapshot,
+          claimed,
         );
         completed = true;
         if (status === 401 || status === 403 || (limited && raw !== 'shared')) {
@@ -454,13 +563,12 @@ export function createDiscordPacer(deps: {
           try {
             const now = await deps.mongo.now();
             await change(deps.mongo, lease, now, (row) =>
-              row.permit !== permit
+              !owns(row, permit)
                 ? null
                 : {
-                    ...row,
-                    permit: undefined,
-                    leasedUntil: 0,
+                    ...released(row, permit),
                     ...(attempted &&
+                      before?.openings &&
                       row.openings && {
                         openings: row.openings + 1,
                         pausedUntil: now + backoff(row.openings + 1),
@@ -480,10 +588,16 @@ export function createDiscordPacer(deps: {
       cancel = () => (response ? resolve(response) : reject(signal.reason));
       signal.addEventListener('abort', cancel, { once: true });
     });
-    const queued = withKeyLock(instance + '/' + scope.credential, () => {
-      signal.throwIfAborted();
-      return Promise.race([run(), aborted]);
-    });
+    const key = [instance, scope.credential, ...(read ? [scope.alias, scope.major] : [])].join('/');
+    const execute = async () => {
+      for (;;) {
+        signal.throwIfAborted();
+        const result = await (read ? queueRead(scope.credential, run) : run());
+        if (typeof result !== 'number') return result;
+        await sleep(result, undefined, { signal });
+      }
+    };
+    const queued = withKeyLock(key, () => Promise.race([execute(), aborted]));
     const bounded = Promise.race([queued, aborted]).finally(() => {
       signal.removeEventListener('abort', cancel);
     });

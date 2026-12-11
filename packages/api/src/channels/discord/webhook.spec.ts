@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { discordChannelConfigSchema } from 'librechat-data-provider';
 import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
 import { createDiscordWebhookPause, createDiscordPaceStore } from '@librechat/data-schemas';
@@ -79,6 +80,82 @@ describe.each(['standalone', 'replica set'])('Discord private webhook limits on 
     expect((await pacer(url, { method: 'POST' })).status).toBe(429);
     expect((await pacer(url, { method: 'post' })).status).toBe(429);
     expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it('completes two independent healthy reads within each caller timeout', async () => {
+    const pacer = createDiscordPacer({
+      mongo: createDiscordPaceStore(db),
+      redis: null,
+      policy: async () => ({ pacer: discordChannelConfigSchema.shape.pacer.parse({}) }),
+      fetch: request,
+      health: async () => true,
+    });
+    let delay = 0;
+    request.mockImplementation(async (url, init) => {
+      await sleep(delay, undefined, { signal: init?.signal ?? undefined });
+      return new Response(null, { status: 204, headers: { 'X-RateLimit-Bucket': String(url) } });
+    });
+    const read = (path: string) =>
+      pacer(
+        'https://discord.com/api/v10/' + path,
+        {
+          headers: { authorization: 'Bot concurrent-reads' },
+          signal: AbortSignal.timeout(1000),
+        },
+        '732',
+      );
+    const paths = ['applications/@me', 'users/@me'];
+    await Promise.all(paths.map(read));
+    delay = 650;
+    const replies = await Promise.all(paths.map(read));
+    expect(replies.map((r) => r.status)).toEqual([204, 204]);
+  });
+  it('serializes a learned shared bucket and an exclusive write across pacer instances', async () => {
+    const make = () =>
+      createDiscordPacer({
+        mongo: createDiscordPaceStore(db),
+        redis: null,
+        policy: async () => ({ pacer: discordChannelConfigSchema.shape.pacer.parse({}) }),
+        fetch: request,
+        health: async () => true,
+      });
+    const first = make();
+    const second = make();
+    const headers = { authorization: 'Bot shared-read-window' };
+    const base = 'https://discord.com/api/v10/channels/84/';
+    const reply = () =>
+      new Response(null, { status: 204, headers: { 'X-RateLimit-Bucket': 'common' } });
+    request.mockImplementation(async () => reply());
+    await first(base + 'pins', { headers });
+    await second(base + 'messages', { headers });
+    let begin!: () => void;
+    const began = new Promise<void>((resolve) => {
+      begin = resolve;
+    });
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    request.mockImplementationOnce(async () => {
+      begin();
+      await hold;
+      return reply();
+    });
+    const pending = first(base + 'pins', { headers });
+    await began;
+    try {
+      await expect(
+        second(base + 'messages', { headers, signal: AbortSignal.timeout(150) }),
+      ).rejects.toMatchObject({ name: 'TimeoutError' });
+      await expect(
+        second(base + 'typing', { method: 'POST', headers, signal: AbortSignal.timeout(150) }),
+      ).rejects.toMatchObject({ name: 'TimeoutError' });
+      expect(request).toHaveBeenCalledTimes(3);
+    } finally {
+      release();
+      await pending;
+    }
+    expect((await second(base + 'typing', { method: 'POST', headers })).status).toBe(204);
   });
 
   it('keeps learned route buckets independent for two bot credentials', async () => {

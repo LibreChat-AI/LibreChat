@@ -304,7 +304,9 @@ export async function pacing(uri, socket) {
     const concurrency = 16;
     for (let offset = 0; offset < samples; offset += concurrency) {
       const outcomes = await Promise.all(
-        Array.from({ length: concurrency }, (_, i) => call(offset + i, revoked)),
+        Array.from({ length: concurrency }, (_, i) =>
+          call(offset + i, revoked, '/channels/' + (80 + (i % 8)) + '/pins'),
+        ),
       );
       assert.ok(outcomes.every((status) => status === 401));
     }
