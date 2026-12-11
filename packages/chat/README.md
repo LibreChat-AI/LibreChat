@@ -540,12 +540,12 @@ const backend = createChatBackend({ baseUrl, headers });
 
 ### Supported public API
 
-| Entry                            | Supported exports                                        |
-| -------------------------------- | -------------------------------------------------------- |
-| `@librechat/chat`                | `createChatBackend`, `ChatBackend`, `ChatBackendOptions` |
-| `@librechat/chat/host`           | `ChatRoot`, `ChatRootProps`, `ThemeDefinition`           |
-| `@librechat/chat/markdown`       | `Markdown`, `MarkdownProps`                              |
-| `@librechat/chat/standalone.css` | Scoped styles and font declarations                      |
+| Entry                            | Supported exports                                          |
+| -------------------------------- | ---------------------------------------------------------- |
+| `@librechat/chat`                | `createChatBackend`, `ChatBackend`, `ChatBackendOptions`   |
+| `@librechat/chat/host`           | `ChatRoot`, `ChatRootProps`, `ChatMode`, `ThemeDefinition` |
+| `@librechat/chat/markdown`       | `Markdown`, `MarkdownProps`                                |
+| `@librechat/chat/standalone.css` | Scoped styles and font declarations                        |
 
 Other exports are internal to LibreChat, even when importable. Within a `0.x` minor line, patch
 and `next` updates keep this API compatible. Make breaking changes on a minor bump and include a
@@ -585,6 +585,44 @@ interface:
 Omitted roles inherit the defaults. `ChatRoot` reads the deployment theme from the backend startup
 config and applies it inside `.librechat`. Bundled fonts ship with `standalone.css`. No host CSS is
 needed. A valid `ThemeDefinition` passed to `ChatRoot` overrides deployment data.
+
+### Host theme and mode
+
+`ChatPanel` and `ChatRoot` take the same two props:
+
+```tsx
+import { ChatPanel } from '@librechat/chat/host';
+import type { ThemeDefinition } from '@librechat/chat/host';
+
+const brand: ThemeDefinition = {
+  version: 1,
+  name: 'brand',
+  modes: {
+    light: {
+      colors: { 'rgb-surface-canvas': '241 247 242' },
+      appearance: { radiusLg: '0.125rem' },
+    },
+    dark: { colors: { 'rgb-surface-canvas': '12 26 17' } },
+  },
+};
+
+<div style={{ height: '100%' }}>
+  <ChatPanel baseUrl={url} headers={headers} sessionKey={account} theme={brand} mode="light" />
+</div>;
+```
+
+- `theme` is data: the color roles (`R G B` channel triplets) and appearance roles of the client
+  package's [theme registry](../client/src/theme/README.md), per mode. Roles it leaves out keep
+  LibreChat's values for that mode. An invalid definition is ignored whole.
+- `mode` is `'light'`, `'dark'` or `'system'` (the default, which follows the OS). A light host page
+  passes `'light'` so the chat stays light on a dark OS.
+- A `theme` prop wins over the deployment's `interface.theme`, which wins over LibreChat's stock
+  theme. Changing either prop restyles the chat in place.
+- The theme's properties and the `dark`/`light` class are set on the `.librechat` element only.
+  Nothing is written to `<html>` or to `localStorage`, so the host's own theme is untouched.
+
+`ChatPanel` fills the element it renders in: give that element a height, and the message column
+scrolls inside it.
 
 ### Full chat migration
 
