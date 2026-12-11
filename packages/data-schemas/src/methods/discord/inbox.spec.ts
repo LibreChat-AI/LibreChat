@@ -362,7 +362,12 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
     // Hide initial lookup plus the first collision retry, then expose the committed row.
     let remainingHidden = 3;
     const spy = jest.spyOn(model, 'findOne').mockImplementation((...args) => {
-      if (args[0]?.eventId === item.eventId && remainingHidden > 0) {
+      if (
+        args[0] &&
+        'eventId' in args[0] &&
+        args[0].eventId === item.eventId &&
+        remainingHidden > 0
+      ) {
         remainingHidden--;
         return hiddenQuery();
       }
