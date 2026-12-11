@@ -85,7 +85,7 @@ export type CheckAgentPermission = (params: {
   userId: string;
   role?: string;
   resourceType: string;
-  resourceId: unknown;
+  resourceId: Agent['_id'];
   requiredPermission: number;
 }) => Promise<boolean>;
 
@@ -402,10 +402,10 @@ export function hasSubagentTargets(config: InitializedAgent['subagents']): boole
 }
 
 /** Use the admitted conversation and this principal's machines for all placements in a run. */
-export function createRemoteSubagentCodeRouting(
+export function createRemoteSubagentCodeRouting<TContext = unknown>(
   params: DiscoverConnectedAgentsParams,
   getAppConfig: CodeCapabilityConfigLoader,
-): SubagentCodeRouting<unknown> {
+): SubagentCodeRouting<TContext> {
   const config = params.req.config?.endpoints?.agents;
   return createSubagentCodeRouting({
     codeEnvironmentMode: params.requestBody?.codeEnvironmentMode,

@@ -1,8 +1,8 @@
 import { FakeChatModel } from '@librechat/agents';
-import { ResourceType } from 'librechat-data-provider';
 import { HumanMessage } from '@langchain/core/messages';
 import { ChatGenerationChunk } from '@langchain/core/outputs';
 import { AIMessageChunk } from '@librechat/agents/langchain/messages';
+import { ResourceType, PermissionBits } from 'librechat-data-provider';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { SubagentExecutionContext } from '@librechat/agents';
 import type { AppConfig } from '@librechat/data-schemas';
@@ -33,9 +33,9 @@ import {
   assertCodeExecutionApprovalBinding,
   captureCodeExecutionApprovalBinding,
 } from '~/agents/execution';
-import { resolveSubagentGraphs, createRemoteSubagentCodeRouting } from '~/agents/discovery';
 import { collectCodeExecutionProfileRoutes } from '~/agents/codeFilesSession';
 import { collectAttachedCodeEnvironmentAgentIds } from '~/agents/hitl/byom';
+import { discoverRemoteRunAgents } from '~/agents/remote/discovery';
 import { createRun } from '~/agents/run';
 
 /**
@@ -533,19 +533,30 @@ describe('subagent code routing', () => {
         } as never,
         res: {} as never,
         primaryConfig: root,
-        rootConfigs: [root],
         requestBody: { codeWorkspaces: requested } as never,
         conversationId: 'convo-1',
         allowedProviders: new Set<string>(),
-        getEndpointModels: async () => ({}),
+        getEndpointModels: async () => ({ openAI: ['gpt-4o'] }),
         loadTools: jest.fn(),
-        resourceType: ResourceType.REMOTE_AGENT,
         codeEnvAvailable: true,
-        statefulSessionsAvailable: true,
+        agent: { ...child, id: root.id },
+        skillCreateAllowed: false,
+        skillAccess: {
+          accessibleSkillIds: [],
+          editableSkillIds: [],
+          ephemeralSkillsToggle: false,
+          skillsCapabilityEnabled: false,
+        },
+        getRunContext: () => ({
+          userId: 'user-1',
+          memoryAvailable: false,
+          getFormattedMemories: jest.fn(),
+          mcpManager: {} as never,
+        }),
       };
-      const routing = createRemoteSubagentCodeRouting(params, getAppConfig);
-      const contexts = new Map();
-      const canView = jest.fn(async () => true);
+      const getEffectivePermissions = jest.fn(async ({ resourceType }) =>
+        resourceType === ResourceType.REMOTE_AGENT ? PermissionBits.VIEW : 0,
+      );
       const initialize = jest.fn(
         async ({ agent }: { agent: Agent }) =>
           ({
@@ -556,24 +567,19 @@ describe('subagent code routing', () => {
             codeExecutionContext: { environmentId: agent.code_environment_id },
           }) as unknown as InitializedAgent,
       );
-      await resolveSubagentGraphs(params, {
-        codeRouting: routing,
+      const getAgent = async ({ id }: { id?: string }) => (id === 'leaf' ? leaf : child);
+      const discovery = await discoverRemoteRunAgents(params, {
         getAppConfig,
-        getAgent: async ({ id }) => (id === 'leaf' ? leaf : child),
+        getAgent,
+        getVersionedAgent: getAgent,
+        getEffectivePermissions,
         db: {} as never,
-        checkPermission: canView,
-        validateAgentModel: jest.fn().mockResolvedValue({ isValid: true }),
         initializeAgent: initialize,
-        onAgentInitialized: (id, agent, selected, routed) => {
-          if (routed)
-            routing.attach(contexts, {
-              ...routed,
-              agentId: id,
-              toolContext: agent.code_environment_id,
-              codeExecutionContext: selected.codeExecutionContext,
-            });
-        },
+        loadToolsForSignal: () => params.loadTools,
+        canAuthorSkillFiles: () => false,
+        buildAgentToolContext: ({ agent }) => agent.code_environment_id ?? 'primary',
       });
+      expect(discovery.getToolContext('missing')).toBe(discovery.getToolContext(root.id));
       const [descriptor] = root.lazySubagentConfigs!;
       expect(descriptor.subagentHostArgs?.machine.enum).toEqual(['buildbox']);
       expect(descriptor.description).toContain('Pass "machine"');
@@ -649,13 +655,13 @@ describe('subagent code routing', () => {
           ['leaf', 'buildbox'],
         ]);
         expect(initialize.mock.calls[0][0].agent.code_environment_id).toBe('buildbox');
-        expect(contexts.get(reviewer.id)).toBe('buildbox');
-        expect(canView).toHaveBeenCalledWith(
+        expect(discovery.getToolContext(reviewer.id)).toBe('buildbox');
+        expect(getEffectivePermissions).toHaveBeenCalledWith(
           expect.objectContaining({ resourceType: ResourceType.REMOTE_AGENT }),
         );
       } else {
         expect(initialize).not.toHaveBeenCalled();
-        expect(contexts.size).toBe(0);
+        expect([...discovery.agentToolContexts.keys()]).toEqual([root.id]);
       }
     },
   );

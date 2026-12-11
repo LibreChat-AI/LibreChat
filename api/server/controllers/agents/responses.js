@@ -3,19 +3,16 @@ const { logger } = require('@librechat/data-schemas');
 const { Callback } = require('@librechat/agents');
 const {
   CacheKeys,
-  hasSubagentCapability,
   EModelEndpoint,
   ResourceType,
   PermissionBits,
-  hasPermissions,
   AgentCapabilities,
 } = require('librechat-data-provider');
 const { getLogStores } = require('~/cache');
 const {
   createRun,
   isGranted,
-  createRemoteSubagentHooks,
-  createRemoteSubagentCodeRouting,
+  discoverRemoteRunAgents,
   applyContextToAgent,
   createRemoteExecutionContext,
   getRemoteRunKeyId,
@@ -40,8 +37,6 @@ const {
   createSubagentUsageSink,
   getTransactionsConfig,
   createAgentTokenConfigResolver,
-  resolveSubagentGraphs,
-  hasSubagentTargets,
   inspectContent,
   extractAgentContent,
   extractMessageContent,
@@ -50,7 +45,6 @@ const {
   extractToolArgumentContent,
   contentFilterBlockResponse,
   contentFilterUninspectableResponse,
-  discoverConnectedAgents,
   getBlockedOpaqueFileField,
   getContentTraversalFragments,
   isContentTraversalProtected,
@@ -68,7 +62,6 @@ const {
   createToolExecuteHandler,
   createOwnedToolEndHandler,
   resolveRecursionLimit,
-  getRemoteAgentPermissions,
   resolveAgentScopedSkillIds,
   // Responses API
   buildResponseInputChain,
@@ -773,169 +766,67 @@ const executeResponse = async (envelope, { req, res }) => {
         dbMethods,
       );
 
-      /**
-       * Per-agent tool-execution context map, keyed by agentId. Ensures the
-       * ON_TOOL_EXECUTE callback routes each sub-agent's tool calls to the
-       * correct toolRegistry / userMCPAuthMap / tool_resources.
-       * @type {Map<string, {
-       *   agent: object,
-       *   toolRegistry?: import('@librechat/agents').LCToolRegistry,
-       *   requestScopedConnections?: import('@librechat/api').RequestScopedMCPConnectionStore,
-       *   userMCPAuthMap?: Record<string, Record<string, string>>,
-       *   tool_resources?: object,
-       *   actionsEnabled?: boolean,
-       * }>}
-       */
-      const agentToolContexts = new Map();
-      agentToolContexts.set(
-        primaryConfig.id,
-        buildAgentToolContext({ agent, config: primaryConfig }),
-      );
-
-      let handoffAgentConfigs = new Map();
-      let discoveredEdges = [];
-      let discoveredMCPAuthMap;
-      let skippedAgentIds;
-      let codeRouting;
-      const getRoutedToolContext = (agentId, childExecution) =>
-        codeRouting?.getToolContext(agentId, childExecution);
-      const subagentsCapabilityEnabled = hasSubagentCapability([...enabledCapabilities]);
-      if (
-        primaryConfig.edges?.length ||
-        (subagentsCapabilityEnabled && hasSubagentTargets(primaryConfig.subagents))
-      ) {
-        const discoveryParams = {
+      const {
+        agentToolContexts,
+        handoffAgentConfigs,
+        runAgents,
+        userMCPAuthMap,
+        getRoutedToolContext,
+        getToolContext,
+      } = await discoverRemoteRunAgents(
+        {
           req,
           res,
           signal: execution.signal,
+          agent,
           primaryConfig,
           endpointOption,
           allowedProviders,
           getEndpointModels,
           loadTools,
-          requestFiles: [],
           conversationId,
           parentMessageId,
-          useChatProjectContext: true,
           requestBody: mcpRequestBody,
-          resourceType: ResourceType.REMOTE_AGENT,
-          computeAccessibleSkillIds: (handoffAgent) =>
-            resolveAgentScopedSkillIds({
-              agent: handoffAgent,
-              accessibleSkillIds,
-              skillsCapabilityEnabled,
-              ephemeralSkillsToggle,
-            }),
-          computeSkillAuthoringAvailable: (handoffAgent) =>
-            canAuthorSkillFiles({
-              agent: handoffAgent,
-              scopedEditableSkillIds: resolveAgentScopedSkillIds({
-                agent: handoffAgent,
-                accessibleSkillIds: editableSkillIds,
-                skillsCapabilityEnabled,
-                ephemeralSkillsToggle,
-              }),
-              skillCreateAllowed,
-              skillsCapabilityEnabled,
-              ephemeralSkillsToggle,
-            }),
-          skillStates,
-          defaultActiveOnShare,
           codeEnvAvailable,
           fileSearchAvailable,
           resolveWebSearchGrant,
           resolveLinkedInstructions,
-          backgroundToolsAvailable: enabledCapabilities.has(AgentCapabilities.run_in_background),
-          toolIntentsAvailable: enabledCapabilities.has(AgentCapabilities.tool_intents),
-          statefulSessionsAvailable: enabledCapabilities.has(
-            AgentCapabilities.stateful_code_sessions,
-          ),
-          allowedStatefulCodeEnvironments: agentsEConfig?.statefulCodeSessions?.allowedEnvironments,
           memoryAvailable,
-        };
-        const discoveryDeps = {
+          skillCreateAllowed,
+          skillAccess: {
+            accessibleSkillIds,
+            editableSkillIds,
+            skillsCapabilityEnabled,
+            ephemeralSkillsToggle,
+            skillStates,
+            defaultActiveOnShare,
+            listSkillsByAccess: skillDbMethods.listSkillsByAccess,
+            listAlwaysApplySkills: skillDbMethods.listAlwaysApplySkills,
+            getAccessibleMcpServerNames,
+          },
+          getRunContext: () => ({
+            userId: principal.userId,
+            memoryAvailable,
+            getFormattedMemories: db.getFormattedMemories,
+            mcpManager,
+            configServers,
+            user: req.user,
+            logger,
+          }),
+          getClientToolNames: () => clientTools.clientToolNames,
+        },
+        {
           getAgent: db.getAgent,
           getVersionedAgent: db.getAgentWithVersionCount,
           loadToolsForSignal,
-          ...createRemoteSubagentHooks({
-            req,
-            skillAccess: {
-              accessibleSkillIds,
-              editableSkillIds,
-              skillsCapabilityEnabled,
-              ephemeralSkillsToggle,
-              skillStates,
-              defaultActiveOnShare,
-              listSkillsByAccess: skillDbMethods.listSkillsByAccess,
-              listAlwaysApplySkills: skillDbMethods.listAlwaysApplySkills,
-              getAccessibleMcpServerNames,
-              canAuthorSkillFiles: ({ agent, scopedEditableSkillIds }) =>
-                canAuthorSkillFiles({
-                  agent,
-                  scopedEditableSkillIds,
-                  skillCreateAllowed,
-                  skillsCapabilityEnabled,
-                  ephemeralSkillsToggle,
-                }),
-            },
-            getRunContext: () => ({
-              userId: principal.userId,
-              memoryAvailable,
-              getFormattedMemories: db.getFormattedMemories,
-              mcpManager,
-              configServers,
-              user: req.user,
-              logger,
-            }),
-            getClientToolNames: () => clientTools.clientToolNames,
-          }),
-          checkPermission: async ({ userId, role, resourceId, requiredPermission }) => {
-            const permissions = await getRemoteAgentPermissions(
-              { getEffectivePermissions },
-              userId,
-              role,
-              resourceId,
-            );
-            return hasPermissions(permissions, requiredPermission);
-          },
-          db: dbMethods,
-          onAgentInitialized: (agentId, agent, config, routed) => {
-            const toolContext = buildAgentToolContext({ agent, config });
-            if (routed) {
-              codeRouting.attach(agentToolContexts, {
-                ...routed,
-                agentId,
-                toolContext,
-                codeExecutionContext: config.codeExecutionContext,
-              });
-            } else {
-              agentToolContexts.set(agentId, toolContext);
-            }
-          },
+          getAppConfig,
+          buildAgentToolContext,
+          canAuthorSkillFiles,
           initializeAgent,
-        };
-        if (primaryConfig.edges?.length) {
-          ({
-            agentConfigs: handoffAgentConfigs,
-            edges: discoveredEdges,
-            skippedAgentIds,
-            userMCPAuthMap: discoveredMCPAuthMap,
-          } = await discoverConnectedAgents(discoveryParams, discoveryDeps));
-        }
-        if (subagentsCapabilityEnabled) {
-          codeRouting = createRemoteSubagentCodeRouting(discoveryParams, getAppConfig);
-          discoveredMCPAuthMap = await resolveSubagentGraphs(
-            {
-              ...discoveryParams,
-              rootConfigs: [primaryConfig, ...handoffAgentConfigs.values()],
-              skippedAgentIds,
-            },
-            { ...discoveryDeps, codeRouting, getAppConfig },
-          );
-        }
-      }
-
-      primaryConfig.edges = discoveredEdges;
+          db: dbMethods,
+          getEffectivePermissions,
+        },
+      );
       const { resolveEndpointTokenConfig } = await createAgentTokenConfigResolver({
         agentToolContexts,
         fallback: primaryConfig.endpointTokenConfig,
@@ -945,7 +836,6 @@ const executeResponse = async (envelope, { req, res }) => {
         tenantId: req.user?.tenantId,
         tokenConfigStore: getLogStores(CacheKeys.TOKEN_CONFIG),
       });
-      const runAgents = [primaryConfig, ...handoffAgentConfigs.values()];
       const initialSessions = buildInitialToolSessions({ agents: runAgents });
       const modelBoundAgentsById = new Map();
       const pendingModelBoundAgents = [...runAgents];
@@ -963,7 +853,6 @@ const executeResponse = async (envelope, { req, res }) => {
         }
       }
       const modelBoundAgents = [...modelBoundAgentsById.values()];
-      const mergedMCPAuthMap = discoveredMCPAuthMap ?? primaryConfig.userMCPAuthMap;
       assertModelBoundContent({
         onTraversalFailure: reportLocatorTraversalFailure,
         filters: appConfig?.filters,
@@ -1145,11 +1034,7 @@ const executeResponse = async (envelope, { req, res }) => {
             runSignal,
             childExecution,
           ) => {
-            const ctx =
-              getRoutedToolContext(agentId, childExecution) ??
-              agentToolContexts.get(agentId) ??
-              agentToolContexts.get(primaryConfig.id) ??
-              {};
+            const ctx = getToolContext(agentId, childExecution);
             const result = await loadToolsForExecution({
               ...responseRuntime.toolContext(execution),
               req,
@@ -1219,7 +1104,6 @@ const executeResponse = async (envelope, { req, res }) => {
 
         // Create and run the agent
         const userId = principal.userId;
-        const userMCPAuthMap = mergedMCPAuthMap;
 
         const run = await createRun({
           sdkModelHost: req?.app?.locals?.sdkModelHost,
@@ -1402,11 +1286,7 @@ const executeResponse = async (envelope, { req, res }) => {
             runSignal,
             childExecution,
           ) => {
-            const ctx =
-              getRoutedToolContext(agentId, childExecution) ??
-              agentToolContexts.get(agentId) ??
-              agentToolContexts.get(primaryConfig.id) ??
-              {};
+            const ctx = getToolContext(agentId, childExecution);
             const result = await loadToolsForExecution({
               ...responseRuntime.toolContext(execution),
               req,
@@ -1472,7 +1352,6 @@ const executeResponse = async (envelope, { req, res }) => {
         };
 
         const userId = principal.userId;
-        const userMCPAuthMap = mergedMCPAuthMap;
 
         const run = await createRun({
           sdkModelHost: req?.app?.locals?.sdkModelHost,

@@ -185,8 +185,18 @@ jest.mock('~/server/services/ApiKeys/grants', () => ({
 jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 
 jest.mock('@librechat/api', () => ({
-  createRemoteSubagentCodeRouting: (...args) =>
-    jest.requireActual('@librechat/api').createRemoteSubagentCodeRouting(...args),
+  discoverRemoteRunAgents: (params, deps) => {
+    const {
+      discoverConnectedAgents,
+      resolveSubagentGraphs,
+      createRemoteSubagentHooks,
+    } = require('@librechat/api');
+    return jest.requireActual('@librechat/api').discoverRemoteRunAgents(params, deps, {
+      discoverConnectedAgents,
+      resolveSubagentGraphs,
+      createRemoteSubagentHooks,
+    });
+  },
   createRemoteSubagentHooks: (params) =>
     jest.requireActual('@librechat/api').createRemoteSubagentHooks(params, {
       buildAgentContextAttachmentsByAgentId: (...args) =>
@@ -387,7 +397,6 @@ jest.mock('@librechat/api', () => ({
     skippedAgentIds: new Set(),
     userMCPAuthMap: undefined,
   }),
-  hasSubagentTargets: (config) => jest.requireActual('@librechat/api').hasSubagentTargets(config),
   resolveSubagentGraphs: jest.fn().mockResolvedValue(undefined),
   executeAgentRun: async ({
     envelope,
