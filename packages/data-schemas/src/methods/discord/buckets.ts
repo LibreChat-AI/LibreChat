@@ -30,7 +30,12 @@ export interface DiscordBucketStore {
 
 /** One atomic counter per tenant/application/scope. Reservations are owned by an admission attempt. */
 export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBucketStore & {
-  enter(applicationId: string, mode: 'slots' | 'buckets', expires: Date): Promise<boolean>;
+  enter(
+    applicationId: string,
+    mode: 'slots' | 'buckets',
+    expires: Date,
+    compatible: () => Promise<boolean>,
+  ): Promise<boolean>;
   canRecover(applicationId: string, now: Date): Promise<boolean>;
 } {
   const existing: Model<Bucket> | undefined = db.models.DiscordBucket;
@@ -55,8 +60,20 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
     JSON.stringify([tenant() ?? null, applicationId]) + '/mode';
   return {
     /** Pin the writer mode through the last live request, including requests still publishing. */
-    async enter(applicationId: string, mode: 'slots' | 'buckets', expires: Date) {
+    async enter(
+      applicationId: string,
+      mode: 'slots' | 'buckets',
+      expires: Date,
+      compatible: () => Promise<boolean>,
+    ) {
       await ready();
+      const id = modeKey(applicationId);
+      const current = await model.updateOne(
+        { _id: id, mode, $expr: { $gt: ['$purgeAt', '$$NOW'] } },
+        { $max: { purgeAt: expires } },
+      );
+      if (current.matchedCount) return true;
+      if (!(await compatible())) return false;
       const available = {
         $or: [
           { $eq: ['$mode', mode] },
@@ -64,7 +81,6 @@ export function createDiscordBuckets(db: typeof import('mongoose')): DiscordBuck
         ],
       };
       const partition = tenant() ?? null;
-      const id = modeKey(applicationId);
       const row = await runAsSystem(() =>
         model
           .findOneAndUpdate(

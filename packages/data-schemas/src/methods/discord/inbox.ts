@@ -185,14 +185,14 @@ export function createDiscordInboxStorage(
       if (stored) return stored;
       if (initialRow?.state === 'admitting' || initialRow?.state === 'refused')
         await reservations.recover(key, databaseNow);
-      const switching = await model
-        .exists({ ...scope, ...mode, $expr: { $gt: ['$expiresAt', '$$NOW'] } })
-        .read('primary');
-      if (switching) return { ok: false, code: 'busy' };
       const admittedMode = await buckets.enter(
         parsed.applicationId,
         limits.admissionsPerMinute ? 'buckets' : 'slots',
         parsed.expiresAt,
+        async () =>
+          !(await model
+            .exists({ ...scope, ...mode, $expr: { $gt: ['$expiresAt', '$$NOW'] } })
+            .read('primary')),
       );
       if (!admittedMode) return { ok: false, code: 'busy' };
       const row = {
