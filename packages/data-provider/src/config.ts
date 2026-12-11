@@ -1399,7 +1399,7 @@ export const discordChannelConfigSchema = z
         leaseMs: z.number().int().min(5000).max(120_000).default(30_000),
         scanLimit: z.number().int().min(1).max(100).default(20),
         clockRefreshMs: z.number().int().min(0).max(30_000).default(30_000),
-        /** Enable after older inbox writers drain. Each budget counts distinct admissions per minute. */
+        /** Drain all old writers before enabling. Changing modes requires a drained interaction lifetime after the last admission attempt. */
         admissionsPerMinute: z
           .strictObject({
             application: z.number().int().min(1).max(100_000),
