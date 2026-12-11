@@ -141,11 +141,13 @@ function LiveRun({
   conversationId,
   token,
   refresh,
+  refreshStop,
 }: {
   run: string;
   conversationId: string;
   token: string;
   refresh: () => void;
+  refreshStop: () => void;
 }) {
   const localize = useLocalize();
   const [attempt, setAttempt] = useState(0);
@@ -159,9 +161,10 @@ function LiveRun({
   }, [run, conversationId, token, attempt]);
   useEffect(() => {
     if (state !== 'complete' && state !== 'reconcile') return;
+    refreshStop();
     void client.invalidateQueries([QueryKeys.scheduleRuns]);
     void client.invalidateQueries([QueryKeys.messages, conversationId]);
-  }, [client, conversationId, state]);
+  }, [client, conversationId, refreshStop, state]);
   return (
     <div className="min-w-0 space-y-3">
       <p role="status">{localize(state ? NOTES[state] : 'com_ui_fixed_run_following')}</p>
@@ -226,6 +229,7 @@ function Review({
         run={run}
         conversationId={conversationId}
         token={token}
+        refreshStop={refreshStop}
         refresh={() => {
           refreshStop();
           void query.refetch();

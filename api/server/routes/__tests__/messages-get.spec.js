@@ -54,6 +54,10 @@ jest.mock('@librechat/api', () => {
     ...jest.requireActual('../__test-utils__/playground'),
     handleArtifactEdit: jest.requireActual('../../../../packages/api/src/artifacts/edit')
       .handleArtifactEdit,
+    sanitizeAzureMessages: jest.requireActual('../../../../packages/api/src/cdn/response')
+      .sanitizeAzureMessages,
+    getAzureResponseEndpoint: jest.requireActual('../../../../packages/api/src/cdn/response')
+      .getAzureResponseEndpoint,
     prepareToolCallPreviews: jest.fn(() => (messages) => Promise.resolve(messages)),
     createToolCallPartHandler: jest.fn(() => (_req, res) => res.status(404).end()),
     createSubagentAttachmentCallsHandler: jest.fn(() => (_req, res) => res.status(404).end()),
@@ -288,6 +292,35 @@ describe('message route conversation ownership filters', () => {
     });
     app.use('/api/messages', messagesRouter);
   });
+
+  it.each(['/api/messages/convo-1', '/api/messages/convo-1/message-1'])(
+    'filters stored Azure file references on %s',
+    async (path) => {
+      const { FileSources, ContentTypes } = require('librechat-data-provider');
+      const url = 'https://account.blob.core.windows.net/files/images/owner/avatar.png';
+      const file = { filepath: `${url}?sv=1&sig=placeholder`, source: FileSources.azure_blob };
+      const part = {
+        type: ContentTypes.STEER,
+        steer: 'use this',
+        files: [{ filepath: file.filepath }],
+      };
+      const row = { messageId: 'message-1', files: [file], content: [part] };
+      const original = process.env.AZURE_STORAGE_ACCOUNT_NAME;
+      process.env.AZURE_STORAGE_ACCOUNT_NAME = 'account';
+      try {
+        getMessages.mockResolvedValue([row]);
+        const response = await request(app).get(path);
+        expect(response.status).toBe(200);
+        const message = response.body[0];
+        expect(message.files[0].filepath).toBe(url);
+        expect(message.content[0].files[0].filepath).toBe(url);
+        expect(row.files[0].filepath).toBe(file.filepath);
+      } finally {
+        if (original === undefined) delete process.env.AZURE_STORAGE_ACCOUNT_NAME;
+        else process.env.AZURE_STORAGE_ACCOUNT_NAME = original;
+      }
+    },
+  );
 
   it('returns a retryable conflict when the history read crosses repeated publications', async () => {
     const { PlaygroundHistoryBusy } = jest.requireActual('@librechat/data-schemas');
@@ -708,6 +741,8 @@ describe('message route conversation ownership filters', () => {
         hit('plain'),
         hit('empty'),
         hit('moved'),
+        hit('private'),
+        hit('prefix'),
         {
           messageId: 'hidden-convo',
           conversationId: 'convo-2',
@@ -725,6 +760,13 @@ describe('message route conversation ownership filters', () => {
       { messageId: 'plain', conversationId, text: 'current question', isCreatedByUser: true },
       { messageId: 'empty', conversationId, text: '' },
       { messageId: 'moved', conversationId: 'other-convo', text: 'other text' },
+      { messageId: 'private', conversationId, text: 'private text', privacyRevision: 'revision' },
+      {
+        messageId: 'prefix',
+        conversationId,
+        text: 'display prefix',
+        finish_reason: 'assistant_output_blocked',
+      },
       {
         messageId: 'structured',
         conversationId,
@@ -738,7 +780,6 @@ describe('message route conversation ownership filters', () => {
         playgroundTurn: 'turn',
         playgroundSequence: 4,
         trigger: { kind: 'event' },
-        privacyRevision: 'current-revision',
       },
     ]);
 
@@ -749,7 +790,7 @@ describe('message route conversation ownership filters', () => {
     expect(getMessages).toHaveBeenCalledWith(
       {
         user: authenticatedUserId,
-        messageId: { $in: ['structured', 'gone', 'plain', 'empty', 'moved'] },
+        messageId: { $in: ['structured', 'gone', 'plain', 'empty', 'moved', 'private', 'prefix'] },
         $or: [
           { isTemporary: false, expiredAt: null },
           { isTemporary: false, expiredAt: { $gt: expect.any(Date) } },
@@ -771,7 +812,6 @@ describe('message route conversation ownership filters', () => {
           isCreatedByUser: false,
           endpoint: 'agents',
           iconURL: 'current-icon',
-          privacyRevision: 'current-revision',
         },
         {
           messageId: 'plain',

@@ -54,6 +54,7 @@ const {
   readBundledThemeBoot,
   createDeploymentThemeShell,
   preAuthTenantMiddleware,
+  mountImages,
   requestContextMiddleware,
   configureServerTimeouts,
   setupGracefulShutdown,
@@ -85,6 +86,7 @@ const {
   keyvRedisClient,
   ioredisClient,
   createProductTrackingMiddleware,
+  protectSearchTelemetry,
   getAgentCheckpointer,
   parseTrustedProxyHops,
 } = require('@librechat/api');
@@ -710,6 +712,7 @@ if (cluster.isMaster) {
     app.use('/api', readiness.gate);
 
     /** Middleware */
+    app.use(protectSearchTelemetry);
     app.use(createProductTrackingMiddleware(appConfig.config?.telemetry));
     app.use(requestContextMiddleware);
     app.use(noIndex);
@@ -793,8 +796,9 @@ if (cluster.isMaster) {
     app.use('/api/models', routes.models);
     app.use('/api/config', preAuthTenantMiddleware, optionalJwtAuth, routes.config);
     app.use('/api/files', await routes.files.initialize());
-    app.use(
-      '/images/',
+    mountImages(
+      app,
+      optionalJwtAuth,
       createValidateImageRequest({
         secureImageLinks: appConfig.secureImageLinks,
       }),

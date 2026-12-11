@@ -16,6 +16,7 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  createKeyRunResume: jest.requireActual('@librechat/api').createKeyRunResume,
   rejectSessionBudgetModeration: jest.requireActual('@librechat/api').rejectSessionBudgetModeration,
   createFixedPauseAccess: jest.requireActual('@librechat/api').createFixedPauseAccess,
   createFixedApprovalResolver: jest.requireActual('@librechat/api').createFixedApprovalResolver,

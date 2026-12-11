@@ -23,6 +23,7 @@ import {
   resolveInsightsConfig,
   supportsConversationTitleOwnership,
   CODE_ENVIRONMENT_ADMISSION_MAX_MS,
+  resolveCommandAdmissionMs,
   excludedKeys,
   MAX_IDLE_POLLING_INTERVAL_MS,
   DEFAULT_MCP_APP_ADMISSION_REQUESTS_PER_MINUTE,
@@ -1491,6 +1492,31 @@ describe('attached code environment user config schema', () => {
     }
   });
 
+  it.each([
+    [Infinity, 10_000],
+    [20_000, 10_000],
+    [40_000, 10_000],
+    [125_000, 31_250],
+    [240_000, 60_000],
+    [330_000, 60_000],
+  ])('derives an omitted admission reserve from a %s ms budget as %i ms', (budgetMs, expected) => {
+    expect(resolveCommandAdmissionMs(budgetMs)).toBe(expected);
+  });
+
+  it('keeps an explicit admission reserve regardless of the budget', () => {
+    expect(resolveCommandAdmissionMs(240_000, 10_000)).toBe(10_000);
+    expect(resolveCommandAdmissionMs(30_000, 15_000)).toBe(15_000);
+  });
+
+  it.each([20_001, 30_000, 40_001, 70_000, 125_000, 240_000, 610_000])(
+    'never rejects a %i ms run budget that the former fixed reserve accepted',
+    (maxRunTimeoutMs) => {
+      expect(
+        codeEnvironmentUserConfigSchema.safeParse({ limits: { maxRunTimeoutMs } }).success,
+      ).toBe(true);
+    },
+  );
+
   it('allows a command reserve without a request budget (the legacy per-attempt path)', () => {
     expect(
       codeEnvironmentUserConfigSchema.parse({ limits: { minCommandAdmissionMs: 300_000 } }),
@@ -2262,6 +2288,7 @@ describe('agent background task config', () => {
       completionResultMaxChars: 24 * 1024,
       ordinaryToolCancellation: false,
       shutdownInterruptGraceMs: 5_000,
+      maxWaitMs: 300_000,
     });
   });
 
@@ -2283,6 +2310,7 @@ describe('agent background task config', () => {
       completionResultMaxChars: 24 * 1024,
       ordinaryToolCancellation: false,
       shutdownInterruptGraceMs: 5_000,
+      maxWaitMs: 300_000,
     });
   });
 
@@ -2304,6 +2332,7 @@ describe('agent background task config', () => {
       completionResultMaxChars: 24 * 1024,
       ordinaryToolCancellation: true,
       shutdownInterruptGraceMs: 5_000,
+      maxWaitMs: 300_000,
     });
   });
 
@@ -2324,6 +2353,28 @@ describe('agent background task config', () => {
       configSchema.safeParse({
         version: '1.0',
         endpoints: { agents: { backgroundTasks: { shutdownInterruptGraceMs: graceMs } } },
+      }).success,
+    ).toBe(false);
+  });
+
+  it('accepts a bounded background wait, including zero to disable it', () => {
+    for (const maxWaitMs of [0, 120_000, 300_000]) {
+      const result = configSchema.safeParse({
+        version: '1.0',
+        endpoints: { agents: { backgroundTasks: { maxWaitMs } } },
+      });
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.data.endpoints?.agents?.backgroundTasks?.maxWaitMs).toBe(maxWaitMs);
+      }
+    }
+  });
+
+  it.each([-1, 300_001, 1.5])('rejects an unsafe background wait: %s', (maxWaitMs) => {
+    expect(
+      configSchema.safeParse({
+        version: '1.0',
+        endpoints: { agents: { backgroundTasks: { maxWaitMs } } },
       }).success,
     ).toBe(false);
   });

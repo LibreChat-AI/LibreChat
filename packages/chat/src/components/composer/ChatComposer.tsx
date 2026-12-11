@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { atom, useAtom } from 'jotai';
 import { Composer, useLocalize } from '@librechat/client';
+import type { ComposerStopProps } from '@librechat/client';
 import type { ReactElement } from 'react';
 import { isSubmittableMessage } from '../../core/turns/draft';
 import { resolveComposerKeyDown } from '../../core/shortcuts';
@@ -13,6 +14,8 @@ export type ChatComposerProps = {
   enterToSend?: boolean;
   /** Return true when the turn is accepted. A rejected turn keeps its draft. */
   onSend: (text: string) => Promise<boolean>;
+  /** Stops the running turn; with nothing typed, the send control becomes Stop. */
+  onStop?: () => void;
 };
 
 /** Owns the draft and submit interaction; the caller owns the turn and stream. */
@@ -20,6 +23,7 @@ export function ChatComposer({
   ready,
   enterToSend = true,
   onSend,
+  onStop,
 }: ChatComposerProps): ReactElement {
   const localize = useLocalize();
   const [draft] = useState(() => atom({ text: '', pending: false, failed: false }));
@@ -34,16 +38,22 @@ export function ChatComposer({
     field.current?.setSelectionRange(position, position);
   }, [state.text]);
   const canSubmit = ready && !state.pending && isSubmittableMessage(state.text);
+  const stopProps: ComposerStopProps = onStop
+    ? { onStop, stopLabel: localize('com_nav_stop_generating') }
+    : {};
 
   async function send() {
     if (!canSubmit || active.current) return;
     active.current = true;
-    set({ ...state, pending: true, failed: false });
+    const { text } = state;
+    /* The field empties as the turn starts, so Stop can take Send's place while it runs; a
+       rejected turn puts the draft back. */
+    set({ text: '', pending: true, failed: false });
     try {
-      const accepted = await onSend(state.text);
-      set({ text: accepted ? '' : state.text, pending: false, failed: !accepted });
+      const accepted = await onSend(text);
+      set({ text: accepted ? '' : text, pending: false, failed: !accepted });
     } catch {
-      set({ ...state, pending: false, failed: true });
+      set({ text, pending: false, failed: true });
     } finally {
       active.current = false;
     }
@@ -85,9 +95,10 @@ export function ChatComposer({
         }}
         ariaLabel={localize('com_ui_message_input')}
         submitLabel={localize('com_nav_send_message')}
+        {...stopProps}
       />
       {state.failed && (
-        <p className="text-text-primary" role="alert">
+        <p className="text-status-error px-3 pt-2 text-sm" role="alert">
           {localize('com_ui_composer_send_failed')}
         </p>
       )}

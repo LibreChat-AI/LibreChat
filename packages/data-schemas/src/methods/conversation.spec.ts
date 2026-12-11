@@ -10029,8 +10029,15 @@ describe('Conversation Operations', () => {
         .fn()
         .mockResolvedValue({ hits: [{ conversationId: titleMatch.conversationId }] });
       Object.assign(Conversation, { meiliSearch });
+      const message = await mongoose.model('Message').create({
+        messageId: uuidv4(),
+        conversationId: contentMatch.conversationId,
+        user: 'user123',
+        isCreatedByUser: true,
+        text: 'keyword',
+      });
       searchMessages.mockResolvedValue({
-        hits: [{ conversationId: contentMatch.conversationId }],
+        hits: [{ messageId: message.messageId, conversationId: contentMatch.conversationId }],
       });
 
       const result = await getConvosByCursor('user123', { search: 'keyword' });
@@ -10041,7 +10048,10 @@ describe('Conversation Operations', () => {
         attributesToRetrieve: ['conversationId', 'originalConversationId'],
       };
       expect(meiliSearch).toHaveBeenCalledWith('keyword', searchParams);
-      expect(searchMessages).toHaveBeenCalledWith('keyword', searchParams);
+      expect(searchMessages).toHaveBeenCalledWith('keyword', {
+        ...searchParams,
+        attributesToRetrieve: ['messageId', 'conversationId'],
+      });
       const convoIds = result?.conversations.map((c) => c.conversationId);
       expect(convoIds).toHaveLength(2);
       expect(convoIds).toContain(titleMatch.conversationId);
@@ -10075,10 +10085,17 @@ describe('Conversation Operations', () => {
         ],
       });
       Object.assign(Conversation, { meiliSearch });
+      const message = await mongoose.model('Message').create({
+        messageId: uuidv4(),
+        conversationId: messageOnlyMatch.conversationId,
+        user: 'user123',
+        isCreatedByUser: true,
+        text: 'keyword',
+      });
       searchMessages.mockResolvedValue({
         hits: [
           { conversationId: overlapMatch.conversationId },
-          { conversationId: messageOnlyMatch.conversationId },
+          { messageId: message.messageId, conversationId: messageOnlyMatch.conversationId },
         ],
       });
 
@@ -10090,12 +10107,63 @@ describe('Conversation Operations', () => {
         attributesToRetrieve: ['conversationId', 'originalConversationId'],
       };
       expect(meiliSearch).toHaveBeenCalledWith('keyword', searchParams);
-      expect(searchMessages).toHaveBeenCalledWith('keyword', searchParams);
+      expect(searchMessages).toHaveBeenCalledWith('keyword', {
+        ...searchParams,
+        attributesToRetrieve: ['messageId', 'conversationId'],
+      });
       const convoIds = result?.conversations.map((c) => c.conversationId);
       expect(convoIds).toHaveLength(3);
       expect(convoIds).toContain(overlapMatch.conversationId);
       expect(convoIds).toContain(titleOnlyMatch.conversationId);
       expect(convoIds).toContain(messageOnlyMatch.conversationId);
+    });
+
+    it('does not discover conversations from stale protected or wrongly scoped message hits', async () => {
+      const user = 'user123';
+      const rows = [
+        { privacyRevision: 'private-revision' },
+        { finish_reason: 'assistant_output_blocked' },
+        { user: 'another-owner' },
+        { tenantId: 'foreign-search-tenant' },
+        { conversationId: uuidv4() },
+        { isTemporary: true },
+        { expiredAt: new Date(0), isTemporary: false },
+        null,
+      ];
+      const tenant = { tenantId: 'sidebar-search-tenant' };
+      const hits = [];
+      for (const row of rows) {
+        const conversationId = uuidv4();
+        await tenantStorage.run(tenant, () =>
+          Conversation.create({
+            conversationId,
+            user,
+            title: 'Unrelated',
+            endpoint: EModelEndpoint.openAI,
+          }),
+        );
+        const hit = { conversationId, messageId: uuidv4() };
+        hits.push(hit);
+        if (row) {
+          await tenantStorage.run({ tenantId: row.tenantId ?? tenant.tenantId }, () =>
+            mongoose.model('Message').create({
+              ...hit,
+              user,
+              isCreatedByUser: true,
+              text: 'keyword',
+              ...row,
+            }),
+          );
+        }
+      }
+      Object.assign(Conversation, { meiliSearch: jest.fn().mockResolvedValue({ hits: [] }) });
+      searchMessages.mockResolvedValue({ hits });
+      await expect(
+        tenantStorage.run(tenant, () => getConvosByCursor(user, { search: 'keyword' })),
+      ).resolves.toEqual({
+        conversations: [],
+        nextCursor: null,
+      });
     });
 
     it('should return an empty result when neither titles nor messages match', async () => {

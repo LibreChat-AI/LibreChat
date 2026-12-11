@@ -19,6 +19,7 @@ export {
   requestContextMiddleware,
   tenantContextMiddleware,
   restoreTenantContextFromReq,
+  cleanupUploadedFiles,
   resolveRequestTenantId,
 } from './tenant';
 export { preAuthTenantMiddleware } from './preAuthTenant';

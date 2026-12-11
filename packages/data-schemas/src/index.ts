@@ -281,6 +281,7 @@ export {
   tenantStorage,
   getTenantId,
   getUserId,
+  getKeyId,
   getRequestId,
   getRequestMethod,
   getRequestPath,
@@ -289,7 +290,7 @@ export {
   SYSTEM_TENANT_ID,
   isReservedTenantId,
 } from './config/tenantContext';
-export type { TenantContext } from './config/tenantContext';
+export type { TenantContext, KeySpend } from './config/tenantContext';
 export {
   MCPServerNameMigrationError,
   createMCPAuthorityLookupIndexes,
@@ -304,6 +305,7 @@ export {
   warnOnUnbackfilledInsights,
   backfillAgentFavoriteCounts,
   migrateAgentMCPGrants,
+  migrateAzureBlobURLs,
   warnOnUnbackfilledAgentFavoriteCounts,
 } from './migrations';
 export type { SearchTokenBackfillResult, AgentFavoriteBackfillResult } from './migrations';

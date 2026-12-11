@@ -73,6 +73,7 @@ import { isAgentFadingTier, isAgentFadingTierEntries } from '~/utils/fading';
 import { isCompactionSemanticIndexProjection } from '~/types/compaction';
 import { withoutMeiliIndexing } from '~/models/plugins/mongoMeili';
 import { prepareSubagentContentDeletion } from './subagentContent';
+import { allowsLegacyProjection } from '~/common/legacySearch';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { holdFiles, holdRows, holdScope } from './fileHolds';
 import { createConversationRetention } from './retention';
@@ -4282,16 +4283,21 @@ export function createConversationMethods(
         const [convoResults, messageHits] = await Promise.all([
           Conversation.meiliSearch(search, searchParams),
           deps?.searchMessages
-            ? deps.searchMessages(search, searchParams).then(
-                (results) => (Array.isArray(results.hits) ? results.hits : []),
-                (error) => {
-                  logger.error(
-                    '[getConvosByCursor] Message search failed, using title matches only',
-                    error,
-                  );
-                  return [];
-                },
-              )
+            ? deps
+                .searchMessages(search, {
+                  ...searchParams,
+                  attributesToRetrieve: ['messageId', 'conversationId'],
+                })
+                .then(
+                  (results) => (Array.isArray(results.hits) ? results.hits : []),
+                  (error) => {
+                    logger.error(
+                      '[getConvosByCursor] Message search failed, using title matches only',
+                      error,
+                    );
+                    return [];
+                  },
+                )
             : [],
         ]);
         const matchingIds = new Set<string>();
@@ -4300,9 +4306,41 @@ export function createConversationMethods(
             matchingIds.add(hit.conversationId);
           }
         }
-        for (const hit of messageHits) {
-          if (typeof hit.conversationId === 'string') {
-            matchingIds.add(hit.conversationId);
+        const pairs = new Map<string, Set<string>>();
+        for (const { messageId, conversationId } of messageHits) {
+          if (
+            typeof messageId !== 'string' ||
+            typeof conversationId !== 'string' ||
+            matchingIds.has(conversationId)
+          )
+            continue;
+          const ids = pairs.get(messageId) ?? new Set<string>();
+          ids.add(conversationId);
+          pairs.set(messageId, ids);
+        }
+        if (pairs.size) {
+          try {
+            const messages = await mongoose
+              .model<IMessage>('Message')
+              .find({
+                user,
+                messageId: { $in: [...pairs.keys()] },
+                ...buildRetentionVisibilityFilter<IMessage>(),
+                subagentTask: { $exists: false },
+              })
+              .select('messageId conversationId privacyRevision finish_reason -_id')
+              .read('primary')
+              .lean();
+            for (const row of messages) {
+              if (
+                pairs.get(row.messageId)?.has(row.conversationId) &&
+                allowsLegacyProjection(row)
+              ) {
+                matchingIds.add(row.conversationId);
+              }
+            }
+          } catch {
+            logger.warn('[getConvosByCursor] Message hydration failed, using title matches only');
           }
         }
         if (!matchingIds.size) {

@@ -59,12 +59,15 @@ const {
   resolveToolRoleGrants,
   createCodeApiRateLimitBudget,
   getCodeApiUploadOptions,
+  createOCRAuthLoader,
   withCodeApiUploadRecovery,
   failUnresolvedFile,
   isLeader,
 } = require('@librechat/api');
 const { resizeAndConvert, resizeImageBuffer } = require('~/server/services/Files/images');
 const { loadAuthValues } = require('~/server/services/Tools/credentials');
+const { getUserPluginAuthValue } = require('~/server/services/PluginService');
+const loadOCRAuthValues = createOCRAuthLoader({ env: process.env, getUserPluginAuthValue });
 const { getFileStrategy } = require('~/server/utils/getFileStrategy');
 const { checkCapability } = require('~/server/services/Config');
 const { LB_QueueAsyncCall } = require('~/server/utils/queue');
@@ -720,7 +723,13 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
   });
   const agentFileLink =
     !messageAttachment && effectiveToolResource
-      ? { file_id, agent_id, tool_resource: effectiveToolResource, updatingUserId: req?.user?.id }
+      ? {
+          file_id,
+          agent_id,
+          tool_resource: effectiveToolResource,
+          updatingUserId: req?.user?.id,
+          authorizedAgentObjectId: metadata.authorizedAgentObjectId,
+        }
       : undefined;
 
   const convertImageUpload = shouldConvertAgentUploadImage(file.mimetype, tool_resource);
@@ -902,7 +911,13 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
         configured: shouldUseConfiguredOCR,
         strategy: appConfig?.ocr?.strategy,
         upload: (strategy, signal) =>
-          getStrategyFunctions(strategy).handleFileUpload({ req, file, loadAuthValues, signal }),
+          getStrategyFunctions(strategy).handleFileUpload({
+            req,
+            file,
+            loadAuthValues,
+            loadOCRAuthValues,
+            signal,
+          }),
         log: logger,
         details: getExtractionLogDetails,
       });

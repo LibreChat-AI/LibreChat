@@ -37,6 +37,20 @@ describe('checkAgentUploadAuth', () => {
     expect(result.allowed).toBe(true);
   });
 
+  it.each([
+    [{ invalid: 'agent' }, undefined],
+    [['agent-1', 'agent-2'], undefined],
+    ['agent-1', 'file_search.extra'],
+    ['agent-1', 'unregistered'],
+  ])('rejects invalid metadata before reading any agent', async (agentId, toolResource) => {
+    const result = await checkAgentUploadAuth(
+      { userId: 'owner-id', userRole: SystemRoles.ADMIN, agentId, toolResource },
+      { getAgent, checkPermission },
+    );
+    expect(result).toMatchObject({ allowed: false, status: 400 });
+    expect(getAgent).not.toHaveBeenCalled();
+  });
+
   it('reports a missing agent to an admin rather than proceeding', async () => {
     getAgent.mockResolvedValue(null);
 
@@ -122,6 +136,17 @@ describe('checkAgentUploadAuth', () => {
     expect(result.allowed).toBe(true);
     expect(getAgent).not.toHaveBeenCalled();
   });
+
+  it.each(['execute_code', 'file_search', 'image_edit', 'context', 'ocr'])(
+    'accepts %s for an authorized agent',
+    async (toolResource) => {
+      const result = await checkAgentUploadAuth(
+        { userId: 'owner-id', userRole: SystemRoles.USER, agentId: 'agent_own0001', toolResource },
+        { getAgent, checkPermission },
+      );
+      expect(result).toMatchObject({ allowed: true, agentObjectId: 'agent-object-id' });
+    },
+  );
 
   it('still denies when a tool resource is supplied without permission', async () => {
     const result = await checkAgentUploadAuth(

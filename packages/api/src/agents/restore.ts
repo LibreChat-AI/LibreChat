@@ -8,6 +8,7 @@ import {
 } from 'librechat-data-provider';
 import type { AgentMCPGrant } from '@librechat/data-schemas';
 import type { ParsedServerConfig } from '~/mcp/types';
+import { retainAgentMCPGrants } from './grants';
 import { isUserSourced } from '~/mcp/utils';
 
 type ResourceId = { toString(): string };
@@ -229,13 +230,22 @@ export async function authorizeAgentRestore({
     resolvedServerNames,
     priorNames,
   });
-  const priorGrants = new Map((agent.mcpServerGrants ?? []).map((grant) => [grant.name, grant]));
+  const prior = agent.mcpServerGrants;
+  if (prior == null) {
+    /** Retaining a legacy tool is not proof that its author can grant the resolved DB identity. */
+    for (const name of activeServerNames) {
+      if (resolvedServerGrants.get(name)?.source === 'user') {
+        resolvedServerGrants.delete(name);
+      }
+    }
+  }
+  const grants = retainAgentMCPGrants(mcpServerNames, resolvedServerGrants, prior ?? []);
   return {
     ...plan,
     tools,
-    mcpServerGrants: mcpServerNames
-      .map((name) => resolvedServerGrants.get(name) ?? priorGrants.get(name))
-      .filter((grant): grant is AgentMCPGrant => grant != null),
     mcpServerNames,
+    ...(prior != null || grants.length > 0 || mcpServerNames.length === 0
+      ? { mcpServerGrants: grants }
+      : {}),
   };
 }

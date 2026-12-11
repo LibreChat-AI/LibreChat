@@ -29,6 +29,7 @@ export * from './errors';
 export * from './eventRetention';
 export * from './envelope';
 export * from './authority';
+export * from './keyRuns';
 export * from './events/subject';
 export {
   canPersistEventFireError,
@@ -68,12 +69,14 @@ export * from './guard';
 export * from './grants';
 export * from './harvest';
 export * from './backgroundCompletion';
+export * from './balance';
 export * from './backgroundClaims';
 export * from './backgroundCompletionWakeup';
 export * from './completionBranch';
 export * from './initialize';
 export * from './instructions';
 export * from './legacy';
+export * from './limits';
 export * from './listing';
 export * from './listingAvatars';
 export * from './lazySubagents';

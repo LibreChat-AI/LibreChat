@@ -1,4 +1,5 @@
 import mongoose, { Schema, Document, Types } from 'mongoose';
+import { tenantStorage } from '~/config/tenantContext';
 
 // @ts-ignore
 export interface ITransaction extends Document {
@@ -23,6 +24,8 @@ export interface ITransaction extends Document {
   createdAt?: Date;
   updatedAt?: Date;
   tenantId?: string;
+  /** The API key whose run spent the tokens. Absent for spend no key caused. */
+  keyId?: string;
 }
 
 const transactionSchema: Schema<ITransaction> = new Schema(
@@ -67,6 +70,7 @@ const transactionSchema: Schema<ITransaction> = new Schema(
       type: String,
       index: true,
     },
+    keyId: { type: String },
   },
   {
     timestamps: true,
@@ -82,5 +86,38 @@ transactionSchema.index(
 transactionSchema.index({ user: 1, tenantId: 1, conversationId: 1, _id: -1 });
 /** Insights reads a deployment's spend over a time window. */
 transactionSchema.index({ tenantId: 1, createdAt: -1 });
+/** Spend per API key over a time window. */
+transactionSchema.index(
+  { tenantId: 1, keyId: 1, createdAt: -1 },
+  { partialFilterExpression: { keyId: { $exists: true } } },
+);
+
+type SpendDoc = Pick<ITransaction, 'keyId' | 'tokenType' | 'rawAmount'>;
+
+/**
+ * Spend inside an API key's run names the key, and adds to the run's token totals. The run
+ * routes put the key in the request context, so every writer of the run, however deep, is
+ * covered without passing it along.
+ */
+function stampKey(doc: SpendDoc): void {
+  const { keyId, keySpend } = tenantStorage.getStore() ?? {};
+  if (!keyId) return;
+  doc.keyId ??= keyId;
+  if (!keySpend || doc.keyId !== keyId) return;
+  const tokens = Math.abs(doc.rawAmount ?? 0);
+  if (doc.tokenType === 'prompt') keySpend.inputTokens += tokens;
+  else if (doc.tokenType === 'completion') keySpend.outputTokens += tokens;
+}
+
+transactionSchema.pre('save', function () {
+  if (this.isNew) stampKey(this);
+});
+
+transactionSchema.pre('insertMany', function (docs: SpendDoc[]) {
+  if (!Array.isArray(docs)) return;
+  for (const doc of docs) {
+    if (doc != null) stampKey(doc);
+  }
+});
 
 export default transactionSchema;

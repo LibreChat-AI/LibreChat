@@ -2632,4 +2632,16 @@ describe('getOpenAILLMConfig prompt cache key on xAI', () => {
       undefined,
     );
   });
+
+  it.each(['prompt_cache_key', 'promptCacheKey'])('honors a %s drop over a pinned key', (drop) => {
+    const config = build({
+      addParams: { prompt_cache_key: 'pinned' },
+      dropParams: [drop],
+      promptCacheRetention: '24h',
+    });
+    expect(config.promptCacheKey).toBeUndefined();
+    expect(config.promptCacheKeyEnabled).toBeUndefined();
+    expect(config).not.toHaveProperty('modelKwargs.prompt_cache_key');
+    expect(config.promptCacheRetention).toBeUndefined();
+  });
 });

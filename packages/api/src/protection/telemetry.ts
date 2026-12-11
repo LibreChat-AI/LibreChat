@@ -49,6 +49,24 @@ function requestPath(url?: string): string {
   }
 }
 
+/** Express accepts decoded search keys; classify before authentication or query inspection. */
+export function isSearchTelemetryCandidate(method?: string, url?: string): boolean {
+  if ((method !== 'GET' && method !== 'HEAD') || url == null) return false;
+  // The mount consumes one slash; the root route accepts one optional trailing slash.
+  if (!/^\/api\/(?:messages|convos)\/{0,2}$/i.test(requestPath(url))) return false;
+  const query = url.indexOf('?');
+  if (query < 0) return false;
+  for (const key of new URLSearchParams(url.slice(query + 1)).keys()) {
+    if (key === 'search' || key.startsWith('search[')) return true;
+  }
+  return false;
+}
+
+export const protectSearchTelemetry: RequestHandler = (req, _res, next) => {
+  if (!isSearchTelemetryCandidate(req.method, req.originalUrl)) return next();
+  return runWithReplayProtection(next);
+};
+
 /** Replay can outlive the policy snapshot that admitted generation. */
 export function isChatReplayRequest(method?: string, url?: string): boolean {
   return (method === 'GET' || method === 'HEAD') && replayPath.test(requestPath(url));
