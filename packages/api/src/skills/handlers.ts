@@ -1027,7 +1027,12 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
       /** The approved edit is kept as long as any other: retention counts from now. */
       const expiresAt = new Date(Date.now() + revisions.retentionDays * 24 * 60 * 60 * 1000);
       /** Claimed first, so a second approval or a dismissal cannot take it while this one runs. */
-      const suggestion = await claimSkillSuggestion({ skillId: id, suggestionId, expiresAt });
+      const suggestion = await claimSkillSuggestion({
+        skillId: id,
+        suggestionId,
+        approverId: userId,
+        expiresAt,
+      });
       if (suggestion == null) {
         return res.status(404).json({ error: 'Suggestion not found' });
       }

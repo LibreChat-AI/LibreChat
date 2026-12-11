@@ -53,6 +53,9 @@ const skillRevisionSchema: Schema<ISkillRevisionDocument> = new Schema<ISkillRev
     held: { type: String, enum: skillLearningHoldReasons },
     verdict: { type: String, enum: ['automatic', 'review'] },
     claimedAt: { type: Date },
+    /** Who claimed a suggestion to approve it; the commit, or the recovery of a lost commit,
+     *  credits the row to them. */
+    approvedBy: { type: Schema.Types.ObjectId },
     expiresAt: { type: Date, required: true },
   },
   { timestamps: true, minimize: false },

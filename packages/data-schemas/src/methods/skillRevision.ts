@@ -101,6 +101,8 @@ export interface SkillRevisionMethods {
   claimSkillSuggestion: (params: {
     skillId: string;
     suggestionId: string;
+    /** Who approves it, stored with the claim so a commit that recovery makes credits them. */
+    approverId?: string;
     /**
      * Retention of the revision the approval would record, set with the claim, so a row that
      * recovery commits before the approval's own commit keeps it too.
@@ -387,6 +389,8 @@ export function createSkillRevisionMethods(
   async function claimSkillSuggestion(params: {
     skillId: string;
     suggestionId: string;
+    /** Who approves it, so a recovered commit credits them too. */
+    approverId?: string;
     expiresAt?: Date;
   }): Promise<(SkillSuggestionRecord & { claim: Date }) | null> {
     if (!isValidObjectIdString(params.skillId) || !isValidObjectIdString(params.suggestionId)) {
@@ -404,6 +408,10 @@ export function createSkillRevisionMethods(
           $set: {
             status: 'applying',
             claimedAt: claim,
+            ...(params.approverId != null &&
+              isValidObjectIdString(params.approverId) && {
+                approvedBy: new ObjectId(params.approverId),
+              }),
             ...(params.expiresAt != null && { expiresAt: params.expiresAt }),
           },
         },
@@ -433,7 +441,7 @@ export function createSkillRevisionMethods(
       await model().deleteOne(filter);
       return;
     }
-    await model().updateOne(filter, { $set: { status: 'suggested' } });
+    await model().updateOne(filter, { $set: { status: 'suggested' }, $unset: { approvedBy: '' } });
   }
 
   async function commitSkillSuggestion(params: {
@@ -466,14 +474,20 @@ export function createSkillRevisionMethods(
        *  approver's own. */
       const same = await model().updateOne(
         { ...claimed, userId: approver },
-        { $set: set, $unset: { proposed: '', claimedAt: '' } },
+        { $set: set, $unset: { proposed: '', claimedAt: '', approvedBy: '' } },
       );
       if (same.modifiedCount === 1) {
         return true;
       }
       const other = await model().updateOne(claimed, {
         $set: set,
-        $unset: { proposed: '', claimedAt: '', conversationId: '', messageId: '' },
+        $unset: {
+          proposed: '',
+          claimedAt: '',
+          approvedBy: '',
+          conversationId: '',
+          messageId: '',
+        },
       });
       return other.modifiedCount === 1;
     } catch (error) {
@@ -528,17 +542,30 @@ export function createSkillRevisionMethods(
         attemptId: params.attemptId,
         status: { $in: ['pending', 'applying'] },
       })
-      .select('_id status fromVersion claimedAt')
+      .select('_id status fromVersion claimedAt userId approvedBy')
       .lean();
     if (row == null) {
       return false;
     }
+    /** A claimed suggestion is credited to its approver, as its commit would have done, and
+     *  loses the editor's conversation when that is someone else. */
+    const approver = row.approvedBy;
+    const other = approver != null && row.userId?.toString() !== approver.toString();
     try {
       const result = await model().updateOne(
         { _id: row._id, skillId, status: row.status, fromVersion: row.fromVersion },
         {
-          $set: { status: 'committed', toVersion: row.fromVersion + 1 },
-          $unset: { proposed: '', claimedAt: '' },
+          $set: {
+            status: 'committed',
+            toVersion: row.fromVersion + 1,
+            ...(approver != null && { userId: approver }),
+          },
+          $unset: {
+            proposed: '',
+            claimedAt: '',
+            approvedBy: '',
+            ...(other && { conversationId: '', messageId: '' }),
+          },
         },
       );
       return result.modifiedCount === 1;
