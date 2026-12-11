@@ -78,6 +78,22 @@ async function shardTime(db: mongo.Db): Promise<Measurement> {
     plan.executionStats?.executionStages?.shards ?? [];
   const owners =
     shards.length === 1 ? shards : shards.filter((shard) => shard.executionStages?.nReturned === 1);
+  if (owners.length === 0 && plan.executionStats?.nReturned === 0 && shards.length > 1) {
+    // Before the singleton exists, v1 could create it on any candidate shard.
+    // Accept only a clock range narrow enough for our normal read uncertainty.
+    const sampled = performance.now();
+    const range = { _id: null, first: { $min: '$localTime' }, last: { $max: '$localTime' } };
+    const bounds = await clocks
+      .aggregate<{ first: Date; last: Date }>([{ $collStats: {} }, { $group: range }], options)
+      .next();
+    if (
+      bounds?.first instanceof Date &&
+      bounds.last instanceof Date &&
+      +bounds.last - +bounds.first <= 250
+    ) {
+      return { start: sampled, time: bounds.first };
+    }
+  }
   if (owners.length !== 1 || !owners[0].shardName)
     throw new Error('Discord clock shard unavailable');
   const sampled = performance.now();
@@ -117,7 +133,8 @@ async function calibrate(db: mongo.Db, policy?: Settings): Promise<Sample> {
   }
   // An asymmetric round trip must never advance a lease clock by half the pool wait.
   // Slow reads retain the server's timestamp for their waiters, without caching the offset.
-  const reuse = end - start <= 250 ? lifetime : 0;
+  // Router monitoring does not report elections on the shard behind it.
+  const reuse = reply.msg !== 'isdbgrid' && end - start <= 250 ? lifetime : 0;
   return { offset: time.getTime() - end, received: end, expires: end + reuse };
 }
 
