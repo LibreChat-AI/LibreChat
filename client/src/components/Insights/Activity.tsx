@@ -183,7 +183,8 @@ export default function Activity(props: TimelineProps) {
   const { data, locale } = props;
   const localize = useLocalize();
   const { lastUsed, totalCost } = data.summary;
-  const measures = totalCost == null ? activity : [...activity, spend];
+  const recordedCost = totalCost ?? data.previous.totalCost;
+  const measures = recordedCost == null ? activity : [...activity, spend];
 
   return (
     <Timeline

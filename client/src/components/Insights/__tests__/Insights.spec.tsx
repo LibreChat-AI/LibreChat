@@ -383,13 +383,17 @@ describe('Agent statistics', () => {
     expect(outcomes.getByRole('rowheader').closest('tr')).toHaveTextContent('3');
   });
 
-  it('offers spend over time only when spend was recorded', () => {
+  it('offers spend over time only when either period recorded some', () => {
     show({});
     const radio = { name: 'com_insights_cost' };
     expect(card('com_insights_activity').queryByRole('radio', radio)).not.toBeInTheDocument();
     cleanup();
 
     show({ summary: { ...insights.summary, totalCost: 2 } });
+    expect(card('com_insights_activity').getByRole('radio', radio)).toBeInTheDocument();
+    cleanup();
+
+    show({ previous: { ...quiet, totalCost: 2 } });
     expect(card('com_insights_activity').getByRole('radio', radio)).toBeInTheDocument();
   });
 

@@ -177,6 +177,53 @@ it('backfills in resumable batches, fixes legacy roots and is idempotent', async
   expect((await methods.getInsights(options)).summary.totalMessages).toBe(3);
 });
 
+it.each([
+  ['without an agent', {}],
+  ['with an outdated agent', { insightsAgentId: 'stale-agent' }],
+])(
+  'leaves a charge %s cleared when its chat becomes temporary during the backfill',
+  async (_kind, stored) => {
+    const { Conversation, Transaction } = mongoose.models;
+    await Conversation.collection.insertOne({
+      conversationId,
+      user: owner.toString(),
+      initial_agent_id: 'agent-a',
+      createdAt: new Date(),
+    });
+    await Transaction.collection.insertOne({
+      user: owner,
+      conversationId,
+      messageId: 'reply',
+      tokenType: 'completion',
+      tokenValue: -8,
+      createdAt: new Date(),
+      ...stored,
+    });
+    const { prototype } = mongoose.mongo.Collection;
+    const bulkWrite = prototype.bulkWrite;
+    const write = jest.spyOn(prototype, 'bulkWrite').mockImplementationOnce(async function (
+      this: typeof prototype,
+      ...args: Parameters<typeof bulkWrite>
+    ) {
+      await Transaction.collection.updateOne(
+        { messageId: 'reply' },
+        { $set: { insightsAgentId: '' } },
+      );
+      return bulkWrite.apply(this, args);
+    });
+    await backfillInsightsAttribution(mongoose, {
+      collection: 'transactions',
+      batchSize: 10,
+      apply: true,
+    });
+    expect(write).toHaveBeenCalledTimes(1);
+    write.mockRestore();
+    expect((await Transaction.collection.findOne({ messageId: 'reply' }))?.insightsAgentId).toBe(
+      '',
+    );
+  },
+);
+
 it('keeps the spend of a deleted conversation when the backfill runs again', async () => {
   await mongoose.models.Transaction.collection.insertOne({
     user: owner,

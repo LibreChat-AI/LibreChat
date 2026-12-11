@@ -74,6 +74,7 @@ export async function backfillInsightsAttribution(
           conversationId: record.conversationId ?? { $exists: false },
           user: record.user ?? { $exists: false },
           tenantId: record.tenantId ?? { $exists: false },
+          insightsAgentId: record.insightsAgentId ?? { $exists: false },
         },
         update: { $set: { insightsAgentId: hint } },
       },
