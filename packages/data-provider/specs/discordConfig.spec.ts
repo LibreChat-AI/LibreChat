@@ -27,7 +27,16 @@ describe('Discord deployment policy', () => {
         workerPollMs: 1000,
       },
       edge: { manifestLifetimeMs: 30000, maxApplications: 1024 },
+      worker: {
+        placement: 'api',
+        minPollMs: 100,
+        maxPollMs: 2000,
+        reclaimMs: 30000,
+        streamLength: 4096,
+        maxPendingSignals: 64,
+      },
       inbox: {
+        receiptFallbackMs: 1500,
         leaseMs: 30000,
         scanLimit: 20,
         recoveryCooldownMs: 1000,

@@ -59,12 +59,12 @@ export function createDiscordQueue(deps: {
       initialized = true;
     }
     const recovered = claimed.parse(
-      await client.xautoclaim(stream, group, name, policy.reclaimMs, cursor, 'COUNT', 16),
+      await client.xautoclaim(stream, group, name, policy.reclaimMs, cursor, 'COUNT', 1),
     );
     if (client !== reader) throw new Error('Discord worker stream closed');
     cursor = recovered[0];
     if (recovered[1].length) return recovered[1].map(([id]) => id);
-    const args = ['GROUP', group, name, 'COUNT', 16] as const;
+    const args = ['GROUP', group, name, 'COUNT', 1] as const;
     const tail = ['STREAMS', stream, '>'] as const;
     // Redis expires blocking reads on its server tick. Poll without blocking for short sweeps.
     const response =
