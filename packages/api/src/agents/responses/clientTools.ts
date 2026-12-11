@@ -573,10 +573,11 @@ export function createClientToolHandoff({
     toolDefinitions,
     appliedTools: (tools ?? [])
       .filter((tool): tool is FunctionTool => isFunctionTool(tool) && names.has(tool.name))
-      .map(({ strict: _strict, ...applied }) => ({
-        ...applied,
-        description: applied.description ?? null,
-        parameters: applied.parameters ?? EMPTY_PARAMETERS,
+      .map(({ name, description, parameters }) => ({
+        type: 'function',
+        name,
+        description: description ?? null,
+        parameters: parameters ?? EMPTY_PARAMETERS,
         strict: false,
       })),
     clientToolNames: names,
