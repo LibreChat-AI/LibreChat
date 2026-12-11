@@ -129,6 +129,7 @@ describe('clustered worker image route', () => {
   });
 
   it('refuses an anonymous request for the same image', async () => {
-    await request(`http://127.0.0.1:${port}`).get(image).expect(401);
+    const response = await request(`http://127.0.0.1:${port}`).get(image);
+    expect(response.status).toBe(401);
   });
 });
