@@ -72,13 +72,16 @@ function route(url: string, init: RequestInit) {
   else if (['guilds', 'channels'].includes(parts[0])) major = parts[0] + '/' + parts[1];
   if (webhook) parts[2] = ':token';
   const template = parts.map((value) => (/^\d+$/.test(value) ? ':id' : value)).join('/');
+  let kind = 'oauth';
+  if (bot) kind = 'bot';
+  else if (webhook) kind = 'webhook';
   return {
     credential,
     bot,
     auth,
     major,
     global: auth ? credential : 'unauthenticated',
-    alias: 'route/' + digest(JSON.stringify([credential, init.method ?? 'GET', template, major])),
+    alias: 'route/' + digest(JSON.stringify([kind, init.method ?? 'GET', template])),
   };
 }
 
@@ -117,6 +120,7 @@ export function createDiscordPacer(deps: {
   policy: () => Promise<{ pacer: Policy }>;
   fetch: (url: string, init: RequestInit) => Promise<Response>;
   health: (applicationId: string, token: string, invalid: boolean) => Promise<void>;
+  warn?: (event: string) => void;
 }) {
   const rates = rateStore(deps.redis, deps.mongo);
   return async (url: string, init: RequestInit = {}, applicationId?: string): Promise<Response> => {
@@ -132,17 +136,20 @@ export function createDiscordPacer(deps: {
     const permit = randomUUID();
     let before: DiscordPaceState | null;
     let alias: string;
+    let contention = 15;
     for (;;) {
       signal.throwIfAborted();
-      const [now, guard, known, all] = await Promise.all([
-        deps.mongo.now(),
-        deps.mongo.read(lease),
-        rates.read(scope.alias),
-        rates.read(global),
-      ]);
+      const [now, guard] = await Promise.all([deps.mongo.now(), deps.mongo.read(lease)]);
       if (guard?.openings && (guard.pausedUntil ?? 0) > now) {
         return new Response(null, { status: 401 });
       }
+      const leasedUntil = guard?.leasedUntil ?? 0;
+      if (leasedUntil > now) {
+        await sleep(Math.min(contention, leasedUntil - now), undefined, { signal });
+        contention = Math.min(125, contention * 2);
+        continue;
+      }
+      const [known, all] = await Promise.all([rates.read(scope.alias), rates.read(global)]);
       alias = known?.bucket ?? scope.alias;
       const [local, resource] = await Promise.all([
         rates.read(bucket(alias)),
@@ -153,10 +160,8 @@ export function createDiscordPacer(deps: {
         local?.pausedUntil ?? 0,
         resource?.pausedUntil ?? 0,
       );
-      if (until > now || (guard?.leasedUntil ?? 0) > now) {
-        await sleep(until > now ? Math.min(until - now, pacer.timeoutMs) : 15, undefined, {
-          signal,
-        });
+      if (until > now) {
+        await sleep(Math.min(until - now, pacer.timeoutMs), undefined, { signal });
         continue;
       }
       const next = {
@@ -180,7 +185,10 @@ export function createDiscordPacer(deps: {
       const status = response.status;
       if (scope.bot) {
         const failures = status === 401 ? (before?.failures ?? 0) + 1 : 0;
-        const opens = failures >= pacer.invalidThreshold || (!!before?.openings && !response.ok);
+        const inconclusive = status >= 500 || status === 429;
+        const opens =
+          failures >= pacer.invalidThreshold ||
+          (!!before?.openings && (status === 401 || inconclusive));
         const openings = opens ? (before?.openings ?? 0) + 1 : 0;
         const pauseMs = opens
           ? Math.min(pacer.maxProbeDelayMs, pacer.probeDelayMs * 2 ** Math.min(20, openings - 1))
@@ -195,7 +203,11 @@ export function createDiscordPacer(deps: {
                 pausedUntil: now + pauseMs,
               },
         );
-        if (scope.auth && applicationId && (opens || before?.openings)) {
+        if (
+          scope.auth &&
+          applicationId &&
+          (opens || before?.openings || (!before && response.ok))
+        ) {
           await deps.health(applicationId, scope.auth.slice(4), opens);
         }
       }
@@ -261,9 +273,13 @@ export function createDiscordPacer(deps: {
       );
       completed = true;
       return response;
+    } catch (error) {
+      if (!response) throw error;
+      deps.warn?.('discord_pacer_accounting_unavailable');
+      // OAuth codes and webhook writes may already be consumed. Retain the lease for recovery.
+      return response;
     } finally {
       if (!completed) {
-        void response?.body?.cancel().catch(() => {});
         // If a remote response arrived but its accounting failed, keep the lease until expiry.
         if (!response) {
           const now = await deps.mongo.now();

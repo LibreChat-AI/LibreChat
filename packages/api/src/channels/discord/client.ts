@@ -466,11 +466,17 @@ export function createDiscordProviderClient(deps: {
       } catch (error) {
         if (error instanceof ProviderFailure && error.code === 'provider_refused')
           await remember({ refused: error.code }, Math.min(metadataCacheMs, refusalCacheMs));
-        if (error instanceof ProviderFailure && error.code === 'rate_limited')
-          lookups.pausedUntil.set(
-            error.global ? owner : key,
-            Date.now() + Math.min(error.retryAfterMs ?? 1000, maxPauseMs),
-          );
+        if (error instanceof ProviderFailure && error.code === 'rate_limited') {
+          const id = error.global ? owner : key;
+          const until = Date.now() + Math.min(error.retryAfterMs ?? 1000, maxPauseMs);
+          lookups.pausedUntil.set(id, until);
+          setTimeout(
+            () => {
+              if (lookups.pausedUntil.get(id) === until) lookups.pausedUntil.delete(id);
+            },
+            Math.max(0, until - Date.now()),
+          ).unref();
+        }
         throw error;
       }
     };
