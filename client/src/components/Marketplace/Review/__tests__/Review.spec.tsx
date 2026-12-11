@@ -23,12 +23,20 @@ jest.mock('librechat-data-provider', () => {
     dataService: {
       ...actual.dataService,
       getReviewQueue: jest.fn(),
+      getReviewVersion: jest.fn(),
+      getIncompleteListingJobs: jest.fn(),
+      getListingJobs: jest.fn(),
+      retryListingJob: jest.fn(),
       rejectListingVersion: jest.fn(),
     },
   };
 });
 
 const getReviewQueue = dataService.getReviewQueue as jest.Mock;
+const getReviewVersion = dataService.getReviewVersion as jest.Mock;
+const getIncompleteListingJobs = dataService.getIncompleteListingJobs as jest.Mock;
+const getListingJobs = dataService.getListingJobs as jest.Mock;
+const retryListingJob = dataService.retryListingJob as jest.Mock;
 const rejectListingVersion = dataService.rejectListingVersion as jest.Mock;
 
 const item: TReviewQueueItem = {
@@ -62,6 +70,14 @@ describe('Review queue', () => {
     jest.clearAllMocks();
     mockConfig.current = { marketplaceModerator: true };
     getReviewQueue.mockResolvedValue({ items: [item], nextCursor: null });
+    getIncompleteListingJobs.mockResolvedValue({ items: [], nextCursor: null });
+    getReviewVersion.mockResolvedValue({
+      ...item,
+      state: 'pending',
+      payload: {},
+      files: [],
+      listing: { id: 'l1', kind: 'skill', slug: 'shell', state: 'published' },
+    });
   });
 
   it('sends a caller without the moderation capability back to the marketplace', () => {
@@ -74,6 +90,9 @@ describe('Review queue', () => {
   it('refuses a rejection until the author is told why', async () => {
     rejectListingVersion.mockResolvedValue({ ok: true });
     renderAt();
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'com_marketplace_review_item' }),
+    );
     await userEvent.click(await screen.findByRole('button', { name: 'com_ui_reject' }));
 
     const confirm = (await screen.findAllByRole('button', { name: 'com_ui_reject' })).at(-1)!;
@@ -85,5 +104,32 @@ describe('Review queue', () => {
     await waitFor(() =>
       expect(rejectListingVersion).toHaveBeenCalledWith('v2', { notes: 'Leaks a host' }),
     );
+  });
+
+  it('lists a failed takedown the feeds leave out, with a retry', async () => {
+    const job = { type: 'takedown', state: 'failed', disableCopies: true, attempts: 3 };
+    getIncompleteListingJobs.mockResolvedValue({
+      items: [
+        {
+          ...job,
+          id: 'j1',
+          listing: {
+            id: 'gone',
+            kind: 'skill',
+            slug: 'gone',
+            card: { ...item.card, name: 'Gone' },
+          },
+        },
+      ],
+      nextCursor: null,
+    });
+    getListingJobs.mockResolvedValue([job]);
+    retryListingJob.mockResolvedValue({ ok: true });
+    renderAt();
+
+    expect(await screen.findByText('Gone')).toBeInTheDocument();
+    expect(await screen.findByText('com_marketplace_job_failed')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    await waitFor(() => expect(retryListingJob).toHaveBeenCalledWith('gone'));
   });
 });

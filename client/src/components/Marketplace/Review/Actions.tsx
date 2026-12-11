@@ -12,7 +12,7 @@ import {
   OGDialogTemplate,
   useToastContext,
 } from '@librechat/client';
-import type { ListingState, TListingJob } from 'librechat-data-provider';
+import type { ListingState, TListingJob, ListingVisibility } from 'librechat-data-provider';
 import type { MenuItemProps } from '~/common/menus';
 import {
   useListingJobsQuery,
@@ -182,13 +182,22 @@ export default function ModerationActions({
   name,
   slug,
   state,
+  promoted = false,
+  visibility,
   moderator = true,
+  inline = false,
 }: {
   id: string;
   name: string;
   slug: string;
   state: ListingState;
+  /** Whether the listing is on the promoted rail, which picks Promote or Remove promotion. */
+  promoted?: boolean;
+  /** Only a tenant-visible listing can appear on the rail, so only it can be promoted. */
+  visibility?: ListingVisibility;
   moderator?: boolean;
+  /** Every action as its own button, for a dialog's footer, where a menu would hide them. */
+  inline?: boolean;
 }) {
   const navigate = useNavigate();
   const localize = useLocalize();
@@ -209,13 +218,13 @@ export default function ModerationActions({
     {
       label: localize('com_marketplace_promote'),
       icon: <Star className="text-text-secondary size-4" aria-hidden="true" />,
-      show: moderator && published,
+      show: moderator && published && !promoted && visibility === 'tenant',
       onClick: () => mutation.mutate({ id, action: 'promote' }),
     },
     {
       label: localize('com_marketplace_demote'),
       icon: <StarOff className="text-text-secondary size-4" aria-hidden="true" />,
-      show: moderator && published,
+      show: moderator && published && promoted,
       onClick: () => mutation.mutate({ id, action: 'demote' }),
     },
     {
@@ -239,9 +248,25 @@ export default function ModerationActions({
       onClick: () => setOpen(true),
     },
   ];
+  const shown = items.filter((item) => item.show !== false);
+  /** A lone action is shown as itself: a menu of one hides it behind a click for nothing. */
+  const direct = inline || shown.length === 1 ? shown : [];
   return (
     <>
-      <More items={items} />
+      {direct.map((item) => (
+        <Button
+          key={item.label}
+          ref={item.ref}
+          type="button"
+          variant={inline ? 'outline' : 'ghost'}
+          size={inline ? 'default' : 'sm'}
+          onClick={item.onClick}
+        >
+          {item.icon}
+          {item.label}
+        </Button>
+      ))}
+      {direct.length === 0 && shown.length > 0 && <More items={items} />}
       <OGDialog open={open} onOpenChange={setOpen} triggerRef={takedownRef}>
         <Takedown
           id={id}

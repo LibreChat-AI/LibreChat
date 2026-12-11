@@ -18,6 +18,7 @@ import {
   useUpdateListingInstallMutation,
 } from '~/data-provider';
 import { errorCode, errorKey } from './meta';
+import { Payload } from './Review/Content';
 import Dependencies from './Dependencies';
 import Capabilities from './Capabilities';
 import { useLocalize } from '~/hooks';
@@ -213,6 +214,21 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
         </>
       ) : (
         <>
+          <p className="text-text-secondary text-xs">{localize('com_marketplace_third_party')}</p>
+          {version != null && (
+            <details className="border-border-light rounded-xl border p-3">
+              <summary className="text-text-primary cursor-pointer text-sm font-semibold">
+                {localize('com_marketplace_install_content')}
+              </summary>
+              <div className="mt-3 flex max-h-[40vh] flex-col gap-4 overflow-y-auto">
+                <Payload
+                  kind={listing.kind}
+                  payload={version.payload}
+                  tools={version.approvedTools}
+                />
+              </div>
+            </details>
+          )}
           <section aria-labelledby="marketplace-install-caps">
             <h3
               id="marketplace-install-caps"

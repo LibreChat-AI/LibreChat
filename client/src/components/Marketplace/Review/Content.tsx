@@ -9,6 +9,7 @@ import {
 } from '~/data-provider/Marketplace/review';
 import { FindingsList } from '../Publish/Steps';
 import { useLocalize } from '~/hooks';
+import { cn } from '~/utils';
 
 const FIELDS = {
   description: 'com_marketplace_field_description',
@@ -52,7 +53,7 @@ function Value({ value }: { value: unknown }) {
   return <pre className={BLOCK}>{JSON.stringify(value, null, 2)}</pre>;
 }
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
+export function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <section className="flex flex-col gap-1.5">
       <h3 className="text-text-primary text-sm font-medium">{title}</h3>
@@ -118,7 +119,54 @@ function Files({ versionId, files }: { versionId: string; files: TReviewVersion[
   );
 }
 
-function Body({ versionId }: { versionId: string }) {
+/** A version's payload as full text: each kind's main fields first, the rest as JSON. */
+export function Payload({
+  kind,
+  payload,
+  tools,
+}: {
+  kind: TReviewVersion['listing']['kind'];
+  payload: Record<string, unknown>;
+  /** The tool names an approval covers, when the version has any. */
+  tools?: string[];
+}) {
+  const localize = useLocalize();
+  const shown = ORDER[kind].filter((key) => payload[key] != null && payload[key] !== '');
+  const rest = Object.fromEntries(
+    Object.entries(payload).filter(
+      ([key, value]) => value != null && !HIDDEN.has(key) && !(shown as string[]).includes(key),
+    ),
+  );
+  return (
+    <>
+      {shown.map((key) => (
+        <Section key={key} title={localize(FIELDS[key])}>
+          <Value value={payload[key]} />
+        </Section>
+      ))}
+      {tools != null && tools.length > 0 && (
+        <Section title={localize('com_marketplace_approved_tools')}>
+          <Value value={tools} />
+        </Section>
+      )}
+      {Object.keys(rest).length > 0 && (
+        <Section title={localize('com_marketplace_content_other')}>
+          <Value value={rest} />
+        </Section>
+      )}
+    </>
+  );
+}
+
+/** One version's content: what changed, scan warnings, the payload and its bundled files. The
+ *  standalone view scrolls inside its dialog; the review panel scrolls it with the rest. */
+export function ContentBody({
+  versionId,
+  contained = true,
+}: {
+  versionId: string;
+  contained?: boolean;
+}) {
   const localize = useLocalize();
   const query = useReviewVersionQuery(versionId, true);
   if (query.isLoading) {
@@ -145,14 +193,8 @@ function Body({ versionId }: { versionId: string }) {
     );
   }
   const { payload, listing, changelog, scanWarnings, files } = query.data;
-  const shown = ORDER[listing.kind].filter((key) => payload[key] != null && payload[key] !== '');
-  const rest = Object.fromEntries(
-    Object.entries(payload).filter(
-      ([key, value]) => value != null && !HIDDEN.has(key) && !(shown as string[]).includes(key),
-    ),
-  );
   return (
-    <div className="flex max-h-[60vh] flex-col gap-4 overflow-y-auto pe-1">
+    <div className={cn('flex flex-col gap-4', contained && 'max-h-[60vh] overflow-y-auto pe-1')}>
       {changelog && (
         <Section title={localize('com_marketplace_changelog')}>
           <p className="text-text-secondary text-sm break-words">{changelog}</p>
@@ -166,16 +208,7 @@ function Body({ versionId }: { versionId: string }) {
           </div>
         </Alert>
       )}
-      {shown.map((key) => (
-        <Section key={key} title={localize(FIELDS[key])}>
-          <Value value={payload[key]} />
-        </Section>
-      ))}
-      {Object.keys(rest).length > 0 && (
-        <Section title={localize('com_marketplace_content_other')}>
-          <Value value={rest} />
-        </Section>
-      )}
+      <Payload kind={listing.kind} payload={payload} />
       {files.length > 0 && <Files versionId={versionId} files={files} />}
     </div>
   );
@@ -202,7 +235,7 @@ export default function Content({
         title={localize('com_marketplace_content_title', { 0: name })}
         className="max-w-2xl"
         showCloseButton
-        main={<Body versionId={versionId} />}
+        main={<ContentBody versionId={versionId} />}
       />
     </OGDialog>
   );

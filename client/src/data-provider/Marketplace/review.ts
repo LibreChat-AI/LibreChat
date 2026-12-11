@@ -8,6 +8,7 @@ import type {
   TReportedPage,
   TListingReport,
   TReviewQueuePage,
+  TListingJobPage,
   TTakedownListingRequest,
 } from 'librechat-data-provider';
 import type { UseMutationOptions } from '@tanstack/react-query';
@@ -51,6 +52,21 @@ export const useReportedListingsQuery = (enabled: boolean) =>
     [QueryKeys.reportedListings],
     ({ pageParam }) =>
       dataService.getReportedListings(typeof pageParam === 'string' ? pageParam : undefined),
+    {
+      enabled,
+      getNextPageParam: (last) => last.nextCursor ?? undefined,
+      refetchOnWindowFocus: false,
+      retry: false,
+    },
+  );
+
+/** Takedowns still running or failed, newest first, with the listing each belongs to. Both
+ *  moderation feeds leave removed listings out, so this is where a moderator finds them again. */
+export const useIncompleteListingJobsQuery = (enabled: boolean) =>
+  useInfiniteQuery<TListingJobPage>(
+    [QueryKeys.incompleteListingJobs],
+    ({ pageParam }) =>
+      dataService.getIncompleteListingJobs(typeof pageParam === 'string' ? pageParam : undefined),
     {
       enabled,
       getNextPageParam: (last) => last.nextCursor ?? undefined,
@@ -133,6 +149,7 @@ export const useListingActionMutation = (options?: Options<{ ok: true }, Listing
         queryClient.invalidateQueries([QueryKeys.reportedListings]);
         queryClient.invalidateQueries([QueryKeys.listingReviews]);
         queryClient.invalidateQueries([QueryKeys.listingJobs, vars.id]);
+        queryClient.invalidateQueries([QueryKeys.incompleteListingJobs]);
         return options?.onSuccess?.(data, vars, context);
       },
     },
@@ -166,6 +183,7 @@ export const useListingJobsQuery = (id: string, enabled: boolean) => {
         /** A run that finished before the first fetch counts too: the takedown may just have landed. */
         if (done.length > 0 && !active(jobs)) {
           invalidate(queryClient, id);
+          queryClient.invalidateQueries([QueryKeys.incompleteListingJobs]);
         }
       },
     },
@@ -175,6 +193,9 @@ export const useListingJobsQuery = (id: string, enabled: boolean) => {
 export const useRetryListingJobMutation = (id: string) => {
   const queryClient = useQueryClient();
   return useMutation<{ ok: true }, unknown, void>(() => dataService.retryListingJob(id), {
-    onSuccess: () => queryClient.invalidateQueries([QueryKeys.listingJobs, id]),
+    onSuccess: () => {
+      queryClient.invalidateQueries([QueryKeys.listingJobs, id]);
+      queryClient.invalidateQueries([QueryKeys.incompleteListingJobs]);
+    },
   });
 };

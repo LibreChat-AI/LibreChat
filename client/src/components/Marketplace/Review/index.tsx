@@ -1,32 +1,47 @@
 import { useState } from 'react';
 import { Navigate } from 'react-router-dom';
-import { Alert, Button, Skeleton, Spinner, Tabs, TabsList, TabsTrigger } from '@librechat/client';
+import {
+  Alert,
+  Radio,
+  Table,
+  Button,
+  Spinner,
+  Skeleton,
+  TableRow,
+  TableBody,
+  TableHead,
+  TableHeader,
+} from '@librechat/client';
 import { useReviewQueueQuery } from '~/data-provider/Marketplace/review';
 import { MARKETPLACE_PATH } from '~/components/Workspace/paths';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { useGetStartupConfig } from '~/data-provider';
 import { useLocalize } from '~/hooks';
+import PageError from '../PageError';
 import Reported from './Reported';
+import Jobs from './Jobs';
 import Item from './Item';
 
 function Queue() {
   const localize = useLocalize();
   const query = useReviewQueueQuery(true);
   const items = query.data?.pages.flatMap((page) => page.items) ?? [];
+  /** A minute bucket, so a row's memo holds between renders. */
+  const now = Math.floor(Date.now() / 60000) * 60000;
 
   if (query.isLoading) {
     return (
-      <div className="flex flex-col gap-3" aria-busy="true">
+      <div className="flex flex-col gap-2" aria-busy="true">
         <span className="sr-only" role="status">
           {localize('com_ui_loading')}
         </span>
-        <Skeleton className="h-32 w-full rounded-xl" />
-        <Skeleton className="h-32 w-full rounded-xl" />
+        <Skeleton className="h-12 w-full" />
+        <Skeleton className="h-12 w-full" />
       </div>
     );
   }
-  if (query.isError) {
+  if (query.isError && !query.data) {
     return (
       <Alert variant="error">
         <div className="flex w-full flex-wrap items-center justify-between gap-2">
@@ -47,12 +62,44 @@ function Queue() {
   }
   return (
     <>
-      <ul className="flex flex-col gap-3">
-        {items.map((item) => (
-          <Item key={item.versionId} item={item} />
-        ))}
-      </ul>
-      {query.hasNextPage && (
+      <Table unwrapped className="w-full table-fixed">
+        <TableHeader filled={false}>
+          <TableRow interactive={false}>
+            <TableHead size="compact">{localize('com_ui_name')}</TableHead>
+            <TableHead size="compact" className="hidden w-32 md:table-cell">
+              {localize('com_marketplace_kind_filter')}
+            </TableHead>
+            <TableHead size="compact" className="hidden w-32 lg:table-cell">
+              {localize('com_marketplace_author')}
+            </TableHead>
+            <TableHead size="compact" className="hidden w-24 sm:table-cell">
+              {localize('com_marketplace_version')}
+            </TableHead>
+            <TableHead size="compact" className="hidden w-32 md:table-cell">
+              {localize('com_marketplace_submitted')}
+            </TableHead>
+            <TableHead size="compact" className="hidden w-40 lg:table-cell">
+              {localize('com_marketplace_status')}
+            </TableHead>
+            <TableHead size="compact" className="w-28">
+              <span className="sr-only">{localize('com_marketplace_actions')}</span>
+            </TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {items.map((item) => (
+            <Item key={item.versionId} item={item} now={now} />
+          ))}
+        </TableBody>
+      </Table>
+      {query.isError && (
+        <PageError
+          message="com_marketplace_review_error"
+          busy={query.isFetching}
+          onRetry={() => query.fetchNextPage()}
+        />
+      )}
+      {query.hasNextPage && !query.isError && (
         <Button
           type="button"
           variant="outline"
@@ -83,24 +130,29 @@ export default function Review() {
     return <Navigate to={MARKETPLACE_PATH} replace />;
   }
   return (
-    <main className="bg-surface-primary-alt text-text-primary flex h-full flex-col gap-4 overflow-y-auto p-4 md:p-6">
-      <header className="flex items-center gap-3">
-        {mobile && <OpenSidebar className="size-9 shrink-0" />}
-        <h1 className="text-base font-semibold">{localize('com_marketplace_review')}</h1>
-      </header>
-      {isLoading ? null : (
-        <>
-          <div className="self-start">
-            <Tabs value={tab} onValueChange={setTab}>
-              <TabsList>
-                <TabsTrigger value="queue">{localize('com_marketplace_review')}</TabsTrigger>
-                <TabsTrigger value="reported">{localize('com_marketplace_reported')}</TabsTrigger>
-              </TabsList>
-            </Tabs>
-          </div>
-          {tab === 'queue' ? <Queue /> : <Reported />}
-        </>
-      )}
+    <main className="bg-surface-primary-alt text-text-primary h-full overflow-y-auto">
+      <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-4 py-4 md:px-6">
+        <header className="flex items-center gap-3">
+          {mobile && <OpenSidebar className="size-9 shrink-0" />}
+          <h1 className="text-xl font-semibold">{localize('com_marketplace_review')}</h1>
+        </header>
+        {isLoading ? null : (
+          <>
+            <Jobs />
+            <Radio
+              className="self-start"
+              value={tab}
+              onChange={setTab}
+              aria-label={localize('com_marketplace_review')}
+              options={[
+                { value: 'queue', label: localize('com_marketplace_review') },
+                { value: 'reported', label: localize('com_marketplace_reported') },
+              ]}
+            />
+            {tab === 'queue' ? <Queue /> : <Reported />}
+          </>
+        )}
+      </div>
     </main>
   );
 }
