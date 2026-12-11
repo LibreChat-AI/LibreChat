@@ -185,15 +185,21 @@ export function createDiscordInboxStorage(
       if (initialRow?.state === 'refused' || (initialRow?.state === 'admitting' && !stored))
         await reservations.recover(key, databaseNow);
       if (stored) return stored;
-      const admittedMode = buckets.enter(
-        parsed.applicationId,
-        limits.admissionsPerMinute ? (rateStore ?? buckets).backend : 'slots',
-        parsed.expiresAt,
-        async () =>
-          !(await model
-            .exists({ ...scope, ...mode, $expr: { $gt: ['$expiresAt', '$$NOW'] } })
-            .read('primary')),
-      );
+      const holdMode = (at: Date) => {
+        const until = limits.admissionsPerMinute
+          ? new Date(Math.max(+parsed.expiresAt, (Math.floor(+at / 60_000) + 1) * 60_000))
+          : parsed.expiresAt;
+        return buckets.enter(
+          parsed.applicationId,
+          limits.admissionsPerMinute ? (rateStore ?? buckets).backend : 'slots',
+          until,
+          async () =>
+            !(await model
+              .exists({ ...scope, ...mode, $expr: { $gt: ['$expiresAt', '$$NOW'] } })
+              .read('primary')),
+        );
+      };
+      const admittedMode = holdMode(databaseNow);
       const row = {
         tenantId: partition ?? undefined,
         applicationId: parsed.applicationId,
@@ -230,6 +236,7 @@ export function createDiscordInboxStorage(
             if (retry >= parsed.expiresAt) return { ok: false, code: 'expired' };
             if (Math.floor(+retry / 60_000) === Math.floor(+databaseNow / 60_000))
               return { ok: false, code: 'busy' };
+            if (!(await holdMode(retry))) return { ok: false, code: 'busy' };
             outcome = await reserve(retry);
           }
           if (outcome === 'busy' && (await readServerTime(db)) >= parsed.expiresAt)
