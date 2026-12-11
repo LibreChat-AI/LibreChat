@@ -917,7 +917,9 @@ for (const pause of ['ask', 'approval']) {
           'Une erreur s’est produite lors de l’envoi de votre décision. Veuillez réessayer.',
         ),
       ).toBeVisible();
-      await expect(page.getByTestId('composer-send-button')).toBeDisabled();
+      /* The paused turn is still running: the composer offers Stop, not Send. */
+      await expect(page.getByTestId('composer-stop-button')).toBeVisible();
+      await expect(page.getByTestId('composer-send-button')).toHaveCount(0);
       await submit.click();
     }
     await expect(page.getByText('Reloaded final reply')).toBeVisible();

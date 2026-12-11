@@ -139,7 +139,15 @@ function Panel({
   );
   return (
     <div className="bg-surface-canvas text-text-primary flex h-full min-h-0 w-full flex-col">
-      <ChatHistory backend={backend} sessionKey={sessionKey} conversationId={id} onSelect={setId} />
+      {/* Bounded, so a long history scrolls in its own band instead of crowding out the chat. */}
+      <div className="max-h-[40%] shrink-0 overflow-y-auto">
+        <ChatHistory
+          backend={backend}
+          sessionKey={sessionKey}
+          conversationId={id}
+          onSelect={setId}
+        />
+      </div>
       <main
         data-chat-panel=""
         className="@container relative flex min-h-0 flex-1 flex-col overflow-hidden"
@@ -335,9 +343,9 @@ function Row({
       fullWidth={false}
       toolbar={null}
       notice={
-        /* The messages host draws a text message's files; a row of content parts draws only the
-           files its tools produced, so the files stored on the message follow its parts. */
-        message.content != null && message.files?.length ? (
+        /* The row draws a user's files above the prompt; a reply's stored files follow its body,
+           whether that is text or content parts. */
+        !message.isCreatedByUser && message.files?.length ? (
           <StoredFiles files={message.files} />
         ) : undefined
       }

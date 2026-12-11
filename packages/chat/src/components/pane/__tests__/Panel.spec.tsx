@@ -139,6 +139,50 @@ describe('ChatPanel', () => {
     expect(fetch).toHaveBeenCalled();
   });
 
+  it('offers the next page of agents below a divider', async () => {
+    const fetch = serve({
+      '/api/agents': {
+        body: {
+          data: [{ id: 'fixture-agent', name: 'Sales analyst' }],
+          has_more: true,
+          after: 'a',
+        },
+      },
+    });
+    mount();
+    fireEvent.click(screen.getByTestId('chat-agent-picker'));
+    const more = await screen.findByRole('menuitem', { name: 'com_ui_load_more' });
+    expect(screen.getByRole('separator')).toBeInTheDocument();
+    const reads = () =>
+      fetch.mock.calls.filter(([url]) => new URL(url).pathname === '/api/agents').length;
+    const before = reads();
+    fireEvent.click(more);
+    await waitFor(() => expect(reads()).toBe(before + 1));
+  });
+
+  it("draws a reply's stored files, and a prompt's once", async () => {
+    const file = (name: string) => ({ file_id: name, filename: name, type: 'text/plain' });
+    const [prompt, reply] = gallery.messages;
+    serve({
+      [`/api/messages/${gallery.conversationId}`]: {
+        body: [
+          { ...prompt, files: [file('brief.txt')] },
+          {
+            ...reply,
+            content: undefined,
+            text: 'See the attached sheet.',
+            files: [file('sheet.txt')],
+          },
+        ],
+      },
+    });
+    mount();
+    fireEvent.click(await screen.findByRole('button', { name: gallery.title }));
+    await screen.findByText('See the attached sheet.');
+    expect(screen.getAllByRole('button', { name: /sheet\.txt/ })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: /brief\.txt/ })).toHaveLength(1);
+  });
+
   it('says the agent list is empty', async () => {
     serve({ '/api/agents': { body: { data: [], has_more: false } } });
     mount();

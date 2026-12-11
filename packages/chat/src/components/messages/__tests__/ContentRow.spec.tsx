@@ -128,6 +128,14 @@ describe('ContentRow', () => {
     );
   });
 
+  it('hands its parts the message’s conversation when it is drawn without one', () => {
+    const hostRenderer = renderRow({ conversation: null });
+
+    expect(hostRenderer).toHaveBeenCalledWith(
+      expect.objectContaining({ messageId: 'assistant-1', conversationId: 'convo-1' }),
+    );
+  });
+
   it('draws the package’s author icon when the host names none', () => {
     renderRow({}, { useUser: () => undefined }, undefined, { renderMessageIcon: undefined });
 

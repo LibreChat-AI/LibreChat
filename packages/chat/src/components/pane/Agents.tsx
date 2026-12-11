@@ -65,10 +65,11 @@ export function AgentPicker({
     items.push({ label: localize('com_agents_empty_state_heading'), disabled: true });
   }
   if (agents.hasNextPage && !agents.isFetching) {
+    /* `DropdownPopup` draws an item marked `separate` as the divider alone. */
+    if (options.length > 0) items.push({ separate: true });
     items.push({
       label: localize('com_ui_load_more'),
       hideOnClick: false,
-      separate: options.length > 0,
       onClick: () => void agents.fetchNextPage(),
     });
   }

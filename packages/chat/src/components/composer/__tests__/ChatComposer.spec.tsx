@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import { render, screen, fireEvent } from '@testing-library/react';
+import { act, render, screen, fireEvent } from '@testing-library/react';
 import { initEnglish } from '../../../__fixtures__/i18n';
 import { ChatComposer } from '../ChatComposer';
 
@@ -30,5 +30,33 @@ describe('ChatComposer', () => {
     rerender(<ChatComposer ready onSend={jest.fn()} />);
     expect(screen.queryByTestId('composer-stop-button')).not.toBeInTheDocument();
     expect(screen.getByTestId('composer-send-button')).toBeEnabled();
+  });
+});
+
+describe('ChatComposer while its own turn runs', () => {
+  it('empties the field and shows Stop until the turn ends', async () => {
+    let finish: (accepted: boolean) => void = () => undefined;
+    const onSend = jest.fn(() => new Promise<boolean>((resolve) => (finish = resolve)));
+    const onStop = jest.fn();
+    render(<ChatComposer ready onSend={onSend} onStop={onStop} />);
+    const field = screen.getByRole('textbox');
+    fireEvent.change(field, { target: { value: 'Which regions grew?' } });
+    fireEvent.click(screen.getByTestId('composer-send-button'));
+
+    expect(onSend).toHaveBeenCalledWith('Which regions grew?');
+    expect(field).toHaveValue('');
+    fireEvent.click(screen.getByTestId('composer-stop-button'));
+    expect(onStop).toHaveBeenCalledTimes(1);
+    await act(async () => finish(true));
+    expect(field).toHaveValue('');
+  });
+
+  it('puts the draft back when the turn is rejected', async () => {
+    render(<ChatComposer ready onSend={async () => false} />);
+    const field = screen.getByRole('textbox');
+    fireEvent.change(field, { target: { value: 'Keep me' } });
+    await act(async () => fireEvent.click(screen.getByTestId('composer-send-button')));
+    expect(field).toHaveValue('Keep me');
+    expect(screen.getByRole('alert')).toBeInTheDocument();
   });
 });

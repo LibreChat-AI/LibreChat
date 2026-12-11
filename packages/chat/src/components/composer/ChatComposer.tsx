@@ -45,12 +45,15 @@ export function ChatComposer({
   async function send() {
     if (!canSubmit || active.current) return;
     active.current = true;
-    set({ ...state, pending: true, failed: false });
+    const { text } = state;
+    /* The field empties as the turn starts, so Stop can take Send's place while it runs; a
+       rejected turn puts the draft back. */
+    set({ text: '', pending: true, failed: false });
     try {
-      const accepted = await onSend(state.text);
-      set({ text: accepted ? '' : state.text, pending: false, failed: !accepted });
+      const accepted = await onSend(text);
+      set({ text: accepted ? '' : text, pending: false, failed: !accepted });
     } catch {
-      set({ ...state, pending: false, failed: true });
+      set({ text, pending: false, failed: true });
     } finally {
       active.current = false;
     }
