@@ -1,4 +1,3 @@
-const { randomUUID } = require('node:crypto');
 const { nanoid } = require('nanoid');
 const { logger } = require('@librechat/data-schemas');
 const { Callback, formatAgentMessages } = require('@librechat/agents');
@@ -18,8 +17,10 @@ const {
   createRemoteExecutionContext,
   getRemoteRunKeyId,
   createChunk,
-  createChatCompletionToolProjection,
   discoverRemoteRunAgents,
+  createChatCompletionOutput,
+  resolveChatConversationId,
+  handleChatStorageError,
   applyContextToAgent,
   buildRunToolSet,
   convertMessages,
@@ -76,13 +77,8 @@ const {
   createMarketplaceAwareAgentLoader,
   createToolExecuteHandler,
   createOwnedToolEndHandler,
-  buildNonStreamingResponse,
   completeOpenAIToolCalls,
-  createOpenAIStreamTracker,
   resolveAgentScopedSkillIds,
-  createOpenAIContentAggregator,
-  saveStoredChatCompletion,
-  ChatStorageError,
   isChatCompletionValidationFailure,
   stripActivityLabelParts,
   executeAgentRun,
@@ -209,12 +205,6 @@ function sendErrorResponse(
 }
 
 function handleExecutionError({ error, res, context, appConfig }) {
-  if (error instanceof ChatStorageError) {
-    const body = createErrorResponse(error.message, 'server_error', 'chat_storage_unavailable');
-    if (!res.headersSent) return res.status(503).json(body);
-    writeSSE(res, body);
-    return res.end();
-  }
   const protectionEnabled = hasModelBoundContentProtection(
     appConfig?.filters,
     appConfig?.messageFilter?.pii,
@@ -370,8 +360,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
     `[OpenAI API] Response ${responseId} started for agent ${agentId}, stream: ${request.stream}`,
   );
 
-  const conversationId =
-    request.conversation_id ?? (request.store === true ? randomUUID() : nanoid());
+  const conversationId = resolveChatConversationId(request);
   /** @type {Promise<import('librechat-data-provider').TAttachment | null>[]} */
   const artifactPromises = [];
   let artifactWritesCovered = false;
@@ -418,7 +407,9 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
     },
     handleExecutionError: (error, signal) => {
       terminalRunError.log(error, signal);
-      return handleExecutionError({ error, res, context, appConfig });
+      return handleChatStorageError(error, res, () =>
+        handleExecutionError({ error, res, context, appConfig }),
+      );
     },
     balance: agentRunBalance,
     execute: async (execution, scope) => {
@@ -817,10 +808,17 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
       const streamingDisabled = !!primaryConfig.model_parameters?.disableStreaming;
       const isStreaming = request.stream === true && !streamingDisabled;
 
-      // Create tracker for streaming or aggregator for non-streaming
-      const tracker = isStreaming ? createOpenAIStreamTracker(context.mcp) : null;
-      const aggregator =
-        isStreaming && request.store !== true ? null : createOpenAIContentAggregator();
+      const output = createChatCompletionOutput({
+        req,
+        request,
+        context,
+        conversationId,
+        streaming: isStreaming,
+        writer: res,
+        signal: execution.signal,
+        storage: db,
+      });
+      const { tracker, projection } = output;
       // Set up response for streaming
       if (isStreaming) {
         setupStreamingResponse(res);
@@ -922,49 +920,6 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
         },
       });
 
-      /**
-       * Stream text content in OpenAI format
-       */
-      const streamText = (text) => {
-        if (!text) {
-          return;
-        }
-        if (isStreaming) {
-          aggregator?.addText(text);
-          tracker.addText();
-          writeSSE(res, createChunk(context, { content: text }));
-        } else {
-          aggregator.addText(text);
-        }
-      };
-
-      /**
-       * Stream reasoning content in OpenAI format (OpenRouter convention)
-       */
-      const streamReasoning = (text) => {
-        if (!text) {
-          return;
-        }
-        if (isStreaming) {
-          aggregator?.addReasoning(text);
-          tracker.addReasoning();
-          writeSSE(res, createChunk(context, { reasoning: text }));
-        } else {
-          aggregator.addReasoning(text);
-        }
-      };
-
-      const projection = createChatCompletionToolProjection({
-        streaming: isStreaming,
-        signal: execution.signal,
-        tracker,
-        aggregator,
-        writer: res,
-        context,
-        include: request.include,
-        retainResults: request.store === true ? true : undefined,
-      });
-
       // Event handlers for OpenAI-compatible streaming
       const handlers = {
         ...projection.handlers,
@@ -974,7 +929,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
           if (Array.isArray(content)) {
             for (const part of content) {
               if (part.type === 'text' && part.text) {
-                streamText(part.text);
+                output.text(part.text);
               }
             }
           }
@@ -987,7 +942,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
             for (const part of content) {
               const text = part.think || part.text;
               if (text) {
-                streamReasoning(text);
+                output.reasoning(text);
               }
             }
           }
@@ -1138,33 +1093,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
 
       const usage = buildCompletionUsage(collectedUsage);
 
-      const completion =
-        aggregator &&
-        buildNonStreamingResponse(
-          context,
-          aggregator.getText(),
-          aggregator.getReasoning(),
-          tracker?.toolCalls ?? aggregator.toolCalls,
-          usage,
-          true,
-          projection.response(),
-        );
-      if (request.store === true)
-        await saveStoredChatCompletion(
-          req,
-          conversationId,
-          request.messages,
-          completion,
-          {
-            saveMessage: db.saveMessage,
-            saveConvo: db.saveConvo,
-            reserveChatPublication: db.reserveChatPublication,
-            acknowledgeChatPublication: db.acknowledgeChatPublication,
-            renewChatPublication: db.renewChatPublication,
-            reconcileChatPublication: db.reconcileChatPublication,
-          },
-          execution.signal,
-        );
+      const completion = await output.complete(usage);
 
       // Finalize response
       const duration = Date.now() - requestStartTime;
