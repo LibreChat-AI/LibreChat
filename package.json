@@ -44,7 +44,7 @@
     "update-banner": "node config/update-banner.js",
     "delete-banner": "node config/delete-banner.js",
     "backend": "cross-env NODE_ENV=production node api/server/index.js",
-    "discord:worker": "cross-env NODE_ENV=production DISCORD_WORKER_ROLE=worker HOST=127.0.0.1 PORT=0 node api/server/index.js",
+    "discord:worker": "cross-env NODE_ENV=production DISCORD_WORKER_ROLE=worker node api/server/discord-worker.js",
     "backend:inspect": "cross-env NODE_ENV=production node --inspect --expose-gc api/server/index.js",
     "backend:dev": "cross-env NODE_ENV=development npx nodemon api/server/index.js",
     "redis:single": "bash scripts/redis-mode.sh single",
