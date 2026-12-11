@@ -145,10 +145,15 @@ export async function pacing(uri, socket) {
       encryptedBotToken: keys.seal('cred', token, scope),
     });
     let rotate = false;
+    let unavailable = false;
     const health = createDiscordCredentialHealth({
       applications,
       keys,
       write: async (...args) => {
+        if (unavailable) {
+          unavailable = false;
+          throw new Error('test health store interruption');
+        }
         if (rotate) {
           rotate = false;
           await collection.updateOne(
@@ -224,8 +229,11 @@ export async function pacing(uri, socket) {
     assert.equal((await testProbe(1)).status, 401);
     assert.equal(upstream, 6);
     advanced += 6100;
-    status = 200;
-    assert.equal((await testProbe(0)).status, 200);
+    status = 403;
+    unavailable = true;
+    assert.equal((await testProbe(0)).status, 403);
+    assert.equal((await applications.read(app)).healthStatus, 'token_invalid');
+    assert.equal((await testProbe(1)).status, 403);
     assert.equal((await applications.read(app)).healthStatus, undefined);
     status = 401;
     await testProbe(0);
