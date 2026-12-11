@@ -449,14 +449,13 @@ export function createDiscordPacer(deps: {
       cancel = () => (response ? resolve(response) : reject(signal.reason));
       signal.addEventListener('abort', cancel, { once: true });
     });
-    try {
-      const queued = withKeyLock(instance + '/' + scope.credential, () => {
-        signal.throwIfAborted();
-        return Promise.race([run(), aborted]);
-      });
-      return await Promise.race([queued, aborted, acknowledged]);
-    } finally {
+    const queued = withKeyLock(instance + '/' + scope.credential, () => {
+      signal.throwIfAborted();
+      return Promise.race([run(), aborted]);
+    });
+    const bounded = Promise.race([queued, aborted]).finally(() => {
       signal.removeEventListener('abort', cancel);
-    }
+    });
+    return Promise.race([bounded, acknowledged]);
   };
 }
