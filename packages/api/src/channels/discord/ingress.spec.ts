@@ -548,9 +548,7 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
         installationRevision: guild.revision,
         eventId: '953',
       };
-      expect((await status(command, fence)).content).toBe(
-        'Your LibreChat account is linked to this channel.',
-      );
+      expect((await status(command, fence)).content).toBe('Linked here. Try /ask.');
       const payloads: Record<string, unknown> = {
         '/applications/@me': {
           id: applicationId,
@@ -655,7 +653,7 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       expect((await personal.revoke(userId, visible.linkId, issued.revision)).ok).toBe(false);
       expect((await personal.revoke(userId, visible.linkId, visible.revision)).ok).toBe(true);
       expect((await status(command, fence)).content).toBe(
-        "This channel is connected. Your LibreChat account isn't linked.",
+        'No usable link here. Run /link in this channel.',
       );
     }));
 

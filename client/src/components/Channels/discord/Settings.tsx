@@ -180,71 +180,71 @@ function Management({
       {applications.map((app) => {
         const invalid = app.healthStatus === 'token_invalid';
         const update = enabled && (
-<Button
-                id={'discord-edit-' + app.applicationId}
-                disabled={form !== null}
-                type="button"
-                variant="outline"
-                onClick={() => {
-                  opener.current = 'discord-edit-' + app.applicationId;
-                  setConflict(false);
-                  setForm(app);
-                }}
-              >
-                {localize('com_ui_discord_rotate')}
-              </Button>
+          <Button
+            id={'discord-edit-' + app.applicationId}
+            disabled={form !== null}
+            type="button"
+            variant="outline"
+            onClick={() => {
+              opener.current = 'discord-edit-' + app.applicationId;
+              setConflict(false);
+              setForm(app);
+            }}
+          >
+            {localize('com_ui_discord_rotate')}
+          </Button>
         );
         return (
-        <section
-          aria-label={app.name || app.applicationId}
-          key={app.applicationId}
-          className="flex flex-wrap items-center gap-x-3 gap-y-2 py-2"
-        >
-          <h4 className="text-text-primary min-w-0 font-medium break-words">
-            {app.name || app.applicationId}
-          </h4>
-          {app.name && app.name !== app.applicationId && (
-            <p className="text-text-secondary text-sm">{app.applicationId}</p>
-          )}
-          {invalid && (
-            <div className="w-full">
-              {enabled ? (
-                <ErrorCard message={localize('com_ui_discord_token_invalid')} actions={update} />
-              ) : (
-                <Alert variant="error">{localize('com_ui_discord_token_invalid_disabled')}</Alert>
-              )}
-            </div>
-          )}
-          {enabled && (
-            <div className="ms-auto flex flex-wrap items-center gap-2">
-              {!invalid && update}
-              <Button
-                type="button"
-                variant="outline"
-                aria-controls={'discord-commands-' + app.applicationId}
-                aria-expanded={commands === app.applicationId}
-                onClick={() =>
-                  setCommands(commands === app.applicationId ? undefined : app.applicationId)
-                }
-              >
-                {localize('com_ui_discord_commands')}
-              </Button>
-              <Button asChild size="sm">
-                <Link
-                  to={
-                    '/channels/discord/install?' +
-                    new URLSearchParams({ applicationId: app.applicationId })
+          <section
+            aria-label={app.name || app.applicationId}
+            key={app.applicationId}
+            className="flex flex-wrap items-center gap-x-3 gap-y-2 py-2"
+          >
+            <h4 className="text-text-primary min-w-0 font-medium break-words">
+              {app.name || app.applicationId}
+            </h4>
+            {app.name && app.name !== app.applicationId && (
+              <p className="text-text-secondary text-sm">{app.applicationId}</p>
+            )}
+            {invalid && (
+              <div className="w-full">
+                {enabled ? (
+                  <ErrorCard message={localize('com_ui_discord_token_invalid')} actions={update} />
+                ) : (
+                  <Alert variant="error">{localize('com_ui_discord_token_invalid_disabled')}</Alert>
+                )}
+              </div>
+            )}
+            {enabled && (
+              <div className="ms-auto flex flex-wrap items-center gap-2">
+                {!invalid && update}
+                <Button
+                  type="button"
+                  variant="outline"
+                  aria-controls={'discord-commands-' + app.applicationId}
+                  aria-expanded={commands === app.applicationId}
+                  onClick={() =>
+                    setCommands(commands === app.applicationId ? undefined : app.applicationId)
                   }
                 >
-                  {localize('com_ui_discord_install')}
-                </Link>
-              </Button>
-            </div>
-          )}
-          {enabled && commands === app.applicationId && (
-            <Commands app={app} principal={principal} />
-          )}
-        </section>
+                  {localize('com_ui_discord_commands')}
+                </Button>
+                <Button asChild size="sm">
+                  <Link
+                    to={
+                      '/channels/discord/install?' +
+                      new URLSearchParams({ applicationId: app.applicationId })
+                    }
+                  >
+                    {localize('com_ui_discord_install')}
+                  </Link>
+                </Button>
+              </div>
+            )}
+            {enabled && commands === app.applicationId && (
+              <Commands app={app} principal={principal} />
+            )}
+          </section>
         );
       })}
       {query.hasNextPage && (

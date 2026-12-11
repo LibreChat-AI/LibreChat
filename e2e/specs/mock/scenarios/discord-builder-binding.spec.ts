@@ -135,11 +135,11 @@ test('recovers into Settings with the keyboard and manages an existing agent bin
     const show = async () => {
       const { add, library } = await openLibrary();
       await library.getByRole('button', { name: /Discord/ }).click();
-      return { add, dialog: page.getByRole('dialog', { name: 'Discord channel link or ID' }) };
+      return { add, dialog: page.getByRole('dialog', { name: 'Discord channels' }) };
     };
 
     const first = await show();
-    const recovery = first.dialog.getByRole('button', { name: 'Take me there' });
+    const recovery = first.dialog.getByRole('button', { name: 'Open Discord settings' });
     await recovery.focus();
     await page.keyboard.press('Enter');
     const settings = page.getByRole('dialog', { name: /Settings/ });
@@ -149,8 +149,7 @@ test('recovers into Settings with the keyboard and manages an existing agent bin
     await expect(first.add).toBeFocused();
     installed = true;
     const { dialog } = await show();
-    await dialog.getByRole('combobox', { name: 'Discord server' }).click();
-    await page.getByRole('option', { name: /Engineering/ }).click();
+    await expect(dialog.getByText('Engineering', { exact: true })).toBeVisible();
     const input = dialog.getByLabel('Discord channel link or ID');
     await input.fill('https://discord.com/channels/888/789');
     await expect(dialog.getByRole('button', { name: 'Assign', exact: true })).toBeDisabled();
@@ -166,6 +165,7 @@ test('recovers into Settings with the keyboard and manages an existing agent bin
     if (process.env.E2E_CHANNEL_VISUAL_PREFIX)
       await page.screenshot({ path: process.env.E2E_CHANNEL_VISUAL_PREFIX + '-builder.png' });
     await remove.click();
+    await expect(restored.getByRole('status')).toContainText('Engineering, channel 789');
     await restored.getByRole('button', { name: 'Confirm', exact: true }).click();
     await expect(restored.getByRole('button', { name: /Engineering.*789/ })).toHaveCount(0);
   } finally {

@@ -55,7 +55,9 @@ test('groups Slack and Discord links into one row per provider @scenario:provide
     await expect(rows.nth(1).getByRole('heading')).toHaveText('Discord');
     await expect(rows.nth(1)).toContainText('3 connections');
     await expect(rows.nth(1)).toContainText('1 connection needs attention');
-    await expect(rows.nth(1).getByText('Needs attention', { exact: true })).toBeVisible();
+    await expect(
+      rows.nth(1).getByText('1 connection needs attention', { exact: true }),
+    ).toBeVisible();
     await expect(
       rows.nth(1).getByRole('button', { name: 'Manage Discord connections' }),
     ).toBeVisible();
@@ -84,8 +86,8 @@ test('manages Discord links: pages, disconnects one inline by keyboard, and the 
     await expect(dialog.getByRole('listitem')).toHaveCount(7);
     await expect(dialog.getByRole('button', { name: 'Load more' })).toHaveCount(0);
     await expect(dialog.getByPlaceholder('Filter connections')).toBeVisible();
-    await expect(dialog.getByText('Server unavailable')).toBeVisible();
-    await expect(dialog.getByText('#support only')).toBeVisible();
+    await expect(dialog.getByText('Discord channel', { exact: true })).toBeVisible();
+    await expect(dialog.getByText('#support', { exact: true })).toBeVisible();
     await axe(page, DIALOG);
     await shot(page, testInfo, `after-manage-${name}`);
     await page.emulateMedia({ colorScheme: 'dark' });
@@ -93,11 +95,11 @@ test('manages Discord links: pages, disconnects one inline by keyboard, and the 
     await axe(page, DIALOG);
     await page.emulateMedia({ colorScheme: 'light' });
 
-    const ask = dialog.getByRole('button', { name: 'Disconnect Example Guild, #support only' });
+    const ask = dialog.getByRole('button', { name: /^Disconnect #support, Example Guild/ });
     await ask.focus();
     await page.keyboard.press('Enter');
     const confirm = dialog.getByRole('button', {
-      name: 'Confirm disconnecting Example Guild, #support only',
+      name: /^Confirm disconnecting #support, Example Guild/,
     });
     await expect(confirm).toBeFocused();
     if (name === 'desktop') await shot(page, testInfo, 'after-confirm-desktop');
@@ -108,7 +110,7 @@ test('manages Discord links: pages, disconnects one inline by keyboard, and the 
     await expect(confirm).toBeFocused();
     await page.keyboard.press('Enter');
     await expect(
-      dialog.getByRole('button', { name: 'Disconnect Design Guild, #general only' }),
+      dialog.getByRole('button', { name: /^Disconnect #general, Design Guild/ }),
     ).toBeFocused();
     expect(calls.revoke).toEqual([{ provider: 'discord', linkId: 'd1', revision: 'd1-r1' }]);
     await expect(dialog.getByRole('listitem').first()).toContainText('Revoked');
@@ -128,7 +130,7 @@ test('disconnects every active Discord link after an explicit confirmation @scen
     const discord = section.getByRole('listitem').filter({ hasText: 'Discord' });
     await discord.getByRole('button', { name: 'Manage Discord connections' }).click();
     const dialog = page.getByRole('dialog', { name: 'Discord connections' });
-    await dialog.getByRole('button', { name: 'Disconnect all' }).click();
+    await dialog.getByRole('button', { name: 'Disconnect all active links (3)' }).click();
     const group = dialog.getByRole('group', { name: 'Disconnect all 3 Discord connections?' });
     await expect(group).toBeVisible();
     await expect(group.getByRole('button', { name: 'Confirm' })).toBeFocused();
@@ -138,7 +140,9 @@ test('disconnects every active Discord link after an explicit confirmation @scen
     await group.getByRole('button', { name: 'Confirm' }).click();
     await expect(dialog.getByRole('heading', { name: 'Discord connections' })).toBeFocused();
     expect(calls.revokeAll).toEqual([{ provider: 'discord', expectedActiveCount: 3 }]);
-    await expect(dialog.getByRole('button', { name: 'Disconnect all' })).toHaveCount(0);
+    await expect(
+      dialog.getByRole('button', { name: 'Disconnect all active links (3)' }),
+    ).toHaveCount(0);
     await expect(dialog.getByRole('button', { name: /^Disconnect / })).toHaveCount(1);
     await dialog.getByRole('button', { name: 'Close' }).click();
     await expect(dialog).toBeHidden();

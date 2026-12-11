@@ -108,11 +108,11 @@ for (const mode of [
       route.fulfill({ contentType: 'text/plain', body: 'Mock authorization' }),
     );
     await page.goto('/channels/discord/install?' + query);
-    await page.getByRole('button', { name: 'Continue', exact: true }).press('Enter');
+    await page.getByRole('button', { name: 'Continue to Discord', exact: true }).press('Enter');
     await expect(page.getByRole('alert')).toHaveText(
       'Sign in again to continue this Discord installation.',
     );
-    await page.getByRole('button', { name: 'Login', exact: true }).click();
+    await page.getByRole('button', { name: 'Sign in again', exact: true }).click();
     if (mode === 'interactive' || mode === 'expired') {
       const signIn = page.getByRole('button', { name: 'Sign in' });
       await expect(signIn).toBeVisible();
