@@ -39,15 +39,20 @@ describe('startRedisHeartbeat', () => {
   });
 
   it('tears down a socket whose peer stops answering so ioredis reconnects and replays', async () => {
-    stop = startRedisHeartbeat({ client, intervalMs: 20, timeoutMs: 60, label: 'test' });
     server.silent = true;
     const pending = client.get('key');
+    await waitFor(() => countCommands(server, 'GET') === 1);
 
-    await waitFor(() => client.status !== 'ready');
-    server.silent = false;
+    client.once('close', () => {
+      // Keep both the simulated outage and the heartbeat probe scoped to the original socket.
+      server.silent = false;
+      stop();
+    });
+    stop = startRedisHeartbeat({ client, intervalMs: 20, timeoutMs: 60, label: 'test' });
 
     await expect(pending).resolves.toBeNull();
     await waitFor(() => client.status === 'ready');
+    expect(countCommands(server, 'GET')).toBe(2);
     expect(server.connections).toBe(2);
   });
 
