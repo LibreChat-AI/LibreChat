@@ -1,7 +1,7 @@
 import { pipeline } from 'node:stream';
 import { logger } from '@librechat/data-schemas';
 import type { RequestHandler } from 'express';
-import { getSafeErrorMetadata } from '~/utils/errors';
+import { getSafeErrorMetadata } from '../utils/errors';
 import { stripAzureBlobURL } from './azure-url';
 
 /** The part of `@azure/storage-blob`'s `ContainerClient` these reads use. */
