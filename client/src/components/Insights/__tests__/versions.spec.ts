@@ -1,4 +1,5 @@
 import type { TInsightsAgentVersion } from 'librechat-data-provider';
+import type { useLocalize } from '~/hooks';
 import { getVersionBuckets, getVersionNotes } from '../versions';
 
 const days = ['2026-10-01', '2026-10-02', '2026-10-03', '2026-10-04'].map((date) => ({ date }));
@@ -89,8 +90,8 @@ describe('getVersionBuckets', () => {
 });
 
 describe('getVersionNotes', () => {
-  const localize = (key: string, values?: { versionNumber?: number }) =>
-    `${key}:${values?.versionNumber}`;
+  const localize: ReturnType<typeof useLocalize> = (key, options) =>
+    `${key}:${options?.versionNumber}`;
 
   it('names a version saved and the older one restored on the same day', () => {
     const versions = [
