@@ -45,7 +45,7 @@ export function createDiscordQueue(deps: {
     initialized = false;
     cursor = '0-0';
   }
-  async function read(policy: Settings['worker'], wait: number): Promise<string[]> {
+  async function read(policy: Settings['worker'], wait: number, drain: boolean): Promise<string[]> {
     if (!deps.redis || deps.redis.status !== 'ready')
       throw new Error('Discord worker stream unavailable');
     const client = (reader ??= deps.redis.duplicate());
@@ -59,18 +59,31 @@ export function createDiscordQueue(deps: {
       initialized = true;
     }
     const recovered = claimed.parse(
-      await client.xautoclaim(stream, group, name, policy.reclaimMs, cursor, 'COUNT', 1),
+      await client.xautoclaim(
+        stream,
+        group,
+        name,
+        policy.reclaimMs,
+        cursor,
+        'COUNT',
+        drain ? 16 : 1,
+      ),
     );
     if (client !== reader) throw new Error('Discord worker stream closed');
     cursor = recovered[0];
     if (recovered[1].length) return recovered[1].map(([id]) => id);
-    const args = ['GROUP', group, name, 'COUNT', 1] as const;
+    const args = ['GROUP', group, name] as const;
     const tail = ['STREAMS', stream, '>'] as const;
-    // Redis expires blocking reads on its server tick. Poll without blocking for short sweeps.
+    // A previous wakeup with no Mongo work identifies a stale backlog. Coalesce only
+    // already-available hints; blocking consumers each take one fresh wakeup.
+    if (drain) {
+      const queued = messages.parse(await client.xreadgroup(...args, 'COUNT', 16, ...tail));
+      if (queued?.[0]?.[1].length) return queued[0][1].map(([id]) => id);
+    }
     const response =
       wait < 200
-        ? await client.xreadgroup(...args, ...tail)
-        : await client.xreadgroup(...args, 'BLOCK', wait - 150, ...tail);
+        ? await client.xreadgroup(...args, 'COUNT', 1, ...tail)
+        : await client.xreadgroup(...args, 'COUNT', 1, 'BLOCK', wait - 150, ...tail);
     const received = messages.parse(response);
     return received?.[0]?.[1].map(([id]) => id) ?? [];
   }
@@ -142,6 +155,7 @@ export function createDiscordQueue(deps: {
       running = (async () => {
         let backoff = 0;
         let batch: string[] = [];
+        let drain = false;
         while (!signal.aborted) {
           let wait = 2000;
           try {
@@ -161,6 +175,7 @@ export function createDiscordQueue(deps: {
             }
             const before = generation;
             const worked = await work();
+            drain = batch.length > 0 && !worked;
             if (batch.length && reader) {
               try {
                 await bounded(reader.xack(stream, group, ...batch), wait);
@@ -179,7 +194,7 @@ export function createDiscordQueue(deps: {
             const nextSweep = performance.now() + backoff;
             if (deps.redis) {
               try {
-                batch = await bounded(read(policy, backoff), backoff);
+                batch = await bounded(read(policy, backoff, drain), backoff);
                 warning = false;
                 if (batch.length) continue;
               } catch {

@@ -236,7 +236,8 @@ export class DiscordGatewayApp {
       }),
       async () => {
         let inApi = setup.headers.get('x-discord-workers') === '1';
-        const refreshMs = Math.max(1000, policy.workerPollMs);
+        const pollMs = Math.max(1000, policy.workerPollMs);
+        let refreshMs = pollMs;
         let refreshAt = performance.now() + refreshMs;
         let refresh: Promise<void> | undefined;
         const readPlacement = async () => {
@@ -247,8 +248,13 @@ export class DiscordGatewayApp {
               signal: AbortSignal.any([signal, AbortSignal.timeout(config.API_CALL_TIMEOUT_MS)]),
             });
             await response.body?.cancel();
-            if (response.ok) inApi = response.headers.get('x-discord-workers') === '1';
-            else if (!signal.aborted) log.warn('discord_worker_policy_unavailable');
+            if (response.ok) {
+              const next = response.headers.get('x-discord-workers') === '1';
+              // Stable placement is control-plane configuration. Legacy work still polls at workerPollMs.
+              refreshMs =
+                next === inApi ? Math.min(Math.max(30_000, pollMs), refreshMs * 2) : pollMs;
+              inApi = next;
+            } else if (!signal.aborted) log.warn('discord_worker_policy_unavailable');
           } catch {
             if (!signal.aborted) log.warn('discord_worker_policy_unavailable');
           }
