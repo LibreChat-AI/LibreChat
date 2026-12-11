@@ -142,6 +142,8 @@ export const marketplaceConfigSchema = z
         allowSelfApproval: z.boolean().default(true),
         /** An approval still moving its listing after this long is treated as interrupted and offered again. */
         landingGraceMs: z.number().int().min(1_000).max(3_600_000).default(60_000),
+        /** Items per page of the review queue, the reported list and one listing's reports and reviews. */
+        queuePageSize: z.number().int().min(1).max(100).default(25),
       })
       .strict()
       .prefault({}),

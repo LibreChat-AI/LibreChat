@@ -107,6 +107,8 @@ listingSchema.index(
   { tenantId: 1, installsRaisedAt: 1 },
   { partialFilterExpression: { installsRaisedAt: { $exists: true } } },
 );
+/** The moderators' reported list, most reported first. */
+listingSchema.index({ tenantId: 1, 'stats.reports': -1, _id: 1 });
 listingSchema.index(
   { tenantId: 1, 'source.type': 1, 'source.id': 1 },
   { unique: true, partialFilterExpression: { 'source.id': { $exists: true } } },
