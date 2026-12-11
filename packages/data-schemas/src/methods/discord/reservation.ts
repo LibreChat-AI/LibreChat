@@ -37,8 +37,9 @@ export function createDiscordReservations(
   db: typeof import('mongoose'),
   model: Model<DiscordOccurrence>,
   counters: ReturnType<typeof createDiscordBuckets>,
-  rateStore: DiscordBucketStore = counters,
+  external?: DiscordBucketStore<'redis'>,
 ): Reservations {
+  const rateStore = external ?? counters;
   async function release(row: Row) {
     const reservation = row.reservation;
     if (!reservation) return;

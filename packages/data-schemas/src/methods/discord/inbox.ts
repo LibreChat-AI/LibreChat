@@ -87,14 +87,14 @@ export function createDiscordInboxStorage(
   /** The current routing key, then keys a rotation retired: duplicates match under any of them. */
   routing: Buffer | readonly Buffer[],
   readPolicy: () => Promise<Partial<DiscordChannelConfig['inbox']>> = async () => ({}),
-  rateStore?: DiscordBucketStore,
+  rateStore?: DiscordBucketStore<'redis'>,
 ) {
   const keys = Array.isArray(routing) ? routing : [routing];
   if (!keys.length || keys.some((key) => key.length < 32))
     throw new TypeError('Discord inbox routing key must be at least 32 bytes');
   const sign = (key: Buffer, value: object) =>
     createHmac('sha256', key).update(digest(value)).digest('hex');
-  const hash = (value: object) => sign(keys[0], value);
+  const routes = keys.map((key) => sign(key, { purpose: 'discord-lane' }));
   const model = createDiscordInboxModel(db);
   const ready = createChannelIndexGate(() => [model]);
   const buckets = createDiscordBuckets(db);
@@ -115,10 +115,9 @@ export function createDiscordInboxStorage(
         channelId: parsed.channelId,
         bodyHash: parsed.bodyHash,
       };
-      const fingerprint = hash(identity);
-      const known = new Set(keys.map((routingKey) => sign(routingKey, identity)));
-      const actorKey = hash({ ...scope, actor: parsed.actorId });
-      const channelKey = hash({ ...scope, channel: parsed.channelId, guild: parsed.guildId });
+      const fingerprints = keys.map((key) => sign(key, identity));
+      const fingerprint = fingerprints[0];
+      const known = new Set(fingerprints);
       const limits = discordChannelConfigSchema.shape.inbox.parse(await readPolicy());
       await ready();
       const readOwn = () =>
@@ -193,13 +192,22 @@ export function createDiscordInboxStorage(
           parsed.applicationId,
           limits.admissionsPerMinute ? (rateStore ?? buckets).backend : 'slots',
           until,
+          routes,
           async () =>
             !(await model
               .exists({ ...scope, ...mode, expiresAt: { $gt: await readServerTime(db) } })
               .read('primary')),
         );
       };
-      const admittedMode = holdMode(databaseNow);
+      const route = await holdMode(databaseNow);
+      if (!route) return { ok: false, code: 'busy' };
+      const laneKey = keys[routes.indexOf(route)];
+      const lane = (key: Buffer) => ({
+        actor: sign(key, { ...scope, actor: parsed.actorId }),
+        channel: sign(key, { ...scope, channel: parsed.channelId, guild: parsed.guildId }),
+      });
+      const identityKeys = lane(laneKey);
+      const { actor: actorKey, channel: channelKey } = identityKeys;
       const row = {
         tenantId: partition ?? undefined,
         applicationId: parsed.applicationId,
@@ -217,17 +225,9 @@ export function createDiscordInboxStorage(
         purgeAt: new Date(time + limits.retentionMs),
       };
       if (limits.admissionsPerMinute) {
-        if (!(await admittedMode)) return { ok: false, code: 'busy' };
         if (parsed.expiresAt <= databaseNow) return { ok: false, code: 'expired' };
         try {
-          const identities = keys.map((routingKey) => ({
-            actor: sign(routingKey, { ...scope, actor: parsed.actorId }),
-            channel: sign(routingKey, {
-              ...scope,
-              channel: parsed.channelId,
-              guild: parsed.guildId,
-            }),
-          }));
+          const identities = keys.map((key) => (key === laneKey ? identityKeys : lane(key)));
           const rateLimits = limits.admissionsPerMinute;
           const reserve = (at: Date) => reservations.admit(row, limits, rateLimits, at, identities);
           let outcome = await reserve(databaseNow);
@@ -236,7 +236,7 @@ export function createDiscordInboxStorage(
             if (retry >= parsed.expiresAt) return { ok: false, code: 'expired' };
             if (Math.floor(+retry / 60_000) === Math.floor(+databaseNow / 60_000))
               return { ok: false, code: 'busy' };
-            if (!(await holdMode(retry))) return { ok: false, code: 'busy' };
+            if ((await holdMode(retry)) !== route) return { ok: false, code: 'busy' };
             outcome = await reserve(retry);
           }
           if (outcome === 'busy' && (await readServerTime(db)) >= parsed.expiresAt)
@@ -260,8 +260,7 @@ export function createDiscordInboxStorage(
       }
       // Retry an index collision a bounded number of times before asking the ingress to retry.
       for (let attempt = 0; attempt < 8; attempt++) {
-        const [modeReady, applications, actors, channels] = await Promise.all([
-          admittedMode,
+        const [applications, actors, channels] = await Promise.all([
           model
             .distinct('applicationSlot', { ...scope, applicationSlot: { $exists: true } })
             .read('primary'),
@@ -286,7 +285,6 @@ export function createDiscordInboxStorage(
             : []),
         ]);
         if (parsed.expiresAt <= (await readServerTime(db))) return { ok: false, code: 'expired' };
-        if (!modeReady) return { ok: false, code: 'busy' };
         const applicationSlot = free(applications, limits.maxPendingPerApplication);
         const actorSlot = free(actors, limits.maxPendingPerActor);
         const channelSlot = free(channels, limits.maxPendingPerChannel);
