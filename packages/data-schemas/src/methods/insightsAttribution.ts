@@ -23,11 +23,8 @@ type ConversationRoot = {
   initial_agent_id?: string | null;
   subagentThread?: object | null;
   isTemporary?: boolean | null;
-  insightsRepair?: boolean;
   agent_id?: unknown;
 };
-
-type Root = { hint: string | null; repair: boolean };
 
 type RootOptions = { preview?: boolean; session?: ClientSession; maxTimeMS?: number };
 
@@ -54,14 +51,14 @@ async function readRoots(
   mongoose: typeof import('mongoose'),
   records: readonly InsightsRecordIdentity[],
   { preview = false, session, maxTimeMS }: RootOptions = {},
-): Promise<Map<string, Root>> {
+): Promise<Map<string, string | null>> {
   const Conversation = mongoose.models.Conversation as Model<IConversation> | undefined;
   const identities = new Map<string, InsightsRecordIdentity>();
   for (const record of records) {
     if (!record.conversationId || !record.user?.toString()) continue;
     identities.set(insightsIdentityKey(record), record);
   }
-  const roots = new Map<string, Root>();
+  const roots = new Map<string, string | null>();
   if (!Conversation || identities.size === 0) return roots;
   const conversations = await Conversation.find(
     {
@@ -79,7 +76,6 @@ async function readRoots(
       initial_agent_id: 1,
       subagentThread: 1,
       isTemporary: 1,
-      insightsRepair: 1,
       agent_id: 1,
     },
     { ...(maxTimeMS != null && { maxTimeMS }) },
@@ -89,10 +85,10 @@ async function readRoots(
   for (const conversation of conversations) {
     const { agent_id } = conversation;
     const legacy = typeof agent_id === 'string' && agent_id.trim() !== '' ? agent_id : null;
-    roots.set(insightsIdentityKey(conversation), {
-      hint: hintFor(conversation) ?? (preview ? legacy : null),
-      repair: conversation.insightsRepair === true,
-    });
+    roots.set(
+      insightsIdentityKey(conversation),
+      hintFor(conversation) ?? (preview ? legacy : null),
+    );
   }
   return roots;
 }
@@ -103,7 +99,7 @@ export async function resolveInsightsAttributions(
   options: Omit<RootOptions, 'session'> = {},
 ): Promise<Map<string, string>> {
   const result = new Map<string, string>();
-  for (const [key, { hint }] of await readRoots(mongoose, records, options)) {
+  for (const [key, hint] of await readRoots(mongoose, records, options)) {
     if (hint != null) result.set(key, hint);
   }
   return result;
@@ -113,7 +109,6 @@ type Turn = {
   hints: Map<string, string>;
   legacy: Set<string>;
   pending: Set<string>;
-  repair: Map<string, string>;
 };
 
 const turns = new WeakMap<TenantContext, Turn>();
@@ -124,29 +119,20 @@ function getTurn(): Turn {
     hints: new Map(),
     legacy: new Set(),
     pending: new Set(),
-    repair: new Map(),
   };
   if (context?.userId) turns.set(context, turn);
   return turn;
 }
 
-function remember(turn: Turn, key: string, { hint, repair }: Root): void {
-  if (hint == null) {
-    turn.legacy.add(key);
-    return;
-  }
-  if (!turn.hints.has(key)) turn.hints.set(key, hint);
-  if (repair) turn.repair.set(key, hint);
+function remember({ hints, legacy }: Turn, key: string, hint: string | null): void {
+  if (hint == null) legacy.add(key);
+  else if (!hints.has(key)) hints.set(key, hint);
 }
 
 export function rememberInsightsRoot(conversation: IConversation | null): IConversation | null {
   if (!conversation) return conversation;
-  remember(getTurn(), insightsIdentityKey(conversation), {
-    hint: hintFor(conversation),
-    repair: conversation.insightsRepair === true,
-  });
+  remember(getTurn(), insightsIdentityKey(conversation), hintFor(conversation));
   delete conversation.initial_agent_id;
-  delete conversation.insightsRepair;
   return conversation;
 }
 
@@ -178,8 +164,8 @@ export async function lookupInsightsAttributions(
   const missing = records.filter((record) => !hints.has(insightsIdentityKey(record)));
   const unread = missing.filter((record) => !isLegacy(record));
   try {
-    for (const [key, root] of await readRoots(mongoose, unread, { session })) {
-      remember(turn, key, root);
+    for (const [key, hint] of await readRoots(mongoose, unread, { session })) {
+      remember(turn, key, hint);
     }
     return { fresh: !missing.some(isLegacy), hints };
   } catch (error) {
@@ -246,10 +232,6 @@ export function isUnmigratedInsightsChat(conversationId: string, user: string): 
   return false;
 }
 
-export function needsInsightsRepair(chat: InsightsRecordIdentity): boolean {
-  return getTurn().repair.has(insightsIdentityKey(chat));
-}
-
 export async function syncInsightsAttribution(
   mongoose: typeof import('mongoose'),
   saved: Record<string, unknown>,
@@ -262,15 +244,14 @@ export async function syncInsightsAttribution(
   const { conversationId, user, tenantId } = saved;
   if (typeof conversationId !== 'string' || typeof user !== 'string') return;
   const identity = { conversationId, user, ...(typeof tenantId === 'string' && { tenantId }) };
-  const { hints, pending, repair } = getTurn();
+  const { hints, pending } = getTurn();
   const key = insightsIdentityKey(identity);
-  const repairHint = repair.get(key);
-  const repairing = repairHint !== undefined;
-  const hint = repairing && !created && saved.isTemporary !== true ? repairHint : hintFor(saved);
+  const repairing = saved.insightsRepair === true;
+  const hint = hintFor(saved);
   if (hint == null) return;
   if (!created && !converted && !repairing && !hints.get(key) && !pending.has(key)) return;
   const unneeded = created && hint === '';
-  const stamp = { created: created || repairing };
+  const stamp = { created: created || (repairing && hint !== '') };
   const Conversation = mongoose.models.Conversation as Model<IConversation>;
   const chat = { conversationId, user, tenantId: identity.tenantId ?? { $exists: false } };
   const mark = (insightsRepair: boolean, options: { session?: ClientSession } = {}) =>
@@ -285,7 +266,6 @@ export async function syncInsightsAttribution(
     return runAfterTransaction(session, async () => {
       hints.set(key, hint);
       pending.delete(key);
-      repair.delete(key);
     });
   }
   hints.set(key, hint);
@@ -295,7 +275,6 @@ export async function syncInsightsAttribution(
     await storeAttribution(mongoose, identity, hint, stamp);
     pending.delete(key);
     if (repairing) {
-      repair.delete(key);
       await mark(false).catch((markError: unknown) =>
         logger.error('[syncInsightsAttribution] Failed to clear the repair mark', markError),
       );
@@ -401,15 +380,20 @@ async function clearTemporaryRecords(
   await runAfterTransaction(session, async () => {
     try {
       const marked = await createInsightsExclusionModel(mongoose)
-        .find({ $or: [...chats.values()].map(exclusionOf) }, fields)
-        .lean<ExcludedChat[]>();
+        .find({ $or: [...chats.values()].map(exclusionOf) }, { ...fields, unfinished: 1 })
+        .lean<Array<ExcludedChat & Pick<InsightsExclusion, 'unfinished'>>>();
       if (marked.length === 0) return;
-      const temporary = await (mongoose.models.Conversation as Model<IConversation>)
-        .find({ isTemporary: true, $or: marked.map(exclusionOf) }, fields)
-        .lean<ExcludedChat[]>();
+      const live = await (mongoose.models.Conversation as Model<IConversation>)
+        .find({ $or: marked.map(exclusionOf) }, { ...fields, isTemporary: 1 })
+        .lean<Array<ExcludedChat & Pick<IConversation, 'isTemporary'>>>();
+      const temporary = new Map(
+        live.map((chat) => [insightsIdentityKey(chat), chat.isTemporary === true]),
+      );
       const { hints } = getTurn();
-      for (const chat of temporary) {
-        hints.set(insightsIdentityKey(chat), '');
+      for (const { unfinished, ...chat } of marked) {
+        const key = insightsIdentityKey(chat);
+        if (!(temporary.get(key) ?? !unfinished)) continue;
+        hints.set(key, '');
         await storeAttribution(mongoose, chat, '', {});
       }
     } catch (error) {

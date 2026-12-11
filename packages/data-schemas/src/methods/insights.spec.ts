@@ -803,6 +803,7 @@ describe('Insights methods', () => {
   it.each([
     {
       charged: true,
+      streams: [1000],
       sizes: [1000, 1000, 500],
       expected: [
         ['', 833, 833, 0, 833],
@@ -810,10 +811,10 @@ describe('Insights methods', () => {
         ['model-y', 833, 0, 833, 833],
       ],
     },
-    { charged: false, sizes: [], expected: [['Agent A', 2500, 1667, 833, 2500]] },
+    { charged: false, streams: [], sizes: [], expected: [['Agent A', 2500, 1667, 833, 2500]] },
   ])(
-    'counts the replies of a busy agent by model in bounded batches (charged: $charged)',
-    async ({ charged, sizes, expected }) => {
+    'counts the replies of a busy agent by model, streaming them only when charged: $charged',
+    async ({ charged, streams, sizes, expected }) => {
       const createdAt = new Date(Date.now() - 60_000);
       const user = new mongoose.Types.ObjectId();
       const total = 2500;
@@ -856,7 +857,7 @@ describe('Insights methods', () => {
       const { models } = await createScopedInsightsMethods().getInsights({ details: false });
       const fetches = listed.mock.results.map(({ value }) => value.options.batchSize);
       listed.mockRestore();
-      expect(fetches.filter((size) => size != null)).toEqual([1000]);
+      expect(fetches.filter((size) => size != null)).toEqual(streams);
       const batches = reads.mock.calls.flatMap(([pipeline]) => {
         const stage = pipeline?.[0] as { $match?: { messageId?: { $in: string[] } } };
         return stage.$match?.messageId?.$in.length ?? [];
@@ -873,6 +874,36 @@ describe('Insights methods', () => {
       expect(outcomes.sort(([a], [b]) => String(a).localeCompare(String(b)))).toEqual(expected);
     },
   );
+
+  it('tells apart agents that share a name in the model rows', async () => {
+    const createdAt = new Date(Date.now() - 60_000);
+    const user = new mongoose.Types.ObjectId().toString();
+    const agents = [
+      { id: 'agent_aaaaaa', name: 'Helper' },
+      { id: 'agent_bbbbbb', name: 'Helper' },
+    ];
+    await fixtures.conversations.insertMany(
+      agents.map(({ id }) => ({ conversationId: id, user, initial_agent_id: id, createdAt })),
+    );
+    await fixtures.messages.insertMany(
+      agents.map(({ id }) => ({
+        conversationId: id,
+        messageId: `reply-${id}`,
+        model: id,
+        user,
+        createdAt,
+        isCreatedByUser: false,
+      })),
+    );
+
+    const { models } = await createInsightsMethods(mongoose).getInsights({
+      agents,
+      agentIds: agents.map(({ id }) => id),
+      details: false,
+    });
+
+    expect(models.map(({ model }) => model).sort()).toEqual(['Helper (aaaaaa)', 'Helper (bbbbbb)']);
+  });
 
   it('isolates spend by conversation owner, tenant and eligibility before combining agents', async () => {
     const now = new Date();

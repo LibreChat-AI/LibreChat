@@ -69,7 +69,11 @@ type PersonRow = {
 };
 /** Weekday (1 is Sunday) and hour, as `$dateToString` writes `%w-%H`. */
 type HeatmapCell = { _id: string; messages: number };
-type ResponseModel = { _id: string | null; messages: number; totalTokens: number };
+type ResponseModel = TInsightsReplies & {
+  _id: string | null;
+  messages: number;
+  totalTokens: number;
+};
 type UserActivity = { _id: string; messages: number; conversations: number };
 type EndpointCount = { _id: string | null; conversations: number };
 type AgentCount = { _id: string; conversations: number; users: number };
@@ -83,7 +87,6 @@ type SpendRow = {
 type ReplyIdentity = { conversationId: string; user: string; messageId: string };
 type ReplyModel = { _id: ReplyIdentity; model: unknown };
 type Reply = ReplyIdentity & {
-  model?: string | null;
   outcome: 'completed' | 'failed' | 'interrupted';
   rating?: unknown;
 };
@@ -146,6 +149,7 @@ const recoveryBatch = 1000;
 const maxLimit = 50;
 const replyBatch = 1000;
 const replyUsageWindowMs = dayMs;
+const maxRebuilds = 3;
 const replyUsageContexts = ['message', 'abort', 'incomplete', 'reasoning', null];
 
 const isReply = {
@@ -350,13 +354,16 @@ const tokenCount = { $ifNull: ['$tokenCount', 0] };
  *  usually one nobody wrote in (a placeholder or a fixture) and is left out of every count. */
 const withMessages = { 'messages.0': { $exists: true } };
 const sumWhen = (condition: unknown) => ({ $sum: { $cond: [condition, 1, 0] } });
-const replyCounts = {
+const outcomeCounts = {
   responses: sumWhen({ $ne: ['$insightsOutcome', null] }),
   completedResponses: sumWhen({ $eq: ['$insightsOutcome', 'completed'] }),
   failedResponses: sumWhen({ $eq: ['$insightsOutcome', 'failed'] }),
   interruptedResponses: sumWhen({ $eq: ['$insightsOutcome', 'interrupted'] }),
   thumbsUp: sumWhen({ $eq: ['$insightsRating', 'thumbsUp'] }),
   thumbsDown: sumWhen({ $eq: ['$insightsRating', 'thumbsDown'] }),
+};
+const replyCounts = {
+  ...outcomeCounts,
   ...Object.fromEntries(
     FEEDBACK_TAGS.map(({ key, direction }) => [
       `feedback_${key}`,
@@ -807,12 +814,12 @@ export function createInsightsMethods(
     };
     const countReplies = async () => {
       const counts = new Map<string, TInsightsReplies>();
+      if (!(await spendQuery).some(({ _id }) => _id.current)) return counts;
       const count = async (replies: Reply[]) => {
         if (replies.length === 0) return;
-        const spent = (await spendQuery).some(({ _id }) => _id.current);
-        const models = spent ? await findReplyModels(replies) : null;
+        const models = await findReplyModels(replies);
         for (const reply of replies) {
-          const model = modelName(models ? models.get(replyKey(reply)) : reply.model);
+          const model = modelName(models.get(replyKey(reply)));
           const row = counts.get(model) ?? emptyReplies();
           counts.set(model, row);
           row.responses += 1;
@@ -831,7 +838,6 @@ export function createInsightsMethods(
             conversationId: 1,
             user: 1,
             messageId: 1,
-            model: 1,
             outcome: responseOutcome,
             rating: responseRating,
           },
@@ -937,11 +943,13 @@ export function createInsightsMethods(
       ]),
       Message.aggregate<ResponseModel>([
         ...messages({ createdAt: current, ...replyMatch }),
+        { $addFields: { insightsOutcome: responseOutcome, insightsRating: responseRating } },
         {
           $group: {
             _id: '$model',
             messages: { $sum: 1 },
             totalTokens: { $sum: tokenCount },
+            ...outcomeCounts,
           },
         },
         { $sort: { messages: -1, _id: 1 } },
@@ -1203,17 +1211,29 @@ export function createInsightsMethods(
       target.cost = (target.cost ?? 0) + row.cost / creditsPerDollar;
     }
     if (spent.length === 0) {
-      for (const row of responseModels) {
-        Object.assign(modelRow(row._id ?? ''), {
-          messages: row.messages,
-          completionTokens: row.totalTokens,
-          totalTokens: row.totalTokens,
+      for (const { _id, messages: count, totalTokens, ...replies } of responseModels) {
+        Object.assign(modelRow(_id ?? ''), {
+          messages: count,
+          completionTokens: totalTokens,
+          totalTokens,
+          ...(scope === 'agents' && { replies }),
         });
       }
     }
     for (const [model, replies] of repliesByModel) {
       modelRow(model).replies = replies;
     }
+    const nameCounts = new Map<string, number>();
+    for (const name of agentNames.values()) {
+      nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
+    }
+    const agentLabel = (id: string) => {
+      const name = agentNames.get(id);
+      if (name == null) {
+        return id;
+      }
+      return (nameCounts.get(name) ?? 0) > 1 ? `${name} (${id.slice(-6)})` : name;
+    };
     const modelRows = [...listed.values()]
       .sort(
         (a, b) =>
@@ -1227,7 +1247,7 @@ export function createInsightsMethods(
       .map(
         (row): TInsightsModel => ({
           ...row,
-          model: spent.length > 0 ? row.model : (agentNames.get(row.model) ?? row.model),
+          model: spent.length > 0 ? row.model : agentLabel(row.model),
           ...(scope === 'agents' && { replies: row.replies ?? emptyReplies() }),
         }),
       );
@@ -1306,16 +1326,18 @@ export function createInsightsMethods(
   }
 
   async function getInsights(options: InsightsOptions = {}): Promise<TInsightsResponse> {
-    const { result, converting } = await buildInsights(options);
-    if (converting.length === 0) {
-      return result;
+    const haveConverted = async (chats: ExcludedPair[]) =>
+      chats.length > 0 &&
+      (await models().Conversation.exists({
+        ...tenantMatch(options.tenantId),
+        isTemporary: true,
+        $or: chats,
+      })) != null;
+    let build = await buildInsights(options);
+    for (let left = maxRebuilds; left > 0 && (await haveConverted(build.converting)); left -= 1) {
+      build = await buildInsights(options);
     }
-    const committed = await models().Conversation.exists({
-      ...tenantMatch(options.tenantId),
-      isTemporary: true,
-      $or: converting,
-    });
-    return committed ? (await buildInsights(options)).result : result;
+    return build.result;
   }
 
   async function getInsightsConversations(

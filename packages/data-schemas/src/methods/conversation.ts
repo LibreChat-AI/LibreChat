@@ -53,16 +53,15 @@ import {
   createResponseConversationReplacement,
 } from './responseScope';
 import {
-  needsInsightsRepair,
-  rememberInsightsRoot,
-  isUnmigratedInsightsChat,
-  syncInsightsAttribution,
-} from './insightsAttribution';
-import {
   activeExpirationFilter,
   buildRetentionVisibilityFilter,
   createFallbackRetentionDate,
 } from '~/utils/retention';
+import {
+  rememberInsightsRoot,
+  isUnmigratedInsightsChat,
+  syncInsightsAttribution,
+} from './insightsAttribution';
 import {
   refreshChatProjectStatsForUser,
   updateChatProjectLastConversationForUser,
@@ -975,7 +974,7 @@ export function createConversationMethods(
       }
       return rememberInsightsRoot(
         await Conversation.findOne({ conversationId })
-          .select(`+initial_agent_id +insightsRepair ${fieldsToSelect ?? ''}`.trim())
+          .select(`+initial_agent_id ${fieldsToSelect ?? ''}`.trim())
           .lean<IConversation>(),
       );
     } catch (error) {
@@ -995,7 +994,7 @@ export function createConversationMethods(
           { user, conversationId },
           options?.omitMessages ? { messages: 0 } : undefined,
         )
-          .select('+initial_agent_id +insightsRepair +sessionStarted')
+          .select('+initial_agent_id +sessionStarted')
           .lean<IConversation>(),
       );
     } catch (error) {
@@ -2970,7 +2969,7 @@ export function createConversationMethods(
           title: { $in: [null, '', 'New Chat'] },
         }),
       };
-      const projection = metadata?.omitMessages ? { messages: 0 as const } : undefined;
+      const projection = `${metadata?.omitMessages ? '-messages ' : ''}+initial_agent_id +insightsRepair`;
       const runUpdate = (
         filter: Record<string, unknown>,
         operation: Record<string, unknown>,
@@ -3136,15 +3135,13 @@ export function createConversationMethods(
         }
       }
       const created = conversationResult.lastErrorObject?.updatedExisting === false;
-      if (created || conversation.isTemporary === true || needsInsightsRepair(conversation)) {
-        const saved = {
-          ...(conversation.toObject() as Record<string, unknown>),
-          initial_agent_id: initialAgentId,
-        };
-        await syncInsightsAttribution(mongoose, saved, {
-          created,
-          session: deps?.saveSession,
-        });
+      const repairing = conversation.insightsRepair === true;
+      if (created || conversation.isTemporary === true || repairing) {
+        await syncInsightsAttribution(
+          mongoose,
+          conversation.toObject() as Record<string, unknown>,
+          { created, session: deps?.saveSession },
+        );
       }
 
       /** `$setOnInsert` only reaches a chat this save creates, yet a chat whose earlier turns never
@@ -3317,7 +3314,10 @@ export function createConversationMethods(
       };
       await runAfterTransaction(deps?.saveSession, maintainProject);
 
-      return conversation.toObject();
+      const saved = conversation.toObject();
+      delete saved.initial_agent_id;
+      delete saved.insightsRepair;
+      return saved;
     } catch (error) {
       if (deps?.saveSession || strictProject != null || error instanceof FixedScheduleConflict)
         throw error;

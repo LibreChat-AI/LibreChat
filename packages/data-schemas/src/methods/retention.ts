@@ -29,6 +29,7 @@ type Conversion = {
   recoverable?: boolean;
   filter?: QueryFilter<IConversation>;
   set?: Pick<IConversation, 'isArchived' | 'archivedAt'>;
+  prepare?: () => Promise<void>;
 };
 
 export function createConversationRetention(
@@ -63,7 +64,7 @@ export function createConversationRetention(
     userId: string,
     _id: Types.ObjectId,
     expiredAt: Date,
-    { chat, filter, set, recoverable }: Conversion,
+    { chat, filter, set, recoverable, prepare }: Conversion,
   ): Promise<boolean> {
     const Conversation = mongoose.models.Conversation as Model<IConversation>;
     const identity = { ...chat, user: userId };
@@ -73,6 +74,7 @@ export function createConversationRetention(
     };
     let replaced: Pick<IConversation, 'tags'> | null;
     try {
+      await prepare?.();
       replaced = await withoutMeiliIndexing(
         Conversation.findOneAndUpdate(
           { ...filter, _id, isTemporary: { $ne: true } },
@@ -183,32 +185,39 @@ export function createConversationRetention(
     const options = { timestamps: false as const, session };
     const retention = { expiredAt, isTemporary: true };
     if (!stored.retentionAligned || stored.isTemporary !== true) {
-      await retainResponses({ userId, tenantId: stored.tenantId }, conversationId, expiredAt);
-      // The first write repairs imported and pre-policy siblings. Later writes touch
-      // only the named messages. A failed repair leaves the marker unset for retry.
-      await Message.updateMany(
-        { ...scope, $or: [{ isTemporary: { $ne: true } }, { expiredAt: { $ne: expiredAt } }] },
-        { $set: retention },
-        options,
-      );
-      await deletionJournal(mongoose, scope, scope.tenantId || null).expire(expiredAt, session);
-      await retainConversationFiles(mongoose, scope, expiredAt, session);
-      await mongoose.models.SharedLink.updateMany(
-        { ...scope, expiredAt: { $ne: expiredAt } },
-        { $set: { expiredAt } },
-        options,
-      );
+      const deadline = expiredAt;
+      const expireContent = async () => {
+        await retainResponses({ userId, tenantId: stored.tenantId }, conversationId, deadline);
+        // The first write repairs imported and pre-policy siblings. Later writes touch
+        // only the named messages. A failed repair leaves the marker unset for retry.
+        await Message.updateMany(
+          { ...scope, $or: [{ isTemporary: { $ne: true } }, { expiredAt: { $ne: deadline } }] },
+          { $set: retention },
+          options,
+        );
+        await deletionJournal(mongoose, scope, scope.tenantId || null).expire(deadline, session);
+        await retainConversationFiles(mongoose, scope, deadline, session);
+        await mongoose.models.SharedLink.updateMany(
+          { ...scope, expiredAt: { $ne: deadline } },
+          { $set: { expiredAt: deadline } },
+          options,
+        );
+      };
       if (stored.isTemporary !== true) {
         await convertToTemporary(userId, stored._id, expiredAt, {
           recoverable: true,
           chat: { conversationId, tenantId: stored.tenantId },
+          prepare: expireContent,
         });
-      } else if (stored.expiredAt == null) {
-        await Conversation.updateOne(
-          { _id: stored._id, expiredAt: null },
-          { $set: { expiredAt } },
-          options,
-        );
+      } else {
+        await expireContent();
+        if (stored.expiredAt == null) {
+          await Conversation.updateOne(
+            { _id: stored._id, expiredAt: null },
+            { $set: { expiredAt } },
+            options,
+          );
+        }
       }
       await runAfterTransaction(session, async () => {
         const convoIndex = mongoose.models.Conversation as Model<IConversation> &
