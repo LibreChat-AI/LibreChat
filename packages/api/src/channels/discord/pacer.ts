@@ -317,7 +317,10 @@ export function createDiscordPacer(deps: {
             ...readers.map((reader) => reader.threshold ?? pacer.invalidThreshold),
           );
           const allowance = Math.min(
-            pacer.readConcurrency ?? 3,
+            readConcurrency,
+            ...readers.map((reader) =>
+              reader.instance === instance ? readConcurrency : (reader.concurrency ?? 3),
+            ),
             threshold - (guard?.failures ?? 0),
           );
           const blocker = readers.find(
@@ -394,6 +397,8 @@ export function createDiscordPacer(deps: {
                   permit,
                   until: untilLease,
                   threshold: pacer.invalidThreshold,
+                  instance,
+                  concurrency: readConcurrency,
                   bucket: bucketKey,
                   route: routeKey,
                   hint: suggested,
@@ -466,6 +471,7 @@ export function createDiscordPacer(deps: {
         const status = response.status;
         const details = (await body) ?? {};
         let health: { token: string; invalid: boolean; at: number } | undefined;
+        let reconcileRelease: (() => Promise<void>) | undefined;
         if (scope.bot) {
           const auth = scope.auth;
           // Discord's missing-access and missing-permissions codes establish authenticated access.
@@ -479,47 +485,52 @@ export function createDiscordPacer(deps: {
             !claimed.failures &&
             !claimed.openings &&
             (!target || !authenticated || (claimed.healthKnown && target === claimed.healthTarget));
-          const accepted = await change(
-            deps.mongo,
-            lease,
-            now,
-            (row) => {
-              health = undefined;
-              if (!owns(row, permit)) return null;
-              // A read already in flight when a different worker trips the breaker is not a probe.
-              if (read && row.openings && !before?.openings) return null;
-              const failures = status === 401 ? (row.failures ?? 0) + 1 : 0;
-              const opens =
-                failures >= pacer.invalidThreshold || Boolean(row.openings && !authenticated);
-              const openings = opens ? (row.openings ?? 0) + 1 : 0;
-              const report =
-                applicationId &&
-                auth &&
-                (opens ||
-                  (row.openings && authenticated) ||
-                  ((row.healthPending || !row.healthKnown || row.healthTarget !== target) &&
-                    authenticated));
-              if (inspect && !report && !row.failures && !row.openings) return null;
-              const at = Math.max(now, (row.observedAt ?? 0) + 1);
-              if (report && auth) health = { token: auth.slice(4), invalid: opens, at };
-              const pausedUntil = now + (opens ? backoff(openings) : 0);
-              return {
-                ...row,
-                failures,
-                openings,
-                observedAt: at,
-                pausedUntil,
-                ...((report || (!applicationId && (opens || row.openings))) && {
-                  healthPending: true,
-                  healthObservedAt: at,
-                  healthPausedUntil: pausedUntil,
-                }),
-              };
-            },
-            retention,
-            inspect && read ? undefined : claimed,
-          );
-          if (accepted) claimed = accepted;
+          const account = async (initial?: DiscordPaceState) => {
+            const accepted = await change(
+              deps.mongo,
+              lease,
+              now,
+              (row) => {
+                health = undefined;
+                if (!owns(row, permit)) return null;
+                // A read already in flight when a different worker trips the breaker is not a probe.
+                if (read && row.openings && !before?.openings) return null;
+                const failures = status === 401 ? (row.failures ?? 0) + 1 : 0;
+                const opens =
+                  failures >= pacer.invalidThreshold || Boolean(row.openings && !authenticated);
+                const openings = opens ? (row.openings ?? 0) + 1 : 0;
+                const report =
+                  applicationId &&
+                  auth &&
+                  (opens ||
+                    (row.openings && authenticated) ||
+                    ((row.healthPending || !row.healthKnown || row.healthTarget !== target) &&
+                      authenticated));
+                if (inspect && !report && !row.failures && !row.openings) return null;
+                const at = Math.max(now, (row.observedAt ?? 0) + 1);
+                if (report && auth) health = { token: auth.slice(4), invalid: opens, at };
+                const pausedUntil = now + (opens ? backoff(openings) : 0);
+                return {
+                  ...row,
+                  failures,
+                  openings,
+                  observedAt: at,
+                  pausedUntil,
+                  ...((report || (!applicationId && (opens || row.openings))) && {
+                    healthPending: true,
+                    healthObservedAt: at,
+                    healthPausedUntil: pausedUntil,
+                  }),
+                };
+              },
+              retention,
+              initial,
+            );
+            if (accepted) claimed = accepted;
+          };
+          // An uncontended healthy reader can settle with its original version after publishing rate limits.
+          if (inspect && read && claimed.readers?.length === 1) reconcileRelease = () => account();
+          else await account(inspect && read ? undefined : claimed);
         }
         const headers = response.headers;
         const learned = headers.get('x-ratelimit-bucket');
@@ -585,6 +596,17 @@ export function createDiscordPacer(deps: {
         } else if (pause && alias !== scope.alias) {
           await rates.observeBucket(mapping, alias, observedAt, ttl, now);
         }
+        let settled = false;
+        if (reconcileRelease) {
+          settled = await rates.write(
+            lease,
+            claimed.version,
+            { ...released(claimed, permit), version: randomUUID() },
+            retention,
+            now,
+          );
+          if (!settled) await reconcileRelease();
+        }
         let reported = false;
         if (health && applicationId) {
           try {
@@ -594,25 +616,26 @@ export function createDiscordPacer(deps: {
             deps.warn?.('discord_pacer_health_unavailable');
           }
         }
-        await change(
-          deps.mongo,
-          lease,
-          now,
-          (row) => {
-            if (!owns(row, permit)) return null;
-            const next = released(row, permit);
-            if (reported && healthTime(row) === health?.at) {
-              next.healthPending = undefined;
-              next.healthObservedAt = undefined;
-              next.healthPausedUntil = undefined;
-              next.healthKnown = true;
-              next.healthTarget = target;
-            }
-            return next;
-          },
-          retention,
-          claimed,
-        );
+        if (!settled)
+          await change(
+            deps.mongo,
+            lease,
+            now,
+            (row) => {
+              if (!owns(row, permit)) return null;
+              const next = released(row, permit);
+              if (reported && healthTime(row) === health?.at) {
+                next.healthPending = undefined;
+                next.healthObservedAt = undefined;
+                next.healthPausedUntil = undefined;
+                next.healthKnown = true;
+                next.healthTarget = target;
+              }
+              return next;
+            },
+            retention,
+            claimed,
+          );
         completed = true;
         if (status === 401 || status === 403 || (limited && raw !== 'shared')) {
           const name = ({ 401: 'invalid401', 403: 'invalid403', 429: 'invalid429' } as const)[

@@ -13,6 +13,8 @@ export interface DiscordPaceState {
     permit: string;
     until: number;
     threshold?: number;
+    instance?: string;
+    concurrency?: number;
     bucket: string;
     route: string;
     hint?: string;
