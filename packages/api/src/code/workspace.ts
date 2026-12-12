@@ -16,9 +16,13 @@ import {
 } from 'librechat-data-provider';
 import type { CodeEnvironmentUserConfigSchema } from 'librechat-data-provider';
 import type { WorkspaceEditMatch, WorkspaceEditMatching } from './edits';
+import type { WorkspaceCommandResources } from './resources';
+import type { WorkspaceCommandFailure } from './failure';
 import type { CodeBridgeFetch } from './bridge';
 import { executeDurableWorkspaceRequest, WorkspaceResponseTransportError } from './requests';
+import { COMMAND_RESULT_FEATURE_HEADERS, isCommandResources } from './resources';
 import { canDispatchWorkspaceRequest } from '~/stream/internal/providerLease';
+import { describeCommandFailure, readCommandFailure } from './failure';
 import { CODE_API_RATE_LIMIT_WAIT_DEFAULT_MS } from './limits';
 import { WORKSPACE_EDIT_MATCH_STRATEGIES } from './edits';
 import { recordPayload } from '~/telemetry/memory';
@@ -109,6 +113,7 @@ const COMMAND_RESULT_KEYS = new Set([
   'truncated',
   'timedOut',
   'laneGit',
+  'resources',
 ]);
 const LANE_GIT_KEYS = new Set(['branch', 'head']);
 const WRITE_RESULT_KEYS = new Set([
@@ -323,6 +328,8 @@ export interface WorkspaceExecuteCommandResult {
   /** Branch and head of the lane the command ran in. Absent means unknown, null means the lane
    *  has no branch (detached) or no commit yet. */
   laneGit?: WorkspaceLaneGit;
+  /** Present when the worker measured the command and Code API was asked for it. */
+  resources?: WorkspaceCommandResources;
 }
 
 export interface WorkspaceLaneGit {
@@ -480,6 +487,8 @@ export class WorkspaceToolHttpError extends Error {
   public readonly upstreamCode?: string;
   /** The worker's reason, kept only when it is one LibreChat recognizes (`WORKER_REASONS`). */
   public readonly workerReason?: string;
+  /** Why the worker could not run a command, kept only as the classifications LibreChat words. */
+  public readonly commandFailure?: WorkspaceCommandFailure;
 
   constructor(
     public readonly reason:
@@ -518,17 +527,20 @@ export class WorkspaceToolHttpError extends Error {
       reason === 'rejected' ? workspaceNotice(upstreamStatus, parsed?.code) : undefined;
     const workerReason = reason === 'rejected' ? knownWorkerReason(parsed?.error) : undefined;
     const refusal = reason === 'rejected' ? describeRefusal(parsed?.code, workerReason) : undefined;
+    const commandFailure = reason === 'rejected' ? parsed?.commandFailure : undefined;
     super(
       notice ??
         message +
           (upstreamStatus == null ? '' : ` (upstreamStatus: ${upstreamStatus})`) +
           (parsed?.code == null ? '' : ` (upstreamCode: ${parsed.code})`) +
-          (refusal == null ? '' : `. ${refusal}`),
+          (refusal == null ? '' : `. ${refusal}`) +
+          (commandFailure == null ? '' : `. ${describeCommandFailure(commandFailure)}`),
     );
     if (notice != null) this.upstreamBody = JSON.stringify({ code: parsed?.code });
     this.name = 'WorkspaceToolHttpError';
     this.upstreamCode = parsed?.code;
     this.workerReason = notice == null ? workerReason : undefined;
+    this.commandFailure = notice == null ? commandFailure : undefined;
     this.editConflict =
       reason === 'rejected' && upstreamStatus === 409 && parsed?.code === 'EDIT_CONFLICT'
         ? parsed.error
@@ -574,33 +586,50 @@ const DURABLE_ERROR_STATUS: Readonly<Record<string, number>> = {
   WORKSPACE_TOOL_REJECTED: 422,
 };
 
-/** Rebuilds a durable failure from its code, keeping the worker's reason only if it is known. */
-function durableWorkspaceFailure(code?: string, message?: string): WorkspaceToolHttpError {
+/**
+ * Rebuilds a durable failure from its code, keeping the worker's reason and its command failure
+ * only as far as each is known.
+ */
+function durableWorkspaceFailure(
+  code?: string,
+  message?: string,
+  commandFailure?: unknown,
+): WorkspaceToolHttpError {
   const approved =
     code !== undefined && Object.prototype.hasOwnProperty.call(DURABLE_ERROR_STATUS, code)
       ? code
       : 'WORKSPACE_TOOL_REJECTED';
   const reason = approved === code ? knownWorkerReason(message) : undefined;
+  const failure = approved === code ? readCommandFailure(commandFailure) : undefined;
   return new WorkspaceToolHttpError(
     'rejected',
     DURABLE_ERROR_STATUS[approved] ?? 422,
-    JSON.stringify(reason == null ? { code: approved } : { code: approved, error: reason }),
+    JSON.stringify({
+      code: approved,
+      ...(reason == null ? {} : { error: reason }),
+      ...(failure == null ? {} : { commandFailure: failure }),
+    }),
   );
 }
 
 const ERROR_CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
 
-function parseErrorBody(body?: string): { code?: string; error?: string } | undefined {
+function parseErrorBody(
+  body?: string,
+): { code?: string; error?: string; commandFailure?: WorkspaceCommandFailure } | undefined {
   if (!body) {
     return undefined;
   }
   try {
-    const parsed: { code?: unknown; error?: unknown } | null = JSON.parse(body);
+    const parsed: { code?: unknown; error?: unknown; commandFailure?: unknown } | null =
+      JSON.parse(body);
+    const commandFailure = readCommandFailure(parsed?.commandFailure);
     return {
       ...(typeof parsed?.code === 'string' && ERROR_CODE.test(parsed.code)
         ? { code: parsed.code }
         : {}),
       ...(typeof parsed?.error === 'string' ? { error: parsed.error } : {}),
+      ...(commandFailure == null ? {} : { commandFailure }),
     };
   } catch {
     return undefined;
@@ -1212,6 +1241,7 @@ function isValidResult(
     return (
       hasOnlyKeys(value, COMMAND_RESULT_KEYS) &&
       (!('laneGit' in value) || isLaneGit(value.laneGit)) &&
+      (!('resources' in value) || isCommandResources(value.resources)) &&
       typeof value.truncated === 'boolean' &&
       stdout != null &&
       stderr != null &&
@@ -1607,6 +1637,8 @@ export async function executeWorkspaceTool({
   const policy = parsedPolicy.data;
   const lane = linkedWorktrees === true ? toLinkedWorktreeRequest(request) : undefined;
   let wireRequest: WorkspaceToolRequest = lane?.request ?? request;
+  const resultFeatureHeaders =
+    wireRequest.operation === 'execute_command' ? COMMAND_RESULT_FEATURE_HEADERS : {};
   let executionBudgetMs = getWorkspaceExecutionBudgetMs(wireRequest);
   let completionReserveMs = executionBudgetMs + WORKSPACE_COMMAND_TRANSPORT_GRACE_MS;
   const perAttemptTimeoutMs = maxRequestTimeoutMs ?? getWorkspaceToolTimeoutMs(wireRequest);
@@ -1665,10 +1697,12 @@ export async function executeWorkspaceTool({
         resumeRequestId,
         fetchImpl,
         signal,
-        authHeaders: async (requestSignal) =>
-          typeof authHeaders === 'function'
+        authHeaders: async (requestSignal) => ({
+          ...(typeof authHeaders === 'function'
             ? await getWorkspaceAuthHeaders(authHeaders, requestSignal)
-            : authHeaders,
+            : authHeaders),
+          ...resultFeatureHeaders,
+        }),
         deadlineAtMs: durableDeadlineAt,
         completionReserveMs,
         transportTimeoutMs: Math.min(perAttemptTimeoutMs, policy.transportTimeoutMs ?? 10000),
@@ -1810,6 +1844,7 @@ export async function executeWorkspaceTool({
           method: 'POST',
           headers: {
             ...attemptHeaders,
+            ...resultFeatureHeaders,
             'Content-Type': 'application/json',
             [WORKSPACE_QUEUE_WAIT_HEADER]: String(queueAllowanceMs),
           },
