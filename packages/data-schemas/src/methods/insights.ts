@@ -1,5 +1,6 @@
 import _ from 'lodash';
 import {
+  Constants,
   FEEDBACK_TAGS,
   INSIGHTS_COMMENT_LIMIT,
   INSIGHTS_MAX_RANGE_DAYS,
@@ -173,6 +174,17 @@ const replyMatch = {
   playgroundOrigin: { $ne: true },
 };
 const finishReason = { $ifNull: ['$finish_reason', null] };
+const failedReasons = [
+  'failed',
+  Constants.ASSISTANT_OUTPUT_BLOCKED_FINISH_REASON,
+  Constants.ASSISTANT_OUTPUT_FAILED_FINISH_REASON,
+];
+const interruptedReasons = [
+  'cancelled',
+  'incomplete',
+  'length',
+  Constants.TOOL_CALL_LIMIT_FINISH_REASON,
+];
 const responseRating = { $cond: [isReply, '$feedback.rating', null] };
 const responseOutcome = {
   $cond: [
@@ -183,17 +195,14 @@ const responseOutcome = {
           $or: [
             { $eq: ['$error', true] },
             { $in: ['error', { $ifNull: ['$content.type', []] }] },
-            { $eq: [finishReason, 'failed'] },
+            { $in: [finishReason, failedReasons] },
           ],
         },
         'failed',
         {
           $cond: [
             {
-              $or: [
-                { $eq: ['$unfinished', true] },
-                { $in: [finishReason, ['cancelled', 'incomplete', 'length']] },
-              ],
+              $or: [{ $eq: ['$unfinished', true] }, { $in: [finishReason, interruptedReasons] }],
             },
             'interrupted',
             'completed',
@@ -1383,7 +1392,10 @@ export function createInsightsMethods(
         $or: chats,
       })) != null;
     let build = await buildInsights(options);
-    for (let left = maxRebuilds; left > 0 && (await haveConverted(build.converting)); left -= 1) {
+    for (let left = maxRebuilds; await haveConverted(build.converting); left -= 1) {
+      if (left === 0) {
+        throw new Error('Chats kept becoming temporary while the Insights report was built');
+      }
       build = await buildInsights(options);
     }
     return build.result;

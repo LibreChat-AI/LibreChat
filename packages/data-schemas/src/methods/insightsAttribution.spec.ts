@@ -15,6 +15,7 @@ import { runAsSystem, tenantStorage } from '../config/tenantContext';
 import { createTransactionModel } from '../models/transaction';
 import { createConversationMethods } from './conversation';
 import { createConversationModel } from '../models/convo';
+import { createConversationRetention } from './retention';
 import { createTransactionMethods } from './transaction';
 import { materializeResponseTurn } from './responseTurn';
 import { createMessageModel } from '../models/message';
@@ -23,6 +24,7 @@ import { createInsightsMethods } from './insights';
 import { createUserModel } from '../models/user';
 import { createMessageMethods } from './message';
 import { createModels } from '../models';
+import logger from '../config/winston';
 
 const conversationId = '11111111-1111-4111-8111-111111111111';
 const owner = new mongoose.Types.ObjectId();
@@ -1041,6 +1043,55 @@ describe('within a turn', () => {
     lookup.mockRestore();
   });
 
+  it('refuses a report while chats keep becoming temporary through every rebuild', async () => {
+    const { Conversation, Message } = mongoose.models;
+    const createdAt = new Date();
+    const chats = Array.from(
+      { length: 8 },
+      (_, index) => `${index}${conversationId.slice(1)}`,
+    ).filter((chat) => chat !== conversationId);
+    await Conversation.collection.insertMany(
+      chats.map((chat) => ({
+        conversationId: chat,
+        user: userId,
+        initial_agent_id: 'agent-a',
+        createdAt,
+      })),
+    );
+    await Message.collection.insertMany(
+      chats.map((chat) => ({
+        conversationId: chat,
+        user: userId,
+        messageId: `reply-${chat}`,
+        isCreatedByUser: false,
+        insightsAgentId: 'agent-a',
+        createdAt,
+      })),
+    );
+    await exclusions().collection.insertMany(
+      chats.map((chat) => ({ conversationId: chat, user: userId, createdAt })),
+    );
+    const find = Conversation.find.bind(Conversation);
+    const converting = [...chats];
+    const lookup = jest.spyOn(Conversation, 'find').mockImplementation(((
+      ...args: Parameters<typeof find>
+    ) => ({
+      lean: async () => {
+        const rows = await find(...args).lean();
+        const chat = converting.shift();
+        if (chat) {
+          await Conversation.collection.updateOne(
+            { conversationId: chat, user: userId },
+            { $set: { isTemporary: true } },
+          );
+        }
+        return rows;
+      },
+    })) as never);
+    await expect(report()).rejects.toThrow('kept becoming temporary');
+    lookup.mockRestore();
+  });
+
   const beforeReads = (write: () => Promise<void>) => {
     let landing: Promise<void> | null = null;
     const spies = (['Conversation', 'Message', 'Transaction'] as const).map((name) => {
@@ -1246,6 +1297,84 @@ describe('within a turn', () => {
     );
     expect(await mongoose.models.Conversation.countDocuments({ conversationId })).toBe(0);
     expect((await report()).counted).toBe(false);
+  });
+
+  it('lets go of its exclusion when a conversion in a transaction matches no chat', async () => {
+    const { _id } = await mongoose.models.Conversation.findOne({ conversationId }, { _id: 1 })
+      .orFail()
+      .lean<{ _id: mongoose.Types.ObjectId }>();
+    let converted = true;
+    await mongoose.connection.transaction(async (session) => {
+      converted = await createConversationRetention(mongoose, session).convertToTemporary(
+        userId,
+        _id,
+        new Date(Date.now() + 60_000),
+        { chat: { conversationId }, filter: { isArchived: true } },
+      );
+    });
+    expect(converted).toBe(false);
+    expect(await temporary()).not.toBe(true);
+    expect(await exclusions().countDocuments({})).toBe(0);
+  });
+
+  const second = '22222222-2222-4222-8222-222222222222';
+  const both = { conversationId: { $in: [conversationId, second] } };
+  const addSecond = () =>
+    mongoose.models.Conversation.collection.insertOne({
+      conversationId: second,
+      user: userId,
+      initial_agent_id: 'agent-a',
+      createdAt: new Date(),
+    });
+
+  it('releases the interrupted conversion of a chat deleted along with one that became temporary', async () => {
+    await addSecond();
+    await runTurn(async () => {
+      await reply('reply');
+      await bill('reply');
+    });
+    await excludeFromInsights(mongoose, { conversationId, user: userId });
+    await conversations.deleteConvos(userId, both, {
+      beforeDelete: async () => {
+        await mongoose.models.Conversation.collection.updateOne(
+          { conversationId: second },
+          { $set: { isTemporary: true } },
+        );
+        await excludeFromInsights(mongoose, { conversationId: second, user: userId });
+      },
+    });
+    expect(await mongoose.models.Conversation.countDocuments({})).toBe(0);
+    expect(await exclusions().distinct('conversationId')).toEqual([second]);
+    expect((await report()).counted).toBe(true);
+    expect(await storedHints('Transaction')).toEqual(['agent-a']);
+  });
+
+  it('cleans up the chats it deleted when deleting another one fails', async () => {
+    await addSecond();
+    await runTurn(async () => {
+      await reply('reply');
+    });
+    await excludeFromInsights(mongoose, { conversationId: second, user: userId });
+    const { Conversation } = mongoose.models;
+    const deleteMany = Conversation.deleteMany.bind(Conversation);
+    const deletes = jest.spyOn(Conversation, 'deleteMany').mockImplementation(((
+      ...args: Parameters<typeof deleteMany>
+    ) => {
+      if (JSON.stringify(args[0]).includes(second)) {
+        return Promise.reject(new Error('unavailable'));
+      }
+      return deleteMany(...args);
+    }) as never);
+    const logged = jest.spyOn(logger, 'error').mockImplementation(() => logger);
+
+    const { conversationIds } = await conversations.deleteConvos(userId, both);
+    deletes.mockRestore();
+    logged.mockRestore();
+
+    expect(conversationIds).toEqual([conversationId]);
+    expect(await Conversation.distinct('conversationId')).toEqual([second]);
+    expect(await mongoose.models.Message.countDocuments({ conversationId })).toBe(0);
+    expect(await exclusions().distinct('conversationId')).toEqual([second]);
   });
 
   it('stamps the agent on a reply a system job saves to a chat without a tenant', async () => {

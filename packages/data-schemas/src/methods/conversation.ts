@@ -53,6 +53,7 @@ import {
   createResponseConversationReplacement,
 } from './responseScope';
 import {
+  findUnconverted,
   rememberInsightsRoot,
   releaseUnconverted,
   isUnmigratedInsightsChat,
@@ -4892,41 +4893,61 @@ export function createConversationMethods(
         );
         // Like subagent content, response erasure is an irreversible part of deletion intent.
         await eraseResponses(wave);
-        const permanent = wave.filter(({ isTemporary }) => isTemporary !== true);
-        const stillPermanent =
-          permanent.length > 0
-            ? (
-                await Conversation.deleteMany({
-                  user,
-                  conversationId: { $in: permanent.map(({ conversationId }) => conversationId) },
-                  isTemporary: { $ne: true },
-                })
-              ).deletedCount
-            : 0;
-        const result = await Conversation.deleteMany({ user, conversationId: { $in: waveIds } });
-        const removed = stillPermanent + result.deletedCount;
+        const chatOf = ({ conversationId, tenantId }: DeletionConversation) => ({
+          conversationId,
+          user,
+          ...(tenantId != null && { tenantId }),
+        });
+        const marked = new Set(
+          await findUnconverted(
+            mongoose,
+            wave.filter(({ isTemporary }) => isTemporary !== true).map(chatOf),
+          ),
+        );
+        const result = await Conversation.deleteMany({
+          user,
+          conversationId: { $in: waveIds.filter((conversationId) => !marked.has(conversationId)) },
+        });
+        let removed = result.deletedCount;
+        const released: DeletionConversation[] = [];
+        const failed = new Set<string>();
+        for (const conversation of wave.filter(({ conversationId }) =>
+          marked.has(conversationId),
+        )) {
+          const { conversationId } = conversation;
+          try {
+            const permanent = await Conversation.deleteMany({
+              user,
+              conversationId,
+              isTemporary: { $ne: true },
+            });
+            if (permanent.deletedCount > 0) {
+              released.push(conversation);
+              removed += permanent.deletedCount;
+              continue;
+            }
+            removed += (await Conversation.deleteMany({ user, conversationId })).deletedCount;
+          } catch (error) {
+            if (removed === 0) throw error;
+            logger.error('[deleteConvos] Conversation left for a later deletion', error);
+            failed.add(conversationId);
+          }
+        }
+        const deleted = wave.filter(({ conversationId }) => !failed.has(conversationId));
+        const deletedIds = deleted.map(({ conversationId }) => conversationId);
         if (removed > 0) {
           /** A deleted conversation can be continued by nothing, so its watches end with it. A
            * watch left behind by a failure here refuses its next event and expires on its own. */
           try {
             await mongoose.models.AgentEventWatch?.deleteMany({
               user,
-              conversationId: { $in: waveIds },
+              conversationId: { $in: deletedIds },
             });
           } catch (error) {
             logger.error('[deleteConvos] Watch removal deferred to expiry', error);
           }
           try {
-            await releaseUnconverted(
-              mongoose,
-              (stillPermanent === permanent.length ? permanent : []).map(
-                ({ conversationId, tenantId }) => ({
-                  conversationId,
-                  user,
-                  ...(tenantId != null && { tenantId }),
-                }),
-              ),
-            );
+            await releaseUnconverted(mongoose, released.map(chatOf));
           } catch (error) {
             logger.error('[deleteConvos] Failed to release the Insights exclusions', error);
           }
@@ -4934,22 +4955,22 @@ export function createConversationMethods(
            * pre-delete hook or the conversation delete itself fails, so a
            * retained conversation cannot lose a receipt-only completion. */
           try {
-            await deps?.eraseAgentTriggerDeliveryConversationResults?.(user, waveIds);
+            await deps?.eraseAgentTriggerDeliveryConversationResults?.(user, deletedIds);
           } catch (error) {
             logger.error('[deleteConvos] Receipt erasure deferred to durable cleanup', error);
           }
         }
         acknowledged &&= result.acknowledged;
         deletedCount += removed;
-        await reconcileDeletedWave(wave, removed);
-        for (const conversation of wave) {
+        await reconcileDeletedWave(deleted, removed);
+        for (const conversation of deleted) {
           seen.add(conversation.conversationId);
           deletedConversations.push(conversation);
         }
         pending = await retryCascadeOperation(() =>
           Conversation.find({
             user,
-            'subagentThread.parentConversationId': { $in: waveIds },
+            'subagentThread.parentConversationId': { $in: deletedIds },
           })
             .select('conversationId tenantId chatProjectId tags isTemporary')
             .lean<DeletionConversation[]>(),

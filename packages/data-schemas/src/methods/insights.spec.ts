@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
-import { FEEDBACK_TAGS } from 'librechat-data-provider';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { Constants, FEEDBACK_TAGS } from 'librechat-data-provider';
 import type { TFeedbackTagKey } from 'librechat-data-provider';
 import type { PipelineStage } from 'mongoose';
 import type { AgentDeps } from './agent';
@@ -855,6 +855,9 @@ describe('Insights methods', () => {
       reply('cancelled', 'cancelled'),
       reply('stopped', 'incomplete'),
       reply('truncated', 'length'),
+      reply('blocked', Constants.ASSISTANT_OUTPUT_BLOCKED_FINISH_REASON),
+      reply('unchecked', Constants.ASSISTANT_OUTPUT_FAILED_FINISH_REASON),
+      reply('tool limit', Constants.TOOL_CALL_LIMIT_FINISH_REASON),
     ]);
 
     const { summary, models } = await createScopedInsightsMethods().getInsights({
@@ -863,15 +866,15 @@ describe('Insights methods', () => {
 
     expect(summary).toEqual(
       expect.objectContaining({
-        totalResponses: 5,
+        totalResponses: 8,
         completedResponses: 1,
-        failedResponses: 1,
-        interruptedResponses: 3,
-        feedback: feedbackCounts(5),
+        failedResponses: 3,
+        interruptedResponses: 4,
+        feedback: feedbackCounts(8),
       }),
     );
-    expect(models.map(({ messages }) => messages)).toEqual([5]);
-    expect(models.map(({ replies }) => replies?.responses)).toEqual([5]);
+    expect(models.map(({ messages }) => messages)).toEqual([8]);
+    expect(models.map(({ replies }) => replies?.responses)).toEqual([8]);
   });
 
   it.each([

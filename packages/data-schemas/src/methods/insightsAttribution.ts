@@ -384,6 +384,17 @@ export async function releaseUnconverted(
   });
 }
 
+export async function findUnconverted(
+  mongoose: typeof import('mongoose'),
+  chats: ExcludedChat[],
+): Promise<string[]> {
+  if (chats.length === 0) return [];
+  const markers = await createInsightsExclusionModel(mongoose)
+    .find({ $or: chats.map(exclusionOf), unfinished: true }, { _id: 0, conversationId: 1 })
+    .lean<ExcludedPair[]>();
+  return markers.map(({ conversationId }) => conversationId);
+}
+
 type WrittenRecord = InsightsRecordIdentity & { insightsAgentId?: unknown };
 
 function chatsOf(records: readonly WrittenRecord[]): Map<string, ExcludedChat> {

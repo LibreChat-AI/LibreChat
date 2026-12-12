@@ -91,7 +91,7 @@ export function createConversationRetention(
       throw error;
     }
     if (replaced == null) {
-      await restore();
+      await includeInInsights(mongoose, identity, session);
       return false;
     }
     await confirmExclusion(mongoose, identity, session);
