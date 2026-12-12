@@ -5,6 +5,32 @@ import {
   isOtherFeedback,
   resolveFeedbackTag,
 } from './feedback';
+import { useUpdateFeedbackMutation } from './react-query';
+import { QueryKeys } from './keys';
+
+const mockInvalidate = jest.fn();
+
+jest.mock('@tanstack/react-query', () => ({
+  ...jest.requireActual('@tanstack/react-query'),
+  useMutation: (_write: unknown, options: unknown) => options,
+  useQueryClient: () => ({ invalidateQueries: mockInvalidate }),
+}));
+
+describe('useUpdateFeedbackMutation', () => {
+  it('refreshes the Insights reports once the feedback is saved', () => {
+    const { onSuccess } = useUpdateFeedbackMutation('convo', 'message') as unknown as {
+      onSuccess: () => void;
+    };
+
+    onSuccess();
+
+    expect(mockInvalidate.mock.calls).toEqual([
+      [[QueryKeys.messages, 'message']],
+      [[QueryKeys.insights]],
+      [[QueryKeys.insightsConversations]],
+    ]);
+  });
+});
 
 describe('feedbackSchema', () => {
   it.each(FEEDBACK_TAGS)('accepts $key with its $direction rating', ({ direction, key }) => {

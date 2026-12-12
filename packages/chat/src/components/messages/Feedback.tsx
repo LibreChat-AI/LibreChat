@@ -25,12 +25,17 @@ import {
 } from '@librechat/client';
 import type { TFeedback, TFeedbackTag } from 'librechat-data-provider';
 import type { NamedExoticComponent } from 'react';
-
+import { useMessagePartsHost } from '../../react/host';
 import ActionButton from './ActionButton';
 import Flyout from './Flyout';
 
+export type FeedbackHandler = (
+  input: { feedback: TFeedback | undefined },
+  events?: { onFailed: (saved?: TFeedback) => void },
+) => void;
+
 interface FeedbackProps {
-  handleFeedback: ({ feedback }: { feedback: TFeedback | undefined }) => void;
+  handleFeedback: FeedbackHandler;
   feedback?: TFeedback;
   isLast?: boolean;
 }
@@ -133,6 +138,7 @@ function FeedbackButtons({
 
 function Feedback({ isLast = false, handleFeedback, feedback: initialFeedback }: FeedbackProps) {
   const localize = useLocalize();
+  const showToast = useMessagePartsHost().useToast();
   const triggerRef = useRef<HTMLButtonElement>(null);
   const previousRating = useRef<TFeedback['rating'] | undefined>(initialFeedback?.rating);
   const [openDialog, setOpenDialog] = useState(false);
@@ -147,12 +153,22 @@ function Feedback({ isLast = false, handleFeedback, feedback: initialFeedback }:
     setFeedback(stored);
   }, [stored]);
 
+  const events = useMemo(
+    () => ({
+      onFailed: (saved?: TFeedback) => {
+        setFeedback(saved);
+        showToast({ message: localize('com_ui_feedback_save_failed'), status: 'error' });
+      },
+    }),
+    [localize, showToast],
+  );
+
   const propagateMinimal = useCallback(
     (fb: TFeedback | undefined) => {
       setFeedback(fb);
-      handleFeedback({ feedback: fb });
+      handleFeedback({ feedback: fb }, events);
     },
-    [handleFeedback],
+    [events, handleFeedback],
   );
 
   const handleButtonFeedback = useCallback(
@@ -188,10 +204,10 @@ function Feedback({ isLast = false, handleFeedback, feedback: initialFeedback }:
   const handleDialogClear = useCallback(() => {
     previousRating.current = feedback?.rating;
     setFeedback(undefined);
-    handleFeedback({ feedback: undefined });
+    handleFeedback({ feedback: undefined }, events);
     setOpenDialog(false);
     requestAnimationFrame(() => triggerRef.current?.focus());
-  }, [feedback?.rating, handleFeedback]);
+  }, [events, feedback?.rating, handleFeedback]);
 
   const renderSingleFeedbackButton = () => {
     if (!feedback) return null;
