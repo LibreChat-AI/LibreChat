@@ -211,11 +211,12 @@ describe('Listing detail', () => {
     expect(screen.getByText(en.com_marketplace_review_history)).toBeInTheDocument();
   });
 
-  it('lets only the owner share a listing, once it is published', async () => {
+  it('lets only the owner share a listing, whether or not it is listed', async () => {
     mockService.getListingInstall.mockResolvedValue({ installed: false, updateAvailable: false });
     mockService.getListingReviews.mockResolvedValue([]);
     const first = renderDetail(true, 'pending');
-    expect(await screen.findByRole('button', { name: 'Share listing' })).toBeDisabled();
+    /* An unlisted listing keeps its share dialog so the owner can still revoke grants. */
+    expect(await screen.findByRole('button', { name: 'Share listing' })).toBeEnabled();
     first.unmount();
 
     const second = renderDetail(true);

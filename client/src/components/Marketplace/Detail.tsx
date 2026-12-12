@@ -175,7 +175,6 @@ function Body({ detail }: { detail: TListingDetail }) {
         <div className="flex items-center gap-2">
           {hasPermission(PermissionBits.SHARE) && (
             <GenericGrantAccessDialog
-              disabled={!offered}
               resourceDbId={listing.id}
               resourceId={listing.id}
               resourceName={listing.card.name}
