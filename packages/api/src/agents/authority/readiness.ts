@@ -169,11 +169,16 @@ export function endMCPLoad(
   agentId: string | undefined,
   unloaded: readonly MCPUnloaded[],
   signIn: Iterable<string> = [],
+  /** Servers whose tools were set aside before the load, each with its cause noted. */
+  dropped: Iterable<string> = [],
 ): void {
-  if (context == null || unloaded.length === 0) return;
+  const all = [...unloaded];
+  for (const server of dropped)
+    if (!all.some((item) => item.server === server)) all.push({ server, listed: false });
+  if (context == null || all.length === 0) return;
   for (const server of signIn) noteMCPLoadFailure(context, server, { reason: 'oauth_required' });
   const load = loadOf(context);
-  for (const { server, listed } of unloaded) {
+  for (const { server, listed } of all) {
     const failure: MCPFailure = load.causes.get(server) ?? {
       status: listed ? 'mcp_configuration_missing' : 'mcp_unavailable',
     };
@@ -225,4 +230,22 @@ export function keepMCPLoad(req: object, outcomes: ScheduleMCPOutcome[]): void {
 /** The servers the request's run went without or was refused for, as its check found them. */
 export function getMCPLoad(req: object): ScheduleMCPOutcome[] | undefined {
   return checked.get(req);
+}
+
+/** The servers a refusal names, for the response body's `mcp` field. */
+export function refusedMCP(error: unknown): ScheduleMCPOutcome[] | undefined {
+  return error instanceof PreflightError && error.outcomes.length > 0 ? error.outcomes : undefined;
+}
+
+/**
+ * An error body as it answers `cause`: a run refused because an MCP server it needs did not
+ * load names each server's state in `mcp`, beside `error`, on either protocol. Any other cause
+ * leaves the body as it is.
+ */
+export function withRefusedMCP<T extends object>(
+  body: T,
+  cause: unknown,
+): T | (T & { mcp: ScheduleMCPOutcome[] }) {
+  const mcp = refusedMCP(cause);
+  return mcp ? { ...body, mcp } : body;
 }

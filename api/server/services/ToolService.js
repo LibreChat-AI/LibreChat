@@ -587,6 +587,8 @@ async function loadToolDefinitionsWrapper({
    * fail closed when the audit is incomplete.
    */
   let defsFilteredTools = filteredTools;
+  /** MCP servers the collision audit set aside, which the run goes without. */
+  const shadowedServers = new Set();
   /** Complete audit names, forwarded to the definitions loader so its alias
    *  fallback can tell "server not found" from "server found but currently
    *  unavailable" — only the former may fall back to the raw alias. */
@@ -621,6 +623,10 @@ async function loadToolDefinitionsWrapper({
           logger.warn(
             `[Tool Definitions] Skipping MCP tool "${tool}": server "${serverName}" is shadowed by a name collision (or the collision audit is unavailable); rename one server or retry.`,
           );
+          noteMCPLoadFailure(getMCPRequestContext(req, res), serverName, {
+            reason: 'not_configured',
+          });
+          shadowedServers.add(serverName);
           return false;
         }
         return true;
@@ -1091,6 +1097,7 @@ async function loadToolDefinitionsWrapper({
     agent.id,
     mcpResolution?.unloaded ?? [],
     pendingOAuthServers,
+    shadowedServers,
   );
   if (hasExpectedMCPTools && mcpResolution?.resolvedToolCount === 0) {
     throw asMCPLoadError(req, createExpectedMCPToolsUnavailableError(agent.name));
@@ -1289,7 +1296,8 @@ async function loadAgentTools({
         isContentFilterError(error) ||
         !agent.tools?.some(isExpectedMCPTool)
       ) {
-        throw error;
+        // A strict run stopped at a server's credential is refused with the servers' state.
+        throw asMCPLoadError(req, error);
       }
       throw asMCPLoadError(req, createExpectedMCPToolsUnavailableError(agent.name, error));
     }

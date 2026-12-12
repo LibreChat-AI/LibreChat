@@ -301,7 +301,7 @@ jest.mock('@librechat/api', () => ({
   createErrorResponse: jest.fn(),
   resolveMCPStrict: (...args) => jest.requireActual('@librechat/api').resolveMCPStrict(...args),
   checkMCPLoad: (...args) => jest.requireActual('@librechat/api').checkMCPLoad(...args),
-  refusedMCP: (...args) => jest.requireActual('@librechat/api').refusedMCP(...args),
+  withRefusedMCP: (...args) => jest.requireActual('@librechat/api').withRefusedMCP(...args),
   createFirstChunk: jest.fn((context) => {
     const { createChunk } = require('@librechat/api');
     return createChunk(context, { role: 'assistant' });
@@ -1297,17 +1297,23 @@ describe('OpenAIChatCompletionController', () => {
       request: { model: 'agent-123', messages: [], stream: true },
     });
     req.config.endpoints.agents.remoteApi = { mcpStrict: true };
+    api.createErrorResponse.mockImplementationOnce(
+      jest.requireActual('@librechat/api').createErrorResponse,
+    );
     withoutWarehouse();
 
     await OpenAIChatCompletionController(req, res);
 
     expect(res.status).toHaveBeenCalledWith(400);
-    expect(api.createErrorResponse).toHaveBeenCalledWith(
-      jest.requireActual('@librechat/api').MCP_NOT_READY_MESSAGE,
-      'invalid_request_error',
-      'mcp_reauth_required',
-      [outcome],
-    );
+    expect(res.json).toHaveBeenCalledWith({
+      error: {
+        message: jest.requireActual('@librechat/api').MCP_NOT_READY_MESSAGE,
+        type: 'invalid_request_error',
+        param: null,
+        code: 'mcp_reauth_required',
+      },
+      mcp: [outcome],
+    });
     expect(res.flushHeaders).not.toHaveBeenCalled();
     expect(api.createRun).not.toHaveBeenCalled();
   });

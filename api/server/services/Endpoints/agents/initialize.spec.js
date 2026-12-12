@@ -1954,6 +1954,73 @@ describe('initializeClient — subagent loading', () => {
     ).rejects.toBe(toolError);
   });
 
+  it.each([true, false])(
+    'holds a lazy child of a key event run (strict %s) to the readiness of the servers it loads',
+    async (mcpStrict) => {
+      const { getMCPRequestContext, noteMCPLoadFailure, endMCPLoad, getMCPLoad, PreflightError } =
+        jest.requireActual('@librechat/api');
+      const subAgent = await createAgent({
+        id: SUBAGENT_ID,
+        name: 'Data Subagent',
+        provider: 'openai',
+        model: 'gpt-4',
+        author: new mongoose.Types.ObjectId(),
+        tools: ['web'],
+      });
+      await grantView(subAgent);
+      const key = await db.createAgentApiKey({ userId: testUser._id, name: 'events', mcpStrict });
+      const req = makeSubagentReq();
+      req._isAgentTrigger = true;
+      req.body.agent_id = PRIMARY_ID;
+      req.body.clientRequestId = 'trigger_sub';
+      req.body.agentTrigger = {
+        version: 1,
+        deliveryId: 'caller-key',
+        event: {
+          id: 'evt_sub',
+          type: 'review.submitted',
+          occurredAt: 0,
+          source: { type: 'remote_api_key', id: key.id },
+        },
+      };
+      let call = 0;
+      mockInitializeAgent.mockImplementation(async () => {
+        call += 1;
+        if (call === 1) {
+          return makePrimaryConfig({
+            subagents: { enabled: true, allowSelf: true, agent_ids: [SUBAGENT_ID] },
+          });
+        }
+        // The child's own tool load, once it is selected: its warehouse server does not answer.
+        const context = getMCPRequestContext(req, undefined, { cleanupOnResponse: false });
+        noteMCPLoadFailure(context, 'warehouse', { reason: 'unreachable' });
+        endMCPLoad(context, SUBAGENT_ID, [{ server: 'warehouse', listed: false }]);
+        return makeSubagentConfig(SUBAGENT_ID);
+      });
+
+      await initializeClient({
+        req,
+        res: {},
+        signal: new AbortController().signal,
+        endpointOption: makeEndpointOption(),
+      });
+      const child = agentClientArgs.agent.lazySubagentConfigs[0].resolve({
+        signal: new AbortController().signal,
+      });
+
+      const outcome = { server: 'warehouse', agentId: SUBAGENT_ID, status: 'mcp_unavailable' };
+      if (mcpStrict) {
+        const refusal = await child.catch((error) => error);
+        expect(refusal).toBeInstanceOf(PreflightError);
+        expect(refusal).toMatchObject({ code: 'mcp_unavailable', outcomes: [outcome] });
+      } else {
+        await expect(child).resolves.toBeDefined();
+      }
+      // The run's record names the child's server either way.
+      expect(getMCPLoad(req)).toEqual([mcpStrict ? outcome : { ...outcome, skipped: true }]);
+    },
+  );
+
   it('does not omit a lazy child when persisted option validation fails', async () => {
     const child = await createAgent({
       id: SUBAGENT_ID,

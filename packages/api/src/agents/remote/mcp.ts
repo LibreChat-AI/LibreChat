@@ -8,6 +8,7 @@ import {
   PreflightError,
 } from '~/agents/authority/readiness';
 import { AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE } from '~/agents/errors';
+import { isMCPInitializationError } from '~/mcp/errors';
 import { findMCPRequestContext } from '~/mcp/request';
 import { getRunKeyId } from '~/agents/keyRuns';
 
@@ -89,21 +90,18 @@ export function checkMCPLoad(req: object): ScheduleMCPOutcome[] | undefined {
 
 /**
  * A tool load's failure, as the refusal it amounts to for a strict run. A strict run whose
- * every MCP tool failed to load answers as `checkMCPLoad` would have, with the code of the
- * servers' state, rather than as a run whose tools went missing.
+ * every MCP tool failed to load, or whose load stopped at a server's credential (which ends
+ * any run), answers as `checkMCPLoad` would have: with the code of the servers' state, rather
+ * than as a run whose tools went missing or as the credential's own error.
  */
 export function asMCPLoadError(req: object, error: unknown): unknown {
   if (!strictRuns.has(req) || error instanceof PreflightError) return error;
   const code =
     error != null && typeof error === 'object' && 'code' in error ? error.code : undefined;
-  if (code !== AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE) return error;
+  if (code !== AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE && !isMCPInitializationError(error))
+    return error;
   const outcomes = readMCPLoad(findMCPRequestContext(req));
   if (outcomes.length === 0) return error;
   keepMCPLoad(req, outcomes);
   return new PreflightError(outcomes);
-}
-
-/** The servers a refusal names, for the response body's `mcp` field. */
-export function refusedMCP(error: unknown): ScheduleMCPOutcome[] | undefined {
-  return error instanceof PreflightError && error.outcomes.length > 0 ? error.outcomes : undefined;
 }

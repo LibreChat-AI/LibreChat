@@ -1589,6 +1589,8 @@ const initializeClientWithProvider = async ({
       toolContexts: ownToolContexts,
       provisionFiles: createProvisionFilesCallback({ req, agentToolContexts: ownToolContexts }),
     });
+    // A subagent loaded once the run started is held to the same readiness before it runs.
+    checkMCPLoad(req);
     return config;
   };
   const initializeLazySubagent = async ({

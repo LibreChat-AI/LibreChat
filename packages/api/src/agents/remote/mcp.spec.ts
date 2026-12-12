@@ -6,18 +6,19 @@ import {
   sendResponsesErrorResponse,
 } from '~/agents/responses/service';
 import {
+  getMCPLoad,
+  endMCPLoad,
   refusedMCP,
-  checkMCPLoad,
-  asMCPLoadError,
-  resolveMCPStrict,
-  resolveEventMCPStrict,
-} from './mcp';
-import { getMCPLoad, endMCPLoad, noteMCPLoadFailure } from '~/agents/authority/readiness';
+  PreflightError,
+  withRefusedMCP,
+  noteMCPLoadFailure,
+} from '~/agents/authority/readiness';
+import { checkMCPLoad, asMCPLoadError, resolveMCPStrict, resolveEventMCPStrict } from './mcp';
 import { createErrorResponse, buildNonStreamingResponse } from '~/agents/openai/service';
 import { buildResponse, createResponseTracker } from '~/agents/responses/handlers';
 import { createChunk, createFirstChunk } from '~/agents/openai/handlers';
 import { AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE } from '~/agents/errors';
-import { PreflightError } from '~/agents/authority/preflight';
+import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { getMCPRequestContext } from '~/mcp/request';
 
 const deployment = (mcpStrict?: boolean) => ({
@@ -140,6 +141,27 @@ describe('asMCPLoadError', () => {
     expect(error).toMatchObject({ code: 'mcp_reauth_required', status: 400 });
   });
 
+  it("turns a strict run stopped at a server's credential into the refusal it amounts to", async () => {
+    const rejected = new OpenIDReauthRequiredError('Please sign in again');
+    const req: MCPLoadRequest = { user: { id: 'owner' }, apiKeyId: 'key-1', apiKeyMCPStrict: true };
+    await resolveMCPStrict(req, null, none);
+    const context = getMCPRequestContext(req, undefined, { cleanupOnResponse: false });
+    noteMCPLoadFailure(context, 'warehouse', { error: rejected });
+    endMCPLoad(context, 'agent_a', [{ server: 'warehouse', listed: false }]);
+    expect(asMCPLoadError(req, rejected)).toMatchObject({
+      code: 'mcp_reauth_required',
+      status: 400,
+      outcomes: [{ server: 'warehouse', agentId: 'agent_a', status: 'mcp_reauth_required' }],
+    });
+
+    const lax: MCPLoadRequest = { user: { id: 'owner' }, apiKeyId: 'key-1' };
+    await resolveMCPStrict(lax, null, none);
+    expect(asMCPLoadError(lax, rejected)).toBe(rejected);
+    // Any other failure of a strict run is its own.
+    const other = new Error('boom');
+    expect(asMCPLoadError(req, other)).toBe(other);
+  });
+
   it('leaves the error of a run that is not strict, or that recorded no server', async () => {
     const lax = loaded({ user: { id: 'owner' }, apiKeyId: 'key-1' });
     await resolveMCPStrict(lax, null, none);
@@ -195,9 +217,9 @@ describe('the servers a run went without, on the wire', () => {
 
   it("names a refusal's servers beside the error, on both protocols", () => {
     const refused = [{ server: 'warehouse', status: 'mcp_reauth_required' as const }];
-    expect(
-      createErrorResponse('not ready', 'invalid_request_error', 'mcp_reauth_required', refused),
-    ).toEqual({
+    const refusal = new PreflightError(refused);
+    const body = createErrorResponse('not ready', 'invalid_request_error', refusal.code);
+    expect(withRefusedMCP(body, refusal)).toEqual({
       error: {
         message: 'not ready',
         type: 'invalid_request_error',
@@ -206,18 +228,18 @@ describe('the servers a run went without, on the wire', () => {
       },
       mcp: refused,
     });
-    expect(createErrorResponse('bad', 'invalid_request_error', null)).not.toHaveProperty('mcp');
+    // Any other failure leaves the body as it was.
+    expect(withRefusedMCP(body, new Error('boom'))).toBe(body);
+    expect(withRefusedMCP(body, undefined)).toBe(body);
 
     const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
-    sendResponsesErrorResponse(
-      res as unknown as Parameters<typeof sendResponsesErrorResponse>[0],
-      400,
-      'not ready',
-      'invalid_request',
-      'mcp_reauth_required',
-      refused,
-    );
+    const reply = res as unknown as Parameters<typeof sendResponsesErrorResponse>[0];
+    sendResponsesErrorResponse(reply, 400, 'not ready', 'invalid_request', refusal.code, refusal);
     expect(res.status).toHaveBeenCalledWith(400);
-    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ mcp: refused }));
+    expect(res.json).toHaveBeenLastCalledWith(expect.objectContaining({ mcp: refused }));
+    sendResponsesErrorResponse(reply, 500, 'boom', 'server_error', 'x', new Error('boom'));
+    expect(res.json).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({ mcp: expect.anything() }),
+    );
   });
 });

@@ -80,6 +80,16 @@ describe('a request tool load', () => {
     ]);
   });
 
+  it('records a server whose tools were set aside before the load, once', () => {
+    const context = {};
+    noteMCPLoadFailure(context, 'shadowed', { reason: 'not_configured' });
+    endMCPLoad(context, 'agent_a', [{ server: 'gone', listed: false }], [], ['shadowed', 'gone']);
+    expect(readMCPLoad(context)).toEqual([
+      { server: 'gone', agentId: 'agent_a', status: 'mcp_unavailable' },
+      { server: 'shadowed', agentId: 'agent_a', status: 'mcp_configuration_missing' },
+    ]);
+  });
+
   it('keeps each agent of the request apart', () => {
     const context = {};
     endMCPLoad(context, 'agent_a', [{ server: 'docs', listed: false }]);

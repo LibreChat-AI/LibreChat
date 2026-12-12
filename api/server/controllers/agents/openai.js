@@ -46,7 +46,7 @@ const {
   createFirstChunk,
   resolveMCPStrict,
   checkMCPLoad,
-  refusedMCP,
+  withRefusedMCP,
   withChatCompletionOutputAdmission,
   recordCollectedUsage,
   createSubagentUsageSink,
@@ -191,8 +191,15 @@ function createToolLoader({ req, res, signal, unattended, definitionsOnly = true
 /**
  * Send an error response in OpenAI format
  */
-function sendErrorResponse(res, statusCode, message, type = 'invalid_request_error', code = null) {
-  res.status(statusCode).json(createErrorResponse(message, type, code));
+function sendErrorResponse(
+  res,
+  statusCode,
+  message,
+  type = 'invalid_request_error',
+  code = null,
+  cause = undefined,
+) {
+  res.status(statusCode).json(withRefusedMCP(createErrorResponse(message, type, code), cause));
 }
 
 function handleExecutionError({ error, res, context, appConfig }) {
@@ -224,14 +231,7 @@ function handleExecutionError({ error, res, context, appConfig }) {
     errorMetadata?.type ??
     (statusCode >= 400 && statusCode < 500 ? 'invalid_request_error' : 'server_error');
   const errorCode = errorMetadata?.code ?? null;
-  // A run refused for an MCP server it needs names each server's state beside the error.
-  const mcp = refusedMCP(error);
-  if (mcp) {
-    return res
-      .status(statusCode)
-      .json(createErrorResponse(errorMessage, errorType, errorCode, mcp));
-  }
-  sendErrorResponse(res, statusCode, errorMessage, errorType, errorCode);
+  sendErrorResponse(res, statusCode, errorMessage, errorType, errorCode, error);
 }
 
 /**

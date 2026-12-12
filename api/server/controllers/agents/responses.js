@@ -97,7 +97,6 @@ const {
   sendResponsesErrorResponse,
   resolveMCPStrict,
   checkMCPLoad,
-  refusedMCP,
   createResponsesEventHandlers,
   createAggregatorEventHandlers,
   createClientToolHandoff,
@@ -187,14 +186,11 @@ function handleExecutionError({ error, res, appConfig }) {
     errorMetadata?.type ??
     (statusCode >= 400 && statusCode < 500 ? 'invalid_request' : 'server_error');
   const errorCode = errorMetadata?.code;
-  // A run refused for an MCP server it needs names each server's state beside the error.
-  const mcp = refusedMCP(error);
-  if (mcp) {
-    sendResponsesErrorResponse(res, statusCode, errorMessage, errorType, errorCode, mcp);
-  } else if (errorCode === undefined) {
+  if (errorCode === undefined) {
     sendResponsesErrorResponse(res, statusCode, errorMessage, errorType);
   } else {
-    sendResponsesErrorResponse(res, statusCode, errorMessage, errorType, errorCode);
+    // A run refused for an MCP server it needs names each server's state beside the error.
+    sendResponsesErrorResponse(res, statusCode, errorMessage, errorType, errorCode, error);
   }
 }
 

@@ -309,10 +309,11 @@ async function reinitMCPServer({
 
       logger.info('[MCP Reinitialize] Successfully established connection');
     } catch (err) {
+      // Noted before a credential failure ends the load, so a strict run can name the server.
+      noteMCPLoadFailure(requestScopedConnections, serverName, { error: err });
       if (isMCPInitializationError(err, signal)) {
         throw err;
       }
-      noteMCPLoadFailure(requestScopedConnections, serverName, { error: err });
       logger.info('[MCP Reinitialize] Connection attempt failed');
       logger.info(
         `[MCP Reinitialize] OAuth state - oauthRequired: ${oauthRequired}, oauthUrl: ${oauthUrl ? 'present' : 'null'}`,

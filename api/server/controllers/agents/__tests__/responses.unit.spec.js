@@ -491,7 +491,7 @@ jest.mock('@librechat/api', () => ({
   sendResponsesErrorResponse: jest.fn(),
   resolveMCPStrict: (...args) => jest.requireActual('@librechat/api').resolveMCPStrict(...args),
   checkMCPLoad: (...args) => jest.requireActual('@librechat/api').checkMCPLoad(...args),
-  refusedMCP: (...args) => jest.requireActual('@librechat/api').refusedMCP(...args),
+  withRefusedMCP: (...args) => jest.requireActual('@librechat/api').withRefusedMCP(...args),
   createResponsesEventHandlers: jest.fn().mockReturnValue({
     handlers: {
       on_message_delta: { handle: jest.fn() },
@@ -782,6 +782,7 @@ describe('createResponse controller', () => {
         'The configured agent model is unavailable for this request.',
         'invalid_request',
         'model_not_allowed',
+        expect.anything(),
       );
       expect(require('~/cache').logViolation).not.toHaveBeenCalled();
       expect(api.initializeAgent).not.toHaveBeenCalled();
@@ -1311,6 +1312,7 @@ describe('createResponse controller', () => {
       'Expected MCP tools are unavailable',
       'server_error',
       'AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE',
+      toolError,
     );
     expect(
       require('~/server/services/ToolService').isFatalAgentInitializationError,
@@ -1336,18 +1338,23 @@ describe('createResponse controller', () => {
     const api = require('@librechat/api');
     req.body.stream = true;
     req.config.endpoints.agents.remoteApi = { mcpStrict: true };
+    api.sendResponsesErrorResponse.mockImplementationOnce(
+      jest.requireActual('@librechat/api').sendResponsesErrorResponse,
+    );
     withoutWarehouse();
 
     await createResponse(req, res);
 
-    expect(api.sendResponsesErrorResponse).toHaveBeenCalledWith(
-      res,
-      400,
-      jest.requireActual('@librechat/api').MCP_NOT_READY_MESSAGE,
-      'invalid_request',
-      'mcp_reauth_required',
-      [outcome],
-    );
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.json).toHaveBeenCalledWith({
+      error: {
+        type: 'invalid_request',
+        message: jest.requireActual('@librechat/api').MCP_NOT_READY_MESSAGE,
+        code: 'mcp_reauth_required',
+        param: null,
+      },
+      mcp: [outcome],
+    });
     expect(api.setupStreamingResponse).not.toHaveBeenCalled();
     expect(api.createRun).not.toHaveBeenCalled();
   });
@@ -1386,6 +1393,7 @@ describe('createResponse controller', () => {
       'Insufficient token balance for this request.',
       'insufficient_quota',
       'insufficient_quota',
+      expect.anything(),
     );
     expect(api.createRun).not.toHaveBeenCalled();
   });
@@ -1429,6 +1437,7 @@ describe('createResponse controller', () => {
       'resource recovery required',
       'invalid_request',
       ErrorTypes.RESOURCE_RECOVERY_REQUIRED,
+      expect.anything(),
     );
   });
 
@@ -2603,7 +2612,7 @@ describe('createResponse controller', () => {
           status,
           error.message,
           status < 500 ? 'invalid_request' : 'server_error',
-          ...(code ? [code] : []),
+          ...(code ? [code, error] : []),
         );
       },
     );
@@ -2721,6 +2730,7 @@ describe('createResponse controller', () => {
         rawValue,
         'server_error',
         'ERR_LEGACY_REMOTE',
+        expect.anything(),
       );
     });
 
