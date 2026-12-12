@@ -1,4 +1,4 @@
-import { useId, useRef, useMemo, useState } from 'react';
+import { useId, useRef, useMemo, useState, useEffect } from 'react';
 import axios from 'axios';
 import { Link } from 'react-router-dom';
 import { CopyButton } from '@librechat/chat/components';
@@ -17,19 +17,12 @@ import {
   OGDialogTemplate,
   Input,
   Label,
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
 } from '@librechat/client';
 import type { DiscordGuildSummary, DiscordApplicationSummary } from 'librechat-data-provider';
 import { useCopyToClipboard, useGetAgentsConfig, useLocalize } from '~/hooks';
 import { useDiscordApplications } from './queries';
 import ErrorCard from '~/components/ui/ErrorCard';
+import ProviderIcon from '../links/ProviderIcon';
 import Application from './Application';
 import Commands from './Commands';
 
@@ -55,18 +48,28 @@ function Management({
 }) {
   const localize = useLocalize();
   const client = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const manage = useRef<HTMLButtonElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
   const [form, setForm] = useState<DiscordApplicationSummary | 'new' | null>(null);
   const saving = useIsMutating({ mutationKey: [MutationKeys.discordConfigure, principal] }) > 0;
   const [conflict, setConflict] = useState(false);
   const opener = useRef<string>();
-  const closeForm = () => {
-    setForm(null);
-    requestAnimationFrame(() =>
-      document.getElementById(opener.current ?? 'discord-add-app')?.focus(),
-    );
-  };
   const [commands, setCommands] = useState<string>();
   const [removing, setRemoving] = useState<DiscordGuildSummary | null>(null);
+  const back = () => {
+    setForm(null);
+    setRemoving(null);
+    requestAnimationFrame(() => {
+      const target =
+        document.getElementById(opener.current ?? '') ??
+        document.getElementById('discord-apps-heading');
+      target?.focus();
+    });
+  };
+  useEffect(() => {
+    if (removing) cancel.current?.focus();
+  }, [removing]);
   const { applications, names } = useMemo(() => {
     const applications = query.data?.pages.flatMap((page) => page.applications) ?? [];
     return {
@@ -107,17 +110,99 @@ function Management({
       dataService.disconnectDiscordGuild(guild.installationId, guild.revision),
     onError: async (error) => {
       if (!axios.isAxiosError(error) || error.response?.status !== 409) return;
-      setRemoving(null);
+      back();
       setConflict(true);
       await refresh();
     },
     onSuccess: async () => {
-      setRemoving(null);
+      back();
       await refresh();
     },
   });
-  if (query.isError)
-    return (
+  const servers = guilds.data?.pages.flatMap((page) => page.guilds) ?? [];
+  const close = (next: boolean) => {
+    if (!next && (saving || disconnect.isLoading)) return;
+    if (!next) {
+      setForm(null);
+      setRemoving(null);
+      setCommands(undefined);
+      setConflict(false);
+      disconnect.reset();
+    }
+    setOpen(next);
+  };
+  let summary = localize('com_ui_loading');
+  if (query.isError || guilds.isError) summary = localize('com_ui_discord_inventory_error');
+  else if (query.isSuccess && guilds.isSuccess) {
+    summary =
+      query.hasNextPage || guilds.hasNextPage
+        ? localize('com_ui_discord_inventory_partial')
+        : localize('com_ui_discord_inventory', {
+            0: localize('com_ui_discord_application_count', { count: applications.length }),
+            1: localize('com_ui_discord_server_count', { count: servers.length }),
+          });
+  }
+  const editing = enabled && form !== null;
+  let title = localize('com_ui_discord_name');
+  let content;
+  if (editing) {
+    title =
+      form === 'new'
+        ? localize('com_ui_discord_add_app')
+        : localize('com_ui_discord_named_credentials', { 0: form.name || form.applicationId });
+    content = (
+      <Application
+        key={form === 'new' ? 'new' : form.revision}
+        app={form === 'new' ? undefined : form}
+        principal={principal}
+        onSaved={async () => {
+          back();
+          await refresh();
+        }}
+        onCancel={back}
+        onConflict={async () => {
+          back();
+          setConflict(true);
+          await refresh();
+        }}
+      />
+    );
+  } else if (removing) {
+    title = localize('com_ui_discord_disconnect');
+    content = (
+      <div className="space-y-4">
+        <p>
+          {localize('com_ui_discord_disconnect_confirm', {
+            0: removing.name,
+            1: applicationLabel(removing.applicationId),
+          })}
+        </p>
+        {disconnect.isError && (
+          <Alert variant="error">{localize('com_ui_discord_disconnect_error')}</Alert>
+        )}
+        <div className="flex justify-end gap-2">
+          <Button
+            ref={cancel}
+            type="button"
+            variant="outline"
+            disabled={disconnect.isLoading}
+            onClick={back}
+          >
+            {localize('com_ui_cancel')}
+          </Button>
+          <Button
+            type="button"
+            variant="destructive"
+            disabled={disconnect.isLoading}
+            onClick={() => disconnect.mutate(removing)}
+          >
+            {localize('com_ui_discord_disconnect')}
+          </Button>
+        </div>
+      </div>
+    );
+  } else if (query.isError) {
+    content = (
       <Alert variant="error">
         {localize('com_ui_discord_management_error')}{' '}
         <Button type="button" variant="link" onClick={() => void query.refetch()}>
@@ -125,162 +210,137 @@ function Management({
         </Button>
       </Alert>
     );
-  if (!query.isSuccess) return <p role="status">{localize('com_ui_loading')}</p>;
-  return (
-    <section className="space-y-4" aria-label={localize('com_ui_discord_applications')}>
-      <div className="flex flex-wrap items-center gap-2">
-        <h3 className="text-text-primary flex-1 font-semibold">
-          {localize('com_ui_discord_applications')}
-        </h3>
-        <InfoHoverCard icon="info" text={localize('com_ui_discord_dedicated')} />
-        {enabled && (
-          <Button
-            id="discord-add-app"
-            type="button"
-            onClick={() => {
-              opener.current = 'discord-add-app';
-              setConflict(false);
-              setForm('new');
-            }}
+  } else if (!query.isSuccess) {
+    content = <p role="status">{localize('com_ui_loading')}</p>;
+  } else {
+    content = (
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center gap-2">
+          <h3
+            id="discord-apps-heading"
+            tabIndex={-1}
+            className="text-text-primary flex-1 font-semibold"
           >
-            {localize('com_ui_discord_add_app')}
-          </Button>
-        )}
-      </div>
-      {enabled && callback && <Callback url={callback} />}
-      {conflict && <Alert variant="error">{localize('com_ui_discord_review_current')}</Alert>}
-      <OGDialog
-        open={enabled && form !== null}
-        onOpenChange={(open) => {
-          if (!open && !saving) closeForm();
-        }}
-      >
-        <OGDialogTemplate
-          className="max-w-lg"
-          showCancelButton={false}
-          title={localize(
-            form && form !== 'new' ? 'com_ui_discord_named_credentials' : 'com_ui_discord_add_app',
-            { 0: form && form !== 'new' ? form.name || form.applicationId : '' },
+            {localize('com_ui_discord_applications')}
+          </h3>
+          <InfoHoverCard icon="info" text={localize('com_ui_discord_dedicated')} />
+          {enabled && (
+            <Button
+              id="discord-add-app"
+              type="button"
+              onClick={() => {
+                opener.current = 'discord-add-app';
+                setConflict(false);
+                setForm('new');
+              }}
+            >
+              {localize('com_ui_discord_add_app')}
+            </Button>
           )}
-          main={
-            form && (
-              <Application
-                key={form === 'new' ? 'new' : form.revision}
-                app={form === 'new' ? undefined : form}
-                principal={principal}
-                onSaved={async () => {
-                  closeForm();
-                  await refresh();
-                }}
-                onCancel={closeForm}
-                onConflict={async () => {
-                  closeForm();
-                  setConflict(true);
-                  await refresh();
-                }}
-              />
-            )
-          }
-        />
-      </OGDialog>
-      {applications.map((app) => {
-        const invalid = app.healthStatus === 'token_invalid';
-        const update = enabled && (
-          <Button
-            id={'discord-edit-' + app.applicationId}
-            disabled={form !== null}
-            type="button"
-            variant="outline"
-            onClick={() => {
-              opener.current = 'discord-edit-' + app.applicationId;
-              setConflict(false);
-              setForm(app);
-            }}
-          >
-            {localize('com_ui_discord_rotate')}
-          </Button>
-        );
-        return (
-          <section
-            aria-label={app.name || app.applicationId}
-            key={app.applicationId}
-            className="flex flex-wrap items-center gap-x-3 gap-y-2 py-2"
-          >
-            <h4 className="text-text-primary min-w-0 font-medium break-words">
-              {app.name || app.applicationId}
-            </h4>
-            {app.name && app.name !== app.applicationId && (
-              <p className="text-text-secondary text-sm">{app.applicationId}</p>
-            )}
-            {invalid && (
-              <div className="w-full">
-                {enabled ? (
-                  <ErrorCard message={localize('com_ui_discord_token_invalid')} actions={update} />
-                ) : (
-                  <Alert variant="error">{localize('com_ui_discord_token_invalid_disabled')}</Alert>
-                )}
-              </div>
-            )}
-            {enabled && (
-              <div className="ms-auto flex flex-wrap items-center gap-2">
-                {!invalid && update}
-                <Button
-                  type="button"
-                  variant="outline"
-                  aria-controls={'discord-commands-' + app.applicationId}
-                  aria-expanded={commands === app.applicationId}
-                  onClick={() =>
-                    setCommands(commands === app.applicationId ? undefined : app.applicationId)
-                  }
-                >
-                  {localize('com_ui_discord_commands')}
-                </Button>
-                <Button asChild size="sm">
-                  <Link
-                    to={
-                      '/channels/discord/install?' +
-                      new URLSearchParams({ applicationId: app.applicationId })
+        </div>
+        {enabled && callback && <Callback url={callback} />}
+        {conflict && <Alert variant="error">{localize('com_ui_discord_review_current')}</Alert>}
+        {applications.map((app) => {
+          const invalid = app.healthStatus === 'token_invalid';
+          const update = enabled && (
+            <Button
+              id={'discord-edit-' + app.applicationId}
+              disabled={form !== null}
+              type="button"
+              variant="outline"
+              onClick={() => {
+                opener.current = 'discord-edit-' + app.applicationId;
+                setConflict(false);
+                setForm(app);
+              }}
+            >
+              {localize('com_ui_discord_rotate')}
+            </Button>
+          );
+          return (
+            <section
+              aria-label={app.name || app.applicationId}
+              key={app.applicationId}
+              className="flex flex-wrap items-center gap-x-3 gap-y-2 py-2"
+            >
+              <h4 className="text-text-primary min-w-0 font-medium break-words">
+                {app.name || app.applicationId}
+              </h4>
+              {app.name && app.name !== app.applicationId && (
+                <p className="text-text-secondary text-sm">{app.applicationId}</p>
+              )}
+              {invalid && (
+                <div className="w-full">
+                  {enabled ? (
+                    <ErrorCard
+                      message={localize('com_ui_discord_token_invalid')}
+                      actions={update}
+                    />
+                  ) : (
+                    <Alert variant="error">
+                      {localize('com_ui_discord_token_invalid_disabled')}
+                    </Alert>
+                  )}
+                </div>
+              )}
+              {enabled && (
+                <div className="ms-auto flex flex-wrap items-center gap-2">
+                  {!invalid && update}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    aria-controls={'discord-commands-' + app.applicationId}
+                    aria-expanded={commands === app.applicationId}
+                    onClick={() =>
+                      setCommands(commands === app.applicationId ? undefined : app.applicationId)
                     }
                   >
-                    {localize('com_ui_discord_install')}
-                  </Link>
-                </Button>
-              </div>
-            )}
-            {enabled && commands === app.applicationId && (
-              <Commands app={app} principal={principal} />
-            )}
-          </section>
-        );
-      })}
-      {query.hasNextPage && (
-        <Button
-          type="button"
-          variant="outline"
-          disabled={query.isFetchingNextPage}
-          onClick={() => void query.fetchNextPage()}
-        >
-          {localize('com_ui_load_more')}
-        </Button>
-      )}
-      {guilds.isError && (
-        <Alert variant="error">
-          {localize('com_ui_discord_guild_error')}{' '}
-          <Button type="button" variant="link" onClick={() => void guilds.refetch()}>
-            {localize('com_ui_retry')}
+                    {localize('com_ui_discord_commands')}
+                  </Button>
+                  <Button asChild size="sm">
+                    <Link
+                      to={
+                        '/channels/discord/install?' +
+                        new URLSearchParams({ applicationId: app.applicationId })
+                      }
+                    >
+                      {localize('com_ui_discord_install')}
+                    </Link>
+                  </Button>
+                </div>
+              )}
+              {enabled && commands === app.applicationId && (
+                <Commands app={app} principal={principal} />
+              )}
+            </section>
+          );
+        })}
+        {query.hasNextPage && (
+          <Button
+            type="button"
+            variant="outline"
+            disabled={query.isFetchingNextPage}
+            onClick={() => void query.fetchNextPage()}
+          >
+            {localize('com_ui_load_more')}
           </Button>
-        </Alert>
-      )}
-      {guilds.isLoading && <p role="status">{localize('com_ui_loading')}</p>}
-      {guilds.data && (
-        <section className="space-y-2">
-          <h4 className="font-medium">{localize('com_ui_discord_guilds')}</h4>
-          {!guilds.hasNextPage && !guilds.data.pages.some((page) => page.guilds.length) && (
-            <p>{localize('com_ui_discord_guilds_empty')}</p>
-          )}
-          {guilds.data.pages
-            .flatMap((page) => page.guilds)
-            .map((guild) => (
+        )}
+        {guilds.isError && (
+          <Alert variant="error">
+            {localize('com_ui_discord_guild_error')}{' '}
+            <Button type="button" variant="link" onClick={() => void guilds.refetch()}>
+              {localize('com_ui_retry')}
+            </Button>
+          </Alert>
+        )}
+        {guilds.isLoading && <p role="status">{localize('com_ui_loading')}</p>}
+        {guilds.data && (
+          <section className="space-y-2">
+            <h4 className="font-medium">{localize('com_ui_discord_guilds')}</h4>
+            {!guilds.hasNextPage && servers.length === 0 && (
+              <p>{localize('com_ui_discord_guilds_empty')}</p>
+            )}
+            {servers.map((guild) => (
               <div
                 role="group"
                 aria-label={guild.name}
@@ -295,10 +355,12 @@ function Management({
                 </span>
                 {guild.state === 'active' ? (
                   <Button
+                    id={'discord-remove-' + guild.installationId}
                     type="button"
                     variant="outline"
                     onClick={() => {
                       setConflict(false);
+                      opener.current = 'discord-remove-' + guild.installationId;
                       disconnect.reset();
                       setRemoving(guild);
                     }}
@@ -326,53 +388,61 @@ function Management({
                 )}
               </div>
             ))}
-          {guilds.hasNextPage && (
-            <Button
-              type="button"
-              variant="outline"
-              disabled={guilds.isFetchingNextPage}
-              onClick={() => void guilds.fetchNextPage()}
-            >
-              {localize('com_ui_load_more')}
-            </Button>
-          )}
-        </section>
-      )}
-      <AlertDialog
-        open={!!removing}
-        onOpenChange={(open) => {
-          if (!open && !disconnect.isLoading) setRemoving(null);
-        }}
+            {guilds.hasNextPage && (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={guilds.isFetchingNextPage}
+                onClick={() => void guilds.fetchNextPage()}
+              >
+                {localize('com_ui_load_more')}
+              </Button>
+            )}
+          </section>
+        )}
+      </div>
+    );
+  }
+  return (
+    <section
+      className="flex items-center gap-3 py-1"
+      aria-label={localize('com_ui_discord_applications')}
+    >
+      <ProviderIcon provider="discord" />
+      <div className="min-w-0 flex-1">
+        <h3 className="text-text-primary text-sm font-medium">{localize('com_ui_discord_name')}</h3>
+        <p className="text-text-secondary mt-0.5 text-xs">{summary}</p>
+      </div>
+      <Button
+        ref={manage}
+        type="button"
+        variant="outline"
+        aria-label={localize('com_ui_discord_manage_apps')}
+        onClick={() => setOpen(true)}
       >
-        <AlertDialogContent className="w-11/12 max-w-md">
-          <AlertDialogHeader>
-            <AlertDialogTitle>{localize('com_ui_discord_disconnect')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {localize('com_ui_discord_disconnect_confirm', {
-                0: removing?.name ?? '',
-                1: removing ? applicationLabel(removing.applicationId) : '',
-              })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          {disconnect.isError && (
-            <Alert variant="error">{localize('com_ui_discord_disconnect_error')}</Alert>
-          )}
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={disconnect.isLoading}>
-              {localize('com_ui_cancel')}
-            </AlertDialogCancel>
-            <AlertDialogAction
-              disabled={disconnect.isLoading || !removing}
-              onClick={(e) => {
-                e.preventDefault();
-                if (removing) disconnect.mutate(removing);
-              }}
-            >
-              {localize('com_ui_discord_disconnect')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        {localize('com_ui_manage')}
+      </Button>
+      <OGDialog open={open} onOpenChange={close} triggerRef={manage}>
+        <OGDialogTemplate
+          className="max-w-xl"
+          title={title}
+          showCloseButton={!saving && !disconnect.isLoading}
+          showCancelButton={false}
+          mainClassName="max-h-[65dvh] overflow-y-auto"
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            manage.current?.focus();
+          }}
+          onEscapeKeyDown={(event) => {
+            if (saving || disconnect.isLoading) event.preventDefault();
+            else if (editing || removing) {
+              event.preventDefault();
+              back();
+            }
+          }}
+          main={content}
+        />
+      </OGDialog>
     </section>
   );
 }

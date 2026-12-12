@@ -83,37 +83,42 @@ test('configures the first Discord app, registers commands, rotates credentials 
   await expect(page).toHaveURL(/\/c\/new$/);
   await expect(settings.getByRole('tab', { name: 'Account', selected: true })).toBeVisible();
   await expect(settings.getByRole('heading', { name: 'Connected accounts' })).toBeInViewport();
-  await expect(settings.getByLabel('OAuth redirect URL', { exact: true })).toHaveValue(
+  await settings.getByRole('button', { name: 'Manage Discord applications' }).click();
+  const directory = page.getByRole('dialog', { name: 'Discord', exact: true });
+  await expect(directory.getByLabel('OAuth redirect URL', { exact: true })).toHaveValue(
     'https://chat.test/api/channels/discord/oauth/callback',
   );
-  await expect(settings.getByText(/Discord Developer Portal under OAuth2/)).toBeVisible();
-  await settings.getByRole('button', { name: 'Add Discord application' }).click();
+  await expect(directory.getByText(/Discord Developer Portal under OAuth2/)).toBeVisible();
+  await directory.getByRole('button', { name: 'Add Discord application' }).click();
   const editor = page.getByRole('dialog', { name: 'Add Discord application', exact: true });
   await editor.getByLabel('Application ID', { exact: true }).fill(id);
   await editor.getByLabel('Name (optional)', { exact: true }).fill('Support');
   await editor.getByLabel('Bot token').fill('fixture-token');
   await editor.getByLabel('Client secret', { exact: true }).fill('fixture-secret');
   await editor.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(settings.getByRole('heading', { name: 'Support' })).toBeVisible();
-  await settings.getByRole('button', { name: 'Slash commands' }).click();
-  await expect(settings.getByRole('status').filter({ hasText: 'Developer Portal' })).toContainText(
+  await expect(directory.getByRole('heading', { name: 'Support' })).toBeVisible();
+  await directory.getByRole('button', { name: 'Slash commands' }).click();
+  await expect(directory.getByRole('status').filter({ hasText: 'Developer Portal' })).toContainText(
     '/ask',
   );
-  await expect(settings.getByRole('button', { name: 'Register commands' })).toHaveCount(0);
+  await expect(directory.getByRole('button', { name: 'Register commands' })).toHaveCount(0);
   conflict = false;
-  await settings.getByRole('button', { name: 'Check again' }).click();
-  await settings.getByRole('button', { name: 'Register commands' }).click();
-  await expect(settings.getByText('Commands are registered.')).toBeVisible();
+  await directory.getByRole('button', { name: 'Check again' }).click();
+  await directory.getByRole('button', { name: 'Register commands' }).click();
+  await expect(directory.getByText('Commands are registered.')).toBeVisible();
   if (process.env.E2E_CHANNEL_VISUAL_PREFIX)
     await page.screenshot({ path: process.env.E2E_CHANNEL_VISUAL_PREFIX + '-settings.png' });
-  await settings.getByRole('button', { name: 'Update credentials' }).click();
+  await directory.getByRole('button', { name: 'Update credentials' }).click();
   const credentials = page.getByRole('dialog', { name: 'Update credentials for Support' });
   await expect(credentials.getByLabel('Bot token')).toBeEmpty();
   await credentials.getByLabel('Bot token').fill('rotated-fixture');
   await credentials.getByRole('button', { name: 'Save', exact: true }).click();
-  await settings.getByRole('button', { name: 'Disconnect server' }).click();
-  await page.getByRole('alertdialog').getByRole('button', { name: 'Disconnect server' }).click();
-  await expect(settings.getByRole('link', { name: 'Reconnect Engineering' })).toHaveAttribute(
+  await directory.getByRole('button', { name: 'Disconnect server' }).click();
+  await page
+    .getByRole('dialog', { name: 'Disconnect server', exact: true })
+    .getByRole('button', { name: 'Disconnect server' })
+    .click();
+  await expect(directory.getByRole('link', { name: 'Reconnect Engineering' })).toHaveAttribute(
     'href',
     '/channels/discord/install?applicationId=' + id + '&installationId=' + installationId,
   );

@@ -258,12 +258,15 @@ export default function ChannelLinkRoute() {
       } catch {
         /* An in-memory ticket remains usable without exporting it to a URL. */
       }
-      const expired = result.ok
-        ? result.value.state === 'expired' || result.value.expiresAtMs <= Date.now()
-        : result.error.code === 'expired';
-      if (expired && pending.ticket.startsWith('discord.')) {
+      const recoverable = result.ok
+        ? ['expired', 'revoked', 'unavailable'].includes(result.value.state) ||
+          result.value.expiresAtMs <= Date.now()
+        : terminal;
+      if (terminal && recoverable && pending.ticket.startsWith('discord.')) {
         setLink((current) =>
-          current.pending?.ticket === pending.ticket ? { expiredDiscord: true } : current,
+          current.pending?.ticket === pending.ticket && !current.expiredDiscord
+            ? { ...current, expiredDiscord: true }
+            : current,
         );
       } else if (next.expiresAtMs !== pending.expiresAtMs)
         setLink((current) =>
@@ -272,8 +275,13 @@ export default function ChannelLinkRoute() {
     },
     [pending],
   );
+  useEffect(() => {
+    if (pending && expiredDiscord && !location.hash && location.search !== '?expired=discord') {
+      navigate({ pathname: location.pathname, search: '?expired=discord' }, { replace: true });
+    }
+  }, [pending, expiredDiscord, location, navigate]);
   if (location.hash) return <Loading />;
-  if (expiredDiscord && location.search !== '?expired=discord') {
+  if (!pending && expiredDiscord && location.search !== '?expired=discord') {
     return <Navigate to={{ pathname: location.pathname, search: '?expired=discord' }} replace />;
   }
   return (
