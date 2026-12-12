@@ -1,9 +1,9 @@
 import { useRef, useState } from 'react';
 import { GitFork } from 'lucide-react';
-import { useLocalize } from '@librechat/client';
 import type { TMessage } from 'librechat-data-provider';
 import type { MenuItemProps } from '~/common';
 import { selectLineage } from './selection';
+import { useLocalize } from '~/hooks';
 import HandoffDialog from './Dialog';
 
 export type HandoffAction = { item: MenuItemProps; dialog: React.ReactNode };
