@@ -1,4 +1,4 @@
-import { useImageLoad } from '@librechat/client';
+import { TooltipAnchor, useImageLoad } from '@librechat/client';
 import type { DiscordApplicationSummary, DiscordGuildSummary } from 'librechat-data-provider';
 import { statusColors } from '~/components/SidePanel/Agents/ChannelStatus';
 import { cn } from '~/utils';
@@ -37,14 +37,23 @@ export function initials(name: string): string {
     .toUpperCase();
 }
 
-/** A Discord server or app image, with its initials in a neutral circle when there is none,
- *  and the Slack connection dot (`ChannelHeaderIcon`) at its bottom end. */
-export default function Icon({ src, name, status }: { src?: string; name: string; status?: Tone }) {
+/** A Discord server or app image, with its initials when there is none, on the rounded square
+ *  of an MCP server card (`MCPServerCard`). The Slack connection dot sits at its bottom end and
+ *  names the state on hover and focus, as the usage ring does (`UsageRing`). */
+export default function Icon({
+  src,
+  name,
+  status,
+}: {
+  src?: string;
+  name: string;
+  status?: { tone: Tone; label: string };
+}) {
   const { showImage, isLoaded, imgRef, onLoad, onError, ...state } = useImageLoad(src);
   const image = (
     <span
       aria-hidden="true"
-      className="bg-surface-tertiary text-text-secondary relative flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-full text-xs font-medium select-none"
+      className="bg-surface-tertiary text-text-secondary relative flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-lg text-xs font-medium select-none"
     >
       {(!showImage || !isLoaded) && initials(name)}
       {showImage && state.src != null && (
@@ -64,13 +73,22 @@ export default function Icon({ src, name, status }: { src?: string; name: string
   );
   if (!status) return image;
   return (
-    <span aria-hidden="true" className="relative shrink-0">
+    <span className="relative shrink-0">
       {image}
-      <span
-        className={cn(
-          'ring-surface-dialog absolute -end-0.5 -bottom-0.5 size-3 rounded-full ring-2',
-          DOT[status],
-        )}
+      <TooltipAnchor
+        description={status.label}
+        render={
+          /* Focusable so keyboard users reach the same words; the label is the status. */
+          <span
+            role="img"
+            tabIndex={0}
+            aria-label={status.label}
+            className={cn(
+              'ring-surface-dialog absolute -end-0.5 -bottom-0.5 size-3 rounded-full ring-2',
+              DOT[status.tone],
+            )}
+          />
+        }
       />
     </span>
   );

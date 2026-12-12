@@ -98,9 +98,15 @@ test('configures the first Discord app, registers commands, rotates credentials 
   await editor.getByLabel('Bot token').fill('fixture-token');
   await editor.getByLabel('Client secret', { exact: true }).fill('fixture-secret');
   await editor.getByRole('button', { name: 'Save', exact: true }).click();
-  // The bot row names what needs attention beside its dot.
+  // The bot row's dot names what needs attention, in its tooltip on focus as on hover.
   const bot = directory.getByRole('listitem', { name: 'Support' });
-  await expect(bot.getByText('Command /ask needs attention')).toBeVisible();
+  const dot = bot.getByRole('img', { name: 'Command /ask needs attention' });
+  // Keyboard focus, not a programmatic one: the tooltip answers focus-visible.
+  await dot.focus();
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Tab');
+  await expect(dot).toBeFocused();
+  await expect(page.getByRole('tooltip')).toHaveText('Command /ask needs attention');
   await directory.getByRole('button', { name: 'Manage Support' }).click();
   const app = page.getByRole('dialog', { name: 'Support', exact: true });
   await expect(app.getByRole('status').filter({ hasText: 'Developer Portal' })).toContainText(
@@ -120,7 +126,7 @@ test('configures the first Discord app, registers commands, rotates credentials 
   await credentials.getByRole('button', { name: 'Save', exact: true }).click();
   // The bot view's X steps back to the list.
   await app.getByRole('button', { name: 'Close' }).click();
-  await expect(bot.getByText('Ready · Slash commands active')).toHaveClass(/sr-only/);
+  await expect(bot.getByRole('img', { name: 'Ready · Slash commands active' })).toBeVisible();
   // On a phone the confirmation keeps its desktop footer: one row, spaced, never stacked bars.
   await page.setViewportSize({ width: 390, height: 844 });
   await directory.getByRole('button', { name: 'Manage Support' }).click();

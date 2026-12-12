@@ -347,12 +347,18 @@ function Management({
           </div>
         )}
         <section aria-labelledby="discord-servers-heading" className="flex flex-col gap-3">
-          <div className="flex items-center gap-1.5">
-            <h3 id="discord-servers-heading" className="text-text-primary text-sm font-medium">
-              {localize('com_ui_discord_servers_heading')}
-            </h3>
-            {enabled && (
-              <InfoHoverCard icon="info" text={localize('com_ui_discord_servers_help')} />
+          {/* The Agent Builder's row head: the label and its info, then Add at the far end. */}
+          <div className="flex items-center gap-3">
+            <div className="flex min-w-0 flex-1 items-center gap-1.5">
+              <h3 id="discord-servers-heading" className="text-text-primary text-sm font-medium">
+                {localize('com_ui_discord_servers_heading')}
+              </h3>
+              {enabled && (
+                <InfoHoverCard icon="info" text={localize('com_ui_discord_servers_help')} />
+              )}
+            </div>
+            {enabled && !invalid && (
+              <Install applicationId={managed.applicationId} disabled={registering} />
             )}
           </div>
           {guilds.isError && (
@@ -388,9 +394,6 @@ function Management({
             >
               {localize('com_ui_load_more')}
             </Button>
-          )}
-          {enabled && !invalid && (
-            <Install applicationId={managed.applicationId} disabled={registering} />
           )}
         </section>
       </div>
@@ -481,25 +484,14 @@ function Management({
           <ul aria-label={localize('com_ui_discord_applications')} className="flex flex-col gap-4">
             {applications.map((app) => {
               const name = app.name || app.applicationId;
-              const [line, tone] = status(app);
+              const [label, tone] = status(app);
               const id = 'discord-manage-' + app.applicationId;
               return (
                 <li aria-label={name} key={app.applicationId} className="flex items-center gap-3">
-                  <Icon name={name} src={appImage(app)} status={tone} />
-                  <div className="min-w-0 flex-1">
-                    <p className="text-text-primary text-sm font-medium [overflow-wrap:anywhere]">
-                      {name}
-                    </p>
-                    {/* Ready is the quiet default the green dot says; any other state is named. */}
-                    <p
-                      className={cn(
-                        'text-text-secondary text-xs [overflow-wrap:anywhere]',
-                        tone === 'success' && 'sr-only',
-                      )}
-                    >
-                      {line}
-                    </p>
-                  </div>
+                  <Icon name={name} src={appImage(app)} status={{ tone, label }} />
+                  <p className="text-text-primary min-w-0 flex-1 text-sm font-medium [overflow-wrap:anywhere]">
+                    {name}
+                  </p>
                   <Button
                     id={id}
                     className="shrink-0"
@@ -670,15 +662,17 @@ function Server({
   const active = guild.state === 'active';
   return (
     <li aria-label={guild.name} className="flex items-center gap-3">
-      <Icon name={guild.name} src={serverImage(guild)} status={active ? 'success' : 'neutral'} />
-      <div className="min-w-0 flex-1">
-        <p className="text-text-primary text-sm font-medium [overflow-wrap:anywhere]">
-          {guild.name}
-        </p>
-        <p className={cn('text-text-secondary text-xs', active && 'sr-only')}>
-          {localize(active ? 'com_ui_discord_server_connected' : 'com_ui_discord_server_off')}
-        </p>
-      </div>
+      <Icon
+        name={guild.name}
+        src={serverImage(guild)}
+        status={{
+          tone: active ? 'success' : 'neutral',
+          label: localize(active ? 'com_ui_discord_server_connected' : 'com_ui_discord_server_off'),
+        }}
+      />
+      <p className="text-text-primary min-w-0 flex-1 text-sm font-medium [overflow-wrap:anywhere]">
+        {guild.name}
+      </p>
       {active ? (
         <Button
           id={'discord-server-' + guild.installationId}
@@ -699,7 +693,8 @@ function Server({
   );
 }
 
-/** Reconnect on a disconnected server, else the calm "Connect a server" under a bot's servers. */
+/** Reconnect on a disconnected server, else "Connect a server" at the end of the Servers row,
+ *  drawn as the Agent Builder's Add (`AddButton` in `Workspace/Page/Section`) but as a link. */
 function Install({
   applicationId,
   guild,
@@ -714,11 +709,11 @@ function Install({
     guild ? 'com_ui_slack_workspaces_reconnect' : 'com_ui_discord_connect_server',
   );
   const name = guild ? localize('com_ui_slack_reconnect_named', { 0: guild.name }) : undefined;
-  const variant = guild ? 'outline' : 'inline-link';
+  const variant = guild ? 'outline' : 'section-add';
   const size = guild ? 'sm' : undefined;
   const body = (
     <>
-      {!guild && <Plus className="size-4" aria-hidden="true" />}
+      {!guild && <Plus className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />}
       {label}
     </>
   );
@@ -729,7 +724,7 @@ function Install({
         disabled
         size={size}
         variant={variant}
-        className="shrink-0 self-start"
+        className="shrink-0"
         aria-label={name}
       >
         {body}
@@ -739,15 +734,12 @@ function Install({
   const params = new URLSearchParams({ applicationId });
   if (guild) params.set('installationId', guild.installationId);
   return (
-    <Button asChild size={size} variant={variant} className="shrink-0 self-start">
+    <Button asChild size={size} variant={variant} className="shrink-0">
       <Link
         to={'/channels/discord/install?' + params}
         aria-label={name}
-        // The prose rule `.dark li a` would otherwise paint these as inline links.
-        className={cn(
-          'no-underline',
-          guild ? 'text-text-primary!' : 'text-text-secondary! hover:text-text-primary!',
-        )}
+        // The prose rule `.dark li a` would otherwise paint the row's Reconnect as an inline link.
+        className={cn('no-underline', guild && 'text-text-primary!')}
       >
         {body}
       </Link>

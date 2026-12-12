@@ -124,8 +124,12 @@ it.each([true, false])(
     await userEvent.click(screen.getByRole('button', { name: 'com_ui_discord_manage_apps' }));
     const region = await screen.findByRole('listitem', { name: app.name });
     const other = screen.getByRole('listitem', { name: 'Other' });
-    expect(within(other).queryByText('com_ui_discord_app_token_rejected')).not.toBeInTheDocument();
-    expect(within(region).getByText('com_ui_discord_app_token_rejected')).toBeVisible();
+    expect(
+      within(other).queryByRole('img', { name: 'com_ui_discord_app_token_rejected' }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(region).getByRole('img', { name: 'com_ui_discord_app_token_rejected' }),
+    ).toHaveAttribute('tabindex', '0');
     await openApp();
     if (enabled) {
       expect(screen.getByText('com_ui_discord_token_invalid')).toBeVisible();
@@ -479,12 +483,14 @@ it('keeps Discord cleanup reachable when disabled and the first applications pag
   expect(await screen.findByRole('button', { name: 'com_ui_load_more' })).toBeInTheDocument();
 });
 
-it("names a bot's missing step beside its dot and connects servers from its view", async () => {
+it("names a bot's missing step on its dot and connects servers from its view", async () => {
   jest.spyOn(dataService, 'getDiscordCommands').mockResolvedValue({ state: 'registered' });
   const lookup = jest.mocked(dataService.getDiscordGuilds).mockResolvedValue({ guilds: [] });
   const client = await page();
   const row = await screen.findByRole('listitem', { name: app.name });
-  expect(await within(row).findByText('com_ui_discord_app_no_servers')).toBeVisible();
+  expect(
+    await within(row).findByRole('img', { name: 'com_ui_discord_app_no_servers' }),
+  ).toBeVisible();
   lookup.mockResolvedValue({
     guilds: [
       {
@@ -498,8 +504,8 @@ it("names a bot's missing step beside its dot and connects servers from its view
     ],
   });
   await client.invalidateQueries({ queryKey: [QueryKeys.discordGuilds] });
-  // Ready is said by the green dot; its words stay for screen readers only.
-  expect(await within(row).findByText('com_ui_discord_app_ready')).toHaveClass('sr-only');
+  // The dot is the row's only status: its name, read on focus and shown in its tooltip.
+  expect(await within(row).findByRole('img', { name: 'com_ui_discord_app_ready' })).toBeVisible();
   await openApp();
   expect(screen.getByRole('link', { name: 'com_ui_discord_connect_server' })).toHaveAttribute(
     'href',
