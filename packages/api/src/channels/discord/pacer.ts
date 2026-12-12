@@ -220,10 +220,10 @@ export function createDiscordPacer(deps: {
       try {
         for (;;) {
           signal.throwIfAborted();
-          const [now, [guard, known, all, common]] = await Promise.all([
-            deps.mongo.now(),
-            rates.readMany([lease, mapping, global, hint]),
-          ]);
+          const [now, [guard, known, all, common]] = await detachOnAbort(
+            Promise.all([deps.mongo.now(), rates.readMany([lease, mapping, global, hint])]),
+            signal,
+          );
           if (guard?.openings && (guard.pausedUntil ?? 0) > now) {
             if (
               target &&
@@ -267,7 +267,7 @@ export function createDiscordPacer(deps: {
           const bucketKey = bucket(alias);
           const suggested =
             common?.bucket && common.bucket !== alias ? bucket(common.bucket) : undefined;
-          const discovering = !known?.bucket && !common?.bucket;
+          const discovering = !known?.bucket;
           const parallel = read && !guard?.openings;
           const allowance = Math.min(
             pacer.readConcurrency ?? 3,
@@ -280,7 +280,7 @@ export function createDiscordPacer(deps: {
               (r) =>
                 // Until Discord identifies the bucket, only the major resource can separate routes safely.
                 ((!r.resource || r.resource === resourceKey) &&
-                  (discovering || (r.route === r.bucket && !r.hint))) ||
+                  (discovering || r.route === r.bucket)) ||
                 r.route === routeKey ||
                 r.bucket === bucketKey ||
                 r.hint === bucketKey ||
@@ -319,7 +319,7 @@ export function createDiscordPacer(deps: {
           const hinted =
             common?.bucket && common.bucket !== alias ? shared(common.bucket) : undefined;
           if (hinted) keys.push(hinted);
-          const floors = await rates.readMany(keys);
+          const floors = await detachOnAbort(rates.readMany(keys), signal);
           const [local, resource] = floors;
           const previous = alias !== scope.alias ? floors[2] : undefined;
           const previousShared = alias !== scope.alias ? floors[3] : undefined;
@@ -362,6 +362,7 @@ export function createDiscordPacer(deps: {
             permit: active?.[0].permit ?? permit,
             leasedUntil: active ? Math.max(...active.map((r) => r.until)) : untilLease,
           };
+          signal.throwIfAborted();
           if (await deps.mongo.write(lease, guard?.version, next, retention, now)) {
             before = guard;
             claimed = next;
