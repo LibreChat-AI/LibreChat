@@ -750,13 +750,15 @@ export function createPromptMethods(
     return group;
   }
 
-  async function getExistingPromptGroupIds(ids: string[]): Promise<string[]> {
+  async function getExistingPromptGroupIds(ids: string[], readPrimary = false): Promise<string[]> {
     const valid = ids.filter(isValidObjectIdString);
     if (valid.length === 0) {
       return [];
     }
     const PromptGroup = mongoose.models.PromptGroup as Model<IPromptGroupDocument>;
-    const found = await PromptGroup.find({ _id: { $in: valid } }, { _id: 1 }).lean();
+    const query = PromptGroup.find({ _id: { $in: valid } }, { _id: 1 });
+    /** A decision to delete or keep a copy must not read a lagging secondary. */
+    const found = await (readPrimary ? query.read('primary') : query).lean();
     return found.map((group) => group._id.toString());
   }
 
