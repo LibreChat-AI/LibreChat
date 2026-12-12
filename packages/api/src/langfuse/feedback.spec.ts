@@ -169,6 +169,31 @@ describe('Langfuse feedback scores', () => {
       }
     });
 
+    it('masks the tag and the text on their own, before the comment joins them', async () => {
+      const { sendFeedbackScore } = await loadFeedback();
+      const anchored = {
+        action: 'audit',
+        starterPatterns: [],
+        customPatterns: [{ id: 'employee', label: 'Employee', regex: '^EMP-\\d{6}' }],
+      };
+
+      await sendFeedbackScore({
+        ...input,
+        appConfig: protect({}, anchored),
+        feedback: { rating: 'thumbsDown', tag: 'EMP-654321', text: 'EMP-123456 was shown' },
+      });
+
+      expect(getFetchMock()).toHaveBeenCalledTimes(2);
+      for (const body of bodies()) {
+        expect(body.comment).toBe('[CUSTOM]: [CUSTOM] was shown');
+        expect(body.metadata).toEqual({
+          rating: 'thumbsDown',
+          tag: '[CUSTOM]',
+          messageId: 'message-id',
+        });
+      }
+    });
+
     it('leaves an unprotected deployment sending the comment and sender as written', async () => {
       const { sendFeedbackScore } = await loadFeedback();
 

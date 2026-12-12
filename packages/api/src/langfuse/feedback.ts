@@ -158,23 +158,18 @@ function buildScorePayload({
 
 /**
  * A protected chat's score carries what its trace does: the rating and ids as
- * they are, the comment and tag after the mask has read them, and no sender.
- * Text the mask cannot read is replaced.
+ * they are, the tag and text after the mask has read them, and no sender. Each
+ * is read on its own, as the feedback filter reads them, before the comment
+ * joins them: a pattern anchored to the start of the text would not match
+ * behind a tag. Text the mask cannot read is replaced.
  */
-async function maskScore(
-  payload: LangfuseScorePayload,
+async function maskFeedback(
+  feedback: LangfuseFeedback,
   mask: TraceMask,
-): Promise<LangfuseScorePayload> {
-  const read = (text: string): Promise<string> => mask.text(text).catch(() => mask.redaction);
-  const { sender: _sender, tag, ...metadata } = payload.metadata;
-  return {
-    ...payload,
-    ...(payload.comment == null ? {} : { comment: await read(payload.comment) }),
-    metadata: {
-      ...metadata,
-      ...(typeof tag === 'string' ? { tag: await read(tag) } : {}),
-    },
-  };
+): Promise<LangfuseFeedback> {
+  const read = async (text: string | undefined): Promise<string | undefined> =>
+    text ? mask.text(text).catch(() => mask.redaction) : text;
+  return { ...feedback, tag: await read(feedback.tag), text: await read(feedback.text) };
 }
 
 export async function sendFeedbackScore({
@@ -213,20 +208,22 @@ export async function sendFeedbackScore({
   }
 
   const scoreId = requestedScoreId ?? `feedback-${traceId}`;
-  const score = feedback?.rating
-    ? buildScorePayload({
-        scoreId,
-        scoreTimestamp,
-        traceId,
-        feedback,
-        metadata,
-        observationId,
-        metricsOnly: isLangfuseMetricsOnlyPrivacy(appConfig),
-      })
-    : undefined;
-  const payload = score != null && mask != null ? await maskScore(score, mask) : score;
+  const rated = feedback?.rating ? feedback : undefined;
+  const exported = rated != null && mask != null ? await maskFeedback(rated, mask) : rated;
   assertActive?.();
   signal?.throwIfAborted();
+  const payload =
+    exported == null
+      ? undefined
+      : buildScorePayload({
+          scoreId,
+          scoreTimestamp,
+          traceId,
+          feedback: exported,
+          metadata: mask == null ? metadata : { ...metadata, sender: undefined },
+          observationId,
+          metricsOnly: isLangfuseMetricsOnlyPrivacy(appConfig),
+        });
 
   const operation = payload ? 'create' : 'delete';
   const method = payload ? 'POST' : 'DELETE';

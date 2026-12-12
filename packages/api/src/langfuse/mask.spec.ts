@@ -243,6 +243,40 @@ describe('getTraceMask', () => {
     expect(locate).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps a bounded number of matches, so match-heavy values are scanned again', async () => {
+    const locate = jest.fn((text: string) =>
+      Array.from({ length: text.length }, (_unused, start) => ({
+        start,
+        end: start + 1,
+        category: 'custom' as const,
+      })),
+    );
+    const create = jest
+      .spyOn(pattern, 'createPatternContentInspector')
+      .mockReturnValue({ ...inspector(), locate });
+    const mask = required(
+      config({
+        langfuse: { protectedTraces: { maxCharacters: 4_001 } },
+        filters: { messages: { pii: { action: 'audit' } } },
+      }),
+    );
+    create.mockRestore();
+    const value = (index: number) => String(index).padStart(4_000, 'm');
+
+    await mask.text(value(0));
+    await mask.text(value(0));
+    expect(locate).toHaveBeenCalledTimes(1);
+
+    // 4,000 matches a value: the 33rd puts the first one past the 131,072 kept.
+    for (let index = 1; index <= 32; index++) {
+      await mask.text(value(index));
+    }
+    await mask.text(value(32));
+    expect(locate).toHaveBeenCalledTimes(33);
+    await expect(mask.text(value(0))).resolves.toBe('[CUSTOM]'.repeat(4_000));
+    expect(locate).toHaveBeenCalledTimes(34);
+  });
+
   it('rejects when a detector fails, so the caller replaces the value', async () => {
     const create = jest.spyOn(pattern, 'createPatternContentInspector').mockReturnValue({
       ...inspector(),

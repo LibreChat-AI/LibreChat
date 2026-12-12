@@ -65,16 +65,20 @@ const MAX_MATCHES = 4_096;
 const CACHE_MIN_CHARACTERS = 256;
 /**
  * Scan results kept for the whole process, least recently used out first. An
- * entry is a policy number, a digest and match offsets, never text: about
- * 200 bytes, so 3 MB at most however many policies share it.
+ * entry is a policy number, a digest and match offsets, never text. Both the
+ * entries and the matches they hold are capped, since one value can match
+ * thousands of times: about 200 bytes an entry and 60 a match, so some 11 MB
+ * at most however many policies share it.
  */
 const CACHE_ENTRIES = 16_384;
+const CACHE_MATCHES = 131_072;
 /** Text scanned on the main thread before other work gets a turn. */
 const SLICE_CHARACTERS = 16_384;
 /** Compiled pattern sets kept. A deployment has one unless tenants set their own message filter. */
 const POLICIES = 32;
 
 const results = new Map<string, readonly TraceFinding[]>();
+let matches = 0;
 let policies = 0;
 
 function recall(key: string): readonly TraceFinding[] | undefined {
@@ -86,14 +90,21 @@ function recall(key: string): readonly TraceFinding[] | undefined {
   return findings;
 }
 
+function forget(key: string): void {
+  matches -= results.get(key)?.length ?? 0;
+  results.delete(key);
+}
+
 function remember(key: string, findings: readonly TraceFinding[]): void {
-  if (results.size >= CACHE_ENTRIES) {
-    const oldest = results.keys().next().value;
-    if (oldest != null) {
-      results.delete(oldest);
-    }
-  }
+  forget(key);
   results.set(key, findings);
+  matches += findings.length;
+  for (const oldest of results.keys()) {
+    if (results.size <= CACHE_ENTRIES && matches <= CACHE_MATCHES) {
+      return;
+    }
+    forget(oldest);
+  }
 }
 
 let scanned = 0;
