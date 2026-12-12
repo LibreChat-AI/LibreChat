@@ -24,6 +24,7 @@ export interface DiscordPaceState {
   failures?: number;
   healthPending?: boolean;
   healthObservedAt?: number;
+  healthPausedUntil?: number;
   healthKnown?: boolean;
   healthTarget?: string;
   observedAt?: number;

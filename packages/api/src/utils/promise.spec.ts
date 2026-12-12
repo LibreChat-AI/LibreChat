@@ -185,6 +185,26 @@ describe('createConcurrencyLimiter', () => {
     expect(await pc).toBe('c');
   });
 
+  it('removes canceled tasks while a slot is held and admits new capacity immediately', async () => {
+    const limit = createConcurrencyLimiter(1);
+    const hold = deferred<void>();
+    const first = limit(() => hold.promise);
+    const controller = new AbortController();
+    const task = jest.fn(async () => 'canceled');
+    const canceled = limit(task, controller.signal).catch(() => 'aborted');
+    controller.abort();
+    const live = limit(async () => 'started');
+    limit.setConcurrency(2);
+    try {
+      expect(await canceled).toBe('aborted');
+      expect(await live).toBe('started');
+      expect(task).not.toHaveBeenCalled();
+    } finally {
+      hold.resolve();
+      await first;
+    }
+  });
+
   it('dequeues in FIFO order', async () => {
     const limit = createConcurrencyLimiter(1);
     const order: string[] = [];
