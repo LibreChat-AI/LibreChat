@@ -612,11 +612,15 @@ describe('createAttachedWorkspaceBashTool', () => {
           const request = JSON.parse(String(init?.body)) as WorkspaceExecuteCommandRequest;
           requests.push(request.workspaceId);
           const cwd = request.workspaceId === 'librechat' ? librechat : agents;
-          const stdout = execFileSync('bash', ['-e', '-c', request.command], {
-            cwd,
-            encoding: 'utf8',
-            stdio: ['ignore', 'pipe', 'pipe'],
-          });
+          const stdout = execFileSync(
+            process.env.LIBRECHAT_TEST_BASH ?? 'bash',
+            ['-e', '-c', request.command],
+            {
+              cwd,
+              encoding: 'utf8',
+              stdio: ['ignore', 'pipe', 'pipe'],
+            },
+          );
           return commandResponse({ workspaceId: request.workspaceId, stdout });
         },
       });
