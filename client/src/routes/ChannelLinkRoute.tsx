@@ -195,7 +195,12 @@ export default function ChannelLinkRoute() {
       /* Sign-in remains possible; blocked storage requires requesting another ticket. */
     }
     // Update both native history and router location before any auth redirect can read it.
-    navigate({ pathname: location.pathname, search: location.search, hash: '' }, { replace: true });
+    const query = new URLSearchParams(location.search);
+    query.delete('expired');
+    navigate(
+      { pathname: location.pathname, search: query.toString(), hash: '' },
+      { replace: true },
+    );
   }, [location.hash, location.pathname, location.search, navigate]);
   useEffect(() => {
     if (!pending) return;
@@ -261,6 +266,9 @@ export default function ChannelLinkRoute() {
     [pending],
   );
   if (location.hash) return <Loading />;
+  if (expiredDiscord && location.search !== '?expired=discord') {
+    return <Navigate to={{ pathname: location.pathname, search: '?expired=discord' }} replace />;
+  }
   return (
     <AuthContextProvider>
       <AuthenticatedLink
