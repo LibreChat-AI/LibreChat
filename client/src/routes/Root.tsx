@@ -61,6 +61,7 @@ import EditorHost from '~/components/Workspace/Editor/Host';
 import useSidebarState from '~/hooks/Nav/useSidebarState';
 import { TermsAndConditionsModal } from '~/components/ui';
 import useDrawerSwipe from '~/hooks/Nav/useDrawerSwipe';
+import fitViewport from '~/hooks/Nav/fitViewport';
 import ChatSettingsProvider from './ChatSettings';
 import { useHealthCheck } from '~/data-provider';
 import Settings from '~/components/Nav/Settings';
@@ -116,6 +117,7 @@ function RootLayout() {
   const sidebarLabelsPreference = useAtomValue(sidebarLabelsAtom);
   const sidebarPresentation = useAtomValue(sidebarPresentationAtom);
   const paneRef = useRef<HTMLDivElement>(null);
+  const shellRef = useRef<HTMLDivElement>(null);
   /** Keyed off the committed state rather than the scrim's own click, because
    *  the header button, Escape, conversation selection and the bottom bar all
    *  close the drawer too. */
@@ -140,6 +142,12 @@ function RootLayout() {
   const { isAuthenticated, logout, user } = useAuthContext();
   /** Releases feature-catalog queries after first paint on browser idle. */
   useCatalogWarmup(isAuthenticated);
+
+  useEffect(() => {
+    if (isAuthenticated && shellRef.current) {
+      return fitViewport(shellRef.current);
+    }
+  }, [isAuthenticated]);
 
   useDrawerSwipe({
     paneRef,
@@ -222,7 +230,10 @@ function RootLayout() {
         <FileMapContext.Provider value={fileMap}>
           <AgentsMapContext.Provider value={agentsMap}>
             <PromptGroupsProvider>
-              <div className="flex h-dvh flex-col">
+              <div
+                ref={shellRef}
+                className="relative top-(--shell-visible-top) flex h-[min(100dvh,var(--shell-visible-height,100dvh))] flex-col"
+              >
                 <Banner />
                 <div
                   className="relative z-0 flex min-h-0 w-full flex-1 overflow-hidden"
