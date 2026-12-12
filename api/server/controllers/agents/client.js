@@ -4642,16 +4642,40 @@ class AgentClient extends BaseClient {
         this.getEncoding(),
       );
 
+      /**
+       * Skills primed fresh this turn — manual ($ popover) and always-apply
+       * (frontmatter). Resolved before `primeInvokedSkills` so their bundled
+       * files are uploaded to the code sandbox and seeded into `initialSessions`
+       * on the turn they are primed; also passed to `formatAgentMessages` so
+       * historical `skill` tool_call reconstruction does not duplicate bodies
+       * spliced in by `injectSkillPrimes`.
+       */
+      /** A compaction summarizes what was already said. No user turn was
+       *  submitted, so it primes no skills into the transcript it is about
+       *  to summarize and runs no memory pass over it. */
+      const isCompactionTurn = this.isCompactionTurn();
+      const manualSkillPrimes = isCompactionTurn
+        ? undefined
+        : this.options.agent?.manualSkillPrimes;
+      const alwaysApplySkillPrimes = isCompactionTurn
+        ? undefined
+        : this.options.agent?.alwaysApplySkillPrimes;
+      const freshSkillPrimeNames = collectFreshSkillPrimeNames({
+        manualSkillPrimes,
+        alwaysApplySkillPrimes,
+      });
+
       /** Pre-resolve invoked skill bodies + re-prime files before formatting messages */
       if (this.eventActorContinuation === 'cold') {
         this.eventActorSkillPrimeResult = undefined;
         this.eventActorDiscoveredToolNames = undefined;
       }
       let skillPrimeResult = this.eventActorSkillPrimeResult;
-      if (skillPrimeResult == null) {
-        skillPrimeResult = this.options.primeInvokedSkills
-          ? await this.options.primeInvokedSkills(payload)
-          : undefined;
+      if (skillPrimeResult == null && this.options.primeInvokedSkills) {
+        skillPrimeResult =
+          freshSkillPrimeNames.size > 0
+            ? await this.options.primeInvokedSkills(payload, Array.from(freshSkillPrimeNames))
+            : await this.options.primeInvokedSkills(payload);
       }
       this.eventActorSkillPrimeResult = skillPrimeResult;
       /** Stored with a HITL pause so the resume primes the same skills without a read. */
@@ -4674,29 +4698,6 @@ class AgentClient extends BaseClient {
         this.options.agent,
         ...(this.agentConfigs ? Array.from(this.agentConfigs.values()) : []),
       ]);
-      /**
-       * Skills primed fresh this turn — manual ($ popover) and always-apply
-       * (frontmatter). `injectSkillPrimes` (below) splices their SKILL.md
-       * bodies in, so `formatAgentMessages` must NOT also reconstruct the
-       * same names from a historical `skill` tool_call — otherwise the body
-       * lands twice and a prompt-cache marker can pin to the duplicated
-       * synthetic prefix. Names NOT primed this turn still reconstruct from
-       * history, preserving sticky manual re-priming across turns.
-       */
-      /** A compaction summarizes what was already said. No user turn was
-       *  submitted, so it primes no skills into the transcript it is about
-       *  to summarize and runs no memory pass over it. */
-      const isCompactionTurn = this.isCompactionTurn();
-      const manualSkillPrimes = isCompactionTurn
-        ? undefined
-        : this.options.agent?.manualSkillPrimes;
-      const alwaysApplySkillPrimes = isCompactionTurn
-        ? undefined
-        : this.options.agent?.alwaysApplySkillPrimes;
-      const freshSkillPrimeNames = collectFreshSkillPrimeNames({
-        manualSkillPrimes,
-        alwaysApplySkillPrimes,
-      });
       const useLegacyContent = this.options.agent?.useLegacyContent === true;
       const reachableAgents = collectReachableAgents([
         this.options.agent,

@@ -13203,3 +13203,126 @@ describe('seedContextMeta', () => {
     expect(client.contextMeta).toBeUndefined();
   });
 });
+
+describe('AgentClient - primed skill bundled file upload', () => {
+  const createPrimingClient = ({
+    streamId,
+    primeInvokedSkills,
+    manualSkillPrimes,
+    alwaysApplySkillPrimes,
+    isCompactionTurn = false,
+  }) => {
+    const client = new AgentClient({
+      req: {
+        user: { id: 'user-123' },
+        body: { endpoint: EModelEndpoint.agents, agent_id: 'agent-123' },
+        config: { endpoints: { [EModelEndpoint.agents]: {} } },
+        _resumableStreamId: streamId,
+      },
+      res: {},
+      agent: {
+        id: 'agent-123',
+        endpoint: EModelEndpoint.openAI,
+        provider: EModelEndpoint.openAI,
+        model_parameters: { model: 'gpt-4' },
+        manualSkillPrimes,
+        alwaysApplySkillPrimes,
+      },
+      contentParts: [],
+      collectedUsage: [],
+      artifactPromises: [],
+      primeInvokedSkills,
+    });
+    client.conversationId = streamId;
+    client.responseMessageId = `response-${streamId}`;
+    client.parentMessageId = `parent-${streamId}`;
+    client.recordCollectedUsage = jest.fn().mockResolvedValue();
+    client.isCompactionTurn = jest.fn(() => isCompactionTurn);
+    return client;
+  };
+
+  it('passes manual and always-apply primed skill names to primeInvokedSkills and seeds initialSessions', async () => {
+    const initialSessions = new Map([
+      [
+        'execute_code',
+        {
+          session_id: 'skill-session-1',
+          files: [{ id: 'f1', name: 'skills/manual-skill/scripts/run.sh' }],
+        },
+      ],
+    ]);
+    const primeInvokedSkills = jest.fn().mockResolvedValue({
+      skills: new Map([
+        ['manual-skill', 'Manual instructions'],
+        ['always-skill', 'Always instructions'],
+      ]),
+      initialSessions,
+    });
+    const client = createPrimingClient({
+      streamId: 'convo-primed-skill-files',
+      primeInvokedSkills,
+      manualSkillPrimes: [{ name: 'manual-skill', body: 'Manual instructions' }],
+      alwaysApplySkillPrimes: [{ name: 'always-skill', body: 'Always instructions' }],
+    });
+    let capturedRunOptions;
+    mockCreateRun.mockImplementationOnce(async (opts) => {
+      capturedRunOptions = opts;
+      return {
+        Graph: null,
+        processStream: jest.fn().mockResolvedValue(),
+        getCalibrationRatio: jest.fn(() => 0),
+        getInterrupt: jest.fn(() => undefined),
+      };
+    });
+
+    const payload = [{ role: 'user', content: 'Run the bundled script' }];
+    await client.chatCompletion({ payload });
+
+    expect(primeInvokedSkills).toHaveBeenCalledTimes(1);
+    expect(primeInvokedSkills).toHaveBeenCalledWith(payload, ['manual-skill', 'always-skill']);
+    expect(capturedRunOptions.initialSessions).toEqual(initialSessions);
+  });
+
+  it('calls primeInvokedSkills with payload only when no fresh manual or always-apply skills are primed', async () => {
+    const primeInvokedSkills = jest.fn().mockResolvedValue({ initialSessions: new Map() });
+    const client = createPrimingClient({
+      streamId: 'convo-no-primed-skills',
+      primeInvokedSkills,
+    });
+    mockCreateRun.mockResolvedValueOnce({
+      Graph: null,
+      processStream: jest.fn().mockResolvedValue(),
+      getCalibrationRatio: jest.fn(() => 0),
+      getInterrupt: jest.fn(() => undefined),
+    });
+
+    const payload = [{ role: 'user', content: 'Hello' }];
+    await client.chatCompletion({ payload });
+
+    expect(primeInvokedSkills).toHaveBeenCalledTimes(1);
+    expect(primeInvokedSkills).toHaveBeenCalledWith(payload);
+  });
+
+  it('does not prime fresh manual or always-apply skill names on a compaction turn', async () => {
+    const primeInvokedSkills = jest.fn().mockResolvedValue({ initialSessions: new Map() });
+    const client = createPrimingClient({
+      streamId: 'convo-compaction-no-primed-skills',
+      primeInvokedSkills,
+      manualSkillPrimes: [{ name: 'manual-skill', body: 'Manual instructions' }],
+      alwaysApplySkillPrimes: [{ name: 'always-skill', body: 'Always instructions' }],
+      isCompactionTurn: true,
+    });
+    mockCreateRun.mockResolvedValueOnce({
+      Graph: null,
+      processStream: jest.fn().mockResolvedValue(),
+      getCalibrationRatio: jest.fn(() => 0),
+      getInterrupt: jest.fn(() => undefined),
+    });
+
+    const payload = [{ role: 'user', content: 'Summarize' }];
+    await client.chatCompletion({ payload });
+
+    expect(primeInvokedSkills).toHaveBeenCalledTimes(1);
+    expect(primeInvokedSkills).toHaveBeenCalledWith(payload);
+  });
+});
