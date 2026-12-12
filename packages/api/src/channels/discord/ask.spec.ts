@@ -66,6 +66,16 @@ describe('Discord answer projection', () => {
       });
     },
   );
+  it('delivers a continuation when only the URL fits in the message', () => {
+    const url = new URL(continuation.href.padEnd(1966, 'a'));
+    expect(discordAskAnswer('', url, true)).toEqual({ content: '<' + url.href + '>' });
+
+    const full = new URL(continuation.href.padEnd(1998, 'a'));
+    expect(discordAskAnswer('details', full, true)).toEqual({
+      content: '<' + full.href + '>',
+      attachment: 'details',
+    });
+  });
   it('escapes mentions and keeps a short answer in the original response', () => {
     expect(discordAskAnswer('Hello @everyone', continuation, false)).toEqual({
       content: 'Hello @\u200beveryone',

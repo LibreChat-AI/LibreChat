@@ -20,6 +20,8 @@ import { AuthContextProvider } from '~/hooks/AuthContext';
 import { useGetStartupConfig } from '~/data-provider';
 import { useAuthContext, useLocalize } from '~/hooks';
 
+const openAuthorization = { onSuccess: (target: string) => window.location.assign(target) };
+
 function Install() {
   const localize = useLocalize();
   const location = useLocation();
@@ -41,7 +43,6 @@ function Install() {
       if (!target) throw new Error('Invalid Discord authorization URL');
       return target;
     },
-    onSuccess: (target) => window.location.assign(target),
   });
   const { mutate } = install;
   useEffect(() => {
@@ -53,7 +54,7 @@ function Install() {
       return;
     }
     returning.current = { id: user.id, tenantId: user.tenantId };
-    mutate({ ...destination.input, returning: returning.current });
+    mutate({ ...destination.input, returning: returning.current }, openAuthorization);
   }, [resumed, isAuthReady, isAuthenticated, user, location, destination, navigate, mutate]);
   if (
     resumed &&
@@ -95,7 +96,7 @@ function Install() {
           if (deadline.current !== undefined && deadline.current <= Date.now()) {
             navigate('/c/new', { replace: true });
           } else if (!reauthenticate) {
-            mutate({ ...destination.input, returning: returning.current });
+            mutate({ ...destination.input, returning: returning.current }, openAuthorization);
           } else if (
             user &&
             rememberInstall(

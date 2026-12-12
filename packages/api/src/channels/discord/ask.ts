@@ -114,26 +114,26 @@ export function discordAskAnswer(
   cutoff: boolean | 'input' | 'artifact',
   attachmentLimit: number = 1024 * 1024,
 ): { content: string; attachment?: string } {
-  if (cutoff === 'input') {
-    const content = 'Respond in LibreChat: <' + continuation.href + '>';
-    if (content.length > 2000)
+  const link = '<' + continuation.href + '>';
+  const footerFor = (prefix: string) => {
+    if (link.length > 2000)
       throw new RangeError('Discord continuation URL exceeds the message limit');
-    return { content };
-  }
+    return prefix.length + link.length <= 2000 ? prefix + link : link;
+  };
+  if (cutoff === 'input') return { content: footerFor('Respond in LibreChat: ') };
   const escaped = answer.replace(/@/g, '@\u200b');
   const tooLarge = escaped.length > 2000 && Buffer.byteLength(escaped) > attachmentLimit;
   let note = '';
   if (cutoff === 'artifact') note = 'View file or image in LibreChat: ';
   else if (cutoff) note = 'Open the conversation in LibreChat: ';
   else if (tooLarge) note = 'Read full answer in LibreChat: ';
-  const footer = note ? (escaped ? '\n\n' : '') + note + '<' + continuation.href + '>' : '';
+  const footer = note ? footerFor((escaped ? '\n\n' : '') + note) : '';
   const budget = 2000 - footer.length;
-  if (budget <= 1) throw new RangeError('Discord continuation URL exceeds the message limit');
   if (escaped.length <= budget) return { content: escaped + footer };
   let end = budget - 1;
   if (/[\uD800-\uDBFF]/.test(escaped[end - 1])) end--;
   return {
-    content: escaped.slice(0, end) + '…' + footer,
+    content: (budget > 0 ? escaped.slice(0, end) + '…' : '') + footer,
     ...(Buffer.byteLength(escaped) <= attachmentLimit && { attachment: escaped }),
   };
 }
