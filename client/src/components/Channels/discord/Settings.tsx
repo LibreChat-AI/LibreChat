@@ -262,8 +262,9 @@ function Management({
         applications.every(
           (app) => app.healthStatus === 'token_invalid' || registration(app)?.isLoading === false,
         )));
-  /** Onboarding only: once a server is connected, faults show on their app instead. */
-  const setup = enabled && settled && !steps.server;
+  /** Onboarding only: once a server is connected, faults show on their app instead. Without an
+   *  app it stays, even beside servers left from a removed app, since it holds the only Add. */
+  const setup = enabled && settled && (!steps.app || !steps.server);
 
   const editing = enabled && form !== null && !staleForm;
   const removing = view.kind === 'server' ? view.guild : null;
