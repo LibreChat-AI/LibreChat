@@ -2,12 +2,38 @@ import type { MCPOptions } from 'librechat-data-provider';
 
 type ApiKeyConfig = Partial<NonNullable<MCPOptions['apiKey']>> | null | undefined;
 
+const userApiKeyName = 'MCP_API_KEY(?:_[a-f0-9]{64})?';
+const userApiKeyVariable = new RegExp(`^${userApiKeyName}$`);
+const userApiKeyReference = new RegExp(`\\{\\{(${userApiKeyName})\\}\\}`);
+
 /** Recognizes only server-generated API key fields, not similarly named explicit variables. */
 export function isGeneratedUserApiKeyVariable(name: string): boolean {
-  return /^MCP_API_KEY(?:_[a-f0-9]{64})?$/.test(name);
+  return userApiKeyVariable.test(name);
 }
 
-function getApiKeyHeaderName(apiKey: ApiKeyConfig): string {
+export function getUserApiKeyReference(value: string): string | undefined {
+  return userApiKeyReference.exec(value)?.[1];
+}
+
+/** Removes a whole header when any generated reference is outside the allowed binding. */
+export function filterUserApiKeyHeaders(
+  headers: Record<string, string>,
+  allowed?: { name: string; value: string },
+): Record<string, string> {
+  let filtered: Record<string, string> | undefined;
+  for (const [name, value] of Object.entries(headers)) {
+    if (
+      userApiKeyReference.test(value) &&
+      !(name.toLowerCase() === allowed?.name && value === allowed.value)
+    ) {
+      filtered ??= { ...headers };
+      delete filtered[name];
+    }
+  }
+  return filtered ?? headers;
+}
+
+export function getApiKeyHeaderName(apiKey: ApiKeyConfig): string {
   return apiKey?.authorization_type === 'custom'
     ? apiKey.custom_header || 'X-Api-Key'
     : 'Authorization';
