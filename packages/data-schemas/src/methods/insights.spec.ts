@@ -672,7 +672,11 @@ describe('Insights methods', () => {
         text: 'Great answer',
       }),
       reply('blank', 'chat', 2, { rating: 'thumbsDown', tag: 'inaccurate', text: '  ' }),
-      reply('untagged', 'chat', 3, { rating: 'thumbsUp', text: 'No category' }),
+      reply('untagged', 'chat', 3, {
+        rating: 'thumbsUp',
+        tag: { label: 'Custom', icon: 'private' },
+        text: 'No category',
+      }),
       reply('temporary', 'temporary', 1, { rating: 'thumbsUp', text: 'Temporary chat' }),
       reply('elsewhere', 'elsewhere', 1, { rating: 'thumbsUp', text: 'Another agent' }),
       {
@@ -874,6 +878,34 @@ describe('Insights methods', () => {
       expect(outcomes.sort(([a], [b]) => String(a).localeCompare(String(b)))).toEqual(expected);
     },
   );
+
+  it('counts the replies without a model in one row', async () => {
+    const createdAt = new Date(Date.now() - 60_000);
+    const user = new mongoose.Types.ObjectId().toString();
+    await fixtures.conversations.insertOne({
+      conversationId: 'unnamed',
+      user,
+      initial_agent_id: 'agent-a',
+      createdAt,
+    });
+    await fixtures.messages.insertMany(
+      [{ model: '' }, { model: null }, {}].map((fields, index) => ({
+        conversationId: 'unnamed',
+        messageId: `reply-${index}`,
+        user,
+        createdAt,
+        isCreatedByUser: false,
+        ...fields,
+      })),
+    );
+
+    const { models } = await createScopedInsightsMethods().getInsights({ details: false });
+
+    expect(models.map(({ model, messages }) => [model, messages])).toEqual([
+      ['', 2],
+      ['Agent A', 1],
+    ]);
+  });
 
   it('tells apart agents that share a name in the model rows', async () => {
     const createdAt = new Date(Date.now() - 60_000);

@@ -94,7 +94,7 @@ type CommentRow = {
   agentId: string;
   date: Date;
   rating: TFeedbackRating;
-  tag?: TFeedbackTagKey;
+  tag?: unknown;
   text: string;
 };
 type VersionSettings = {
@@ -159,6 +159,9 @@ const isReply = {
     { $ne: ['$playgroundOrigin', true] },
   ],
 };
+const tagKeys = new Set<unknown>(FEEDBACK_TAGS.map(({ key }) => key));
+const feedbackTag = (tag: unknown) => (tagKeys.has(tag) ? (tag as TFeedbackTagKey) : null);
+
 const replyMatch = {
   isCreatedByUser: false,
   'metadata.responseInputRole': null,
@@ -946,7 +949,7 @@ export function createInsightsMethods(
         { $addFields: { insightsOutcome: responseOutcome, insightsRating: responseRating } },
         {
           $group: {
-            _id: '$model',
+            _id: { $ifNull: ['$model', ''] },
             messages: { $sum: 1 },
             totalTokens: { $sum: tokenCount },
             ...outcomeCounts,
@@ -1304,7 +1307,7 @@ export function createInsightsMethods(
           agentName: row.agentId ? (agentNames.get(row.agentId) ?? row.agentId) : '',
           date: row.date.toISOString(),
           rating: row.rating,
-          tag: row.tag ?? null,
+          tag: feedbackTag(row.tag),
           text: row.text,
         })),
         ...(agentVersions != null && { agentVersions }),
