@@ -290,6 +290,10 @@ const AuthContextProvider = ({
         window.location.replace(data.redirect);
         return;
       }
+      /** Logout removes every query, so the page still mounted refetches before the debounced
+       * sign-out applies. A bearer left in place sends those requests as the ended session, and
+       * their 401s would start a refresh that fails and reloads into login. */
+      setTokenHeader(undefined);
       endSession();
       setUserContext({
         token: undefined,
