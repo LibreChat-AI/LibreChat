@@ -122,6 +122,37 @@ describe('app host registration', () => {
     expect(first.onSuccess).not.toHaveBeenCalled();
   });
 
+  it('shows the feedback the server kept when the newest write fails', async () => {
+    const { appMessagesHost } = jest.requireActual<
+      typeof import('~/Providers/MessagesHostContext')
+    >('~/Providers/MessagesHostContext');
+    const rating = { feedback: { rating: 'thumbsUp' as const, tag: 'other_feedback' as const } };
+    const comment = { feedback: { ...rating.feedback, text: 'Clear answer' } };
+    const data = { messageId: 'message', conversationId: 'conversation', ...rating };
+    const failure = new Error('unavailable');
+    mockSendFeedback.mockImplementation(async (payload: unknown, events: MessageFeedbackEvents) => {
+      if (payload === comment) {
+        events.onError(failure);
+        throw failure;
+      }
+      events.onSuccess(data);
+      return data;
+    });
+    const { result } = renderHook(() =>
+      appMessagesHost.useMessageFeedback('conversation', 'message'),
+    );
+    const first = { onSuccess: jest.fn(), onError: jest.fn() };
+    const second = { onSuccess: jest.fn(), onError: jest.fn() };
+
+    result.current(rating, first);
+    result.current(comment, second);
+
+    await waitFor(() => expect(second.onError).toHaveBeenCalledWith(failure));
+    expect(second.onSuccess).toHaveBeenCalledWith(data);
+    expect(first.onSuccess).not.toHaveBeenCalled();
+    expect(first.onError).not.toHaveBeenCalled();
+  });
+
   it('renders subagent authors through the app hosts the entry registers', () => {
     /** The icon is the chat package's, which reads the app's endpoints config through the host. */
     const { container } = render(

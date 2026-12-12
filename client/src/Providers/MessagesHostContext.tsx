@@ -134,20 +134,30 @@ function useAppMessageFeedback(conversationId: string, messageId: string): Messa
   const { mutateAsync } = useUpdateFeedbackMutation(conversationId, messageId);
   const last = useRef<Promise<unknown>>(Promise.resolve());
   const latest = useRef(0);
+  const saved = useRef<Parameters<MessageFeedbackEvents['onSuccess']>[0] | null>(null);
   return useCallback(
     (payload, events) => {
       latest.current += 1;
       const write = latest.current;
       const settled: MessageFeedbackEvents = {
         onSuccess: (data) => {
-          if (write === latest.current) {
-            events.onSuccess(data);
+          if (write !== latest.current) {
+            saved.current = data;
+            return;
           }
+          saved.current = null;
+          events.onSuccess(data);
         },
         onError: (error) => {
-          if (write === latest.current) {
-            events.onError(error);
+          if (write !== latest.current) {
+            return;
           }
+          const stored = saved.current;
+          saved.current = null;
+          if (stored) {
+            events.onSuccess(stored);
+          }
+          events.onError(error);
         },
       };
       last.current = last.current.then(() => mutateAsync(payload, settled)).catch(() => null);
