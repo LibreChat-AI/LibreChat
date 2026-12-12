@@ -458,19 +458,19 @@ it('shows the setup checklist only until a server is connected', async () => {
   expect(screen.getByText('com_ui_discord_app_ready')).toBeVisible();
 });
 
-it('offers server disconnect only inside that server view', async () => {
+it('offers server disconnect only inside that server view, without carrying a failure to the next', async () => {
+  const guild = {
+    installationId: 'inst',
+    applicationId: '123',
+    guildId: '456',
+    name: 'Engineering',
+    revision: 'r1',
+    state: 'active' as const,
+  };
   jest.mocked(dataService.getDiscordGuilds).mockResolvedValue({
-    guilds: [
-      {
-        installationId: 'inst',
-        applicationId: '123',
-        guildId: '456',
-        name: 'Engineering',
-        revision: 'r1',
-        state: 'active',
-      },
-    ],
+    guilds: [guild, { ...guild, installationId: 'inst2', guildId: '789', name: 'Design' }],
   });
+  jest.spyOn(dataService, 'disconnectDiscordGuild').mockRejectedValue(new Error('offline'));
   await page();
   const row = await screen.findByRole('listitem', { name: 'Engineering' });
   expect(
@@ -482,11 +482,17 @@ it('offers server disconnect only inside that server view', async () => {
   await userEvent.click(
     within(row).getByRole('button', { name: 'com_ui_discord_manage_named Engineering' }),
   );
-  expect(
-    within(screen.getByRole('dialog', { name: 'Engineering' })).getByRole('button', {
-      name: 'com_ui_discord_disconnect',
-    }),
-  ).toBeEnabled();
+  const engineering = screen.getByRole('dialog', { name: 'Engineering' });
+  await userEvent.click(
+    within(engineering).getByRole('button', { name: 'com_ui_discord_disconnect' }),
+  );
+  expect(await within(engineering).findByText('com_ui_discord_disconnect_error')).toBeVisible();
+  await userEvent.click(within(engineering).getByRole('button', { name: 'com_ui_cancel' }));
+  await userEvent.click(
+    await screen.findByRole('button', { name: 'com_ui_discord_manage_named Design' }),
+  );
+  const design = await screen.findByRole('dialog', { name: 'Design' });
+  expect(within(design).queryByText('com_ui_discord_disconnect_error')).toBeNull();
 });
 
 it('keeps adding the first app reachable when the server lookup fails', async () => {
