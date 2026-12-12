@@ -69,7 +69,7 @@ export default function Application({
       className="flex flex-col gap-4"
       onSubmit={handleSubmit(async (values) => {
         input.current = {
-          applicationId: values.applicationId,
+          applicationId: app?.applicationId ?? values.applicationId,
           name: values.name.trim() || undefined,
           expectedRevision: app?.revision,
           botToken: values.botToken.trim() || undefined,
@@ -81,17 +81,28 @@ export default function Application({
       {app && (
         <p className="text-text-secondary text-sm">{localize('com_ui_discord_rotate_help')}</p>
       )}
-      <div className="flex flex-col gap-1.5">
-        <Label htmlFor={id + '-app'}>{localize('com_ui_discord_app_id')}</Label>
-        <Input
-          id={id + '-app'}
-          {...register('applicationId')}
-          readOnly={!!app}
-          required
-          inputMode="numeric"
-          pattern="[0-9]{1,20}"
-        />
-      </div>
+      {app ? (
+        // The ID names the app being updated, so it reads as fixed text, not a field.
+        <div className="flex flex-col gap-1.5">
+          <p className="text-text-secondary text-sm font-medium">
+            {localize('com_ui_discord_app_id')}
+          </p>
+          <p className="text-text-primary font-mono text-sm [overflow-wrap:anywhere]">
+            {app.applicationId}
+          </p>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor={id + '-app'}>{localize('com_ui_discord_app_id')}</Label>
+          <Input
+            id={id + '-app'}
+            {...register('applicationId')}
+            required
+            inputMode="numeric"
+            pattern="[0-9]{1,20}"
+          />
+        </div>
+      )}
       <div className="flex flex-col gap-1.5">
         <Label htmlFor={id + '-name'}>
           {localize('com_ui_name')}{' '}

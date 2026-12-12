@@ -39,6 +39,9 @@ test('configures an empty registry, retries a cancelled install and verifies the
             },
     });
   });
+  await page.route('**/api/channels/discord/apps/*/commands', (route) =>
+    route.fulfill({ json: { state: 'registered' } }),
+  );
   await page.route('**/api/channels/discord/guilds', (route) =>
     route.fulfill({
       json: {
@@ -92,7 +95,8 @@ test('configures an empty registry, retries a cancelled install and verifies the
   await editor.getByLabel('Bot token').fill('fixture-token');
   await editor.getByLabel('Client secret', { exact: true }).fill('fixture-secret');
   await editor.getByRole('button', { name: 'Save', exact: true }).click();
-  await directory.getByRole('link', { name: 'Connect a server', exact: true }).click();
+  // The checklist's next step is the only way to a first server while setup is open.
+  await directory.getByRole('link', { name: 'Connect a Discord server' }).click();
   await page.getByRole('button', { name: 'Continue to Discord' }).click();
   await expect(page.getByRole('alert')).toContainText('did not finish');
   if (process.env.E2E_CHANNEL_VISUAL_PREFIX)
