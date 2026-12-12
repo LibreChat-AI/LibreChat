@@ -546,8 +546,8 @@ export function collectFileIds<TFile extends FileWithId>(
  * primed again beside them. Agent setup hands both over in one list: a file that is sent to the
  * model and also placed in the code environment (a screenshot in a chat whose agent runs code)
  * is primed for the tools again on every turn. Such a file is in the list on every turn after
- * the one that attached it, so being there does not make it new, and because the history replay
- * skips what the list already holds, nothing else says it is old either.
+ * the one that attached it, so being there does not make it new; the history replay sends it
+ * again with the message that carries it (`splitCarriedAttachments`).
  *
  * With `requested` unknown, every attachment is read as named, which is how a caller that does
  * not report it has always been counted.
@@ -646,6 +646,57 @@ export function collectTurnHistoricalIds({
 }): Set<string> {
   const { named, primed } = partitionRequestAttachments(attachments, requested);
   return collectHistoricalAttachmentIds([...historical, ...primed], named);
+}
+
+/**
+ * Splits a turn's attachments into the files new to it and the files an earlier message already
+ * carries (a file the code environment primes again every turn). A carried file is replayed with
+ * its own message, so the latest message takes only the new ones and the history in front of the
+ * turn keeps its bytes. `messageFiles` maps each replayed message to the files it carries; the
+ * latest message's own entry carries nothing earlier.
+ */
+export function splitCarriedAttachments<T extends FileWithId | null | undefined>({
+  attachments,
+  modelBound,
+  messageFiles,
+  latestMessageId,
+}: {
+  attachments: T[];
+  modelBound: T[];
+  messageFiles: Record<string, Array<FileWithId | null | undefined> | undefined> | null | undefined;
+  latestMessageId?: string | null;
+}): { turn: T[]; turnModelBound: T[]; carried: T[] } {
+  const carriedIds = new Set<string>();
+  for (const messageId in messageFiles ?? {}) {
+    if (messageId !== latestMessageId) {
+      for (const file of messageFiles?.[messageId] ?? []) {
+        if (file?.file_id) {
+          carriedIds.add(file.file_id);
+        }
+      }
+    }
+  }
+  if (carriedIds.size === 0) {
+    return { turn: attachments, turnModelBound: modelBound, carried: [] };
+  }
+  const isCarried = (file: T) => file?.file_id != null && carriedIds.has(file.file_id);
+  const turn: T[] = [];
+  const carried: T[] = [];
+  for (const file of attachments) {
+    (isCarried(file) ? carried : turn).push(file);
+  }
+  return { turn, turnModelBound: modelBound.filter((file) => !isCarried(file)), carried };
+}
+
+/** The `files` whose ids `present` does not hold, so a file replayed with its message counts once. */
+export function withoutFilesIn<T extends FileWithId | null | undefined>(
+  files: T[],
+  present: Array<FileWithId | null | undefined>,
+): T[] {
+  const presentIds = collectFileIds(present);
+  return presentIds.size === 0
+    ? files
+    : files.filter((file) => !presentIds.has(file?.file_id ?? ''));
 }
 
 interface SteerAttachmentHistory {
