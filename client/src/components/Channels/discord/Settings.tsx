@@ -247,7 +247,11 @@ function Management({
       ? [localize('com_ui_discord_app_ready'), 'success']
       : [localize('com_ui_discord_app_no_servers'), 'neutral'];
   };
-  const registered = applications.filter((app) => registration(app)?.data?.state === 'registered');
+  /** A rejected token outranks a registration cached from before the rejection. */
+  const registered = applications.filter(
+    (app) =>
+      app.healthStatus !== 'token_invalid' && registration(app)?.data?.state === 'registered',
+  );
   const steps = {
     app: applications.length > 0,
     commands: registered.length > 0,
@@ -428,7 +432,7 @@ function Management({
       disconnect.reset();
       open({ kind: 'server', guild }, 'discord-server-' + guild.installationId);
     };
-    const pending = applications.find((app) => registration(app)?.data?.state !== 'registered');
+    const pending = applications.find((app) => !registered.includes(app));
     let next: ReactNode = null;
     if (!steps.app) {
       next = (

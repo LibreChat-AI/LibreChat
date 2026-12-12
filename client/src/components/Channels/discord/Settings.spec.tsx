@@ -467,6 +467,19 @@ it('shows the setup checklist only until a server is connected', async () => {
   expect(screen.getByText('com_ui_discord_app_ready')).toBeVisible();
 });
 
+it('sends setup to new credentials once Discord rejects a token that had registered commands', async () => {
+  jest.spyOn(dataService, 'getDiscordCommands').mockResolvedValue({ state: 'registered' });
+  const client = await page();
+  expect(await screen.findByRole('link', { name: 'com_ui_discord_install' })).toBeVisible();
+  jest.mocked(dataService.getDiscordApplications).mockResolvedValue({
+    applications: [{ ...app, healthStatus: 'token_invalid' }],
+    setup: { oauthCallbackUrl: 'https://chat.test/oauth' },
+  });
+  await client.invalidateQueries({ queryKey: [QueryKeys.discordApplications] });
+  expect(await screen.findByRole('button', { name: 'com_ui_discord_rotate' })).toBeVisible();
+  expect(screen.queryByRole('link', { name: 'com_ui_discord_install' })).toBeNull();
+});
+
 it('offers server disconnect only inside that server view, without carrying a failure to the next', async () => {
   const guild = {
     installationId: 'inst',
