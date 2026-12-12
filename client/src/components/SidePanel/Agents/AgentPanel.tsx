@@ -528,7 +528,11 @@ export const mayHavePersistedChange = (
 /** What a submit did: started a save that reports back, finished one, or saved nothing. */
 type SubmitOutcome = 'pending' | 'saved' | 'stopped';
 
-export function getAgentPanelVisibility({
+/**
+ * `canEditAgent` reads false until the permissions request answers, so a denial drawn before
+ * then is a guess: the skeleton stays in its place. An admin can edit at once and never waits.
+ */
+function getAgentPanelVisibility({
   canEditAgent,
   isInitialLoading,
   selectionLoading,
