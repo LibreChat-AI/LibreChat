@@ -333,16 +333,7 @@ function Management({
                   >
                     {localize('com_ui_discord_commands')}
                   </Button>
-                  <Button asChild size="sm">
-                    <Link
-                      to={
-                        '/channels/discord/install?' +
-                        new URLSearchParams({ applicationId: app.applicationId })
-                      }
-                    >
-                      {localize('com_ui_discord_install')}
-                    </Link>
-                  </Button>
+                  <Install applicationId={app.applicationId} disabled={registering} />
                 </div>
               )}
               {enabled && commands === app.applicationId && (
@@ -408,18 +399,11 @@ function Management({
                   <>
                     <span>{localize('com_ui_slack_workspaces_disconnected')}</span>
                     {enabled && (
-                      <Link
-                        className="text-text-primary underline"
-                        to={
-                          '/channels/discord/install?' +
-                          new URLSearchParams({
-                            applicationId: guild.applicationId,
-                            installationId: guild.installationId,
-                          })
-                        }
-                      >
-                        {localize('com_ui_slack_reconnect_named', { 0: guild.name })}
-                      </Link>
+                      <Install
+                        applicationId={guild.applicationId}
+                        guild={guild}
+                        disabled={registering}
+                      />
                     )}
                   </>
                 )}
@@ -473,7 +457,7 @@ function Management({
           }}
           onEscapeKeyDown={(event) => {
             if (busy) event.preventDefault();
-            else if (editing || removing) {
+            else if (query.isSuccess && (editing || removing)) {
               event.preventDefault();
               back();
             }
@@ -482,6 +466,45 @@ function Management({
         />
       </OGDialog>
     </section>
+  );
+}
+
+function Install({
+  applicationId,
+  guild,
+  disabled,
+}: {
+  applicationId: string;
+  guild?: DiscordGuildSummary;
+  disabled: boolean;
+}) {
+  const localize = useLocalize();
+  const label = guild
+    ? localize('com_ui_slack_reconnect_named', { 0: guild.name })
+    : localize('com_ui_discord_install');
+  if (disabled) {
+    return (
+      <Button type="button" disabled size="sm" variant={guild ? 'link' : 'default'}>
+        {label}
+      </Button>
+    );
+  }
+  const params = new URLSearchParams({ applicationId });
+  if (guild) params.set('installationId', guild.installationId);
+  const link = (
+    <Link
+      to={'/channels/discord/install?' + params}
+      className={guild ? 'text-text-primary underline' : undefined}
+    >
+      {label}
+    </Link>
+  );
+  return guild ? (
+    link
+  ) : (
+    <Button asChild size="sm">
+      {link}
+    </Button>
   );
 }
 

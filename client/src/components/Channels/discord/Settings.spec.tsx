@@ -178,6 +178,18 @@ it.each(['rotated', 'removed'] as const)(
   },
 );
 
+it('closes the visible inventory error with Escape after an edit lookup fails', async () => {
+  const client = await page();
+  await userEvent.click(await screen.findByRole('button', { name: 'com_ui_discord_rotate' }));
+  jest.mocked(dataService.getDiscordApplications).mockRejectedValueOnce(new Error('unavailable'));
+  await client.invalidateQueries({ queryKey: [QueryKeys.discordApplications] });
+  await screen.findByRole('button', { name: 'com_ui_retry' });
+  await userEvent.keyboard('{Escape}');
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'com_ui_discord_manage_apps' })).toHaveFocus(),
+  );
+});
+
 it('shows a retry on lookup failure without exposing the configuration form', async () => {
   jest.spyOn(dataService, 'getDiscordApplications').mockRejectedValueOnce(new Error('unavailable'));
   await page();
@@ -258,6 +270,7 @@ it('refreshes the application revision before retrying registration', async () =
   await user.keyboard('{Escape}');
   expect(screen.getByRole('dialog')).toBeVisible();
   expect(screen.getByRole('button', { name: 'com_ui_discord_commands' })).toBeDisabled();
+  expect(screen.queryByRole('link', { name: 'com_ui_discord_install' })).toBeNull();
   reject();
   await waitFor(() =>
     expect(dataService.getDiscordCommands).toHaveBeenCalledWith(app.applicationId, 'current'),
