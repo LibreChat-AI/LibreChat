@@ -39,11 +39,17 @@ interface Seed {
   installs?: number;
   kind?: ListingKind;
   name?: string;
+  tags?: string[];
   promoted?: boolean;
 }
 
 async function seed(entry: Seed): Promise<Types.ObjectId> {
-  const card = { name: entry.name ?? entry.slug, summary: '', category: 'writing', tags: [] };
+  const card = {
+    name: entry.name ?? entry.slug,
+    summary: '',
+    category: 'writing',
+    tags: entry.tags ?? [],
+  };
   const doc = await Listing.create({
     kind: entry.kind ?? 'prompt',
     slug: entry.slug,
@@ -280,6 +286,19 @@ describe('browseListings', () => {
         params({ q: 'Plan', limit: 5, maxSearchCandidates: 2 }),
       );
       expect(result.ok && result.value.items[0]?.slug).toBe('plan');
+    });
+  });
+
+  it('finds an older listing by one whole tag that newer partial tag matches would push out', async () => {
+    await inTenant('t1', async () => {
+      await seed({ slug: 'tagged', day: 1, name: 'Helper', tags: ['Plan', 'Writing'] });
+      for (const day of [2, 3, 4]) {
+        await seed({ slug: `plan-x-${day}`, day, name: `Note ${day}`, tags: [`Plan X${day}`] });
+      }
+      const result = await browse.browseListings(
+        params({ q: 'Plan', limit: 5, maxSearchCandidates: 2 }),
+      );
+      expect(result.ok && result.value.items.map((item) => item.slug)).toContain('tagged');
     });
   });
 
