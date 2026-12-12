@@ -482,6 +482,21 @@ describe('Agent statistics', () => {
     expect(activity.getByText('$0')).toBeInTheDocument();
   });
 
+  it('keeps the spend axis lines below a cent apart', async () => {
+    const user = userEvent.setup();
+    show({
+      summary: { ...insights.summary, totalCost: 0.000001 },
+      timeline: [{ ...point('2026-12-08', 1), cost: 0.000001 }],
+      previousTimeline: [],
+    });
+
+    const activity = card('com_insights_activity');
+    const group = activity.getByRole('radiogroup', { name: 'com_insights_metric_label' });
+    await user.click(within(group).getByRole('radio', { name: 'com_insights_cost' }));
+    expect(activity.getByText('$0.0000005')).toBeInTheDocument();
+    expect(activity.getByText('$0')).toBeInTheDocument();
+  });
+
   it('shows spend below a cent on the spend tile', () => {
     mockInsightsQuery.mockImplementation(() => ({
       ...loaded,
