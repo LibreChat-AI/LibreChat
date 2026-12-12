@@ -36,6 +36,7 @@ export function getPublicTTSSettings(tts: NonNullable<TCustomConfig['speech']>['
     tts?.cacheMaxEntries != null ||
     tts?.prefetchChunks != null ||
     tts?.maxInputChars != null ||
+    tts?.chunkChars != null ||
     tts?.allowedAddresses != null;
   return {
     ttsExternal: hasNonProviderSetting ? isSpeechProviderConfigured(tts) : !!tts,
@@ -452,4 +453,15 @@ export function capSpeechInput(input: unknown, ttsConfig?: { maxInputChars?: num
   }
   warnSpeechCapped(input.length, maxInputChars);
   return input.slice(0, maxInputChars);
+}
+
+/** About one sentence, so the first audio does not wait for the whole text. */
+export const DEFAULT_TTS_CHUNK_CHARS = 300;
+
+/**
+ * Characters per read-aloud provider call: text shorter than this is one call, longer text is
+ * split at sentence ends into calls of about this size.
+ */
+export function getSpeechChunkChars(ttsConfig?: { chunkChars?: number }): number {
+  return ttsConfig?.chunkChars ?? DEFAULT_TTS_CHUNK_CHARS;
 }

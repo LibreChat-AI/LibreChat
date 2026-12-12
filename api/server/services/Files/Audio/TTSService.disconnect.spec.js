@@ -303,7 +303,7 @@ describe('TTSService speech for a listener', () => {
           }
         },
       },
-      { prefetchChunks: 3 },
+      { prefetchChunks: 3, chunkChars: 1000 },
     );
 
     const segments = Array.from(

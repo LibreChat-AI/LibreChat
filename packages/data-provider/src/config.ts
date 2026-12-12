@@ -3704,7 +3704,9 @@ export const MAX_TTS_PREFETCH_CHUNKS = 32;
 
 const ttsSchema = z.object({
   allowedAddresses: allowedAddressesSchema,
-  /** Longest text one request may synthesize; each 1,000 characters is a separate paid call. */
+  /** Characters per read-aloud provider call; longer text is split at sentence ends. Default 300. */
+  chunkChars: z.number().int().positive().optional(),
+  /** Longest text one request may synthesize; each `chunkChars` characters is a separate paid call. */
   maxInputChars: z.number().int().positive().optional(),
   cacheMaxEntries: z.number().int().nonnegative().safe().optional(),
   /** Concurrent chunk requests kept in flight during chunked read aloud; defaults to 1 (serial). */
