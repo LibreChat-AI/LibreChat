@@ -155,16 +155,26 @@ it('fences rotation and keeps credentials out of mutation and query records', as
     ),
   ).not.toContain('fixture-password');
 });
-it('blocks credential edits when a refetch fails in the open form', async () => {
-  const client = await page();
-  await userEvent.click(await screen.findByRole('button', { name: 'com_ui_discord_rotate' }));
-  expect(screen.getByLabelText('com_ui_discord_bot_token')).toBeVisible();
-  jest.mocked(dataService.getDiscordApplications).mockRejectedValueOnce(new Error('unavailable'));
-  await client.invalidateQueries();
-  expect(await screen.findByRole('button', { name: 'com_ui_retry' })).toBeVisible();
-  expect(screen.queryByLabelText('com_ui_discord_bot_token')).not.toBeInTheDocument();
-  expect(dataService.configureDiscordApplication).not.toHaveBeenCalled();
-});
+it.each(['rotated', 'removed'] as const)(
+  'blocks edits across an inventory failure and a %s application',
+  async (change) => {
+    const client = await page();
+    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_discord_rotate' }));
+    expect(screen.getByLabelText('com_ui_discord_bot_token')).toBeVisible();
+    jest.mocked(dataService.getDiscordApplications).mockRejectedValueOnce(new Error('unavailable'));
+    await client.invalidateQueries();
+    expect(await screen.findByRole('button', { name: 'com_ui_retry' })).toBeVisible();
+    expect(screen.queryByLabelText('com_ui_discord_bot_token')).not.toBeInTheDocument();
+    jest.mocked(dataService.getDiscordApplications).mockResolvedValueOnce({
+      applications: change === 'rotated' ? [{ ...app, revision: 'newer' }] : [],
+      setup: { oauthCallbackUrl: 'https://chat.test/oauth' },
+    });
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    expect(await screen.findByText('com_ui_discord_review_current')).toBeVisible();
+    expect(screen.queryByLabelText('com_ui_discord_bot_token')).not.toBeInTheDocument();
+    expect(dataService.configureDiscordApplication).not.toHaveBeenCalled();
+  },
+);
 
 it('shows a retry on lookup failure without exposing the configuration form', async () => {
   jest.spyOn(dataService, 'getDiscordApplications').mockRejectedValueOnce(new Error('unavailable'));
