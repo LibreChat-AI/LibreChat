@@ -83,14 +83,16 @@ test('configures an empty registry, retries a cancelled install and verifies the
   await page.getByRole('menuitem', { name: 'Settings' }).click();
   const settings = page.getByRole('dialog', { name: /Settings/ });
   await settings.getByRole('tab', { name: 'Account' }).click();
-  await settings.getByRole('button', { name: 'Add Discord application' }).click();
+  await settings.getByRole('button', { name: 'Manage Discord applications' }).click();
+  const directory = page.getByRole('dialog', { name: 'Discord', exact: true });
+  await directory.getByRole('button', { name: 'Add Discord application' }).click();
   const editor = page.getByRole('dialog', { name: 'Add Discord application', exact: true });
   await editor.getByLabel('Application ID', { exact: true }).fill(applicationId);
   await editor.getByLabel('Name (optional)', { exact: true }).fill('Support');
   await editor.getByLabel('Bot token').fill('fixture-token');
   await editor.getByLabel('Client secret', { exact: true }).fill('fixture-secret');
   await editor.getByRole('button', { name: 'Save', exact: true }).click();
-  await settings.getByRole('link', { name: 'Connect a Discord server' }).click();
+  await directory.getByRole('link', { name: 'Connect a Discord server' }).click();
   await page.getByRole('button', { name: 'Continue to Discord' }).click();
   await expect(page.getByRole('alert')).toContainText('did not finish');
   if (process.env.E2E_CHANNEL_VISUAL_PREFIX)
