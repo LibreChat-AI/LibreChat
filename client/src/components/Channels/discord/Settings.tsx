@@ -336,6 +336,7 @@ function Management({
           <SharedLinkCopyButton
             sharedLink={managed.applicationId}
             labelledBy="discord-app-id-heading"
+            align="start"
             copyLabel={localize('com_ui_discord_copy_app_id')}
             copiedMessage={localize('com_ui_copied')}
           />
@@ -647,14 +648,18 @@ function Management({
           headerClassName="text-start [overflow-wrap:anywhere]"
           mainClassName="max-h-[65dvh] overflow-y-auto"
           footerClassName={actions || appView ? undefined : 'hidden'}
-          leftButtons={
+          // Back joins the right-aligned footer actions, as in the other views' Cancel.
+          buttons={
             appView ? (
-              <Button type="button" variant="outline" onClick={back}>
-                {localize('com_ui_back')}
-              </Button>
-            ) : undefined
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <Button type="button" variant="outline" onClick={back}>
+                  {localize('com_ui_back')}
+                </Button>
+              </div>
+            ) : (
+              actions
+            )
           }
-          buttons={actions}
           onOpenAutoFocus={(event) => {
             if (focusTitle(dialog.current)) event.preventDefault();
           }}
@@ -962,6 +967,7 @@ function Callback({ url, section = false }: { url: string; section?: boolean }) 
         sharedLink={url}
         id={id}
         describedBy={`${id}-help`}
+        align="start"
         copyLabel={localize('com_ui_discord_copy_callback')}
       />
     </div>
