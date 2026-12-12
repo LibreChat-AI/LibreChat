@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { MongoServerError } from 'mongodb';
+import { Collection, MongoServerError } from 'mongodb';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import {
   backfillInsightsAttribution,
@@ -70,7 +70,10 @@ it('merges the repeated exclusions of a chat before making them unique', async (
 
   await createInsightsIndexes(mongoose);
 
-  const stored = await exclusions.find({}, { _id: 0, createdAt: 0 }).sort({ holders: -1 }).lean();
+  const stored = await exclusions
+    .find({}, { _id: 0, createdAt: 0, merged: 0 })
+    .sort({ holders: -1 })
+    .lean();
   expect(stored).toHaveLength(3);
   expect(stored[0]).toEqual({ conversationId, user: owner.toString(), holders: 2 });
   expect(stored.slice(1)).toEqual(
@@ -88,7 +91,7 @@ it('keeps the holders of repeated exclusions when an interrupted merge runs agai
   await exclusions.collection.dropIndexes();
   const marker = { conversationId, user: owner.toString(), createdAt: new Date(), holders: 1 };
   await exclusions.collection.insertMany([marker, marker, marker].map((entry) => ({ ...entry })));
-  const interrupt = (method: 'deleteMany' | 'findOneAndDelete', at: number) => {
+  const interrupt = (method: 'findById' | 'deleteOne', at: number) => {
     const original = exclusions[method].bind(exclusions) as (...args: unknown[]) => unknown;
     let calls = 0;
     return jest.spyOn(exclusions, method).mockImplementation(((...args: unknown[]) => {
@@ -97,8 +100,9 @@ it('keeps the holders of repeated exclusions when an interrupted merge runs agai
       return original(...args);
     }) as never);
   };
-  const stops = [interrupt('deleteMany', 1), interrupt('findOneAndDelete', 2)];
+  const stops = [interrupt('deleteOne', 1), interrupt('findById', 3)];
 
+  await expect(createInsightsIndexes(mongoose)).rejects.toThrow('interrupted');
   await expect(createInsightsIndexes(mongoose)).rejects.toThrow('interrupted');
   stops.forEach((stop) => stop.mockRestore());
   await createInsightsIndexes(mongoose);
@@ -469,6 +473,37 @@ describe('warnOnUnbackfilledInsights', () => {
     expect(limits).toHaveLength(1);
     expect(limits[0]).toBeGreaterThan(0);
     expect(limits[0]).toBeLessThanOrEqual(5_000);
+  });
+
+  it('counts the index checks against the same deadline as the lookups after them', async () => {
+    await mongoose.models.Message.collection.insertOne({
+      conversationId: 'deleted',
+      user: owner.toString(),
+      messageId: 'deleted',
+      createdAt: new Date(),
+    });
+    const started = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(started);
+    const indexes = Collection.prototype.indexes;
+    const listed = jest.spyOn(Collection.prototype, 'indexes').mockImplementation(function (
+      this: Collection,
+      ...args: Parameters<Collection['indexes']>
+    ) {
+      clock.mockReturnValue(Date.now() + 4_000);
+      return indexes.apply(this, args);
+    } as never);
+    const distinct = jest.spyOn(Collection.prototype, 'distinct');
+
+    await warnOnUnbackfilledInsights(mongoose);
+    const limits = distinct.mock.calls.map(
+      (call) => (call as unknown[])[2] as { maxTimeMS?: number },
+    );
+    [listed, distinct, clock].forEach((spy) => spy.mockRestore());
+
+    expect(limits.length).toBeGreaterThan(0);
+    for (const { maxTimeMS } of limits) {
+      expect(maxTimeMS).toBeLessThanOrEqual(1_000);
+    }
   });
 
   it('warns about a missing index only once there is something to report', async () => {

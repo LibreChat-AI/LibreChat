@@ -32,6 +32,7 @@ type InsightsBackfillOptions = {
 async function mergeExclusions(exclusions: Model<InsightsExclusion>): Promise<void> {
   const duplicates = exclusions
     .aggregate<{ ids: Types.ObjectId[] }>([
+      { $sort: { _id: 1 } },
       {
         $group: {
           _id: { conversationId: '$conversationId', user: '$user', tenantId: '$tenantId' },
@@ -42,19 +43,24 @@ async function mergeExclusions(exclusions: Model<InsightsExclusion>): Promise<vo
     ])
     .cursor();
   for await (const { ids } of duplicates) {
+    let [kept] = ids;
     for (const id of ids.slice(1)) {
-      const merged = await exclusions.findOneAndDelete({ _id: id }).lean();
-      if (!merged) continue;
-      const { conversationId, user, tenantId, createdAt, holders, unfinished } = merged;
-      await exclusions.updateOne(
-        { conversationId, user, tenantId: tenantId ?? { $exists: false } },
+      const duplicate = await exclusions.findById(id).lean();
+      if (!duplicate) continue;
+      const { matchedCount } = await exclusions.updateOne(
+        { _id: kept, merged: { $ne: id } },
         {
-          $inc: { holders: holders ?? 0 },
-          $setOnInsert: { createdAt, ...(unfinished === true && { unfinished: true }) },
-          ...(unfinished !== true && { $unset: { unfinished: 1 } }),
+          $inc: { holders: duplicate.holders ?? 0 },
+          $push: { merged: id },
+          ...(duplicate.unfinished !== true && { $unset: { unfinished: '' } }),
         },
-        { upsert: true },
+        { strict: false, strictQuery: false },
       );
+      if (matchedCount === 0 && !(await exclusions.exists({ _id: kept }))) {
+        kept = id;
+        continue;
+      }
+      await exclusions.deleteOne({ _id: id });
     }
   }
 }
@@ -179,34 +185,45 @@ async function finishBatch<T extends Document>(
   };
 }
 
+const startProbe = () => {
+  const deadline = Date.now() + STARTUP_PROBE_MAX_TIME_MS;
+  return () => Math.max(1, deadline - Date.now());
+};
+
 async function lacksIndex(
   mongoose: typeof import('mongoose'),
   name: string,
   indexName: string,
+  remaining: () => number,
 ): Promise<boolean> {
   const collection = mongoose.connection.db!.collection(name);
-  const indexes = await collection.indexes().catch((error: { codeName?: string }) => {
-    if (error?.codeName === 'NamespaceNotFound') return null;
-    throw error;
-  });
+  const indexes = await collection
+    .indexes({ maxTimeMS: remaining() })
+    .catch((error: { codeName?: string }) => {
+      if (error?.codeName === 'NamespaceNotFound') return null;
+      throw error;
+    });
   if (indexes == null || indexes.some((index) => index.name === indexName)) return false;
-  return (await collection.findOne({}, { projection: { _id: 1 } })) != null;
+  const stored = await collection.findOne({}, { projection: { _id: 1 }, maxTimeMS: remaining() });
+  return stored != null;
 }
 
 async function needsBackfill(
   mongoose: typeof import('mongoose'),
   name: 'messages' | 'transactions',
 ): Promise<boolean | null> {
-  if (await lacksIndex(mongoose, name, 'insights_root_period')) return true;
-  if (name === 'transactions' && (await lacksIndex(mongoose, name, 'insights_reply_usage'))) {
+  const remaining = startProbe();
+  if (await lacksIndex(mongoose, name, 'insights_root_period', remaining)) return true;
+  if (
+    name === 'transactions' &&
+    (await lacksIndex(mongoose, name, 'insights_reply_usage', remaining))
+  ) {
     return true;
   }
   const collection = mongoose.connection.db!.collection(name);
-  const bounded = { maxTimeMS: STARTUP_PROBE_MAX_TIME_MS };
-  const tenants: unknown[] = await collection.distinct('tenantId', {}, bounded);
-  const deadline = Date.now() + STARTUP_PROBE_MAX_TIME_MS;
+  const tenants: unknown[] = await collection.distinct('tenantId', {}, { maxTimeMS: remaining() });
   const belongToAgent = async (records: InsightsRecordIdentity[]) => {
-    const maxTimeMS = Math.max(1, deadline - Date.now());
+    const maxTimeMS = remaining();
     const attributions = await runAsSystem(async () =>
       resolveInsightsAttributions(mongoose, records, { preview: true, maxTimeMS }),
     );
@@ -218,7 +235,7 @@ async function needsBackfill(
       {
         projection: { _id: 0, conversationId: 1, user: 1, tenantId: 1 },
         batchSize: STARTUP_PROBE_BATCH_SIZE,
-        ...bounded,
+        maxTimeMS: remaining(),
       },
     )
     .sort({ createdAt: -1 });
@@ -227,7 +244,7 @@ async function needsBackfill(
     batch.push(record);
     if (batch.length < STARTUP_PROBE_BATCH_SIZE) continue;
     if (await belongToAgent(batch)) return true;
-    if (Date.now() >= deadline) return null;
+    if (remaining() === 1) return null;
     batch = [];
   }
   return belongToAgent(batch);
@@ -246,7 +263,7 @@ export async function warnOnUnbackfilledInsights(
   const pending = await Promise.all([
     settle(needsBackfill(mongoose, 'messages')),
     settle(needsBackfill(mongoose, 'transactions')),
-    settle(lacksIndex(mongoose, exclusions.name, 'insights_exclusion')),
+    settle(lacksIndex(mongoose, exclusions.name, 'insights_exclusion', startProbe())),
   ]);
   if (pending.includes(true)) {
     logger.warn(
