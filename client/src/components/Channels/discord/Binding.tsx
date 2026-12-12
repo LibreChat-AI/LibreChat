@@ -273,6 +273,7 @@ export default function Binding({
             value={input}
             disabled={!selected || write.isLoading}
             onChange={(event) => {
+              if (!choice) select(installationId);
               setInput(event.target.value);
               setConfirm(undefined);
               write.reset();
