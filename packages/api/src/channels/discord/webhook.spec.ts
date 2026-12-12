@@ -116,6 +116,36 @@ describe.each(['standalone', 'replica set'])('Discord private webhook limits on 
     await expect(callRoute('two', 'pins')).resolves.toHaveProperty('status', 204);
     expect(request).toHaveBeenCalledTimes(5);
   });
+  it('keeps a rejected token blocked after an inconclusive half-open probe', async () => {
+    const store = createDiscordPaceStore(db);
+    const policy = discordChannelConfigSchema.shape.pacer.parse({});
+    let now = Date.now();
+    const health = jest.fn(async () => true);
+    const pacer = createDiscordPacer({
+      mongo: { ...store, now: async () => now },
+      redis: null,
+      policy: async () => ({ pacer: policy }),
+      fetch: request,
+      health,
+    });
+    const check = () =>
+      pacer(
+        'https://discord.com/api/v10/users/@me',
+        {
+          headers: { authorization: 'Bot inconclusive-fixture' },
+        },
+        '732',
+      );
+    request.mockImplementation(async () => new Response(null, { status: 401 }));
+    for (let i = 0; i < policy.invalidThreshold; i++) await check();
+    now += policy.probeDelayMs + 1;
+    request.mockResolvedValueOnce(new Response(null, { status: 408 }));
+    expect((await check()).status).toBe(408);
+    expect((await check()).status).toBe(401);
+    expect(request).toHaveBeenCalledTimes(policy.invalidThreshold + 1);
+    expect(health.mock.calls).not.toContainEqual(expect.arrayContaining([false]));
+  });
+
   it('bounds a stalled policy refresh by the last configured request timeout', async () => {
     const mongo = createDiscordPaceStore(db);
     await mongo.read('warm-read');

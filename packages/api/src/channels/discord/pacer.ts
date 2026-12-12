@@ -295,20 +295,19 @@ export function createDiscordPacer(deps: {
         let health: { token: string; invalid: boolean } | undefined;
         if (scope.bot) {
           const failures = status === 401 ? (before?.failures ?? 0) + 1 : 0;
-          const inconclusive = status >= 500 || status === 429;
+          const authenticated = response.ok || status === 403;
           const opens =
-            failures >= pacer.invalidThreshold ||
-            (!!before?.openings && (status === 401 || inconclusive));
+            failures >= pacer.invalidThreshold || (!!before?.openings && !authenticated);
           const openings = opens ? (before?.openings ?? 0) + 1 : 0;
           const pauseMs = opens ? backoff(openings) : 0;
           const report = Boolean(
             applicationId &&
               (opens ||
-                (before?.openings && !inconclusive) ||
+                (before?.openings && authenticated) ||
                 ((before?.healthPending ||
                   !before?.healthKnown ||
                   before.healthTarget !== target) &&
-                  (response.ok || status === 403))),
+                  authenticated)),
           );
           update = {
             failures,
