@@ -1468,6 +1468,8 @@ export const discordChannelConfigSchema = z
         metadataCacheMs: z.number().int().min(0).max(60_000).default(0),
         /** How long a stored server icon stays fresh before the dialog re-reads it; 0 disables. */
         iconRefreshMs: z.number().int().min(0).max(604_800_000).default(86_400_000),
+        /** Apps whose server icons one dialog load reads at once; each app reads one at a time. */
+        iconConcurrency: z.number().int().min(1).max(16).default(2),
       })
       .strict()
       .prefault({}),
