@@ -1,4 +1,4 @@
-import { useId, useRef, useMemo, useState, useEffect } from 'react';
+import { useCallback, useId, useRef, useMemo, useState, useEffect } from 'react';
 import axios from 'axios';
 import { Link } from 'react-router-dom';
 import { CopyButton } from '@librechat/chat/components';
@@ -57,7 +57,7 @@ function Management({
   const opener = useRef<string>();
   const [commands, setCommands] = useState<string>();
   const [removing, setRemoving] = useState<DiscordGuildSummary | null>(null);
-  const back = () => {
+  const back = useCallback(() => {
     setForm(null);
     setRemoving(null);
     requestAnimationFrame(() => {
@@ -66,7 +66,7 @@ function Management({
         document.getElementById('discord-apps-heading');
       target?.focus();
     });
-  };
+  }, []);
   useEffect(() => {
     if (removing) cancel.current?.focus();
   }, [removing]);
@@ -78,6 +78,20 @@ function Management({
       hasRejectedToken: applications.some((app) => app.healthStatus === 'token_invalid'),
     };
   }, [query.data]);
+  const staleForm =
+    form != null &&
+    form !== 'new' &&
+    query.isSuccess &&
+    !saving &&
+    !applications.some(
+      (app) => app.applicationId === form.applicationId && app.revision === form.revision,
+    );
+  useEffect(() => {
+    if (staleForm) {
+      setConflict(true);
+      back();
+    }
+  }, [staleForm, back]);
   const applicationLabel = (id: string) => {
     const name = names.get(id);
     return name && name !== id
@@ -147,7 +161,7 @@ function Management({
           });
   }
   if (hasRejectedToken) summary = localize('com_ui_discord_inventory_invalid', { 0: summary });
-  const editing = enabled && form !== null;
+  const editing = enabled && form !== null && !staleForm;
   let title = localize('com_ui_discord_name');
   let content;
   if (phase === 'closed') {
