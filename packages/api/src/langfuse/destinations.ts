@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { logger, type AppConfig } from '@librechat/data-schemas';
 import {
+  allowsCentralTrace,
   hasLangfuseEnvCredentials,
   isLangfuseFanoutEnabled,
   isLangfuseTenantExportEnabled,
@@ -377,6 +378,7 @@ export async function getScoreDestinations(
   }
 
   const headers = resolveLangfuseHeaders(appConfig?.langfuse?.headers);
+  centralTraceExportEnabled = allowsCentralTrace(appConfig, centralTraceExportEnabled);
 
   if (!usesLangfuseMultiTenantRouting()) {
     /** Mirrors `resolveLangfuseExportPlan`: without fanout there is no tenant
@@ -478,6 +480,9 @@ export async function getLangfuseTraceMessageFields(
   const traceId = traceIdForMessage(runId);
   const langfuseSampled =
     isLangfuseTraceAllowed(appConfig, isTemporary) && isLangfuseTraceSampled(traceId);
+  // The record carries what the run did, so later feedback follows it even
+  // after the deployment's protected-trace mode changes.
+  centralTraceExportEnabled = allowsCentralTrace(appConfig, centralTraceExportEnabled);
   return {
     langfuseCentralTraceExportEnabled: centralTraceExportEnabled,
     langfuseSampled,

@@ -382,6 +382,33 @@ describe('mergeConfigOverrides', () => {
     });
   });
 
+  it('keeps the librechat.yaml protected-trace policy against what the base principal stores', () => {
+    const stored = (protectedTraces?: object) =>
+      fakeConfig(
+        { langfuse: { enabled: true, publicKey: 'pk-base', protectedTraces } },
+        10,
+        undefined,
+        BASE_CONFIG_PRINCIPAL_ID,
+      );
+    const off = { mode: 'off', maxCharacters: 1_024 };
+    const base = { ...baseConfig, langfuse: { protectedTraces: off } } as AppConfig;
+
+    expect(mergeConfigOverrides(base, [stored({ mode: 'masked' })]).langfuse).toEqual({
+      enabled: true,
+      publicKey: 'pk-base',
+      protectedTraces: off,
+    });
+    expect(mergeConfigOverrides(base, [stored()]).langfuse?.protectedTraces).toEqual(off);
+    expect(
+      mergeConfigOverrides(baseConfig, [stored({ mode: 'off' })]).langfuse?.protectedTraces,
+    ).toBeUndefined();
+    expect(
+      mergeConfigOverrides(base, [
+        fakeConfig({}, 10, ['langfuse.protectedTraces'], BASE_CONFIG_PRINCIPAL_ID),
+      ]).langfuse?.protectedTraces,
+    ).toEqual(off);
+  });
+
   it('ignores tenant-wide Langfuse tombstones outside the base principal', () => {
     const base = {
       ...baseConfig,

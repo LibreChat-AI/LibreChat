@@ -2,9 +2,10 @@ import * as agentsRuntime from '@librechat/agents';
 import { isForcedTemporaryRetention } from 'librechat-data-provider';
 import type { TStartupConfig, TLangfuseUnavailableReason } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
-import { allowsProtectedTrace, protectsChatTelemetry } from '~/protection/telemetry';
+import { protectsChatTelemetry } from '~/protection/telemetry';
 import { isFalseEnv, isTrueEnv } from './utils';
 import { normalizeString } from '~/utils/text';
+import { getTraceMask } from './mask';
 
 const DEFAULT_SAMPLE_RATE = 1;
 const MAX_TRACE_ID_ACCUMULATION = 0xffffffff;
@@ -36,6 +37,60 @@ export function isLangfusePrivacyMaskingSupported(): boolean {
         LANGFUSE_PRIVACY_ENFORCEMENT_SUPPORTED?: boolean;
       }
     ).LANGFUSE_PRIVACY_ENFORCEMENT_SUPPORTED === true
+  );
+}
+
+/**
+ * Whether the installed `@librechat/agents` runtime can mask trace content
+ * and record under a suppressed context. One without the export treats
+ * `masked` as `metricsOnly` and records nothing for a protected chat.
+ */
+export function isLangfuseMaskedPrivacySupported(): boolean {
+  return (
+    (
+      agentsRuntime as {
+        LANGFUSE_MASKED_PRIVACY_SUPPORTED?: boolean;
+      }
+    ).LANGFUSE_MASKED_PRIVACY_SUPPORTED === true
+  );
+}
+
+/** `masked` reaches every destination, `tenant` only the tenant's own, `off` none. */
+export type ProtectedTraceMode = 'masked' | 'tenant' | 'off';
+
+/**
+ * Where the trace of a chat on a PII-protected deployment may go
+ * (`langfuse.protectedTraces.mode`, default `masked`). It is `off` whenever
+ * the content could not be masked: an unknown mode, `privacy.mode:
+ * metricsOnly`, a runtime that cannot mask, or no PII pattern to scan with.
+ */
+export function resolveProtectedTraceMode(appConfig: AppConfig | undefined): ProtectedTraceMode {
+  const mode: string = appConfig?.langfuse?.protectedTraces?.mode ?? 'masked';
+  if (mode !== 'masked' && mode !== 'tenant') {
+    return 'off';
+  }
+  if (
+    isLangfuseMetricsOnlyPrivacy(appConfig) ||
+    !isLangfuseMaskedPrivacySupported() ||
+    getTraceMask(appConfig) == null
+  ) {
+    return 'off';
+  }
+  return mode;
+}
+
+/**
+ * Whether a run's trace and scores reach the central project. A protected
+ * chat under `protectedTraces.mode: tenant` never does, whatever the caller
+ * asked for.
+ */
+export function allowsCentralTrace(
+  appConfig: AppConfig | undefined,
+  requested: boolean | undefined = true,
+): boolean {
+  return (
+    requested &&
+    !(appConfig?.langfuse?.protectedTraces?.mode === 'tenant' && protectsChatTelemetry(appConfig))
   );
 }
 
@@ -93,13 +148,14 @@ function traceIdAccumulation(traceId: string): number {
  * A temporary chat reaches no Langfuse destination unless the deployment opts
  * in. `interface.retentionMode: "ephemeral"` makes every chat temporary, so it
  * counts even when the caller only knows a row's stored flag. Read strictly,
- * since admin config patches persist without validation.
+ * since admin config patches persist without validation. A chat on a
+ * PII-protected deployment reaches one only with its content masked.
  */
 export function isLangfuseTraceAllowed(
   appConfig: AppConfig | undefined,
   isTemporary?: boolean | null,
 ): boolean {
-  if (protectsChatTelemetry(appConfig) && !allowsProtectedTrace()) {
+  if (protectsChatTelemetry(appConfig) && resolveProtectedTraceMode(appConfig) === 'off') {
     return false;
   }
   if (appConfig?.langfuse?.trace?.temporaryChats === true) {
