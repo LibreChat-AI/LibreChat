@@ -220,6 +220,40 @@ describe('Feedback', () => {
     ).toHaveValue('');
   });
 
+  it('saves the comment with its rating when the rating alone could not be saved', async () => {
+    const showToast = jest.fn();
+    handleFeedback.mockImplementationOnce((_input, events) => events?.onFailed());
+    render(
+      <MessagePartsHostProvider host={createMessagePartsHost({ useToast: () => showToast })}>
+        <InMenu>
+          <Feedback handleFeedback={handleFeedback} />
+        </InMenu>
+      </MessagePartsHostProvider>,
+    );
+
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Needs improvement' }));
+    const panel = await screen.findByRole('menu', { name: 'Needs improvement' });
+    fireEvent.click(await within(panel).findByRole('menuitem', { name: 'Other issue' }));
+    expect(showToast).toHaveBeenCalledTimes(1);
+    fireEvent.change(
+      await screen.findByPlaceholderText('Please provide any additional feedback here'),
+      { target: { value: 'Saved on retry' } },
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    expect(handleFeedback).toHaveBeenCalledTimes(2);
+    expect(handleFeedback).toHaveBeenLastCalledWith(
+      {
+        feedback: expect.objectContaining({
+          rating: 'thumbsDown',
+          text: 'Saved on retry',
+          tag: expect.objectContaining({ key: 'other' }),
+        }),
+      },
+      expect.anything(),
+    );
+  });
+
   it('still removes a saved thumbs up without a comment', () => {
     render(
       <InMenu>

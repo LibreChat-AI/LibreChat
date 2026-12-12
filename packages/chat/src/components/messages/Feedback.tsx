@@ -148,6 +148,7 @@ function Feedback({ isLast = false, handleFeedback, feedback: initialFeedback }:
   );
   const [feedback, setFeedback] = useState(stored);
   const [draft, setDraft] = useState('');
+  const commented = useRef<TFeedback | null>(null);
 
   useEffect(() => {
     setFeedback(stored);
@@ -174,6 +175,7 @@ function Feedback({ isLast = false, handleFeedback, feedback: initialFeedback }:
   const handleButtonFeedback = useCallback(
     (fb: TFeedback | undefined) => {
       if (isOtherFeedback(fb?.tag?.key)) {
+        commented.current = fb ?? null;
         setDraft('');
         setOpenDialog(true);
       } else {
@@ -193,13 +195,14 @@ function Feedback({ isLast = false, handleFeedback, feedback: initialFeedback }:
   };
 
   const handleDialogSave = useCallback(() => {
-    if (!feedback || !draft.trim()) {
+    const rated = commented.current;
+    if (!rated || !draft.trim()) {
       return;
     }
-    propagateMinimal({ ...feedback, text: draft });
+    propagateMinimal({ ...rated, text: draft });
     setOpenDialog(false);
     requestAnimationFrame(() => triggerRef.current?.focus());
-  }, [draft, feedback, propagateMinimal]);
+  }, [draft, propagateMinimal]);
 
   const handleDialogClear = useCallback(() => {
     previousRating.current = feedback?.rating;
@@ -225,6 +228,7 @@ function Feedback({ isLast = false, handleFeedback, feedback: initialFeedback }:
           if (isThumbsUp && !isOtherFeedback(feedback.tag?.key)) {
             handleButtonFeedback(undefined);
           } else {
+            commented.current = feedback;
             setDraft(feedback.text ?? '');
             setOpenDialog(true);
           }
