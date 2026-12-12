@@ -74,6 +74,12 @@ function Management({
       names: new Map(applications.map((app) => [app.applicationId, app.name])),
     };
   }, [query.data]);
+  const applicationLabel = (id: string) => {
+    const name = names.get(id);
+    return name && name !== id
+      ? localize('com_ui_discord_application_identifier', { 0: name, 1: id })
+      : id;
+  };
   const callback = query.data?.pages[0]?.setup.oauthCallbackUrl;
   const guilds = useInfiniteQuery(
     [QueryKeys.discordGuilds, principal],
@@ -284,7 +290,7 @@ function Management({
                 <span className="min-w-0 flex-1">
                   <span className="block font-medium">{guild.name}</span>
                   <span className="text-text-secondary text-xs">
-                    {names.get(guild.applicationId) || guild.applicationId}
+                    {applicationLabel(guild.applicationId)}
                   </span>
                 </span>
                 {guild.state === 'active' ? (
@@ -342,7 +348,10 @@ function Management({
           <AlertDialogHeader>
             <AlertDialogTitle>{localize('com_ui_discord_disconnect')}</AlertDialogTitle>
             <AlertDialogDescription>
-              {localize('com_ui_discord_disconnect_confirm', { 0: removing?.name ?? '' })}
+              {localize('com_ui_discord_disconnect_confirm', {
+                0: removing?.name ?? '',
+                1: removing ? applicationLabel(removing.applicationId) : '',
+              })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           {disconnect.isError && (

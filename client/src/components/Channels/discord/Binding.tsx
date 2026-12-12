@@ -52,15 +52,23 @@ export default function Binding({
   const bindings = existing.data?.pages.flatMap((page) => page.bindings) ?? [];
   const sole = !guilds.hasNextPage && active.length === 1 ? active[0] : undefined;
   const automatic = sole?.installationId ?? '';
-  const [previous, setPrevious] = useState(automatic);
-  if (automatic !== previous) {
-    setPrevious(automatic);
-    if (!choice) {
+  const staleChoice =
+    choice &&
+    !picked &&
+    guilds.isSuccess &&
+    !guilds.isFetching &&
+    !guilds.hasNextPage &&
+    !active.some((server) => server.installationId === choice);
+  if (staleChoice) select('');
+  const installationId = (!staleChoice && choice) || automatic;
+  const [previous, setPrevious] = useState(installationId);
+  if (installationId !== previous) {
+    setPrevious(installationId);
+    if (!choice || staleChoice) {
       setInput('');
       setConfirm(undefined);
     }
   }
-  const installationId = choice || automatic;
   const selected =
     active.find((g) => g.installationId === installationId) ??
     (picked?.installationId === installationId ? picked : null);
