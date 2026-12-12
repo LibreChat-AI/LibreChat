@@ -1,6 +1,6 @@
 import React, { memo, useRef, useState, useCallback, useMemo, useEffect } from 'react';
 import * as Ariakit from '@ariakit/react';
-import { getTagsForRating } from 'librechat-data-provider';
+import { getTagsForRating, isOtherFeedback, resolveFeedbackTag } from 'librechat-data-provider';
 import {
   AlertCircle,
   PenTool,
@@ -25,12 +25,17 @@ import {
 } from '@librechat/client';
 import type { TFeedback, TFeedbackTag } from 'librechat-data-provider';
 import type { NamedExoticComponent } from 'react';
-
+import { useMessagePartsHost } from '../../react/host';
 import ActionButton from './ActionButton';
 import Flyout from './Flyout';
 
+export type FeedbackHandler = (
+  input: { feedback: TFeedback | undefined },
+  events?: { onFailed: (saved?: TFeedback) => void },
+) => void;
+
 interface FeedbackProps {
-  handleFeedback: ({ feedback }: { feedback: TFeedback | undefined }) => void;
+  handleFeedback: FeedbackHandler;
   feedback?: TFeedback;
   isLast?: boolean;
 }
@@ -98,7 +103,7 @@ function FeedbackButtons({
     (rating: TFeedback['rating'], tag: TFeedbackTag) => (e: React.MouseEvent<HTMLElement>) => {
       e.preventDefault();
       onFeedback({ rating, tag });
-      if (tag.key === 'other') {
+      if (isOtherFeedback(tag.key)) {
         onOther?.();
       }
     },
@@ -133,27 +138,47 @@ function FeedbackButtons({
 
 function Feedback({ isLast = false, handleFeedback, feedback: initialFeedback }: FeedbackProps) {
   const localize = useLocalize();
+  const showToast = useMessagePartsHost().useToast();
   const triggerRef = useRef<HTMLButtonElement>(null);
   const previousRating = useRef<TFeedback['rating'] | undefined>(initialFeedback?.rating);
   const [openDialog, setOpenDialog] = useState(false);
-  const [feedback, setFeedback] = useState<TFeedback | undefined>(initialFeedback);
+  const stored = useMemo(
+    () => initialFeedback && { ...initialFeedback, tag: resolveFeedbackTag(initialFeedback.tag) },
+    [initialFeedback],
+  );
+  const [feedback, setFeedback] = useState(stored);
+  const [draft, setDraft] = useState('');
+  const commented = useRef<TFeedback | null>(null);
 
   useEffect(() => {
-    setFeedback(initialFeedback);
-  }, [initialFeedback]);
+    setFeedback(stored);
+  }, [stored]);
+
+  const events = useMemo(
+    () => ({
+      onFailed: (saved?: TFeedback) => {
+        setFeedback(saved);
+        showToast({ message: localize('com_ui_feedback_save_failed'), status: 'error' });
+      },
+    }),
+    [localize, showToast],
+  );
 
   const propagateMinimal = useCallback(
     (fb: TFeedback | undefined) => {
       setFeedback(fb);
-      handleFeedback({ feedback: fb });
+      handleFeedback({ feedback: fb }, events);
     },
-    [handleFeedback],
+    [events, handleFeedback],
   );
 
   const handleButtonFeedback = useCallback(
     (fb: TFeedback | undefined) => {
-      if (fb?.tag?.key === 'other') setOpenDialog(true);
-      else {
+      if (isOtherFeedback(fb?.tag?.key)) {
+        commented.current = fb ?? null;
+        setDraft('');
+        setOpenDialog(true);
+      } else {
         setOpenDialog(false);
         /** The pick closes its panel and the row becomes the rated one: focus follows it. */
         requestAnimationFrame(() => triggerRef.current?.focus());
@@ -166,25 +191,26 @@ function Feedback({ isLast = false, handleFeedback, feedback: initialFeedback }:
   const handleOtherOpen = useCallback(() => setOpenDialog(true), []);
 
   const handleTextChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    setFeedback((prev) => (prev ? { ...prev, text: e.target.value } : undefined));
+    setDraft(e.target.value);
   };
 
   const handleDialogSave = useCallback(() => {
-    if (feedback?.tag?.key === 'other' && !feedback?.text?.trim()) {
+    const rated = commented.current;
+    if (!rated || !draft.trim()) {
       return;
     }
-    propagateMinimal(feedback);
+    propagateMinimal({ ...rated, text: draft });
     setOpenDialog(false);
     requestAnimationFrame(() => triggerRef.current?.focus());
-  }, [feedback, propagateMinimal]);
+  }, [draft, propagateMinimal]);
 
   const handleDialogClear = useCallback(() => {
     previousRating.current = feedback?.rating;
     setFeedback(undefined);
-    handleFeedback({ feedback: undefined });
+    handleFeedback({ feedback: undefined }, events);
     setOpenDialog(false);
     requestAnimationFrame(() => triggerRef.current?.focus());
-  }, [feedback?.rating, handleFeedback]);
+  }, [events, feedback?.rating, handleFeedback]);
 
   const renderSingleFeedbackButton = () => {
     if (!feedback) return null;
@@ -199,9 +225,11 @@ function Feedback({ isLast = false, handleFeedback, feedback: initialFeedback }:
         variant={isLast ? 'message-hover' : 'message-hover-reveal'}
         data-hover-active
         onClick={() => {
-          if (isThumbsUp) {
+          if (isThumbsUp && !isOtherFeedback(feedback.tag?.key)) {
             handleButtonFeedback(undefined);
           } else {
+            commented.current = feedback;
+            setDraft(feedback.text ?? '');
             setOpenDialog(true);
           }
         }}
@@ -232,7 +260,7 @@ function Feedback({ isLast = false, handleFeedback, feedback: initialFeedback }:
           </OGDialogTitle>
           <Textarea
             variant="note"
-            value={feedback?.text || ''}
+            value={draft}
             onChange={handleTextChange}
             rows={4}
             placeholder={localize('com_ui_feedback_placeholder')}
@@ -242,7 +270,7 @@ function Feedback({ isLast = false, handleFeedback, feedback: initialFeedback }:
             <Button variant="destructive" onClick={handleDialogClear}>
               {localize('com_ui_delete')}
             </Button>
-            <Button variant="submit" onClick={handleDialogSave} disabled={!feedback?.text?.trim()}>
+            <Button variant="submit" onClick={handleDialogSave} disabled={!draft.trim()}>
               {localize('com_ui_save')}
             </Button>
           </div>

@@ -1,3 +1,4 @@
+import _ from 'lodash';
 import crypto from 'node:crypto';
 import {
   CacheKeys,
@@ -627,7 +628,7 @@ function encodeAgentSortCursor(
  * carrying a true master flag, which the API accepts and which `skillDeps`
  * reads as standing permission to expose the skill-authoring tools.
  */
-function requiresSkillsDisable(scope: unknown): boolean {
+export function requiresSkillsDisable(scope: unknown): boolean {
   return scope !== SkillsScope.all && scope !== SkillsScope.selected;
 }
 
@@ -1572,13 +1573,42 @@ export function createAgentMethods(
     searchParameter: QueryFilter<IAgent>,
   ): Promise<IAgent['versions'] | null> {
     const Agent = mongoose.models.Agent as Model<IAgent>;
-    const result = await Agent.findOne(searchParameter, { versions: 1, _id: 0 }).lean<
-      Pick<IAgent, 'versions'>
-    >();
+    const result = await Agent.findOne(searchParameter, {
+      versions: 1,
+      tool_resources: 1,
+      _id: 0,
+    }).lean<Pick<IAgent, 'versions' | 'tool_resources'>>();
     if (!result) {
       return null;
     }
-    return result.versions ?? [];
+    const versions = result.versions ?? [];
+    const linked = (tool_resources?: AgentToolResources): string[] =>
+      _.compact(_.flatMap(_.values(tool_resources), 'file_ids'));
+    const unlinked = _.difference(
+      _.uniq(versions.flatMap(({ tool_resources }) => linked(tool_resources))),
+      linked(result.tool_resources),
+    );
+    if (unlinked.length === 0) {
+      return versions;
+    }
+    const File = mongoose.models.File as Model<IMongoFile>;
+    const kept = await File.distinct('file_id', { file_id: { $in: unlinked } });
+    const deleted = _.difference(unlinked, kept);
+    if (deleted.length === 0) {
+      return versions;
+    }
+    return versions.map((version) =>
+      linked(version.tool_resources).length === 0
+        ? version
+        : {
+            ...version,
+            tool_resources: _.mapValues(version.tool_resources, (resource) =>
+              resource?.file_ids
+                ? { ...resource, file_ids: _.difference(resource.file_ids, deleted) }
+                : resource,
+            ),
+          },
+    );
   }
 
   /**
@@ -2067,6 +2097,69 @@ export function createAgentMethods(
     return result.matchedCount > 0;
   }
 
+  async function saveLinkedFiles(
+    agent: IAgent,
+    {
+      updatingUserId,
+      edit = () => ({}),
+    }: { updatingUserId?: string; edit?: (agent: IAgent) => Record<string, string[]> } = {},
+  ): Promise<IAgent> {
+    const Agent = mongoose.models.Agent as Model<IAgent>;
+    const linked = ['tools', 'tool_resources'];
+    let current = agent;
+    for (;;) {
+      const changes = edit(current);
+      const next = _.isEmpty(changes)
+        ? current
+        : { ...current, tool_resources: _.cloneDeep(current.tool_resources) };
+      for (const [path, values] of Object.entries(changes)) {
+        _.set(next, path, values);
+      }
+      const newest = _.last(current.versions);
+      const recorded = _.isEqual(_.pick(newest, linked), _.pick(next, linked));
+      if (recorded && _.isEmpty(changes)) return current;
+      const actionsHash = _.get(newest, 'actionsHash');
+      const version = {
+        ..._.omit(next, ['_id', '__v', 'id', 'author', 'version', 'versions']),
+        updatedAt: new Date(),
+        ...(actionsHash != null && { actionsHash }),
+        ...(updatingUserId && { updatedBy: new mongoose.Types.ObjectId(updatingUserId) }),
+      };
+      const count = current.versions?.length ?? 0;
+      const unchanged: QueryFilter<IAgent> = {
+        _id: current._id,
+        versions: count > 0 ? { $size: count } : { $in: [null, []] },
+      };
+      const fenced = [
+        'tools',
+        ...Object.values(EToolResources).map((resource) => `tool_resources.${resource}.file_ids`),
+        ...Object.keys(changes),
+      ];
+      const fenceOf = (state: IAgent) => [
+        state.versions?.length ?? 0,
+        ...fenced.map((path) => _.get(state, path) ?? null),
+      ];
+      for (const path of fenced) {
+        unchanged[path] = { $eq: _.get(current, path) ?? null };
+      }
+      const saved = (await Agent.findOneAndUpdate(
+        unchanged,
+        {
+          ...(!_.isEmpty(changes) && { $set: changes }),
+          ...(!recorded && { $push: { versions: version } }),
+        },
+        { new: true },
+      ).lean()) as IAgent | null;
+      if (saved) return saved;
+      const changed = (await Agent.findById(current._id).lean()) as IAgent | null;
+      if (!changed) return current;
+      if (_.isEqual(fenceOf(changed), fenceOf(current))) {
+        throw new AgentRevisionConflictError('Agent changed during update; reload and try again');
+      }
+      current = changed;
+    }
+  }
+
   /**
    * Modifies an agent with the resource file id.
    */
@@ -2086,7 +2179,8 @@ export function createAgentMethods(
     if (typeof agent_id !== 'string' || !agent_id || !isAgentToolResourceKey(tool_resource)) {
       throw new Error('Invalid agent resource link');
     }
-    const current = await getAgent({ id: agent_id });
+    const Agent = mongoose.models.Agent as Model<IAgent>;
+    const current = (await Agent.findOne({ id: agent_id }).lean()) as IAgent | null;
     if (
       !current ||
       (authorizedAgentObjectId && current._id.toString() !== authorizedAgentObjectId)
@@ -2094,15 +2188,17 @@ export function createAgentMethods(
       throw new Error('Agent not found for adding resource file');
     }
     const fileIdsPath = `tool_resources.${tool_resource}.file_ids`;
-    const agent = await updateAgent(
-      { id: agent_id, _id: current._id },
-      { $addToSet: { tools: tool_resource, [fileIdsPath]: file_id } },
-      { updatingUserId },
-    );
-    if (!agent) {
-      throw new Error('Agent not found for adding resource file');
-    }
-    return agent;
+    return saveLinkedFiles(current, {
+      updatingUserId,
+      edit: (agent) => {
+        const tools = agent.tools ?? [];
+        const fileIds: string[] = _.get(agent, fileIdsPath) ?? [];
+        return {
+          ...(!tools.includes(tool_resource) && { tools: [...tools, tool_resource] }),
+          ...(!fileIds.includes(file_id) && { [fileIdsPath]: [...fileIds, file_id] }),
+        };
+      },
+    });
   }
 
   /**
@@ -2129,26 +2225,24 @@ export function createAgentMethods(
       {},
     );
 
-    const pullAllOps: Record<string, string[]> = {};
-    for (const [resource, fileIds] of Object.entries(filesByResource)) {
-      const fileIdsPath = `tool_resources.${resource}.file_ids`;
-      pullAllOps[fileIdsPath] = fileIds;
+    const agent = (await Agent.findOne(searchParameter).lean()) as IAgent | null;
+    if (!agent) {
+      throw new Error('Agent not found for removing resource files');
     }
-
-    const updatePullData = { $pullAll: pullAllOps };
-    const agentAfterPull = (await Agent.findOneAndUpdate(searchParameter, updatePullData, {
-      new: true,
-    }).lean()) as IAgent | null;
-
-    if (!agentAfterPull) {
-      const agentExists = await getAgent(searchParameter);
-      if (!agentExists) {
-        throw new Error('Agent not found for removing resource files');
-      }
+    const unlink = (linked: IAgent) =>
+      Object.fromEntries(
+        Object.entries(filesByResource).flatMap(([resource, fileIds]) => {
+          const path = `tool_resources.${resource}.file_ids`;
+          const stored: string[] = _.get(linked, path) ?? [];
+          return _.intersection(stored, fileIds).length > 0
+            ? [[path, _.difference(stored, fileIds)]]
+            : [];
+        }),
+      );
+    return saveLinkedFiles(agent, { edit: unlink }).catch((error: unknown) => {
+      if (!(error instanceof AgentRevisionConflictError)) throw error;
       throw new Error('Failed to update agent during file removal (pull step)');
-    }
-
-    return agentAfterPull;
+    });
   }
 
   /**

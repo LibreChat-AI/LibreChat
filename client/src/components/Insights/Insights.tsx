@@ -1,21 +1,26 @@
-import { useEffect, useId } from 'react';
+import { useEffect, useId, useMemo, useRef } from 'react';
 import { useSetAtom } from 'jotai';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
-import { BarChart3, LockKeyhole } from 'lucide-react';
+import { resolveInsightsConfig } from 'librechat-data-provider';
+import { BarChart3, ListFilter, LockKeyhole } from 'lucide-react';
 import { Alert, Button, EmptyState, RetryableError, Skeleton } from '@librechat/client';
-import type { TInsightsParams, TInsightsResponse } from 'librechat-data-provider';
+import type { TInsightsAgent, TInsightsParams, TInsightsResponse } from 'librechat-data-provider';
+import { useGetStartupConfig, useInsightsAccessQuery, useInsightsQuery } from '~/data-provider';
 import { insightsFiltersAtom, useApplyInsightsLink, useInsightsParams } from './state';
-import { useInsightsAccessQuery, useInsightsQuery } from '~/data-provider';
+import { getVersionBuckets, getVersionNotes, savedWithin } from './versions';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { PanelContent, PanelHeader } from '~/components/ui';
 import { useAuthContext, useLocalize } from '~/hooks';
 import { Agents, Endpoints, Models } from './Usage';
 import { Period, ScopePicker } from './Filters';
+import Activity, { Outcomes } from './Activity';
 import { cn, setDocumentTitle } from '~/utils';
 import Conversations from './Conversations';
-import Activity from './Activity';
+import ModelTable from './Models';
+import Comments from './Comments';
+import Feedback from './Feedback';
 import Quality from './Quality';
 import People from './People';
 import Rhythm from './Rhythm';
@@ -52,8 +57,11 @@ function cards(data: TInsightsResponse, params: TInsightsParams, locale: string,
     ...(data.scope === 'all'
       ? [{ id: 'endpoints', node: <Endpoints data={data} locale={locale} /> }]
       : []),
-    { id: 'rhythm', node: <Rhythm data={data} locale={locale} dense={narrow} /> },
     { id: 'quality', node: <Quality data={data} locale={locale} /> },
+    { id: 'rhythm', node: <Rhythm data={data} locale={locale} dense={narrow} /> },
+    ...(data.summary.feedback
+      ? [{ id: 'feedback', node: <Feedback data={data} locale={locale} /> }]
+      : []),
   ];
 }
 
@@ -75,14 +83,33 @@ function Dashboard({
   narrow: boolean;
   panel: boolean;
 }) {
+  const localize = useLocalize();
+  const { data: config } = useGetStartupConfig();
+  const { versionMarkerLimit } = resolveInsightsConfig(config?.interface?.insights);
+  const notes = useMemo(() => {
+    if (!data.agentVersions?.length) {
+      return [];
+    }
+    const buckets = getVersionBuckets(
+      data.timeline,
+      data.agentVersions,
+      params.timeZone ?? 'UTC',
+      new Date(),
+      versionMarkerLimit,
+      data.range,
+    );
+    return getVersionNotes(buckets, localize);
+  }, [data, localize, params.timeZone, versionMarkerLimit]);
   const list = cards(data, params, locale, narrow);
-  /** Five cards read as three over two, with the heatmap taking the wider slot; four as a
-   *  square; three as a row. */
+  const updated = data.summary.feedback != null;
+  const details = data.details !== false;
+  /** Six cards read as two rows of three; five as three over two, with the heatmap taking the
+   *  wider slot; four as a square. */
   const columns = list.length === 4 ? '@4xl/insights:grid-cols-2' : '@4xl/insights:grid-cols-3';
   return (
     <div className={cn('flex flex-col gap-3', panel && 'px-3')}>
       <Tiles data={data} locale={locale} />
-      <Activity data={data} locale={locale} />
+      <Activity data={data} locale={locale} notes={notes} />
       <div className={cn('grid gap-3', columns)}>
         {list.map((card) => (
           <div
@@ -96,8 +123,13 @@ function Dashboard({
           </div>
         ))}
       </div>
-      <People data={data} locale={locale} dense={panel} />
-      {!panel && <Conversations key={JSON.stringify(params)} params={params} locale={locale} />}
+      {updated && <Outcomes data={data} locale={locale} notes={notes} />}
+      {updated && data.scope === 'agents' && <ModelTable data={data} locale={locale} />}
+      {updated && <Comments data={data} locale={locale} />}
+      {details && <People data={data} locale={locale} dense={panel} />}
+      {details && !panel && (
+        <Conversations key={JSON.stringify(params)} params={params} locale={locale} />
+      )}
     </div>
   );
 }
@@ -118,7 +150,10 @@ export default function Insights() {
   const scopes = access.data?.scopes ?? [];
   const params = useInsightsParams(scopes);
   const insights = useInsightsQuery(params, { enabled: scopes.length > 0, retry: false });
-  const data = insights.data;
+  const response = insights.data;
+  const choosing = response != null && 'selectionRequired' in response;
+  const data = choosing ? null : response;
+  const unchosen = choosing && params.scope == null;
   const setFilters = useSetAtom(insightsFiltersAtom);
   const forbidden = insights.isError && responseStatus(insights.error) === 403;
   const pickedAgent = (params.agentIds?.length ?? 0) > 0;
@@ -155,7 +190,16 @@ export default function Insights() {
     }
   }, [forbidden, pickedAgent, setFilters]);
 
-  const scope = data ? <ScopePicker scopes={scopes} agents={data.agents} dense={narrow} /> : null;
+  const lastAgents = useRef<TInsightsAgent[] | null>(null);
+  useEffect(() => {
+    if (response) {
+      lastAgents.current = response.agents;
+    }
+  }, [response]);
+  const choices = response?.agents ?? lastAgents.current;
+  const scope = choices ? (
+    <ScopePicker scopes={scopes} agents={choices} dense={narrow} unchosen={unchosen} />
+  ) : null;
 
   /** A failed refresh keeps the last figures, and says so above whatever they show. */
   const refreshError =
@@ -196,6 +240,15 @@ export default function Insights() {
         />
       );
     }
+    if (unchosen && !insights.isError) {
+      return (
+        <EmptyState
+          icon={ListFilter}
+          title={localize('com_insights_choose_scope')}
+          description={localize('com_insights_choose_scope_detail')}
+        />
+      );
+    }
     if (insights.isError && !data) {
       return (
         <RetryableError
@@ -217,8 +270,13 @@ export default function Insights() {
     /** Empty only when nothing happened in either window and nobody went quiet: a quiet
      *  period still has its comparison and the people who stopped. */
     const idle = (summary: TInsightsResponse['summary']) =>
-      summary.totalMessages === 0 && summary.totalConversations === 0;
-    if (idle(data.summary) && idle(data.previous) && data.churnedUsers.length === 0) {
+      summary.totalMessages === 0 && summary.totalConversations === 0 && !summary.totalCost;
+    if (
+      idle(data.summary) &&
+      idle(data.previous) &&
+      data.churnedUsers.length === 0 &&
+      !savedWithin(data.agentVersions ?? [], data.range)
+    ) {
       return (
         <>
           {refreshError}
@@ -272,7 +330,9 @@ export default function Insights() {
         )}
       </PanelHeader>
       <PanelContent
-        isLoading={access.isLoading || (scopes.length > 0 && insights.isLoading)}
+        isLoading={
+          access.isLoading || (scopes.length > 0 && insights.isLoading) || (choosing && !unchosen)
+        }
         skeleton={<Loading panel={panel} />}
       >
         {renderContent()}

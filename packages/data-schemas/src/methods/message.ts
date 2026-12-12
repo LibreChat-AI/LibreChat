@@ -28,12 +28,18 @@ import {
   clearGenerationFences,
   createGenerationFenceStorage,
 } from './generationFence';
+import {
+  settleRecords,
+  insightsIdentityKey,
+  lookupInsightsAttributions,
+} from './insightsAttribution';
 import { createChatExpirationDate, createTempChatExpirationDate } from '~/utils/tempChatRetention';
 import { activeExpirationFilter, createFallbackRetentionDate } from '~/utils/retention';
 import { FixedScheduleConflict, noFixedScheduleHold } from './fixedSchedule';
 import { fitBoundAppSnapshots, hasBoundAppSnapshots } from './appSnapshots';
 import { clearDeletionJournal, deletionJournal } from './deletionJournal';
 import { applySharedParents, retainSharedParents } from './shareParents';
+import { SYSTEM_TENANT_ID, tenantStorage } from '~/config/tenantContext';
 import { prepareSubagentContentDeletion } from './subagentContent';
 import { withoutMeiliIndexing } from '~/models/plugins/mongoMeili';
 import { SERVER_AUTHORED_MESSAGE_FILTER } from '~/utils/authored';
@@ -44,7 +50,6 @@ import { holdFiles, holdRows, holdScope } from './fileHolds';
 import { createConversationRetention } from './retention';
 import { hideTrashedMessageFiles } from './messageFiles';
 import { CLIENT_MESSAGE_SELECT } from './messageSelect';
-import { tenantStorage } from '~/config/tenantContext';
 import { fixedScheduleClaim } from './fixedSchedule';
 import { referencedFileIds } from './fileReferences';
 import { createAclEntryMethods } from './aclEntry';
@@ -318,6 +323,7 @@ function sanitizeMessageUpdate(update: Record<string, unknown>): Record<string, 
           '_id',
           'tenantId',
           '__v',
+          'insightsAgentId',
           'checkpointReservation',
           'generationWriteEpoch',
           'playgroundEdge',
@@ -332,6 +338,11 @@ function sanitizeMessageUpdate(update: Record<string, unknown>): Record<string, 
 /** Conservatively admit any server-bound resource to the slow path, including legacy MIME forms. */
 const NO_BOUND_APPS = { 'attachments.ui_resources.serverBinding': { $exists: false } };
 
+type IndexedAttribution = {
+  insightsAgentId?: string;
+  refreshInsightsAttribution?: boolean;
+};
+
 /**
  * A terminal save that must drop a stored `contextMeta` unsets it in the same
  * update that persists the response, so no failure between two writes can
@@ -339,16 +350,19 @@ const NO_BOUND_APPS = { 'attachments.ui_resources.serverBinding': { $exists: fal
  */
 function buildMessageSaveUpdate(
   update: Record<string, unknown>,
-  options: {
+  options: IndexedAttribution & {
     stampModelOutputOnInsert: boolean;
     unsetContextMeta: boolean;
     unsetPrivateText?: boolean;
-    retentionOnInsert?: { expiredAt: Date; isTemporary: false };
-    createdAtOnInsert?: Date;
+    retentionOnInsert?: { expiredAt: Date; isTemporary: false } | null;
+    createdAtOnInsert?: Date | null;
   },
 ): UpdateQuery<IMessage> {
   return {
-    $set: update,
+    $set: {
+      ...update,
+      ...(options.insightsAgentId !== undefined && { insightsAgentId: options.insightsAgentId }),
+    },
     $inc: { __v: 1 },
     ...((options.stampModelOutputOnInsert ||
       options.retentionOnInsert != null ||
@@ -359,8 +373,12 @@ function buildMessageSaveUpdate(
         ...(options.createdAtOnInsert != null && { createdAt: options.createdAtOnInsert }),
       },
     }),
-    ...((options.unsetContextMeta || options.unsetPrivateText) && {
+    ...((options.unsetContextMeta ||
+      options.unsetPrivateText ||
+      (options.refreshInsightsAttribution && options.insightsAgentId === undefined)) && {
       $unset: {
+        ...(options.refreshInsightsAttribution &&
+          options.insightsAgentId === undefined && { insightsAgentId: 1 }),
         ...(options.unsetContextMeta && { contextMeta: 1 }),
         ...(options.unsetPrivateText && {
           privateText: 1,
@@ -398,7 +416,7 @@ async function findOneAndMergeMessageProvenance(
   update: Record<string, unknown>,
   userSubmittedPaths: readonly string[],
   userSubmittedMessageFieldPaths: readonly UserSubmittedMessageFieldPath[],
-  options: {
+  options: IndexedAttribution & {
     session?: ClientSession;
     upsert: boolean;
     stampModelOutputOnInsert?: boolean;
@@ -477,27 +495,13 @@ async function findOneAndMergeMessageProvenance(
       if (options.claimWrite) await options.claimWrite();
       const message = await Message.findOneAndUpdate(
         filter,
-        {
-          $set: admittedUpdate,
-          $inc: { __v: 1 },
-          ...(current == null &&
-            (options.retentionOnInsert != null || options.createdAtOnInsert != null) && {
-              $setOnInsert: {
-                ...options.retentionOnInsert,
-                ...(options.createdAtOnInsert != null && { createdAt: options.createdAtOnInsert }),
-              },
-            }),
-          ...((options.unsetContextMeta || options.unsetPrivateText) && {
-            $unset: {
-              ...(options.unsetContextMeta && { contextMeta: 1 }),
-              ...(options.unsetPrivateText && {
-                privateText: 1,
-                privacyRevision: 1,
-                ...(update.privateTextTokens === undefined && { privateTextTokens: 1 }),
-              }),
-            },
-          }),
-        },
+        buildMessageSaveUpdate(admittedUpdate, {
+          ...options,
+          stampModelOutputOnInsert: false,
+          unsetContextMeta: options.unsetContextMeta ?? false,
+          retentionOnInsert: current == null ? options.retentionOnInsert : null,
+          createdAtOnInsert: current == null ? options.createdAtOnInsert : null,
+        }),
         {
           upsert: options.upsert && current == null,
           new: true,
@@ -1218,6 +1222,11 @@ export interface MessageDependencies extends FixedScheduleWrites {
   getMCPAppMessageBudget?: () => Promise<number | undefined>;
 }
 
+const attributionTenant = (): { tenantId?: string } => {
+  const tenantId = tenantStorage.getStore()?.tenantId;
+  return tenantId && tenantId !== SYSTEM_TENANT_ID ? { tenantId } : {};
+};
+
 export function createMessageMethods(
   mongoose: typeof import('mongoose'),
   deps: MessageDependencies = {},
@@ -1278,7 +1287,7 @@ export function createMessageMethods(
   async function writeMessage(
     identity: QueryFilter<IMessage>,
     input: Record<string, unknown>,
-    options: {
+    options: IndexedAttribution & {
       upsert: boolean;
       stampModelOutputOnInsert?: boolean;
       unsetContextMeta?: boolean;
@@ -1293,6 +1302,27 @@ export function createMessageMethods(
   ): Promise<IMessage | null> {
     const Message = mongoose.models.Message as Model<IMessage>;
     const update = sanitizeMessageUpdate(input);
+    const attributionIdentity = {
+      conversationId: typeof update.conversationId === 'string' ? update.conversationId : undefined,
+      user: typeof update.user === 'string' ? update.user : undefined,
+      ...attributionTenant(),
+    };
+    if (!attributionIdentity.user && typeof identity.user === 'string') {
+      attributionIdentity.user = identity.user;
+    }
+    if (attributionIdentity.conversationId && attributionIdentity.user) {
+      const { fresh, hints } = await lookupInsightsAttributions(
+        mongoose,
+        [attributionIdentity],
+        deps.saveSession,
+      );
+      options = {
+        ...options,
+        refreshInsightsAttribution: fresh,
+        insightsAgentId: hints.get(insightsIdentityKey(attributionIdentity)),
+      };
+    }
+    const written = [{ ...attributionIdentity, insightsAgentId: options.insightsAgentId }];
     const paths = normalizeUserSubmittedPaths(update.userSubmittedPaths);
     const fields = normalizeUserSubmittedMessageFieldPaths(update.userSubmittedMessageFieldPaths);
     delete update.userSubmittedPaths;
@@ -1315,6 +1345,8 @@ export function createMessageMethods(
         const fast = await Message.findOneAndUpdate(
           { ...identity, ...NO_BOUND_APPS },
           buildMessageSaveUpdate(update, {
+            insightsAgentId: options.insightsAgentId,
+            refreshInsightsAttribution: options.refreshInsightsAttribution,
             stampModelOutputOnInsert: options.stampModelOutputOnInsert ?? false,
             unsetContextMeta: options.unsetContextMeta ?? false,
             retentionOnInsert: options.retentionOnInsert,
@@ -1334,19 +1366,29 @@ export function createMessageMethods(
         );
         if (fast.value) {
           options.onWrite?.(fast.lastErrorObject?.updatedExisting === false, fast.value._id);
+          await settleRecords(mongoose, written, deps.saveSession);
           return fast.value;
         }
       } catch (error) {
         if (deps.saveSession || !isDuplicateKeyError(error)) throw error;
       }
     }
-    return findOneAndMergeMessageProvenance(Message, identity, update, paths, fields, {
-      ...options,
-      session: deps.saveSession,
-      privateMessagePaths: privateMessagePaths(),
-      prepareAppUpdate: (current, sanitized) =>
-        prepareAppUpdate(sanitized, current, options.unsetContextMeta, options.retentionOnInsert),
-    });
+    const merged = await findOneAndMergeMessageProvenance(
+      Message,
+      identity,
+      update,
+      paths,
+      fields,
+      {
+        ...options,
+        session: deps.saveSession,
+        privateMessagePaths: privateMessagePaths(),
+        prepareAppUpdate: (current, sanitized) =>
+          prepareAppUpdate(sanitized, current, options.unsetContextMeta, options.retentionOnInsert),
+      },
+    );
+    if (merged) await settleRecords(mongoose, written, deps.saveSession);
+    return merged;
   }
 
   /** A late writer may have already chosen a parent while the provider was generating. */
@@ -1636,12 +1678,25 @@ export function createMessageMethods(
           throw new Error('A private message cannot use the ordinary insert-only writer.');
         }
         const now = new Date();
+        const attributionIdentity = {
+          conversationId,
+          user: userId,
+          ...attributionTenant(),
+        };
+        const { hints } = await lookupInsightsAttributions(
+          mongoose,
+          [attributionIdentity],
+          deps.saveSession,
+        );
+        delete update.insightsAgentId;
+        const insightsAgentId = hints.get(insightsIdentityKey(attributionIdentity));
         if (claimWrite) await claimWrite();
         const existingOrInserted = await Message.findOneAndUpdate(
           identity,
           {
             $setOnInsert: {
               ...update,
+              ...(insightsAgentId !== undefined && { insightsAgentId }),
               ...(snapshot && stampModelOutputOnInsert && { isUserSubmitted: false }),
               ...(userSubmittedPaths.length > 0 && { userSubmittedPaths }),
               ...(userSubmittedMessageFieldPaths.length > 0 && { userSubmittedMessageFieldPaths }),
@@ -1659,6 +1714,13 @@ export function createMessageMethods(
           },
         );
         if (!existingOrInserted.value) return null;
+        if (existingOrInserted.lastErrorObject?.updatedExisting === false) {
+          await settleRecords(
+            mongoose,
+            [{ ...attributionIdentity, insightsAgentId }],
+            deps.saveSession,
+          );
+        }
         if (!snapshot || existingOrInserted.lastErrorObject?.updatedExisting === false) {
           return await reconcileSaved(existingOrInserted.value);
         }
@@ -1858,10 +1920,21 @@ export function createMessageMethods(
     const claim = fixedScheduleClaim(deps);
     try {
       const Message = mongoose.models.Message as Model<IMessage>;
+      const attributionIdentities = messages.map((message) => ({
+        conversationId:
+          typeof message.conversationId === 'string' ? message.conversationId : undefined,
+        user: typeof message.user === 'string' ? message.user : undefined,
+        ...attributionTenant(),
+      }));
+      const { fresh, hints } = await lookupInsightsAttributions(
+        mongoose,
+        attributionIdentities,
+        deps.saveSession,
+      );
       const scopes = claim
         ? new Map<string, { user: string; conversationId: string; retention: boolean }>()
         : undefined;
-      const bulkOps = messages.map((message) => {
+      const bulkOps = messages.map((message, index) => {
         const { user, conversationId } = message;
         if (scopes) {
           if (
@@ -1878,6 +1951,8 @@ export function createMessageMethods(
           else scopes.set(key, { user, conversationId, retention });
         }
         const normalizedMessage = sanitizeMessageUpdate(message);
+        const hint = hints.get(insightsIdentityKey(attributionIdentities[index]));
+        if (hint !== undefined) normalizedMessage.insightsAgentId = hint;
         delete normalizedMessage.playgroundOrigin;
         delete normalizedMessage.snapshotOwner;
         delete normalizedMessage.privateText;
@@ -1927,6 +2002,10 @@ export function createMessageMethods(
               $set: normalizedMessage,
               $inc: { __v: 1 },
               $unset: {
+                ...(fresh &&
+                  hint == null &&
+                  attributionIdentities[index].conversationId &&
+                  attributionIdentities[index].user && { insightsAgentId: 1 }),
                 privateText: 1,
                 privacyRevision: 1,
                 ...(normalizedMessage.privateTextTokens == null && { privateTextTokens: 1 }),
@@ -1999,6 +2078,14 @@ export function createMessageMethods(
             throw error;
           result = failure.result;
           for (const { index } of failure.writeErrors) guarded.push(ordinary[index]);
+        } finally {
+          await settleRecords(
+            mongoose,
+            attributionIdentities.map((identity) => ({
+              ...identity,
+              insightsAgentId: hints.get(insightsIdentityKey(identity)),
+            })),
+          );
         }
       }
       // Ordinary imports stay batched; exceptional App rows are admitted one at a time.

@@ -3,13 +3,18 @@ import {
   INSIGHTS_SEARCH_MAX_LENGTH,
   INSIGHTS_SEARCH_MIN_LENGTH,
   INSIGHTS_AGENT_ID_MAX_LENGTH,
-  type InsightsScope,
-  type TInsightsParams,
+  resolveInsightsConfig,
+} from 'librechat-data-provider';
+import type {
+  InsightsScope,
+  TInsightsParams,
+  TInsightsSelectionResponse,
 } from 'librechat-data-provider';
 import type { InsightsMethods } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { InsightsAccess, InsightsAccessOptions } from './access';
 import type { ServerRequest } from '~/types';
+import { getSafeErrorMetadata } from '~/utils/errors';
 
 type InsightsHandlerDeps = {
   resolveAccess: (
@@ -66,12 +71,8 @@ const timeZoneValue = (value: unknown): string | undefined => {
 
 /** The deployment's `interface.insights`: `false`, or `{ enabled: false }`, turns the
  *  administrator default off, and `{ limit }` sets the rows in each ranking. */
-const insightsConfig = (req: ServerRequest) => {
-  const setting = req.config?.interfaceConfig?.insights;
-  return typeof setting === 'object' && setting != null
-    ? { enabled: setting.enabled !== false, limit: setting.limit }
-    : { enabled: setting !== false, limit: undefined };
-};
+const insightsConfig = (req: ServerRequest) =>
+  resolveInsightsConfig(req.config?.interfaceConfig?.insights);
 
 const accessOptions = (req: ServerRequest): InsightsAccessOptions => ({
   adminDefault: insightsConfig(req).enabled,
@@ -103,8 +104,9 @@ async function readRequest(
   if (requestedScope != null && !access.scopes.includes(requestedScope)) {
     return { status: 403 as const };
   }
-  const scope = requestedScope ?? access.scopes[0];
   const requestedAgentIds = stringValues(req.query.agentIds);
+  const pickedAgents = requestedAgentIds.length > 0 && access.scopes.includes('agents');
+  const scope = requestedScope ?? (pickedAgents ? 'agents' : access.scopes[0]);
   const authorizedAgentIds = new Set(access.agents.map((agent) => agent.id));
   if (
     requestedAgentIds.some(
@@ -114,14 +116,24 @@ async function readRequest(
   ) {
     return { status: 403 as const };
   }
+  const { limit, showDetails, commentLimit, adminAutoSelectAllAgents } = insightsConfig(req);
+  const agentIds = requestedAgentIds.length > 0 ? requestedAgentIds : [...authorizedAgentIds];
+  const inspectable = new Set(access.detailAgentIds);
   return {
     status: 200 as const,
+    selectionRequired:
+      !adminAutoSelectAllAgents &&
+      access.scopes.includes('all') &&
+      requestedScope == null &&
+      requestedAgentIds.length === 0,
     options: {
       scope,
       agents: access.agents,
-      agentIds: requestedAgentIds.length > 0 ? requestedAgentIds : [...authorizedAgentIds],
+      agentIds,
+      details: showDetails && agentIds.every((agentId) => inspectable.has(agentId)),
+      commentLimit,
       tenantId: stringValue(req.user.tenantId),
-      limit: insightsConfig(req).limit,
+      ...(limit != null && { limit }),
       range: insightsRange(req.query.range),
       fromTimestamp: stringValue(req.query.fromTimestamp),
       toTimestamp: stringValue(req.query.toTimestamp),
@@ -150,7 +162,7 @@ export function createInsightsAccessHandler({
       }
       res.json({ access: true, scopes });
     } catch (error) {
-      logger.error('[Insights] Failed to load access status', error);
+      logger.error('[Insights] Failed to load access status', getSafeErrorMetadata(error));
       res.status(500).json({ message: 'Failed to load insights access' });
     }
   };
@@ -167,9 +179,17 @@ export function createInsightsHandler({
         res.status(request.status).json(refusals[request.status]);
         return;
       }
+      if (request.selectionRequired) {
+        const selection: TInsightsSelectionResponse = {
+          selectionRequired: true,
+          agents: request.options.agents,
+        };
+        res.json(selection);
+        return;
+      }
       res.json(await getInsights(request.options));
     } catch (error) {
-      logger.error('[Insights] Failed to load dashboard', error);
+      logger.error('[Insights] Failed to load dashboard', getSafeErrorMetadata(error));
       res.status(500).json({ message: 'Failed to load insights' });
     }
   };
@@ -186,6 +206,10 @@ export function createInsightsConversationsHandler({
         res.status(request.status).json(refusals[request.status]);
         return;
       }
+      if (!request.options.details) {
+        res.status(403).json(refusals[403]);
+        return;
+      }
       const requestedSearch = stringValue(req.query.search)?.slice(0, INSIGHTS_SEARCH_MAX_LENGTH);
       res.json(
         await getInsightsConversations({
@@ -199,7 +223,7 @@ export function createInsightsConversationsHandler({
         }),
       );
     } catch (error) {
-      logger.error('[Insights] Failed to load conversations', error);
+      logger.error('[Insights] Failed to load conversations', getSafeErrorMetadata(error));
       res.status(500).json({ message: 'Failed to load insights conversations' });
     }
   };

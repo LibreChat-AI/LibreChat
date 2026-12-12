@@ -5,6 +5,7 @@ import type { ITransaction } from '~/schema/transaction';
 import type { TxData } from './transaction';
 import { createTxMethods, tokenValues, premiumTokenValues, defaultRate } from './tx';
 import { matchModelName, findMatchingPattern } from './test-helpers';
+import { runAsSystem, tenantStorage } from '~/config/tenantContext';
 import { createSpendTokensMethods } from './spendTokens';
 import { createTransactionMethods } from './transaction';
 import { createModels } from '~/models';
@@ -25,6 +26,7 @@ let createTransaction: ReturnType<typeof createTransactionMethods>['createTransa
 let createStructuredTransaction: ReturnType<
   typeof createTransactionMethods
 >['createStructuredTransaction'];
+let bulkInsertTransactions: ReturnType<typeof createTransactionMethods>['bulkInsertTransactions'];
 let reserveBalance: ReturnType<typeof createTransactionMethods>['reserveBalance'];
 let renewBalanceReservation: ReturnType<typeof createTransactionMethods>['renewBalanceReservation'];
 let releaseBalanceReservation: ReturnType<
@@ -59,6 +61,7 @@ beforeAll(async () => {
   });
   createTransaction = transactionMethods.createTransaction;
   createStructuredTransaction = transactionMethods.createStructuredTransaction;
+  bulkInsertTransactions = transactionMethods.bulkInsertTransactions;
   reserveBalance = transactionMethods.reserveBalance;
   renewBalanceReservation = transactionMethods.renewBalanceReservation;
   releaseBalanceReservation = transactionMethods.releaseBalanceReservation;
@@ -444,6 +447,35 @@ describe('NaN Handling Tests', () => {
     expect(result).toBeUndefined();
     const balance = await Balance.findOne({ user: userId });
     expect(balance?.tokenCredits).toBe(initialBalance);
+  });
+});
+
+describe('Transaction tenants', () => {
+  const record = async () => {
+    const user = new mongoose.Types.ObjectId();
+    const conversationId = 'test-conversation-id';
+    const txData: TxData = { user, conversationId, model: 'gpt-4', tokenType: 'prompt' };
+    await createTransaction({ ...txData, rawAmount: -100 });
+    await createStructuredTransaction({ ...txData, inputTokens: -100 });
+    await bulkInsertTransactions([
+      { user: user.toString(), conversationId, tokenType: 'prompt', tokenValue: -100 },
+    ]);
+  };
+  const tenants = async () =>
+    (await Transaction.find({}, { _id: 0, tenantId: 1 }).lean()).map(({ tenantId }) => tenantId);
+
+  test('system work stores no tenant', async () => {
+    await runAsSystem(record);
+
+    const stored = await tenants();
+    expect(stored).toHaveLength(3);
+    expect(stored.every((tenantId) => tenantId == null)).toBe(true);
+  });
+
+  test('a tenant request stores its own tenant', async () => {
+    await tenantStorage.run({ tenantId: 'tenant-a' }, record);
+
+    expect(await tenants()).toEqual(['tenant-a', 'tenant-a', 'tenant-a']);
   });
 });
 

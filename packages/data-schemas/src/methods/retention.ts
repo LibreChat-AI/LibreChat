@@ -3,6 +3,12 @@ import type { ClientSession, QueryFilter, Model, Types } from 'mongoose';
 import type { SchemaWithMeiliMethods } from '~/models/plugins/mongoMeili';
 import type { AppConfig, IConversation, IMessage } from '~/types';
 import type { FixedScheduleWrites } from './fixedSchedule';
+import {
+  confirmExclusion,
+  includeInInsights,
+  excludeFromInsights,
+  syncInsightsAttribution,
+} from './insightsAttribution';
 import { createTempChatExpirationDate } from '~/utils/tempChatRetention';
 import { withoutMeiliIndexing } from '~/models/plugins/mongoMeili';
 import { createFallbackRetentionDate } from '~/utils/retention';
@@ -19,9 +25,11 @@ import logger from '~/config/winston';
 type Context = { userId: string; interfaceConfig?: AppConfig['interfaceConfig'] };
 type Target = { conversationId: string; messageIds?: string[] };
 type Conversion = {
+  chat: { conversationId: string; tenantId?: string };
   recoverable?: boolean;
   filter?: QueryFilter<IConversation>;
   set?: Pick<IConversation, 'isArchived' | 'archivedAt'>;
+  prepare?: () => Promise<void>;
 };
 
 export function createConversationRetention(
@@ -38,7 +46,7 @@ export function createConversationRetention(
     user: string,
     id: Types.ObjectId,
     deadline: Date,
-    options?: Conversion,
+    options: Conversion,
   ) => Promise<boolean>;
 } {
   const retainResponses = createResponseRetention(mongoose, session);
@@ -56,23 +64,37 @@ export function createConversationRetention(
     userId: string,
     _id: Types.ObjectId,
     expiredAt: Date,
-    { filter, set, recoverable }: Conversion = {},
+    { chat, filter, set, recoverable, prepare }: Conversion,
   ): Promise<boolean> {
     const Conversation = mongoose.models.Conversation as Model<IConversation>;
-    const replaced = await withoutMeiliIndexing(
-      Conversation.findOneAndUpdate(
-        { ...filter, _id, isTemporary: { $ne: true } },
-        recoverable
-          ? { $set: { ...set, isTemporary: true, expiredAt }, $rename: { tags: 'retentionTags' } }
-          : { $set: { ...set, isTemporary: true, expiredAt, tags: [] } },
-        { new: false, timestamps: false, session },
-      ),
-    )
-      .select('tags')
-      .lean<Pick<IConversation, 'tags'> | null>();
+    const identity = { ...chat, user: userId };
+    await excludeFromInsights(mongoose, identity, session);
+    const restore = async () => {
+      if (!session) await includeInInsights(mongoose, identity);
+    };
+    let replaced: Pick<IConversation, 'tags'> | null;
+    try {
+      await prepare?.();
+      replaced = await withoutMeiliIndexing(
+        Conversation.findOneAndUpdate(
+          { ...filter, _id, isTemporary: { $ne: true } },
+          recoverable
+            ? { $set: { ...set, isTemporary: true, expiredAt }, $rename: { tags: 'retentionTags' } }
+            : { $set: { ...set, isTemporary: true, expiredAt, tags: [] } },
+          { new: false, timestamps: false, session },
+        ),
+      )
+        .select('tags')
+        .lean<Pick<IConversation, 'tags'> | null>();
+    } catch (error) {
+      await restore();
+      throw error;
+    }
     if (replaced == null) {
+      await includeInInsights(mongoose, identity, session);
       return false;
     }
+    await confirmExclusion(mongoose, identity, session);
     const tags = [...new Set(replaced.tags ?? [])];
     if (recoverable) {
       await Conversation.updateOne(
@@ -84,6 +106,11 @@ export function createConversationRetention(
     } else if (tags.length > 0) {
       await runAfterTransaction(session, () => decrementTagCounts(mongoose, userId, tags));
     }
+    await syncInsightsAttribution(
+      mongoose,
+      { ...identity, isTemporary: true },
+      { converted: true, session },
+    );
     return true;
   }
 
@@ -158,29 +185,39 @@ export function createConversationRetention(
     const options = { timestamps: false as const, session };
     const retention = { expiredAt, isTemporary: true };
     if (!stored.retentionAligned || stored.isTemporary !== true) {
-      await retainResponses({ userId, tenantId: stored.tenantId }, conversationId, expiredAt);
-      // The first write repairs imported and pre-policy siblings. Later writes touch
-      // only the named messages. A failed repair leaves the marker unset for retry.
-      await Message.updateMany(
-        { ...scope, $or: [{ isTemporary: { $ne: true } }, { expiredAt: { $ne: expiredAt } }] },
-        { $set: retention },
-        options,
-      );
-      await deletionJournal(mongoose, scope, scope.tenantId || null).expire(expiredAt, session);
-      await retainConversationFiles(mongoose, scope, expiredAt, session);
-      await mongoose.models.SharedLink.updateMany(
-        { ...scope, expiredAt: { $ne: expiredAt } },
-        { $set: { expiredAt } },
-        options,
-      );
-      if (stored.isTemporary !== true) {
-        await convertToTemporary(userId, stored._id, expiredAt, { recoverable: true });
-      } else if (stored.expiredAt == null) {
-        await Conversation.updateOne(
-          { _id: stored._id, expiredAt: null },
-          { $set: { expiredAt } },
+      const deadline = expiredAt;
+      const expireContent = async () => {
+        await retainResponses({ userId, tenantId: stored.tenantId }, conversationId, deadline);
+        // The first write repairs imported and pre-policy siblings. Later writes touch
+        // only the named messages. A failed repair leaves the marker unset for retry.
+        await Message.updateMany(
+          { ...scope, $or: [{ isTemporary: { $ne: true } }, { expiredAt: { $ne: deadline } }] },
+          { $set: retention },
           options,
         );
+        await deletionJournal(mongoose, scope, scope.tenantId || null).expire(deadline, session);
+        await retainConversationFiles(mongoose, scope, deadline, session);
+        await mongoose.models.SharedLink.updateMany(
+          { ...scope, expiredAt: { $ne: deadline } },
+          { $set: { expiredAt: deadline } },
+          options,
+        );
+      };
+      if (stored.isTemporary !== true) {
+        await convertToTemporary(userId, stored._id, expiredAt, {
+          recoverable: true,
+          chat: { conversationId, tenantId: stored.tenantId },
+          prepare: expireContent,
+        });
+      } else {
+        await expireContent();
+        if (stored.expiredAt == null) {
+          await Conversation.updateOne(
+            { _id: stored._id, expiredAt: null },
+            { $set: { expiredAt } },
+            options,
+          );
+        }
       }
       await runAfterTransaction(session, async () => {
         const convoIndex = mongoose.models.Conversation as Model<IConversation> &

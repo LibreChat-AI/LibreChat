@@ -259,6 +259,38 @@ describe('Agent Methods', () => {
       expect(
         new Set(updatedAgent?.tool_resources?.[EToolResources.execute_code]?.file_ids).size,
       ).toBe(10);
+      const linked = updatedAgent?.tool_resources?.[EToolResources.execute_code]?.file_ids ?? [];
+      const history = await versionFileIds(agent.id);
+      expect(history).toContainEqual(linked);
+      for (const ids of history ?? []) {
+        expect(ids).toEqual(linked.slice(0, ids.length));
+      }
+    });
+
+    test('should save a version for each file attached or unlinked', async () => {
+      const agent = await createBasicAgent();
+      await Promise.all(createFileOperations(agent.id, ['file1'], 'remove'));
+      await addAgentResourceFile({
+        agent_id: agent.id,
+        tool_resource: EToolResources.execute_code,
+        file_id: 'file1',
+      });
+      const attached = await addAgentResourceFile({
+        agent_id: agent.id,
+        tool_resource: EToolResources.execute_code,
+        file_id: 'file2',
+      });
+      const [unlinked] = await Promise.all(createFileOperations(agent.id, ['file1'], 'remove'));
+
+      for (const { tools, tool_resources, versions } of [attached, unlinked]) {
+        expect(versions?.[versions.length - 1]).toMatchObject({ tools, tool_resources });
+      }
+      expect(await versionFileIds(agent.id)).toEqual([
+        [],
+        ['file1'],
+        ['file1', 'file2'],
+        ['file2'],
+      ]);
     });
 
     test('should handle concurrent additions and removals', async () => {
@@ -289,6 +321,120 @@ describe('Agent Methods', () => {
       const updatedAgent = await Agent.findOne({ id: agent.id });
       expect(updatedAgent?.tool_resources?.[EToolResources.execute_code]?.file_ids).toBeDefined();
       expect(updatedAgent?.tool_resources?.[EToolResources.execute_code]?.file_ids).toHaveLength(5);
+      const history = await versionFileIds(agent.id);
+      expect(history?.[history.length - 1]).toEqual(
+        updatedAgent?.tool_resources?.[EToolResources.execute_code]?.file_ids,
+      );
+    });
+
+    test('should keep the newest version current when another file is unlinked meanwhile', async () => {
+      const agent = await createBasicAgent();
+      await Promise.all(createFileOperations(agent.id, ['file1', 'file2'], 'add'));
+      const findOneAndUpdate = Agent.findOneAndUpdate.bind(Agent);
+      let interrupted = false;
+      const write = jest.spyOn(Agent, 'findOneAndUpdate').mockImplementation(((
+        ...args: Parameters<typeof findOneAndUpdate>
+      ) => {
+        const update = args[1] as { $push?: { versions?: object } } | null | undefined;
+        if (interrupted || !update?.$push?.versions) return findOneAndUpdate(...args);
+        interrupted = true;
+        return {
+          lean: async () => {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            await Promise.all(createFileOperations(agent.id, ['file2'], 'remove'));
+            return findOneAndUpdate(...args).lean();
+          },
+        };
+      }) as never);
+      await Promise.all(createFileOperations(agent.id, ['file1'], 'remove'));
+      write.mockRestore();
+
+      expect(interrupted).toBe(true);
+      const history = await versionFileIds(agent.id);
+      expect(history?.[history.length - 1]).toEqual([]);
+    });
+
+    test('should keep the newest version current when a file changes in the same millisecond', async () => {
+      const agent = await createBasicAgent();
+      await Promise.all(createFileOperations(agent.id, ['file1', 'file2'], 'add'));
+      const findOneAndUpdate = Agent.findOneAndUpdate.bind(Agent);
+      let interrupted = false;
+      const write = jest.spyOn(Agent, 'findOneAndUpdate').mockImplementation(((
+        ...args: Parameters<typeof findOneAndUpdate>
+      ) => {
+        const update = args[1] as { $push?: { versions?: object } } | null | undefined;
+        if (interrupted || !update?.$push?.versions) return findOneAndUpdate(...args);
+        interrupted = true;
+        return {
+          lean: async () => {
+            await Agent.collection.updateOne(
+              { id: agent.id },
+              { $set: { 'tool_resources.execute_code.file_ids': [] } },
+            );
+            return findOneAndUpdate(...args).lean();
+          },
+        };
+      }) as never);
+      await Promise.all(createFileOperations(agent.id, ['file1'], 'remove'));
+      write.mockRestore();
+
+      expect(interrupted).toBe(true);
+      const history = await versionFileIds(agent.id);
+      expect(history?.[history.length - 1]).toEqual([]);
+    });
+
+    test('should report a conflict and attach nothing when the version cannot be recorded', async () => {
+      const agent = await createBasicAgent();
+      const findOneAndUpdate = Agent.findOneAndUpdate.bind(Agent);
+      const write = jest.spyOn(Agent, 'findOneAndUpdate').mockImplementation(((
+        ...args: Parameters<typeof findOneAndUpdate>
+      ) => {
+        const update = args[1] as { $push?: { versions?: object } } | null | undefined;
+        if (!update?.$push?.versions) return findOneAndUpdate(...args);
+        return { lean: async () => null };
+      }) as never);
+      await expect(
+        addAgentResourceFile({
+          agent_id: agent.id,
+          tool_resource: EToolResources.execute_code,
+          file_id: 'file1',
+        }),
+      ).rejects.toThrow(AgentRevisionConflictError);
+      write.mockRestore();
+      const stored = await Agent.findOne({ id: agent.id }).lean();
+      expect(stored?.tool_resources?.execute_code?.file_ids ?? []).toEqual([]);
+      expect(stored?.tools ?? []).not.toContain(EToolResources.execute_code);
+    });
+
+    test('should keep a file linked when its unlink version cannot be recorded', async () => {
+      const agent = await createBasicAgent();
+      const file = { tool_resource: EToolResources.execute_code, file_id: 'file1' };
+      await addAgentResourceFile({ agent_id: agent.id, ...file });
+      const findOneAndUpdate = Agent.findOneAndUpdate.bind(Agent);
+      const write = jest.spyOn(Agent, 'findOneAndUpdate').mockImplementation(((
+        ...args: Parameters<typeof findOneAndUpdate>
+      ) => {
+        const update = args[1] as { $push?: { versions?: object } } | null | undefined;
+        if (!update?.$push?.versions) return findOneAndUpdate(...args);
+        return {
+          lean: async () => {
+            throw new Error('unavailable');
+          },
+        };
+      }) as never);
+      await expect(removeAgentResourceFiles({ agent_id: agent.id, files: [file] })).rejects.toThrow(
+        'unavailable',
+      );
+      write.mockRestore();
+      const failed = (await versionFileIds(agent.id)) ?? [];
+      expect(failed[failed.length - 1]).toEqual(['file1']);
+      const kept = await Agent.findOne({ id: agent.id }).lean();
+      expect(kept?.tool_resources?.execute_code?.file_ids).toEqual(['file1']);
+
+      await removeAgentResourceFiles({ agent_id: agent.id, files: [file] });
+
+      const retried = (await versionFileIds(agent.id)) ?? [];
+      expect(retried[retried.length - 1]).toEqual([]);
     });
 
     test('should initialize array when adding to non-existent tool resource', async () => {
@@ -3466,12 +3612,14 @@ describe('Agent Methods', () => {
         file_id: 'f1',
       });
 
-      const suppressedUpdate = spy.mock.calls[spy.mock.calls.length - 1][1] as UpdateQuery<IAgent>;
+      const sent = spy.mock.calls.map(([, update]) => update as UpdateQuery<IAgent>);
       spy.mockRestore();
 
-      expect(suppressedUpdate.$addToSet).toBeUndefined();
-      expect(suppressedUpdate.$push).toBeUndefined();
-      expect(suppressedUpdate.$pull).toBeUndefined();
+      for (const suppressedUpdate of sent) {
+        expect(suppressedUpdate.$addToSet).toBeUndefined();
+        expect(suppressedUpdate.$push).toBeUndefined();
+        expect(suppressedUpdate.$pull).toBeUndefined();
+      }
       expect((await getAgent({ id: agentId }, {}))!.versions).toHaveLength(versionCount);
     });
 
@@ -5644,6 +5792,31 @@ describe('Agent Methods', () => {
         beforeEach(async () => {
           File = mongoose.models.File as mongoose.Model<IMongoFile>;
           await File.deleteMany({});
+        });
+
+        test('should leave a deleted file out of the versions the editor compares', async () => {
+          const keptId = `file_${uuidv4()}`;
+          const unlinkedId = `file_${uuidv4()}`;
+          const deletedId = `file_${uuidv4()}`;
+          const agent = await createBasicAgent();
+          await Promise.all([keptId, unlinkedId, deletedId].map(holdFile));
+          await referenceFile(agent.id, keptId);
+          await referenceFile(agent.id, unlinkedId);
+          await removeAgentResourceFiles({
+            agent_id: agent.id,
+            files: [{ tool_resource: EToolResources.file_search, file_id: unlinkedId }],
+          });
+          await referenceFile(agent.id, deletedId);
+          await File.deleteOne({ file_id: deletedId });
+          await removeAgentResourceFilesFromAllAgents({ file_ids: [deletedId] });
+
+          const versions = (await getAgentVersions({ id: agent.id })) ?? [];
+          expect(
+            versions.map(
+              ({ tool_resources }) => tool_resources?.[EToolResources.file_search]?.file_ids ?? [],
+            ),
+          ).toEqual([[], [keptId], [keptId, unlinkedId], [keptId], [keptId]]);
+          expect(await referencedIds(agent.id)).toEqual([keptId]);
         });
 
         test('should keep the references to an id another File document holds', async () => {
@@ -9383,6 +9556,13 @@ function createFileOperations(agentId: string, fileIds: string[], operation = 'a
           agent_id: agentId,
           files: [{ tool_resource: EToolResources.execute_code, file_id: fileId }],
         }),
+  );
+}
+
+async function versionFileIds(agentId: string) {
+  const stored = await Agent.findOne({ id: agentId }, { versions: 1 }).lean();
+  return stored?.versions?.map(
+    ({ tool_resources }) => tool_resources?.[EToolResources.execute_code]?.file_ids ?? [],
   );
 }
 

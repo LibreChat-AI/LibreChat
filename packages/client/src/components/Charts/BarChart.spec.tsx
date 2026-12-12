@@ -1,5 +1,6 @@
 import React from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
+import { fittingTags } from './scale';
 import { BarChart } from './BarChart';
 
 const chart = (categories: string[]) => (
@@ -43,5 +44,38 @@ describe('BarChart', () => {
     expect(slider).toHaveAttribute('aria-valuenow', '1');
     fireEvent.keyDown(slider, { key: 'ArrowUp' });
     expect(slider).toHaveAttribute('aria-valuenow', '2');
+  });
+
+  it('tags the noted columns and reads a note with the values of its column', () => {
+    render(
+      <BarChart
+        categories={['Mon', 'Tue', 'Wed']}
+        series={[{ id: 'now', label: 'This period', values: [1, 2, 3], tone: 'primary' }]}
+        notes={[null, { label: 'Version 2 saved', tag: 'v2' }, { label: 'Version 2' }]}
+        label="Messages"
+        format={String}
+        axisFormat={String}
+      />,
+    );
+    expect(screen.getByText('v2')).toBeInTheDocument();
+    const slider = screen.getByRole('slider', { name: 'Messages' });
+    fireEvent.focus(slider);
+    expect(slider).toHaveAttribute('aria-valuetext', 'Wed, This period 3, Version 2');
+    fireEvent.keyDown(slider, { key: 'ArrowLeft' });
+    expect(slider).toHaveAttribute('aria-valuetext', 'Tue, This period 2, Version 2 saved');
+    const tooltip = document.getElementById(slider.getAttribute('aria-describedby') ?? '');
+    expect(tooltip).toHaveTextContent('Version 2 saved');
+    expect(screen.getByRole('rowheader', { name: 'Tue, Version 2 saved' })).toBeInTheDocument();
+  });
+});
+
+describe('fittingTags', () => {
+  it('keeps the latest of the tags that would overlap', () => {
+    expect([...fittingTags(['v1', 'v2', null, 'v3'], 10)]).toEqual([3, 1]);
+  });
+
+  it('keeps every tag while there is room, or before the chart is measured', () => {
+    expect([...fittingTags(['v1', 'v2', 'v3'], 40)]).toEqual([2, 1, 0]);
+    expect([...fittingTags(['v1', 'v2', 'v3'], 0)]).toEqual([2, 1, 0]);
   });
 });

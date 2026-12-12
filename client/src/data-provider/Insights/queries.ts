@@ -4,6 +4,7 @@ import type {
   TInsightsParams,
   TInsightsResponse,
   TInsightsAccessResponse,
+  TInsightsSelectionResponse,
   TInsightsConversationsParams,
   TInsightsConversationsResponse,
 } from 'librechat-data-provider';
@@ -11,13 +12,17 @@ import type { QueryObserverResult, UseQueryOptions } from '@tanstack/react-query
 
 export const useInsightsQuery = (
   params: TInsightsParams,
-  config?: UseQueryOptions<TInsightsResponse>,
-): QueryObserverResult<TInsightsResponse> =>
-  useQuery<TInsightsResponse>([QueryKeys.insights, params], () => dataService.getInsights(params), {
-    keepPreviousData: true,
-    refetchOnWindowFocus: false,
-    ...config,
-  });
+  config?: UseQueryOptions<TInsightsResponse | TInsightsSelectionResponse>,
+): QueryObserverResult<TInsightsResponse | TInsightsSelectionResponse> =>
+  useQuery<TInsightsResponse | TInsightsSelectionResponse>(
+    [QueryKeys.insights, params],
+    () => dataService.getInsights(params),
+    {
+      keepPreviousData: true,
+      refetchOnWindowFocus: false,
+      ...config,
+    },
+  );
 
 export const useInsightsConversationsQuery = (
   params: TInsightsConversationsParams,

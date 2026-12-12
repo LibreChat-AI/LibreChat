@@ -4,6 +4,15 @@ import type { AppConfig } from '~/types';
 import { loadDefaultInterface, deriveSpecInterface } from './interface';
 
 describe('loadDefaultInterface', () => {
+  it('passes the configured Insights object through unchanged', async () => {
+    const insights = { enabled: true, showDetails: false };
+    const interfaceConfig = await loadDefaultInterface({
+      config: { interface: { insights } },
+      configDefaults: getConfigDefaults(),
+    });
+    expect(interfaceConfig?.insights).toEqual(insights);
+  });
+
   it('copies the configured logo through', async () => {
     const logo = { url: '/brand/logo.svg', iconUrl: 'https://cdn.example.com/icon.png' };
     const interfaceConfig = await loadDefaultInterface({

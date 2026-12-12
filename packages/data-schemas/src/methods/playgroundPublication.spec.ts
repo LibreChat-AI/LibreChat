@@ -670,6 +670,48 @@ describe.each(['standalone', 'replica set'])('playground publication on %s', (to
     },
   );
 
+  it.each(['read', 'repair'] as const)(
+    'stores the Insights agent of an insert that a later %s finishes',
+    async (finisher) => {
+      await Conversation.collection.updateOne(scope, { $set: { initial_agent_id: 'agent-a' } });
+      await Message.create({ ...scope, messageId: 'parent' });
+      const turn = {
+        action: 'insert',
+        target: 'parent',
+        requestId: 'request',
+        base: null,
+        messageId: 'manual',
+        rowId: new instance.Types.ObjectId(),
+        role: 'user',
+        text: 'manual text',
+        tokenCount: 2,
+      } as const;
+      const operation = await staging.prepare(scope, turn);
+      const ticket = await writer.claim(scope, null, operation);
+      if (!ticket) throw new Error('Expected initial ownership');
+      await staging.retain(scope, operation, ticket.owner);
+      await rows.reserve(
+        scope,
+        operation,
+        turn,
+        ticket.sequence,
+        new Date(Date.now() + LEASE_TTL_MS),
+      );
+      await rows.pin(operation, turn);
+      expect(await writer.publish(scope, ticket, null)).toBe(true);
+      if (finisher === 'read') {
+        await history.read(scope, () => Message.find(scope).lean().exec());
+      } else {
+        await Conversation.updateOne(scope, {
+          $set: { 'playgroundPublication.until': new Date(0) },
+        });
+        expect(await history.repair(1)).toBe(1);
+      }
+      const stored = await Message.collection.findOne({ messageId: turn.messageId });
+      expect(stored?.insightsAgentId).toBe('agent-a');
+    },
+  );
+
   it.each([false, true])(
     'repairs a crash between making an inserted turn visible and moving its children (enabled=%s)',
     async (enabled) => {

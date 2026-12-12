@@ -60,6 +60,7 @@ export default function VersionPanel() {
       artifacts: agentWithVersions.artifacts,
       capabilities: agentWithVersions.capabilities,
       tools: agentWithVersions.tools,
+      tool_resources: agentWithVersions.tool_resources,
       edges: agentWithVersions.edges,
     };
   }, [agentWithVersions]);

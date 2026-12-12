@@ -42,6 +42,12 @@ import {
   DEFAULT_BALANCE_RESERVATION_TTL_MS,
   parseRefillAnchor,
 } from './balance';
+import {
+  INSIGHTS_COMMENT_LIMIT,
+  INSIGHTS_MAX_RANGE_DAYS,
+  INSIGHTS_COMMENT_LIMIT_MAX,
+  INSIGHTS_VERSION_MARKER_LIMIT,
+} from './types/insights';
 import { runGrantResourceBindingSchema } from './types/runGrant';
 import { connectionKinds } from './types/connections';
 import { partialWithoutDefaults } from './zod';
@@ -4123,6 +4129,48 @@ const mcpServersSchema = z
   })
   .optional();
 
+const insightsConfigSchema = z.union([
+  z.boolean(),
+  z.object({
+    enabled: z.boolean().optional(),
+    limit: z.number().int().min(1).max(50).optional(),
+    showDetails: z.boolean().optional(),
+    adminAutoSelectAllAgents: z.boolean().optional(),
+    commentLimit: z.number().int().min(1).max(INSIGHTS_COMMENT_LIMIT_MAX).optional(),
+    versionMarkerLimit: z.number().int().min(1).max(INSIGHTS_MAX_RANGE_DAYS).optional(),
+  }),
+]);
+
+export type TInsightsConfig = z.infer<typeof insightsConfigSchema>;
+export type TResolvedInsightsConfig = {
+  enabled: boolean;
+  limit?: number;
+  showDetails: boolean;
+  adminAutoSelectAllAgents: boolean;
+  commentLimit: number;
+  versionMarkerLimit: number;
+};
+
+export function resolveInsightsConfig(config?: TInsightsConfig | null): TResolvedInsightsConfig {
+  if (typeof config !== 'object' || config == null) {
+    return {
+      enabled: config !== false,
+      showDetails: false,
+      adminAutoSelectAllAgents: false,
+      commentLimit: INSIGHTS_COMMENT_LIMIT,
+      versionMarkerLimit: INSIGHTS_VERSION_MARKER_LIMIT,
+    };
+  }
+  return {
+    enabled: config.enabled !== false,
+    ...(config.limit != null && { limit: config.limit }),
+    showDetails: config.showDetails ?? false,
+    adminAutoSelectAllAgents: config.adminAutoSelectAllAgents ?? false,
+    commentLimit: config.commentLimit ?? INSIGHTS_COMMENT_LIMIT,
+    versionMarkerLimit: config.versionMarkerLimit ?? INSIGHTS_VERSION_MARKER_LIMIT,
+  };
+}
+
 /** Values the trace viewer uses for any `interface.traceViewer` field left unset. */
 export const traceViewerDefaults = {
   enabled: false,
@@ -4439,19 +4487,6 @@ export const interfaceSchema = z
      *  banner or the Settings toggle. */
     analyticsConsent: z.boolean().optional(),
     feedback: z.boolean().optional(),
-    /** Administrators read Insights by default; false leaves it to `ENABLE_INSIGHTS`, the switch
-     *  that opens it to everyone with agent access, as it was before. The object form keeps that
-     *  switch as `enabled` and sets how many rows each ranking returns. */
-    insights: z
-      .union([
-        z.boolean(),
-        z.object({
-          enabled: z.boolean().optional(),
-          /** Rows in each ranking: models, agents, top and quiet people. */
-          limit: z.number().int().min(1).max(50).optional(),
-        }),
-      ])
-      .optional(),
     currency: z
       .object({
         code: z.string(),
@@ -4477,6 +4512,10 @@ export const interfaceSchema = z
     fileSearch: z.boolean().optional(),
     fileCitations: z.boolean().optional(),
     traceViewer: traceViewerSchema.optional(),
+    /** Administrators read Insights by default; false leaves it to `ENABLE_INSIGHTS`, the switch
+     *  that opens it to everyone with agent access, as it was before. The object form keeps that
+     *  switch as `enabled` and sets how many rows each ranking returns. */
+    insights: insightsConfigSchema.optional(),
     /** Tool keys (and `'mcp'` or an MCP server name) pinned to the prompt bar by default */
     defaultPinnedTools: z.array(z.string()).optional(),
     buildInfo: z.boolean().optional(),

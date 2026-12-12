@@ -9,16 +9,20 @@ export interface StartupMigrationChecks {
   probeSearchTokens: () => Promise<void>;
   /** Warns about agents missing a stored favourite count; logs its own failures. */
   probeAgentFavoriteCounts: () => Promise<void>;
+  probeInsights: () => Promise<void>;
   checkAgentPermissions: () => Promise<MigrationCheckResult>;
   checkPromptPermissions: () => Promise<PromptMigrationCheckResult>;
 }
 
 /**
- * Startup dry-run checks: missing search tokens, missing agent favourite counts, and the agent
- * and prompt permission migrations. They are independent reads, so they run together; each logs
+ * Startup dry-run checks: missing search tokens, missing agent favourite counts, missing Insights
+ * agents, and the agent and prompt permission migrations. They are independent reads, so they run together; each logs
  * its own failure and none stops the others or startup.
  */
 export async function checkStartupMigrations(checks: StartupMigrationChecks): Promise<void> {
+  void checks.probeInsights().catch((error: unknown) => {
+    logger.error('[checkMigrations] Failed to check the Insights migration:', error);
+  });
   await Promise.all([
     checks.probeSearchTokens(),
     checks.probeAgentFavoriteCounts(),

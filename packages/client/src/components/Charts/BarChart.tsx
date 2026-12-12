@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { niceMaximum } from './scale';
+import { fittingTags, niceMaximum } from './scale';
 import { cn } from '~/utils';
 
 export interface BarSeries {
@@ -10,12 +10,18 @@ export interface BarSeries {
   tone: 'primary' | 'muted';
 }
 
+export interface BarNote {
+  label: string;
+  tag?: string;
+}
+
 export interface BarChartProps {
   /** One label per column, as the tooltip and the table read it. */
   categories: string[];
   /** The short label under a column; every few columns get one. */
   ticks?: string[];
   series: BarSeries[];
+  notes?: Array<BarNote | null>;
   /** Names the chart for assistive technology. */
   label: string;
   /** The exact value, for the tooltip and the table. */
@@ -37,6 +43,7 @@ export const BarChart: React.FC<BarChartProps> = ({
   categories,
   ticks,
   series,
+  notes,
   label,
   format,
   axisFormat,
@@ -76,8 +83,33 @@ export const BarChart: React.FC<BarChartProps> = ({
     ...series.filter((item) => item.tone === 'primary'),
   ];
 
+  const tagged = notes?.some((note) => note?.tag) ?? false;
+  const plotRef = React.useRef<HTMLDivElement>(null);
+  const [width, setWidth] = React.useState(0);
+  React.useLayoutEffect(() => {
+    const plot = plotRef.current;
+    if (!tagged || !plot || !('ResizeObserver' in window)) {
+      return;
+    }
+    const observer = new ResizeObserver(() => setWidth(plot.clientWidth));
+    observer.observe(plot);
+    return () => observer.disconnect();
+  }, [tagged]);
+  const tags = React.useMemo(
+    () =>
+      fittingTags(
+        categories.map((_, index) => notes?.[index]?.tag ?? null),
+        width / Math.max(1, categories.length),
+      ),
+    [categories, notes, width],
+  );
+
   const valueText = (index: number) =>
-    [categories[index], ...series.map((item) => `${item.label} ${format(item.values[index] ?? 0)}`)]
+    [
+      categories[index],
+      ...series.map((item) => `${item.label} ${format(item.values[index] ?? 0)}`),
+      notes?.[index]?.label,
+    ]
       .filter(Boolean)
       .join(', ');
 
@@ -111,7 +143,7 @@ export const BarChart: React.FC<BarChartProps> = ({
 
   return (
     <div className={cn('flex min-w-0 flex-col', className)}>
-      <div className="flex min-h-0 flex-1 gap-3">
+      <div className={cn('flex min-h-0 flex-1 gap-3', tagged && 'mt-5')}>
         <div
           aria-hidden="true"
           className="text-text-secondary flex w-9 shrink-0 flex-col justify-between text-end text-xs tabular-nums"
@@ -128,6 +160,7 @@ export const BarChart: React.FC<BarChartProps> = ({
         {/* A slider over the columns: arrows move between them and the value text reads the
           one in focus, which a static image could not offer a keyboard reader. */}
         <div
+          ref={plotRef}
           role="slider"
           tabIndex={0}
           aria-label={label}
@@ -159,8 +192,17 @@ export const BarChart: React.FC<BarChartProps> = ({
                 key={`${index}:${category}`}
                 aria-hidden="true"
                 onMouseEnter={() => setActive(index)}
-                className="flex h-full min-w-0 flex-1 items-end justify-center gap-px px-0.5 sm:px-1"
+                className="relative flex h-full min-w-0 flex-1 items-end justify-center gap-px px-0.5 sm:px-1"
               >
+                {notes?.[index]?.tag && (
+                  <span className="border-border-heavy pointer-events-none absolute inset-y-0 start-1/2 border-s border-dashed">
+                    {tags.has(index) && (
+                      <span className="text-text-secondary absolute bottom-full mb-1 -translate-x-1/2 text-xs whitespace-nowrap rtl:translate-x-1/2">
+                        {notes[index]?.tag}
+                      </span>
+                    )}
+                  </span>
+                )}
                 {ordered.map((item) => {
                   const value = item.values[index] ?? 0;
                   return (
@@ -223,6 +265,11 @@ export const BarChart: React.FC<BarChartProps> = ({
                     </strong>
                   </div>
                 ))}
+                {notes?.[shown] && (
+                  <div className="text-text-secondary mt-1 w-0 min-w-full">
+                    {notes[shown]?.label}
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -253,7 +300,7 @@ export const BarChart: React.FC<BarChartProps> = ({
         <tbody>
           {categories.map((category, index) => (
             <tr key={`${index}:${category}`}>
-              <th scope="row">{category}</th>
+              <th scope="row">{[category, notes?.[index]?.label].filter(Boolean).join(', ')}</th>
               {series.map((item) => (
                 <td key={item.id}>{format(item.values[index] ?? 0)}</td>
               ))}

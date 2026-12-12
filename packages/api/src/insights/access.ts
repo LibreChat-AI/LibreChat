@@ -25,6 +25,7 @@ export type InsightsAccess = {
   enabled: boolean;
   scopes: InsightsScope[];
   agents: TInsightsAgent[];
+  detailAgentIds: string[];
 };
 
 export type InsightsAgentAccessDeps = {
@@ -67,8 +68,18 @@ const toChoice = (agent: AgentRecord): TInsightsAgent => ({
 const sortChoices = (agents: AgentRecord[]): TInsightsAgent[] =>
   agents.map(toChoice).sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 
-const disabled: InsightsAccess = { enabled: false, scopes: [], agents: [] };
-const none: InsightsAccess = { enabled: true, scopes: [], agents: [] };
+const everything = (agents: AgentRecord[]): InsightsAccess => {
+  const choices = sortChoices(agents);
+  return {
+    enabled: true,
+    scopes: ['all', 'agents'],
+    agents: choices,
+    detailAgentIds: choices.map((agent) => agent.id),
+  };
+};
+
+const disabled: InsightsAccess = { enabled: false, scopes: [], agents: [], detailAgentIds: [] };
+const none: InsightsAccess = { enabled: true, scopes: [], agents: [], detailAgentIds: [] };
 
 export type InsightsAccessOptions = {
   /** `interface.insights`: whether administrators read Insights without `ENABLE_INSIGHTS`. */
@@ -86,8 +97,7 @@ export function createInsightsAccessResolver(deps: InsightsAgentAccessDeps) {
     const enabled = deps.isInsightsEnabled();
 
     if (user.role === SystemRoles.ADMIN && (adminDefault || enabled)) {
-      const agents = await deps.getAgents(tenantFilter, '_id id name tenantId avatar');
-      return { enabled: true, scopes: ['all', 'agents'], agents: sortChoices(agents) };
+      return everything(await deps.getAgents(tenantFilter, '_id id name tenantId avatar'));
     }
     if (!enabled) {
       return disabled;
@@ -108,25 +118,55 @@ export function createInsightsAccessResolver(deps: InsightsAgentAccessDeps) {
       }),
     ]);
     if (hasGlobalAccess) {
-      return { enabled: true, scopes: ['all', 'agents'], agents: sortChoices(agents) };
+      return everything(agents);
     }
-    if (agents.length === 0) {
-      return none;
-    }
-
     const privatePrincipals = principals.filter(
       (principal) => principal.principalType !== PrincipalType.PUBLIC,
     );
-    const resourceIds = await deps.findAccessibleResources(
-      privatePrincipals,
-      ResourceType.AGENT,
-      PermissionBits.VIEW | PermissionBits.VIEW_INSIGHTS,
-      agents.map((agent) => agent._id),
+    if (agents.length === 0 || privatePrincipals.length === 0) {
+      return none;
+    }
+
+    const candidates = agents.map((agent) => agent._id);
+    const [detailResources, viewableResources, editableResources] = await Promise.all([
+      deps.findAccessibleResources(
+        privatePrincipals,
+        ResourceType.AGENT,
+        PermissionBits.VIEW | PermissionBits.VIEW_INSIGHTS,
+        candidates,
+      ),
+      deps.findAccessibleResources(
+        privatePrincipals,
+        ResourceType.AGENT,
+        PermissionBits.VIEW,
+        candidates,
+      ),
+      deps.findAccessibleResources(
+        privatePrincipals,
+        ResourceType.AGENT,
+        PermissionBits.EDIT,
+        candidates,
+      ),
+    ]);
+    const detailIds = new Set(detailResources.map(String));
+    const viewableIds = new Set(viewableResources.map(String));
+    const editableIds = new Set(
+      editableResources.map(String).filter((resourceId) => viewableIds.has(resourceId)),
     );
-    const allowed = new Set(resourceIds.map((id) => id.toString()));
-    const accessible = agents.filter((agent) => allowed.has(agent._id.toString()));
-    return accessible.length > 0
-      ? { enabled: true, scopes: ['agents'], agents: sortChoices(accessible) }
-      : none;
+    const accessible = agents.filter(
+      (agent) => detailIds.has(String(agent._id)) || editableIds.has(String(agent._id)),
+    );
+    if (accessible.length === 0) {
+      return none;
+    }
+    return {
+      enabled: true,
+      scopes: ['agents'],
+      agents: sortChoices(accessible),
+      detailAgentIds: agents
+        .filter((agent) => detailIds.has(String(agent._id)))
+        .map((agent) => agent.id)
+        .sort(),
+    };
   };
 }

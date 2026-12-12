@@ -46,6 +46,15 @@ import {
   MAX_AGENT_EVENT_ACTOR_TOOL_NAME_LENGTH,
 } from '~/types/convo';
 import {
+  findUnconverted,
+  confirmExclusion,
+  excludeFromInsights,
+  rememberInsightsRoot,
+  releaseUnconverted,
+  isUnmigratedInsightsChat,
+  syncInsightsAttribution,
+} from './insightsAttribution';
+import {
   closeResponseScopes,
   eraseResponseRecords,
   createResponseRetention,
@@ -860,6 +869,8 @@ export interface ConversationMethodDeps
   allowSharedLinks?: boolean;
 }
 
+const withoutRootFields = /(^|\s)-(isTemporary|subagentThread|initial_agent_id)(\s|$)/;
+
 export function createConversationMethods(
   mongoose: typeof import('mongoose'),
   deps?: ConversationMethodDeps,
@@ -965,7 +976,17 @@ export function createConversationMethods(
   ) {
     try {
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
-      return await Conversation.findOne({ conversationId }, fieldsToSelect).lean<IConversation>();
+      if (
+        fieldsToSelect != null &&
+        (!fieldsToSelect.startsWith('-') || withoutRootFields.test(fieldsToSelect))
+      ) {
+        return await Conversation.findOne({ conversationId }, fieldsToSelect).lean<IConversation>();
+      }
+      return rememberInsightsRoot(
+        await Conversation.findOne({ conversationId })
+          .select(`+initial_agent_id ${fieldsToSelect ?? ''}`.trim())
+          .lean<IConversation>(),
+      );
     } catch (error) {
       logger.error('[searchConversation] Error searching conversation', error);
       throw new Error('Error searching conversation');
@@ -978,12 +999,14 @@ export function createConversationMethods(
   async function getConvo(user: string, conversationId: string, options?: ConversationProjection) {
     try {
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
-      return await Conversation.findOne(
-        { user, conversationId },
-        options?.omitMessages ? { messages: 0 } : undefined,
-      )
-        .select('+sessionStarted')
-        .lean<IConversation>();
+      return rememberInsightsRoot(
+        await Conversation.findOne(
+          { user, conversationId },
+          options?.omitMessages ? { messages: 0 } : undefined,
+        )
+          .select('+initial_agent_id +sessionStarted')
+          .lean<IConversation>(),
+      );
     } catch (error) {
       logger.error('[getConvo] Error getting single conversation', error);
       throw new Error('Error getting single conversation');
@@ -2643,6 +2666,8 @@ export function createConversationMethods(
       delete update.lastResponseAt;
       delete update.lastResponseMessageId;
       delete update.initial_agent_id;
+      delete update.insightsRepair;
+      if (isUnmigratedInsightsChat(conversationId, userId)) update.insightsRepair = true;
       delete update.titleSetByUser;
       delete update.sessionStarted;
       delete update.titleRevision;
@@ -2686,6 +2711,7 @@ export function createConversationMethods(
       delete unsetFields.lastResponseMessageId;
       delete unsetFields.lastResponseAt;
       delete unsetFields.initial_agent_id;
+      delete unsetFields.insightsRepair;
       delete unsetFields.titleSetByUser;
       delete unsetFields.sessionStarted;
       delete unsetFields.titleRevision;
@@ -2851,7 +2877,9 @@ export function createConversationMethods(
           update.isTemporary === true &&
           update.expiredAt instanceof Date
         ) {
-          await convertToTemporary(userId, stored._id, update.expiredAt);
+          await convertToTemporary(userId, stored._id, update.expiredAt, {
+            chat: { conversationId, tenantId: stored.tenantId },
+          });
         }
       }
 
@@ -2952,7 +2980,7 @@ export function createConversationMethods(
           title: { $in: [null, '', 'New Chat'] },
         }),
       };
-      const projection = metadata?.omitMessages ? { messages: 0 as const } : undefined;
+      const projection = `${metadata?.omitMessages ? '-messages ' : ''}+initial_agent_id +insightsRepair`;
       const runUpdate = (
         filter: Record<string, unknown>,
         operation: Record<string, unknown>,
@@ -3116,6 +3144,15 @@ export function createConversationMethods(
           conversation.expiredAt = deadline;
           conversation.tags = [];
         }
+      }
+      const created = conversationResult.lastErrorObject?.updatedExisting === false;
+      const repairing = conversation.insightsRepair === true;
+      if (created || conversation.isTemporary === true || repairing) {
+        await syncInsightsAttribution(
+          mongoose,
+          conversation.toObject() as Record<string, unknown>,
+          { created, session: deps?.saveSession },
+        );
       }
 
       /** `$setOnInsert` only reaches a chat this save creates, yet a chat whose earlier turns never
@@ -3288,7 +3325,10 @@ export function createConversationMethods(
       };
       await runAfterTransaction(deps?.saveSession, maintainProject);
 
-      return conversation.toObject();
+      const saved = conversation.toObject();
+      delete saved.initial_agent_id;
+      delete saved.insightsRepair;
+      return saved;
     } catch (error) {
       if (deps?.saveSession || strictProject != null || error instanceof FixedScheduleConflict)
         throw error;
@@ -4042,6 +4082,7 @@ export function createConversationMethods(
         delete sanitized.codeApprovalMode;
         delete sanitized.codeApprovalModeChangedAt;
         delete sanitized.initial_agent_id;
+        delete sanitized.insightsRepair;
         delete sanitized.toolApprovalAllows;
         stripFields(sanitized, LANE_PRIVATE_FIELDS);
         delete sanitized.codeEnvironmentRevision;
@@ -4690,7 +4731,7 @@ export function createConversationMethods(
       const userFilter = { ...filter, user };
       type DeletionConversation = Pick<
         IConversation,
-        'conversationId' | 'tenantId' | 'chatProjectId' | 'tags'
+        'conversationId' | 'tenantId' | 'chatProjectId' | 'tags' | 'isTemporary'
       >;
       const retryCascadeOperation = async <T>(operation: () => PromiseLike<T> | T): Promise<T> => {
         let lastError: unknown;
@@ -4707,7 +4748,7 @@ export function createConversationMethods(
         throw lastError;
       };
       let conversations = await Conversation.find(userFilter)
-        .select('conversationId tenantId chatProjectId tags')
+        .select('conversationId tenantId chatProjectId tags isTemporary')
         .lean<DeletionConversation[]>();
       const recoveryConversationIds: string[] = [];
       const recoveryResponseScopes: DeletionConversation[] = [];
@@ -4749,7 +4790,7 @@ export function createConversationMethods(
               user,
               'subagentThread.rootConversationId': filter.conversationId,
             })
-              .select('conversationId tenantId chatProjectId tags')
+              .select('conversationId tenantId chatProjectId tags isTemporary')
               .lean<DeletionConversation[]>(),
           ),
           getMessages({ user, conversationId: filter.conversationId }, '_id', { limit: 1 }),
@@ -4854,14 +4895,59 @@ export function createConversationMethods(
         );
         // Like subagent content, response erasure is an irreversible part of deletion intent.
         await eraseResponses(wave);
-        const result = await Conversation.deleteMany({ user, conversationId: { $in: waveIds } });
-        if (result.deletedCount > 0) {
+        const chatOf = ({ conversationId, tenantId }: DeletionConversation) => ({
+          conversationId,
+          user,
+          ...(tenantId != null && { tenantId }),
+        });
+        const marked = new Set(
+          await findUnconverted(
+            mongoose,
+            wave.filter(({ isTemporary }) => isTemporary !== true).map(chatOf),
+          ),
+        );
+        const result = await Conversation.deleteMany({
+          user,
+          conversationId: { $in: waveIds.filter((conversationId) => !marked.has(conversationId)) },
+        });
+        let removed = result.deletedCount;
+        const failed = new Set<string>();
+        for (const conversation of wave.filter(({ conversationId }) =>
+          marked.has(conversationId),
+        )) {
+          const { conversationId } = conversation;
+          const chat = chatOf(conversation);
+          try {
+            await releaseUnconverted(mongoose, [chat]);
+            const permanent = await Conversation.deleteMany({
+              user,
+              conversationId,
+              isTemporary: { $ne: true },
+            });
+            if (permanent.deletedCount > 0) {
+              removed += permanent.deletedCount;
+              continue;
+            }
+            if (await Conversation.exists({ user, conversationId, isTemporary: true })) {
+              await excludeFromInsights(mongoose, chat);
+              await confirmExclusion(mongoose, chat);
+            }
+            removed += (await Conversation.deleteMany({ user, conversationId })).deletedCount;
+          } catch (error) {
+            if (removed === 0) throw error;
+            logger.error('[deleteConvos] Conversation left for a later deletion', error);
+            failed.add(conversationId);
+          }
+        }
+        const deleted = wave.filter(({ conversationId }) => !failed.has(conversationId));
+        const deletedIds = deleted.map(({ conversationId }) => conversationId);
+        if (removed > 0) {
           /** A deleted conversation can be continued by nothing, so its watches end with it. A
            * watch left behind by a failure here refuses its next event and expires on its own. */
           try {
             await mongoose.models.AgentEventWatch?.deleteMany({
               user,
-              conversationId: { $in: waveIds },
+              conversationId: { $in: deletedIds },
             });
           } catch (error) {
             logger.error('[deleteConvos] Watch removal deferred to expiry', error);
@@ -4870,24 +4956,24 @@ export function createConversationMethods(
            * pre-delete hook or the conversation delete itself fails, so a
            * retained conversation cannot lose a receipt-only completion. */
           try {
-            await deps?.eraseAgentTriggerDeliveryConversationResults?.(user, waveIds);
+            await deps?.eraseAgentTriggerDeliveryConversationResults?.(user, deletedIds);
           } catch (error) {
             logger.error('[deleteConvos] Receipt erasure deferred to durable cleanup', error);
           }
         }
         acknowledged &&= result.acknowledged;
-        deletedCount += result.deletedCount;
-        await reconcileDeletedWave(wave, result.deletedCount);
-        for (const conversation of wave) {
+        deletedCount += removed;
+        await reconcileDeletedWave(deleted, removed);
+        for (const conversation of deleted) {
           seen.add(conversation.conversationId);
           deletedConversations.push(conversation);
         }
         pending = await retryCascadeOperation(() =>
           Conversation.find({
             user,
-            'subagentThread.parentConversationId': { $in: waveIds },
+            'subagentThread.parentConversationId': { $in: deletedIds },
           })
-            .select('conversationId tenantId chatProjectId tags')
+            .select('conversationId tenantId chatProjectId tags isTemporary')
             .lean<DeletionConversation[]>(),
         );
       }
@@ -4934,6 +5020,23 @@ export function createConversationMethods(
         });
       } catch (error) {
         logger.error('[deleteConvos] Conversations deleted but message cleanup failed', error);
+      }
+      if (!deleteMessagesResult.acknowledged) {
+        try {
+          await retryCascadeOperation(() =>
+            (mongoose.models.Message as Model<IMessage>).updateMany(
+              {
+                user,
+                conversationId: { $in: conversationIds },
+                insightsAgentId: { $nin: ['', null] },
+              },
+              { $set: { insightsAgentId: '' } },
+              { timestamps: false },
+            ),
+          );
+        } catch (error) {
+          logger.error('[deleteConvos] Leftover messages are still counted in Insights', error);
+        }
       }
 
       try {
@@ -4996,6 +5099,7 @@ export function createConversationMethods(
             filter,
             set,
             recoverable: true,
+            chat: { conversationId: conversation.conversationId, tenantId: conversation.tenantId },
           })
         ) {
           await stampForcedRetention(

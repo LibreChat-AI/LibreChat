@@ -8,6 +8,27 @@ export function niceMaximum(value: number): number {
   return step * magnitude;
 }
 
+const tagCharacter = 7;
+const tagGap = 6;
+
+export function fittingTags(tags: Array<string | null>, column: number): Set<number> {
+  const fitting = new Set<number>();
+  let edge = Number.POSITIVE_INFINITY;
+  for (let index = tags.length - 1; index >= 0; index -= 1) {
+    const tag = tags[index];
+    if (!tag) {
+      continue;
+    }
+    const half = column > 0 ? (tag.length * tagCharacter) / 2 : 0;
+    if (index * column + half > edge) {
+      continue;
+    }
+    fitting.add(index);
+    edge = column > 0 ? index * column - half - tagGap : edge;
+  }
+  return fitting;
+}
+
 /** Static class lookups: Tailwind cannot see an interpolated `bg-series-${n}`. */
 export const seriesFill = [
   'bg-series-1',

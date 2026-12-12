@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 import { renderHook, act } from '@testing-library/react';
-import { EModelEndpoint } from 'librechat-data-provider';
+import { EModelEndpoint, getTagByKey } from 'librechat-data-provider';
 import type { Agent, TConversation, TMessage } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { MessageFeedbackEvents, MessagesHost } from '../../../react/messages/host';
@@ -223,6 +223,30 @@ describe('useMessageActions', () => {
       expect(result.current.feedback).toMatchObject({ rating: 'thumbsUp', text: 'nice' });
     });
 
+    it('keeps the category of feedback loaded from the server when its comment is edited', () => {
+      const write = jest.fn();
+      const stored = { rating: 'thumbsDown', tag: 'other', text: 'First' };
+      const { result } = run(
+        { ...reply, feedback: stored } as unknown as TMessage,
+        chatContextOf({}),
+        {
+          messages: { useMessageFeedback: () => write },
+        },
+      );
+      expect(result.current.feedback?.tag?.key).toBe('other');
+
+      act(() =>
+        result.current.handleFeedback?.({
+          feedback: { rating: 'thumbsDown', tag: result.current.feedback?.tag, text: 'Edited' },
+        }),
+      );
+
+      expect(write).toHaveBeenCalledWith(
+        { feedback: { rating: 'thumbsDown', tag: 'other', text: 'Edited' } },
+        expect.anything(),
+      );
+    });
+
     it('clears the feedback state when the server returns none', () => {
       const write = (_payload: unknown, events: MessageFeedbackEvents): void =>
         events.onSuccess({ messageId: 'reply-1', conversationId: 'convo-1' });
@@ -236,6 +260,43 @@ describe('useMessageActions', () => {
       act(() => result.current.handleFeedback?.({ feedback: undefined }));
 
       expect(result.current.feedback).toBeUndefined();
+    });
+
+    it('hands back the feedback saved last when a later write fails', () => {
+      const spy = jest.spyOn(console, 'error').mockImplementation(() => null);
+      const saved = { rating: 'thumbsDown' as const, tag: 'other' as const };
+      const write = jest
+        .fn()
+        .mockImplementationOnce((_payload: unknown, events: MessageFeedbackEvents) =>
+          events.onSuccess({ messageId: 'reply-1', conversationId: 'convo-1', feedback: saved }),
+        )
+        .mockImplementationOnce((_payload: unknown, events: MessageFeedbackEvents) =>
+          events.onError(new Error('boom')),
+        );
+      const onFailed = jest.fn();
+      const { result } = run(reply, chatContextOf({}), {
+        messages: { useMessageFeedback: () => write },
+      });
+
+      act(() =>
+        result.current.handleFeedback?.({
+          feedback: { rating: 'thumbsDown', tag: getTagByKey('other') },
+        }),
+      );
+      act(() =>
+        result.current.handleFeedback?.(
+          { feedback: { rating: 'thumbsDown', tag: result.current.feedback?.tag, text: 'Lost' } },
+          { onFailed },
+        ),
+      );
+
+      expect(onFailed).toHaveBeenCalledWith({
+        rating: 'thumbsDown',
+        tag: expect.objectContaining({ key: 'other' }),
+      });
+      expect(result.current.feedback).toMatchObject({ rating: 'thumbsDown' });
+      expect(result.current.feedback?.text).toBeFalsy();
+      spy.mockRestore();
     });
 
     it('logs and keeps the state when the host write fails', () => {

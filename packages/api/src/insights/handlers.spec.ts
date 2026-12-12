@@ -16,8 +16,15 @@ const agents: TInsightsAgent[] = [
   { id: 'agent-a', name: 'Alpha' },
   { id: 'agent-b', name: 'Beta' },
 ];
-const agentAccess: InsightsAccess = { enabled: true, scopes: ['agents'], agents };
-const adminAccess: InsightsAccess = { enabled: true, scopes: ['all', 'agents'], agents };
+const detailAgentIds = agents.map((agent) => agent.id);
+const agentAccess: InsightsAccess = { enabled: true, scopes: ['agents'], agents, detailAgentIds };
+const adminAccess: InsightsAccess = {
+  enabled: true,
+  scopes: ['all', 'agents'],
+  agents,
+  detailAgentIds,
+};
+const withDetails = { insights: { showDetails: true } };
 const insights = { agents } as TInsightsResponse;
 const page = { conversations: [], page: 1, pageSize: 10, pages: 1, total: 0 };
 
@@ -107,7 +114,12 @@ describe('Insights handlers', () => {
   });
 
   it('returns 403 from the access endpoint when no agent is accessible', async () => {
-    resolveAccess.mockResolvedValueOnce({ enabled: true, scopes: [], agents: [] });
+    resolveAccess.mockResolvedValueOnce({
+      enabled: true,
+      scopes: [],
+      agents: [],
+      detailAgentIds: [],
+    });
     const handler = createInsightsAccessHandler({ resolveAccess });
     const { response, status } = createResponse();
 
@@ -117,7 +129,7 @@ describe('Insights handlers', () => {
   });
 
   it('returns 404 without loading data when Insights is off for the viewer', async () => {
-    resolveAccess.mockResolvedValue({ enabled: false, scopes: [], agents: [] });
+    resolveAccess.mockResolvedValue({ enabled: false, scopes: [], agents: [], detailAgentIds: [] });
     const access = createInsightsAccessHandler({ resolveAccess });
     const { handler, getInsights } = dashboard();
     const first = createResponse();
@@ -142,21 +154,102 @@ describe('Insights handlers', () => {
       scope: 'agents',
       agents,
       agentIds: ['agent-a', 'agent-b'],
+      details: false,
+      commentLimit: 20,
       tenantId: 'tenant-a',
-      limit: undefined,
       range: '30d',
-      fromTimestamp: undefined,
-      toTimestamp: undefined,
-      timeZone: undefined,
     });
     expect(json).toHaveBeenCalledWith(insights);
   });
 
-  it('defaults an administrator to the whole deployment', async () => {
+  it('passes the configured comment limit to the data layer', async () => {
+    const { handler, getInsights } = dashboard();
+
+    await handler(createRequest({}, { insights: { commentLimit: 5 } }), createResponse().response);
+
+    expect(getInsights).toHaveBeenCalledWith(expect.objectContaining({ commentLimit: 5 }));
+  });
+
+  it.each([
+    ['only an agent with detail rights', ['agent-a'], true],
+    ['that agent plus one without detail rights', ['agent-a', 'agent-b'], false],
+    ['all agents (no selection)', [], false],
+  ] as const)(
+    'shows details only when every selected agent allows them: %s',
+    async (_name, selected, expected) => {
+      resolveAccess.mockResolvedValueOnce({ ...agentAccess, detailAgentIds: ['agent-a'] });
+      const { handler, getInsights } = dashboard();
+
+      await handler(
+        createRequest(selected.length > 0 ? { agentIds: [...selected] } : {}, withDetails),
+        createResponse().response,
+      );
+
+      expect(getInsights).toHaveBeenCalledWith(
+        expect.objectContaining({
+          details: expected,
+          agentIds: selected.length > 0 ? [...selected] : ['agent-a', 'agent-b'],
+        }),
+      );
+      expect(resolveAccess).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('hides details from everyone unless interface.insights.showDetails is on', async () => {
     resolveAccess.mockResolvedValue(adminAccess);
     const { handler, getInsights } = dashboard();
 
-    await handler(createRequest(), createResponse().response);
+    await handler(createRequest({ scope: 'all' }), createResponse().response);
+    await handler(createRequest({ scope: 'all' }, withDetails), createResponse().response);
+
+    expect(getInsights).toHaveBeenNthCalledWith(1, expect.objectContaining({ details: false }));
+    expect(getInsights).toHaveBeenNthCalledWith(2, expect.objectContaining({ details: true }));
+  });
+
+  it('returns only the agent choices until an administrator picks what to load', async () => {
+    resolveAccess.mockResolvedValue(adminAccess);
+    const { handler, getInsights } = dashboard();
+    const { response, json } = createResponse();
+
+    await handler(createRequest(), response);
+
+    expect(json).toHaveBeenCalledWith({ selectionRequired: true, agents });
+    expect(getInsights).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { scope: 'all' },
+    { scope: 'agents' },
+    { scope: 'agents', agentIds: ['agent-a'] },
+    { scope: 'all', agentIds: ['agent-a'] },
+  ])('loads what an administrator picked: %p', async (query) => {
+    resolveAccess.mockResolvedValue(adminAccess);
+    const { handler, getInsights } = dashboard();
+
+    await handler(createRequest(query), createResponse().response);
+
+    expect(getInsights).toHaveBeenCalledWith(expect.objectContaining(query));
+  });
+
+  it('reports only on the agents an administrator picked without a scope', async () => {
+    resolveAccess.mockResolvedValue(adminAccess);
+    const { handler, getInsights } = dashboard();
+
+    await handler(createRequest({ agentIds: ['agent-a'] }), createResponse().response);
+
+    expect(getInsights).toHaveBeenCalledWith(
+      expect.objectContaining({ scope: 'agents', agentIds: ['agent-a'] }),
+    );
+  });
+
+  it('loads the whole deployment for an administrator when adminAutoSelectAllAgents is on', async () => {
+    resolveAccess.mockResolvedValue(adminAccess);
+    const { handler, getInsights } = dashboard();
+
+    await handler(
+      createRequest({}, { insights: { adminAutoSelectAllAgents: true } }),
+      createResponse().response,
+    );
 
     expect(getInsights).toHaveBeenCalledWith(expect.objectContaining({ scope: 'all' }));
   });
@@ -227,11 +320,14 @@ describe('Insights handlers', () => {
     const { handler, getInsightsConversations } = conversations();
 
     await handler(
-      createRequest({ page: '3', pageSize: '500', search: `  ${'message'.repeat(40)}  ` }),
+      createRequest(
+        { page: '3', pageSize: '500', search: `  ${'message'.repeat(40)}  ` },
+        withDetails,
+      ),
       createResponse().response,
     );
     await handler(
-      createRequest({ page: '-1', pageSize: 'invalid', search: 'ab' }),
+      createRequest({ page: '-1', pageSize: 'invalid', search: 'ab' }, withDetails),
       createResponse().response,
     );
 
@@ -248,5 +344,30 @@ describe('Insights handlers', () => {
       2,
       expect.objectContaining({ page: 1, pageSize: 10, search: undefined }),
     );
+  });
+
+  it('refuses the conversations endpoint without detail rights for every selected agent', async () => {
+    resolveAccess.mockResolvedValue({ ...agentAccess, detailAgentIds: ['agent-a'] });
+    const { handler, getInsightsConversations } = conversations();
+    const { response, status } = createResponse();
+
+    await handler(createRequest({}, withDetails), response);
+
+    expect(status).toHaveBeenCalledWith(403);
+    expect(getInsightsConversations).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['access check', () => createInsightsAccessHandler({ resolveAccess }), 'insights access'],
+    ['dashboard', () => dashboard().handler, 'insights'],
+    ['conversations', () => conversations().handler, 'insights conversations'],
+  ] as const)('answers a failed %s with a generic message only', async (_name, create, what) => {
+    resolveAccess.mockRejectedValueOnce(new Error('private detail'));
+    const { response, status, json } = createResponse();
+
+    await create()(createRequest(), response);
+
+    expect(status).toHaveBeenCalledWith(500);
+    expect(json).toHaveBeenCalledWith({ message: `Failed to load ${what}` });
   });
 });

@@ -38,7 +38,7 @@ jest.mock('~/server/middleware', () => ({
     req.user = mockUser;
     next();
   },
-  configMiddleware: (req, _res, next) => {
+  strictConfigMiddleware: (req, _res, next) => {
     req.config = { interfaceConfig: {} };
     next();
   },

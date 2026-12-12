@@ -2,11 +2,13 @@ import { createHash } from 'node:crypto';
 import type { Model } from 'mongoose';
 import type { IConversation, IMessage, ISharedLink } from '~/types';
 import type { StagedTurn } from './playgroundStage';
+import { settleRecords, withInsightsAttribution } from './insightsAttribution';
 import { withoutMeiliIndexing } from '~/models/plugins/mongoMeili';
 import { playgroundPublication } from './playgroundPublication';
 import { historyLeaseKey, LEASE_TTL_MS } from '~/utils/lease';
 import { FixedScheduleConflict } from './fixedSchedule';
 import { retainSharedParents } from './shareParents';
+import { getTenantId } from '~/config/tenantContext';
 import { playgroundStage } from './playgroundStage';
 import { playgroundRows } from './playgroundRows';
 
@@ -94,7 +96,11 @@ export function playgroundHistory(
     // Fixed-schedule acquisition excludes the publication until it is released.
     // Existing public branches must be pinned before private child edges move.
     const pending = { ...scope, 'playgroundSnapshot.operation': operation };
-    const snapshots = await shares.find(pending).select('+playgroundSnapshot').lean();
+    const inserted = turn.action === 'insert' ? [{ ...scope, tenantId: getTenantId() }] : [];
+    const [snapshots, [record]] = await Promise.all([
+      shares.find(pending).select('+playgroundSnapshot').lean(),
+      withInsightsAttribution(Message.base, inserted),
+    ]);
     for (const link of snapshots) {
       if (!link.playgroundSnapshot) continue;
       await shares.updateOne(
@@ -107,7 +113,7 @@ export function playgroundHistory(
         { timestamps: false },
       );
     }
-    if (!(await rows.materialize(scope, operation, turn))) {
+    if (!(await rows.materialize(scope, operation, turn, record?.insightsAgentId))) {
       // A retention cleanup can remove a reserved row. Preserve surviving
       // edges and finish the operation without recreating expired content.
       await abandon(scope, operation, turn);
@@ -129,6 +135,7 @@ export function playgroundHistory(
         return false;
       }
     }
+    if (record) await settleRecords(Message.base, [record]);
     await stage.expire(scope, operation);
     return true;
   }

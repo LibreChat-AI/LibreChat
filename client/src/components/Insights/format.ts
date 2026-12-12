@@ -8,12 +8,33 @@ export function exact(value: number, locale: string) {
   return new Intl.NumberFormat(locale).format(value);
 }
 
-export function currency(value: number, locale: string) {
+export function currency(value: number, locale: string, digits = 2) {
   return new Intl.NumberFormat(locale, {
     style: 'currency',
     currency: 'USD',
-    maximumFractionDigits: value < 10 ? 2 : 0,
+    maximumFractionDigits: value < 10 ? digits : 0,
   }).format(value);
+}
+
+export function exactCurrency(value: number, locale: string) {
+  const places = [0, 1, 2, 3, 4, 5, 6, 7, 8].find((digits) => {
+    const scaled = value * 10 ** digits;
+    return Math.abs(scaled - Math.round(scaled)) <= 1e-9 * Math.abs(scaled);
+  });
+  const digits = places === 0 ? 0 : Math.max(2, places ?? 8);
+  return new Intl.NumberFormat(locale, {
+    style: 'currency',
+    currency: 'USD',
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  }).format(value);
+}
+
+export function currencyDigits(largest: number): number {
+  if (largest <= 0) {
+    return 2;
+  }
+  return Math.min(8, Math.max(2, 1 + Math.ceil(-Math.log10(largest))));
 }
 
 export function percent(value: number, locale: string) {

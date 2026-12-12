@@ -2,7 +2,7 @@ import { ArrowDownRight, ArrowUpRight } from 'lucide-react';
 import { Sparkbars, SegmentedMeter } from '@librechat/client';
 import type { TInsightsPoint, TInsightsResponse } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
-import { change, compact, currency, exact, percent } from './format';
+import { change, compact, currency, currencyDigits, exact, percent } from './format';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
@@ -51,6 +51,8 @@ const spend: Tile = {
   money: true,
 };
 
+const money = (value: number, locale: string) => currency(value, locale, currencyDigits(value));
+
 function Delta({
   current,
   previous,
@@ -97,7 +99,8 @@ function Delta({
 /** The headline numbers, each against the same length of time just before. */
 export default function Tiles({ data, locale }: { data: TInsightsResponse; locale: string }) {
   const localize = useLocalize();
-  const tiles = [users, conversations, messages, data.summary.totalCost != null ? spend : tokens];
+  const recordedCost = data.summary.totalCost ?? data.previous.totalCost;
+  const tiles = [users, conversations, messages, recordedCost != null ? spend : tokens];
   return (
     <div className="grid grid-cols-2 gap-3 @5xl/insights:grid-cols-4">
       {tiles.map((tile) => {
@@ -118,10 +121,10 @@ export default function Tiles({ data, locale }: { data: TInsightsResponse; local
             <div className="mt-3 flex flex-wrap items-baseline gap-x-2 @xl/insights:mt-4">
               <span className="text-text-primary text-xl leading-none font-semibold tabular-nums @xs/insights:text-2xl @xl/insights:text-3xl">
                 <span aria-hidden="true">
-                  {tile.money ? currency(value, locale) : compact(value, locale)}
+                  {tile.money ? money(value, locale) : compact(value, locale)}
                 </span>
                 <span className="sr-only">
-                  {tile.money ? currency(value, locale) : exact(value, locale)}
+                  {tile.money ? money(value, locale) : exact(value, locale)}
                 </span>
               </span>
               <Delta current={value} previous={previous} locale={locale} neutral={!!tile.money} />
@@ -130,7 +133,7 @@ export default function Tiles({ data, locale }: { data: TInsightsResponse; local
               {newUsers != null
                 ? localize('com_insights_new_users_count', { count: newUsers })
                 : localize('com_insights_vs_previous_period', {
-                    value: tile.money ? currency(previous, locale) : compact(previous, locale),
+                    value: tile.money ? money(previous, locale) : compact(previous, locale),
                   })}
             </p>
             {/* The strips need a wide tile to read; a narrow one keeps the numbers. */}

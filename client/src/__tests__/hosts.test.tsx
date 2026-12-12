@@ -4,11 +4,12 @@ import { readFileSync } from 'fs';
 import { RecoilRoot } from 'recoil';
 import { SubagentActivity } from '@librechat/chat/components';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { agentAuthor, useParentAuthor, TaskContentScopeContext } from '@librechat/chat/react';
-import type { ChildActivity } from '@librechat/chat/react';
+import type { ChildActivity, MessageFeedbackEvents } from '@librechat/chat/react';
 
 const mockReadControl = jest.fn();
+const mockSendFeedback = jest.fn();
 jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
   return {
@@ -19,6 +20,10 @@ jest.mock('librechat-data-provider', () => {
     },
   };
 });
+jest.mock('librechat-data-provider/react-query', () => ({
+  ...jest.requireActual('librechat-data-provider/react-query'),
+  useUpdateFeedbackMutation: () => ({ mutate: mockSendFeedback, mutateAsync: mockSendFeedback }),
+}));
 
 /** The registrations the app entry performs, loaded the way `App.jsx` loads them. Nothing here
  *  imports a message component, so the hosts cannot arrive as a side effect of one. */
@@ -79,6 +84,73 @@ describe('app host registration', () => {
     for (const surface of ROW_SURFACES) {
       expect(readSource(surface)).toMatch(/(?:'\.\/hosts'|'~\/components\/Chat\/Messages\/hosts')/);
     }
+  });
+
+  it('sends a rating and the comment after it in order, and settles only the newest', async () => {
+    const { appMessagesHost } = jest.requireActual<
+      typeof import('~/Providers/MessagesHostContext')
+    >('~/Providers/MessagesHostContext');
+    const pending: Array<() => void> = [];
+    mockSendFeedback.mockImplementation(
+      (_payload: unknown, events: MessageFeedbackEvents) =>
+        new Promise((resolve) =>
+          pending.push(() => {
+            const data = { messageId: 'message', conversationId: 'conversation' };
+            events.onSuccess(data);
+            resolve(data);
+          }),
+        ),
+    );
+    const { result } = renderHook(() =>
+      appMessagesHost.useMessageFeedback('conversation', 'message'),
+    );
+    const first = { onSuccess: jest.fn(), onError: jest.fn() };
+    const second = { onSuccess: jest.fn(), onError: jest.fn() };
+    const rating = { feedback: { rating: 'thumbsUp' as const, tag: 'other_feedback' as const } };
+    const comment = { feedback: { ...rating.feedback, text: 'Clear answer' } };
+
+    result.current(rating, first);
+    result.current(comment, second);
+
+    await waitFor(() => expect(mockSendFeedback).toHaveBeenCalledTimes(1));
+    expect(mockSendFeedback.mock.calls[0][0]).toBe(rating);
+    pending[0]?.();
+    await waitFor(() => expect(mockSendFeedback).toHaveBeenCalledTimes(2));
+    expect(mockSendFeedback.mock.calls[1][0]).toBe(comment);
+    pending[1]?.();
+    await waitFor(() => expect(second.onSuccess).toHaveBeenCalledTimes(1));
+    expect(first.onSuccess).not.toHaveBeenCalled();
+  });
+
+  it('shows the feedback the server kept when the newest write fails', async () => {
+    const { appMessagesHost } = jest.requireActual<
+      typeof import('~/Providers/MessagesHostContext')
+    >('~/Providers/MessagesHostContext');
+    const rating = { feedback: { rating: 'thumbsUp' as const, tag: 'other_feedback' as const } };
+    const comment = { feedback: { ...rating.feedback, text: 'Clear answer' } };
+    const data = { messageId: 'message', conversationId: 'conversation', ...rating };
+    const failure = new Error('unavailable');
+    mockSendFeedback.mockImplementation(async (payload: unknown, events: MessageFeedbackEvents) => {
+      if (payload === comment) {
+        events.onError(failure);
+        throw failure;
+      }
+      events.onSuccess(data);
+      return data;
+    });
+    const { result } = renderHook(() =>
+      appMessagesHost.useMessageFeedback('conversation', 'message'),
+    );
+    const first = { onSuccess: jest.fn(), onError: jest.fn() };
+    const second = { onSuccess: jest.fn(), onError: jest.fn() };
+
+    result.current(rating, first);
+    result.current(comment, second);
+
+    await waitFor(() => expect(second.onError).toHaveBeenCalledWith(failure));
+    expect(second.onSuccess).toHaveBeenCalledWith(data);
+    expect(first.onSuccess).not.toHaveBeenCalled();
+    expect(first.onError).not.toHaveBeenCalled();
   });
 
   it('renders subagent authors through the app hosts the entry registers', () => {

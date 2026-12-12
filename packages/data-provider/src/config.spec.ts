@@ -20,6 +20,7 @@ import {
   DEFAULT_STEER_ARM_CONFIRMATION_TIMEOUT_MS,
   codeEnvironmentUserConfigSchema,
   interfaceSchema,
+  resolveInsightsConfig,
   supportsConversationTitleOwnership,
   CODE_ENVIRONMENT_ADMISSION_MAX_MS,
   resolveCommandAdmissionMs,
@@ -164,6 +165,68 @@ const endpointsConfig: TEndpointsConfig = {
   'Some Endpoint': { type: EModelEndpoint.custom, userProvide: false, order: 9999 },
   Gemini: { type: EModelEndpoint.custom, userProvide: false, order: 9999 },
 };
+
+describe('Insights configuration', () => {
+  it('retains omitted flags for partial configuration overrides', () => {
+    expect(interfaceSchema.parse({ insights: { enabled: true } }).insights).toEqual({
+      enabled: true,
+    });
+  });
+
+  it.each([
+    { enabled: 'true' },
+    { adminAutoSelectAllAgents: 'false' },
+    { limit: 0 },
+    { limit: 51 },
+    { commentLimit: 0 },
+    { commentLimit: 101 },
+    { commentLimit: 2.5 },
+    { commentLimit: '20' },
+    { versionMarkerLimit: 0 },
+    { versionMarkerLimit: 31 },
+  ])('rejects unsupported configuration %p', (insights) => {
+    expect(configSchema.safeParse({ version: '1.3.9', interface: { insights } }).success).toBe(
+      false,
+    );
+  });
+
+  it('ignores settings it does not know', () => {
+    const insights = { enabled: true, showDetail: true };
+    expect(
+      configSchema.parse({ version: '1.3.9', interface: { insights } }).interface?.insights,
+    ).toEqual({ enabled: true });
+  });
+
+  it('resolves missing flags to the administrator default with details hidden', () => {
+    const defaults = {
+      enabled: true,
+      showDetails: false,
+      adminAutoSelectAllAgents: false,
+      commentLimit: 20,
+      versionMarkerLimit: 5,
+    };
+    expect(resolveInsightsConfig()).toEqual(defaults);
+    expect(resolveInsightsConfig(true)).toEqual(defaults);
+    expect(resolveInsightsConfig({})).toEqual(defaults);
+    expect(resolveInsightsConfig(false)).toEqual({ ...defaults, enabled: false });
+    expect(resolveInsightsConfig({ enabled: false })).toEqual({ ...defaults, enabled: false });
+  });
+
+  it('accepts every setting, with limits within bounds', () => {
+    const insights = {
+      enabled: true,
+      limit: 50,
+      showDetails: true,
+      adminAutoSelectAllAgents: true,
+      commentLimit: 100,
+      versionMarkerLimit: 30,
+    };
+    expect(
+      configSchema.parse({ version: '1.3.9', interface: { insights } }).interface?.insights,
+    ).toEqual(insights);
+    expect(resolveInsightsConfig(insights)).toEqual(insights);
+  });
+});
 
 describe('host-side file edit limits', () => {
   it('keeps configuration optional and resolves safe defaults when configured', () => {
