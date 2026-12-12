@@ -29,9 +29,9 @@ import type {
 import type { ReactNode } from 'react';
 import type { TranslationKeys } from '~/hooks';
 import { useCopyToClipboard, useGetAgentsConfig, useLocalize } from '~/hooks';
+import { useDiscordApplications } from './queries';
 import ErrorCard from '~/components/ui/ErrorCard';
 import ProviderIcon from '../links/ProviderIcon';
-import { useDiscordApplications } from './queries';
 import Application from './Application';
 import Commands from './Commands';
 import Loading from '../Loading';
