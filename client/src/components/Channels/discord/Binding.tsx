@@ -126,6 +126,7 @@ export default function Binding({
   )
     message = localize('com_ui_loading');
   else if (state) message = statusText;
+  if (confirm && state && confirm !== state.revision) setConfirm(undefined);
   let actionText = localize(
     state?.assignedToThisAgent ? 'com_ui_discord_unbind' : 'com_ui_discord_assign',
   );

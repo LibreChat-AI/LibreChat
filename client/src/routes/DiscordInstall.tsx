@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
-import { useSetAtom } from 'jotai';
 import { Alert, Button } from '@librechat/client';
 import { useMutation } from '@tanstack/react-query';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
@@ -9,7 +8,6 @@ import {
   MutationKeys,
   buildLoginRedirectUrl,
   apiBaseUrl,
-  SettingsTabValues,
 } from 'librechat-data-provider';
 import {
   takeInstall,
@@ -18,7 +16,6 @@ import {
   discordAuthorizeURL,
 } from '~/utils/redirect';
 import SetupPage from '~/components/Channels/discord/SetupPage';
-import { openSettingsAtom } from '~/components/Nav/Settings';
 import { AuthContextProvider } from '~/hooks/AuthContext';
 import { useGetStartupConfig } from '~/data-provider';
 import { useAuthContext, useLocalize } from '~/hooks';
@@ -121,19 +118,13 @@ function Install() {
 
 export default function DiscordInstall() {
   const localize = useLocalize();
-  const openSettings = useSetAtom(openSettingsAtom);
   return (
     <SetupPage title={localize('com_ui_discord_install')}>
       <AuthContextProvider>
         <Install />
       </AuthContextProvider>
       <Button asChild variant="outline">
-        <Link
-          to="/c/new"
-          onClick={() => openSettings({ tab: SettingsTabValues.ACCOUNT, section: 'connections' })}
-        >
-          {localize('com_ui_discord_manage_settings')}
-        </Link>
+        <Link to="/settings/connections">{localize('com_ui_discord_manage_settings')}</Link>
       </Button>
     </SetupPage>
   );

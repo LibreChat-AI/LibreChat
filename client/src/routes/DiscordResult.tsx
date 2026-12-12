@@ -1,4 +1,3 @@
-import { useSetAtom } from 'jotai';
 import { Alert, Button } from '@librechat/client';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useInfiniteQuery } from '@tanstack/react-query';
@@ -6,18 +5,15 @@ import {
   QueryKeys,
   dataService,
   channelSnowflakeSchema,
-  SettingsTabValues,
   buildLoginRedirectUrl,
 } from 'librechat-data-provider';
 import SetupPage from '~/components/Channels/discord/SetupPage';
-import { openSettingsAtom } from '~/components/Nav/Settings';
 import { AuthContextProvider } from '~/hooks/AuthContext';
 import { useAuthContext, useLocalize } from '~/hooks';
 import { installDestination } from '~/utils/redirect';
 
 function Result() {
   const localize = useLocalize();
-  const openSettings = useSetAtom(openSettingsAtom);
   const [params] = useSearchParams();
   const { isAuthenticated, isAuthReady, user } = useAuthContext();
   const application = channelSnowflakeSchema.safeParse(params.get('applicationId'));
@@ -103,14 +99,7 @@ function Result() {
             <Alert variant="error">{localize('com_ui_discord_install_gone')}</Alert>
           )}
           <Button asChild variant="outline">
-            <Link
-              to="/c/new"
-              onClick={() =>
-                openSettings({ tab: SettingsTabValues.ACCOUNT, section: 'connections' })
-              }
-            >
-              {localize('com_ui_discord_manage_settings')}
-            </Link>
+            <Link to="/settings/connections">{localize('com_ui_discord_manage_settings')}</Link>
           </Button>
           {!connected &&
             retry &&

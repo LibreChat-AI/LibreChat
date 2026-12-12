@@ -13,7 +13,7 @@ import { AuthContextProvider } from '~/hooks/AuthContext';
 import { importWithRecovery } from '~/lib/assets/lazy';
 import RouteErrorBoundary from './RouteErrorBoundary';
 import { stage } from '~/components/Events/pending';
-import MemoriesRedirect from './MemoriesRedirect';
+import SettingsRedirect from './SettingsRedirect';
 import ChannelLinkRoute from './ChannelLinkRoute';
 import StartupLayout from './Layouts/Startup';
 import { codeSetupRoute } from './CodeSetup';
@@ -254,8 +254,12 @@ export const router = createBrowserRouter(
                   lazy: loadMarketplace,
                 },
                 {
+                  path: 'settings/connections',
+                  element: <SettingsRedirect connections />,
+                },
+                {
                   path: 'workspace/memories',
-                  element: <MemoriesRedirect />,
+                  element: <SettingsRedirect />,
                 },
                 {
                   path: 'workspace/:section',
