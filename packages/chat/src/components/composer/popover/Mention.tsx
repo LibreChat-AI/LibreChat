@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useMemo, useEffect } from 'react';
 import { useCombobox } from '@librechat/client';
 import { EModelEndpoint, getEndpointField, getModelLabel } from 'librechat-data-provider';
 import type { TEndpointsConfig } from 'librechat-data-provider';
@@ -44,7 +44,22 @@ export default function MentionPopover({
 }: MentionPopoverProps): React.JSX.Element {
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const [inputOptions, setInputOptions] = useState<CommandOption[]>(options);
+  const [endpoint, setEndpoint] = useState<string | null>(null);
+  const inputOptions = useMemo(() => {
+    if (endpoint == null) {
+      return options;
+    }
+    if (endpoint === EModelEndpoint.agents) {
+      return agentsList ?? [];
+    }
+    const labels = getEndpointField(endpointsConfig, endpoint, 'modelLabels');
+    return (modelsConfig?.[endpoint] ?? []).map((model) => ({
+      value: model,
+      label: getModelLabel(labels, model) ?? model,
+      endpoint,
+      type: 'model',
+    }));
+  }, [endpoint, options, agentsList, modelsConfig, endpointsConfig]);
 
   const { open, setOpen, searchValue, setSearchValue, matches } = useCombobox({
     value: '',
@@ -61,41 +76,20 @@ export default function MentionPopover({
 
   useEffect(() => {
     if (!open) {
-      setInputOptions(options);
+      setEndpoint(null);
       setActiveIndex(0);
     }
-  }, [open, options]);
-
-  const drillInto = (next: CommandOption[]) => {
-    setSearchValue('');
-    setInputOptions(next);
-    setActiveIndex(0);
-    inputRef.current?.focus();
-  };
-
-  const nextOptions = (mention: CommandOption): CommandOption[] | undefined => {
-    if (mention.type !== 'endpoint') {
-      return undefined;
-    }
-    if (mention.value === EModelEndpoint.agents) {
-      return agentsList ?? [];
-    }
-    const modelLabels = getEndpointField(endpointsConfig, mention.value, 'modelLabels');
-    return (modelsConfig?.[mention.value] ?? []).map((model) => ({
-      value: model,
-      label: getModelLabel(modelLabels, model) ?? model,
-      endpoint: mention.value,
-      type: 'model',
-    }));
-  };
+  }, [open]);
 
   const handleSelect = (mention: CommandOption, e?: KeyboardEvent<HTMLInputElement>) => {
     if (mention.type === 'endpoint' || e?.key === 'Enter') {
       e?.preventDefault();
     }
-    const next = nextOptions(mention);
-    if (next) {
-      drillInto(next);
+    if (mention.type === 'endpoint') {
+      setSearchValue('');
+      setEndpoint(mention.value);
+      setActiveIndex(0);
+      inputRef.current?.focus();
       return;
     }
     setSearchValue('');
