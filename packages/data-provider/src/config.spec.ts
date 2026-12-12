@@ -3992,6 +3992,21 @@ describe('conversation title ownership rollout', () => {
   });
 });
 
+describe('MCP server contact interface option', () => {
+  it('leaves contact display unset by default', () => {
+    expect(interfaceSchema.parse({}).mcpServers?.contacts).toBeUndefined();
+    expect(
+      interfaceSchema.parse({ mcpServers: { use: true } }).mcpServers?.contacts,
+    ).toBeUndefined();
+  });
+
+  it('lets a deployment enable contact display under mcpServers', () => {
+    expect(interfaceSchema.parse({ mcpServers: { contacts: true } }).mcpServers?.contacts).toBe(
+      true,
+    );
+  });
+});
+
 describe('workspace admission configuration', () => {
   it('preserves absent defaults and resolves an explicit admission policy', () => {
     expect(codeEnvironmentUserConfigSchema.parse({})).toEqual({});

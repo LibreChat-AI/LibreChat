@@ -4108,6 +4108,9 @@ const mcpServersSchema = z
     toolsRefreshInterval: z.number().int().nonnegative().max(2_147_483_647).optional(),
     statusRefreshInterval: z.number().int().nonnegative().max(2_147_483_647).optional(),
     placeholder: z.string().optional(),
+    /** Shows each server's support contact, or its owner's name as a fallback, on MCP cards
+     *  and detail views, and the contact fields in the server editor. Off when unset. */
+    contacts: z.boolean().optional(),
     use: z.boolean().optional(),
     create: z.boolean().optional(),
     share: z.boolean().optional(),

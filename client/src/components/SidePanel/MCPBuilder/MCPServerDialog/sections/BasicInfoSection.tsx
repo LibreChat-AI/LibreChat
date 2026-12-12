@@ -3,9 +3,10 @@ import { useFormContext } from 'react-hook-form';
 import { Input, Textarea } from '@librechat/client';
 import { MAX_MCP_ICON_PATH_LENGTH, MCP_SERVER_TITLE_PATTERN } from 'librechat-data-provider';
 import type { MCPServerFormData } from '../hooks/useMCPServerForm';
+import { useMCPServerContactEnabled } from '~/components/MCP/MCPServerContact';
+import { sanitizeSvg, svgToDataUri, validateEmail } from '~/utils';
 import { FieldLabel } from '~/components/Workspace/Page/Field';
 import MCPIcon from '~/components/SidePanel/Agents/MCPIcon';
-import { sanitizeSvg, svgToDataUri } from '~/utils';
 import { useLocalize } from '~/hooks';
 
 /** Largest file whose base64 data URI can still fit `MAX_MCP_ICON_PATH_LENGTH`. */
@@ -14,6 +15,7 @@ const MAX_ICON_FILE_KB = Math.floor(MAX_ICON_FILE_BYTES / 1024);
 
 export default function BasicInfoSection() {
   const localize = useLocalize();
+  const showMcpServerContact = useMCPServerContactEnabled();
   const {
     register,
     watch,
@@ -115,6 +117,59 @@ export default function BasicInfoSection() {
           {...register('description')}
         />
       </div>
+
+      {showMcpServerContact && (
+        <fieldset className="flex flex-col gap-2">
+          <legend className="text-sm font-medium">{localize('com_ui_support_contact')}</legend>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="flex min-w-0 flex-col gap-1">
+              <FieldLabel
+                htmlFor="mcp-support-contact-name"
+                label={localize('com_ui_support_contact_name')}
+                error={errors.support_contact?.name?.message}
+                errorId="mcp-support-contact-name-error"
+              />
+              <Input
+                id="mcp-support-contact-name"
+                autoComplete="name"
+                placeholder={localize('com_ui_support_contact_name_placeholder')}
+                aria-invalid={errors.support_contact?.name ? 'true' : 'false'}
+                aria-describedby={
+                  errors.support_contact?.name ? 'mcp-support-contact-name-error' : undefined
+                }
+                {...register('support_contact.name', {
+                  minLength: {
+                    value: 3,
+                    message: localize('com_ui_support_contact_name_min_length', { minLength: 3 }),
+                  },
+                })}
+              />
+            </div>
+            <div className="flex min-w-0 flex-col gap-1">
+              <FieldLabel
+                htmlFor="mcp-support-contact-email"
+                label={localize('com_ui_support_contact_email')}
+                error={errors.support_contact?.email?.message}
+                errorId="mcp-support-contact-email-error"
+              />
+              <Input
+                id="mcp-support-contact-email"
+                type="email"
+                autoComplete="email"
+                placeholder={localize('com_ui_support_contact_email_placeholder')}
+                aria-invalid={errors.support_contact?.email ? 'true' : 'false'}
+                aria-describedby={
+                  errors.support_contact?.email ? 'mcp-support-contact-email-error' : undefined
+                }
+                {...register('support_contact.email', {
+                  validate: (value) =>
+                    validateEmail(value, localize('com_ui_support_contact_email_invalid')),
+                })}
+              />
+            </div>
+          </div>
+        </fieldset>
+      )}
     </div>
   );
 }

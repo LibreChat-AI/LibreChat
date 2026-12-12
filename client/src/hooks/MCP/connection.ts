@@ -9,6 +9,8 @@ const discoveryFields = new Set([
   'inspectionFailed',
   'requiresOAuth',
   'updatedAt',
+  /** Display-only owner fallback, resolved per list request; not connection configuration. */
+  'owner_contact',
 ]);
 
 export function getMCPConnectKey(

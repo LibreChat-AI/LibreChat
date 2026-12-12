@@ -569,6 +569,9 @@ interface:
   #   # Poll only while MCP controls are visible, in milliseconds (0 disables polling).
   #   toolsRefreshInterval: 300000
   #   statusRefreshInterval: 30000
+  #   # Show each server's support contact (or its owner's name) on MCP cards and detail views,
+  #   # and the contact fields in the server editor (default: false).
+  #   contacts: true
   # Controls user permissions for MCP (Model Context Protocol) server management
   # - use: Allow users to use configured MCP servers
   # - create: Allow users to create and manage new MCP servers

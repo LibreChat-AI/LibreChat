@@ -109,6 +109,10 @@ it('does not treat discovery metadata as configuration identity', () => {
   const discovered = { ...server, requiresOAuth: true, inspectionFailed: false };
   expect(getMCPConnectKey(discovered, 'owner')).toBe(getMCPConnectKey(server, 'owner'));
 });
+it('does not treat the display-only owner contact as configuration identity', () => {
+  const listed = { ...server, owner_contact: { name: 'Owner' } };
+  expect(getMCPConnectKey(listed, 'owner')).toBe(getMCPConnectKey(server, 'owner'));
+});
 it('retains conservative handling for legacy unsourced status', () => {
   expect(derive({ ...cold, connectionStateSource: undefined })).toMatchObject({
     state: 'disconnected',

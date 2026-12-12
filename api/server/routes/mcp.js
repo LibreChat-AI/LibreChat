@@ -824,7 +824,7 @@ MCP Server CRUD Routes (User-Managed MCP Servers)
  * @param {string} [req.query.search] - Search query for title/description
  * @returns {MCPServerListResponse} 200 - Success response - application/json
  */
-router.get('/servers', requireJwtAuth, checkMCPUsePermissions, getMCPServersList);
+router.get('/servers', requireJwtAuth, configMiddleware, checkMCPUsePermissions, getMCPServersList);
 
 /**
  * Create a new MCP server
