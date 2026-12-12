@@ -94,10 +94,10 @@ function Management({
   const saving = useIsMutating({ mutationKey: [MutationKeys.discordConfigure, principal] }) > 0;
   const registering = useIsMutating({ mutationKey: [MutationKeys.discordRegister, principal] }) > 0;
   const [conflict, setConflict] = useState(false);
-  /** The control that opened each view, so leaving it returns focus there. */
-  const openers = useRef<string[]>([]);
+  /** The view and control each view was opened from, so leaving it returns to both. */
+  const openers = useRef<Array<{ id: string; view: View }>>([]);
   const open = (next: View, opener: string) => {
-    openers.current.push(opener);
+    openers.current.push({ id: opener, view });
     setConflict(false);
     setFrom('end');
     setView(next);
@@ -107,13 +107,9 @@ function Management({
   const back = useCallback(() => {
     const opener = openers.current.pop();
     setFrom('start');
-    setView((current) =>
-      current.kind === 'form' && current.app !== 'new'
-        ? { kind: 'app', id: current.app.applicationId }
-        : MAIN,
-    );
+    setView(opener?.view ?? MAIN);
     requestAnimationFrame(() => {
-      const target = document.getElementById(opener ?? '');
+      const target = document.getElementById(opener?.id ?? '');
       if (target) target.focus();
       else focusTitle(dialog.current);
     });
