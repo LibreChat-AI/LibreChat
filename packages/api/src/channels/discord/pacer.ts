@@ -18,6 +18,7 @@ import { discordCredentialScope } from './keys';
 import { withKeyLock } from '~/utils/keylock';
 
 type Policy = DiscordChannelConfig['pacer'];
+type Retry = () => Promise<void>;
 const retention = 24 * 60 * 60_000;
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const increment = `
@@ -156,23 +157,55 @@ export function createDiscordPacer(deps: {
     string,
     { limit: ReturnType<typeof createConcurrencyLimiter>; count: number }
   >();
-  function queueRead(
-    credential: string,
-    concurrency: number,
-    run: () => Promise<Response | number>,
-  ) {
+  const observers = new Map<
+    string,
+    { done: Promise<void>; stop: AbortController; waiters: number }
+  >();
+  async function waitForReader(lease: string, permit: string, ttl: number, signal: AbortSignal) {
+    signal.throwIfAborted();
+    let observer = observers.get(permit);
+    if (!observer) {
+      const stop = new AbortController();
+      const budget = AbortSignal.any([stop.signal, AbortSignal.timeout(Math.ceil(ttl))]);
+      const poll = async () => {
+        for (let delay = 15; !budget.aborted; delay = Math.min(125, delay * 2)) {
+          await sleep(delay, undefined, { signal: budget });
+          const row = await detachOnAbort(rates.read(lease), budget);
+          if (!row || !owns(row, permit)) return;
+        }
+      };
+      const done = poll().catch((error: unknown) => {
+        if (!budget.aborted) throw error;
+      });
+      observer = { done, stop, waiters: 0 };
+      observers.set(permit, observer);
+    }
+    observer.waiters++;
+    try {
+      await detachOnAbort(observer.done, signal);
+    } finally {
+      if (--observer.waiters === 0) {
+        observers.delete(permit);
+        observer.stop.abort();
+      }
+    }
+  }
+  function queueRead(credential: string, run: () => Promise<Response | Retry>) {
     // At most three local readers may poll. Mongo enforces the current configured allowance across processes.
     const queue = queues.get(credential) ?? {
-      limit: createConcurrencyLimiter(concurrency),
+      limit: createConcurrencyLimiter(readConcurrency),
       count: 0,
     };
+    queue.limit.setConcurrency(readConcurrency);
     queue.count++;
     queues.set(credential, queue);
     return queue.limit(run).finally(() => {
       if (--queue.count === 0) queues.delete(credential);
     });
   }
-  let policyTimeout = discordChannelConfigSchema.shape.pacer.parse({}).timeoutMs;
+  const defaults = discordChannelConfigSchema.shape.pacer.parse({});
+  let readConcurrency = defaults.readConcurrency;
+  let policyTimeout = defaults.timeoutMs;
   let policyObservedAt = -1;
   return async (url: string, init: RequestInit = {}, applicationId?: string): Promise<Response> => {
     init.signal?.throwIfAborted();
@@ -189,6 +222,7 @@ export function createDiscordPacer(deps: {
       if (started >= policyObservedAt) {
         policyObservedAt = started;
         policyTimeout = pacer.timeoutMs;
+        readConcurrency = pacer.readConcurrency ?? 3;
       }
       return pacer;
     });
@@ -280,19 +314,17 @@ export function createDiscordPacer(deps: {
             pacer.readConcurrency ?? 3,
             pacer.invalidThreshold - (guard?.failures ?? 0),
           );
-          const busy =
-            !parallel ||
-            readers.length >= allowance ||
-            readers.some(
-              (r) =>
-                // Until Discord identifies the bucket, only the major resource can separate routes safely.
-                ((!r.resource || r.resource === resourceKey) &&
-                  (discovering || r.route === r.bucket)) ||
-                r.route === routeKey ||
-                r.bucket === bucketKey ||
-                r.hint === bucketKey ||
-                (suggested && (r.bucket === suggested || r.hint === suggested)),
-            );
+          const blocker = readers.find(
+            (r) =>
+              // Until Discord identifies the bucket, only the major resource can separate routes safely.
+              ((!r.resource || r.resource === resourceKey) &&
+                (discovering || r.route === r.bucket)) ||
+              r.route === routeKey ||
+              r.bucket === bucketKey ||
+              r.hint === bucketKey ||
+              (suggested && (r.bucket === suggested || r.hint === suggested)),
+          );
+          const busy = !parallel || readers.length >= allowance || blocker;
           // Keep the legacy exclusive lease visible to older processes throughout a read window.
           let leasedUntil = guard?.leasedUntil ?? 0;
           if (window)
@@ -316,7 +348,9 @@ export function createDiscordPacer(deps: {
             const delay = Math.min(contention, leasedUntil - now);
             contention = Math.min(125, contention * 2);
             // Bucket contention leaves capacity for unrelated routes waiting in this process.
-            if (parallel && window && !writer && readers.length < allowance) return delay;
+            if (parallel && blocker && !writer && readers.length < allowance) {
+              return () => waitForReader(lease, blocker.permit, blocker.until - now, signal);
+            }
             await sleep(delay, undefined, { signal });
             continue;
           }
@@ -618,12 +652,10 @@ export function createDiscordPacer(deps: {
       for (;;) {
         signal.throwIfAborted();
         const result = await (read
-          ? queueRead(scope.credential, pacer.readConcurrency ?? 3, () =>
-              detachOnAbort(run(), signal),
-            )
+          ? queueRead(scope.credential, () => detachOnAbort(run(), signal))
           : run());
-        if (typeof result !== 'number') return result;
-        await sleep(result, undefined, { signal });
+        if (typeof result !== 'function') return result;
+        await result();
       }
     };
     const queued = withKeyLock(key, () => Promise.race([execute(), aborted]));
