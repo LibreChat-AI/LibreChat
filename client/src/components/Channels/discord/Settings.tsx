@@ -48,7 +48,7 @@ function Management({
 }) {
   const localize = useLocalize();
   const client = useQueryClient();
-  const [open, setOpen] = useState(false);
+  const [phase, setPhase] = useState<'closed' | 'open' | 'closing'>('closed');
   const manage = useRef<HTMLButtonElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   const [form, setForm] = useState<DiscordApplicationSummary | 'new' | null>(null);
@@ -119,17 +119,20 @@ function Management({
       back();
     },
   });
-  const servers = guilds.data?.pages.flatMap((page) => page.guilds) ?? [];
+  const servers = useMemo(
+    () => guilds.data?.pages.flatMap((page) => page.guilds) ?? [],
+    [guilds.data],
+  );
   const close = (next: boolean) => {
     if (!next && (saving || disconnect.isLoading)) return;
-    if (!next) {
+    if (next) {
       setForm(null);
       setRemoving(null);
       setCommands(undefined);
       setConflict(false);
       disconnect.reset();
     }
-    setOpen(next);
+    setPhase(next ? 'open' : 'closing');
   };
   let summary = localize('com_ui_loading');
   if (query.isError || guilds.isError) summary = localize('com_ui_discord_inventory_error');
@@ -145,7 +148,20 @@ function Management({
   const editing = enabled && form !== null;
   let title = localize('com_ui_discord_name');
   let content;
-  if (editing) {
+  if (phase === 'closed') {
+    content = null;
+  } else if (query.isError) {
+    content = (
+      <Alert variant="error">
+        {localize('com_ui_discord_management_error')}{' '}
+        <Button type="button" variant="link" onClick={() => void query.refetch()}>
+          {localize('com_ui_retry')}
+        </Button>
+      </Alert>
+    );
+  } else if (!query.isSuccess) {
+    content = <p role="status">{localize('com_ui_loading')}</p>;
+  } else if (editing) {
     title =
       form === 'new'
         ? localize('com_ui_discord_add_app')
@@ -201,17 +217,6 @@ function Management({
         </div>
       </div>
     );
-  } else if (query.isError) {
-    content = (
-      <Alert variant="error">
-        {localize('com_ui_discord_management_error')}{' '}
-        <Button type="button" variant="link" onClick={() => void query.refetch()}>
-          {localize('com_ui_retry')}
-        </Button>
-      </Alert>
-    );
-  } else if (!query.isSuccess) {
-    content = <p role="status">{localize('com_ui_loading')}</p>;
   } else {
     content = (
       <div className="space-y-4">
@@ -418,11 +423,11 @@ function Management({
         type="button"
         variant="outline"
         aria-label={localize('com_ui_discord_manage_apps')}
-        onClick={() => setOpen(true)}
+        onClick={() => close(true)}
       >
         {localize('com_ui_manage')}
       </Button>
-      <OGDialog open={open} onOpenChange={close} triggerRef={manage}>
+      <OGDialog open={phase === 'open'} onOpenChange={close} triggerRef={manage}>
         <OGDialogTemplate
           className="max-w-xl"
           title={title}
@@ -431,6 +436,7 @@ function Management({
           mainClassName="max-h-[65dvh] overflow-y-auto"
           onCloseAutoFocus={(event) => {
             event.preventDefault();
+            setPhase((current) => (current === 'closing' ? 'closed' : current));
             manage.current?.focus();
           }}
           onEscapeKeyDown={(event) => {
