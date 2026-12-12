@@ -126,13 +126,20 @@ test('configures the first Discord app, registers commands, rotates credentials 
   await page.setViewportSize({ width: 390, height: 844 });
   await directory.getByRole('button', { name: 'Manage Engineering' }).click();
   const confirm = page.getByRole('dialog', { name: 'Engineering', exact: true });
-  const cancel = await confirm.getByRole('button', { name: 'Cancel' }).boundingBox();
   const action = confirm.getByRole('button', { name: 'Disconnect server' });
-  const destructive = await action.boundingBox();
-  expect(cancel && destructive && Math.abs(cancel.y - destructive.y)).toBe(0);
-  expect(cancel && destructive && destructive.x - (cancel.x + cancel.width)).toBeGreaterThanOrEqual(
-    8,
-  );
+  // Both rects come from one frame: the centered dialog moves while its height eases.
+  const row = await confirm.evaluate((dialog) => {
+    const [cancel, destructive] = ['Cancel', 'Disconnect server'].map((name) =>
+      [...dialog.querySelectorAll('button')]
+        .find((button) => button.textContent?.trim() === name)
+        ?.getBoundingClientRect(),
+    );
+    return cancel && destructive
+      ? { dy: Math.abs(cancel.top - destructive.top), gap: destructive.left - cancel.right }
+      : null;
+  });
+  expect(row?.dy).toBe(0);
+  expect(row?.gap).toBeGreaterThanOrEqual(8);
   await action.click();
   await expect(directory.getByRole('link', { name: 'Reconnect Engineering' })).toHaveAttribute(
     'href',
