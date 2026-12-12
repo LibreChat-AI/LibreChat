@@ -8,6 +8,7 @@ const {
   requiresEphemeralUserConnection,
   getMissingRuntimeBodyPlaceholderFields,
   isMCPInitializationError,
+  noteMCPLoadFailure,
   prepareMCPAuthorizationMutation,
   resolveMCPClientCapabilityProfile,
   recordScheduledMCPToolAuthFailure,
@@ -308,6 +309,8 @@ async function reinitMCPServer({
 
       logger.info('[MCP Reinitialize] Successfully established connection');
     } catch (err) {
+      // Noted before a credential failure ends the load, so a strict run can name the server.
+      noteMCPLoadFailure(requestScopedConnections, serverName, { error: err });
       if (isMCPInitializationError(err, signal)) {
         throw err;
       }

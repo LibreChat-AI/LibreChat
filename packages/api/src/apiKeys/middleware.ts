@@ -17,6 +17,7 @@ export interface ApiKeyAuthDependencies {
     userId: Types.ObjectId;
     keyId: Types.ObjectId;
     binding?: AgentApiKeyBinding;
+    mcpStrict?: boolean;
   } | null>;
   validateBoundAgentApiKey?: (apiKey: string) => Promise<{
     userId: string;
@@ -52,6 +53,8 @@ export interface ApiKeyAuthRequest extends Request {
   apiKeyId?: string;
   /** Set for a key issued to an integration. Such a key is not the owner's personal key. */
   apiKeyBound?: boolean;
+  /** The key's own choice whether its runs need every MCP server; unset when it made none. */
+  apiKeyMCPStrict?: boolean;
 }
 
 export interface RemoteAgentAccessRequest extends ApiKeyAuthRequest {
@@ -162,6 +165,8 @@ export function createRequireApiKeyAuth(deps: ApiKeyAuthDependencies) {
       req.user = user as IUser & { id: string };
       req.apiKeyId = String(keyValidation.keyId);
       if (keyValidation.binding) req.apiKeyBound = true;
+      if ('mcpStrict' in keyValidation && keyValidation.mcpStrict != null)
+        req.apiKeyMCPStrict = keyValidation.mcpStrict;
 
       next();
     } catch (error) {

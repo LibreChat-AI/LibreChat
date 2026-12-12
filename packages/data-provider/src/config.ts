@@ -1228,6 +1228,12 @@ const remoteApiIntegrationsSchema = z.object({
 const remoteApiSchema = z.object({
   auth: remoteApiAuthSchema.optional(),
   integrations: remoteApiIntegrationsSchema.optional(),
+  /**
+   * Refuse a run when an MCP server its agent selected does not load, as a schedule with
+   * `mcpStrict` does. Unset or false, the run goes on without the server and reports it in
+   * the response's `mcp` field. An API key's own setting overrides this. Default false.
+   */
+  mcpStrict: z.boolean().optional(),
   background: z
     .object({
       enabled: z.boolean().default(false),

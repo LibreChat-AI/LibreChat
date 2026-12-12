@@ -6,6 +6,8 @@
  * In the future, this will be extended to support the Responses API.
  */
 
+import type { ScheduleMCPOutcome } from 'librechat-data-provider';
+
 /**
  * Content part types for OpenAI format
  */
@@ -143,6 +145,8 @@ export interface ChatCompletionResponse {
   model: string;
   choices: ChatCompletionChoice[];
   usage?: CompletionUsage;
+  /** MCP servers the agent selected that did not load, which the run went without. */
+  mcp?: ScheduleMCPOutcome[];
 }
 
 /**
@@ -182,6 +186,8 @@ export interface ChatCompletionChunk {
   choices: ChatCompletionChunkChoice[];
   /** Final chunk may include usage */
   usage?: CompletionUsage;
+  /** On the first chunk: MCP servers the agent selected that did not load. */
+  mcp?: ScheduleMCPOutcome[];
 }
 
 /**
@@ -194,6 +200,8 @@ export interface OpenAIResponseContext {
   model: string;
   /** Created timestamp */
   created: number;
+  /** MCP servers the run went without, reported on its first chunk or its response. */
+  mcp?: ScheduleMCPOutcome[];
 }
 
 /**
@@ -206,4 +214,6 @@ export interface OpenAIErrorResponse {
     param: string | null;
     code: string | null;
   };
+  /** For a run refused because an MCP server it needs did not load: each server's state. */
+  mcp?: ScheduleMCPOutcome[];
 }

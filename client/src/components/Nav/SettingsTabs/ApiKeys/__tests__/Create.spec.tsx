@@ -57,6 +57,24 @@ describe('Create', () => {
     const diffDays = (new Date(payload.expiresAt).getTime() - Date.now()) / 86400000;
     expect(diffDays).toBeGreaterThan(29.9);
     expect(diffDays).toBeLessThanOrEqual(30.1);
+    // Unchecked, the key makes no choice and follows the deployment.
+    expect(payload).not.toHaveProperty('mcpStrict');
+  });
+
+  it('asks for a key whose runs need every MCP server when the box is checked', async () => {
+    const onCreated = jest.fn();
+    const { getByRole, getByLabelText } = render(
+      <Create onCreated={onCreated} onCancel={jest.fn()} />,
+    );
+
+    fireEvent.change(getByLabelText('Key Name'), { target: { value: 'Strict key' } });
+    const strict = getByRole('checkbox', { name: 'Only run when every MCP server is ready' });
+    expect(strict).toHaveAccessibleDescription(/goes on without that server/);
+    fireEvent.click(strict);
+    fireEvent.click(getByRole('button', { name: 'Create' }));
+
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith(createdKey));
+    expect(mutateAsync.mock.calls[0][0]).toMatchObject({ name: 'Strict key', mcpStrict: true });
   });
 
   it('calls onCancel from the cancel button', () => {

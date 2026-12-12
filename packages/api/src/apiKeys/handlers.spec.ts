@@ -56,6 +56,53 @@ describe('listApiKeys', () => {
   });
 });
 
+describe('createApiKey', () => {
+  function create(body: Record<string, unknown>) {
+    const createAgentApiKey = jest.fn(async (data: { name: string; mcpStrict?: boolean }) => ({
+      id: 'key-1',
+      name: data.name,
+      key: 'sk-secret',
+      keyPrefix: 'sk-sec',
+      createdAt: new Date(0),
+      ...(data.mcpStrict != null && { mcpStrict: data.mcpStrict }),
+    }));
+    const handlers = createApiKeyHandlers({
+      createAgentApiKey,
+      listAgentApiKeys: jest.fn(),
+      deleteAgentApiKey: jest.fn(),
+      getAgentApiKeyById: jest.fn(),
+    });
+    const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+    const done = handlers.createApiKey(
+      { user: { id: 'owner' }, body } as unknown as Parameters<typeof handlers.createApiKey>[0],
+      res as unknown as Response,
+    );
+    return { done, res, createAgentApiKey };
+  }
+
+  it('creates a key whose runs need every MCP server, and says so', async () => {
+    const { done, res, createAgentApiKey } = create({ name: 'Strict', mcpStrict: true });
+    await done;
+    expect(createAgentApiKey).toHaveBeenCalledWith(expect.objectContaining({ mcpStrict: true }));
+    expect(res.status).toHaveBeenCalledWith(201);
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ mcpStrict: true }));
+  });
+
+  it('leaves the choice to the deployment when the caller makes none', async () => {
+    const { done, res, createAgentApiKey } = create({ name: 'Plain' });
+    await done;
+    expect(createAgentApiKey.mock.calls[0][0]).not.toHaveProperty('mcpStrict');
+    expect(res.json.mock.calls[0][0]).not.toHaveProperty('mcpStrict');
+  });
+
+  it('refuses a strictness that is not a boolean', async () => {
+    const { done, res, createAgentApiKey } = create({ name: 'Odd', mcpStrict: 'yes' });
+    await done;
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(createAgentApiKey).not.toHaveBeenCalled();
+  });
+});
+
 describe('listAgents', () => {
   const summaries = [
     { id: 'agent_b', name: 'Builder' },

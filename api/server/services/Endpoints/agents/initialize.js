@@ -76,6 +76,8 @@ const {
   isStableContextEnabled,
   AgentNotFoundError,
   admitResolvedAgent,
+  resolveEventMCPStrict,
+  checkMCPLoad,
 } = require('@librechat/api');
 const {
   resolveSubagents,
@@ -773,6 +775,9 @@ const initializeClientWithProvider = async ({
   const agentConfigs = new Map();
   const allowedProviders = new Set(appConfig?.endpoints?.[EModelEndpoint.agents]?.allowedProviders);
 
+  // A key's event run is refused, rather than run without, an MCP server that does not load
+  // when its key or the deployment says so.
+  await resolveEventMCPStrict(req, appConfig, db, runContext);
   /** Event-driven mode: only load tool definitions, not full instances */
   const loadTools = createToolLoader(
     req,
@@ -1084,6 +1089,8 @@ const initializeClientWithProvider = async ({
   // `discoverConnectedAgents` always returns a concrete array, so no
   // further normalization is needed before handing this to `createRun`.
   primaryConfig.edges = edges;
+  // The primary and handoff agents' tools have loaded: a strict key event run refuses here.
+  checkMCPLoad(req);
 
   // Subagents run in isolated context windows and are invoked via a dedicated
   // spawn tool, not handoff edges. Explicit children are advertised as inert,
@@ -1582,6 +1589,8 @@ const initializeClientWithProvider = async ({
       toolContexts: ownToolContexts,
       provisionFiles: createProvisionFilesCallback({ req, agentToolContexts: ownToolContexts }),
     });
+    // A subagent loaded once the run started is held to the same readiness before it runs.
+    checkMCPLoad(req);
     return config;
   };
   const initializeLazySubagent = async ({

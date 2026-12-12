@@ -7,10 +7,18 @@ import { createMethods, createModels } from '@librechat/data-schemas';
 import type { AgentTriggerRunState, AppConfig } from '@librechat/data-schemas';
 import type { GenerationJob } from '~/types/stream';
 import type { DeliveryRuns } from './outcome';
+import {
+  endMCPLoad,
+  keepMCPLoad,
+  PreflightError,
+  noteMCPLoadFailure,
+} from '~/agents/authority/readiness';
 import { createRunSettler, createResumeMarker, createResumeSettler } from '~/agents/authority';
 import { createAgentTriggerIngressHandlers } from '~/agents/triggers/ingress';
 import { APPROVAL_EXPIRED_ERROR } from '~/stream/interfaces/IJobStore';
 import { createKeyRunRecorder } from '~/agents/keyRuns';
+import { getMCPRequestContext } from '~/mcp/request';
+import { checkMCPLoad } from '~/agents/remote/mcp';
 import { createDeliveryRuns } from './outcome';
 
 jest.mock('~/stream', () => ({ GenerationJobManager: {} }));
@@ -216,6 +224,48 @@ describe('GET /api/agents/v1/events/:id reports how the run went', () => {
       expect(body.attempts).toBe(1);
     },
   );
+
+  it('names the MCP servers the run went without, or was refused for, as a remote run does', async () => {
+    // A lax turn whose tool load went without the warehouse server: the same list a chat
+    // completion or Response carries in `mcp`.
+    const { key, conversationId } = await admitted();
+    const lax = turn(key);
+    const context = getMCPRequestContext(lax, undefined, { cleanupOnResponse: false });
+    noteMCPLoadFailure(context, 'warehouse', { reason: 'oauth_required' });
+    endMCPLoad(context, 'agent-1', [{ server: 'warehouse', listed: false }]);
+    const skipped = checkMCPLoad(lax);
+    expect(skipped).toEqual([
+      { server: 'warehouse', agentId: 'agent-1', status: 'mcp_reauth_required', skipped: true },
+    ]);
+    await createRunSettler([replica().subject])(lax, { status: 'success', conversationId });
+    expect((await get(key)).run).toMatchObject({ status: 'succeeded', mcp: skipped });
+
+    // A strict turn refused for it: the refusal's code, and the servers it names.
+    const strict = await admitted();
+    const refusedReq = turn(strict.key);
+    const refusal = new PreflightError([
+      { server: 'warehouse', agentId: 'agent-1', status: 'mcp_reauth_required' },
+    ]);
+    keepMCPLoad(refusedReq, refusal.outcomes);
+    await createRunSettler([replica().subject])(refusedReq, {
+      status: 'error',
+      error: refusal.message,
+      conversationId: strict.conversationId,
+    });
+    expect((await get(strict.key)).run).toMatchObject({
+      status: 'failed',
+      reason: 'mcp_reauth_required',
+      mcp: refusal.outcomes,
+    });
+
+    // A run that loaded every server has no `mcp`.
+    const full = await admitted();
+    await createRunSettler([replica().subject])(turn(full.key), {
+      status: 'success',
+      conversationId: full.conversationId,
+    });
+    expect((await get(full.key)).run).not.toHaveProperty('mcp');
+  });
 
   it('reports a run that pauses for approval, resumes and then succeeds', async () => {
     const { key, conversationId } = await admitted();

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { backgroundResultMetadata, MANUAL_SUBSCRIPTION_EVENT } from 'librechat-data-provider';
-import type { ManualSubscriptionRun } from 'librechat-data-provider';
+import type { ManualSubscriptionRun, ScheduleMCPOutcome } from 'librechat-data-provider';
 import type { QueryFilter, Model, Types } from 'mongoose';
 import type {
   AgentBackgroundToolResultReceipt,
@@ -347,6 +347,12 @@ export interface RecordAgentTriggerRunInput {
    * the run is on that turn: one reported late, after its run was resumed, is not.
    */
   turn?: number;
+  /**
+   * The MCP servers the reporting turn went without, or was refused for: written with the
+   * status, and an empty list clears what an earlier turn left. Omitted by a report that
+   * does not know (the sweep), which leaves the record's list as it is.
+   */
+  mcp?: ScheduleMCPOutcome[];
 }
 
 /** A run still open on its delivery, for the sweep that finishes runs nobody else will. */
@@ -2724,6 +2730,8 @@ export function createAgentTriggerDeliveryMethods(
   async function recordAgentTriggerRun(input: RecordAgentTriggerRunInput): Promise<boolean> {
     const open = input.status === 'running' || input.status === 'paused';
     const reason = open ? undefined : input.reason;
+    const mcp = input.mcp != null && input.mcp.length > 0 ? input.mcp : undefined;
+    const clearMCP = input.mcp != null && mcp == null;
     // A pause stands only on the turn that paused: a later resume moved the run past it.
     let fence: Record<string, unknown> = {};
     if (input.status === 'paused' && input.turn != null)
@@ -2739,9 +2747,14 @@ export function createAgentTriggerDeliveryMethods(
           $set: {
             'run.status': input.status,
             ...(reason != null && { 'run.reason': reason }),
+            ...(mcp != null && { 'run.mcp': mcp }),
             ...(!open && { 'run.endedAt': input.at }),
           },
-          $unset: { 'run.checkedAt': 1, ...(reason == null && { 'run.reason': 1 }) },
+          $unset: {
+            'run.checkedAt': 1,
+            ...(reason == null && { 'run.reason': 1 }),
+            ...(clearMCP && { 'run.mcp': 1 }),
+          },
         },
       );
       return written.matchedCount > 0;
@@ -2758,6 +2771,7 @@ export function createAgentTriggerDeliveryMethods(
         }),
         startedAt: input.at,
         ...(!open && { endedAt: input.at }),
+        ...(mcp != null && { mcp }),
       };
       const started = await Delivery().updateOne(
         {

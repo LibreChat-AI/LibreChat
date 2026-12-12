@@ -148,6 +148,60 @@ describe('the run a delivery started', () => {
     expect((await read(paused))?.run).not.toHaveProperty('reason');
   });
 
+  it('keeps the MCP servers its last reporting turn went without, in the one write', async () => {
+    const skipped = [
+      {
+        server: 'warehouse',
+        agentId: 'agent_a',
+        status: 'mcp_unavailable' as const,
+        skipped: true as const,
+      },
+    ];
+    const key = await admitted(started);
+    const writes = jest.spyOn(Delivery, 'updateOne');
+    await methods.recordAgentTriggerRun({
+      deliveryKey: key,
+      status: 'paused',
+      at: at(1),
+      mcp: skipped,
+    });
+    // One conditional update records the status and the servers together.
+    expect(writes).toHaveBeenCalledTimes(1);
+    writes.mockRestore();
+    expect((await read(key))?.run?.mcp).toEqual(skipped);
+
+    // The sweep does not know a turn's servers, so it leaves them.
+    await methods.recordAgentTriggerRun({ deliveryKey: key, status: 'running', at: at(2) });
+    expect((await read(key))?.run?.mcp).toEqual(skipped);
+
+    // A later turn that loaded every server clears the list: absent, never empty.
+    await methods.recordAgentTriggerRun({
+      deliveryKey: key,
+      status: 'succeeded',
+      at: at(3),
+      mcp: [],
+    });
+    const run = (await read(key))?.run;
+    expect(run?.status).toBe('succeeded');
+    expect(run).not.toHaveProperty('mcp');
+
+    // A run whose report starts its record keeps the servers it was refused for.
+    const refused = [
+      { server: 'warehouse', agentId: 'agent_a', status: 'mcp_reauth_required' as const },
+    ];
+    const early = await admitted(started, async (deliveryKey) => {
+      await methods.recordAgentTriggerRun({
+        deliveryKey,
+        status: 'failed',
+        reason: 'mcp_reauth_required',
+        conversationId: 'convo-1',
+        at: at(1),
+        mcp: refused,
+      });
+    });
+    expect((await read(early))?.run).toMatchObject({ reason: 'mcp_reauth_required', mcp: refused });
+  });
+
   it('never changes a run that ended, and answers a replay of its end as written', async () => {
     const key = await admitted(started);
     await methods.recordAgentTriggerRun({ deliveryKey: key, status: 'cancelled', at: at(1) });

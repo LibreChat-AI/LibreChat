@@ -1750,6 +1750,8 @@
   "com_ui_api_key_expires_in_days": "Expires in {{0}} days",
   "com_ui_api_key_expires_on": "Expires on {{0}}",
   "com_ui_api_key_last_used": "Last used {{0}}",
+  "com_ui_api_key_mcp_strict": "Only run when every MCP server is ready",
+  "com_ui_api_key_mcp_strict_note": "Runs this key starts are refused when an MCP server the agent uses needs sign-in, is unavailable or is not set up. Otherwise the run goes on without that server and the response lists it under mcp.",
   "com_ui_api_key_name": "Key Name",
   "com_ui_api_key_name_placeholder": "My API Key",
   "com_ui_api_key_name_required": "API key name is required",

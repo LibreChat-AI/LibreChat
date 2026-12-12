@@ -20,6 +20,7 @@ import type { AgentToolOptions } from 'librechat-data-provider';
 import type { CodeEnvironmentConfig, CodeExecutionContext } from '~/agents/execution';
 import type { CodeCapabilityConfigLoader } from '~/code/capabilities';
 import type { MCPToolAlias, ToolDefinition } from './classification';
+import type { MCPUnloaded } from '~/agents/authority/readiness';
 import { resolveJsonSchemaRefs, normalizeJsonSchema, sanitizeGeminiSchema } from '~/mcp/zod';
 import { DEFAULT_LOOKUP_CONCURRENCY } from '~/utils/concurrency';
 import { mapWithConcurrency } from '~/utils/promise';
@@ -121,6 +122,11 @@ export interface LoadToolDefinitionsResult {
   mcpResolution: {
     expectedToolCount: number;
     resolvedToolCount: number;
+    /**
+     * Servers none of whose selected tools loaded, by raw name: `listed` when the server
+     * listed tools but none of the selected ones, otherwise it gave no catalog (or an empty one).
+     */
+    unloaded: MCPUnloaded[];
   };
   /** Action tool names backed by OAuth; excluded from background dispatch. */
   oauthActionToolNames: string[];
@@ -271,7 +277,7 @@ export async function loadToolDefinitions(
     toolRegistry: new Map(),
     hasDeferredTools: false,
     mcpToolAliases: [],
-    mcpResolution: { expectedToolCount: 0, resolvedToolCount: 0 },
+    mcpResolution: { expectedToolCount: 0, resolvedToolCount: 0, unloaded: [] },
     oauthActionToolNames: [],
     mcpServerLookupOrder: [],
   };
@@ -293,6 +299,10 @@ export async function loadToolDefinitions(
   const serverKeys = new Set<string>();
   let expectedMCPToolCount = 0;
   let resolvedMCPToolCount = 0;
+  /** Servers a selected tool was expected from, and whether their catalog loaded. */
+  const expectedServers = new Map<string, boolean>();
+  /** Servers at least one selected tool loaded from. */
+  const loadedServers = new Set<string>();
 
   for (const toolName of tools) {
     if (toolName === GitHubCompareToolName && params.githubCompareEnabled !== true) {
@@ -407,7 +417,12 @@ export async function loadToolDefinitions(
 
     const serverName = resolvedServerNames.get(parsed) ?? parsed;
     let serverTools = mcpServerToolsCache.get(parsed);
+    /** A server that did not load is named by the last spelling looked up: an alias tried
+     *  after the parsed name found nothing is the configured server, whose cause was noted. */
+    const lookups = lookedUp.get(parsed) ?? [serverName];
+    const unloadedAs = lookups[lookups.length - 1] ?? serverName;
     if (!serverTools) {
+      if (!expectedServers.has(unloadedAs)) expectedServers.set(unloadedAs, false);
       continue;
     }
 
@@ -459,6 +474,9 @@ export async function loadToolDefinitions(
         }
       }
     }
+    // A server that gave no catalog leaves an empty one here: only one that lists tools was reached.
+    if (Object.keys(serverTools).length > 0) expectedServers.set(serverName, true);
+    else if (!expectedServers.has(unloadedAs)) expectedServers.set(unloadedAs, false);
 
     if (isMCPAllPlaceholder(toolName)) {
       for (const [actualToolName, toolDef] of Object.entries(serverTools)) {
@@ -486,6 +504,7 @@ export async function loadToolDefinitions(
             ),
           );
           resolvedMCPToolCount++;
+          loadedServers.add(serverName);
         }
       }
       continue;
@@ -517,6 +536,7 @@ export async function loadToolDefinitions(
         ),
       );
       resolvedMCPToolCount++;
+      loadedServers.add(serverName);
     }
   }
 
@@ -608,6 +628,9 @@ export async function loadToolDefinitions(
     mcpResolution: {
       expectedToolCount: expectedMCPToolCount,
       resolvedToolCount: resolvedMCPToolCount,
+      unloaded: [...expectedServers]
+        .filter(([server]) => !loadedServers.has(server))
+        .map(([server, listed]) => ({ server, listed })),
     },
     oauthActionToolNames,
     mcpServerLookupOrder,

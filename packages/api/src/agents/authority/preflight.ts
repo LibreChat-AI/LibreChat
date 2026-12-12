@@ -32,12 +32,6 @@ import type { RequirementDeps } from './requirements';
 import type { ExecutionPrincipal } from './principal';
 import type { ReadyCache, ReadyKey } from './ready';
 import {
-  ScheduledMCPBearerError,
-  MCPAuthenticationRejectedError,
-  MCPOAuthSecretReentryRequiredError,
-  isOAuthAuthenticationError,
-} from '~/mcp/errors';
-import {
   getMissingCustomUserVars,
   splitMCPToolKey,
   findShadowedServerNames,
@@ -48,8 +42,8 @@ import { createMCPRequestContext, cleanupMCPRequestContext } from '~/mcp/request
 import { createConcurrencyLimiter, mapWithConcurrency } from '~/utils/promise';
 import { RunGrantPolicyError, listedMCPKeys } from './policy';
 import { getAppConfigOptionsFromUser } from '~/app/service';
-import { OboTokenResolutionError } from '~/mcp/oauth/obo';
-import { OpenIDReauthRequiredError } from '~/utils/oidc';
+import { mcpFailure, PreflightError } from './readiness';
+import { ScheduledMCPBearerError } from '~/mcp/errors';
 import { resolveRequirements } from './requirements';
 import { formatMCPServerTools } from '~/mcp/tools';
 import { checkAccess } from '~/middleware/access';
@@ -62,26 +56,8 @@ import { actingPrincipal } from './principal';
 // cannot multiply that per-request fan-out into an unbounded connection burst.
 const MAX_SHARED_MCP_PREFLIGHT_CONCURRENCY = 10;
 
-/** At least one MCP server a run needs is not ready. With no outcome, the owner was not found. */
-export class PreflightError extends Error {
-  readonly code: Exclude<ScheduleMCPStatus, 'ready'>;
-
-  constructor(readonly outcomes: ScheduleMCPOutcome[]) {
-    const code = preflightCode(outcomes);
-    super(`${code}: ${JSON.stringify(outcomes)}`);
-    this.code = code;
-  }
-}
-
-/** One response discriminator for every admission surface. */
-export function preflightCode(outcomes: ScheduleMCPOutcome[]): Exclude<ScheduleMCPStatus, 'ready'> {
-  if (outcomes.some((item) => item.status === 'mcp_permission_denied'))
-    return 'mcp_permission_denied';
-  if (outcomes.some((item) => item.status === 'mcp_configuration_missing'))
-    return 'mcp_configuration_missing';
-  if (outcomes.some((item) => item.status === 'mcp_reauth_required')) return 'mcp_reauth_required';
-  return 'mcp_unavailable';
-}
+// Kept beside the status table, which the run's own tool load and agents/errors read too.
+export { PreflightError, preflightCode } from './readiness';
 
 export interface PreflightOptions<Identity extends RunGrantIdentity = ScheduledMCPIdentity> {
   concurrency: number;
@@ -499,25 +475,9 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
     const failed = (server: string, error: unknown, reauth: boolean): ScheduleMCPOutcome[] => {
       if (error instanceof ScheduledMCPBearerError || error instanceof RunGrantPolicyError)
         return error.outcomes;
-      if (
-        error instanceof OboTokenResolutionError &&
-        error.reason === 'missing_upstream_provider'
-      ) {
-        return outcomesForOwners(server, 'mcp_configuration_missing').map((outcome) => ({
-          ...outcome,
-          detail: 'unattended_auth_required' as const,
-        }));
-      }
-      return outcomesForOwners(
-        server,
-        reauth ||
-          error instanceof MCPAuthenticationRejectedError ||
-          error instanceof OpenIDReauthRequiredError ||
-          (error instanceof OboTokenResolutionError && !error.retryable) ||
-          error instanceof MCPOAuthSecretReentryRequiredError ||
-          isOAuthAuthenticationError(error)
-          ? 'mcp_reauth_required'
-          : 'mcp_unavailable',
+      const { status, detail } = mcpFailure({ error, reauth });
+      return outcomesForOwners(server, status).map((outcome) =>
+        detail != null ? { ...outcome, detail } : outcome,
       );
     };
     const isReady = (outcomes: ScheduleMCPOutcome[]) =>

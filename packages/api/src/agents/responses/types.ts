@@ -8,8 +8,8 @@
  * @see https://openresponses.org/specification
  */
 
+import type { ResponseAccounting, ScheduleMCPOutcome } from 'librechat-data-provider';
 import type { StoredResponseRecord } from '@librechat/data-schemas';
-import type { ResponseAccounting } from 'librechat-data-provider';
 
 export type ResponseResumeAdmissionResult =
   | {
@@ -500,6 +500,11 @@ export interface Response {
   };
   /** LibreChat extension; never inferred from the Agent ID in `model`. */
   accounting?: ResponseAccounting;
+  /**
+   * LibreChat extension: MCP servers the agent selected that did not load. On a response the
+   * run went without them (each `skipped`); on a failed one, why it was refused.
+   */
+  mcp?: ScheduleMCPOutcome[];
   /** Response ID */
   id: string;
 
@@ -837,6 +842,8 @@ export interface ResponseContext {
    * echoed back on the response. Absent until the run resolves them.
    */
   tools?: FunctionTool[];
+  /** MCP servers the run went without, or was refused for, once its tools have loaded. */
+  mcp?: ScheduleMCPOutcome[];
 }
 
 /** Validation result for requests */

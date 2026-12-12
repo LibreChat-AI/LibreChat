@@ -56,6 +56,7 @@ import {
 import { declaredClientToolNames, validateClientTools } from './clientTools';
 import { extractFileContent } from '~/protection/adapters/submissions';
 import { createMcpServerNameResolver } from '../mcpIdentity';
+import { withRefusedMCP } from '../authority/readiness';
 import { aggregateCollectedUsage } from '../usage';
 
 interface ResponseUsageAccumulator {
@@ -624,15 +625,22 @@ export function sendResponsesErrorResponse(
   message: string,
   type: string = 'invalid_request',
   code?: string,
+  /** The failure answered: a run refused for an MCP server it needs names each server's state. */
+  cause?: unknown,
 ): void {
-  res.status(statusCode).json({
-    error: {
-      type,
-      message,
-      code: code ?? null,
-      param: null,
-    },
-  });
+  res.status(statusCode).json(
+    withRefusedMCP(
+      {
+        error: {
+          type,
+          message,
+          code: code ?? null,
+          param: null,
+        },
+      },
+      cause,
+    ),
+  );
 }
 
 /* =============================================================================
@@ -1405,6 +1413,7 @@ export function buildAggregatedResponse(
     output,
     error: null,
     tools: context.tools ?? [],
+    ...(context.mcp != null && { mcp: context.mcp }),
     /** Not forwarded to the model, so reporting the request's ask would misstate the run. */
     tool_choice: 'auto',
     truncation: 'disabled',

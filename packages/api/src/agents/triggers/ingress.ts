@@ -192,6 +192,8 @@ function toPublicDelivery(delivery: Awaited<ReturnType<AgentTriggerService['getD
         ...(run.reason != null && { reason: run.reason }),
         startedAt: run.startedAt.toISOString(),
         ...(run.endedAt != null && { endedAt: run.endedAt.toISOString() }),
+        // The MCP servers the run went without, or was refused for, as a remote run reports them.
+        ...(run.mcp != null && run.mcp.length > 0 && { mcp: run.mcp }),
       },
     }),
   };

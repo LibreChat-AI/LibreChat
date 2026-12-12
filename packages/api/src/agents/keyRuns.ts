@@ -1,5 +1,5 @@
-import { EModelEndpoint } from 'librechat-data-provider';
 import { logger, tenantStorage } from '@librechat/data-schemas';
+import { EModelEndpoint, readScheduleMCPOutcomes } from 'librechat-data-provider';
 import type {
   AgentKeyRunIdentity,
   AgentKeyRunEntry,
@@ -19,6 +19,7 @@ import {
 } from './authority/context';
 import { getBackgroundResponseWorkerRecord } from './responses/worker';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { getMCPLoad } from './authority/readiness';
 import { readResumeJob } from '~/schedules/resume';
 
 type TriggerRequest = Parameters<typeof createTriggerExecutionContext>[0];
@@ -161,6 +162,10 @@ function reasonOf(error: unknown): string {
   if (error != null && typeof error === 'object' && 'code' in error) {
     const { code } = error;
     if (typeof code === 'string' && CODE.test(code)) return code;
+    // A run refused because an MCP server it needs did not load settles with the readiness
+    // error's text, which begins with its code.
+    if (typeof code === 'string' && readScheduleMCPOutcomes(code).length > 0)
+      return code.slice(0, code.indexOf(':'));
   }
   return 'run_failed';
 }
@@ -211,8 +216,14 @@ export function createKeyRunRecorder(deps: KeyRunRecorderDeps): KeyRunRecorder {
     const { inputTokens, outputTokens } = run.spend;
     run.spend.inputTokens = 0;
     run.spend.outputTokens = 0;
+    // The MCP servers this turn went without, or was refused for, as its check found them.
+    const mcp = getMCPLoad(run.request);
     try {
-      await deps.endAgentKeyRun(identity, { ...ended, inputTokens, outputTokens }, expiresAt(run));
+      await deps.endAgentKeyRun(
+        identity,
+        { ...ended, inputTokens, outputTokens, ...(mcp?.length ? { mcp } : {}) },
+        expiresAt(run),
+      );
     } catch (error) {
       logger.error('[agents] could not record how a key run ended', getSafeErrorMetadata(error));
     }
@@ -244,6 +255,8 @@ export function createKeyRunRecorder(deps: KeyRunRecorderDeps): KeyRunRecorder {
           ...(conversationId ? { conversationId } : {}),
           ...(jobCreatedAt != null && { generationCreatedAt: jobCreatedAt }),
           turn: (request && turns.get(request)) ?? 0,
+          // What this turn's tool load went without; a turn that knows clears an earlier list.
+          ...(request != null && { mcp: getMCPLoad(request) ?? [] }),
         }),
       run != null &&
         end(

@@ -1,3 +1,4 @@
+import type { ScheduleMCPOutcome } from 'librechat-data-provider';
 import type { Document, Types } from 'mongoose';
 import type { IAgentEventActorReconciliation } from './convo';
 
@@ -73,6 +74,9 @@ export interface AgentTriggerRunState {
   checkedAt?: Date;
   /** Times the run was resumed. A turn's pause applies only while the run is on that turn. */
   turn?: number;
+  /** The MCP servers the run's last reported turn went without, or was refused for. Absent
+   *  when every server it selected loaded. */
+  mcp?: ScheduleMCPOutcome[];
 }
 
 /** Private terminal proof for one delivery-owned event-actor invocation. */

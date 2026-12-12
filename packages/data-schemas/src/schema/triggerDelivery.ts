@@ -1,6 +1,7 @@
 import { Schema } from 'mongoose';
 import type { IAgentTriggerDeliveryDocument } from '~/types/triggerDelivery';
 import { AGENT_BACKGROUND_TOOL_RESULT_STORAGE_MAX_CHARS } from '~/types/triggerDelivery';
+import { mcpOutcomeSchema } from './mcpOutcome';
 
 export const BACKGROUND_POLL_INDEX: string = 'trigger_delivery_background_poll';
 
@@ -70,6 +71,8 @@ const runSchema = new Schema(
     checkedAt: { type: Date },
     /** Times the run was resumed; fences a late pause report from an earlier turn. */
     turn: { type: Number, min: 0 },
+    /** The MCP servers the last reported turn went without; absent when all loaded. */
+    mcp: { type: [mcpOutcomeSchema], default: undefined },
   },
   { _id: false },
 );

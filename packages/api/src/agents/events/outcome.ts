@@ -5,6 +5,7 @@ import type {
   AgentTriggerRunState,
   AppConfig,
 } from '@librechat/data-schemas';
+import type { ScheduleMCPOutcome } from 'librechat-data-provider';
 import type { SubscriptionReconciler } from './reconcile';
 import type { JobSource } from './subject';
 import { APPROVAL_EXPIRED_ERROR } from '~/stream/interfaces/IJobStore';
@@ -44,6 +45,8 @@ export interface DeliveryRunReport {
   generationCreatedAt?: number;
   /** The resumes the reporting turn follows; a pause from an earlier turn is not written. */
   turn?: number;
+  /** The MCP servers the turn went without, or was refused for; empty when every one loaded. */
+  mcp?: ScheduleMCPOutcome[];
 }
 
 /** The runs deliveries a key posted have started, as `GET /events/:id` reports them. */
