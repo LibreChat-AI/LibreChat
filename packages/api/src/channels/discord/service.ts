@@ -135,53 +135,81 @@ export function createDiscordManagementService(deps: {
       return failure('unavailable');
     }
   }
-  /**
-   * Re-reads stale or missing server icons, best effort, a few at a time. Each read is claimed
-   * first, so a server is read at most once per window whatever the outcome; an app whose token
-   * is flagged invalid is skipped, and a refused or rate-limited read stops that app's batch.
-   */
-  async function refreshIcons(page: Array<{ installationId: string; state: string }>) {
+  /** The refresh window and pool size, or null while Discord or the refresh is off. */
+  async function iconPolicy(): Promise<{ window: number; lanes: number } | null> {
     const config = await settings();
     const window = config.iconRefreshMs ?? 0;
-    if (!config.enabled || window <= 0) return;
+    if (!config.enabled || window <= 0) return null;
+    return { window, lanes: config.iconConcurrency ?? 2 };
+  }
+  /** Runs `work` over `items`, `lanes` at a time. */
+  async function pool<T>(items: T[], lanes: number, work: (item: T) => Promise<void>) {
+    const queue = [...items];
+    const worker = async () => {
+      for (let next = queue.shift(); next !== undefined; next = queue.shift()) await work(next);
+    };
+    await Promise.all(Array.from({ length: Math.min(lanes, queue.length) }, worker));
+  }
+  /**
+   * Re-reads stale or missing server icons and app images, best effort. Each read is claimed
+   * first, so a record is read at most once per window whatever the outcome; an app whose token
+   * is flagged invalid is skipped, and a refused or rate-limited read stops that app's batch.
+   */
+  async function refreshGuildIcons(page: Array<{ installationId: string; state: string }>) {
+    const policy = await iconPolicy();
+    if (!policy) return;
     const ids = page.filter((guild) => guild.state === 'active').map((g) => g.installationId);
-    const stale = await deps.guilds.stale(ids, new Date(now() - window));
+    const stale = await deps.guilds.stale(ids, new Date(now() - policy.window));
     const byApp = new Map<string, typeof stale>();
     for (const guild of stale) {
       byApp.set(guild.applicationId, [...(byApp.get(guild.applicationId) ?? []), guild]);
     }
-    const apps = [...byApp.entries()];
-    const worker = async () => {
-      for (let next = apps.shift(); next; next = apps.shift()) {
-        const [applicationId, guilds] = next;
-        const app = await deps.applications.credentials(applicationId);
-        if (!app || app.healthStatus === 'token_invalid') continue;
-        const botToken = await open(app.encryptedBotToken, app);
-        for (const guild of guilds) {
-          const at = new Date(now());
-          if (
-            !(await deps.guilds.claimIcon(
-              guild.installationId,
-              new Date(at.getTime() - window),
-              at,
-            ))
-          )
-            continue;
-          const read = await deps.provider.guildIcon({
-            applicationId,
-            guildId: guild.guildId,
-            botToken,
-          });
-          if (!read.ok) {
-            if (['provider_refused', 'rate_limited'].includes(read.error.code)) break;
-            continue;
-          }
-          await deps.guilds.storeIcon(guild.installationId, at, read.value.icon);
+    await pool([...byApp.entries()], policy.lanes, async ([applicationId, guilds]) => {
+      const app = await deps.applications.credentials(applicationId);
+      if (!app || app.healthStatus === 'token_invalid') return;
+      const botToken = await open(app.encryptedBotToken, app);
+      for (const guild of guilds) {
+        const at = new Date(now());
+        const before = new Date(at.getTime() - policy.window);
+        if (!(await deps.guilds.claimIcon(guild.installationId, before, at))) continue;
+        const read = await deps.provider.guildIcon({
+          applicationId,
+          guildId: guild.guildId,
+          botToken,
+        });
+        if (!read.ok) {
+          if (['provider_refused', 'rate_limited'].includes(read.error.code)) return;
+          continue;
         }
+        await deps.guilds.storeIcon(guild.installationId, at, read.value.icon);
       }
-    };
-    const lanes = Math.min(config.iconConcurrency ?? 2, apps.length);
-    await Promise.all(Array.from({ length: lanes }, worker));
+    });
+  }
+  async function refreshAppIcons(page: Array<{ applicationId: string }>) {
+    const policy = await iconPolicy();
+    if (!policy) return;
+    const stale = await deps.applications.staleIcons(
+      page.map((app) => app.applicationId),
+      new Date(now() - policy.window),
+    );
+    await pool(stale, policy.lanes, async (applicationId) => {
+      const at = new Date(now());
+      const before = new Date(at.getTime() - policy.window);
+      if (!(await deps.applications.claimIcon(applicationId, before, at))) return;
+      const app = await deps.applications.credentials(applicationId);
+      if (!app || app.healthStatus === 'token_invalid') return;
+      const botToken = await open(app.encryptedBotToken, app);
+      const read = await deps.provider.applicationIcon({ applicationId, botToken });
+      if (read.ok) await deps.applications.storeIcon(applicationId, at, read.value);
+    });
+  }
+  /** Saves the images a verified read returned; they are decoration, so a failure is logged. */
+  async function images(applicationId: string, read: { icon?: string; avatar?: string }) {
+    try {
+      await deps.applications.storeIcon(applicationId, new Date(now()), read, false);
+    } catch (error) {
+      deps.logError?.(getSafeErrorMetadata(error));
+    }
   }
   async function allowed(principal: DiscordManagementPrincipal, agentId: string) {
     return (await authorized(principal)) && (await deps.canShare(principal, agentId));
@@ -386,6 +414,9 @@ export function createDiscordManagementService(deps: {
       return protect(async () => {
         if (!(await authorized(principal))) return failure('forbidden');
         const page = await deps.directory.applications(cursor, deps.pageSize);
+        void refreshAppIcons(page.items).catch((error) =>
+          deps.logError?.(getSafeErrorMetadata(error)),
+        );
         return { ok: true, value: { applications: page.items, next: page.next } };
       });
     },
@@ -397,7 +428,7 @@ export function createDiscordManagementService(deps: {
         if (!(await authorized(principal))) return failure('forbidden');
         const page = await deps.directory.guilds(cursor, deps.pageSize);
         // Icons are decoration: the page never waits on Discord for them.
-        void refreshIcons(page.items).catch((error) =>
+        void refreshGuildIcons(page.items).catch((error) =>
           deps.logError?.(getSafeErrorMetadata(error)),
         );
         return { ok: true, value: { guilds: page.items, next: page.next } };
@@ -485,6 +516,7 @@ export function createDiscordManagementService(deps: {
             encryptedSecret === current.encryptedClientSecret
           ) {
             const { encryptedBotToken: _token, encryptedClientSecret: _secret, ...view } = current;
+            await images(current.applicationId, verified.value);
             return { ok: true, value: view };
           }
           const resealed = await deps.applications.reseal({
@@ -493,9 +525,9 @@ export function createDiscordManagementService(deps: {
             stored: current,
             sealed: { encryptedBotToken: encryptedBot, encryptedClientSecret: encryptedSecret },
           });
-          return resealed.ok
-            ? { ok: true, value: resealed.application }
-            : failure('application_changed');
+          if (!resealed.ok) return failure('application_changed');
+          await images(current.applicationId, verified.value);
+          return { ok: true, value: resealed.application };
         }
         const write = await deps.applications.configure({
           actorId: principal.id,
@@ -511,7 +543,9 @@ export function createDiscordManagementService(deps: {
             encryptedClientSecret: encryptedSecret,
           },
         });
-        return write.ok ? { ok: true, value: write.application } : failure(write.code);
+        if (!write.ok) return failure(write.code);
+        await images(write.application.applicationId, verified.value);
+        return { ok: true, value: write.application };
       });
     },
     start(

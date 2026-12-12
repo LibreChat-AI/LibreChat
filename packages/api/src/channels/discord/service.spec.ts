@@ -423,6 +423,56 @@ describe.each(['standalone', 'replica set'])('Discord management service on %s',
         expect(next.value.guilds.filter((g) => g.icon === hash)).toHaveLength(2);
       }));
 
+    it('saves app images on configure and re-reads them only when stale', () =>
+      scope(async () => {
+        let appReads = 0;
+        const images: Answer = (url) => {
+          if (!url.endsWith('/applications/@me')) return undefined;
+          appReads++;
+          return new Response(
+            JSON.stringify({
+              id: applicationId,
+              name: 'Bot',
+              icon: hash,
+              bot: { id: applicationId, avatar: 'cd'.repeat(16) },
+              verify_key: 'ab'.repeat(32),
+              bot_require_code_grant: true,
+            }),
+          );
+        };
+        const { service } = fixture(false, current, images);
+        const saved = await service.configure(principal, {
+          applicationId,
+          botToken: 'test-bot',
+          clientSecret: 'test-secret',
+        });
+        if (!saved.ok) throw new Error(saved.error.code);
+        const list = async () => {
+          const page = await service.applications(principal);
+          if (!page.ok) throw new Error(page.error.code);
+          return page.value.applications[0];
+        };
+        expect(await list()).toMatchObject({ icon: hash, avatar: 'cd'.repeat(16) });
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        const fresh = appReads;
+        const app = db.models.DiscordApplication;
+        await app.updateOne({ _id: applicationId }, { $set: { iconCheckedAt: new Date(0) } });
+        await app.updateOne({ _id: applicationId }, { $unset: { icon: '' } });
+        await list();
+        for (let i = 0; i < 100 && appReads === fresh; i++)
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect(appReads).toBe(fresh + 1);
+        expect(await list()).toMatchObject({ icon: hash });
+        await app.updateOne(
+          { _id: applicationId },
+          { $set: { iconCheckedAt: new Date(0), healthStatus: 'token_invalid' } },
+        );
+        await list();
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        expect(appReads).toBe(fresh + 1);
+      }));
+
     it('does not retry a server whose read the token was refused for', () =>
       scope(async () => {
         const service = await seed(rejected);

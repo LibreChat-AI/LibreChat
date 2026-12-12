@@ -135,6 +135,26 @@ it.each([true, false])(
   },
 );
 
+it("shows each app's Discord avatar when it has one and its initials otherwise", async () => {
+  const icon = 'ab'.repeat(16);
+  jest.spyOn(dataService, 'getDiscordApplications').mockResolvedValue({
+    applications: [
+      { ...app, icon },
+      { ...app, applicationId: '456', name: 'Other bot' },
+    ],
+    setup: { oauthCallbackUrl: 'https://chat.test/oauth' },
+  });
+  await page();
+  const support = await screen.findByRole('listitem', { name: app.name });
+  expect(support.querySelector('img')).toHaveAttribute(
+    'src',
+    `https://cdn.discordapp.com/app-icons/${app.applicationId}/${icon}.webp?size=64`,
+  );
+  const other = screen.getByRole('listitem', { name: 'Other bot' });
+  expect(other.querySelector('img')).toBeNull();
+  expect(within(other).getByText('OB')).toBeInTheDocument();
+});
+
 it('fences rotation and keeps credentials out of mutation and query records', async () => {
   const save = jest
     .spyOn(dataService, 'configureDiscordApplication')

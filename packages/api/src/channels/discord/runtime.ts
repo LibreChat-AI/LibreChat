@@ -56,6 +56,7 @@ const disabledProvider: DiscordProviderClient = {
   authorizationURL: () => refused,
   exchangeGuild: async () => refused,
   guildIcon: async () => refused,
+  applicationIcon: async () => refused,
   identityURL: () => refused,
   exchangeIdentity: async () => refused,
 };
