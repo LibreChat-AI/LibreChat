@@ -495,13 +495,30 @@ it('offers server disconnect only inside that server view, without carrying a fa
   expect(within(design).queryByText('com_ui_discord_disconnect_error')).toBeNull();
 });
 
-it('keeps adding the first app reachable when the server lookup fails', async () => {
+it.each([
+  ['the server lookup fails', 'com_ui_discord_guild_error'],
+  ['only servers of a removed app remain', 'Engineering'],
+])('keeps adding the first app reachable when %s', async (_, shown) => {
   jest.mocked(dataService.getDiscordApplications).mockResolvedValue({
     applications: [],
     setup: { oauthCallbackUrl: 'https://chat.test/oauth' },
   });
-  jest.mocked(dataService.getDiscordGuilds).mockRejectedValue(new Error('unavailable'));
+  const lookup = jest.mocked(dataService.getDiscordGuilds);
+  if (shown === 'Engineering')
+    lookup.mockResolvedValue({
+      guilds: [
+        {
+          installationId: 'inst',
+          applicationId: 'gone',
+          guildId: '456',
+          name: 'Engineering',
+          revision: 'r1',
+          state: 'active',
+        },
+      ],
+    });
+  else lookup.mockRejectedValue(new Error('unavailable'));
   await page();
-  expect(await screen.findByText('com_ui_discord_guild_error')).toBeVisible();
+  expect(await screen.findByText(shown)).toBeVisible();
   expect(screen.getByRole('button', { name: 'com_ui_discord_add_app' })).toBeEnabled();
 });
