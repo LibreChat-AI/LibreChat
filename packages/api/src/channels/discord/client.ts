@@ -43,6 +43,14 @@ const channelSchema = z.object({
     .transform((value) => value ?? []),
 });
 const guildSchema = z.object({ id: channelSnowflakeSchema, name: z.string().min(1).max(256) });
+/** A malformed icon is dropped rather than failing the install it rides on. */
+const iconSchema = z
+  .string()
+  .regex(/^(a_)?[a-f0-9]{32}$/)
+  .nullish()
+  .catch(undefined)
+  .transform((value) => value ?? undefined);
+const guildIconSchema = guildSchema.extend({ icon: iconSchema });
 const applicationSchema = z.object({
   id: channelSnowflakeSchema,
   name: z.string().min(1).max(100),
@@ -126,6 +134,7 @@ export interface VerifiedDiscordGuildInstallation {
   application: VerifiedDiscordApplication;
   guildId: string;
   guildName: string;
+  guildIcon?: string;
 }
 export type DiscordProviderError =
   | 'invalid_input'
@@ -201,6 +210,12 @@ export interface DiscordProviderClient {
   exchangeGuild(
     input: ExchangeDiscordGuild,
   ): Promise<DiscordProviderResult<VerifiedDiscordGuildInstallation>>;
+  /** Reads a server's public icon hash with the bot token; absent when the server has none. */
+  guildIcon(input: {
+    applicationId: string;
+    guildId: string;
+    botToken: string;
+  }): Promise<DiscordProviderResult<{ icon?: string }>>;
   /** Authorization URL that only identifies the Discord account, bound to a PKCE challenge. */
   identityURL(input: {
     applicationId: string;
@@ -671,6 +686,25 @@ export function createDiscordProviderClient(deps: {
         return resultError(error);
       }
     },
+    async guildIcon(input) {
+      try {
+        snowflake(input.applicationId);
+        snowflake(input.guildId);
+        credential(input.botToken);
+        const guild = await lookup(
+          'guild',
+          `/guilds/${input.guildId}`,
+          input.botToken,
+          guildIconSchema,
+          false,
+          input.applicationId,
+        );
+        if (guild.id !== input.guildId) failure('guild_changed');
+        return { ok: true, value: guild.icon ? { icon: guild.icon } : {} };
+      } catch (error) {
+        return resultError(error);
+      }
+    },
     async exchangeIdentity(input) {
       try {
         if (input.issuer !== 'https://discord.com') failure('invalid_grant');
@@ -769,13 +803,21 @@ export function createDiscordProviderClient(deps: {
           'guild',
           `/guilds/${grant.guild.id}`,
           input.botToken,
-          guildSchema,
+          guildIconSchema,
           true,
           application.applicationId,
         );
         if (guild.id !== grant.guild.id) failure('guild_changed');
         // OAuth user tokens and provider payloads never leave this private exchange.
-        return { ok: true, value: { application, guildId: guild.id, guildName: guild.name } };
+        return {
+          ok: true,
+          value: {
+            application,
+            guildId: guild.id,
+            guildName: guild.name,
+            ...(guild.icon && { guildIcon: guild.icon }),
+          },
+        };
       } catch (error) {
         return resultError(error);
       }

@@ -112,6 +112,7 @@ export function createDiscordDirectoryStorage(db: typeof import('mongoose')) {
               revision: row.revision,
               state: row.state,
               name: row.name,
+              ...(row.icon && { icon: row.icon }),
             },
           ];
         }),

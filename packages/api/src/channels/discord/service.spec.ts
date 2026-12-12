@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { randomUUID } from 'node:crypto';
 import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
 import {
   createDiscordApplicationStorage,
@@ -28,6 +29,7 @@ describe.each(['standalone', 'replica set'])('Discord management service on %s',
   const applicationId = '123456789012345678';
   const scope = <T>(work: () => Promise<T>) => tenantStorage.run({ tenantId }, work);
   const current = createDiscordDeploymentKeys(process.env);
+  const day = 86_400_000;
   let mongo: MongoMemoryServer | MongoMemoryReplSet;
   beforeAll(async () => {
     mongo =
@@ -99,6 +101,7 @@ describe.each(['standalone', 'replica set'])('Discord management service on %s',
         flowLifetimeMs: 60000,
         applicationClaimTtlMs: 60000,
         commandRecreationTtlMs: 60000,
+        iconRefreshMs: day,
       }),
       keys,
     });
@@ -340,5 +343,105 @@ describe.each(['standalone', 'replica set'])('Discord management service on %s',
       expect(await rows()).toBe(1);
       expect(await row()).toEqual(before);
     });
+  });
+
+  describe('server icons', () => {
+    const hash = 'ab'.repeat(16);
+    const guildIds = ['223456789012345671', '223456789012345672', '223456789012345673'];
+    const reads: string[] = [];
+    const icons: Answer = (url) => {
+      const id = /\/guilds\/(\d+)$/.exec(url)?.[1];
+      if (!id) return undefined;
+      reads.push(id);
+      return new Response(JSON.stringify({ id, name: 'Server', icon: hash }));
+    };
+    const rejected: Answer = (url) => {
+      const id = /\/guilds\/(\d+)$/.exec(url)?.[1];
+      if (!id) return undefined;
+      reads.push(id);
+      return new Response('{}', { status: 401 });
+    };
+    const checked = (guildId: string) =>
+      db.models.DiscordGuild.findOne({ guildId })
+        .lean()
+        .then((row) => row?.iconCheckedAt);
+    /** The refresh runs after the page answers; wait for the stamps it leaves. */
+    async function settle(guildId: string) {
+      for (let i = 0; i < 100 && !(await checked(guildId)); i++)
+        await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    async function seed(answer: Answer) {
+      const { service } = fixture(false, current, answer);
+      const app = await service.configure(principal, {
+        applicationId,
+        botToken: 'test-bot',
+        clientSecret: 'test-secret',
+      });
+      if (!app.ok) throw new Error(app.error.code);
+      const stored = await createDiscordApplicationStorage(db).read(applicationId);
+      if (!stored) throw new Error('missing application');
+      await db.models.DiscordGuild.deleteMany({});
+      const row = (guildId: string, extra: object) => ({
+        _id: randomUUID(),
+        tenantId,
+        applicationId,
+        generation: stored.generation,
+        credentialEpoch: stored.credentialEpoch,
+        applicationOwner: principal.id,
+        createdBy: principal.id,
+        guildId,
+        name: 'Server',
+        revision: randomUUID(),
+        state: 'active',
+        ...extra,
+      });
+      await db.models.DiscordGuild.create([
+        row(guildIds[0], {}),
+        row(guildIds[1], { icon: 'cd'.repeat(16), iconCheckedAt: new Date() }),
+        row(guildIds[2], { iconCheckedAt: new Date(Date.now() - 2 * day) }),
+      ]);
+      reads.length = 0;
+      return service;
+    }
+
+    it('reads only missing or stale icons, once per window', () =>
+      scope(async () => {
+        const service = await seed(icons);
+        const page = await service.guilds(principal);
+        if (!page.ok) throw new Error(page.error.code);
+        expect(page.value.guilds.find((g) => g.guildId === guildIds[1])?.icon).toBe(
+          'cd'.repeat(16),
+        );
+        await settle(guildIds[0]);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect(reads.sort()).toEqual([guildIds[0], guildIds[2]]);
+        await service.guilds(principal);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect(reads).toHaveLength(2);
+        const next = await service.guilds(principal);
+        if (!next.ok) throw new Error(next.error.code);
+        expect(next.value.guilds.filter((g) => g.icon === hash)).toHaveLength(2);
+      }));
+
+    it('does not retry a server whose read the token was refused for', () =>
+      scope(async () => {
+        const service = await seed(rejected);
+        await service.guilds(principal);
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        // A refusal stops the app's batch, so one stale server is read and the other waits.
+        expect(reads).toHaveLength(1);
+        await service.guilds(principal);
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        expect(new Set(reads).size).toBe(reads.length);
+        await db.models.DiscordApplication.updateOne(
+          { _id: applicationId },
+          { $set: { healthStatus: 'token_invalid' } },
+        );
+        await db.models.DiscordGuild.updateMany({}, { $unset: { iconCheckedAt: '' } });
+        const before = reads.length;
+        await service.guilds(principal);
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        expect(reads).toHaveLength(before);
+      }));
   });
 });
