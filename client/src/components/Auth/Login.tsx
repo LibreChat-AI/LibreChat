@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ErrorTypes, registerPage } from 'librechat-data-provider';
 import { useOutletContext, useSearchParams, useLocation } from 'react-router-dom';
 import { Button, OGDialog, OGDialogTemplate, OpenIDIcon, useToastContext } from '@librechat/client';
@@ -26,6 +26,10 @@ const oauthErrorKeys: Record<string, TranslationKeys> = {
   [ErrorTypes.AUTH_BANNED]: 'com_auth_error_login_ban',
 };
 
+/** `hasOwn` keeps an attacker-supplied `?error=toString` off the prototype chain. */
+const getOauthErrorKey = (code: string | null): TranslationKeys | undefined =>
+  code != null && Object.hasOwn(oauthErrorKeys, code) ? oauthErrorKeys[code] : undefined;
+
 function Login() {
   const localize = useLocalize();
   const { showToast } = useToastContext();
@@ -37,6 +41,7 @@ function Login() {
   const disableAutoRedirect = searchParams.get('redirect') === 'false';
 
   const [isAutoRedirectDisabled, setIsAutoRedirectDisabled] = useState(disableAutoRedirect);
+  const handledSearchParamsRef = useRef<URLSearchParams | null>(null);
 
   useEffect(() => {
     const redirectTo = searchParams.get('redirect_to');
@@ -49,12 +54,13 @@ function Login() {
       }
     }
 
-    const oauthError = searchParams?.get('error');
-    /** `hasOwn` keeps an attacker-supplied `?error=toString` off the prototype chain. */
-    const oauthErrorKey =
-      oauthError != null && Object.hasOwn(oauthErrorKeys, oauthError)
-        ? oauthErrorKeys[oauthError]
-        : undefined;
+    /** A new `localize` re-runs this effect on the same params; each error is shown once. */
+    if (handledSearchParamsRef.current === searchParams) {
+      return;
+    }
+    handledSearchParamsRef.current = searchParams;
+
+    const oauthErrorKey = getOauthErrorKey(searchParams.get('error'));
     if (oauthErrorKey != null) {
       showToast({
         message: localize(oauthErrorKey),
@@ -62,6 +68,7 @@ function Login() {
       });
       const newParams = new URLSearchParams(searchParams);
       newParams.delete('error');
+      newParams.delete('redirect');
       setSearchParams(newParams, { replace: true });
     }
   }, [searchParams, setSearchParams, showToast, localize, location.state]);
@@ -69,6 +76,10 @@ function Login() {
   useEffect(() => {
     if (disableAutoRedirect) {
       setIsAutoRedirectDisabled(true);
+      /** The error cleanup strips `redirect` itself; writing this snapshot would restore `error`. */
+      if (getOauthErrorKey(searchParams.get('error')) != null) {
+        return;
+      }
       const newParams = new URLSearchParams(searchParams);
       newParams.delete('redirect');
       setSearchParams(newParams, { replace: true });
