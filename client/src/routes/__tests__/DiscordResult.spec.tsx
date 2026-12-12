@@ -6,6 +6,9 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import DiscordResult from '../DiscordResult';
 
+jest.mock('~/data-provider', () => ({
+  useGetStartupConfig: () => ({ data: {} }),
+}));
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string>) =>
     values ? `${key}:${Object.values(values).join(',')}` : key,

@@ -1,9 +1,8 @@
-import { accountButton } from './ui-scale.helpers';
 import { expect, test } from '../fixtures';
 
 test.use({ serviceWorkers: 'block' });
 
-test('configures the first Discord app, registers commands, rotates credentials and disconnects a server', async ({
+test('configures the first Discord app, registers commands, rotates credentials and disconnects a server @scenario:discord-admin-settings-dialog', async ({
   page,
 }) => {
   const id = '123456789012345678';
@@ -11,6 +10,7 @@ test('configures the first Discord app, registers commands, rotates credentials 
   const installationId = '842da913-f922-481c-b836-05d602562ccd';
   let name = '';
   let connected = true;
+  let conflict = true;
   let registered = false;
   await page.route('**/api/endpoints', async (route) => {
     await route.fulfill({
@@ -30,15 +30,16 @@ test('configures the first Discord app, registers commands, rotates credentials 
         expect(req.postDataJSON()).toEqual({ revision });
         registered = true;
       }
-      return route.fulfill({
-        json: registered
-          ? { state: 'registered' }
-          : {
-              state: 'conflict',
-              command: 'ask',
-              action: 'remove_or_rename_or_use_dedicated_application',
-            },
-      });
+      if (conflict) {
+        return route.fulfill({
+          json: {
+            state: 'conflict',
+            command: 'ask',
+            action: 'remove_or_rename_or_use_dedicated_application',
+          },
+        });
+      }
+      return route.fulfill({ json: { state: registered ? 'registered' : 'pending' } });
     }
     const app = () => ({
       applicationId: id,
@@ -76,37 +77,71 @@ test('configures the first Discord app, registers commands, rotates credentials 
     }
     return route.fulfill({ json: { guilds: name ? [guild] : [] } });
   });
-  await page.goto('/c/new');
-  await (await accountButton(page)).click();
-  await page.getByRole('menuitem', { name: 'Settings' }).click();
-  const settings = page.getByRole('dialog', { name: /Settings/ });
-  await settings.getByRole('tab', { name: 'Account' }).click();
-  await expect(settings.getByLabel('OAuth redirect URL', { exact: true })).toHaveValue(
+  await page.setViewportSize({ width: 1100, height: 640 });
+  await page.goto('/settings/connections');
+  const settings = page
+    .getByRole('dialog')
+    .filter({ has: page.getByRole('tab', { name: 'Account', exact: true }) });
+  await expect(page).toHaveURL(/\/c\/new$/);
+  await expect(settings.getByRole('tab', { name: 'Account', selected: true })).toBeVisible();
+  await expect(settings.getByRole('heading', { name: 'Connected accounts' })).toBeInViewport();
+  await settings.getByRole('button', { name: 'Manage Discord applications' }).click();
+  const directory = page.getByRole('dialog', { name: 'Discord', exact: true });
+  await expect(directory.getByText('No Discord apps yet')).toBeVisible();
+  await directory.getByRole('button', { name: 'Add Discord app' }).click();
+  const editor = page.getByRole('dialog', { name: 'Add Discord app', exact: true });
+  await expect(editor.getByLabel('OAuth redirect URL', { exact: true })).toHaveValue(
     'https://chat.test/api/channels/discord/oauth/callback',
   );
-  await expect(settings.getByText(/Discord Developer Portal under OAuth2/)).toBeVisible();
-  await settings.getByRole('button', { name: 'Add Discord application' }).click();
-  await settings.getByLabel('Application ID', { exact: true }).fill(id);
-  await settings.getByLabel('Name', { exact: true }).fill('Support');
-  await settings.getByLabel('Bot token').fill('fixture-token');
-  await settings.getByLabel('Client secret', { exact: true }).fill('fixture-secret');
-  await settings.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(settings.getByRole('heading', { name: 'Support' })).toBeVisible();
-  await settings.getByRole('button', { name: 'Slash commands' }).click();
-  await expect(settings.getByRole('status').filter({ hasText: 'Developer Portal' })).toContainText(
+  await editor.getByLabel('Application ID', { exact: true }).fill(id);
+  await editor.getByLabel('Name (optional)', { exact: true }).fill('Support');
+  await editor.getByLabel('Bot token').fill('fixture-token');
+  await editor.getByLabel('Client secret', { exact: true }).fill('fixture-secret');
+  await editor.getByRole('button', { name: 'Save', exact: true }).click();
+  // The bot row names what needs attention beside its dot.
+  const bot = directory.getByRole('listitem', { name: 'Support' });
+  await expect(bot.getByText('Command /ask needs attention')).toBeVisible();
+  await directory.getByRole('button', { name: 'Manage Support' }).click();
+  const app = page.getByRole('dialog', { name: 'Support', exact: true });
+  await expect(app.getByRole('status').filter({ hasText: 'Developer Portal' })).toContainText(
     '/ask',
   );
-  await settings.getByRole('button', { name: 'Register commands' }).click();
-  await expect(settings.getByText('Commands are registered.')).toBeVisible();
+  await expect(app.getByRole('button', { name: 'Register commands' })).toHaveCount(0);
+  conflict = false;
+  await app.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await app.getByRole('button', { name: 'Register commands' }).click();
+  await expect(app.getByText('Commands are registered.')).toBeVisible();
   if (process.env.E2E_CHANNEL_VISUAL_PREFIX)
     await page.screenshot({ path: process.env.E2E_CHANNEL_VISUAL_PREFIX + '-settings.png' });
-  await settings.getByRole('button', { name: 'Update credentials' }).click();
-  await expect(settings.getByLabel('Bot token')).toBeEmpty();
-  await settings.getByLabel('Bot token').fill('rotated-fixture');
-  await settings.getByRole('button', { name: 'Save', exact: true }).click();
-  await settings.getByRole('button', { name: 'Disconnect server' }).click();
-  await page.getByRole('alertdialog').getByRole('button', { name: 'Disconnect server' }).click();
-  await expect(settings.getByRole('link', { name: 'Reconnect Engineering' })).toHaveAttribute(
+  await app.getByRole('button', { name: 'Manage credentials' }).click();
+  const credentials = page.getByRole('dialog', { name: 'Update credentials for Support' });
+  await expect(credentials.getByLabel('Bot token')).toBeEmpty();
+  await credentials.getByLabel('Bot token').fill('rotated-fixture');
+  await credentials.getByRole('button', { name: 'Save', exact: true }).click();
+  // The bot view's X steps back to the list.
+  await app.getByRole('button', { name: 'Close' }).click();
+  await expect(bot.getByText('Ready · Slash commands active')).toHaveClass(/sr-only/);
+  // On a phone the confirmation keeps its desktop footer: one row, spaced, never stacked bars.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await directory.getByRole('button', { name: 'Manage Support' }).click();
+  await app.getByRole('button', { name: 'Disconnect Engineering' }).click();
+  const confirm = page.getByRole('dialog', { name: 'Disconnect Engineering', exact: true });
+  const action = confirm.getByRole('button', { name: 'Confirm', exact: true });
+  // Both rects come from one frame: the centered dialog moves while its height eases.
+  const row = await confirm.evaluate((dialog) => {
+    const [cancel, destructive] = ['Cancel', 'Confirm'].map((name) =>
+      [...dialog.querySelectorAll('button')]
+        .find((button) => button.textContent?.trim() === name)
+        ?.getBoundingClientRect(),
+    );
+    return cancel && destructive
+      ? { dy: Math.abs(cancel.top - destructive.top), gap: destructive.left - cancel.right }
+      : null;
+  });
+  expect(row?.dy).toBe(0);
+  expect(row?.gap).toBeGreaterThanOrEqual(8);
+  await action.click();
+  await expect(app.getByRole('link', { name: 'Reconnect Engineering' })).toHaveAttribute(
     'href',
     '/channels/discord/install?applicationId=' + id + '&installationId=' + installationId,
   );

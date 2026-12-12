@@ -642,6 +642,19 @@ function OwnedChannels({
           {localize('com_ui_add')}
         </Button>
       </div>
+      {canBindDiscord && (
+        <Button
+          size="sm"
+          type="button"
+          variant="outline"
+          onClick={(event) => {
+            triggerRef.current = event.currentTarget;
+            setDialog('discord');
+          }}
+        >
+          {localize('com_ui_discord_manage_channels')}
+        </Button>
+      )}
       {!agentId && (
         <p className="text-text-secondary text-2xs leading-snug">
           {localize('com_ui_channels_save_first')}
@@ -798,7 +811,7 @@ function OwnedChannels({
               <div className="min-w-0 space-y-1">
                 <OGDialogTitle>
                   {dialog === 'discord'
-                    ? localize('com_ui_discord_channel_link')
+                    ? localize('com_ui_discord_channels')
                     : localize(dialog === 'add' ? 'com_ui_channels_add_slack' : connectionTitle)}
                 </OGDialogTitle>
                 {dialog === 'add' && workspaces.isSuccess && !useWorkspace && (

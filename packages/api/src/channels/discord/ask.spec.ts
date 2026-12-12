@@ -62,10 +62,22 @@ describe('Discord answer projection', () => {
     'publishes only the link for a pending %s',
     (detail) => {
       expect(discordAskAnswer(detail, continuation, 'input')).toEqual({
-        content: 'Needs your input in LibreChat: <' + continuation.href + '>',
+        content: 'Respond in LibreChat: <' + continuation.href + '>',
       });
     },
   );
+  it('delivers a continuation when only the URL fits in the message', () => {
+    const url = new URL(continuation.href.padEnd(1966, 'a'));
+    expect(discordAskAnswer('', url, true)).toEqual({ content: '<' + url.href + '>' });
+
+    expect(discordAskAnswer('Done', url, true)).toEqual({ content: 'Done\n\n<' + url.href + '>' });
+
+    const full = new URL(continuation.href.padEnd(1998, 'a'));
+    expect(discordAskAnswer('details', full, true)).toEqual({
+      content: '<' + full.href + '>',
+      attachment: 'details',
+    });
+  });
   it('escapes mentions and keeps a short answer in the original response', () => {
     expect(discordAskAnswer('Hello @everyone', continuation, false)).toEqual({
       content: 'Hello @\u200beveryone',
@@ -77,7 +89,7 @@ describe('Discord answer projection', () => {
     expect(discordAskAnswer(text, continuation, false, bytes).attachment).toBe(text);
     const over = discordAskAnswer(text, continuation, false, bytes - 1);
     expect(over.attachment).toBeUndefined();
-    expect(over.content).toContain('Full answer in LibreChat: <' + continuation.href + '>');
+    expect(over.content).toContain('Read full answer in LibreChat: <' + continuation.href + '>');
     expect(over.content.length).toBeLessThanOrEqual(2000);
   });
   it('splits a long answer into a bounded preview and a complete attachment including at the cutoff', () => {
@@ -85,7 +97,9 @@ describe('Discord answer projection', () => {
     const result = discordAskAnswer(answer, continuation, true);
     expect(result.attachment).toBe(answer);
     expect(result.content.length).toBeLessThanOrEqual(2000);
-    expect(result.content).toContain('Continuing in LibreChat: <' + continuation.href + '>');
+    expect(result.content).toContain(
+      'Open the conversation in LibreChat: <' + continuation.href + '>',
+    );
     expect(result.content).not.toContain('�');
   });
 });

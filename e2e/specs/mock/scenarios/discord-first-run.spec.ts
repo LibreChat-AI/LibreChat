@@ -3,7 +3,7 @@ import { expect, test } from '../fixtures';
 
 test.use({ serviceWorkers: 'block' });
 
-test('configures an empty registry, retries a cancelled install and verifies the server after reload', async ({
+test('configures an empty registry, retries a cancelled install and verifies the server after reload @scenario:discord-install-and-result-pages', async ({
   page,
   baseURL,
 }) => {
@@ -39,6 +39,9 @@ test('configures an empty registry, retries a cancelled install and verifies the
             },
     });
   });
+  await page.route('**/api/channels/discord/apps/*/commands?*', (route) =>
+    route.fulfill({ json: { state: 'registered' } }),
+  );
   await page.route('**/api/channels/discord/guilds', (route) =>
     route.fulfill({
       json: {
@@ -83,19 +86,27 @@ test('configures an empty registry, retries a cancelled install and verifies the
   await page.getByRole('menuitem', { name: 'Settings' }).click();
   const settings = page.getByRole('dialog', { name: /Settings/ });
   await settings.getByRole('tab', { name: 'Account' }).click();
-  await settings.getByRole('button', { name: 'Add Discord application' }).click();
-  await settings.getByLabel('Application ID', { exact: true }).fill(applicationId);
-  await settings.getByLabel('Name', { exact: true }).fill('Support');
-  await settings.getByLabel('Bot token').fill('fixture-token');
-  await settings.getByLabel('Client secret', { exact: true }).fill('fixture-secret');
-  await settings.getByRole('button', { name: 'Save', exact: true }).click();
-  await settings.getByRole('link', { name: 'Install Discord' }).click();
-  await page.getByRole('button', { name: 'Continue' }).click();
+  await settings.getByRole('button', { name: 'Manage Discord applications' }).click();
+  const directory = page.getByRole('dialog', { name: 'Discord', exact: true });
+  await directory.getByRole('button', { name: 'Add Discord app' }).click();
+  const editor = page.getByRole('dialog', { name: 'Add Discord app', exact: true });
+  await editor.getByLabel('Application ID', { exact: true }).fill(applicationId);
+  await editor.getByLabel('Name (optional)', { exact: true }).fill('Support');
+  await editor.getByLabel('Bot token').fill('fixture-token');
+  await editor.getByLabel('Client secret', { exact: true }).fill('fixture-secret');
+  await editor.getByRole('button', { name: 'Save', exact: true }).click();
+  // A first server is connected from the bot's own view.
+  await directory.getByRole('button', { name: 'Manage Support' }).click();
+  await page
+    .getByRole('dialog', { name: 'Support', exact: true })
+    .getByRole('link', { name: 'Connect a server' })
+    .click();
+  await page.getByRole('button', { name: 'Continue to Discord' }).click();
   await expect(page.getByRole('alert')).toContainText('did not finish');
   if (process.env.E2E_CHANNEL_VISUAL_PREFIX)
     await page.screenshot({ path: process.env.E2E_CHANNEL_VISUAL_PREFIX + '-cancel.png' });
   await page.getByRole('link', { name: 'Retry' }).click();
-  await page.getByRole('button', { name: 'Continue' }).click();
+  await page.getByRole('button', { name: 'Continue to Discord' }).click();
   await expect(page.getByRole('status')).toContainText('Engineering');
   await page.reload();
   await expect(page.getByRole('status')).toContainText('Engineering');
@@ -104,5 +115,5 @@ test('configures an empty registry, retries a cancelled install and verifies the
   expect(starts).toBe(2);
   connected = false;
   await page.reload();
-  await expect(page.getByRole('alert')).toContainText('no longer connected');
+  await expect(page.getByRole('alert')).toContainText('This server is unavailable');
 });

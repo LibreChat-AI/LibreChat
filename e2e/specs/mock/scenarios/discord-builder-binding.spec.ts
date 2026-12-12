@@ -109,11 +109,15 @@ test('recovers into Settings with the keyboard and manages an existing agent bin
       },
     );
 
-    const openLibrary = async () => {
+    const openBuilder = async () => {
       const form = await openAgentBuilder(page, { navigate: false });
       await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
       await page.getByRole('option', { name, exact: true }).click();
       await expect(form.getByLabel('Agent name')).toHaveValue(name);
+      return form;
+    };
+    const openLibrary = async () => {
+      const form = await openBuilder();
       const add = form.getByRole('button', { name: 'Add channel', exact: true });
       await add.scrollIntoViewIfNeeded();
       await expect(add).toBeEnabled();
@@ -125,7 +129,7 @@ test('recovers into Settings with the keyboard and manages an existing agent bin
     if (process.env.CONSENT_BEFORE) {
       const { library } = await openLibrary();
       await expect(library).toBeVisible();
-      await expect(library.getByRole('button', { name: /Discord/ })).toHaveCount(0);
+      await expect(library.getByRole('button', { name: 'Discord', exact: true })).toHaveCount(0);
       await page.screenshot({
         path: process.env.E2E_CHANNEL_VISUAL_PREFIX + '-parent-builder.png',
       });
@@ -134,23 +138,24 @@ test('recovers into Settings with the keyboard and manages an existing agent bin
 
     const show = async () => {
       const { add, library } = await openLibrary();
-      await library.getByRole('button', { name: /Discord/ }).click();
-      return { add, dialog: page.getByRole('dialog', { name: 'Discord channel link or ID' }) };
+      await library.getByRole('button', { name: 'Discord', exact: true }).click();
+      return { add, dialog: page.getByRole('dialog', { name: 'Discord channels' }) };
     };
 
     const first = await show();
-    const recovery = first.dialog.getByRole('button', { name: 'Take me there' });
+    const recovery = first.dialog.getByRole('button', { name: 'Open Discord settings' });
     await recovery.focus();
     await page.keyboard.press('Enter');
     const settings = page.getByRole('dialog', { name: /Settings/ });
-    await expect(settings.getByRole('heading', { name: 'Discord applications' })).toBeVisible();
+    await expect(
+      settings.getByRole('button', { name: 'Manage Discord applications' }),
+    ).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(settings).toHaveCount(0);
     await expect(first.add).toBeFocused();
     installed = true;
     const { dialog } = await show();
-    await dialog.getByRole('combobox', { name: 'Discord server' }).click();
-    await page.getByRole('option', { name: /Engineering/ }).click();
+    await expect(dialog.getByText('Engineering', { exact: true })).toBeVisible();
     const input = dialog.getByLabel('Discord channel link or ID');
     await input.fill('https://discord.com/channels/888/789');
     await expect(dialog.getByRole('button', { name: 'Assign', exact: true })).toBeDisabled();
@@ -159,13 +164,19 @@ test('recovers into Settings with the keyboard and manages an existing agent bin
     await dialog.getByRole('button', { name: 'Assign', exact: true }).click();
     await expect(dialog.getByRole('button', { name: /Engineering.*789/ })).toBeVisible();
     await page.reload();
-    const restored = (await show()).dialog;
+    const builder = await openBuilder();
+    await builder.getByRole('button', { name: 'Manage Discord channels' }).click();
+    const restored = page.getByRole('dialog', { name: 'Discord channels' });
+    await expect(restored).toBeVisible();
     await restored.getByRole('button', { name: /Engineering.*789/ }).click();
     const remove = restored.getByRole('button', { name: 'Remove assignment' });
     await expect(remove).toBeEnabled();
     if (process.env.E2E_CHANNEL_VISUAL_PREFIX)
       await page.screenshot({ path: process.env.E2E_CHANNEL_VISUAL_PREFIX + '-builder.png' });
     await remove.click();
+    await expect(
+      restored.getByRole('status').filter({ hasText: 'Engineering, channel 789' }),
+    ).toBeVisible();
     await restored.getByRole('button', { name: 'Confirm', exact: true }).click();
     await expect(restored.getByRole('button', { name: /Engineering.*789/ })).toHaveCount(0);
   } finally {

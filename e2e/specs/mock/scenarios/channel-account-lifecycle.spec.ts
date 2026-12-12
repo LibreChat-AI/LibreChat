@@ -123,7 +123,7 @@ for (const mode of ['light', 'dark'] as const) {
     const settings = page.getByRole('dialog');
     await settings.getByRole('tab', { name: 'Account', exact: true }).click();
     const section = settings.getByTestId('channel-provider-links');
-    await expect(section.getByText('Needs attention', { exact: true })).toBeVisible();
+    await expect(section.getByText('1 connection needs attention', { exact: true })).toBeVisible();
     await section.getByRole('button', { name: 'Manage Slack connections' }).click();
     const manage = page.getByRole('dialog', { name: 'Slack connections' });
     const row = manage.getByRole('listitem');

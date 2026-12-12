@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import { Alert, Button, ControlCombobox, Input, Label } from '@librechat/client';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -19,8 +19,9 @@ export default function Binding({
 }) {
   const localize = useLocalize();
   const id = useId();
+  const actionRef = useRef<HTMLButtonElement>(null);
   const client = useQueryClient();
-  const [installationId, select] = useState('');
+  const [choice, select] = useState('');
   const [input, setInput] = useState('');
   const [confirm, setConfirm] = useState<string>();
   const guilds = useInfiniteQuery(
@@ -50,6 +51,25 @@ export default function Binding({
     guilds.data?.pages.flatMap((page) => page.guilds).filter((guild) => guild.state === 'active') ??
     [];
   const bindings = existing.data?.pages.flatMap((page) => page.bindings) ?? [];
+  const sole = !guilds.hasNextPage && active.length === 1 ? active[0] : undefined;
+  const automatic = sole?.installationId ?? '';
+  const staleChoice =
+    choice &&
+    !picked &&
+    guilds.isSuccess &&
+    !guilds.isFetching &&
+    !guilds.hasNextPage &&
+    !active.some((server) => server.installationId === choice);
+  if (staleChoice) select('');
+  const installationId = (!staleChoice && choice) || automatic;
+  const [previous, setPrevious] = useState(installationId);
+  if (installationId !== previous) {
+    setPrevious(installationId);
+    if (!choice || staleChoice) {
+      setInput('');
+      setConfirm(undefined);
+    }
+  }
   const selected =
     active.find((g) => g.installationId === installationId) ??
     (picked?.installationId === installationId ? picked : null);
@@ -90,6 +110,7 @@ export default function Binding({
     status.isSuccess &&
     !status.isFetching &&
     !write.isLoading &&
+    guilds.isSuccess &&
     !guilds.isFetching;
   const state = ready ? status.data : undefined;
   const inspection = state?.inspection;
@@ -106,10 +127,13 @@ export default function Binding({
   )
     message = localize('com_ui_loading');
   else if (state) message = statusText;
+  if (confirm && state && confirm !== state.revision) setConfirm(undefined);
   let actionText = localize(
     state?.assignedToThisAgent ? 'com_ui_discord_unbind' : 'com_ui_discord_assign',
   );
   if (confirm && confirm === state?.revision) actionText = localize('com_ui_confirm');
+  if (state?.occupied && !state.assignedToThisAgent && !confirm)
+    actionText = localize('com_ui_discord_replace_assignment');
   const commit = () => {
     if (!state || !inspection || !channel || (!state.assignedToThisAgent && !inspection.canAssign))
       return;
@@ -203,76 +227,105 @@ export default function Binding({
           </Button>
         </Alert>
       )}
-      <Label htmlFor={id + '-guild'}>{localize('com_ui_discord_server')}</Label>
-      <ControlCombobox
-        selectId={id + '-guild'}
-        ariaLabel={localize('com_ui_discord_server')}
-        searchPlaceholder={localize('com_ui_search')}
-        selectedValue={installationId}
-        displayValue={selected?.name}
-        setValue={(value) => {
-          setPicked(null);
-          select(value);
-          setInput('');
-          setConfirm(undefined);
-          write.reset();
-        }}
-        items={active.map((g) => ({
-          value: g.installationId,
-          label: g.name + ' (' + g.applicationId + ')',
-        }))}
-        isCollapsed={false}
-        variant="field"
-        portal={!!portal}
-        portalElement={portal ?? undefined}
-        disabled={!active.length || write.isLoading}
-        selectPlaceholder={localize('com_ui_select')}
-      />
-      {guilds.hasNextPage && (
-        <Button
-          type="button"
-          variant="outline"
-          disabled={guilds.isFetchingNextPage}
-          onClick={() => void guilds.fetchNextPage()}
-        >
-          {localize('com_ui_load_more')}
-        </Button>
+      {(active.length > 0 || guilds.hasNextPage || selected) && (
+        <>
+          <Label htmlFor={id + '-guild'}>{localize('com_ui_discord_server')}</Label>
+          <ControlCombobox
+            containerClassName="w-fit max-w-full"
+            matchTriggerWidth={false}
+            selectId={id + '-guild'}
+            ariaLabel={localize('com_ui_discord_server')}
+            searchPlaceholder={localize('com_ui_search')}
+            selectedValue={installationId}
+            displayValue={selected?.name}
+            setValue={(value) => {
+              setPicked(null);
+              select(value);
+              setInput('');
+              setConfirm(undefined);
+              write.reset();
+            }}
+            items={active.map((g) => ({
+              value: g.installationId,
+              label: g.name + ' (' + g.applicationId + ')',
+            }))}
+            isCollapsed={false}
+            variant="field"
+            portal={!!portal}
+            portalElement={portal ?? undefined}
+            disabled={!active.length || write.isLoading}
+            selectPlaceholder={localize('com_ui_select')}
+          />
+          {guilds.hasNextPage && (
+            <Button
+              type="button"
+              variant="outline"
+              disabled={guilds.isFetchingNextPage}
+              onClick={() => void guilds.fetchNextPage()}
+            >
+              {localize('com_ui_load_more')}
+            </Button>
+          )}
+          <Label htmlFor={id + '-channel'}>{localize('com_ui_discord_channel_link')}</Label>
+          <Input
+            id={id + '-channel'}
+            aria-describedby={id + (input && !channel ? '-status' : '-help')}
+            aria-invalid={Boolean(input && !channel)}
+            value={input}
+            disabled={!selected || write.isLoading}
+            onChange={(event) => {
+              if (!choice) select(installationId);
+              setInput(event.target.value);
+              setConfirm(undefined);
+              write.reset();
+            }}
+          />
+          <p id={id + '-help'} className="text-text-secondary text-sm">
+            {localize('com_ui_discord_copy_channel')}
+          </p>
+          {status.isError && channel === stable && (
+            <Alert variant="error">
+              {localize('com_ui_discord_inspect_failed')}{' '}
+              <Button type="button" variant="alert-action" onClick={() => void status.refetch()}>
+                {localize('com_ui_retry')}
+              </Button>
+            </Alert>
+          )}
+        </>
       )}
-      <Label htmlFor={id + '-channel'}>{localize('com_ui_discord_channel_link')}</Label>
-      <Input
-        id={id + '-channel'}
-        aria-describedby={id + '-help'}
-        value={input}
-        disabled={!selected || write.isLoading}
-        onChange={(event) => {
-          setInput(event.target.value);
-          setConfirm(undefined);
-          write.reset();
-        }}
-      />
-      <p id={id + '-help'} className="text-text-secondary text-sm">
-        {localize('com_ui_discord_copy_channel')}
-      </p>
-      {status.isError && channel === stable && (
-        <Alert variant="error">
-          {localize('com_ui_discord_inspect_failed')}{' '}
-          <Button type="button" variant="alert-action" onClick={() => void status.refetch()}>
-            {localize('com_ui_retry')}
-          </Button>
-        </Alert>
-      )}
-      <p role="status" className={message ? undefined : 'sr-only'}>
+      <p id={id + '-status'} role="status" className={message ? undefined : 'sr-only'}>
         {message}
       </p>
       {write.isError && <Alert variant="error">{localize('com_ui_discord_changed')}</Alert>}
-      <Button
-        type="button"
-        variant="outline"
-        disabled={!ready || (!state?.assignedToThisAgent && !inspection?.canAssign)}
-        onClick={commit}
-      >
-        {actionText}
-      </Button>
+      {confirm && channel && (
+        <p role="status">
+          {localize('com_ui_discord_confirm_assignment', { 0: selected?.name ?? '', 1: channel })}
+        </p>
+      )}
+      {confirm && (
+        <Button
+          type="button"
+          variant="outline"
+          disabled={write.isLoading}
+          onClick={() => {
+            setConfirm(undefined);
+            actionRef.current?.focus();
+          }}
+        >
+          {localize('com_ui_cancel')}
+        </Button>
+      )}
+      {(active.length > 0 || selected) && (
+        <Button
+          type="button"
+          variant="outline"
+          disabled={!ready || (!state?.assignedToThisAgent && !inspection?.canAssign)}
+          ref={actionRef}
+          onClick={commit}
+        >
+          {actionText}
+        </Button>
+      )}
     </section>
   );
 }

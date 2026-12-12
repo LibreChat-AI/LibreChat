@@ -1,13 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, Button, Spinner } from '@librechat/client';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
-import {
-  apiBaseUrl,
-  dataService,
-  channelConfigSchema,
-  buildLoginRedirectUrl,
-} from 'librechat-data-provider';
+import { apiBaseUrl, dataService, buildLoginRedirectUrl } from 'librechat-data-provider';
 import type { ChannelIdentityResult, ChannelConsentView } from 'librechat-data-provider';
+import { discardExpiredLink, fromFragment, readLinkTicket } from '~/utils/linkTicket';
 import { useOwnerActionPolicy, OwnerTermsModal } from '~/hooks/useOwnerActionPolicy';
 import { linkTicketKey, rememberLink, takeLink } from '~/utils/redirect';
 import { useGetAgentByIdQuery } from '~/data-provider/Agents';
@@ -15,56 +11,25 @@ import Link, { resumable } from '~/components/Channels/Link';
 import { AuthContextProvider } from '~/hooks/AuthContext';
 import { useAuthContext, useLocalize } from '~/hooks';
 
-const ticketPattern = /^(?:discord\.)?[A-Za-z0-9_-]{43}$/;
 const storageKey = linkTicketKey;
-const maxAgeMs = channelConfigSchema.shape.ticketLifetimeMs.removeDefault().maxValue ?? 0;
-interface PendingTicket {
-  ticket: string;
-  savedAt: number;
-  expiresAtMs: number;
-}
-
-function fromFragment(fragment: string): PendingTicket | undefined {
-  if (!ticketPattern.test(fragment)) return undefined;
-  const savedAt = Date.now();
-  return { ticket: fragment, savedAt, expiresAtMs: savedAt + maxAgeMs };
-}
-
-function initialTicket(): PendingTicket | undefined {
+function initialTicket() {
   const fragment = window.location.hash.slice(1);
-  if (fragment) return fromFragment(fragment);
-  try {
-    const saved = JSON.parse(window.sessionStorage.getItem(storageKey) ?? 'null');
-    if (
-      saved &&
-      typeof saved.ticket === 'string' &&
-      ticketPattern.test(saved.ticket) &&
-      Number.isSafeInteger(saved.savedAt) &&
-      saved.savedAt <= Date.now() &&
-      Date.now() - saved.savedAt < maxAgeMs
-    ) {
-      const expiresAtMs = saved.expiresAtMs ?? saved.savedAt + maxAgeMs;
-      if (Number.isSafeInteger(expiresAtMs) && expiresAtMs > Date.now())
-        return {
-          ticket: saved.ticket,
-          savedAt: saved.savedAt,
-          expiresAtMs: Math.min(expiresAtMs, saved.savedAt + maxAgeMs),
-        };
-    }
-    window.sessionStorage.removeItem(storageKey);
-  } catch {
-    /* Invalid or blocked tab storage is treated as an absent ticket. */
-  }
-  return undefined;
+  if (fragment) return { pending: fromFragment(fragment), expiredDiscord: false };
+  const saved = readLinkTicket();
+  if (!saved.pending && new URLSearchParams(window.location.search).get('expired') === 'discord')
+    return { ...saved, expiredDiscord: true };
+  return saved;
 }
 
 function AuthenticatedLink({
   ticket,
+  expiredDiscord,
   expiresAtMs,
   onResult,
   onForeign,
 }: {
   ticket: string;
+  expiredDiscord: boolean;
   expiresAtMs: number;
   onResult: (result: ChannelIdentityResult<ChannelConsentView>) => void;
   /** A different account came back from a sign-in this page started; its ticket is dropped. */
@@ -88,7 +53,11 @@ function AuthenticatedLink({
   if (!isAuthenticated)
     return (
       <Navigate
-        to={buildLoginRedirectUrl(location.pathname, location.search, location.hash)}
+        to={buildLoginRedirectUrl(
+          location.pathname,
+          expiredDiscord ? '?expired=discord' : location.search,
+          '',
+        )}
         replace
       />
     );
@@ -98,6 +67,7 @@ function AuthenticatedLink({
       key={JSON.stringify([owner, ticket])}
       principalKey={owner}
       accountLabel={user.email || user.name || user.id}
+      expiredDiscord={expiredDiscord}
       ticket={ticket}
       expiresAtMs={expiresAtMs}
       onResult={onResult}
@@ -121,12 +91,14 @@ function OwnedLink({
   principalKey,
   accountLabel,
   ticket,
+  expiredDiscord,
   expiresAtMs,
   onResult,
 }: {
   principalKey: string;
   accountLabel: string;
   ticket: string;
+  expiredDiscord: boolean;
   expiresAtMs: number;
   onResult: (result: ChannelIdentityResult<ChannelConsentView>) => void;
 }) {
@@ -178,6 +150,7 @@ function OwnedLink({
         agentLabel={agent.data?.name ?? undefined}
         appTitle={config.data?.appTitle}
         principalKey={principalKey}
+        expiredDiscord={expiredDiscord}
         ticket={ticket}
         onTicketResult={onTicketResult}
         onReauthenticate={() => {
@@ -205,13 +178,16 @@ function OwnedLink({
 
 /** Clears the fragment before AuthContext can turn the return path into a login query. */
 export default function ChannelLinkRoute() {
-  const [pending, setPending] = useState(initialTicket);
+  const [{ pending, expiredDiscord }, setLink] = useState(initialTicket);
   const location = useLocation();
   const navigate = useNavigate();
   useEffect(() => {
-    if (!location.hash) return;
+    if (!location.hash) {
+      discardExpiredLink();
+      return;
+    }
     const next = fromFragment(location.hash.slice(1));
-    setPending(next);
+    setLink({ pending: next, expiredDiscord: false });
     try {
       if (next) window.sessionStorage.setItem(storageKey, JSON.stringify(next));
       else window.sessionStorage.removeItem(storageKey);
@@ -219,13 +195,22 @@ export default function ChannelLinkRoute() {
       /* Sign-in remains possible; blocked storage requires requesting another ticket. */
     }
     // Update both native history and router location before any auth redirect can read it.
-    navigate({ pathname: location.pathname, search: location.search, hash: '' }, { replace: true });
+    const query = new URLSearchParams(location.search);
+    query.delete('expired');
+    navigate(
+      { pathname: location.pathname, search: query.toString(), hash: '' },
+      { replace: true },
+    );
   }, [location.hash, location.pathname, location.search, navigate]);
   useEffect(() => {
     if (!pending) return;
     const timer = window.setTimeout(
       () => {
-        setPending((current) => (current?.ticket === pending.ticket ? undefined : current));
+        setLink((current) =>
+          current.pending?.ticket === pending.ticket
+            ? { expiredDiscord: pending.ticket.startsWith('discord.') }
+            : current,
+        );
         try {
           const saved = JSON.parse(window.sessionStorage.getItem(storageKey) ?? 'null');
           if (saved?.ticket === pending.ticket) window.sessionStorage.removeItem(storageKey);
@@ -238,7 +223,7 @@ export default function ChannelLinkRoute() {
     return () => window.clearTimeout(timer);
   }, [pending]);
   const onForeign = useCallback(() => {
-    setPending(undefined);
+    setLink({ expiredDiscord: false });
     try {
       window.sessionStorage.removeItem(storageKey);
     } catch {
@@ -273,16 +258,37 @@ export default function ChannelLinkRoute() {
       } catch {
         /* An in-memory ticket remains usable without exporting it to a URL. */
       }
-      if (next.expiresAtMs !== pending.expiresAtMs)
-        setPending((current) => (current?.ticket === pending.ticket ? next : current));
+      const recoverable = result.ok
+        ? ['expired', 'revoked', 'unavailable'].includes(result.value.state) ||
+          result.value.expiresAtMs <= Date.now()
+        : terminal;
+      if (terminal && recoverable && pending.ticket.startsWith('discord.')) {
+        setLink((current) =>
+          current.pending?.ticket === pending.ticket && !current.expiredDiscord
+            ? { ...current, expiredDiscord: true }
+            : current,
+        );
+      } else if (next.expiresAtMs !== pending.expiresAtMs)
+        setLink((current) =>
+          current.pending?.ticket === pending.ticket ? { ...current, pending: next } : current,
+        );
     },
     [pending],
   );
+  useEffect(() => {
+    if (pending && expiredDiscord && !location.hash && location.search !== '?expired=discord') {
+      navigate({ pathname: location.pathname, search: '?expired=discord' }, { replace: true });
+    }
+  }, [pending, expiredDiscord, location, navigate]);
   if (location.hash) return <Loading />;
+  if (!pending && expiredDiscord && location.search !== '?expired=discord') {
+    return <Navigate to={{ pathname: location.pathname, search: '?expired=discord' }} replace />;
+  }
   return (
     <AuthContextProvider>
       <AuthenticatedLink
         key={pending?.savedAt ?? 'absent'}
+        expiredDiscord={expiredDiscord}
         ticket={pending?.ticket ?? ''}
         expiresAtMs={pending?.expiresAtMs ?? 0}
         onResult={onResult}

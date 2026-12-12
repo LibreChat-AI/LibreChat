@@ -4,11 +4,14 @@ import { Navigate } from 'react-router-dom';
 import { SettingsTabValues } from 'librechat-data-provider';
 import { openSettingsAtom } from '~/components/Nav/Settings';
 
-/** Memories live in Settings now; an old page link opens that tab over a new chat. */
-export default function MemoriesRedirect() {
+export default function SettingsRedirect({ connections = false }: { connections?: boolean }) {
   const openSettings = useSetAtom(openSettingsAtom);
   useEffect(() => {
-    openSettings({ tab: SettingsTabValues.MEMORIES });
-  }, [openSettings]);
+    openSettings(
+      connections
+        ? { tab: SettingsTabValues.ACCOUNT, section: 'connections' }
+        : { tab: SettingsTabValues.MEMORIES },
+    );
+  }, [connections, openSettings]);
   return <Navigate to="/c/new" replace={true} />;
 }

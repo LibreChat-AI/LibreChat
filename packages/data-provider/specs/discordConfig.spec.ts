@@ -62,7 +62,13 @@ describe('Discord deployment policy', () => {
       botPermissions: '0',
       applicationClaimTtlMs: 60_000,
       commandRecreationTtlMs: 60_000,
-      management: { readsPerMinute: 0, writesPerMinute: 0, metadataCacheMs: 0 },
+      management: {
+        readsPerMinute: 0,
+        writesPerMinute: 0,
+        metadataCacheMs: 0,
+        iconRefreshMs: 86_400_000,
+        iconConcurrency: 2,
+      },
       linking: { mode: 'oauth', proofLifetimeMs: 300_000, pinAttempts: 5 },
       gateway: { enabled: gateway },
       nativeReviews,
@@ -98,9 +104,11 @@ describe('Discord deployment policy', () => {
 
   it('keeps each management guard off until a deployment sets it', () => {
     const management = { readsPerMinute: 15, writesPerMinute: 30, metadataCacheMs: 45_000 };
-    expect(channelConfigSchema.parse({ discord: { management } }).discord?.management).toEqual(
-      management,
-    );
+    expect(channelConfigSchema.parse({ discord: { management } }).discord?.management).toEqual({
+      ...management,
+      iconRefreshMs: 86_400_000,
+      iconConcurrency: 2,
+    });
   });
 
   it.each([
@@ -110,6 +118,9 @@ describe('Discord deployment policy', () => {
     { writesPerMinute: 601 },
     { metadataCacheMs: 60_001 },
     { metadataCacheMs: -1 },
+    { iconRefreshMs: -1 },
+    { iconConcurrency: 0 },
+    { iconConcurrency: 17 },
     { burst: 5 },
   ])('rejects out-of-range management settings %j', (management) => {
     expect(channelConfigSchema.safeParse({ discord: { management } }).success).toBe(false);

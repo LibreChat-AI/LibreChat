@@ -92,11 +92,11 @@ test('accepts a Discord ticket and revokes its channel connection from Account s
   await discord.getByRole('button', { name: 'Manage Discord connections' }).click();
   const dialog = page.getByRole('dialog', { name: 'Discord connections' });
   const row = dialog.getByRole('listitem').filter({ hasText: 'Example Guild' });
-  await expect(row.getByText('#support only')).toBeVisible();
+  await expect(row.getByText('#support', { exact: true })).toBeVisible();
   if (process.env.E2E_CHANNEL_VISUAL_PREFIX)
     await page.screenshot({ path: process.env.E2E_CHANNEL_VISUAL_PREFIX + '-personal.png' });
-  await row.getByRole('button', { name: 'Disconnect Example Guild, #support only' }).click();
-  await row.getByRole('button', { name: /^Confirm disconnecting Example Guild/ }).click();
+  await row.getByRole('button', { name: /^Disconnect #support, Example Guild/ }).click();
+  await row.getByRole('button', { name: /^Confirm disconnecting #support, Example Guild/ }).click();
   await expect(row.getByText('Revoked', { exact: true })).toBeVisible();
   await dialog.getByRole('button', { name: 'Close' }).click();
   await expect(discord).toBeHidden();

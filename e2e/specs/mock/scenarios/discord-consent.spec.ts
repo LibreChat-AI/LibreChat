@@ -171,9 +171,7 @@ for (const viewport of [
       await page.goto(appURL(baseURL, 'channels/link/result') + '?provider=discord&result=linked');
       const linked = page.getByRole('heading', { name: 'Discord account linked' });
       await expect(linked).toBeFocused();
-      await expect(page.getByRole('status')).toHaveText(
-        'Your Discord account is linked. You can return to Discord.',
-      );
+      await expect(page.getByRole('status')).toHaveText('Return to Discord and try /ask.');
       await axe(page);
       const success = shot(`result-linked-${viewport.name}`);
       if (success) await page.screenshot(success);
@@ -182,7 +180,7 @@ for (const viewport of [
       );
       await expect(page.getByRole('heading', { name: 'Discord account not linked' })).toBeFocused();
       await expect(page.getByRole('alert')).toContainText(
-        'The Discord account you are signed in to in this browser is not the one that ran /link.',
+        'Switch to the Discord account that ran /link, then run /link again.',
       );
       await expect(page.getByRole('link', { name: 'Go to LibreChat' })).toBeVisible();
       await axe(page);

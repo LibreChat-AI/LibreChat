@@ -1,10 +1,12 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Search, Link2 } from 'lucide-react';
 import { useQueries } from '@tanstack/react-query';
 import { QueryKeys, dataService } from 'librechat-data-provider';
 import {
   Alert,
   Button,
   FilterInput,
+  EmptyState,
   OGDialog,
   OGDialogTitle,
   OGDialogHeader,
@@ -71,7 +73,12 @@ export default function Manage({
   /** Set when Disconnect all succeeded: its button is about to go, whatever this render shows. */
   const bulkDone = useRef(false);
   const buttons = useRef(new Map<string, HTMLButtonElement>());
+  const filterRef = useRef<HTMLInputElement>(null);
+  const [filterOpen, setFilterOpen] = useState(false);
   const [filter, setFilter] = useState('');
+  useEffect(() => {
+    if (filterOpen) filterRef.current?.focus();
+  }, [filterOpen]);
   const [confirm, setConfirm] = useState<string | null>(null);
   const [bulk, setBulk] = useState(false);
   const [after, setAfter] = useState<string | null>(null);
@@ -105,7 +112,9 @@ export default function Manage({
 
   const label = (link: ChannelProviderLink) => {
     if (slack) return names.get(link.agentId ?? '') ?? link.agentId ?? '';
-    return link.workspaceName ?? localize('com_ui_channel_links_server_unavailable');
+    return link.channelName
+      ? '#' + link.channelName.replace(/^#/, '')
+      : localize('com_ui_discord_channel');
   };
   const scope = (link: ChannelProviderLink) => {
     if (slack) {
@@ -114,8 +123,11 @@ export default function Manage({
         return localize('com_ui_channel_links_slack_user_in', { 0: workspace, 1: actor });
       return workspace ?? (actor && localize('com_ui_channel_links_slack_user', { 0: actor }));
     }
-    if (link.scopeType === 'channel' && link.channelName)
-      return localize('com_ui_channel_links_channel_only', { 0: link.channelName });
+    return (
+      [link.workspaceName, link.actorHandle && '@' + link.actorHandle.replace(/^@/, '')]
+        .filter(Boolean)
+        .join(' · ') || undefined
+    );
   };
   const query = filter.trim().toLowerCase();
   const visible = query
@@ -158,6 +170,7 @@ export default function Manage({
       setConfirm(null);
       setBulk(false);
       setFilter('');
+      setFilterOpen(false);
       revoke.reset();
       revokeAll.reset();
     }
@@ -169,7 +182,12 @@ export default function Manage({
       <OGDialogContent
         className="w-11/12 max-w-lg"
         data-testid="channel-provider-links-manage"
-        showCloseButton={false}
+        showCloseButton={!busy}
+        onOpenAutoFocus={(event) => {
+          // The title, not the close button or the first row's Disconnect, takes focus on open.
+          event.preventDefault();
+          headingRef.current?.focus();
+        }}
         onCloseAutoFocus={(event) => {
           event.preventDefault();
           triggerRef.current?.focus();
@@ -189,26 +207,51 @@ export default function Manage({
           }
         }}
       >
-        <OGDialogHeader className="flex-row items-center gap-3 text-start">
+        <OGDialogHeader className="flex-row items-center gap-3 pe-10 text-start">
           <ProviderIcon provider={provider} />
           <OGDialogTitle ref={headingRef} tabIndex={-1}>
             {title}
           </OGDialogTitle>
         </OGDialogHeader>
         <div className="flex max-h-[60vh] flex-col gap-3 overflow-y-auto">
-          {(items.length > FILTER_THRESHOLD || filter !== '') && (
+          {(items.length > FILTER_THRESHOLD || filterOpen) && (
+            <Button
+              variant="outline"
+              disabled={busy}
+              aria-expanded={filterOpen}
+              onClick={() => {
+                setFilterOpen(!filterOpen);
+                setFilter('');
+                setBulk(false);
+              }}
+            >
+              {localize('com_ui_channel_links_filter')}
+            </Button>
+          )}
+          {filterOpen && (
             <FilterInput
+              ref={filterRef}
+              disabled={busy}
               inputId={`${id}-filter`}
               surface="dialog"
               label={localize('com_ui_channel_links_filter')}
               value={filter}
-              onChange={(event) => setFilter(event.target.value)}
+              onChange={(event) => {
+                setBulk(false);
+                setConfirm(null);
+                setFilter(event.target.value);
+              }}
             />
           )}
           {links.isLoading && <Loading />}
           {links.isError && (
             <ErrorCard
-              message={localize(failureLabel(links.error))}
+              message={localize(
+                failureLabel(
+                  links.error,
+                  slack ? 'com_ui_channel_links_read_error' : 'com_ui_discord_links_read_error',
+                ),
+              )}
               action={{
                 label: localize('com_ui_retry'),
                 onClick: () =>
@@ -225,10 +268,15 @@ export default function Manage({
             />
           )}
           {links.isSuccess && items.length === 0 && (
-            <p className="text-text-secondary text-sm">{localize('com_ui_channel_link_empty')}</p>
+            <EmptyState
+              icon={Link2}
+              description={localize(
+                slack ? 'com_ui_channel_link_empty' : 'com_ui_discord_links_empty',
+              )}
+            />
           )}
           {visible.length > 0 && (
-            <ul aria-label={title} className="flex flex-col">
+            <ul aria-label={title} className="flex flex-col gap-5">
               {visible.map((link) => (
                 <Row
                   key={link.linkId}
@@ -262,13 +310,25 @@ export default function Manage({
             </ul>
           )}
           {query && items.length > 0 && visible.length === 0 && (
-            <p className="text-text-secondary text-sm">
-              {localize(
+            <EmptyState
+              icon={Search}
+              description={localize(
                 links.hasNextPage
                   ? 'com_ui_channel_links_filter_loaded'
                   : 'com_ui_no_results_found',
               )}
-            </p>
+              action={
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setFilter('');
+                    filterRef.current?.focus();
+                  }}
+                >
+                  {localize('com_ui_clear')}
+                </Button>
+              }
+            />
           )}
           {links.hasNextPage && !links.isError && (
             <Button
@@ -283,16 +343,19 @@ export default function Manage({
           )}
         </div>
         {error != null && <Alert variant="error">{localize(failureLabel(error))}</Alert>}
-        <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
+        <div className="flex flex-wrap items-center justify-end gap-2 pt-2 empty:hidden">
           {bulk ? (
             <div
               role="group"
               aria-label={bulkLabel}
-              className="me-auto flex flex-wrap items-center gap-2"
+              className="flex flex-wrap items-center justify-end gap-2"
             >
               <span className="text-text-primary text-sm" aria-hidden="true">
                 {bulkLabel}
               </span>
+              <Button variant="outline" size="sm" disabled={busy} onClick={() => setBulk(false)}>
+                {localize('com_ui_cancel')}
+              </Button>
               <Button
                 ref={bulkConfirmRef}
                 variant="destructive"
@@ -307,18 +370,19 @@ export default function Manage({
                   })
                 }
               >
-                {localize('com_ui_confirm')}
-              </Button>
-              <Button variant="outline" size="sm" disabled={busy} onClick={() => setBulk(false)}>
-                {localize('com_ui_cancel')}
+                {localize('com_ui_channel_link_revoke')}
               </Button>
             </div>
           ) : (
-            summary.activeCount > 0 && (
+            !query &&
+            !confirm &&
+            links.isSuccess &&
+            items.length > 0 &&
+            summary.activeCount > 0 &&
+            (summary.activeCount > 1 || !items.some((link) => link.state === 'active')) && (
               <Button
                 ref={bulkRef}
-                variant="outline"
-                className="me-auto"
+                variant="destructive-soft"
                 disabled={stale}
                 onClick={() => {
                   revoke.reset();
@@ -327,13 +391,10 @@ export default function Manage({
                   setBulk(true);
                 }}
               >
-                {localize('com_ui_channel_links_disconnect_all')}
+                {localize('com_ui_channel_links_disconnect_all', { count: summary.activeCount })}
               </Button>
             )
           )}
-          <Button variant="outline" disabled={busy} onClick={() => close(false)}>
-            {localize('com_ui_close')}
-          </Button>
         </div>
       </OGDialogContent>
     </OGDialog>

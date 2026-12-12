@@ -14,6 +14,9 @@ export const configureDiscordApplicationSchema = z
 
 export type ConfigureDiscordApplication = z.infer<typeof configureDiscordApplicationSchema>;
 
+/** A Discord image hash: public, served from cdn.discordapp.com; `a_` marks an animated one. */
+export const discordIconHashSchema = z.string().regex(/^(a_)?[a-f0-9]{32}$/);
+
 export interface DiscordApplicationSummary {
   healthStatus?: 'token_invalid';
   applicationId: string;
@@ -21,6 +24,10 @@ export interface DiscordApplicationSummary {
   botUserId: string;
   publicKey: string;
   name?: string;
+  /** The application's icon hash, when it has one. */
+  icon?: string;
+  /** The bot user's avatar hash, shown when the application has no icon. */
+  avatar?: string;
 }
 export interface DiscordGuildSummary {
   installationId: string;
@@ -28,6 +35,8 @@ export interface DiscordGuildSummary {
   guildId: string;
   revision: string;
   name: string;
+  /** Discord's public icon hash, when the server has one. */
+  icon?: string;
   state: 'active' | 'disconnected';
 }
 export interface DiscordApplicationsPage {
