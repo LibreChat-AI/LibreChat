@@ -23,7 +23,7 @@ export interface PromptInstallDeps {
     productionPrompt?: { prompt?: string; type?: string } | null;
     marketplace?: unknown;
   } | null>;
-  getExistingPromptGroupIds: (ids: string[]) => Promise<string[]>;
+  getExistingPromptGroupIds: (ids: string[], readPrimary?: boolean) => Promise<string[]>;
   createPromptGroup: (data: {
     prompt: Record<string, unknown>;
     group: Record<string, unknown>;
@@ -110,7 +110,7 @@ export function createPromptInstaller(deps: PromptInstallDeps): MarketplaceInsta
     kind: 'prompt',
     resourceType: ResourceType.PROMPTGROUP,
     async exists(targetId) {
-      return (await deps.getPromptGroup({ _id: targetId })) != null;
+      return (await deps.getExistingPromptGroupIds([targetId], true)).length > 0;
     },
     async create(context) {
       if (blocked(context)) {
