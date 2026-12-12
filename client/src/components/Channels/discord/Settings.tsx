@@ -50,7 +50,7 @@ function Management({
   const client = useQueryClient();
   const [phase, setPhase] = useState<'closed' | 'open' | 'closing'>('closed');
   const manage = useRef<HTMLButtonElement>(null);
-  const cancel = useRef<HTMLButtonElement>(null);
+  const focusCancel = useCallback((button: HTMLButtonElement | null) => button?.focus(), []);
   const [form, setForm] = useState<DiscordApplicationSummary | 'new' | null>(null);
   const saving = useIsMutating({ mutationKey: [MutationKeys.discordConfigure, principal] }) > 0;
   const [conflict, setConflict] = useState(false);
@@ -67,9 +67,6 @@ function Management({
       target?.focus();
     });
   }, []);
-  useEffect(() => {
-    if (removing) cancel.current?.focus();
-  }, [removing]);
   const { applications, names, hasRejectedToken } = useMemo(() => {
     const applications = query.data?.pages.flatMap((page) => page.applications) ?? [];
     return {
@@ -226,7 +223,7 @@ function Management({
         )}
         <div className="flex justify-end gap-2">
           <Button
-            ref={cancel}
+            ref={focusCancel}
             type="button"
             variant="outline"
             disabled={disconnect.isLoading}
