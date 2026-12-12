@@ -364,7 +364,6 @@ export default function SharedLinks() {
               onClick={confirmDelete}
               disabled={deleteMutation.isLoading}
               aria-busy={deleteMutation.isLoading || undefined}
-              className="max-sm:order-first max-sm:w-full sm:order-none"
             >
               <span className="inline-grid place-items-center">
                 <span

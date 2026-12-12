@@ -381,7 +381,6 @@ export default function ConnectedAccounts() {
             aria-busy={disconnectMutation.isLoading}
             disabled={disconnectMutation.isLoading}
             onClick={disconnect}
-            className="max-sm:order-first max-sm:w-full"
           >
             {disconnectMutation.isLoading && <Spinner className="size-4" aria-hidden="true" />}
             {localize(
