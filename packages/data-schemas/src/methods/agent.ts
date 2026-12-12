@@ -1254,7 +1254,6 @@ type UpdateAgentOptions = {
   expectedMCPAccess?: ExpectedMCPAccess;
   /** The tool list the caller read; the write lands only while the stored list equals it. */
   expectedTools?: string[];
-  versionAdditions?: boolean;
 };
 
 /** With `expectedMCPAccess`, a missing or changed agent throws `AgentRevisionConflictError`,
@@ -1928,13 +1927,6 @@ export function createAgentMethods(
           deleteDocumentPath(versionEntry, path);
         }
       }
-      if (options.versionAdditions && hasOperatorKeys($addToSet)) {
-        for (const [path, spec] of Object.entries($addToSet as Record<string, unknown>)) {
-          const stored = resolveDocumentPath(versionEntry, path);
-          const values = Array.isArray(stored) ? stored : [];
-          _.set(versionEntry, path, _.union(values, addToSetCandidates(spec)));
-        }
-      }
 
       if (actionsHash) {
         versionEntry.actionsHash = actionsHash;
@@ -2091,8 +2083,19 @@ export function createAgentMethods(
         ...(actionsHash != null && { actionsHash }),
         ...(updatingUserId && { updatedBy: new mongoose.Types.ObjectId(updatingUserId) }),
       };
+      const count = current.versions?.length ?? 0;
+      const unchanged: QueryFilter<IAgent> = {
+        _id: current._id,
+        versions: count > 0 ? { $size: count } : { $in: [null, []] },
+        tools: { $eq: current.tools ?? null },
+      };
+      for (const resource of Object.values(EToolResources)) {
+        unchanged[`tool_resources.${resource}.file_ids`] = {
+          $eq: _.get(current, ['tool_resources', resource, 'file_ids']) ?? null,
+        };
+      }
       const saved = (await Agent.findOneAndUpdate(
-        { _id: current._id, updatedAt: _.get(current, 'updatedAt', null) },
+        unchanged,
         { $push: { versions: version } },
         { new: true },
       ).lean()) as IAgent | null;
@@ -2101,7 +2104,7 @@ export function createAgentMethods(
       if (!changed) return current;
       current = changed;
     }
-    return current;
+    throw new AgentRevisionConflictError('Agent changed during update; reload and try again');
   }
 
   /**
@@ -2131,10 +2134,13 @@ export function createAgentMethods(
       throw new Error('Agent not found for adding resource file');
     }
     const fileIdsPath = `tool_resources.${tool_resource}.file_ids`;
+    const alreadyLinked =
+      (current.tools ?? []).includes(tool_resource) &&
+      ((_.get(current, fileIdsPath) as string[] | undefined) ?? []).includes(file_id);
     const agent = await updateAgent(
       { id: agent_id, _id: current._id },
       { $addToSet: { tools: tool_resource, [fileIdsPath]: file_id } },
-      { updatingUserId, versionAdditions: true },
+      { updatingUserId, skipVersioning: !alreadyLinked },
     );
     if (!agent) {
       throw new Error('Agent not found for adding resource file');

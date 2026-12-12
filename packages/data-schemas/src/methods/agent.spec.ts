@@ -259,9 +259,12 @@ describe('Agent Methods', () => {
       expect(
         new Set(updatedAgent?.tool_resources?.[EToolResources.execute_code]?.file_ids).size,
       ).toBe(10);
-      expect(await versionFileIds(agent.id)).toContainEqual(
-        updatedAgent?.tool_resources?.[EToolResources.execute_code]?.file_ids,
-      );
+      const linked = updatedAgent?.tool_resources?.[EToolResources.execute_code]?.file_ids ?? [];
+      const history = await versionFileIds(agent.id);
+      expect(history).toContainEqual(linked);
+      for (const ids of history ?? []) {
+        expect(ids).toEqual(linked.slice(0, ids.length));
+      }
     });
 
     test('should save a version for each file attached or unlinked', async () => {
@@ -349,6 +352,55 @@ describe('Agent Methods', () => {
       expect(interrupted).toBe(true);
       const history = await versionFileIds(agent.id);
       expect(history?.[history.length - 1]).toEqual([]);
+    });
+
+    test('should keep the newest version current when a file changes in the same millisecond', async () => {
+      const agent = await createBasicAgent();
+      await Promise.all(createFileOperations(agent.id, ['file1', 'file2'], 'add'));
+      const findOneAndUpdate = Agent.findOneAndUpdate.bind(Agent);
+      let interrupted = false;
+      const write = jest.spyOn(Agent, 'findOneAndUpdate').mockImplementation(((
+        ...args: Parameters<typeof findOneAndUpdate>
+      ) => {
+        const update = args[1] as { $push?: { versions?: object } } | null | undefined;
+        if (interrupted || !update?.$push?.versions) return findOneAndUpdate(...args);
+        interrupted = true;
+        return {
+          lean: async () => {
+            await Agent.collection.updateOne(
+              { id: agent.id },
+              { $set: { 'tool_resources.execute_code.file_ids': [] } },
+            );
+            return findOneAndUpdate(...args).lean();
+          },
+        };
+      }) as never);
+      await Promise.all(createFileOperations(agent.id, ['file1'], 'remove'));
+      write.mockRestore();
+
+      expect(interrupted).toBe(true);
+      const history = await versionFileIds(agent.id);
+      expect(history?.[history.length - 1]).toEqual([]);
+    });
+
+    test('should report a conflict when the version cannot keep up with the files', async () => {
+      const agent = await createBasicAgent();
+      const findOneAndUpdate = Agent.findOneAndUpdate.bind(Agent);
+      const write = jest.spyOn(Agent, 'findOneAndUpdate').mockImplementation(((
+        ...args: Parameters<typeof findOneAndUpdate>
+      ) => {
+        const update = args[1] as { $push?: { versions?: object } } | null | undefined;
+        if (!update?.$push?.versions) return findOneAndUpdate(...args);
+        return { lean: async () => null };
+      }) as never);
+      await expect(
+        addAgentResourceFile({
+          agent_id: agent.id,
+          tool_resource: EToolResources.execute_code,
+          file_id: 'file1',
+        }),
+      ).rejects.toThrow(AgentRevisionConflictError);
+      write.mockRestore();
     });
 
     test('should initialize array when adding to non-existent tool resource', async () => {
