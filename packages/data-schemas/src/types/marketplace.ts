@@ -82,6 +82,8 @@ export interface IListingVersion {
   /** Monotonic per listing, from 1. */
   version: number;
   kind: ListingKind;
+  /** The card this version proposes; it becomes the listing's card on approval. */
+  card: TListingCard;
   /** The kind's allowlisted payload; never the source document. */
   payload: Record<string, unknown>;
   files?: ListingVersionFile[];
@@ -99,3 +101,15 @@ export interface IListingVersion {
 }
 
 export type IListingVersionDocument = IListingVersion & Document<Types.ObjectId>;
+
+/** Text of one skill version file, stored once per tenant by its content hash. */
+export interface IListingBlob {
+  _id: Types.ObjectId;
+  tenantId?: string;
+  sha256: string;
+  bytes: number;
+  content: string;
+  createdAt?: Date;
+}
+
+export type IListingBlobDocument = IListingBlob & Document<Types.ObjectId>;
