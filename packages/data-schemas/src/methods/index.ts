@@ -257,6 +257,7 @@ import {
 } from './triggerDelivery';
 import { createSkillSyncMethods, type SkillSyncMethods } from './skillSync';
 import { createListingMethods, type ListingMethods } from './listing';
+import { createListingBrowseMethods, type ListingBrowseMethods } from './listingBrowse';
 import { createSkillLifecycleMethods, type SkillLifecycleMethods } from './skillLifecycle';
 import type {
   SkillSyncStatusInput,
@@ -402,6 +403,7 @@ export type AllMethods = {
   SkillSyncMethods &
   SkillLifecycleMethods &
   ListingMethods &
+  ListingBrowseMethods &
   AgentTriggerDeliveryMethods &
   AgentQueuedTurnMethods &
   ScheduleMethods &
@@ -681,6 +683,9 @@ export function createMethods(
     ...createSkillSyncMethods(mongoose),
     ...createSkillLifecycleMethods(mongoose),
     ...createListingMethods(mongoose),
+    ...createListingBrowseMethods(mongoose, {
+      findAccessibleResources: aclEntryMethods.findAccessibleResources,
+    }),
     ...agentTriggerDeliveryMethods,
     ...agentQueuedTurnMethods,
     ...createScheduleMethods(mongoose),
@@ -703,6 +708,15 @@ export function createMethods(
 export { ChatProjectError } from './chatProject';
 export { deriveListingVisibility } from './listing';
 export type { ListingShareView } from './listing';
+export type {
+  ListingRow,
+  ListingBrowseMethods,
+  ListingViewer,
+  BrowseListingsParams,
+  BrowseListingsResult,
+  ListingDetailRecord,
+  ListingDetailResult,
+} from './listingBrowse';
 export type { ChatProjectErrorCode } from './chatProject';
 export {
   InvalidAvailableProjectFilesCursorError,

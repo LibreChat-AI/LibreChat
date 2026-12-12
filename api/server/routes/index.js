@@ -18,6 +18,7 @@ const messages = require('./messages');
 const memories = require('./memories');
 const presets = require('./presets');
 const projects = require('./projects');
+const marketplace = require('./marketplace');
 const prompts = require('./prompts');
 const schedules = require('./schedules');
 const events = require('./events');
@@ -85,6 +86,7 @@ module.exports = {
   models,
   prompts,
   projects,
+  marketplace,
   schedules,
   events,
   ingress,
