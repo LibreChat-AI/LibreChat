@@ -232,7 +232,7 @@ function RootLayout() {
             <PromptGroupsProvider>
               <div
                 ref={shellRef}
-                className="relative top-(--shell-visible-top) flex h-[min(100dvh,var(--shell-visible-height,100dvh))] flex-col"
+                className="relative top-(--shell-visible-top) flex h-dvh max-h-(--shell-visible-height) flex-col"
               >
                 <Banner />
                 <div
