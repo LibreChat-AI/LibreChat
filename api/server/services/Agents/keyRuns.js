@@ -9,5 +9,6 @@ module.exports = createKeyRunRecorder({
   // Read when an event run reports, not when the run routes load this module.
   deliveries: {
     record: (...args) => require('~/server/services/Events/runs').runs.record(...args),
+    resume: (...args) => require('~/server/services/Events/runs').runs.resume(...args),
   },
 });

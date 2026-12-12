@@ -68,6 +68,8 @@ const runSchema = new Schema(
     endedAt: { type: Date },
     /** When the sweep last found the run still open; moves it behind the others. */
     checkedAt: { type: Date },
+    /** Times the run was resumed; fences a late pause report from an earlier turn. */
+    turn: { type: Number, min: 0 },
   },
   { _id: false },
 );

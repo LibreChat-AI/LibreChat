@@ -221,6 +221,24 @@ describe('the run a delivery started', () => {
     expect((await read(key))?.run).toEqual({ ...started, status: 'succeeded', endedAt: at(1) });
   });
 
+  it('writes a pause only on the turn that paused', async () => {
+    const key = await admitted(started);
+    await methods.recordAgentTriggerRun({ deliveryKey: key, status: 'paused', turn: 0, at: at(1) });
+    await expect(methods.resumeAgentTriggerRun(key)).resolves.toBe(1);
+    await expect(read(key)).resolves.toMatchObject({ run: { status: 'running', turn: 1 } });
+
+    // The first turn's pause, reported late, does not move the resumed run back.
+    await expect(
+      methods.recordAgentTriggerRun({ deliveryKey: key, status: 'paused', turn: 0, at: at(2) }),
+    ).resolves.toBe(false);
+    await expect(read(key)).resolves.toMatchObject({ run: { status: 'running' } });
+
+    await methods.recordAgentTriggerRun({ deliveryKey: key, status: 'paused', turn: 1, at: at(3) });
+    await expect(read(key)).resolves.toMatchObject({ run: { status: 'paused' } });
+    await methods.recordAgentTriggerRun({ deliveryKey: key, status: 'succeeded', at: at(4) });
+    await expect(methods.resumeAgentTriggerRun(key)).resolves.toBeUndefined();
+  });
+
   it('starts no record from a report on a delivery no key posted', async () => {
     const key = await admitted();
     await Delivery.updateOne(

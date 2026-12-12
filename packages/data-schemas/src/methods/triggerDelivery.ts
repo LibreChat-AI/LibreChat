@@ -342,6 +342,11 @@ export interface RecordAgentTriggerRunInput {
    */
   conversationId?: string;
   generationCreatedAt?: number;
+  /**
+   * The resumes the reporting turn follows, 0 for the first. A pause is written only while
+   * the run is on that turn: one reported late, after its run was resumed, is not.
+   */
+  turn?: number;
 }
 
 /** A run still open on its delivery, for the sweep that finishes runs nobody else will. */
@@ -528,6 +533,11 @@ export interface AgentTriggerDeliveryMethods {
    * an ended one is never changed. `true` when written, or when it already stood so.
    */
   recordAgentTriggerRun: (input: RecordAgentTriggerRunInput) => Promise<boolean>;
+  /**
+   * Records an open run as resumed and running again, on its next turn. Answers the turn,
+   * which the resumed turn reports with, or nothing when the run is not open.
+   */
+  resumeAgentTriggerRun: (deliveryKey: string) => Promise<number | undefined>;
   /** Open runs not looked at since `before`, oldest first. */
   listOpenAgentTriggerRuns: (before: Date, limit: number) => Promise<OpenAgentTriggerRun[]>;
   /** Marks an open run as looked at, so the next pass reaches the others first. */
@@ -2714,9 +2724,17 @@ export function createAgentTriggerDeliveryMethods(
   async function recordAgentTriggerRun(input: RecordAgentTriggerRunInput): Promise<boolean> {
     const open = input.status === 'running' || input.status === 'paused';
     const reason = open ? undefined : input.reason;
+    // A pause stands only on the turn that paused: a later resume moved the run past it.
+    let fence: Record<string, unknown> = {};
+    if (input.status === 'paused' && input.turn != null)
+      fence = { 'run.turn': input.turn > 0 ? input.turn : { $in: [null, 0] } };
     const advance = async (): Promise<boolean> => {
       const written = await Delivery().updateOne(
-        { deliveryKey: input.deliveryKey, 'run.status': { $in: ['running', 'paused'] } },
+        {
+          deliveryKey: input.deliveryKey,
+          'run.status': { $in: ['running', 'paused'] },
+          ...fence,
+        },
         {
           $set: {
             'run.status': input.status,
@@ -2772,6 +2790,21 @@ export function createAgentTriggerDeliveryMethods(
       .select('-_id deliveryKey run')
       .lean<Array<Pick<IAgentTriggerDelivery, 'deliveryKey' | 'run'>>>();
     return rows.flatMap(({ deliveryKey, run }) => (run == null ? [] : [{ deliveryKey, run }]));
+  }
+
+  async function resumeAgentTriggerRun(deliveryKey: string): Promise<number | undefined> {
+    const resumed = await Delivery()
+      .findOneAndUpdate(
+        { deliveryKey, 'run.status': { $in: ['running', 'paused'] } },
+        {
+          $set: { 'run.status': 'running' },
+          $unset: { 'run.checkedAt': 1, 'run.reason': 1 },
+          $inc: { 'run.turn': 1 },
+        },
+        { new: true, projection: { 'run.turn': 1 } },
+      )
+      .lean<Pick<IAgentTriggerDelivery, 'run'>>();
+    return resumed?.run?.turn;
   }
 
   async function touchAgentTriggerRun(deliveryKey: string, at: Date): Promise<void> {
@@ -5950,6 +5983,7 @@ export function createAgentTriggerDeliveryMethods(
     releaseAgentBackgroundToolResultClaims,
     settleAgentTriggerHandlingOutcome,
     recordAgentTriggerRun,
+    resumeAgentTriggerRun,
     listOpenAgentTriggerRuns,
     touchAgentTriggerRun,
     admitAgentEventActorAction,

@@ -270,7 +270,7 @@ const LEFT: Readonly<Record<string, Pick<Settle, 'status' | 'error'>>> = {
 /** The generation job store, asked for one conversation's current generation. */
 export interface JobSource {
   getJobStore():
-    | { getJob(id: string): Promise<{ status: string; createdAt: number } | null> }
+    | { getJob(id: string): Promise<{ status: string; createdAt: number; error?: string } | null> }
     | null
     | undefined;
 }

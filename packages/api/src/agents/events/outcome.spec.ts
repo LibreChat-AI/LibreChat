@@ -9,6 +9,7 @@ import type { GenerationJob } from '~/types/stream';
 import type { DeliveryRuns } from './outcome';
 import { createRunSettler, createResumeMarker, createResumeSettler } from '~/agents/authority';
 import { createAgentTriggerIngressHandlers } from '~/agents/triggers/ingress';
+import { APPROVAL_EXPIRED_ERROR } from '~/stream/interfaces/IJobStore';
 import { createKeyRunRecorder } from '~/agents/keyRuns';
 import { createDeliveryRuns } from './outcome';
 
@@ -27,7 +28,7 @@ let counter = 0;
 const owner = new mongoose.Types.ObjectId().toString();
 
 /** Where each conversation's generation stands, as the shared job store would hold it. */
-const jobs = new Map<string, { status: string; createdAt: number }>();
+const jobs = new Map<string, { status: string; createdAt: number; error?: string }>();
 const source = { getJobStore: () => ({ getJob: async (id: string) => jobs.get(id) ?? null }) };
 
 /** One replica's view: its own run recorder and key-run subject, over the shared store. */
@@ -37,6 +38,7 @@ function replica(config?: Pick<AppConfig, 'endpoints'>): {
 } {
   const runs = createDeliveryRuns({
     record: methods.recordAgentTriggerRun,
+    resume: methods.resumeAgentTriggerRun,
     listOpen: methods.listOpenAgentTriggerRuns,
     touch: methods.touchAgentTriggerRun,
     jobs: source,
@@ -237,6 +239,28 @@ describe('GET /api/agents/v1/events/:id reports how the run went', () => {
     });
   });
 
+  it('keeps a resumed run running when its earlier turn reports its pause late', async () => {
+    const { key, conversationId } = await admitted();
+    const first = turn(key);
+    const late = createRunSettler([replica().subject]);
+    await late(first, { status: 'requires_action', conversationId });
+
+    const job = paused(key, conversationId);
+    const resume = { user: { id: owner }, body: { conversationId } };
+    const other = replica();
+    await createResumeMarker([other.subject])(resume, job, conversationId);
+    // The first turn's pause projection lands after the approval resumed the run.
+    await late(first, { status: 'requires_action', conversationId });
+    expect((await get(key)).run.status).toBe('running');
+
+    // The resumed turn pauses again, for a second approval: that pause is its own.
+    await createResumeSettler([other.subject])(resume, job, {
+      status: 'requires_action',
+      conversationId,
+    });
+    expect((await get(key)).run.status).toBe('paused');
+  });
+
   it('reports a resumed turn that reported nothing as its generation was left', async () => {
     const { key, conversationId } = await admitted();
     const { subject } = replica();
@@ -291,6 +315,7 @@ describe('the sweep of event runs nobody reported', () => {
     const ended = await admitted();
     const live = await admitted();
     const replaced = await admitted();
+    const lapsed = await admitted();
     jobs.delete(gone.conversationId);
     jobs.set(waiting.conversationId, { status: 'requires_action', createdAt: GENERATION });
     await methods.recordAgentTriggerRun({
@@ -302,9 +327,16 @@ describe('the sweep of event runs nobody reported', () => {
     jobs.set(stopped.conversationId, { status: 'aborted', createdAt: GENERATION });
     jobs.set(ended.conversationId, { status: 'complete', createdAt: GENERATION });
     jobs.set(replaced.conversationId, { status: 'running', createdAt: GENERATION + 1 });
+    await methods.recordAgentTriggerRun({ deliveryKey: lapsed.key, status: 'paused', at: STARTED });
+    // An approval that expired aborts its generation, which the job store keeps a while.
+    jobs.set(lapsed.conversationId, {
+      status: 'aborted',
+      createdAt: GENERATION,
+      error: APPROVAL_EXPIRED_ERROR,
+    });
     await age();
 
-    await expect(replica().runs.sweep()).resolves.toBe(5);
+    await expect(replica().runs.sweep()).resolves.toBe(6);
 
     const runOf = async ({ key }: { key: string }) => (await get(key)).run;
     expect(await runOf(gone)).toMatchObject({ status: 'cancelled', reason: 'interrupted' });
@@ -314,6 +346,7 @@ describe('the sweep of event runs nobody reported', () => {
     expect(await runOf(ended)).toMatchObject({ status: 'succeeded' });
     expect(await runOf(live)).toMatchObject({ status: 'running' });
     expect(await runOf(replaced)).toMatchObject({ status: 'cancelled', reason: 'interrupted' });
+    expect(await runOf(lapsed)).toMatchObject({ status: 'cancelled', reason: 'approval_expired' });
   });
 
   it('reads as many runs a pass as the deployment sets', async () => {

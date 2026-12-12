@@ -52,6 +52,9 @@ interface KeyRun {
 /** Each request that is a key's run, from the route that admitted it. */
 const runs = new WeakMap<object, KeyRun>();
 
+/** The turn of its event run each resumed request is, as its resume recorded it. */
+const turns = new WeakMap<object, number>();
+
 /**
  * The API key whose run a request is: the key it authenticated with, an integration's key
  * included; the key a background worker's record was created with; or the key that started
@@ -141,7 +144,7 @@ export interface KeyRunRecorderDeps {
   /** Where a resumed turn that reports no outcome left its generation. */
   jobs?: JobSource;
   /** Where the delivery that started an event run reports how the run went. */
-  deliveries?: Pick<DeliveryRuns, 'record'>;
+  deliveries?: Pick<DeliveryRuns, 'record' | 'resume'>;
 }
 
 export interface KeyRunRecorder {
@@ -240,6 +243,7 @@ export function createKeyRunRecorder(deps: KeyRunRecorderDeps): KeyRunRecorder {
           ...(reason ? { reason } : {}),
           ...(conversationId ? { conversationId } : {}),
           ...(jobCreatedAt != null && { generationCreatedAt: jobCreatedAt }),
+          turn: (request && turns.get(request)) ?? 0,
         }),
       run != null &&
         end(
@@ -310,10 +314,13 @@ export function createKeyRunRecorder(deps: KeyRunRecorderDeps): KeyRunRecorder {
           return true;
         }
       },
-      async resumed({ executionContext }) {
+      async resumed(run) {
+        const { executionContext } = run;
         const source = executionContext?.source;
         const key = source?.type === 'trigger' ? source.delivery?.key : undefined;
-        if (key != null) await deps.deliveries?.record({ deliveryKey: key, status: 'running' });
+        if (key == null || deps.deliveries == null) return;
+        const turn = await deps.deliveries.resume(key);
+        if (turn != null && run.request != null) turns.set(run.request, turn);
       },
     },
   };

@@ -10,6 +10,7 @@ const db = require('~/models');
 // finishes the ones nobody reported. The server starts the loop and stops it on shutdown.
 const runs = createDeliveryRuns({
   record: db.recordAgentTriggerRun,
+  resume: db.resumeAgentTriggerRun,
   listOpen: db.listOpenAgentTriggerRuns,
   touch: db.touchAgentTriggerRun,
   jobs: GenerationJobManager,

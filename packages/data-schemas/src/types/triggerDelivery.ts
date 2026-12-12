@@ -71,6 +71,8 @@ export interface AgentTriggerRunState {
   endedAt?: Date;
   /** When the sweep last found the run still open. */
   checkedAt?: Date;
+  /** Times the run was resumed. A turn's pause applies only while the run is on that turn. */
+  turn?: number;
 }
 
 /** Private terminal proof for one delivery-owned event-actor invocation. */

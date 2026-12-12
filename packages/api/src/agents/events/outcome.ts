@@ -7,6 +7,7 @@ import type {
 } from '@librechat/data-schemas';
 import type { SubscriptionReconciler } from './reconcile';
 import type { JobSource } from './subject';
+import { APPROVAL_EXPIRED_ERROR } from '~/stream/interfaces/IJobStore';
 import { createSubscriptionReconciler } from './reconcile';
 import { isTopologySafeToArm } from '~/schedules/topology';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -22,6 +23,7 @@ const LEFT: Readonly<Record<string, { status: AgentTriggerRunStatus; reason?: st
 
 export interface DeliveryRunsDeps {
   record: AgentTriggerDeliveryMethods['recordAgentTriggerRun'];
+  resume: AgentTriggerDeliveryMethods['resumeAgentTriggerRun'];
   listOpen: AgentTriggerDeliveryMethods['listOpenAgentTriggerRuns'];
   touch: AgentTriggerDeliveryMethods['touchAgentTriggerRun'];
   jobs: JobSource;
@@ -31,7 +33,6 @@ export interface DeliveryRunsDeps {
   now?: () => Date;
 }
 
-/** The runs deliveries a key posted have started, as `GET /events/:id` reports them. */
 /** Where a run stands, as one of its turns reports it. */
 export interface DeliveryRunReport {
   deliveryKey: string;
@@ -41,14 +42,22 @@ export interface DeliveryRunReport {
    *  the queue recorded the run it admitted. */
   conversationId?: string;
   generationCreatedAt?: number;
+  /** The resumes the reporting turn follows; a pause from an earlier turn is not written. */
+  turn?: number;
 }
 
+/** The runs deliveries a key posted have started, as `GET /events/:id` reports them. */
 export interface DeliveryRuns {
   /**
    * Records where the run a delivery started stands. Never throws: a run is never failed or
    * held for its report, and one left open is finished by the sweep.
    */
   record(report: DeliveryRunReport): Promise<void>;
+  /**
+   * Records the run as resumed, on its next turn, and answers that turn. Never throws: a run
+   * that could not be marked answers nothing, and its turn reports as the first.
+   */
+  resume(deliveryKey: string): Promise<number | undefined>;
   /** Finishes open runs whose generation ended or went without a report; answers how many. */
   sweep(): Promise<number>;
   /** How long a pass waits for the next, from the stale age. */
@@ -69,6 +78,15 @@ export function createDeliveryRuns(deps: DeliveryRunsDeps): DeliveryRuns {
     }
   }
 
+  async function resume(deliveryKey: string): Promise<number | undefined> {
+    try {
+      return await deps.resume(deliveryKey);
+    } catch (error) {
+      logger.error('[agents] could not record an event run resumed', getSafeErrorMetadata(error));
+      return undefined;
+    }
+  }
+
   /** How an open run stands by its own generation; nothing while it is still running. */
   async function left(
     run: AgentTriggerRunState,
@@ -77,6 +95,9 @@ export function createDeliveryRuns(deps: DeliveryRunsDeps): DeliveryRuns {
     const own =
       job != null && (run.generationCreatedAt == null || job.createdAt === run.generationCreatedAt);
     if (own && job.status === 'running') return undefined;
+    // Expiring an approval aborts its generation, which is kept a while marked so.
+    if (own && job.status === 'aborted' && job.error === APPROVAL_EXPIRED_ERROR)
+      return { status: 'cancelled', reason: 'approval_expired' };
     if (own && LEFT[job.status] != null) return LEFT[job.status];
     // Gone, or replaced by a later generation: nothing says how this run went. One that was
     // waiting for its owner was not answered in time.
@@ -108,6 +129,7 @@ export function createDeliveryRuns(deps: DeliveryRunsDeps): DeliveryRuns {
 
   return {
     record,
+    resume,
     sweep,
     bounds: async () => ({ staleMs: await staleMs() }),
   };
