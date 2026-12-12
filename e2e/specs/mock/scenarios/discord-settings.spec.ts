@@ -90,7 +90,7 @@ test('configures the first Discord app, registers commands, rotates credentials 
   await settings.getByRole('button', { name: 'Add Discord application' }).click();
   const editor = page.getByRole('dialog', { name: 'Add Discord application', exact: true });
   await editor.getByLabel('Application ID', { exact: true }).fill(id);
-  await editor.getByLabel('Name', { exact: true }).fill('Support');
+  await editor.getByLabel('Name (optional)', { exact: true }).fill('Support');
   await editor.getByLabel('Bot token').fill('fixture-token');
   await editor.getByLabel('Client secret', { exact: true }).fill('fixture-secret');
   await editor.getByRole('button', { name: 'Save', exact: true }).click();

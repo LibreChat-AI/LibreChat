@@ -311,7 +311,13 @@ export default function Manage({
                   : 'com_ui_no_results_found',
               )}
               action={
-                <Button variant="outline" onClick={() => setFilter('')}>
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setFilter('');
+                    filterRef.current?.focus();
+                  }}
+                >
                   {localize('com_ui_clear')}
                 </Button>
               }

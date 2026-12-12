@@ -112,11 +112,14 @@ function Result() {
               {localize('com_ui_discord_manage_settings')}
             </Link>
           </Button>
-          {!connected && retry && (!failure || failure === 'discord_invalid_state') && (
-            <Link className="underline" to={'/channels/discord/install?' + search.toString()}>
-              {localize('com_ui_retry')}
-            </Link>
-          )}
+          {!connected &&
+            retry &&
+            (message === 'com_ui_discord_install_incomplete' ||
+              failure === 'discord_invalid_state') && (
+              <Link className="underline" to={'/channels/discord/install?' + search.toString()}>
+                {localize('com_ui_retry')}
+              </Link>
+            )}
         </>
       )}
       <Link className="underline" to="/c/new">
