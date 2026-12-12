@@ -115,10 +115,10 @@ export function discordAskAnswer(
   attachmentLimit: number = 1024 * 1024,
 ): { content: string; attachment?: string } {
   const link = '<' + continuation.href + '>';
-  const footerFor = (prefix: string) => {
+  const footerFor = (prefix: string, reserved = 0) => {
     if (link.length > 2000)
       throw new RangeError('Discord continuation URL exceeds the message limit');
-    return prefix.length + link.length <= 2000 ? prefix + link : link;
+    return reserved + prefix.length + link.length <= 2000 ? prefix + link : link;
   };
   if (cutoff === 'input') return { content: footerFor('Respond in LibreChat: ') };
   const escaped = answer.replace(/@/g, '@\u200b');
@@ -127,8 +127,11 @@ export function discordAskAnswer(
   if (cutoff === 'artifact') note = 'View file or image in LibreChat: ';
   else if (cutoff) note = 'Open the conversation in LibreChat: ';
   else if (tooLarge) note = 'Read full answer in LibreChat: ';
-  const footer = note ? footerFor((escaped ? '\n\n' : '') + note) : '';
-  const budget = 2000 - footer.length;
+  const separator = escaped && note ? '\n\n' : '';
+  const linkFooter = note ? footerFor(note, separator ? separator.length + 1 : 0) : '';
+  const available = 2000 - linkFooter.length - separator.length;
+  const budget = Math.max(0, available);
+  const footer = (budget ? separator : '') + linkFooter;
   if (escaped.length <= budget) return { content: escaped + footer };
   let end = budget - 1;
   if (/[\uD800-\uDBFF]/.test(escaped[end - 1])) end--;

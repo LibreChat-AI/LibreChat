@@ -70,6 +70,8 @@ describe('Discord answer projection', () => {
     const url = new URL(continuation.href.padEnd(1966, 'a'));
     expect(discordAskAnswer('', url, true)).toEqual({ content: '<' + url.href + '>' });
 
+    expect(discordAskAnswer('Done', url, true)).toEqual({ content: 'Done\n\n<' + url.href + '>' });
+
     const full = new URL(continuation.href.padEnd(1998, 'a'));
     expect(discordAskAnswer('details', full, true)).toEqual({
       content: '<' + full.href + '>',
