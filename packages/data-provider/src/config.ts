@@ -1409,9 +1409,21 @@ export const discordChannelConfigSchema = z
         maxApplications: z.number().int().min(1).max(4096).default(1024),
       })
       .prefault({}),
+    worker: z
+      .strictObject({
+        placement: z.enum(['api', 'external', 'legacy']).default('api'),
+        minPollMs: z.number().int().min(20).max(2000).default(100),
+        maxPollMs: z.number().int().min(100).max(60_000).default(2000),
+        reclaimMs: z.number().int().min(1000).max(300_000).default(30_000),
+        streamLength: z.number().int().min(32).max(100_000).default(4096),
+        maxPendingSignals: z.number().int().min(1).max(1024).default(64),
+      })
+      .refine((value) => value.minPollMs <= value.maxPollMs)
+      .prefault({}),
     inbox: z
       .object({
         leaseMs: z.number().int().min(5000).max(120_000).default(30_000),
+        receiptFallbackMs: z.number().int().min(100).max(3000).default(1500),
         scanLimit: z.number().int().min(1).max(100).default(20),
         recoveryCooldownMs: z.number().int().min(0).max(60_000).default(1000),
         recoveryScanLimit: z.number().int().min(1).max(1000).default(8),

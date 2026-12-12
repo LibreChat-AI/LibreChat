@@ -138,3 +138,9 @@ redelivered interaction is still recognized as a duplicate while `CREDS_KEY_PREV
 Upgrading to this release changes the stored format of queued interactions. Stop the gateway and
 let the queue drain before replacing the API pods, so no older pod claims an interaction it
 cannot read, and do not rotate `CREDS_KEY` in the same restart.
+
+### External Discord workers
+
+The default `api` placement supports Mongo-only deployments. With `endpoints.agents.channels.discord.worker.placement: external`, set `USE_REDIS=true` and `USE_REDIS_STREAMS=true` on the API and worker and point both at the same Redis store and prefix. The worker needs shared generation state to detect approval and OAuth prompts and to stop the correct generation. Startup fails if external placement uses process-local generation streams.
+
+Run `npm run discord:worker` with the API's Mongo, Redis, encryption settings and configuration. It consumes Discord jobs without binding an HTTP port. General agent-trigger deliveries stay on API hosts. Set `AGENT_TRIGGERS_SELF_URL` to the reachable API origin if the worker runs on a different host. SIGTERM drains the Discord worker and closes its database connection. Mongo polling recovers missed inbox notifications.

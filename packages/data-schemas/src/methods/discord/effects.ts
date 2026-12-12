@@ -24,6 +24,7 @@ export interface DiscordEffectLease {
 }
 export interface DiscordEffectClaim extends DiscordEffectLease {
   stage: 'processing' | 'reply';
+  clock?: { serverMs: number; monotonicMs: number };
   leaseUntil: Date;
   encryptedPayload: string;
   expiresAt: Date;
@@ -193,6 +194,7 @@ export function createDiscordEffectStorage(
         .read('primary');
       for (const candidate of candidates) {
         const claimNow = await readServerTime(db);
+        const monotonicMs = performance.now();
         const leaseUntil = new Date(
           Math.min(candidate.expiresAt.getTime(), claimNow.getTime() + policy.leaseMs),
         );
@@ -228,6 +230,7 @@ export function createDiscordEffectStorage(
             eventId: row.eventId,
             leaseId,
             stage,
+            clock: { serverMs: +claimNow, monotonicMs },
             leaseUntil,
             encryptedPayload: row.encryptedPayload,
             expiresAt: row.expiresAt,

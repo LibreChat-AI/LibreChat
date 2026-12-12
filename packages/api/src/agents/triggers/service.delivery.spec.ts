@@ -176,6 +176,31 @@ describe('durable agent trigger service', () => {
     await service.stop();
   });
 
+  it('binds a dispatch-only host without claiming unrelated deliveries', async () => {
+    const methods = deliveryMethods();
+    const fetch = jest.fn(async () =>
+      Response.json({
+        status: 'started',
+        generationCreatedAt: 25,
+        conversationId: 'conversation-1',
+        streamId: 'conversation-1',
+        responseMessageId: 'message-1',
+      }),
+    );
+    const service = createAgentTriggerService({ methods, fetch, mintToken: () => 'test' });
+    service.bindDispatch({ address: '127.0.0.1', port: 4123 });
+    await expect(service.dispatch(envelope())).resolves.toMatchObject({ status: 'started' });
+    expect(fetch).toHaveBeenCalledWith(
+      'http://127.0.0.1:4123/api/agents/chat/agents',
+      expect.anything(),
+    );
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(service.isReady()).toBe(false);
+    expect(methods.ensureAgentTriggerDeliveryIndexes).not.toHaveBeenCalled();
+    expect(methods.claimNextAgentTriggerDelivery).not.toHaveBeenCalled();
+    await service.stop();
+  });
+
   it('initializes indexes, enqueues normalized source-neutral work, and starts claims', async () => {
     const methods = deliveryMethods();
     const service = createAgentTriggerService({

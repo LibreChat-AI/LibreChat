@@ -64,13 +64,16 @@ describe.each(['standalone', 'replica set'])(
       webBase: 'https://chat.test',
       timing: async () => ({ workerPollMs: 1000, requestTimeoutMs: 2000 }),
     };
+    let wallOffset = 0;
     const work = createDiscordCommandWorker({
+      now: () => Date.now() + wallOffset,
       effects,
       ask,
       execute,
       dropped,
       keys,
       webhook: createDiscordWebhookClient({
+        now: () => Date.now() + wallOffset,
         fetch: request,
         pause: createDiscordWebhookPause(db),
         rate: jest.fn(),
@@ -298,6 +301,23 @@ describe.each(['standalone', 'replica set'])(
         'The agent could not start this answer.',
       );
     });
+
+    it.each([-60_000, 60_000])(
+      'honors a fresh Mongo lease with a worker clock offset of %i ms',
+      async (offset) => {
+        wallOffset = offset;
+        try {
+          await submit('811', 'status');
+          await scoped(() => mark(applicationId, '811'));
+          request.mockResolvedValue(new Response(null, { status: 204 }));
+          expect(await work()).toBe(true);
+          expect(await work()).toBe(true);
+          expect(request).toHaveBeenCalled();
+        } finally {
+          wallOffset = 0;
+        }
+      },
+    );
 
     it('does not count normal generation polls as failed webhook deliveries', async () => {
       ask.generation.start.mockResolvedValue(receipt);

@@ -36,7 +36,7 @@ const publicKeyPrefix = Buffer.from('302a300506032b6570032100', 'hex');
 export function createDiscordControl(deps: {
   serviceToken: () => string | undefined;
   slackToken: () => string | undefined;
-  policy: () => Promise<DiscordIngressPolicy | null>;
+  policy: () => Promise<(DiscordIngressPolicy & { workerPlane?: boolean }) | null>;
   security: (applicationId: string) => Promise<DiscordApplicationAuthority | null>;
   submit: (
     value: DiscordInteraction,
@@ -113,7 +113,9 @@ export function createDiscordControl(deps: {
           res.sendStatus(404);
           return;
         }
-        res.json(policy);
+        const { workerPlane, ...ingress } = policy;
+        if (workerPlane) res.set('X-Discord-Workers', '1');
+        res.json(ingress);
       } catch {
         res.sendStatus(503);
       }
