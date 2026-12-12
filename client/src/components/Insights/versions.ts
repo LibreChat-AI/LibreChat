@@ -54,6 +54,7 @@ export function getVersionBuckets(
 ): VersionBucket[] {
   const hourly = timeline.some(({ date }) => date.includes('T'));
   const inRange = within(range);
+  const end = parseValidDate(range?.to);
   const dated = versions
     .flatMap((version) => {
       const saved = parseValidDate(version.savedAt);
@@ -65,6 +66,7 @@ export function getVersionBuckets(
           version: version.version,
           bucket: bucketKey(saved, timeZone, hourly),
           inRange: inRange(saved),
+          afterRange: end != null && saved > end,
         },
       ];
     })
@@ -82,7 +84,7 @@ export function getVersionBuckets(
   );
   return timeline.map(({ date }) => {
     const restored = date === current && active != null && latest != null && active !== latest;
-    const savedBy = dated.filter((version) => version.bucket <= date);
+    const savedBy = dated.filter((version) => !version.afterRange && version.bucket <= date);
     const savedThen = savedIn(date);
     return {
       inUse: date === current ? active : null,

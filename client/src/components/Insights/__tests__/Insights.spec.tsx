@@ -463,6 +463,16 @@ describe('Agent statistics', () => {
     expect(rows[1]).toHaveTextContent('$0.002');
   });
 
+  it('shows spend below a cent on the spend tile', () => {
+    mockInsightsQuery.mockImplementation(() => ({
+      ...loaded,
+      data: { ...insights, summary: { ...quiet, totalCost: 0.002 }, previous: quiet },
+    }));
+    renderPanel();
+
+    expect(screen.getByRole('region', { name: 'com_insights_cost' })).toHaveTextContent('$0.002');
+  });
+
   it('shows a model cost below a cent', () => {
     show({
       scope: 'agents',
@@ -605,13 +615,14 @@ describe('Agent statistics', () => {
   });
 
   it('marks the saved versions of one agent, up to the configured limit', () => {
+    const localNoon = (day: number) => new Date(2026, 11, day, 12).toISOString();
     const versions: Partial<TInsightsResponse> = {
       scope: 'agents',
       timeline: [point('2026-12-06', 1), point('2026-12-07', 4), point('2026-12-08', 5)],
       agentVersions: [
-        { agentId: 'agent-a', version: 1, savedAt: '2026-12-06T12:00:00.000Z', active: false },
-        { agentId: 'agent-a', version: 2, savedAt: '2026-12-07T12:00:00.000Z', active: false },
-        { agentId: 'agent-a', version: 3, savedAt: '2026-12-08T12:00:00.000Z', active: true },
+        { agentId: 'agent-a', version: 1, savedAt: localNoon(6), active: false },
+        { agentId: 'agent-a', version: 2, savedAt: localNoon(7), active: false },
+        { agentId: 'agent-a', version: 3, savedAt: localNoon(8), active: true },
       ],
     };
     show(versions);

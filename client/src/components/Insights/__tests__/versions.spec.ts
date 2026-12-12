@@ -105,6 +105,22 @@ describe('getVersionBuckets', () => {
     ]);
   });
 
+  it('names no version saved after the period ends in its last hour', () => {
+    const hours = ['2026-10-01T10', '2026-10-01T11'].map((date) => ({ date }));
+    const result = getVersionBuckets(
+      hours,
+      [version(1, '2026-10-01T10:10:00.000Z'), version(2, '2026-10-01T11:55:00.000Z')],
+      'UTC',
+      new Date('2026-12-01T00:00:00.000Z'),
+      INSIGHTS_VERSION_MARKER_LIMIT,
+      { from: '2026-10-01T10:00:00.000Z', to: '2026-10-01T11:45:00.000Z' },
+    );
+    expect(result.map(({ savedBefore, lastSaved }) => [savedBefore, lastSaved])).toEqual([
+      [1, 1],
+      [1, null],
+    ]);
+  });
+
   it('places a save on the calendar day of the selected time zone', () => {
     const marked = (timeZone: string) =>
       getVersionBuckets(

@@ -4456,7 +4456,7 @@
   "com_insights_model": "Model",
   "com_insights_version_last_saved": "Last saved: version {{versionNumber}}",
   "com_insights_version_saved_marker": "Version {{versionNumber}} saved",
-  "com_insights_version_saved_earlier": "Version {{versionNumber}} saved (+{{earlier}} earlier that day)",
+  "com_insights_version_saved_earlier": "Version {{versionNumber}} saved (+{{earlier}} earlier)",
   "com_insights_version_restored": "Version {{versionNumber}} (restored)",
   "com_insights_version_tag": "v{{versionNumber}}",
   "com_nav_mobile_drawer_strip": "Show chat beside the sidebar on mobile",
