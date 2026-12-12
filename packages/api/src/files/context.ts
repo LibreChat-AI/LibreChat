@@ -1,6 +1,6 @@
 import { logger } from '@librechat/data-schemas';
-import { FileSources, mergeFileConfig } from 'librechat-data-provider';
-import type { TFile } from 'librechat-data-provider';
+import { FileSources, hasUnavailableFallbackText, mergeFileConfig } from 'librechat-data-provider';
+import type { TFile, TurnDeliveryRouting, TurnFileConsumers } from 'librechat-data-provider';
 import type { TokenCountFn } from '~/utils/text';
 import type { ServerRequest } from '~/types';
 import { processTextWithTokenLimit } from '~/utils/text';
@@ -94,4 +94,81 @@ export async function extractFileContext({
   }
 
   return undefined;
+}
+
+type UnavailableFallbackFile = Pick<TFile, 'filename' | 'metadata'> & {
+  file_id?: string;
+  type?: string;
+  text?: string | null;
+  llmDeliveryPath?: string | null;
+  embedded?: boolean | null;
+};
+
+/**
+ * Formats a short note telling the model which attached file(s) lack readable text on
+ * a turn where `textFallbackWithoutTools` applies and no turn tool can read them.
+ */
+export function extractUnavailableFallbackContext({
+  attachments,
+  routing,
+  consumers,
+}: {
+  attachments: readonly UnavailableFallbackFile[];
+  routing?: Partial<TurnDeliveryRouting>;
+  consumers?: TurnFileConsumers;
+}): string | undefined {
+  if (!attachments.length || routing == null || consumers == null) {
+    return undefined;
+  }
+
+  const notes: string[] = [];
+  const seen = new Set<string>();
+  for (const file of attachments) {
+    if (!file.filename || !hasUnavailableFallbackText(routing, file, consumers)) {
+      continue;
+    }
+    const dedupeKey = file.file_id || file.filename;
+    if (seen.has(dedupeKey)) {
+      continue;
+    }
+    seen.add(dedupeKey);
+    const reason = file.metadata?.textExtractionWarning;
+    const detail = reason ? ` (${reason})` : '';
+    notes.push(
+      `[Attachment note: "${file.filename}" is attached, but no readable text could be extracted from it${detail}.]`,
+    );
+  }
+
+  return notes.length > 0 ? notes.join('\n') : undefined;
+}
+
+/**
+ * Appends any unavailable-fallback attachment notes to `message.fileContext` in place
+ * without triggering duplicate notes when `attachments` and `modelBoundRequestAttachments`
+ * overlap.
+ */
+export function appendUnavailableFallbackContext({
+  message,
+  attachments,
+  routing,
+  consumers,
+}: {
+  message: { fileContext?: string };
+  attachments: readonly UnavailableFallbackFile[];
+  routing?: Partial<TurnDeliveryRouting>;
+  consumers?: TurnFileConsumers;
+}): void {
+  const noteText = extractUnavailableFallbackContext({ attachments, routing, consumers });
+  if (!noteText) {
+    return;
+  }
+  const existing = message.fileContext;
+  if (!existing) {
+    message.fileContext = noteText;
+    return;
+  }
+  const missingLines = noteText.split('\n').filter((line) => !existing.includes(line));
+  if (missingLines.length > 0) {
+    message.fileContext = `${existing}\n\n${missingLines.join('\n')}`;
+  }
 }

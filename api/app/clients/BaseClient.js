@@ -49,6 +49,7 @@ const {
   orderHistory,
   selectReusedUserMessage,
   stampMessageTrigger,
+  appendUnavailableFallbackContext,
 } = require('@librechat/api');
 const {
   Constants,
@@ -1761,6 +1762,13 @@ class BaseClient {
     if (fileContext) {
       message.fileContext = fileContext;
     }
+
+    appendUnavailableFallbackContext({
+      message,
+      attachments,
+      routing: this.options?.agent?.deliveryRouting,
+      consumers: fileConsumers ?? this.options?.agent?.fileConsumers,
+    });
   }
 
   getTextContextAttachments(attachments, fileConsumers) {
