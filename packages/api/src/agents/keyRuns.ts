@@ -255,6 +255,8 @@ export function createKeyRunRecorder(deps: KeyRunRecorderDeps): KeyRunRecorder {
           ...(conversationId ? { conversationId } : {}),
           ...(jobCreatedAt != null && { generationCreatedAt: jobCreatedAt }),
           turn: (request && turns.get(request)) ?? 0,
+          // What this turn's tool load went without; a turn that knows clears an earlier list.
+          ...(request != null && { mcp: getMCPLoad(request) ?? [] }),
         }),
       run != null &&
         end(

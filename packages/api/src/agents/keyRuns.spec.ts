@@ -436,6 +436,27 @@ describe('API key event run records', () => {
     expect(run).toMatchObject(expected);
   });
 
+  it("reports the MCP servers a turn went without to the event's run, and none when all loaded", async () => {
+    const deliveries = { record: jest.fn(async () => undefined), resume: jest.fn() };
+    const reporting = createKeyRunRecorder({ ...methods, deliveries });
+    const reported: ReturnType<typeof createRunSettler> = (req, outcome) =>
+      createRunSettler([reporting.subject])(req, outcome);
+    const skipped = { server: 'docs', status: 'mcp_unavailable' as const, skipped: true as const };
+
+    const lax = delivery({ type: 'remote_api_key', id: 'key-evt' }, 'trigger_lax');
+    keepMCPLoad(lax, [skipped]);
+    await within(lax, () => reported(lax, { status: 'success' }));
+    const full = delivery({ type: 'remote_api_key', id: 'key-evt' }, 'trigger_full');
+    await within(full, () => reported(full, { status: 'success' }));
+
+    expect(deliveries.record).toHaveBeenCalledWith(
+      expect.objectContaining({ deliveryKey: 'trigger_lax', status: 'succeeded', mcp: [skipped] }),
+    );
+    expect(deliveries.record).toHaveBeenCalledWith(
+      expect.objectContaining({ deliveryKey: 'trigger_full', status: 'succeeded', mcp: [] }),
+    );
+  });
+
   it('keeps a record for each delivery of one event, to two agents', async () => {
     const first = delivery({ type: 'remote_api_key', id: 'key-evt' }, 'trigger_a', 'agent-a');
     const second = delivery({ type: 'remote_api_key', id: 'key-evt' }, 'trigger_b', 'agent-b');
