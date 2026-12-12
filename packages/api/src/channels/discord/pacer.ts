@@ -103,7 +103,9 @@ function released(row: DiscordPaceState, permit: string): DiscordPaceState {
     ...row,
     readers: readers?.length ? readers : undefined,
     permit: readers?.[0]?.permit,
-    leasedUntil: readers?.length ? Math.max(...readers.map((reader) => reader.until)) : 0,
+    leasedUntil: readers?.length
+      ? Math.max(...readers.map((reader) => reader.until))
+      : (row.writer?.until ?? 0),
   };
 }
 
@@ -285,6 +287,7 @@ export function createDiscordPacer(deps: {
             leasedUntil = busy && readers.length ? Math.min(...readers.map((r) => r.until)) : 0;
           const writer = guard?.writer && guard.writer.until > now ? guard.writer : undefined;
           if (writer && writer.permit !== permit) leasedUntil = Math.max(leasedUntil, writer.until);
+          else if (writer?.permit === permit && !guard?.permit) leasedUntil = 0;
           if (!parallel && guard && readers.length && !writer) {
             // Reserve the next exclusive turn. Existing readers finish and later readers wait.
             const until = now + Math.max(1, deadline - performance.now());
@@ -357,7 +360,9 @@ export function createDiscordPacer(deps: {
       } finally {
         if (waiting)
           await change(deps.mongo, lease, await deps.mongo.now(), (row) =>
-            row.writer?.permit === permit ? { ...row, writer: undefined } : null,
+            row.writer?.permit === permit
+              ? { ...row, writer: undefined, leasedUntil: row.permit ? row.leasedUntil : 0 }
+              : null,
           );
       }
 
@@ -447,7 +452,7 @@ export function createDiscordPacer(deps: {
               };
             },
             retention,
-            inspect ? undefined : claimed,
+            inspect && read ? undefined : claimed,
           );
           if (accepted) claimed = accepted;
         }
