@@ -23,6 +23,7 @@ const schedules = require('./schedules');
 const events = require('./events');
 const ingress = require('./ingress');
 const skills = require('./skills');
+const artifactLibrary = require('./artifactLibrary');
 const balance = require('./balance');
 const actions = require('./actions');
 const apiKeys = require('./apiKeys');
@@ -89,6 +90,7 @@ module.exports = {
   events,
   ingress,
   skills,
+  artifactLibrary,
   actions,
   presets,
   balance,

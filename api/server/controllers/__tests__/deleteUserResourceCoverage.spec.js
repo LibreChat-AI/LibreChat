@@ -24,6 +24,7 @@ const HANDLED_RESOURCE_TYPES = {
   // them: the principal cleanup removes that user's grants, and a connection left without an
   // owner stays usable by its other shares and managed by holders of manage:events.
   [ResourceType.EVENT_CONNECTION]: 'deleteAclEntries',
+  [ResourceType.PUBLISHED_ARTIFACT]: 'deleteUserPublishedArtifacts',
 };
 
 /**

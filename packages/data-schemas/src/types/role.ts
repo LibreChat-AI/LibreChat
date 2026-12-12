@@ -117,6 +117,10 @@ export interface IRole extends Document {
       [Permissions.USE]?: boolean;
       [Permissions.CREATE]?: boolean;
     };
+    [PermissionTypes.ARTIFACT_LIBRARY]?: {
+      [Permissions.USE]?: boolean;
+      [Permissions.CREATE]?: boolean;
+    };
   };
   /** One-time role migrations already applied, so a start never repeats one. */
   migrations?: string[];

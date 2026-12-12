@@ -3,6 +3,10 @@ import {
   createChannelFeedbackEventModel,
   createChannelFeedbackModel,
 } from './channelFeedback';
+import {
+  createPublishedArtifactModel,
+  createPublishedArtifactVersionModel,
+} from './publishedArtifact';
 import { createAgentQueuedTurnModel, createAgentQueuedTurnSequenceModel } from './queuedTurn';
 import { createChannelRunModel, createChannelLaneModel } from './channelRun';
 import { createAgentTriggerLaneSequenceModel } from './triggerLaneSequence';
@@ -136,6 +140,8 @@ export function createModels(mongoose: typeof import('mongoose')): {
   AgentEventSubscription: ReturnType<typeof createAgentEventSubscriptionModel>;
   AgentEventWatch: ReturnType<typeof createAgentEventWatchModel>;
   AgentEventLog: ReturnType<typeof createAgentEventLogModel>;
+  PublishedArtifact: ReturnType<typeof createPublishedArtifactModel>;
+  PublishedArtifactVersion: ReturnType<typeof createPublishedArtifactVersionModel>;
   Schedule: ReturnType<typeof createScheduleModel>;
   ScheduleRun: ReturnType<typeof createScheduleRunModel>;
   RefreshTokenBridge: ReturnType<typeof createRefreshTokenBridgeModel>;
@@ -207,6 +213,8 @@ export function createModels(mongoose: typeof import('mongoose')): {
     AgentEventSubscription: createAgentEventSubscriptionModel(mongoose),
     AgentEventWatch: createAgentEventWatchModel(mongoose),
     AgentEventLog: createAgentEventLogModel(mongoose),
+    PublishedArtifact: createPublishedArtifactModel(mongoose),
+    PublishedArtifactVersion: createPublishedArtifactVersionModel(mongoose),
     Schedule: createScheduleModel(mongoose),
     ScheduleRun: createScheduleRunModel(mongoose),
     RefreshTokenBridge: createRefreshTokenBridgeModel(mongoose),

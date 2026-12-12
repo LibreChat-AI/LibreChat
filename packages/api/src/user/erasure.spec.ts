@@ -785,6 +785,36 @@ describe('eraseUserData', () => {
     expect(deleteUserPrompts).toHaveBeenCalledWith(userId.toString());
   });
 
+  it("unpublishes the user's artifact library items and keeps other authors' items", async () => {
+    const userId = new mongoose.Types.ObjectId();
+    const otherId = new mongoose.Types.ObjectId();
+    await seedUser(userId);
+    const publish = (author: mongoose.Types.ObjectId) =>
+      methods.createPublishedArtifact({
+        title: 'Signups',
+        type: 'text/html',
+        author: author.toString(),
+        authorName: 'Ada',
+        content: '<p>chart</p>',
+        contentHash: 'hash',
+        size: 12,
+        artifactTitle: 'signups.html',
+        conversationId: 'convo-1',
+        messageId: 'msg-1',
+      });
+    const own = await publish(userId);
+    const kept = await publish(otherId);
+    const ownVersions = { artifact: new mongoose.Types.ObjectId(own.id) };
+    expect(await count('PublishedArtifactVersion', ownVersions)).toBe(1);
+    const { deps } = createDeps();
+
+    await eraseUserData({ userId: userId.toString() }, deps);
+
+    expect(await methods.getPublishedArtifact(own.id)).toBeNull();
+    expect(await count('PublishedArtifactVersion', ownVersions)).toBe(0);
+    expect(await methods.getPublishedArtifact(kept.id)).not.toBeNull();
+  });
+
   it('names the member tenant when removing the user from groups, for cache eviction', async () => {
     const userId = new mongoose.Types.ObjectId();
     await seedUser(userId);

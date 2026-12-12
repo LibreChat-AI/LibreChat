@@ -18,6 +18,7 @@ import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import WorkspaceToggle from '~/components/Workspace/Toggle';
 import { DEFAULT_APP_TITLE } from '~/utils/documentTitle';
 import useNewChat from '~/hooks/Conversations/useNewChat';
+import LibraryEntry from '~/components/Library/Entry';
 import { useGetStartupConfig } from '~/data-provider';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
 import Credits from '~/components/Balance/Credits';
@@ -302,6 +303,7 @@ function ExpandedPanel({
         <>
           <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-x-hidden overflow-y-auto">
             <AgentMarketplaceButton layout={showLabels ? 'labels' : 'icon'} />
+            <LibraryEntry layout={showLabels ? 'labels' : 'icon'} />
             {visibleLinks.map((link) => (
               <NavIconButton
                 key={link.id}

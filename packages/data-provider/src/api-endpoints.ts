@@ -775,6 +775,24 @@ export const updateRemoteAgentsPermissions = (roleName: string) =>
 export const updateMarketplacePermissions = (roleName: string) =>
   `${getRole(roleName)}/marketplace`;
 export const updateSkillPermissions = (roleName: string) => `${getRole(roleName)}/skills`;
+export const updateArtifactLibraryPermissions = (roleName: string) =>
+  `${getRole(roleName)}/artifact-library`;
+
+/* Artifact library */
+export const artifactLibrary = () => `${BASE_URL}/api/artifact-library`;
+
+export const publishedArtifacts = (params: Record<string, string | number | undefined> = {}) => {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== '') {
+      query.set(key, String(value));
+    }
+  }
+  const qs = query.toString();
+  return qs ? `${artifactLibrary()}?${qs}` : artifactLibrary();
+};
+
+export const publishedArtifact = (id: string) => `${artifactLibrary()}/${encodeURIComponent(id)}`;
 
 /* Conversation Tags */
 export const conversationTags = (tag?: string) =>

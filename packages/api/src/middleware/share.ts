@@ -65,6 +65,8 @@ const resourceToPermissionType: Record<ResourceType, PermissionTypes | undefined
   [ResourceType.SHARED_LINK]: PermissionTypes.SHARED_LINKS,
   /** Connections are shared by whoever manages events (MANAGE_EVENTS); roles carry no share bit. */
   [ResourceType.EVENT_CONNECTION]: PermissionTypes.AGENT_EVENTS,
+  /** Library items are not shared yet: only their author opens them. */
+  [ResourceType.PUBLISHED_ARTIFACT]: undefined,
 };
 
 /**

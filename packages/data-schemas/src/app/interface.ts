@@ -149,6 +149,7 @@ export async function loadDefaultInterface({
     marketplace: interfaceConfig?.marketplace,
     remoteAgents: interfaceConfig?.remoteAgents,
     agentEvents: interfaceConfig?.agentEvents,
+    artifactLibrary: interfaceConfig?.artifactLibrary,
     skills: interfaceConfig?.skills,
     sharedLinks: interfaceConfig?.sharedLinks,
     schedules: interfaceConfig?.schedules,

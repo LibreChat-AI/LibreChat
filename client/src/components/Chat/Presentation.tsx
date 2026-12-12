@@ -1,7 +1,7 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
-import { EModelEndpoint } from 'librechat-data-provider';
 import { useRecoilValue, useSetRecoilState, useResetRecoilState } from 'recoil';
+import { EModelEndpoint, Permissions, PermissionTypes } from 'librechat-data-provider';
 import {
   sideChatAtom,
   sideChatDraftTakenAtom,
@@ -30,6 +30,7 @@ import { EditorProvider, ArtifactsProvider } from '~/Providers';
 import { SessionRailLayout } from '~/components/Chat/Session';
 import { SidePanelGroup } from '~/components/SidePanel';
 import AppChatSurface from '~/components/Chat/Surface';
+import useHasAccess from '~/hooks/Roles/useHasAccess';
 import { useGetStartupConfig } from '~/data-provider';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
 import { migrateStoredFileDeletions } from '~/utils';
@@ -153,7 +154,16 @@ export default function Presentation({
    * undock a pane the deployment forbids and take the Dock control away from
    * them when the answer arrived. */
   const canUndock = hasStartupConfig && startupConfig?.interface?.artifactUndocking !== false;
-  const artifactsProviderValue = useMemo(() => ({ canUndock }), [canUndock]);
+  const isTemporary = useRecoilValue(store.isTemporary);
+  const canPublishToLibrary = useHasAccess({
+    permissionType: PermissionTypes.ARTIFACT_LIBRARY,
+    permission: Permissions.CREATE,
+  });
+  const canPublish = canPublishToLibrary && !isTemporary;
+  const artifactsProviderValue = useMemo(
+    () => ({ canUndock, canPublish }),
+    [canUndock, canPublish],
+  );
 
   /** A side chat needs this chat to sit beside, and the deployment's leave to open one. */
   const canSideChat = hasStartupConfig === true && startupConfig?.interface?.sideChat !== false;

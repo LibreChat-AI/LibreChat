@@ -8,6 +8,7 @@ import {
   mcpServersPermissionsSchema,
   marketplacePermissionsSchema,
   remoteAgentsPermissionsSchema,
+  artifactLibraryPermissionsSchema,
 } from 'librechat-data-provider';
 import type {
   QueryObserverResult,
@@ -298,6 +299,34 @@ export const useUpdateRemoteAgentsPermissionsMutation = (
         if (onError) {
           onError(...args);
         }
+      },
+      onMutate,
+    },
+  );
+};
+
+export const useUpdateArtifactLibraryPermissionsMutation = (
+  options?: t.UpdateArtifactLibraryPermOptions,
+): UseMutationResult<
+  t.UpdatePermResponse,
+  t.TError | undefined,
+  t.UpdateArtifactLibraryPermVars,
+  unknown
+> => {
+  const queryClient = useQueryClient();
+  const { onMutate, onSuccess, onError } = options ?? {};
+  return useMutation(
+    (variables) => {
+      artifactLibraryPermissionsSchema.partial().parse(variables.updates);
+      return dataService.updateArtifactLibraryPermissions(variables);
+    },
+    {
+      onSuccess: (data, variables, context) => {
+        syncRole(queryClient, variables.roleName, data);
+        onSuccess?.(data, variables, context);
+      },
+      onError: (...args) => {
+        onError?.(...args);
       },
       onMutate,
     },

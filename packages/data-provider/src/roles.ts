@@ -21,6 +21,7 @@ import {
   agentEventsPermissionsSchema,
   temporaryChatPermissionsSchema,
   fileCitationsPermissionsSchema,
+  artifactLibraryPermissionsSchema,
 } from './permissions';
 
 /**
@@ -129,6 +130,7 @@ const defaultRolesSchema = z.object({
         [Permissions.CREATE]: z.boolean().default(true),
       }),
       [PermissionTypes.AGENT_EVENTS]: agentEventsPermissionsSchema,
+      [PermissionTypes.ARTIFACT_LIBRARY]: artifactLibraryPermissionsSchema,
     }),
   }),
   [SystemRoles.USER]: roleSchema.extend({
@@ -240,6 +242,10 @@ export const roleDefaults = defaultRolesSchema.parse({
         [Permissions.USE]: false,
         [Permissions.CREATE]: false,
       },
+      [PermissionTypes.ARTIFACT_LIBRARY]: {
+        [Permissions.USE]: false,
+        [Permissions.CREATE]: false,
+      },
     },
   },
   [SystemRoles.USER]: {
@@ -311,6 +317,10 @@ export const roleDefaults = defaultRolesSchema.parse({
         [Permissions.CREATE]: true,
       },
       [PermissionTypes.AGENT_EVENTS]: {
+        [Permissions.USE]: false,
+        [Permissions.CREATE]: false,
+      },
+      [PermissionTypes.ARTIFACT_LIBRARY]: {
         [Permissions.USE]: false,
         [Permissions.CREATE]: false,
       },
