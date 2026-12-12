@@ -43,12 +43,7 @@ jest.mock('~/config', () => ({
 }));
 
 const { getActions } = require('~/models');
-const {
-  createActionTool,
-  domainParser,
-  legacyDomainEncode,
-  validateAndUpdateTool,
-} = require('./ActionService');
+const { createActionTool, domainParser, legacyDomainEncode } = require('./ActionService');
 
 let mockDomainCache = {};
 jest.mock('~/cache/getLogStores', () => {
@@ -772,76 +767,6 @@ describe('createActionTool OAuth abort identity', () => {
   });
 });
 
-describe('validateAndUpdateTool', () => {
-  const mockReq = { user: { id: 'user123' } };
-
-  it('returns tool unchanged when name passes tool-name regex', async () => {
-    const tool = { function: { name: 'getPeople_action_swapi---tech' } };
-    const result = await validateAndUpdateTool({
-      req: mockReq,
-      tool,
-      assistant_id: 'asst_1',
-    });
-    expect(result).toEqual(tool);
-    expect(getActions).not.toHaveBeenCalled();
-  });
-
-  it('matches action when metadata.domain has https:// prefix and tool domain is bare hostname', async () => {
-    getActions.mockResolvedValue([{ metadata: { domain: 'https://api.example.com' } }]);
-
-    const tool = { function: { name: `getPeople${DELIM}api.example.com` } };
-    const result = await validateAndUpdateTool({
-      req: mockReq,
-      tool,
-      assistant_id: 'asst_1',
-    });
-
-    expect(result).not.toBeNull();
-    expect(result.function.name).toMatch(/^getPeople_action_/);
-    expect(result.function.name).not.toContain('.');
-  });
-
-  it('matches action when metadata.domain has no protocol', async () => {
-    getActions.mockResolvedValue([{ metadata: { domain: 'api.example.com' } }]);
-
-    const tool = { function: { name: `getPeople${DELIM}api.example.com` } };
-    const result = await validateAndUpdateTool({
-      req: mockReq,
-      tool,
-      assistant_id: 'asst_1',
-    });
-
-    expect(result).not.toBeNull();
-    expect(result.function.name).toMatch(/^getPeople_action_/);
-  });
-
-  it('returns null when no action matches the domain', async () => {
-    getActions.mockResolvedValue([{ metadata: { domain: 'https://other.domain.com' } }]);
-
-    const tool = { function: { name: `getPeople${DELIM}api.example.com` } };
-    const result = await validateAndUpdateTool({
-      req: mockReq,
-      tool,
-      assistant_id: 'asst_1',
-    });
-
-    expect(result).toBeNull();
-  });
-
-  it('returns null when action has no metadata', async () => {
-    getActions.mockResolvedValue([{ metadata: null }]);
-
-    const tool = { function: { name: `getPeople${DELIM}api.example.com` } };
-    const result = await validateAndUpdateTool({
-      req: mockReq,
-      tool,
-      assistant_id: 'asst_1',
-    });
-
-    expect(result).toBeNull();
-  });
-});
-
 describe('backward-compatible tool name matching', () => {
   function normalizeToolName(name) {
     return name.replace(domainSepRegex, '_');
@@ -971,68 +896,6 @@ describe('backward-compatible tool name matching', () => {
         normalizedToDomain.set(legacyEncoding, newEncoding);
       }
       expect(normalizedToDomain.size).toBe(1);
-    });
-  });
-
-  describe('processRequiredActions matching (assistants path)', () => {
-    it('legacy tool from OpenAI matches via normalizedToDomain with both encodings', async () => {
-      const metadataDomain = 'https://swapi.tech';
-      const domain = await domainParser(metadataDomain, true);
-      const legacyDomain = legacyDomainEncode(metadataDomain);
-
-      const normalizedToDomain = new Map();
-      normalizedToDomain.set(domain, domain);
-      if (legacyDomain !== domain) {
-        normalizedToDomain.set(legacyDomain, domain);
-      }
-
-      const legacyToolName = buildToolName('getPeople', legacyDomain);
-
-      let currentDomain = '';
-      let matchedKey = '';
-      for (const [key, canonical] of normalizedToDomain.entries()) {
-        if (legacyToolName.includes(key)) {
-          currentDomain = canonical;
-          matchedKey = key;
-          break;
-        }
-      }
-
-      expect(currentDomain).toBe(domain);
-      expect(matchedKey).toBe(legacyDomain);
-
-      const functionName = legacyToolName.replace(`${DELIM}${matchedKey}`, '');
-      expect(functionName).toBe('getPeople');
-    });
-
-    it('new tool name matches via the canonical domain key', async () => {
-      const metadataDomain = 'https://swapi.tech';
-      const domain = await domainParser(metadataDomain, true);
-      const legacyDomain = legacyDomainEncode(metadataDomain);
-
-      const normalizedToDomain = new Map();
-      normalizedToDomain.set(domain, domain);
-      if (legacyDomain !== domain) {
-        normalizedToDomain.set(legacyDomain, domain);
-      }
-
-      const newToolName = buildToolName('getPeople', domain);
-
-      let currentDomain = '';
-      let matchedKey = '';
-      for (const [key, canonical] of normalizedToDomain.entries()) {
-        if (newToolName.includes(key)) {
-          currentDomain = canonical;
-          matchedKey = key;
-          break;
-        }
-      }
-
-      expect(currentDomain).toBe(domain);
-      expect(matchedKey).toBe(domain);
-
-      const functionName = newToolName.replace(`${DELIM}${matchedKey}`, '');
-      expect(functionName).toBe('getPeople');
     });
   });
 

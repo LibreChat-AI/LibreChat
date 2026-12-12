@@ -1,7 +1,10 @@
 import type { FixedScheduleWrites } from './fixedSchedule';
-
+import type { AgentKeyRunMethods } from './agentKeyRun';
+import type { RunBudgetMethods } from './runBudget';
 import { createPermissionPrincipalMethods, type PermissionPrincipalStorage } from './provisioning';
+import { createAgentKeyRunMethods } from './agentKeyRun';
 import { createPlaygroundMethods } from './playground';
+import { createRunBudgetMethods } from './runBudget';
 import { settleWrites } from '~/utils/writes';
 export type {
   PermissionPrincipalStorage,
@@ -114,6 +117,7 @@ export type {
   ChannelSummaryScope,
   ChannelSummaryRow,
 } from './channelSummary';
+export type { AgentKeyRunIdentity, AgentKeyRunEnd, AgentKeyRunMethods } from './agentKeyRun';
 export type {
   ChannelRunStorage,
   ChannelRunEnrollment,
@@ -147,7 +151,7 @@ import {
 import { createShareMethods, type ShareMethods } from './share';
 /* Tier 1 — Simple CRUD */
 import { createActionMethods, type ActionMethods } from './action';
-import { createAssistantMethods, type AssistantMethods } from './assistant';
+import { createLegacyMethods, type LegacyMethods } from './legacy';
 import { createBannerMethods, type BannerMethods } from './banner';
 import { createToolCallMethods, type ToolCallMethods } from './toolCall';
 import { createCategoriesMethods, type CategoriesMethods } from './categories';
@@ -354,6 +358,8 @@ export type AllMethods = {
   TokenListMethods &
   RefreshTokenBridgeMethods &
   OpenIDRefreshFlightMethods &
+  RunBudgetMethods &
+  AgentKeyRunMethods &
   ResourceLockMethods &
   PasskeyMethods &
   RoleMethods &
@@ -375,7 +381,7 @@ export type AllMethods = {
   AccessRoleMethods &
   PluginAuthMethods &
   ActionMethods &
-  AssistantMethods &
+  LegacyMethods &
   BannerMethods &
   ToolCallMethods &
   CategoriesMethods &
@@ -623,6 +629,8 @@ export function createMethods(
     ...createRefreshTokenBridgeMethods(mongoose),
     ...createOpenIDRefreshFlightMethods(mongoose),
     ...createResourceLockMethods(mongoose),
+    ...createRunBudgetMethods(mongoose),
+    ...createAgentKeyRunMethods(mongoose),
     ...createSubagentContentMethods(mongoose),
     ...createPasskeyMethods(mongoose),
     withRoleRecovery,
@@ -649,7 +657,7 @@ export function createMethods(
     ...createPluginAuthMethods(mongoose),
     /* Tier 1 */
     ...actionMethods,
-    ...createAssistantMethods(mongoose),
+    ...createLegacyMethods(mongoose),
     ...createBannerMethods(mongoose),
     ...createToolCallMethods(mongoose),
     ...createCategoriesMethods(mongoose),
@@ -734,7 +742,7 @@ export type {
   AccessRoleMethods,
   PluginAuthMethods,
   ActionMethods,
-  AssistantMethods,
+  LegacyMethods,
   BannerMethods,
   ToolCallMethods,
   CategoriesMethods,

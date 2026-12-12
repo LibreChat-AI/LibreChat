@@ -16,6 +16,7 @@ import {
 import { normalizeBoolean, resolveLangfuseHeaders, resolveTenantCredentials } from './utils';
 import { buildLangfuseTraceMetadata, resolveLangfuseTraceUserId } from './identity';
 import { resolveLangfuseTenantDestination } from './tenantDestinations';
+import { protectsChatTelemetry } from '~/protection/telemetry';
 import { scopeHeadersToDestination } from './destinations';
 import { normalizeString } from '~/utils/text';
 import { traceIdForMessage } from './trace';
@@ -301,6 +302,9 @@ export function buildLangfuseConfig({
   /** Request values `langfuse.trace.conversationMetadataFields` may export. */
   traceContext?: LangfuseTraceContext;
 } = {}): LangfuseRunConfig {
+  if (protectsChatTelemetry(appConfig) && !isLangfuseTraceAllowed(appConfig, isTemporary)) {
+    return { deterministicTraceId: true, enabled: false };
+  }
   const normalizedTenantId = normalizeString(tenantId);
   const config = appConfig?.langfuse;
   const privacy = resolveActivePrivacy(config?.privacy);

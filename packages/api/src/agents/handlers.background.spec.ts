@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { logger } from '@librechat/data-schemas';
 import { tool as structuredTool } from '@librechat/agents/langchain/tools';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
+import type { SubagentExecutionContext } from '@librechat/agents';
 import type { FiltersConfig } from 'librechat-data-provider';
 import type { BackgroundToolWakeupAdmission } from './backgroundCompletion';
 import type { ToolExecuteOptions } from './handlers';
@@ -17,6 +18,7 @@ import {
 } from './background';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from './invocation';
 import { ContentFilterError } from '../middleware/contentFilter';
+import { SteerToolInterrupt } from './steering/tools';
 import { createToolExecuteHandler } from './handlers';
 
 interface BatchInput {
@@ -32,11 +34,31 @@ interface BatchInput {
   agentId: string;
   configurable: Record<string, unknown>;
   metadata: Record<string, unknown>;
+  executionContext?: SubagentExecutionContext;
   resolve: (results: Array<{ content: string }>) => void;
   reject: (error: Error) => void;
 }
 
 const flushMicrotasks = () => new Promise((resolve) => setImmediate(resolve));
+
+/** What the SDK attaches to a tool batch from a background subagent task's child graph. */
+const SUBAGENT_TASK_RUN_ID = 'msg-dispatch:subagent-task:task-1';
+const subagentExecution: SubagentExecutionContext = {
+  rootRunId: 'msg-dispatch',
+  hookSessionId: SUBAGENT_TASK_RUN_ID,
+  depth: 1,
+  ancestry: [
+    {
+      subagentRunId: 'child-run-1',
+      subagentType: 'self',
+      subagentKind: 'agent',
+      subagentAgentId: 'agent_1',
+      parentRunId: 'msg-dispatch',
+      parentAgentId: 'agent_1',
+      parentToolCallId: 'call_subagent',
+    },
+  ],
+};
 
 const MODEL_BOUND_FILE_CONTENT_BLOCK = JSON.stringify({
   error: 'content_filter_block',
@@ -1927,6 +1949,36 @@ describe('createToolExecuteHandler — background tool calls', () => {
     expect(results[0].content).toContain('RESULT for now');
   });
 
+  it('runs a subagent background request in the foreground without registering a task', async () => {
+    const state = { calls: 0 } as { calls: number; lastInput?: Record<string, unknown> };
+    const handler = createToolExecuteHandler({
+      loadTools: async () => ({ loadedTools: [makeSearchTool(state)] }),
+    });
+    const configurable = buildConfig();
+    const metadata = { thread_id: 'exec_convo_child', run_id: SUBAGENT_TASK_RUN_ID };
+
+    const results = await runBatch(handler, {
+      toolCalls: [
+        { id: 'call_child', name: 'search_mcp_docs', args: { q: 'y', run_in_background: true } },
+      ],
+      agentId: 'agent_1',
+      configurable,
+      metadata,
+      executionContext: subagentExecution,
+    });
+
+    expect(state.calls).toBe(1);
+    expect(state.lastInput).toEqual({ q: 'y' });
+    expect(results[0].content).toContain('RESULT for y');
+    const [list] = await runBatch(handler, {
+      toolCalls: [{ id: 'call_list', name: CHECK_BACKGROUND_TASK_NAME, args: {} }],
+      agentId: 'agent_1',
+      configurable,
+      metadata: { thread_id: 'exec_convo_child', run_id: 'msg-dispatch' },
+    });
+    expect(list.content).not.toContain('call_child');
+  });
+
   it('enforces the per-tool opt-in: a tool not in backgroundToolNames runs foreground even with the flag', async () => {
     const state = { calls: 0 } as { calls: number; lastInput?: Record<string, unknown> };
     const searchTool = makeSearchTool(state);
@@ -2532,6 +2584,31 @@ describe('createToolExecuteHandler — backgrounded code execution', () => {
         attachments: [{ file_id: 'f1', toolCallId: 'call_code' }],
       }),
     );
+  });
+
+  it('runs a subagent background code call in the foreground instead of an unanchorable harvest', async () => {
+    const state: CodeToolState = { calls: 0 };
+    const persistBackgroundCodeResult = jest.fn(async () => ({ attachments: [] }));
+    const handler = createToolExecuteHandler({
+      loadTools: async () => ({ loadedTools: [makeCodeTool(state)] }),
+      persistBackgroundCodeResult,
+    });
+    const configurable = buildConfig(['execute_code']);
+
+    const [result] = await runBatch(handler, {
+      toolCalls: [codeCall({ id: 'call_child_code' })],
+      agentId: 'a',
+      configurable,
+      metadata: { thread_id: 'exec_convo_child_code', run_id: SUBAGENT_TASK_RUN_ID },
+      executionContext: subagentExecution,
+    });
+    await flushMicrotasks();
+
+    expect(state.calls).toBe(1);
+    expect(state.lastInput).toEqual({ lang: 'py', code: 'print(1)' });
+    expect(result.content).toContain('hello');
+    expect(result.content).not.toContain('background_task_id');
+    expect(persistBackgroundCodeResult).not.toHaveBeenCalled();
   });
 
   it('blocks a pre-policy code artifact before poll claim, emission, or re-persistence', async () => {
@@ -3532,5 +3609,113 @@ describe('createToolExecuteHandler — backgrounded code execution', () => {
     expect(results[0].artifact).toEqual(CODE_ARTIFACT);
     /** The injected flag never reaches the real tool. */
     expect(state.lastInput).toEqual({ lang: 'py', code: 'print(1)' });
+  });
+});
+
+describe('createToolExecuteHandler — check_background_task wait_s', () => {
+  const waitBatch = async (params: {
+    conversationId: string;
+    taskId: string;
+    signal?: AbortSignal;
+    onResultAdmissionStart?: (toolCallId: string) => void;
+  }): Promise<{ content: string; status?: string; errorMessage?: string }> => {
+    const handler = createToolExecuteHandler({ loadTools: async () => ({ loadedTools: [] }) });
+    let out: Array<{ content: string; status?: string; errorMessage?: string }> = [];
+    await handler.handle('on_tool_execute', {
+      toolCalls: [
+        {
+          id: 'wait-call',
+          name: CHECK_BACKGROUND_TASK_NAME,
+          args: { background_task_id: params.taskId, wait_s: 10 },
+        },
+      ],
+      agentId: 'agent_wait',
+      configurable: buildConfig(),
+      metadata: { thread_id: params.conversationId, run_id: 'wait-run' },
+      signal: params.signal,
+      onResultAdmissionStart: params.onResultAdmissionStart,
+      resolve: (results: Array<{ content: string }>) => {
+        out = results;
+      },
+      reject: (error: Error) => {
+        throw error;
+      },
+    } as unknown as Parameters<typeof handler.handle>[1]);
+    return out[0];
+  };
+
+  const startTask = (conversationId: string): string => {
+    const created = backgroundTaskRegistry.create({
+      userId: 'exec_user',
+      conversationId,
+      toolCallId: `dispatch-${conversationId}`,
+      toolName: 'search_mcp_docs',
+    });
+    if ('atCapacity' in created) {
+      throw new Error('unexpected capacity');
+    }
+    return created.task.id;
+  };
+
+  it('admits the call only after the wait and returns the settled result', async () => {
+    const taskId = startTask('wait_settles');
+    const admitted: number[] = [];
+    let settledAt = 0;
+    setTimeout(() => {
+      settledAt = Date.now();
+      backgroundTaskRegistry.complete('exec_user', 'wait_settles', taskId, { content: 'found it' });
+    }, 30);
+
+    const result = await waitBatch({
+      conversationId: 'wait_settles',
+      taskId,
+      onResultAdmissionStart: () => admitted.push(Date.now()),
+    });
+
+    expect(JSON.parse(result.content)).toMatchObject({
+      status: 'completed',
+      result: 'found it',
+      timed_out: false,
+    });
+    expect(admitted).toHaveLength(1);
+    expect(admitted[0]).toBeGreaterThanOrEqual(settledAt);
+  });
+
+  it('returns the interrupted result when a steer arrives during the wait', async () => {
+    const taskId = startTask('wait_steered');
+    const controller = new AbortController();
+    const admit = jest.fn();
+    setTimeout(() => controller.abort(new SteerToolInterrupt()), 30);
+
+    const result = await waitBatch({
+      conversationId: 'wait_steered',
+      taskId,
+      signal: controller.signal,
+      onResultAdmissionStart: admit,
+    });
+
+    expect(result.status).toBe('error');
+    expect(result.errorMessage).toContain('Interrupted by a user message');
+    expect(admit).not.toHaveBeenCalled();
+    backgroundTaskRegistry.fail('exec_user', 'wait_steered', taskId, 'cleanup');
+  });
+
+  it('returns an aborted error without polling when the run stops during the wait', async () => {
+    const taskId = startTask('wait_stopped');
+    const controller = new AbortController();
+    const admit = jest.fn();
+    setTimeout(() => controller.abort(), 30);
+
+    const result = await waitBatch({
+      conversationId: 'wait_stopped',
+      taskId,
+      signal: controller.signal,
+      onResultAdmissionStart: admit,
+    });
+
+    expect(result.status).toBe('error');
+    expect(result.errorMessage).toContain('aborted');
+    expect(admit).not.toHaveBeenCalled();
+    backgroundTaskRegistry.fail('exec_user', 'wait_stopped', taskId, 'cleanup');
   });
 });

@@ -5,6 +5,8 @@ import { startRedis, sleep, waitUntil } from './outage.helper';
 import { isRedisReady } from '~/app/readiness';
 
 jest.mock('@librechat/data-schemas', () => ({
+  getProtectedTelemetryScope:
+    jest.requireActual('@librechat/data-schemas').getProtectedTelemetryScope,
   logger: { error: jest.fn(), warn: jest.fn(), info: jest.fn(), debug: jest.fn() },
 }));
 jest.mock('~/utils', () => ({

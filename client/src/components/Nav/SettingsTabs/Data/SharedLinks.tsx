@@ -23,6 +23,7 @@ import type { SortingState, Updater } from '@tanstack/react-table';
 import type { TableColumn } from '@librechat/client';
 import { formatDate, showTooltipOnOverflow, suppressUnclippedFocusTooltip } from '~/utils';
 import { useDeleteSharedLinkMutation, useSharedLinksQuery } from '~/data-provider';
+import { withBasePath } from '~/utils/redirect';
 import { NotificationSeverity } from '~/common';
 import { useLocalize } from '~/hooks';
 import store from '~/store';
@@ -235,7 +236,7 @@ export default function SharedLinks() {
       },
       {
         id: 'actions',
-        header: localize('com_assistants_actions'),
+        header: localize('com_ui_tools_kind_actions'),
         enableSorting: false,
         meta: {
           width: 20,
@@ -249,7 +250,7 @@ export default function SharedLinks() {
                 render={
                   <Button asChild variant="row-action" size="icon-sm">
                     <a
-                      href={`/c/${row.original.conversationId}`}
+                      href={withBasePath(`/c/${row.original.conversationId}`)}
                       target="_blank"
                       rel="noopener noreferrer"
                       aria-label={localize('com_ui_open_source_chat_new_tab_title', {

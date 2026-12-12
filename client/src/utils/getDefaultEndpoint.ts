@@ -1,3 +1,4 @@
+import { isRetiredEndpoint } from 'librechat-data-provider';
 import type {
   TPreset,
   TConversation,
@@ -17,6 +18,9 @@ const getEndpointFromSetup = (
 ): EModelEndpoint | null => {
   let { endpoint: targetEndpoint = '' } = convoSetup || {};
   targetEndpoint = targetEndpoint ?? '';
+  if (isRetiredEndpoint(targetEndpoint) || isRetiredEndpoint(convoSetup?.endpointType)) {
+    return null;
+  }
   if (targetEndpoint && endpointsConfig?.[targetEndpoint]) {
     return targetEndpoint as EModelEndpoint;
   } else if (targetEndpoint) {
@@ -29,17 +33,14 @@ const getEndpointFromLocalStorage = (endpointsConfig: TEndpointsConfig) => {
   try {
     const { lastConversationSetup } = getLocalStorageItems();
     const { endpoint } = lastConversationSetup ?? { endpoint: null };
+    if (isRetiredEndpoint(endpoint) || isRetiredEndpoint(lastConversationSetup?.endpointType)) {
+      return null;
+    }
     const isDefaultConfig = Object.values(endpointsConfig ?? {}).every((value) => !value);
 
-    if (isDefaultConfig && endpoint) {
-      return endpoint;
-    }
-
-    if (isDefaultConfig && endpoint) {
-      return endpoint;
-    }
-
-    return endpoint && endpointsConfig?.[endpoint] != null ? endpoint : null;
+    return endpoint && (isDefaultConfig || endpointsConfig?.[endpoint] != null)
+      ? (endpoint as EModelEndpoint)
+      : null;
   } catch (error) {
     console.error(error);
     return null;
@@ -48,7 +49,7 @@ const getEndpointFromLocalStorage = (endpointsConfig: TEndpointsConfig) => {
 
 const getDefinedEndpoint = (endpointsConfig: TEndpointsConfig) => {
   const endpoints = mapEndpoints(endpointsConfig);
-  return endpoints.find((e) => Object.hasOwn(endpointsConfig ?? {}, e));
+  return endpoints.find((e) => !isRetiredEndpoint(e) && Object.hasOwn(endpointsConfig ?? {}, e));
 };
 
 const getDefaultEndpoint = ({

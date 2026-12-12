@@ -1079,6 +1079,9 @@ describe('createAdminConfigHandlers', () => {
         overrides: {},
         tombstones: ['mcpServers.github'],
         isActive: true,
+        platformSections: {
+          mcpServers: expect.stringMatching(/^1:[a-f0-9]{64}$/),
+        },
       });
     });
 
@@ -1100,6 +1103,9 @@ describe('createAdminConfigHandlers', () => {
         overrides: {},
         tombstones: ['memory', 'mcpServers.github'],
         isActive: false,
+        platformSections: {
+          mcpServers: expect.stringMatching(/^4:[a-f0-9]{64}$/),
+        },
       });
 
       const requested = createHandlers({
@@ -1708,6 +1714,31 @@ describe('createAdminConfigHandlers', () => {
     });
   });
 
+  describe('section-scoped environment references', () => {
+    it('refuses names from another section', async () => {
+      const { handlers, deps } = createHandlers({
+        hasConfigCapability: jest.fn(async (_user, section) => section === 'mcpServers'),
+        getAppConfig: jest.fn().mockResolvedValue({
+          config: { endpoints: { custom: [{ name: 'Gateway', apiKey: '${GATEWAY_KEY}' }] } },
+        }),
+      });
+      const req = mockReq({
+        params: { principalType: 'role', principalId: 'admin' },
+        body: {
+          entries: [
+            { fieldPath: 'mcpServers.remote.headers.Authorization', value: '${GATEWAY_KEY}' },
+          ],
+        },
+      });
+      const res = mockRes();
+
+      await handlers.patchConfigField(req, res);
+
+      expect(res.statusCode).toBe(400);
+      expect(deps.writeConfigDocument).not.toHaveBeenCalled();
+    });
+  });
+
   describe('patchConfigField: section-scoped priority preservation', () => {
     it('ignores request-supplied priority when caller lacks broad manage:configs', async () => {
       const { handlers, deps } = createHandlers({
@@ -2070,7 +2101,10 @@ describe('createAdminConfigHandlers', () => {
       });
       const { handlers, deps } = createHandlers({
         hasConfigCapability: jest.fn().mockResolvedValue(false),
-        hasCapability: jest.fn().mockResolvedValue(true),
+        hasCapability: jest.fn(
+          async (_user, capability, options) =>
+            capability === 'assign:configs:role' && options?.platformOnly !== true,
+        ),
         findConfigByPrincipal,
       });
       const req = mockReq({

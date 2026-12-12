@@ -115,8 +115,6 @@ function getExplicitEndpointAggregateLimit(
   const standardEndpoints = new Set(
     [
       EModelEndpoint.agents,
-      EModelEndpoint.assistants,
-      EModelEndpoint.azureAssistants,
       EModelEndpoint.openAI,
       EModelEndpoint.azureOpenAI,
       EModelEndpoint.anthropic,
@@ -159,8 +157,6 @@ function getExplicitEndpointFileLimit(
   const standardEndpoints = new Set(
     [
       EModelEndpoint.agents,
-      EModelEndpoint.assistants,
-      EModelEndpoint.azureAssistants,
       EModelEndpoint.openAI,
       EModelEndpoint.azureOpenAI,
       EModelEndpoint.anthropic,
@@ -806,6 +802,87 @@ export function buildAgentScopedAttachmentMap({
     ] as const;
   });
   return new Map(entries);
+}
+
+type TurnScopeAgent = { id?: string; endpoint?: string | null };
+
+/**
+ * The turn's request and primary agent. Work that can outlive the turn, such as a lazy
+ * subagent resolved by a background subagent, reads this captured copy: the client's own
+ * options are cleared when the turn's request is cleaned up.
+ */
+export interface AgentTurnScope {
+  req?: ServerRequest;
+  agent?: TurnScopeAgent | null;
+  endpoint?: string | null;
+  endpointType?: string | null;
+}
+
+export function captureAgentTurnScope({
+  req,
+  agent,
+  endpoint,
+  endpointType,
+}: AgentTurnScope): AgentTurnScope {
+  return { req, agent, endpoint, endpointType };
+}
+
+/** The endpoint whose file limits govern the turn: the primary agent's, then the request's. */
+export function getTurnScopeEndpoint(scope: AgentTurnScope): string | null | undefined {
+  return scope.agent?.endpoint ?? scope.endpoint;
+}
+
+/** Agent-scoped context files for `agents`, filtered by each agent's endpoint. */
+export function buildTurnScopedAttachmentMap({
+  scope,
+  agents,
+  attachmentsByAgentId,
+  sharedRunAttachmentIds,
+}: {
+  scope: AgentTurnScope;
+  agents: ReadonlyArray<TurnScopeAgent | null | undefined>;
+  attachmentsByAgentId: AgentContextAttachmentsByAgentId<IMongoFile>;
+  sharedRunAttachmentIds?: Set<string>;
+}): Map<string, IMongoFile[]> {
+  const identified = agents.filter(
+    (agent): agent is TurnScopeAgent & { id: string } => agent?.id != null && agent.id !== '',
+  );
+  return buildAgentScopedAttachmentMap({
+    agentIds: identified.map((agent) => agent.id),
+    attachmentsByAgentId,
+    sharedRunAttachmentIds,
+    req: scope.req,
+    endpoint: getTurnScopeEndpoint(scope) ?? EModelEndpoint.agents,
+    endpointType: scope.endpointType,
+    endpointsByAgentId: new Map(
+      identified.map((agent) => [
+        agent.id,
+        {
+          endpoint: agent.endpoint,
+          endpointType: agent === scope.agent ? scope.endpointType : undefined,
+        },
+      ]),
+    ),
+  });
+}
+
+/** The turn's cumulative attachment budget: shared files plus every agent's scoped files. */
+export function assertTurnScopeLimits({
+  scope,
+  attachments,
+}: {
+  scope: AgentTurnScope;
+  attachments: Iterable<AttachmentTelemetryFile | null | undefined>;
+}): AgentAttachmentStats {
+  return assertAgentAttachmentLimits({
+    attachments,
+    req: scope.req,
+    endpoint: getTurnScopeEndpoint(scope),
+    endpointType: scope.endpointType,
+    countRepeatedExtractedText: true,
+    enforceAttachmentCount: false,
+    useGlobalContextSizeLimit: true,
+  });
 }
 
 export async function buildAgentScopedContext({

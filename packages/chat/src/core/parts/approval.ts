@@ -1,3 +1,4 @@
+import { SCHEDULE_APPROVAL_REASON, SUBSCRIPTION_APPROVAL_REASON } from 'librechat-data-provider';
 import type { Agents } from 'librechat-data-provider';
 
 const MAX_PREVIEW_CHARS = 16 * 1024;
@@ -21,6 +22,23 @@ export interface ApprovalPreview {
 const CONTROL_CHARACTERS =
   /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u206f]/g;
 /* eslint-enable no-control-regex */
+
+/** Explanations the server sends as a code, keyed to the copy that says each in the reader's
+ *  language. Any other description is the tool's own wording and is shown as sent. */
+const DESCRIPTION_KEYS = new Map<
+  string,
+  'com_ui_approval_schedule_owner' | 'com_ui_approval_subscription_owner'
+>([
+  [SCHEDULE_APPROVAL_REASON, 'com_ui_approval_schedule_owner'],
+  [SUBSCRIPTION_APPROVAL_REASON, 'com_ui_approval_subscription_owner'],
+]);
+
+/** The translation key for a coded approval description, or `undefined` for one shown as sent. */
+export function approvalDescriptionKey(
+  description: string | undefined,
+): 'com_ui_approval_schedule_owner' | 'com_ui_approval_subscription_owner' | undefined {
+  return description == null ? undefined : DESCRIPTION_KEYS.get(description);
+}
 
 function revealControlCharacters(value: string): string {
   return value.replace(CONTROL_CHARACTERS, (character) => {

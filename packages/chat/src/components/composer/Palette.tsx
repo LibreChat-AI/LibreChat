@@ -10,7 +10,7 @@ import React, {
 import { useSetAtom } from 'jotai';
 import * as Ariakit from '@ariakit/react';
 import { isSvgMimeType } from 'librechat-data-provider';
-import { X, Pin, Star, Plus, Search, ChevronDown } from 'lucide-react';
+import { X, Pin, Star, Plus, Check, Search, ChevronDown } from 'lucide-react';
 import {
   Button,
   cn,
@@ -182,11 +182,43 @@ interface PinToggleProps {
   label: string;
   pinned: boolean;
   onPinChange: (pinned: boolean) => void;
+  /** Sits beside a section heading, sized and styled like the heading's other action. */
+  header?: boolean;
 }
 
 /** Keeps a control on the composer bar while it is off. The name stays the same in both states;
- *  `aria-pressed` and the filled glyph say which one it is in. */
-function PinToggle({ label, pinned, onPinChange }: PinToggleProps) {
+ *  `aria-pressed` and the filled glyph say which one it is in. No tooltip, like the favorite star
+ *  beside it: one would take the palette's first Escape for itself. */
+function PinToggle({ label, pinned, onPinChange, header = false }: PinToggleProps) {
+  const glyph = (
+    <Pin
+      className={cn(
+        'h-4 w-4',
+        pinned ? 'text-text-primary' : 'text-text-secondary group-hover:text-text-primary',
+      )}
+      fill={pinned ? 'currentColor' : 'none'}
+      aria-hidden="true"
+    />
+  );
+  const toggle = (event: React.MouseEvent) => {
+    event.stopPropagation();
+    onPinChange(!pinned);
+  };
+  if (header) {
+    return (
+      <Button
+        type="button"
+        variant="section-action"
+        size="icon-xs"
+        aria-label={label}
+        aria-pressed={pinned}
+        onClick={toggle}
+        className="group"
+      >
+        {glyph}
+      </Button>
+    );
+  }
   return (
     <IconButton
       size="xs"
@@ -194,20 +226,10 @@ function PinToggle({ label, pinned, onPinChange }: PinToggleProps) {
       variant="row-action"
       label={label}
       aria-pressed={pinned}
-      onClick={(event) => {
-        event.stopPropagation();
-        onPinChange(!pinned);
-      }}
+      onClick={toggle}
       className="group"
     >
-      <Pin
-        className={cn(
-          'h-4 w-4',
-          pinned ? 'text-text-primary' : 'text-text-secondary group-hover:text-text-primary',
-        )}
-        fill={pinned ? 'currentColor' : 'none'}
-        aria-hidden="true"
-      />
+      {glyph}
     </IconButton>
   );
 }
@@ -251,8 +273,8 @@ export interface ComposerPaletteProps {
  * Replaces the old split between the attach `+` menu and the tools gear, and
  * the pin/drag/wiggle badge row: a starred row floats into Favourites, which
  * is server-persisted and shared with the tools marketplace. Pins stay with the
- * host: a row or section header it gives a pin carries a toggle, the way back
- * for a chip whose remove button unpinned it from the composer bar.
+ * host: a row or section header it gives a pin carries a toggle, the one place
+ * a chip is pinned to or unpinned from the composer bar.
  *
  * The list is virtualized (catalogs run to hundreds of skills and MCP servers),
  * so keyboard navigation is driven manually against the flat row model rather
@@ -1011,19 +1033,23 @@ function Palette({
             style={style}
             role="row"
             aria-rowindex={index + 1}
-            className={cn('flex', arrived && 'animate-composer-palette-row')}
+            className={cn('flex gap-0.5 pe-1.5', arrived && 'animate-composer-palette-row')}
           >
             <div
               role="columnheader"
-              className="text-text-secondary flex flex-1 items-end px-2 pb-1 text-xs font-medium tracking-wide uppercase"
+              className={cn(
+                'text-text-secondary flex flex-1 px-2 text-xs font-medium tracking-wide uppercase',
+                row.showAll != null || row.pin != null ? 'items-center' : 'items-end pb-1',
+              )}
             >
               {row.label}
             </div>
             {/* Always shown, unlike a row's: a header has no hover of its own to
                 reveal it, and once its chip is unpinned this is the way back. */}
             {row.pin != null && (
-              <div role="gridcell" className="flex shrink-0 items-end self-end">
+              <div role="gridcell" className="flex shrink-0 items-center">
                 <PinToggle
+                  header
                   label={localize('com_ui_pin_var', { 0: row.label })}
                   pinned={row.pin.pinned}
                   onPinChange={row.pin.onPinChange}
@@ -1041,14 +1067,16 @@ function Palette({
                   setScrollToActive(false);
                 }}
                 className={cn(
-                  'text-text-secondary flex shrink-0 items-end self-end rounded-md',
+                  'flex shrink-0 items-center rounded-md',
                   index === activeIndex && 'bg-surface-hover',
                 )}
               >
+                {/* Ends where the check mark of the rows below ends, and its snug size keeps the
+                    pill clear of the pin column of the rows above. */}
                 <Button
                   type="button"
-                  variant="ghost"
-                  size="xs"
+                  variant="section-action"
+                  size="snug-xs"
                   tabIndex={-1}
                   aria-label={localize('com_ui_composer_show_all_label', { 0: row.label })}
                   onClick={(event) => handleRowClick(event, index)}
@@ -1205,8 +1233,8 @@ function Palette({
           }}
           className={cn(
             'group/row relative flex items-stretch gap-1 rounded-lg text-sm',
-            /* On-state reads as a left accent plus full-strength text, rather
-               than a tick competing with the keyboard highlight for meaning. */
+            /* On-state reads as full-strength text with an accent icon and a
+               check in the last column, apart from the keyboard highlight. */
             checked ? 'text-text-primary' : 'text-text-secondary',
             isActive && 'bg-surface-hover',
             arrived && !departing && 'animate-composer-palette-row',
@@ -1219,12 +1247,6 @@ function Palette({
             aria-selected={isActive}
             className="flex min-w-0 flex-1 items-center"
           >
-            {checked && (
-              <span
-                aria-hidden="true"
-                className="bg-text-primary absolute inset-y-1 inset-s-0 w-0.5 rounded-full"
-              />
-            )}
             <Button
               variant="row-content"
               tabIndex={-1}
@@ -1234,7 +1256,10 @@ function Palette({
               }
               className="h-full min-w-0 flex-1"
             >
-              <span className="relative flex shrink-0" aria-hidden="true">
+              <span
+                className={cn('relative flex shrink-0', checked && 'text-accent-primary')}
+                aria-hidden="true"
+              >
                 {icon}
                 {status != null && (
                   /* Sits on the icon's corner like the MCP menu's server items;
@@ -1319,7 +1344,7 @@ function Palette({
               role="gridcell"
               className={cn('flex shrink-0 items-center', !canFavorite && 'pe-1')}
             >
-              <span className={ROW_ACTION_REVEAL}>
+              <span className={pinned ? undefined : ROW_ACTION_REVEAL}>
                 <PinToggle
                   label={localize('com_ui_pin_var', { 0: label })}
                   pinned={pinned}
@@ -1355,6 +1380,14 @@ function Palette({
                   />
                 </IconButton>
               </span>
+            </div>
+          )}
+          {/* One column for the on state, the same place on every row, so it
+              never sits between a row and its mode pills. The row's
+              `aria-pressed` carries it for a reader. */}
+          {isEntry && (
+            <div aria-hidden="true" className="flex w-6 shrink-0 items-center justify-center pe-1">
+              {checked && <Check className="text-accent-primary size-4" />}
             </div>
           )}
         </div>

@@ -2863,7 +2863,7 @@ describe('agent queued turn methods', () => {
         .sort('_id')
         .lean();
       const untouchedLanes = await Sequence.find({
-        laneId: { $in: untouched.map((turn) => turn.laneId) },
+        laneId: { $in: untouched.map((turn) => turn.laneId!) },
       })
         .sort('_id')
         .lean();
@@ -2885,7 +2885,7 @@ describe('agent queued turn methods', () => {
       await expect(methods.deletePreparedAgentQueuedTurnConversations(input)).resolves.toBe(2);
       await expect(Turn.find().sort('_id').lean()).resolves.toEqual(untouched);
       await expect(
-        Sequence.find({ laneId: { $in: untouched.map((turn) => turn.laneId) } })
+        Sequence.find({ laneId: { $in: untouched.map((turn) => turn.laneId!) } })
           .sort('_id')
           .lean(),
       ).resolves.toEqual(untouchedLanes);
@@ -3628,6 +3628,17 @@ describe('turns of a model-only chat', () => {
     ).rejects.toThrow('Ephemeral runs require a versioned delivery reservation');
     await expect(Turn.countDocuments({})).resolves.toBe(0);
   });
+});
+
+it('refuses a session turn without a versioned delivery reservation', async () => {
+  await expect(
+    methods.enqueueAgentQueuedTurn(
+      enqueueInput({
+        sessionTarget: { document: new mongoose.Types.ObjectId().toString(), revision: null },
+      }),
+    ),
+  ).rejects.toThrow('Session turns require a versioned delivery reservation');
+  await expect(Turn.countDocuments({})).resolves.toBe(0);
 });
 
 describe('turns promoted from an unapplied steer', () => {

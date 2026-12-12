@@ -37,6 +37,7 @@ export interface ComposerProps {
   ariaLabel: string;
   placeholder?: string;
   disabled?: boolean;
+  readOnly?: boolean;
   maxLength?: number;
   minRows?: number;
   maxRows?: number;
@@ -110,6 +111,7 @@ const Composer: ForwardRefExoticComponent<
     ariaLabel,
     placeholder,
     disabled = false,
+    readOnly,
     maxLength,
     minRows = 1,
     maxRows = 6,
@@ -195,6 +197,7 @@ const Composer: ForwardRefExoticComponent<
         minRows={minRows}
         maxRows={maxRows}
         disabled={disabled}
+        readOnly={readOnly}
         /** Main chat's own field metrics (`ChatForm`'s `baseClasses`), so the
          *  two composers stand the same height and their surfaces line up
          *  when this panel is open beside the thread. */

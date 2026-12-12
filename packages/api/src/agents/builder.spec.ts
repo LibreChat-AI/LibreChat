@@ -148,6 +148,22 @@ async function createAgentFor(
   })) as AgentRecord;
 }
 
+/**
+ * Gives each agent its own `updatedAt`, a second apart in the order given, on the collection so
+ * Mongoose's timestamps leave it as set. Lists put the newest first, and agents saved in the same
+ * millisecond tie there and fall back to `_id` ascending, which reverses them.
+ */
+async function stagger(agents: AgentRecord[]) {
+  await Promise.all(
+    agents.map((agent, index) =>
+      mongoose.models.Agent.collection.updateOne(
+        { _id: agent._id },
+        { $set: { updatedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, index)) } },
+      ),
+    ),
+  );
+}
+
 async function grant(user: AgentBuilderUser, agent: AgentRecord, permBits: number) {
   await mongoose.models.AclEntry.create({
     principalType: PrincipalType.USER,
@@ -279,6 +295,7 @@ describe('listBuilderAgents', () => {
     const legacyDescription = await createAgentFor(user, {
       description: 'Uses sk-private-token',
     });
+    await stagger([clean, legacyName, legacyDescription]);
     for (const agent of [clean, legacyName, legacyDescription]) {
       await grant(user, agent, PermissionBits.VIEW);
     }
@@ -329,6 +346,7 @@ describe('listBuilderAgents', () => {
     const user = await createUser();
     const visible = await createAgentFor(user, { name: 'Match clean' });
     const blocked = await createAgentFor(user, { name: 'Match sk-private-token' });
+    await stagger([visible, blocked]);
     await grant(user, visible, PermissionBits.VIEW);
     await grant(user, blocked, PermissionBits.VIEW);
     const filters = {
@@ -1014,7 +1032,7 @@ describe('getAgentProviders', () => {
     Ollama: { order: 5 },
   } as TEndpointsConfig;
 
-  it('lists the panel endpoints without assistants and agents', () => {
+  it('lists the panel endpoints without retired endpoints and agents', () => {
     expect(getAgentProviders(endpoints)).toEqual(['openAI', 'google', 'Ollama']);
   });
 

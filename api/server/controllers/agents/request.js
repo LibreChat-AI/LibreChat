@@ -91,7 +91,10 @@ const {
   resolvePersistableCodeEnvironmentDecision,
   getFailedTurnTraceFields,
   resolveFailedTurnContent,
+  authorizeAssistantFailureContent,
   savePrivateTextMessage,
+  saveTerminalUserMessage,
+  persistPausedUserMessage,
   getTurnSaveMetadata,
   savePrivateTextErrorTurn,
   getUserFacingGenerationError,
@@ -122,6 +125,7 @@ const { recordScheduleOutcome, isScheduleLive } = require('~/server/services/Sch
 const settleTriggeredRun = require('~/server/services/Events/settle');
 const {
   saveMessage,
+  getPersistedPrivateTextId,
   settleCompactionSnapshot,
   admitFixedScheduleRun,
   declineFixedScheduleRun,
@@ -625,7 +629,17 @@ async function saveErrorTurn(
         error: true,
         unfinished: false,
         isCreatedByUser: false,
-        ...resolveFailedTurnContent(req.body, errorText, receivedContent),
+        ...resolveFailedTurnContent(
+          req.body,
+          errorText,
+          authorizeAssistantFailureContent(
+            req,
+            userId,
+            errorMessageId,
+            conversationId,
+            receivedContent,
+          ),
+        ),
       },
       { context },
     );
@@ -1934,6 +1948,11 @@ async function continueRequest({
         userMessage: preliminaryUserMessage,
       },
     };
+    const claimedConversation = await dispatch.claim(
+      userId,
+      conversationId,
+      effectiveConversationId,
+    );
     const job = await dispatch.createJob(streamId, userId, conversationId, jobOptions, () => ({
       agentId: endpointOption.agent_id,
       parentMessageId,
@@ -1941,7 +1960,8 @@ async function continueRequest({
       retentionMode: req.config?.interfaceConfig?.retentionMode,
     }));
     streamId = dispatch.streamId(job, streamId);
-    occurrence.attach(job.metadata);
+    occurrence.attach(job.metadata, claimedConversation);
+    dispatch.attach(job.abortController);
     startupTelemetry?.mark('job_created');
     generationProtocolVersion = negotiateExistingGenerationProtocol(req, job);
     jobCreatedAt = job.createdAt; // Capture creation time to detect job replacement
@@ -2013,6 +2033,7 @@ async function continueRequest({
       createdAt: jobCreatedAt,
       provider: providerExecutionId,
       signal: job.abortController.signal,
+      assertClaim: dispatch.assertClaim,
       failure: {
         req,
         read: () => ({
@@ -2205,7 +2226,7 @@ async function continueRequest({
         const savePartialMessage = () =>
           persistEventTurnSnapshot(req, () =>
             disconnectSnapshots.save(
-              saveMessage,
+              (...args) => savePrivateTextMessage(saveMessage, req, ...args),
               {
                 userId,
                 messageHistoryRevision: req.observedHistory?.revision,
@@ -2374,6 +2395,7 @@ async function continueRequest({
     // this job on the same conversationId before acting on it.
     client.jobCreatedAt = jobCreatedAt;
     client.providerExecutionId = providerExecutionId;
+    client.generationProtocolVersion = generationProtocolVersion;
 
     handoffTurn?.announce(verifiedInitialAgentId, sendGenerationStarted);
 
@@ -2764,6 +2786,7 @@ async function continueRequest({
             );
           }
         }
+        const invoke = () => dispatch.invoke(() => client.sendMessage(text, messageOptions));
         const readAppliedEventAction = () =>
           eventActorActionRecorder.read() ??
           (internalDetachedAction?.status === 'succeeded'
@@ -2821,7 +2844,7 @@ async function continueRequest({
                 client.eventActorCheckpointId = actorContext.checkpointId;
                 client.eventActorInvocationId = actorContext.invocationId;
                 client.eventActorContinuation = actorContext.continuation;
-                return client.sendMessage(text, messageOptions);
+                return invoke();
               },
               readAppliedAction: readAppliedEventAction,
               readSuspension: () =>
@@ -2849,7 +2872,7 @@ async function continueRequest({
                 client.eventActorCheckpointId = actorContext.checkpointId;
                 client.eventActorInvocationId = actorContext.invocationId;
                 client.eventActorContinuation = actorContext.continuation;
-                return client.sendMessage(text, messageOptions);
+                return invoke();
               },
               readAppliedAction: readAppliedEventAction,
               readSuspension: () =>
@@ -2876,7 +2899,7 @@ async function continueRequest({
                       { agentEventLegacyTurnToken: token },
                       jobCreatedAt,
                     ),
-                  invoke: () => client.sendMessage(text, messageOptions),
+                  invoke,
                 },
               },
               {
@@ -2888,6 +2911,7 @@ async function continueRequest({
               },
             )
           : undefined;
+        dispatch.assertClaim();
         const sendPromise = eventActorTurn
           ? eventActorTurn.run().then(async ({ adapter, value, execution }) => {
               if (adapter !== 'checkpoint') {
@@ -2926,7 +2950,7 @@ async function continueRequest({
               });
               return value;
             })
-          : client.sendMessage(text, messageOptions);
+          : invoke();
 
         occurrence.trackResponse(sendPromise);
 
@@ -2982,38 +3006,15 @@ async function continueRequest({
           );
           if (ownsPausePersistence) {
             try {
-              /** BaseClient awaits its first user/conversation write before the
-               * pause hook, but deliberately swallows a failed/falsy user save
-               * and may still record the id locally. Re-save idempotently for
-               * every ordinary user turn before exposing the approval. */
-              if (!client?.skipSaveUserMessage) {
-                if (!userMessage) {
-                  throw new Error('User message was unavailable before HITL pause');
-                }
-                if (
-                  typeof client.saveMessageToDatabase === 'function' &&
-                  typeof client.getSaveOptions === 'function'
-                ) {
-                  /** Retry through BaseClient so a failure before its original
-                   * saveConvo is repaired along with the message row. Direct
-                   * saveMessage alone cannot recreate that conversation. */
-                  const savedUserTurn = await client.saveMessageToDatabase(
-                    userMessage,
-                    client.getSaveOptions(),
-                    userId,
-                  );
-                  if (!savedUserTurn?.message) {
-                    throw new Error('User message could not be persisted before HITL pause');
-                  }
-                  if (!client.skipSaveConvo && !savedUserTurn.conversation) {
-                    throw new Error('Conversation could not be persisted before HITL pause');
-                  }
-                  /** This re-save reports its own conversation write, which the signal has
-                   * not seen: it does not run through `getReqData`. */
-                  convoSignal.observeMessageWrite(Promise.resolve(savedUserTurn));
-                } else {
-                  // Custom clients used by integrations/tests may not inherit BaseClient.
-                  const savedUserMessage = await savePrivateTextMessage(
+              await persistPausedUserMessage({
+                req,
+                edited: !!editedContent,
+                userId,
+                message: userMessage,
+                client,
+                get: getPersistedPrivateTextId,
+                save: (message) =>
+                  savePrivateTextMessage(
                     saveMessage,
                     req,
                     {
@@ -3027,22 +3028,15 @@ async function continueRequest({
                         req?.resolvedConversation?.expiredAt,
                       interfaceConfig: req?.config?.interfaceConfig,
                     },
-                    userMessage,
+                    message,
                     getTurnSaveMetadata(
                       req,
                       'api/server/controllers/agents/request.js - user message before HITL pause',
                     ),
-                  );
-                  if (!savedUserMessage) {
-                    throw new Error('User message could not be persisted before HITL pause');
-                  }
-                  /** A custom client's bare save leaves the same gap as the retries below. */
-                  await recoverMessageReference(
-                    savedUserMessage,
-                    'api/server/controllers/agents/request.js - recovered paused user reference',
-                  );
-                }
-              }
+                  ),
+                recover: recoverMessageReference,
+                observe: convoSignal.observeMessageWrite,
+              });
               if (!response?.messageId) {
                 throw new Error('Response message was unavailable before HITL pause');
               }
@@ -3267,9 +3261,10 @@ async function continueRequest({
           if (!userMessage) {
             throw new Error('User message was unavailable before terminal persistence');
           }
-          const savedUserMessage = await savePrivateTextMessage(
-            saveMessage,
+          const savedUserMessage = await saveTerminalUserMessage(
+            { saveMessage, getPersistedPrivateTextId },
             req,
+            !!editedContent,
             reqCtx,
             userMessage,
             getTurnSaveMetadata(
@@ -3299,7 +3294,9 @@ async function continueRequest({
          * save resolved falsy. Re-save the terminal row idempotently and require
          * the returned durable row before publishing the normal FINAL. */
         const responseIsUnfinished = terminalWasAborted || preemptIncomplete || stepLimitReached;
-        const savedResponseMessage = await saveMessage(
+        const savedResponseMessage = await savePrivateTextMessage(
+          saveMessage,
+          req,
           reqCtx,
           {
             ...response,
@@ -3613,9 +3610,9 @@ async function continueRequest({
     };
 
     // Start generation and handle any unhandled errors
-    void occurrence
-      .save(startGeneration)
-      .catch(async (err) => {
+    void dispatch.launch(
+      () => occurrence.save(startGeneration),
+      async (err) => {
         logger.error(
           '[ResumableAgentController] Unhandled error in background generation',
           getSafeErrorMetadata(err),
@@ -3657,21 +3654,18 @@ async function continueRequest({
         } finally {
           disposeBackgroundClient();
         }
-      })
-      .finally(async () => {
-        /** The title is the conversation's own task now: follow-up turns waiting on this
-         *  provider's drain never wait for it. */
-        await title?.release();
-        await dispatch.finish(scheduleOwner(), occurrence, disconnectSnapshots, () =>
-          finalization.drain(releaseEventChildLease),
-        );
-      })
-      .catch((drainError) => {
-        logger.warn(
-          '[ResumableAgentController] Failed to record completed provider drain',
-          drainError,
-        );
-      });
+      },
+      () => ({
+        owner: scheduleOwner(),
+        writer: occurrence,
+        snapshots: disconnectSnapshots,
+        drain: async () => {
+          await title?.release();
+          await finalization.drain(releaseEventChildLease);
+        },
+      }),
+      logger,
+    );
   } catch (error) {
     void title?.release();
     logGenerationStartFailure(error, {
@@ -3829,6 +3823,8 @@ async function continueRequest({
     }
     await dispatch.finishInitialization(scheduleOwner(), occurrence, disconnectSnapshots, logger);
     await releaseEventChildLease?.();
+  } finally {
+    await dispatch.releaseForeground();
   }
 }
 

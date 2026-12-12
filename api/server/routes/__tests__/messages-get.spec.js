@@ -54,6 +54,10 @@ jest.mock('@librechat/api', () => {
     ...jest.requireActual('../__test-utils__/playground'),
     handleArtifactEdit: jest.requireActual('../../../../packages/api/src/artifacts/edit')
       .handleArtifactEdit,
+    sanitizeAzureMessages: jest.requireActual('../../../../packages/api/src/cdn/response')
+      .sanitizeAzureMessages,
+    getAzureResponseEndpoint: jest.requireActual('../../../../packages/api/src/cdn/response')
+      .getAzureResponseEndpoint,
     prepareToolCallPreviews: jest.fn(() => (messages) => Promise.resolve(messages)),
     createToolCallPartHandler: jest.fn(() => (_req, res) => res.status(404).end()),
     createSubagentAttachmentCallsHandler: jest.fn(() => (_req, res) => res.status(404).end()),
@@ -69,6 +73,8 @@ jest.mock('@librechat/api', () => {
       return Number.isFinite(parsed) && parsed > 0 ? Math.min(parsed, 1000) : 25;
     }),
     createPrivateTextView: jest.fn(() => (_req, _res, next) => next()),
+    sendMessageSearch: jest.requireActual('../../../../packages/api/src/search/route')
+      .sendMessageSearch,
     searchCurrentMessages: jest.requireActual('../../../../packages/api/src/messages/search')
       .searchCurrentMessages,
     stripPrivateMessageFields: jest.requireActual(
@@ -136,15 +142,17 @@ jest.mock('@librechat/api', () => {
     mergeQuotedTextForCount: jest.fn((text) => text),
     sendFeedbackScore: jest.fn().mockResolvedValue(undefined),
     traceIdForMessage: jest.fn((messageId) => `trace-${messageId}`),
-    CHILD_THREAD_READ_ONLY_ERROR: 'Child thread is view-only.',
-    isSubagentThreadWriteBlocked: jest.fn().mockResolvedValue(false),
+    createConversationWriteGuard: jest.requireActual('../../../../packages/api/src/agents/guard')
+      .createConversationWriteGuard,
     requireFeedbackEnabled: (req, res, next) => next(),
   };
 });
 
 jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 
-jest.mock('~/server/services/Endpoints/agents/subagentThreadStore', () => ({}));
+jest.mock('~/server/services/Endpoints/agents/subagentThreadStore', () => ({
+  isThreadActiveForOwner: jest.fn().mockReturnValue(false),
+}));
 
 jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),
@@ -285,6 +293,35 @@ describe('message route conversation ownership filters', () => {
     app.use('/api/messages', messagesRouter);
   });
 
+  it.each(['/api/messages/convo-1', '/api/messages/convo-1/message-1'])(
+    'filters stored Azure file references on %s',
+    async (path) => {
+      const { FileSources, ContentTypes } = require('librechat-data-provider');
+      const url = 'https://account.blob.core.windows.net/files/images/owner/avatar.png';
+      const file = { filepath: `${url}?sv=1&sig=placeholder`, source: FileSources.azure_blob };
+      const part = {
+        type: ContentTypes.STEER,
+        steer: 'use this',
+        files: [{ filepath: file.filepath }],
+      };
+      const row = { messageId: 'message-1', files: [file], content: [part] };
+      const original = process.env.AZURE_STORAGE_ACCOUNT_NAME;
+      process.env.AZURE_STORAGE_ACCOUNT_NAME = 'account';
+      try {
+        getMessages.mockResolvedValue([row]);
+        const response = await request(app).get(path);
+        expect(response.status).toBe(200);
+        const message = response.body[0];
+        expect(message.files[0].filepath).toBe(url);
+        expect(message.content[0].files[0].filepath).toBe(url);
+        expect(row.files[0].filepath).toBe(file.filepath);
+      } finally {
+        if (original === undefined) delete process.env.AZURE_STORAGE_ACCOUNT_NAME;
+        else process.env.AZURE_STORAGE_ACCOUNT_NAME = original;
+      }
+    },
+  );
+
   it('returns a retryable conflict when the history read crosses repeated publications', async () => {
     const { PlaygroundHistoryBusy } = jest.requireActual('@librechat/data-schemas');
     getConvoOwnership.mockResolvedValue({ user: 'user-1' });
@@ -389,12 +426,6 @@ describe('message route conversation ownership filters', () => {
     const expiredAt = new Date('2030-01-01T00:00:00.000Z');
     const db = require('~/models');
     db.getConvo.mockResolvedValue({ conversationId: 'convo-1', isTemporary: true, expiredAt });
-    require('@librechat/api').isSubagentThreadWriteBlocked.mockImplementationOnce(
-      async ({ getConvo }, { userId, conversationId }) => {
-        await getConvo(userId, conversationId);
-        return false;
-      },
-    );
     saveMessage.mockImplementation(async (_ctx, message) => message);
 
     const response = await request(app).post('/api/messages/convo-1').send({
@@ -418,9 +449,6 @@ describe('message route conversation ownership filters', () => {
     const db = require('~/models');
     const { saveMessage } = db;
     db.getConvo.mockResolvedValue({ conversationId: 'convo-1' });
-    require('@librechat/api').isSubagentThreadWriteBlocked.mockImplementationOnce(
-      async () => false,
-    );
     saveMessage.mockClear();
     saveMessage.mockImplementation(async (_ctx, message) => message);
 
@@ -713,6 +741,8 @@ describe('message route conversation ownership filters', () => {
         hit('plain'),
         hit('empty'),
         hit('moved'),
+        hit('private'),
+        hit('prefix'),
         {
           messageId: 'hidden-convo',
           conversationId: 'convo-2',
@@ -730,6 +760,13 @@ describe('message route conversation ownership filters', () => {
       { messageId: 'plain', conversationId, text: 'current question', isCreatedByUser: true },
       { messageId: 'empty', conversationId, text: '' },
       { messageId: 'moved', conversationId: 'other-convo', text: 'other text' },
+      { messageId: 'private', conversationId, text: 'private text', privacyRevision: 'revision' },
+      {
+        messageId: 'prefix',
+        conversationId,
+        text: 'display prefix',
+        finish_reason: 'assistant_output_blocked',
+      },
       {
         messageId: 'structured',
         conversationId,
@@ -743,7 +780,6 @@ describe('message route conversation ownership filters', () => {
         playgroundTurn: 'turn',
         playgroundSequence: 4,
         trigger: { kind: 'event' },
-        privacyRevision: 'current-revision',
       },
     ]);
 
@@ -754,7 +790,7 @@ describe('message route conversation ownership filters', () => {
     expect(getMessages).toHaveBeenCalledWith(
       {
         user: authenticatedUserId,
-        messageId: { $in: ['structured', 'gone', 'plain', 'empty', 'moved'] },
+        messageId: { $in: ['structured', 'gone', 'plain', 'empty', 'moved', 'private', 'prefix'] },
         $or: [
           { isTemporary: false, expiredAt: null },
           { isTemporary: false, expiredAt: { $gt: expect.any(Date) } },
@@ -776,7 +812,6 @@ describe('message route conversation ownership filters', () => {
           isCreatedByUser: false,
           endpoint: 'agents',
           iconURL: 'current-icon',
-          privacyRevision: 'current-revision',
         },
         {
           messageId: 'plain',

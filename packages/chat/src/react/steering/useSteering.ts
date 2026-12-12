@@ -2,7 +2,7 @@ import { useCallback, useMemo, useRef } from 'react';
 import { useAtomValue } from 'jotai';
 import {
   Constants,
-  isAssistantsEndpoint,
+  isRetiredEndpoint,
   DEFAULT_QUEUED_SEND_LOCK_TIMEOUT_MS,
 } from 'librechat-data-provider';
 import type { TMessage, TConversation, CodeEnvironmentMode } from 'librechat-data-provider';
@@ -187,10 +187,11 @@ export default function useSteering<File extends ComposerFile = ComposerFile>({
     codeEnvironmentMode,
   }).selected;
   const endpoint = conversation?.endpointType ?? conversation?.endpoint;
-  const steerable = !isAssistantsEndpoint(endpoint);
+  const steerable =
+    !isRetiredEndpoint(conversation?.endpoint) && !isRetiredEndpoint(conversation?.endpointType);
   const hasRealConvoId =
     conversationId != null && conversationId !== '' && conversationId !== Constants.NEW_CONVO;
-  /** Saved-agent and model-only chats both queue durably; Assistants never do. */
+  /** Saved-agent and model-only chats both queue durably. */
   const serverQueueEnabled = steerable && endpoint != null && hasRealConvoId;
   /** The primary composer, and any other whose chat runs the during-run machinery. */
   const enabled = steerable && duringRun;

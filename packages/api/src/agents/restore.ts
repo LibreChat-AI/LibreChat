@@ -6,7 +6,9 @@ import {
   splitMCPToolKey,
   buildServerNameAliases,
 } from 'librechat-data-provider';
+import type { AgentMCPGrant } from '@librechat/data-schemas';
 import type { ParsedServerConfig } from '~/mcp/types';
+import { retainAgentMCPGrants } from './grants';
 import { isUserSourced } from '~/mcp/utils';
 
 type ResourceId = { toString(): string };
@@ -19,6 +21,7 @@ export interface AgentRestoreTarget {
   _id: { toString(): string };
   tools?: string[] | null;
   mcpServerNames?: string[] | null;
+  mcpServerGrants?: AgentMCPGrant[] | null;
   updatedAt?: Date;
 }
 
@@ -29,6 +32,7 @@ export interface RestoredToolsAuthorization {
   existingTools: string[];
   /** Filled with the raw server name of every approved MCP tool. */
   resolvedServerNames: Set<string>;
+  resolvedServerGrants?: Map<string, AgentMCPGrant>;
   /**
    * Final gate for every MCP tool the registry approved. Re-checks tools on DB-backed servers
    * the agent's current index does not cover, live and without the target agent's own grant.
@@ -58,6 +62,7 @@ export interface AuthorizeAgentRestoreParams {
 export interface AgentRestorePlan {
   tools?: string[];
   mcpServerNames?: string[];
+  mcpServerGrants?: AgentMCPGrant[];
   expectedUpdatedAt?: Date;
 }
 
@@ -157,7 +162,9 @@ export async function authorizeAgentRestore({
     ? versionTools.filter((tool): tool is string => typeof tool === 'string')
     : existingTools;
   if (restoredTools.length === 0) {
-    return snapshotHasTools ? { ...plan, tools: [], mcpServerNames: [] } : plan;
+    return snapshotHasTools
+      ? { ...plan, tools: [], mcpServerNames: [], mcpServerGrants: [] }
+      : plan;
   }
 
   const agentId = agent._id.toString();
@@ -208,21 +215,37 @@ export async function authorizeAgentRestore({
   };
 
   const resolvedServerNames = new Set<string>();
+  const resolvedServerGrants = new Map<string, AgentMCPGrant>();
   const tools = await authorizeTools({
     tools: restoredTools,
     existingTools,
     resolvedServerNames,
+    resolvedServerGrants,
     admitMCPTool,
   });
 
+  const mcpServerNames = resolveRestoredMCPServerNames({
+    tools,
+    existingTools,
+    resolvedServerNames,
+    priorNames,
+  });
+  const prior = agent.mcpServerGrants;
+  if (prior == null) {
+    /** Retaining a legacy tool is not proof that its author can grant the resolved DB identity. */
+    for (const name of activeServerNames) {
+      if (resolvedServerGrants.get(name)?.source === 'user') {
+        resolvedServerGrants.delete(name);
+      }
+    }
+  }
+  const grants = retainAgentMCPGrants(mcpServerNames, resolvedServerGrants, prior ?? []);
   return {
     ...plan,
     tools,
-    mcpServerNames: resolveRestoredMCPServerNames({
-      tools,
-      existingTools,
-      resolvedServerNames,
-      priorNames,
-    }),
+    mcpServerNames,
+    ...(prior != null || grants.length > 0 || mcpServerNames.length === 0
+      ? { mcpServerGrants: grants }
+      : {}),
   };
 }

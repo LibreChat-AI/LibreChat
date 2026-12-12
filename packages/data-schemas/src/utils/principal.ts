@@ -24,8 +24,8 @@ export const normalizePrincipalId = (
 type PrincipalId = string | Types.ObjectId;
 
 /** One `$or` clause of {@link principalClauses}: a principal type and the ids it matches. */
-export interface PrincipalClause {
-  principalType: string;
+export interface PrincipalClause<T extends string = string> {
+  principalType: T;
   principalId?: PrincipalId | { $in: Array<PrincipalId | undefined> };
 }
 
@@ -36,10 +36,10 @@ export interface PrincipalClause {
  * own index scan, although only the few groups that some ACL entry, grant or config names can
  * match. The result matches exactly the documents the per-principal clauses match.
  */
-export function principalClauses(
-  principals: ReadonlyArray<{ principalType: string; principalId?: PrincipalId }>,
-): PrincipalClause[] {
-  const ids = new Map<string, Array<PrincipalId | undefined>>();
+export function principalClauses<T extends string>(
+  principals: ReadonlyArray<{ principalType: T; principalId?: PrincipalId }>,
+): PrincipalClause<T>[] {
+  const ids = new Map<T, Array<PrincipalId | undefined>>();
   for (const { principalType, principalId } of principals) {
     const list = ids.get(principalType);
     if (list) {
@@ -48,7 +48,7 @@ export function principalClauses(
       ids.set(principalType, [principalId]);
     }
   }
-  const clauses: PrincipalClause[] = [];
+  const clauses: PrincipalClause<T>[] = [];
   for (const [principalType, list] of ids) {
     if (principalType === PrincipalType.PUBLIC) {
       clauses.push({ principalType });

@@ -12,6 +12,7 @@ import type { NodeSDKConfiguration } from '@opentelemetry/sdk-node';
 import type { Span, Attributes } from '@opentelemetry/api';
 import type { RequestOptions } from 'node:http';
 import type { TelemetryConfig, TelemetryStatus } from './config';
+import { isChatTelemetryCandidate, isSearchTelemetryCandidate } from '../protection/telemetry';
 import { startMemoryTelemetry, stopMemoryTelemetry } from './memory';
 import { emitTelemetryWarning, getErrorMessage } from './warnings';
 import { attachLogsTransport, detachLogsTransport } from './logs';
@@ -55,7 +56,12 @@ function isBunRuntime(): boolean {
 }
 
 function shouldIgnoreIncomingRequest(request: IncomingMessage, healthPath: string): boolean {
-  return request.url === healthPath || request.url?.startsWith(`${healthPath}?`) === true;
+  return (
+    request.url === healthPath ||
+    request.url?.startsWith(`${healthPath}?`) === true ||
+    isChatTelemetryCandidate(request.method, request.url) ||
+    isSearchTelemetryCandidate(request.method, request.url)
+  );
 }
 
 function getIncomingUrlInfo(request: IncomingMessage): { hasQuery: boolean; pathname: string } {

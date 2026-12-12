@@ -247,6 +247,18 @@ describe('createBackgroundCodeResultHandler long dispatch turns', () => {
     expect(waitForGenerationSettled).toHaveBeenCalledTimes(1);
   });
 
+  it('skips the anchor schedule for a subagent task run id no message row can carry', async () => {
+    const updateToolCallResult = jest.fn(async () => ({ matched: false, unfinished: false }));
+    const waitForGenerationSettled = jest.fn(async () => true);
+    const handler = createHandler(updateToolCallResult, waitForGenerationSettled);
+
+    await expect(
+      handler({ ...params, messageId: 'message-1:subagent-task:task-1', backgroundTask }),
+    ).resolves.toEqual(expect.objectContaining({ deliveryReady: false }));
+    expect(updateToolCallResult).not.toHaveBeenCalled();
+    expect(waitForGenerationSettled).not.toHaveBeenCalled();
+  });
+
   it('gives the result up when no generation is running and the row never appears', async () => {
     const updateToolCallResult = jest.fn(async () => ({ matched: false, unfinished: false }));
     const waitForGenerationSettled = jest.fn(async () => false);

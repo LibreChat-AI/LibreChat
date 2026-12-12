@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import type { Express, NextFunction, Request, RequestHandler, Response } from 'express';
 import type { ImageAuthorizationDeps } from './authorization';
-import { createImageAuthorizationMiddleware } from './authorization';
+import { createImageAuthorizationMiddleware, mountImages } from './authorization';
 import staticCache from '~/api/server/utils/staticCache';
 
 const VIEWER_ID = '65cfb246f7ecadb8b1e8036b';
@@ -47,7 +47,6 @@ function createDeps(): ImageAuthorizationDeps {
       idOnTheSource: null,
     }),
     getAgent: jest.fn().mockResolvedValue(null),
-    getAssistant: jest.fn().mockResolvedValue(null),
     getUserPrincipals: jest
       .fn()
       .mockResolvedValue([{ principalType: 'user', principalId: VIEWER_ID }]),
@@ -484,113 +483,6 @@ describe('createImageAuthorizationMiddleware', () => {
     );
   });
 
-  it('preserves shared assistant avatars by matching their stored filepath', async () => {
-    (deps.getAssistant as jest.Mock).mockResolvedValue({
-      _id: '65cfb246f7ecadb8b1e8036e',
-      assistant_id: 'asst_shared',
-      endpoint: 'assistants',
-    });
-    const assistantPath = `/images/${OWNER_ID}/assistant-avatar.png`;
-    const middleware = createImageAuthorizationMiddleware(
-      { assistantEndpoints: [{ endpoint: 'assistants', privateAssistants: false }] },
-      deps,
-    );
-    const token = signUser(VIEWER_ID);
-
-    await middleware(createRequest(assistantPath, `refreshToken=${token}`), response, next);
-
-    expect(next).toHaveBeenCalledTimes(1);
-    expect(deps.getAssistant).toHaveBeenCalledWith(
-      {
-        avatarFilepath: [
-          assistantPath,
-          `${assistantPath}?manual=false`,
-          `${assistantPath}?manual=true`,
-        ],
-      },
-      { _id: 1, assistant_id: 1, endpoint: 1, user: 1 },
-    );
-  });
-
-  it.each([
-    { user: VIEWER_ID, tenantId: 'tenant-a', allowed: true },
-    { user: OWNER_ID, tenantId: 'tenant-a', allowed: false },
-    { user: VIEWER_ID, tenantId: 'tenant-b', allowed: false },
-  ])(
-    'checks private assistant ownership and tenant before granting image access: %p',
-    async ({ user, tenantId, allowed }) => {
-      (deps.getAssistant as jest.Mock).mockResolvedValue({
-        _id: '65cfb246f7ecadb8b1e8036e',
-        assistant_id: 'asst_private',
-        endpoint: 'assistants',
-        user,
-      });
-      (deps.getUserById as jest.Mock)
-        .mockResolvedValueOnce({ tenantId: 'tenant-a' })
-        .mockResolvedValueOnce({ tenantId });
-      const middleware = createImageAuthorizationMiddleware(
-        { assistantEndpoints: [{ endpoint: 'assistants', privateAssistants: true }] },
-        deps,
-      );
-      await middleware(
-        createRequest(
-          `/images/${OWNER_ID}/assistant-avatar.png`,
-          `refreshToken=${signUser(VIEWER_ID)}`,
-        ),
-        response,
-        next,
-      );
-      if (allowed) {
-        expect(next).toHaveBeenCalledTimes(1);
-        expect(deps.getUserPrincipals).not.toHaveBeenCalled();
-      } else {
-        expect(next).not.toHaveBeenCalled();
-        expect(response.status).toHaveBeenCalledWith(403);
-      }
-    },
-  );
-
-  it('requires authentication for an otherwise shared assistant avatar', async () => {
-    (deps.getAssistant as jest.Mock).mockResolvedValue({
-      _id: '65cfb246f7ecadb8b1e8036e',
-      assistant_id: 'asst_shared',
-      endpoint: 'assistants',
-    });
-    const assistantPath = `/images/${OWNER_ID}/assistant-avatar.png`;
-    const middleware = createImageAuthorizationMiddleware(
-      { assistantEndpoints: [{ endpoint: 'assistants', privateAssistants: false }] },
-      deps,
-    );
-
-    await middleware(createRequest(assistantPath), response, next);
-
-    expect(next).not.toHaveBeenCalled();
-    expect(response.status).toHaveBeenCalledWith(401);
-  });
-
-  it('does not use a shared endpoint policy for a private endpoint assistant', async () => {
-    (deps.getAssistant as jest.Mock).mockResolvedValue({
-      _id: '65cfb246f7ecadb8b1e8036e',
-      assistant_id: 'asst_private',
-      endpoint: 'azureAssistants',
-    });
-    const assistantPath = `/images/${OWNER_ID}/assistant-avatar.png`;
-    const middleware = createImageAuthorizationMiddleware(
-      {
-        assistantEndpoints: [
-          { endpoint: 'assistants', privateAssistants: false },
-          { endpoint: 'azureAssistants', privateAssistants: true },
-        ],
-      },
-      deps,
-    );
-
-    await middleware(createRequest(assistantPath), response, next);
-
-    expect(next).not.toHaveBeenCalled();
-    expect(response.status).toHaveBeenCalledWith(401);
-  });
-
   it('allows an authenticated same-tenant viewer to load the stored user avatar', async () => {
     (deps.getUserById as jest.Mock)
       .mockResolvedValueOnce({
@@ -648,32 +540,6 @@ describe('createImageAuthorizationMiddleware', () => {
     expect(next).toHaveBeenCalledTimes(1);
   });
 
-  it('uses the owner principal endpoint config instead of the startup fallback', async () => {
-    (deps.getAssistant as jest.Mock).mockResolvedValue({
-      _id: '65cfb246f7ecadb8b1e8036e',
-      assistant_id: 'asst_private',
-      endpoint: 'assistants',
-    });
-    deps.getImageConfig = jest.fn().mockResolvedValue({
-      secureImageLinks: true,
-      assistantEndpoints: [{ endpoint: 'assistants', privateAssistants: true }],
-    });
-    const assistantPath = `/images/${OWNER_ID}/assistant-avatar.png`;
-    const middleware = createImageAuthorizationMiddleware(
-      { assistantEndpoints: [{ endpoint: 'assistants', privateAssistants: false }] },
-      deps,
-    );
-
-    await middleware(createRequest(assistantPath), response, next);
-
-    expect(next).not.toHaveBeenCalled();
-    expect(response.status).toHaveBeenCalledWith(401);
-    expect(deps.getImageConfig).toHaveBeenCalledWith({
-      userId: OWNER_ID,
-      user: expect.objectContaining({ tenantId: 'tenant-a' }),
-    });
-  });
-
   it('starts protected image authentication while owner config is resolving', async () => {
     let resolveConfig: ((config: { secureImageLinks: boolean }) => void) | undefined;
     deps.getImageConfig = jest.fn(
@@ -702,7 +568,6 @@ describe('createImageAuthorizationMiddleware', () => {
   it('honors an owner-scoped setting that disables secure image links', async () => {
     deps.getImageConfig = jest.fn().mockResolvedValue({
       secureImageLinks: false,
-      assistantEndpoints: [],
     });
     const middleware = createImageAuthorizationMiddleware({}, deps);
 
@@ -715,7 +580,6 @@ describe('createImageAuthorizationMiddleware', () => {
   it('honors an owner-scoped setting that enables protection over a disabled fallback', async () => {
     deps.getImageConfig = jest.fn().mockResolvedValue({
       secureImageLinks: true,
-      assistantEndpoints: [],
     });
     const middleware = createImageAuthorizationMiddleware({ secureImageLinks: false }, deps);
 
@@ -775,7 +639,6 @@ describe('createImageAuthorizationMiddleware', () => {
     expect(response.status).toHaveBeenCalledWith(403);
     expect(deps.getUserById).not.toHaveBeenCalled();
     expect(deps.getAgent).not.toHaveBeenCalled();
-    expect(deps.getAssistant).not.toHaveBeenCalled();
   });
 
   it('forwards the authorized pathname with filename delimiters still encoded', async () => {
@@ -841,14 +704,16 @@ describe('createImageAuthorizationMiddleware', () => {
           role: 'USER',
           tenantId: id === VICTIM_ID ? 'tenant-b' : 'tenant-a',
         }));
-        jest
-          .mocked(deps.getAgent)
-          .mockImplementation(async (query) =>
-            query.id === 'agent_abc123' &&
-            query['avatar.filepath']?.$in?.includes(`${AGENT_PATH}?manual=true`)
-              ? { _id: new Types.ObjectId(AGENT_DB_ID) }
-              : null,
-          );
+        jest.mocked(deps.getAgent).mockImplementation(async (query) => {
+          const path = query['avatar.filepath'];
+          return query.id === 'agent_abc123' &&
+            path != null &&
+            typeof path === 'object' &&
+            '$in' in path &&
+            path.$in?.includes(`${AGENT_PATH}?manual=true`)
+            ? { _id: new Types.ObjectId(AGENT_DB_ID) }
+            : null;
+        });
         jest
           .mocked(deps.hasPermission)
           .mockImplementation(
@@ -862,14 +727,49 @@ describe('createImageAuthorizationMiddleware', () => {
         app = express();
         const router = express.Router();
         router.use(staticCache(imageRoot, { skipGzipScan }) as RequestHandler);
-        app.use(
-          `${basePath}/images`,
-          createImageAuthorizationMiddleware(
-            { assistantEndpoints: [{ endpoint: 'assistants', privateAssistants: false }] },
-            deps,
-          ),
+        app.use(`${basePath}/images`, createImageAuthorizationMiddleware({}, deps), router);
+      });
+
+      it('serves a protected image to its authenticated bearer owner without a cookie', async () => {
+        const path = `${basePath}/images/${VIEWER_ID}/profile.png`;
+        app = express();
+        app.use(`${basePath}/images`, (req, _res, next) => {
+          if (req.headers.cookie === 'session=fixture') {
+            Object.assign(req, { user: { id: VIEWER_ID, tenantId: 'tenant-a' } });
+          }
+          next();
+        });
+        const router = express.Router();
+        mountImages(
           router,
+          (req, _res, next) => {
+            if (req.headers.authorization === 'Bearer verified-owner') {
+              Object.assign(req, {
+                user: { id: VIEWER_ID, tenantId: 'tenant-a' },
+                authStrategy: 'jwt',
+              });
+            }
+            next();
+          },
+          createImageAuthorizationMiddleware({ secureImageLinks: true }, deps),
+          staticCache(imageRoot, { skipGzipScan }) as RequestHandler,
         );
+        app.use(basePath || '/', router);
+        const response = await request(app).get(path).set('Authorization', 'Bearer verified-owner');
+        expect(response.status).toBe(200);
+        expect(response.body).toEqual(ownerBytes);
+        expect(response.headers['cache-control']).toBe('private, no-store');
+        await request(app).get(path).expect(401);
+        await request(app).get(path).set('Authorization', 'Bearer invalid').expect(401);
+        await request(app)
+          .get(path)
+          .set('Cookie', 'session=fixture')
+          .set('Authorization', 'Bearer invalid')
+          .expect(401);
+        await request(app)
+          .get(`${basePath}/images/${VICTIM_ID}/secret.png`)
+          .set('Authorization', 'Bearer verified-owner')
+          .expect(403);
       });
 
       it('denies direct victim requests with and without an active session', async () => {
@@ -919,60 +819,6 @@ describe('createImageAuthorizationMiddleware', () => {
         expect(response.headers['cache-control']).toBe('private, no-store');
         expect(response.headers['content-encoding']).toBe(skipGzipScan ? undefined : 'gzip');
       });
-
-      describe.each(['raw', 'encoded'])('stored assistant paths: %s', (representation) => {
-        it.each(assistantFilenames)(
-          'serves shared assistant avatar %s to a non-owner',
-          async (filename) => {
-            const storedPath = `/images/${OWNER_ID}/${
-              representation === 'raw' ? filename : encodeURIComponent(filename)
-            }`;
-            for (const suffix of ['', '?manual=false', '?manual=true']) {
-              jest.mocked(deps.getAssistant).mockImplementation(async (query) =>
-                query.avatarFilepath?.includes(`${storedPath}${suffix}`)
-                  ? {
-                      _id: new Types.ObjectId(AGENT_DB_ID),
-                      assistant_id: 'asst_shared',
-                      endpoint: 'assistants',
-                    }
-                  : null,
-              );
-              const result = await request(app)
-                .get(`${basePath}/images/${OWNER_ID}/${encodeURIComponent(filename)}`)
-                .set('Cookie', `refreshToken=${signUser(VIEWER_ID)}`)
-                .set('Accept-Encoding', 'gzip');
-              expect(result.status).toBe(200);
-              expect(result.body).toEqual(publicBytes);
-              expect(result.headers['cache-control']).toBe('private, no-store');
-            }
-          },
-        );
-      });
-
-      it.each(['%3Fmanual=true', '%23private', '%2520logo.png'])(
-        'does not alias an assistant filename suffix %s to a stored URL',
-        async (suffix) => {
-          const storedPath = `/images/${OWNER_ID}/${
-            suffix === '%2520logo.png' ? 'company%20logo.png' : 'company logo.png'
-          }?manual=true`;
-          jest.mocked(deps.getAssistant).mockImplementation(async (query) =>
-            query.avatarFilepath?.includes(storedPath)
-              ? {
-                  _id: new Types.ObjectId(AGENT_DB_ID),
-                  assistant_id: 'asst_shared',
-                  endpoint: 'assistants',
-                }
-              : null,
-          );
-          const filename =
-            suffix === '%2520logo.png' ? `company${suffix}` : `company%20logo.png${suffix}`;
-          const result = await request(app)
-            .get(`${basePath}/images/${OWNER_ID}/${filename}`)
-            .set('Cookie', `refreshToken=${signUser(VIEWER_ID)}`);
-          expect(result.status).toBe(403);
-          expect(result.body).not.toEqual(privateBytes);
-        },
-      );
 
       it('serves the exact PUBLIC avatar but not a filename with an encoded delimiter', async () => {
         const response = await request(app)

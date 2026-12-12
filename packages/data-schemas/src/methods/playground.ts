@@ -1,4 +1,4 @@
-import { coveredByCompaction, isAssistantsEndpoint } from 'librechat-data-provider';
+import { coveredByCompaction, isRetiredEndpoint } from 'librechat-data-provider';
 import type {
   PlaygroundAuthor,
   PlaygroundChange,
@@ -61,7 +61,7 @@ export function createPlaygroundMethods(
       revision: conversation.messageHistoryRevision ?? null,
       covered: [],
     };
-    if (isAssistantsEndpoint(conversation.endpointType ?? conversation.endpoint)) {
+    if (isRetiredEndpoint(conversation.endpoint) || isRetiredEndpoint(conversation.endpointType)) {
       return { ...state, reason: 'assistants_history_locked' };
     }
     const suspension = conversation.agentEventActorSuspension?.status;
@@ -81,8 +81,9 @@ export function createPlaygroundMethods(
         .select('messageId parentMessageId content')
         .lean(),
     ]);
-    if (rows.some((row) => isAssistantsEndpoint(row.endpoint)))
+    if (rows.some((row) => isRetiredEndpoint(row.endpoint))) {
       return { ...state, reason: 'assistants_history_locked' };
+    }
     state.covered = [...coveredByCompaction([...rows, ...summaries])];
     return state;
   }

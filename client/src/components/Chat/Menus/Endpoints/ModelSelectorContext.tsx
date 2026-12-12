@@ -1,11 +1,6 @@
 import React, { createContext, useContext, useState, useMemo, useCallback } from 'react';
 import debounce from 'lodash/debounce';
-import {
-  EModelEndpoint,
-  PermissionBits,
-  isAgentsEndpoint,
-  isAssistantsEndpoint,
-} from 'librechat-data-provider';
+import { EModelEndpoint, PermissionBits, isAgentsEndpoint } from 'librechat-data-provider';
 import type * as t from 'librechat-data-provider';
 import type { Endpoint, SelectedValues } from '~/common';
 import {
@@ -16,9 +11,9 @@ import {
   useLocalize,
 } from '~/hooks';
 import { useGetEndpointsQuery, useGetFavoritesQuery, useListAgentsQuery } from '~/data-provider';
-import { useAgentsMapContext, useAssistantsMapContext, useLiveAnnouncer } from '~/Providers';
 import { filterItems, filterSelectorAgents, getModelName } from './utils';
 import { useModelSelectorChatContext } from './ModelSelectorChatContext';
+import { useAgentsMapContext, useLiveAnnouncer } from '~/Providers';
 import useSelectMention from '~/hooks/Input/useSelectMention';
 import { useCatalogReady } from '~/hooks/useCatalogWarmup';
 import useModelSpecs from '~/hooks/Agents/specs';
@@ -33,7 +28,6 @@ type ModelSelectorContextType = {
   modelSpecs: t.TModelSpec[];
   mappedEndpoints: Endpoint[];
   agentsMap: t.TAgentsMap | undefined;
-  assistantsMap: t.TAssistantsMap | undefined;
   endpointsConfig: t.TEndpointsConfig;
 
   // Functions
@@ -66,19 +60,9 @@ interface ModelSelectorProviderProps {
 export function ModelSelectorProvider({ children, startupConfig }: ModelSelectorProviderProps) {
   const agentsReady = useCatalogReady('agents');
   const agentsMap = useAgentsMapContext();
-  const assistantsMap = useAssistantsMapContext();
   const { data: endpointsConfig } = useGetEndpointsQuery();
-  const {
-    endpoint,
-    model,
-    spec,
-    agent_id,
-    assistant_id,
-    getConversation,
-    newConversation,
-    only,
-    onSelectModel,
-  } = useModelSelectorChatContext();
+  const { endpoint, model, spec, agent_id, getConversation, newConversation, only, onSelectModel } =
+    useModelSelectorChatContext();
   const localize = useLocalize();
   const { announcePolite } = useLiveAnnouncer();
   const configuredSpecs = useModelSpecs(startupConfig);
@@ -130,7 +114,6 @@ export function ModelSelectorProvider({ children, startupConfig }: ModelSelector
   const { mappedEndpoints, endpointRequiresUserKey } = useEndpoints({
     agents: agentsQuery.data ?? null,
     agentsQuery,
-    assistantsMap,
     startupConfig,
     endpointsConfig,
     only,
@@ -156,7 +139,6 @@ export function ModelSelectorProvider({ children, startupConfig }: ModelSelector
     // presets,
     modelSpecs,
     getConversation,
-    assistantsMap,
     endpointsConfig,
     newConversation,
     returnHandlers: true,
@@ -167,8 +149,6 @@ export function ModelSelectorProvider({ children, startupConfig }: ModelSelector
     let initialModel = model || '';
     if (isAgentsEndpoint(endpoint) && agent_id) {
       initialModel = agent_id;
-    } else if (isAssistantsEndpoint(endpoint) && assistant_id) {
-      initialModel = assistant_id;
     }
     return {
       endpoint: endpoint || '',
@@ -184,10 +164,8 @@ export function ModelSelectorProvider({ children, startupConfig }: ModelSelector
           model: model ?? null,
           spec: spec ?? null,
           agent_id: agent_id ?? null,
-          assistant_id: assistant_id ?? null,
         } as any)
       : null,
-    assistantsMap,
     setSelectedValues,
   });
 
@@ -202,8 +180,8 @@ export function ModelSelectorProvider({ children, startupConfig }: ModelSelector
       return null;
     }
     const allItems = [...modelSpecs, ...mappedEndpoints];
-    return filterItems(allItems, searchValue, agentsMap, assistantsMap || {}, localize);
-  }, [searchValue, modelSpecs, mappedEndpoints, agentsMap, assistantsMap, localize]);
+    return filterItems(allItems, searchValue, agentsMap, localize);
+  }, [searchValue, modelSpecs, mappedEndpoints, agentsMap, localize]);
 
   const setDebouncedSearchValue = useMemo(
     () =>
@@ -227,8 +205,6 @@ export function ModelSelectorProvider({ children, startupConfig }: ModelSelector
       const endpoint = spec.preset.endpoint ?? null;
       if (isAgentsEndpoint(endpoint)) {
         model = spec.preset.agent_id ?? '';
-      } else if (isAssistantsEndpoint(endpoint)) {
-        model = spec.preset.assistant_id ?? '';
       }
       setSelectedValues({
         endpoint,
@@ -268,11 +244,6 @@ export function ModelSelectorProvider({ children, startupConfig }: ModelSelector
           agent_id: model,
           model: agentsMap?.[model]?.model ?? '',
         });
-      } else if (isAssistantsEndpoint(endpoint.value)) {
-        onSelectEndpoint?.(endpoint.value, {
-          assistant_id: model,
-          model: assistantsMap?.[endpoint.value]?.[model]?.model ?? '',
-        });
       } else if (endpoint.value) {
         onSelectEndpoint?.(endpoint.value, { model });
       }
@@ -286,15 +257,7 @@ export function ModelSelectorProvider({ children, startupConfig }: ModelSelector
       const announcement = localize('com_ui_model_selected', { 0: modelDisplayName });
       announcePolite({ message: announcement, isStatus: true });
     },
-    [
-      agentsMap,
-      announcePolite,
-      assistantsMap,
-      getModelDisplayName,
-      localize,
-      onSelectEndpoint,
-      onSelectModel,
-    ],
+    [agentsMap, announcePolite, getModelDisplayName, localize, onSelectEndpoint, onSelectModel],
   );
 
   const value = useMemo(
@@ -305,7 +268,6 @@ export function ModelSelectorProvider({ children, startupConfig }: ModelSelector
       endpointSearchValues,
       agentsMap,
       modelSpecs,
-      assistantsMap,
       mappedEndpoints,
       endpointsConfig,
       handleSelectSpec,
@@ -324,7 +286,6 @@ export function ModelSelectorProvider({ children, startupConfig }: ModelSelector
       endpointSearchValues,
       agentsMap,
       modelSpecs,
-      assistantsMap,
       mappedEndpoints,
       endpointsConfig,
       handleSelectSpec,

@@ -205,6 +205,9 @@ describe('eraseUserData', () => {
       await model('Balance').insertOne({ user: owner, tokenCredits: 1 });
       await model('AgentApiKey').insertOne({ userId: owner, keyHash: owner.toString() });
     }
+    const legacy = mongoose.connection.db!.collection('assistants');
+    const owned = await legacy.insertOne({ user: userId, tenantId: 'tenant-1' });
+    const unrelated = await legacy.insertOne({ user: otherId, tenantId: 'tenant-1' });
     const { deps, plain, checkpointDeletion, order } = createDeps();
 
     const params = { userId: user, tenantId: 'tenant-1', checkpointer: { ttl: 60 } };
@@ -217,6 +220,8 @@ describe('eraseUserData', () => {
     expect(checkpointDeletion.remember).toHaveBeenCalledWith([`convo-${user}`]);
     expect(order.slice(0, 3)).toEqual(['remember', 'cleanup', 'acknowledge']);
     expect(await count('Conversation', { user })).toBe(0);
+    expect(await legacy.findOne({ _id: owned.insertedId })).toBeNull();
+    expect(await legacy.findOne({ _id: unrelated.insertedId })).not.toBeNull();
     expect(await count('Balance', { user: userId })).toBe(0);
     expect(await count('Balance', { user: otherId })).toBe(1);
     expect(await count('AgentApiKey', { userId })).toBe(0);

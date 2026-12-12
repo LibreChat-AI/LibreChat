@@ -2,8 +2,6 @@ import React, { useCallback } from 'react';
 import { useSetAtom } from 'jotai';
 import { Trans } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
-import { QueryKeys } from 'librechat-data-provider';
-import { useQueryClient } from '@tanstack/react-query';
 import {
   Button,
   Spinner,
@@ -14,7 +12,6 @@ import {
   OGDialogContent,
   useToastContext,
 } from '@librechat/client';
-import type { TMessage } from 'librechat-data-provider';
 import useOpenConversationId from '~/hooks/Conversations/useOpenConversationId';
 import { runPlaygroundAction } from '~/components/Chat/Playground/state';
 import { useDeleteConversationMutation } from '~/data-provider';
@@ -51,7 +48,6 @@ export function DeleteConversationDialog({
   const localize = useLocalize();
   const run = useSetAtom(runPlaygroundAction);
   const navigate = useNavigate();
-  const queryClient = useQueryClient();
   const { showToast } = useToastContext();
   const { newConversation } = useNewConvo();
   const getOpenConversationId = useOpenConversationId();
@@ -83,16 +79,12 @@ export function DeleteConversationDialog({
   });
 
   const confirmDelete = useCallback(() => {
-    const messages = queryClient.getQueryData<TMessage[]>([QueryKeys.messages, conversationId]);
-    const thread_id = messages?.[messages.length - 1]?.thread_id;
-    const endpoint = messages?.[messages.length - 1]?.endpoint;
-
     const deferred = run(
-      () => deleteMutation.mutate({ conversationId, thread_id, endpoint, source: 'button' }),
+      () => deleteMutation.mutate({ conversationId, source: 'button' }),
       conversationId,
     );
     if (deferred) setShowDeleteDialog(false);
-  }, [conversationId, deleteMutation, queryClient, run, setShowDeleteDialog]);
+  }, [conversationId, deleteMutation, run, setShowDeleteDialog]);
 
   return (
     <OGDialogContent

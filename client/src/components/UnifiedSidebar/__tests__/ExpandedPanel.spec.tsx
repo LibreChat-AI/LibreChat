@@ -134,6 +134,7 @@ describe('ExpandedPanel', () => {
   afterEach(() => {
     cleanup();
     harness.client.clear();
+    document.querySelector('base')?.remove();
   });
 
   it.each([true, false])('renders account usage when expanded=%s', async (expanded) => {
@@ -371,6 +372,17 @@ describe('ExpandedPanel', () => {
       }
     });
 
+    /** A new tab follows the href, not the router, so a bare `/c/new` leaves a sub-path deployment. */
+    it('keeps the deployment base path in the href', () => {
+      const base = document.createElement('base');
+      base.setAttribute('href', '/chat/');
+      document.head.appendChild(base);
+
+      renderPanel({ expanded: true });
+
+      expect(screen.getByTestId('new-chat-button')).toHaveAttribute('href', '/chat/c/new');
+    });
+
     it('does not switch panel on new chat click when setting is disabled', () => {
       renderPanel({
         expanded: true,
@@ -410,7 +422,7 @@ describe('ExpandedPanel', () => {
       const renderWithAuth = () => (
         <harness.Wrapper>
           <AuthContext.Provider value={authValue}>
-            <MemoryRouter initialEntries={['/insights']}>
+            <MemoryRouter initialEntries={['/workspace/insights']}>
               <ActivePanelProvider>
                 <ExpandedPanel
                   links={links}

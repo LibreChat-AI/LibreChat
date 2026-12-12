@@ -55,7 +55,6 @@ jest.mock('~/Providers', () => ({
   useAgentsMapContext: () => ({
     'agent-1': { name: 'Archive agent', avatar: { filepath: '/images/agent.png' } },
   }),
-  useAssistantsMapContext: () => ({}),
 }));
 
 jest.mock('~/store', () => {

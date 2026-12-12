@@ -645,6 +645,39 @@ func TestUploadPlanStoreErrorsUseGenericResponses(t *testing.T) {
 
 		assertGenericErrorResponse(t, resp, http.StatusBadGateway, "failed to load media upload plan")
 	})
+
+	t.Run("ack", func(t *testing.T) {
+		t.Parallel()
+
+		upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer upstream.Close()
+
+		store := newFakeUploadPlanStore()
+		store.ackErr = sensitiveErr
+		id := uploadIDVersion + "abcd"
+		if err := store.Put(t.Context(), id, uploadPlan{
+			ExpiresAt: time.Now().Add(time.Hour),
+			Destinations: []uploadDestination{{
+				Name:      centralName,
+				UploadURL: upstream.URL + "/upload",
+			}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		gw := newTestGatewayWithStore(upstream.URL, nil, store)
+		gw.cfg.client = upstream.Client()
+		req := httptest.NewRequest(http.MethodPut, mediaUploadProxyPath+id, strings.NewReader("hello"))
+		resp := httptest.NewRecorder()
+		gw.handle(resp, req)
+
+		assertGenericErrorResponse(t, resp, http.StatusBadGateway, "failed to complete media upload plan")
+		claim, err := store.Claim(t.Context(), id, time.Second)
+		if err != nil || claim.retryAfter <= 0 {
+			t.Fatal("an uncertain acknowledgement should leave the claim to expire")
+		}
+	})
 }
 
 func TestUploadPlanStoreErrorsUseRedactedLogs(t *testing.T) {
@@ -1095,7 +1128,7 @@ func TestTraceProxyRecordsPrometheusMetrics(t *testing.T) {
 	}
 
 	metrics := scrapeMetrics(t, gw)
-	if !strings.Contains(metrics, `langfuse_fanout_trace_exports_total{destination="tenant_eu",result="success",tenant_id="tenant-123"} 1`) {
+	if !strings.Contains(metrics, `langfuse_fanout_trace_exports_total{destination="tenant_eu",librechat_tenant_id="tenant-123",result="success"} 1`) {
 		t.Fatalf("missing trace export metric:\n%s", metrics)
 	}
 	if !strings.Contains(metrics, `langfuse_fanout_upstream_requests_total{destination="collector",operation="trace_collector",status_class="2xx"} 1`) {
@@ -1126,7 +1159,7 @@ func TestTraceProxyBoundsTenantMetricLabels(t *testing.T) {
 		labels := make(map[string]struct{}, len(family.Metric))
 		for _, metric := range family.Metric {
 			for _, label := range metric.Label {
-				if label.GetName() == "tenant_id" {
+				if label.GetName() == "librechat_tenant_id" {
 					labels[label.GetValue()] = struct{}{}
 				}
 			}
@@ -1148,7 +1181,7 @@ func TestTraceProxyBoundsUnknownDestinationLabel(t *testing.T) {
 	gw.recordTraceExport(route{destination: "attacker-controlled"}, "error", "tenant-123")
 
 	metrics := scrapeMetrics(t, gw)
-	if !strings.Contains(metrics, `langfuse_fanout_trace_exports_total{destination="central",result="error",tenant_id="tenant-123"} 1`) {
+	if !strings.Contains(metrics, `langfuse_fanout_trace_exports_total{destination="central",librechat_tenant_id="tenant-123",result="error"} 1`) {
 		t.Fatalf("missing bounded trace destination metric:\n%s", metrics)
 	}
 }
@@ -1213,7 +1246,7 @@ func TestMalformedTenantTraceRecordsErrorMetric(t *testing.T) {
 	}
 
 	metrics := scrapeMetrics(t, gw)
-	if !strings.Contains(metrics, `langfuse_fanout_trace_exports_total{destination="tenant_eu",result="error",tenant_id="<unknown>"} 1`) {
+	if !strings.Contains(metrics, `langfuse_fanout_trace_exports_total{destination="tenant_eu",librechat_tenant_id="<unknown>",result="error"} 1`) {
 		t.Fatalf("missing invalid trace export metric:\n%s", metrics)
 	}
 }
@@ -1404,16 +1437,18 @@ func newUploadURLPath(t *testing.T, value string) string {
 }
 
 type fakeUploadPlanStore struct {
-	mu    sync.Mutex
-	plans map[string]uploadPlan
+	mu     sync.Mutex
+	plans  map[string]uploadPlan
+	claims map[string]uploadClaim
 
 	putErr  error
 	takeErr error
+	ackErr  error
 	pingErr error
 }
 
 func newFakeUploadPlanStore() *fakeUploadPlanStore {
-	return &fakeUploadPlanStore{plans: map[string]uploadPlan{}}
+	return &fakeUploadPlanStore{plans: map[string]uploadPlan{}, claims: map[string]uploadClaim{}}
 }
 
 func (s *fakeUploadPlanStore) Put(_ context.Context, uploadID string, plan uploadPlan) error {
@@ -1427,6 +1462,9 @@ func (s *fakeUploadPlanStore) Put(_ context.Context, uploadID string, plan uploa
 }
 
 func (s *fakeUploadPlanStore) Take(_ context.Context, uploadID string) (uploadPlan, bool, error) {
+	if !validHexUploadID(uploadID) {
+		return uploadPlan{}, false, nil
+	}
 	if s.takeErr != nil {
 		return uploadPlan{}, false, s.takeErr
 	}
@@ -1435,6 +1473,49 @@ func (s *fakeUploadPlanStore) Take(_ context.Context, uploadID string) (uploadPl
 	plan, ok := s.plans[uploadID]
 	delete(s.plans, uploadID)
 	return plan, ok, nil
+}
+
+func (s *fakeUploadPlanStore) Claim(_ context.Context, uploadID string, lease time.Duration) (uploadClaim, error) {
+	if !strings.HasPrefix(uploadID, uploadIDVersion) || !validUploadID(uploadID) {
+		return uploadClaim{}, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	plan, ok := s.plans[uploadID]
+	if !ok || !time.Now().Before(plan.ExpiresAt) {
+		return uploadClaim{}, nil
+	}
+	if wait := time.Until(s.claims[uploadID].deadline); wait > 0 {
+		return uploadClaim{retryAfter: wait}, nil
+	}
+	token, err := randomID()
+	if err != nil {
+		return uploadClaim{}, err
+	}
+	deadline := time.Now().Add(lease)
+	if plan.ExpiresAt.Before(deadline) {
+		deadline = plan.ExpiresAt
+	}
+	claim := uploadClaim{plan: plan, token: token, deadline: deadline}
+	s.claims[uploadID] = claim
+	return claim, nil
+}
+
+func (s *fakeUploadPlanStore) Finish(_ context.Context, uploadID, token string, ack bool) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	claim := s.claims[uploadID]
+	if claim.token != token || !time.Now().Before(claim.deadline) {
+		return false, nil
+	}
+	if ack && s.ackErr != nil {
+		return false, s.ackErr
+	}
+	if ack {
+		delete(s.plans, uploadID)
+	}
+	delete(s.claims, uploadID)
+	return true, nil
 }
 
 func (s *fakeUploadPlanStore) Ping(_ context.Context) error {

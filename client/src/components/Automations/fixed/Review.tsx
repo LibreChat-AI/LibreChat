@@ -5,12 +5,6 @@ import { useSearchParams } from 'react-router-dom';
 import { buildApprovalPreviews } from '@librechat/chat';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  ApprovalProvider,
-  PausedQuestion,
-  ResumeSubmitContext,
-  ToolApproval,
-} from '@librechat/chat/components';
-import {
   Constants,
   dataService,
   MutationKeys,
@@ -18,6 +12,13 @@ import {
   PermissionTypes,
   QueryKeys,
 } from 'librechat-data-provider';
+import {
+  ApprovalCard,
+  ApprovalProvider,
+  PausedQuestion,
+  ResumeSubmitContext,
+  ToolApproval,
+} from '@librechat/chat/components';
 import {
   Alert,
   Button,
@@ -31,9 +32,9 @@ import {
 import type { ResumeSubmitTransport } from '@librechat/chat/components';
 import type { TFixedSchedulePause } from 'librechat-data-provider';
 import type { FixedStreamState } from './stream';
+import { FixedPauseError, fixedPauseStatus, followFixedPause, followFixedRun } from './stream';
 import { useAuthContext, useClockFormat, useHasAccess, useLocalize } from '~/hooks';
 import { fixedSchedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
-import { FixedPauseError, fixedPauseStatus, followFixedPause } from './stream';
 import { useGetStartupConfig } from '~/data-provider/Endpoints';
 import useDeadline from '~/components/Responses/useDeadline';
 import { getMessageTimestamp } from '~/utils';
@@ -135,6 +136,60 @@ export default function FixedRunReview({
   );
 }
 
+function LiveRun({
+  run,
+  conversationId,
+  token,
+  refresh,
+  refreshStop,
+}: {
+  run: string;
+  conversationId: string;
+  token: string;
+  refresh: () => void;
+  refreshStop: () => void;
+}) {
+  const localize = useLocalize();
+  const [attempt, setAttempt] = useState(0);
+  const [output, setOutput] = useState('');
+  const [state, setState] = useState<FixedStreamState>();
+  const client = useQueryClient();
+  useEffect(() => {
+    const controller = new AbortController();
+    followFixedRun({ run, conversationId, token, controller, onText: setOutput, onEnd: setState });
+    return () => controller.abort();
+  }, [run, conversationId, token, attempt]);
+  useEffect(() => {
+    if (state !== 'complete' && state !== 'reconcile') return;
+    refreshStop();
+    void client.invalidateQueries([QueryKeys.scheduleRuns]);
+    void client.invalidateQueries([QueryKeys.messages, conversationId]);
+  }, [client, conversationId, refreshStop, state]);
+  return (
+    <div className="min-w-0 space-y-3">
+      <p role="status">{localize(state ? NOTES[state] : 'com_ui_fixed_run_following')}</p>
+      {output && (
+        <p dir="auto" className="break-words whitespace-pre-wrap">
+          {output}
+        </p>
+      )}
+      {(state === 'interrupted' || state === 'reconcile') && (
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => {
+            refresh();
+            setState(undefined);
+            setAttempt((value) => value + 1);
+          }}
+        >
+          {localize('com_ui_fixed_run_reconnect')}
+        </Button>
+      )}
+    </div>
+  );
+}
+
 function Review({
   run,
   principal,
@@ -167,9 +222,22 @@ function Review({
     refetchOnReconnect: false,
     retry: false,
   });
+  // A refetch can report a consumed pause while retaining its last successful payload.
+  if (running && (!query.data || fixedPauseStatus(query.error) === 404))
+    return (
+      <LiveRun
+        run={run}
+        conversationId={conversationId}
+        token={token}
+        refreshStop={refreshStop}
+        refresh={() => {
+          refreshStop();
+          void query.refetch();
+        }}
+      />
+    );
   if (query.isFetching) return <p role="status">{localize('com_ui_fixed_run_loading')}</p>;
   if (query.isError || !query.data) {
-    if (running && unavailable(query.error)) return null;
     return (
       <div className="space-y-2">
         <Alert variant="error">
@@ -331,25 +399,32 @@ function Controls({ pause }: { pause: TFixedSchedulePause }) {
     return <Alert variant="error">{localize('com_ui_approval_unavailable')}</Alert>;
   }
   const previews = buildApprovalPreviews(requests);
-  return requests.map((request, index) => {
-    const config = configs.get(request.tool_call_id);
-    if (!config) return null;
-    const preview = previews[index];
-    return (
-      <section key={request.tool_call_id} className="space-y-2">
-        <h2 className="text-sm font-medium break-words">{preview.toolName}</h2>
-        <pre className="bg-surface-secondary max-h-52 overflow-auto rounded-lg p-3 text-xs break-words whitespace-pre-wrap">
-          {preview.body || localize('com_ui_no_arguments')}
-        </pre>
-        {preview.truncated && (
-          <p className="text-text-secondary text-xs">{localize('com_ui_preview_truncated')}</p>
-        )}
-        <ToolApproval
-          toolCallId={request.tool_call_id}
-          args={request.arguments}
-          approval={{ ...config, actionId, description: preview.description }}
-        />
-      </section>
-    );
-  });
+  const batch = requests.length > 1;
+  return (
+    <div className="bg-surface-secondary rounded-theme-surface-lg flex flex-col gap-2 p-2">
+      {requests.map((request, index) => {
+        const config = configs.get(request.tool_call_id);
+        if (!config) return null;
+        const preview = previews[index];
+        return (
+          <ApprovalCard
+            key={request.tool_call_id}
+            actionId={actionId}
+            toolCallId={request.tool_call_id}
+            toolName={request.name}
+            preview={preview}
+            localize={localize}
+            index={batch ? index : undefined}
+          >
+            <ToolApproval
+              framed
+              toolCallId={request.tool_call_id}
+              args={request.arguments}
+              approval={{ ...config, actionId, description: preview.description }}
+            />
+          </ApprovalCard>
+        );
+      })}
+    </div>
+  );
 }

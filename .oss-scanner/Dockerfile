@@ -1,4 +1,4 @@
-FROM docker.io/library/node:24.22.3-bookworm
+FROM docker.io/library/node:24.24.0-bookworm
 
 ENV DEBIAN_FRONTEND=noninteractive \
     SCARF_ANALYTICS=false \

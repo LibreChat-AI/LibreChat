@@ -308,10 +308,12 @@ describe('SchedulePanelEditor', () => {
     expect(await screen.findByRole('button', { name: 'Open' })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Open in full page' }));
-    expect(mockNavigate).toHaveBeenCalledWith('/automations?schedule=sched-1');
+    expect(mockNavigate).toHaveBeenCalledWith('/workspace/automations/activity?schedule=sched-1');
 
     fireEvent.click(screen.getByRole('button', { name: 'View all' }));
-    expect(mockNavigate).toHaveBeenCalledWith('/automations?automation=schedule:sched-1');
+    expect(mockNavigate).toHaveBeenCalledWith(
+      '/workspace/automations/activity?automation=schedule:sched-1',
+    );
 
     // Real Active switch mutation through useScheduleActions -> useUpdateScheduleMutation
     fireEvent.click(screen.getByRole('switch', { name: 'Active' }));
@@ -494,7 +496,7 @@ describe('SchedulePanelEditor', () => {
       pendingGo?.();
     });
     expect(onBack).toHaveBeenCalledTimes(1);
-    expect(mockNavigate).toHaveBeenCalledWith('/automations?schedule=sched-1');
+    expect(mockNavigate).toHaveBeenCalledWith('/workspace/automations/activity?schedule=sched-1');
 
     mockNavigate.mockClear();
     pendingGo = null;
@@ -505,7 +507,9 @@ describe('SchedulePanelEditor', () => {
     act(() => {
       pendingGo?.();
     });
-    expect(mockNavigate).toHaveBeenCalledWith('/automations?automation=schedule:sched-1');
+    expect(mockNavigate).toHaveBeenCalledWith(
+      '/workspace/automations/activity?automation=schedule:sched-1',
+    );
 
     mockNavigate.mockClear();
     pendingGo = null;
@@ -532,7 +536,9 @@ describe('SchedulePanelEditor', () => {
     fireEvent.click(within(leaveDialog).getByRole('button', { name: 'Discard' }));
 
     await waitFor(() => {
-      expect(mockNavigate).toHaveBeenCalledWith('/automations?automation=schedule:sched-1');
+      expect(mockNavigate).toHaveBeenCalledWith(
+        '/workspace/automations/activity?automation=schedule:sched-1',
+      );
     });
     expect(screen.getByLabelText(/^Name/)).toHaveValue('Morning briefing');
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();

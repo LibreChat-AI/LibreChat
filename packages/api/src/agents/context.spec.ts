@@ -758,5 +758,25 @@ describe('Agent Context Utilities', () => {
       expect(agent.instructions).toBe('Base');
       expect(agent.additional_instructions).toBe('Existing dynamic\n\nContext');
     });
+
+    it('keeps this run\u2019s context out of the text the cache identity follows', async () => {
+      const agent: AgentWithTools & { configuredAdditionalInstructions?: string } = {
+        id: 'test-agent',
+        instructions: 'Base',
+        additional_instructions: 'Authored tail',
+        tools: [],
+      };
+
+      mockMCPManager.formatInstructionsForContext.mockResolvedValue('');
+
+      await applyContextToAgent({
+        agent,
+        sharedRunContext: 'Memory: the user prefers brevity',
+        mcpManager: mockMCPManager,
+      });
+
+      expect(agent.additional_instructions).toContain('Memory: the user prefers brevity');
+      expect(agent.configuredAdditionalInstructions).toBe('Authored tail');
+    });
   });
 });

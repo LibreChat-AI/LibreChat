@@ -6,19 +6,16 @@ import {
   replyText,
   uniqueName,
   replyPrompt,
-  requestJson,
   messagesView,
   NEW_CHAT_PATH,
   isAgentsStream,
   MOCK_ENDPOINTS,
   sendMessage,
-  getAccessToken,
-  isAssistantsStop,
   selectMockEndpoint,
   uploadViaUnifiedButton,
   sendMessageAndWaitForCompletion,
 } from '../helpers';
-import { deleteConversations, seedConversations, withMongo } from '../db';
+import { deleteConversations, seedConversations } from '../db';
 import { openChatHistory, openConversationMenu } from './sidebar';
 import { closeMobileDrawer } from '../agents.helpers';
 import { getE2EUser } from '../../../setup/user';
@@ -160,55 +157,6 @@ async function expectNothingOf(page: Page, prompt: string, chunk: RegExp) {
   await expect(messagesView(page).getByText(chunk)).toHaveCount(0);
 }
 
-const ASSISTANT_MODEL = 'gpt-4o-mini';
-
-/**
- * Sends a new chat's first turn to a new assistant and returns once its reply is streaming. The
- * Assistants stream keeps the address at `/c/new`, so the chat's id is read from its saved prompt.
- * With `stopFails`, the fake Assistants API cannot read the run back, so stopping it fails.
- */
-async function startSlowAssistantChat(page: Page, label: string, { stopFails = false } = {}) {
-  const prompt = stopFails
-    ? `E2E_ASSISTANT_SLOW:E2E_ASSISTANT_STEPS_FAIL:${label}`
-    : `E2E_ASSISTANT_SLOW:${label}`;
-  await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
-  const token = await getAccessToken(page);
-  const assistant = await requestJson<{ id: string }>(page, {
-    path: '/api/assistants/v2',
-    token,
-    method: 'POST',
-    body: { endpoint: 'assistants', model: ASSISTANT_MODEL, name: `E2E ${label}` },
-  });
-  const removeAssistant = () =>
-    requestJson(page, {
-      path: `/api/assistants/v2/${encodeURIComponent(assistant.id)}?endpoint=assistants&model=${ASSISTANT_MODEL}`,
-      token,
-      method: 'DELETE',
-      body: { endpoint: 'assistants' },
-    });
-  await page.goto(
-    `/c/new?endpoint=assistants&model=${ASSISTANT_MODEL}&assistant_id=${encodeURIComponent(assistant.id)}`,
-    { timeout: 15000 },
-  );
-  const input = page.getByRole('textbox', { name: 'Message input' });
-  await input.fill(prompt);
-  await expect(input).toHaveValue(prompt);
-  await input.press('Enter');
-  await expect(messagesView(page).getByText(/achunk-005/)).toBeVisible({ timeout: 20000 });
-  let conversationId = '';
-  await expect
-    .poll(async () => {
-      conversationId = await withMongo(async (db) => {
-        const saved = await db.collection('messages').findOne({ text: prompt });
-        return typeof saved?.conversationId === 'string' ? saved.conversationId : '';
-      });
-      return conversationId;
-    })
-    .not.toBe('');
-  return { conversationId, prompt, removeAssistant };
-}
-
-/** Deletes or archives a chat from its sidebar row and waits for the change to land. */
 async function removeFromSidebar(page: Page, row: Locator, action: 'Delete' | 'Archive') {
   await openChatHistory(page);
   await expect(row).toBeVisible({ timeout: 20000 });
@@ -402,57 +350,6 @@ test.describe('removing another chat', () => {
     await expect(input).toHaveValue('');
     await expect(page.getByRole('button', { name: 'Stop generating' })).toHaveCount(0);
     await expectNothingOf(page, `E2E_SLOW_REPLY:${label}`, /chunk-\d{3}/);
-  });
-
-  test('archiving an assistant chat while it streams its first reply opens a new chat @scenario:archiving-a-streaming-assistant-chat-opens-a-new-chat', async ({
-    page,
-  }) => {
-    test.setTimeout(120000);
-    const armHold = await holdRemovalForNextChunk(page);
-    const label = uniqueName('assistant-archive');
-    const { conversationId, prompt, removeAssistant } = await startSlowAssistantChat(page, label);
-    cleanup.push(conversationId);
-    try {
-      await armHold();
-      const stopped = page.waitForResponse(isAssistantsStop, { timeout: 30000 });
-      await removeFromSidebar(page, rowOf(page, conversationId), 'Archive');
-
-      /** Leaving the stream asks the server to stop the run; the composer is ready once it has. */
-      expect((await stopped).status()).toBe(200);
-      await expect(page.getByRole('button', { name: 'Stop generating' })).toHaveCount(0);
-      await expect(page.getByTestId('send-button')).toBeVisible();
-      await expect(page).toHaveURL(/\/c\/new(\?|$)/);
-      await expect(page.getByRole('textbox', { name: 'Message input' })).toHaveValue('');
-      await expectNothingOf(page, prompt, /achunk-\d{3}/);
-    } finally {
-      await removeAssistant();
-    }
-  });
-
-  test('archiving an assistant chat whose stop fails on the server still opens a new chat @scenario:archiving-an-assistant-chat-whose-stop-fails-opens-a-new-chat', async ({
-    page,
-  }) => {
-    test.setTimeout(120000);
-    const label = uniqueName('assistant-stop-fails');
-    const { conversationId, prompt, removeAssistant } = await startSlowAssistantChat(page, label, {
-      stopFails: true,
-    });
-    cleanup.push(conversationId);
-    try {
-      const stopped = page.waitForResponse(isAssistantsStop, { timeout: 30000 });
-      await removeFromSidebar(page, rowOf(page, conversationId), 'Archive');
-
-      /** The run is cancelled but cannot be read back, and the stop answers with an error. Once
-       *  that answer lands the composer is ready, and the pane stays on the new chat. */
-      expect((await stopped).status()).toBe(500);
-      await expect(page.getByRole('button', { name: 'Stop generating' })).toHaveCount(0);
-      await expect(page.getByTestId('send-button')).toBeVisible();
-      await expect(page).toHaveURL(/\/c\/new(\?|$)/);
-      await expect(page.getByRole('textbox', { name: 'Message input' })).toHaveValue('');
-      await expectNothingOf(page, prompt, /achunk-\d{3}/);
-    } finally {
-      await removeAssistant();
-    }
   });
 
   test('a new chat opened while the last one is being archived keeps its attachment @scenario:a-chat-opened-while-an-archive-lands-keeps-its-attachment', async ({

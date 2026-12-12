@@ -1,10 +1,6 @@
 import type {
-  ImageFile,
-  ChatTransport,
-  ChatErrorData,
   TSubmission,
   TAttachment,
-  PartMetadata,
   TConversation,
   EventSubmission,
   CodeApprovalMode,
@@ -134,47 +130,10 @@ export type TemplateServices = {
   reconcileFailedCode: (submission: EventSubmission, conversationId?: string) => void;
 };
 
-/** The assistants abort route and the run it stops. */
-export type AbortRunRequest = {
-  /** The assistants endpoint whose `/abort` route owns the run. */
-  endpoint: string;
-  /** `conversationId:responseMessageId` of the run to stop. */
-  abortKey: string;
-};
-
 /** The app's file, memory and preview caches a streamed turn keeps in step. */
 export type FileServices = {
   /** Records an attachment a tool produced (a file, a memory update, a preview). */
   onAttachment: (attachment: TAttachment) => void;
-  /** Records an image file a content frame carries. */
-  onImageFile: (file: ImageFile & PartMetadata) => void;
-};
-
-/** The signed-in requests the handlers make themselves. */
-export type EventTransportServices = {
-  /** Stops an Assistants run, which has no resumable generation to address. */
-  abortRun: (request: AbortRunRequest) => Promise<Response>;
-};
-
-/**
- * What the Assistants stream needs beyond the event services: it posts its own turn, so it owns
- * the signed-in transport, the balance refresh after a turn and the terms check on a refusal.
- */
-export type LegacyStreamServices = {
-  /** The signed-in user's stream transport. */
-  transport: ChatTransport;
-  /** Refetches the user's balance when the deployment tracks one. */
-  refreshBalance: () => void;
-  /** Reopens the terms dialog when an error is a terms refusal, returning the text to show. */
-  reopenTermsOnRefusal: (data: ChatErrorData | null | undefined) => string | null;
-  /** Clears the composer drafts a finished send leaves behind. */
-  clearComposerDrafts: (
-    runIndex: number,
-    conversationId?: string | null,
-    options?: { includeNewChatDraft?: boolean },
-  ) => void;
-  /** As `ResumableCache.releaseNewConversation`, for a first turn this stream was closed on. */
-  releaseNewConversation: (conversationId: string) => void;
 };
 
 /** The pane a set of event services writes for. */
@@ -195,6 +154,5 @@ export type EventServices = {
   focus: FocusServices;
   templates: TemplateServices;
   files: FileServices;
-  transport: EventTransportServices;
   logger: TurnLogger;
 };

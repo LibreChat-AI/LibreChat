@@ -250,9 +250,7 @@ jest.mock('@librechat/chat/react', () => ({
     attachmentHandler: jest.fn(),
     stepHandler: mockStepHandler,
     titleHandler: mockTitleHandler,
-    contentHandler: mockContentHandler,
     syncHandler: mockSyncHandler,
-    resetContentHandler: jest.fn(),
     syncStepMessage: jest.fn(),
     prunePtcTraces: jest.fn(),
     clearStepMaps: mockClearStepMaps,
@@ -287,7 +285,6 @@ const mockFinalHandler = jest.fn();
 const mockCreatedHandler = jest.fn();
 const mockStepHandler = jest.fn();
 const mockTitleHandler = jest.fn();
-const mockContentHandler = jest.fn();
 const mockSyncHandler = jest.fn();
 const mockSetIsSubmitting = jest.fn();
 const mockClearStepMaps = jest.fn();

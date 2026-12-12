@@ -1,5 +1,5 @@
 import { isForcedTemporaryRetention } from 'librechat-data-provider';
-import type { ClientSession, FilterQuery, Model, Types } from 'mongoose';
+import type { ClientSession, QueryFilter, Model, Types } from 'mongoose';
 import type { SchemaWithMeiliMethods } from '~/models/plugins/mongoMeili';
 import type { AppConfig, IConversation, IMessage } from '~/types';
 import type { FixedScheduleWrites } from './fixedSchedule';
@@ -20,7 +20,7 @@ type Context = { userId: string; interfaceConfig?: AppConfig['interfaceConfig'] 
 type Target = { conversationId: string; messageIds?: string[] };
 type Conversion = {
   recoverable?: boolean;
-  filter?: FilterQuery<IConversation>;
+  filter?: QueryFilter<IConversation>;
   set?: Pick<IConversation, 'isArchived' | 'archivedAt'>;
 };
 

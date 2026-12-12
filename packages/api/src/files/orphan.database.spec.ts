@@ -11,7 +11,7 @@ let methods: ReturnType<typeof createMethods>;
 const logger = { error: jest.fn() };
 
 beforeAll(async () => {
-  mongo = await MongoMemoryServer.create();
+  mongo = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
   createModels(mongoose);
   await mongoose.connect(mongo.getUri());
   File = mongoose.models.File as mongoose.Model<IMongoFile>;

@@ -49,7 +49,7 @@ export interface CollectedMetadataEntry {
     cache_creation_input_tokens?: number;
     cache_read_input_tokens?: number;
     /** OpenAI raw usage. */
-    prompt_tokens_details?: { cached_tokens?: number };
+    prompt_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
   };
   tokenUsage?: { promptTokens?: number; completionTokens?: number };
   usage_metadata?: {
@@ -89,7 +89,16 @@ export function mapCollectedMetadataToUsage(
         item.usage.completion_tokens ?? item.usage.output_tokens ?? item.usage.outputTokens;
       cache_read =
         item.usage.cache_read_input_tokens ?? item.usage.prompt_tokens_details?.cached_tokens;
-      cache_creation = item.usage.cache_creation_input_tokens;
+      cache_creation =
+        item.usage.cache_creation_input_tokens ??
+        item.usage.prompt_tokens_details?.cache_write_tokens;
+      const anthropic =
+        item.usage.cache_read_input_tokens != null ||
+        item.usage.cache_creation_input_tokens != null;
+      if (anthropic && input_tokens != null) {
+        /** Anthropic reports input apart from its cache counts; the normalized shape counts them inside. */
+        input_tokens += (cache_read ?? 0) + (cache_creation ?? 0);
+      }
     } else if (item.tokenUsage) {
       input_tokens = item.tokenUsage.promptTokens;
       output_tokens = item.tokenUsage.completionTokens;

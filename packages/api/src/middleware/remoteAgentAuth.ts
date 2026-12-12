@@ -276,6 +276,7 @@ async function resolveUser(
 async function selectOpenIdRoleForOpenIdSync(
   payload: JwtPayload,
   user: IUser,
+  audience: string,
   getRolesByNames: RemoteAgentAuthDeps['getRolesByNames'],
 ): Promise<string | undefined> {
   const options = getOpenIdRoleSyncOptions();
@@ -300,6 +301,7 @@ async function selectOpenIdRoleForOpenIdSync(
   const openIdRoleValues = await getOpenIdRolesForOpenIdSync({
     options,
     accessClaims: payload,
+    audience,
     decodeToken: () => payload,
     resolveGroupOverage: async () => [],
   });
@@ -502,6 +504,7 @@ export function createRemoteAgentAuth({
       const selectedRole = await selectOpenIdRoleForOpenIdSync(
         payload,
         userResolution.user,
+        oidcConfig.audience,
         getRolesByNames,
       );
       const roleChanged = Boolean(selectedRole);

@@ -32,6 +32,8 @@ const {
   clearSessionHintCookie,
   compareSecret,
   sanitizeUserForResponse,
+  sanitizeAzureAvatar,
+  getAzureResponseEndpoint,
 } = require('@librechat/api');
 const { Tools, Constants, FileSources } = require('librechat-data-provider');
 const { updateUserPluginAuth, deleteUserPluginAuth } = require('~/server/services/PluginService');
@@ -100,7 +102,7 @@ const getUserController = async (req, res) => {
       logger.error('Error getting new S3 URL for avatar:', error);
     }
   }
-  res.status(200).send(userData);
+  res.status(200).send(sanitizeAzureAvatar(userData, getAzureResponseEndpoint(process.env)));
 };
 
 const getTermsStatusController = async (req, res) => {
@@ -434,7 +436,6 @@ const deleteUserController = async (req, res) => {
         openCheckpointDeletion,
         deleteSharedLinks: (id) => deleteAllSharedLinksWithCleanup(id, { awaitCleanup: true }),
         deleteSubscriptions: (id) => createSubscriptions(mongoose).purge(id),
-        /** The DELETE carries no body without 2FA, and account erasure targets no assistant. */
         deleteStoredFiles: (files) =>
           processDeleteRequest({
             req: Object.assign(Object.create(req), { body: {}, config: appConfig }),

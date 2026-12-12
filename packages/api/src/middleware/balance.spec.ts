@@ -634,6 +634,7 @@ describe('createSetBalanceConfig', () => {
       // Create balance record with null tokenCredits
       await Balance.create({
         user: userId,
+        // @ts-expect-error Exercise a legacy balance record with an explicit null.
         tokenCredits: null,
       });
 

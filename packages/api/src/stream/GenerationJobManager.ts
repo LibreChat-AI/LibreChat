@@ -49,6 +49,8 @@ import type {
   EarlyBufferRecoveryFailureReason,
   EarlyBufferRecoveryOutcome,
 } from '../types/earlyBufferRecovery';
+import type { ConversationClaim, createConversationClaims } from '../schedules/claim';
+import type { WorkspaceDispatchLease } from './internal/providerLease';
 import type { ErrorTurnSnapshot } from '../conversations/announce';
 import type { RedisFinalizationRecovery } from './redisOutage';
 import type { AgentStartupTelemetry } from '~/agents/startup';
@@ -81,9 +83,15 @@ import {
   setGenerationJobsInFlight,
   recordGenerationJob,
 } from '~/app/metrics';
+import {
+  bindWorkspaceDispatchLease,
+  generationWriteEpoch,
+  monitorProviderLease,
+} from './internal/providerLease';
 import { REDIS_STREAM_INTERRUPTED, isRedisOutage, retryRedisFinalization } from './redisOutage';
+import { claimConversationGeneration, conversationClaimUnavailable } from '../schedules/claim';
 import { isRecoveredSteerPayload, RecoveredSteerPayloadMismatchError } from './SteerRecovery';
-import { generationWriteEpoch, monitorProviderLease } from './internal/providerLease';
+import { bindProtectedTelemetry } from '~/protection/telemetry';
 import { projectTerminalEvent } from './terminalProjection';
 import { assertJobStoreV2 } from './jobStoreCapabilities';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -115,6 +123,7 @@ import {
   REDIS_ABORT_TERMINAL_GRACE_MS,
   REDIS_EVENT_REORDER_TIMEOUT_MS,
   REDIS_REPLACEMENT_HANDOFF_MAX_WAIT_MS,
+  TERMINAL_PERSISTENCE_TIMEOUT_MS,
 } from './internal/timing';
 import { filterPersistableAbortContent } from './abortContent';
 import { toClientPendingAction } from '~/agents/hitl/policy';
@@ -178,10 +187,6 @@ const SHUTTING_DOWN_ERROR = 'Generation job manager is shutting down';
 export const TERMINAL_PUBLICATION_RECONNECT_ERROR =
   'Terminal publication failed; reconnect to load the durable result';
 export const GENERATION_RECOVERY_FAILED_ERROR = 'generation_recovery_failed';
-/** Upper bound for a terminal owner's required persistence barrier. A crashed
- * owner leaves the durable pending bit behind; the next read or subscriber
- * promotes it to conservative reconciliation after this window. */
-const TERMINAL_PERSISTENCE_TIMEOUT_MS = 30_000;
 /** Hard bounds for a runtime's local early-event replay buffer. The buffer
  * bridges emission to first attachment, but a generation streaming with no
  * attached subscriber would otherwise grow it for its entire duration. On
@@ -990,6 +995,11 @@ type DeferredDelivery =
  * });
  * ```
  */
+type ConversationClaims = {
+  enabled: () => Promise<boolean>;
+  acquire: ReturnType<typeof createConversationClaims>;
+};
+
 class GenerationJobManagerClass {
   private admissionGuard?: (userId: string) => Promise<boolean>;
 
@@ -1037,6 +1047,7 @@ class GenerationJobManagerClass {
   private terminalClaimRuntimes = new WeakMap<TerminalJobClaim, RuntimeJobState | null>();
   /** Runtimes whose claimant is still finalizing: their cleanup belongs to finishTerminalJob. */
   private finalizingRuntimes = new WeakSet<RuntimeJobState>();
+  private readonly completedProviderSignals = new WeakSet<AbortSignal>();
   private terminalClaimRecoveries = new WeakMap<TerminalJobClaim, RedisFinalizationRecovery>();
 
   /** Claims whose durable final exists but whose DONE transport publication
@@ -1078,6 +1089,8 @@ class GenerationJobManagerClass {
       drain?: Promise<boolean>;
       retryDrain?: () => Promise<boolean>;
       stopLease?: () => void;
+      beginLeaseDrain?: () => (marked: boolean) => void;
+      workspaceDispatch?: WorkspaceDispatchLease;
     }
   >();
 
@@ -1089,6 +1102,7 @@ class GenerationJobManagerClass {
   private _deltaCoalescingEnabled = false;
 
   private recordFixedDrain?: (job: SerializableJobData, paused?: true) => Promise<void | boolean>;
+  private conversationClaims?: ConversationClaims;
   private generationFence?: Pick<GenerationFenceStorage, 'advance'>;
 
   private retireCompaction?: (job: SerializableJobData) => Promise<void>;
@@ -1199,6 +1213,7 @@ class GenerationJobManagerClass {
     isRedis?: boolean;
     cleanupOnComplete?: boolean;
     generationFence?: Pick<GenerationFenceStorage, 'advance'>;
+    conversationClaims?: ConversationClaims;
     retireCompaction?: (job: SerializableJobData) => Promise<void>;
     recordFixedDrain?: (job: SerializableJobData, paused?: true) => Promise<void | boolean>;
   }): void {
@@ -1262,6 +1277,7 @@ class GenerationJobManagerClass {
     this.eventTransport = services.eventTransport;
     this._isRedis = services.isRedis ?? false;
     this.generationFence = services.generationFence;
+    this.conversationClaims = services.conversationClaims;
     /** Coalescing needs BOTH configured services to actually batch: the flush
      * capabilities are how implementations advertise it. A custom transport
      * without them would silently lose the awaited per-event ordering contract
@@ -3561,6 +3577,9 @@ class GenerationJobManagerClass {
         contextMeta: jobData.contextMeta,
         // Surface the owning replica's seal capability so the steer route can
         // honour it instead of probing its own (possibly older) SDK.
+        assistantProtected: jobData.assistantProtected,
+        assistantBatch: jobData.assistantBatch,
+        assistantPolicyDigest: jobData.assistantPolicyDigest,
         preemptCapable: jobData.preemptCapable,
         // Same owner-recorded pattern for quote handling, execution-bound so a
         // legacy resume's execution rewrite invalidates a stale assertion.
@@ -5052,6 +5071,11 @@ class GenerationJobManagerClass {
           recordGenerationStreamAttachment(this.storeLabel, 'never_attached');
         }
         this.releaseAbortSubscription(runtime);
+        const { signal } = runtime.abortController;
+        if (status === 'complete' && !signal.aborted) {
+          // Successful cleanup aborts the runtime before its provider records the drain.
+          this.completedProviderSignals.add(signal);
+        }
         runtime.abortController.abort();
         if (status === 'error') {
           runtime.startupTelemetry?.end('error', new Error(error ?? 'Generation failed'));
@@ -6091,7 +6115,7 @@ class GenerationJobManagerClass {
       ...(prepared?.deferDeliveryUntilActivated === true && {
         activate: activateDelivery,
       }),
-      unsubscribe: (): void => {
+      unsubscribe: bindProtectedTelemetry((): void => {
         if (!subscriptionActive) {
           return;
         }
@@ -6128,7 +6152,7 @@ class GenerationJobManagerClass {
           }
         }
         resolveDetached();
-      },
+      }),
     };
     if (detachSignal?.aborted) {
       subscription.unsubscribe();
@@ -9122,10 +9146,11 @@ class GenerationJobManagerClass {
     const owner = this.openProviderExecutions.get(key);
     // The caller has finished its writes. Disarm before the durable drain can
     // let a same-replica resume reuse this runtime's AbortController.
-    owner?.stopLease?.();
     const drain = async () => {
+      const confirm = owner?.beginLeaseDrain?.();
+      let marked = false;
       try {
-        const marked = await this.recordProviderExecutionDrain(
+        marked = await this.recordProviderExecutionDrain(
           streamId,
           expectedCreatedAt,
           providerExecutionId,
@@ -9135,6 +9160,7 @@ class GenerationJobManagerClass {
         if (owner) owner.retryDrain = undefined;
         return marked;
       } finally {
+        confirm?.(marked);
         if (owner) owner.drain = undefined;
         if (!owner?.retryDrain && this.openProviderExecutions.get(key) === owner) {
           this.closeProviderExecution(streamId, expectedCreatedAt, providerExecutionId);
@@ -9313,6 +9339,33 @@ class GenerationJobManagerClass {
     return this.recordProviderExecutionDrain(streamId, expectedCreatedAt, providerExecutionId);
   }
 
+  async claimConversation(
+    user: string,
+    conversationId: string,
+    fixed: boolean,
+    destination?: string,
+  ): Promise<ConversationClaim | undefined> {
+    const claims = this.conversationClaims;
+    if (!claims) return;
+    if (!fixed) {
+      const enabled = await claims.enabled().catch((error: unknown) => {
+        logger.warn(
+          '[GenerationJobManager] Conversation claim policy unavailable',
+          getSafeErrorMetadata(error),
+        );
+        throw conversationClaimUnavailable();
+      });
+      if (!enabled) return;
+    }
+    const tenantId = getTenantId();
+    if (tenantId === SYSTEM_TENANT_ID) throw new Error('Invalid chat generation tenant');
+    return claimConversationGeneration(
+      claims.acquire,
+      { user, conversationId, tenantId, fixed },
+      destination,
+    );
+  }
+
   async beginFencedChatProvider(
     streamId: string,
     createdAt: number,
@@ -9361,7 +9414,14 @@ class GenerationJobManagerClass {
       recovery,
       lease,
     );
-    if (started) bindGenerationWrites(scope, writeEpoch);
+    if (started) {
+      bindGenerationWrites(scope, writeEpoch);
+      const key = this.providerExecutionKey(streamId, createdAt, provider);
+      const dispatch = this.openProviderExecutions.get(key)?.workspaceDispatch;
+      bindWorkspaceDispatchLease(
+        dispatch ?? { canDispatch: () => false, canDispatchDetached: () => false },
+      );
+    }
     return started;
   }
 
@@ -9432,10 +9492,17 @@ class GenerationJobManagerClass {
         );
         if (started) {
           const controller = runtime.abortController;
-          entry.stopLease = monitorProviderLease({
+          const monitor = monitorProviderLease({
             ...lease,
             startedAt: sentAt,
+            signal: controller.signal,
+            completed: () => this.completedProviderSignals.has(controller.signal),
             renew: () => renew(streamId, expectedCreatedAt, providerExecutionId, lease),
+            unreachable: (error) =>
+              logger.warn(
+                '[GenerationJobManager] Provider lease renewal failed; generation continues behind the write fence',
+                getSafeErrorMetadata(error),
+              ),
             lost: () => {
               if (
                 this.openProviderExecutions.get(key) === entry &&
@@ -9445,6 +9512,9 @@ class GenerationJobManagerClass {
               }
             },
           });
+          entry.stopLease = monitor.stop;
+          entry.beginLeaseDrain = monitor.beginDrain;
+          entry.workspaceDispatch = monitor;
           if (
             this.openProviderExecutions.get(key) !== entry ||
             this.shuttingDown ||
@@ -9480,8 +9550,8 @@ class GenerationJobManagerClass {
           current.providerExecutionId === providerExecutionId &&
           current.providerExecutionStartedId === providerExecutionId &&
           current.providerExecutionOwnerId === ownerId;
-        if (confirmed) return true;
-        throw error;
+        if (!confirmed) throw error;
+        started = true;
       } finally {
         if (!confirmed)
           this.closeProviderExecution(streamId, expectedCreatedAt, providerExecutionId);

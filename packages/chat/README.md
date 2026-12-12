@@ -1,11 +1,8 @@
 # @librechat/chat
 
-The chat state, transport and message components LibreChat's own app renders, as a package another
-React app can render too. It draws with [`@librechat/client`](../client/src/theme/README.md), which
-supplies the primitives, the theme and the color roles.
-
-The package is at `0.1.0` and not yet published. What it leaves to the app is listed
-[at the end](#what-the-app-supplies).
+`@librechat/chat` contains LibreChat's chat state, transport and message components. For the
+supported install and upgrade contract, see [External React host](#external-react-host).
+The implementation reference below is for LibreChat maintainers and is not a public API promise.
 
 ## Entries
 
@@ -13,13 +10,14 @@ The package is at `0.1.0` and not yet published. What it leaves to the app is li
 | -------------------------------- | -------------------------------------------------------------------- |
 | `@librechat/chat`                | The core: chat state and the generation transport. No React.         |
 | `@librechat/chat/react`          | Hooks, contexts and the host providers an app fills in.              |
+| `@librechat/chat/host`           | Scoped theme and portal primitives for an external React host.       |
 | `@librechat/chat/components`     | The message, part, composer and side-chat components.                |
 | `@librechat/chat/locales/*`      | The strings the components show, one JSON file per language.         |
 | `@librechat/chat/style.css`      | The package's own hand-written rules, for an app that runs Tailwind. |
 | `@librechat/chat/standalone.css` | Everything, compiled, for an app that does not.                      |
 
 The strings and the compiled stylesheet are written by their own steps, `npm run build:locales` and
-`npm run build:css`, which `prepack` runs after `npm run build`.
+`npm run build:css`, which `prepack` runs after building the bundled distribution.
 
 ## Styles
 
@@ -53,10 +51,13 @@ packages' stylesheets. Two things keep it out of the rest of the page:
   @layer reset, librechat;
   ```
 
-The theme's custom properties (`--text-primary` and the rest) are still set on the document, since
-that is where `ThemeProvider` writes them.
+Theme defaults are scoped to `.librechat`. Pass that element as the `target` of
+`ThemeProvider` from `@librechat/chat/host` to keep theme updates off the document root.
 
-### An app with Tailwind 4
+### LibreChat workspace build with Tailwind 4
+
+This is for the LibreChat workspace build only. External React hosts, including hosts using
+Tailwind, should import `standalone.css` for the complete packaged styles and math fonts.
 
 Follow the client package's [Tailwind setup](../client/src/theme/README.md): its preset, its
 `theme.css`, its `style.css` and class-based dark mode. Then add this package's build to the
@@ -265,6 +266,32 @@ const renderers = extendPartRenderers({
 />;
 ```
 
+To keep the package's tool card and change only what it shows when expanded, give a body by tool
+name in `toolInfo` instead of a whole card in `tools`. The card keeps its header, status, expand,
+attachments and sign-in prompt, and draws the body in place of its parameters and output:
+
+```tsx
+import { ChatPanel } from '@librechat/chat/host';
+import { extendPartRenderers } from '@librechat/chat/components';
+import type { ToolInfoProps } from '@librechat/chat/components';
+
+function QueryTabs({ args, output }: ToolInfoProps) {
+  /* `args` is the call's arguments as JSON text; `output` is the tool's result. */
+  return <Tabs query={JSON.parse(args || '{}').query} results={output} />;
+}
+
+/* Built once, outside render: `slots` must stay the same object. */
+const slots = { renderers: extendPartRenderers({ toolInfo: { run_select_query: QueryTabs } }) };
+
+<ChatPanel baseUrl={url} headers={headers} sessionKey={account} slots={slots} />;
+```
+
+Each body mounts as a component of its own, so it may hold state such as the open tab; keep each
+entry the same component, or that state resets. A name is looked up as the table's own entry, so
+message data cannot reach an inherited member. A
+tool with an entry in `tools` draws that card and ignores its `toolInfo`. With no `toolInfo`, every
+card draws as before.
+
 An error part draws the package's `ErrorMessage`; see [Errors](#errors). A web search draws the
 package's card, with the message's streaming results from `SearchContext` and the image, shopping
 and place strips under it. A subagent call draws the package's card: it finds the agent it runs as
@@ -470,3 +497,168 @@ What the parts host is when a member is left out:
 
 `ToolCallChrome.renderAttachments` is optional as well: without it a tool, subagent or background
 task card draws its files with the package's `AttachmentGroup`.
+
+## RELEASING
+
+A maintainer publishes the first version from their npm account. From the approved commit:
+
+```sh
+npm ci
+npm run build:data-provider
+npm run build:client-package
+cd packages/chat
+npm pack
+npm publish ./librechat-chat-0.1.0-next.2.tgz --access public --tag next
+```
+
+After the first publish, add a GitHub Actions trusted publisher in the npm package settings:
+repository `LibreChat-AI/LibreChat`, workflow `chat.yml`, environment `publish`. Subsequent
+prereleases publish through OIDC with npm provenance from `main`. Add the version section to
+[CHANGELOG.md](./CHANGELOG.md); the workflow generates release notes from that section.
+Use `next`, not `latest`, until the stable release.
+
+## External React host
+
+Install `@librechat/chat@next` and import `@librechat/chat/standalone.css` once. The tarball
+includes the UI primitives, protocol code, styles, and fonts. It needs no Tailwind or other
+LibreChat packages. React and React DOM are the only peers.
+
+```tsx
+import { createChatBackend } from '@librechat/chat';
+import { ChatRoot } from '@librechat/chat/host';
+import { Markdown } from '@librechat/chat/markdown';
+import '@librechat/chat/standalone.css';
+
+const backend = createChatBackend({ baseUrl, headers });
+
+<ChatRoot backend={backend}>
+  <Markdown content="**Assistant reply**" isLatestMessage={false} />
+</ChatRoot>;
+```
+
+`ChatRoot` scopes stores, translations, drag and drop, theme and portals to its `.librechat` root.
+
+### Supported public API
+
+| Entry                            | Supported exports                                          |
+| -------------------------------- | ---------------------------------------------------------- |
+| `@librechat/chat`                | `createChatBackend`, `ChatBackend`, `ChatBackendOptions`   |
+| `@librechat/chat/host`           | `ChatRoot`, `ChatRootProps`, `ChatMode`, `ThemeDefinition` |
+| `@librechat/chat/markdown`       | `Markdown`, `MarkdownProps`                                |
+| `@librechat/chat/standalone.css` | Scoped styles and font declarations                        |
+
+Other exports are internal to LibreChat, even when importable. Within a `0.x` minor line, patch
+and `next` updates keep this API compatible. Make breaking changes on a minor bump and include a
+migration note in [CHANGELOG.md](./CHANGELOG.md). CI typechecks the same public API before and
+after installing the candidate over the previous published `next`, when one exists.
+
+### Compatibility
+
+| Chat           | LibreChat server                                                 | React / React DOM          | TypeScript                                         |
+| -------------- | ---------------------------------------------------------------- | -------------------------- | -------------------------------------------------- |
+| `0.1.0-next.2` | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
+| `0.1.0-next.1` | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
+| `0.1.0-next.0` | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
+
+Server compatibility is based on capabilities, not the server's version label. No other server
+release or protocol version has been certified. The fixture uses a mock server, not a live release.
+The adapter reads `/api/convos`, `/api/messages/:id`, `/api/agents`, and `/api/models`, and uses `/api/agents/chat`
+for generation start, SSE, status, resume, and abort. Pass the server URL, including any deployment
+path but not `/api`, and a `headers` callback that returns the current request headers. A server on
+another origin must allow these requests and headers from the host origin.
+
+### Request headers
+
+`headers` is called before every request and before every stream connection and reconnection; the
+package never caches what it returns. It may return the headers or a promise of them, so a host
+that signs requests with short-lived tokens can fetch a fresh one each time:
+
+```tsx
+/* Synchronous: the current headers. */
+const headers = () => ({ Authorization: `Bearer ${session.token}` });
+
+/* Asynchronous: awaited before each request and each stream (re)connection. */
+const headers = async () => ({ Authorization: `Bearer ${await session.freshToken()}` });
+
+<ChatPanel baseUrl={url} headers={headers} sessionKey={account} />;
+```
+
+A callback that throws or rejects fails that request with an error whose `code` is
+`ERR_HEADERS`, reported where any other failed request is, and a stream connection fails the
+same way instead of waiting. Aborting a request, or unmounting the panel, while the promise is
+pending sends nothing.
+
+### Deployment themes
+
+Set `interface.theme` in `librechat.yaml` to a bundled name such as `clickhouse`, or supply a
+versioned definition using semantic roles:
+
+```yaml
+interface:
+  theme:
+    version: 1
+    name: custom
+    modes:
+      light:
+        colors:
+          rgb-surface-primary: '243 247 250'
+```
+
+Omitted roles inherit the defaults. `ChatRoot` reads the deployment theme from the backend startup
+config and applies it inside `.librechat`. Bundled fonts ship with `standalone.css`. No host CSS is
+needed. A valid `ThemeDefinition` passed to `ChatRoot` overrides deployment data.
+
+### Host theme and mode
+
+`ChatPanel` and `ChatRoot` take the same two props:
+
+```tsx
+import { ChatPanel } from '@librechat/chat/host';
+import type { ThemeDefinition } from '@librechat/chat/host';
+
+const brand: ThemeDefinition = {
+  version: 1,
+  name: 'brand',
+  modes: {
+    light: {
+      colors: { 'rgb-surface-canvas': '241 247 242' },
+      appearance: { radiusLg: '0.125rem' },
+    },
+    dark: { colors: { 'rgb-surface-canvas': '12 26 17' } },
+  },
+};
+
+<div style={{ height: '100%' }}>
+  <ChatPanel baseUrl={url} headers={headers} sessionKey={account} theme={brand} mode="light" />
+</div>;
+```
+
+- `theme` is data: the color roles (`R G B` channel triplets) and appearance roles of the client
+  package's [theme registry](../client/src/theme/README.md), per mode. Roles it leaves out keep
+  LibreChat's values for that mode. An invalid definition is ignored whole.
+- `mode` is `'light'`, `'dark'` or `'system'` (the default, which follows the OS). A light host page
+  passes `'light'` so the chat stays light on a dark OS.
+- A `theme` prop wins over the deployment's `interface.theme`, which wins over LibreChat's stock
+  theme. Changing either prop restyles the chat in place.
+- The theme's properties and the `dark`/`light` class are set on the `.librechat` element only.
+  Nothing is written to `<html>` or to `localStorage`, so the host's own theme is untouched.
+
+`ChatPanel` fills the element it renders in: give that element a height, and the message column
+scrolls inside it.
+
+### Full chat migration
+
+- **Session and requests:** wire the package's authenticated reads into a standalone session, and move the
+  app adapters for selection, history cache, files, attachments, approvals and follow-up actions behind the package's
+  authenticated backend and per-instance state.
+- **Composer:** compose the package's field, frame and actions with the app's `ChatForm` turn and
+  draft handling. Move the required providers, target readiness and keyboard behavior with it.
+- **History and agent picker:** extract the chat-owned parts of `ConversationsSection` and
+  `ModelSelectorContext`. Keep app navigation and account chrome outside the package.
+- **Tool and result display:** make the built-in message and content renderers own the app-backed
+  file previews, tool-result hydration, approvals and supported result cards. Use the same event
+  applier in both surfaces. The host does not register or run tools.
+
+The full embed will take only a backend URL, a request header hook, and theme mapping. Tool
+calls, results, and UI resources come from the backend and use the same package renderers as
+LibreChat. The low-level components above are not a substitute for that full surface.

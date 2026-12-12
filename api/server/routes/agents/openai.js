@@ -20,6 +20,7 @@
  */
 const express = require('express');
 const {
+  keyRunContext,
   reportLocatorTraversalFailure,
   createAgentEventBindingHandlers,
   createAgentTriggerIngressHandlers,
@@ -33,7 +34,9 @@ const {
 } = require('~/server/controllers/agents/openai');
 const {
   checkBan,
+  agentRunLimiters,
   configMiddleware,
+  agentRunConcurrency,
   agentEventUserLimiter,
   requireTermsAcceptance,
 } = require('~/server/middleware');
@@ -70,6 +73,7 @@ router.use(checkBan);
 router.use(requireTermsAcceptance);
 router.use(configMiddleware);
 router.use(checkRemoteAgentsFeature);
+router.use(keyRunContext);
 
 /**
  * @route POST /v1/events/bindings
@@ -130,9 +134,11 @@ router.get('/events/:id', eventHandlers.getEvent);
  */
 router.post(
   '/chat/completions',
+  ...agentRunLimiters,
   admitChatCompletionOutputProtection,
   checkAgentPermission,
-  OpenAIChatCompletionController,
+  agentRunConcurrency.admit,
+  agentRunConcurrency.run(OpenAIChatCompletionController),
 );
 
 /**

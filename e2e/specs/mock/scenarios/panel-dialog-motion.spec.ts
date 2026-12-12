@@ -100,17 +100,31 @@ async function openFileLibrary(page: Page) {
 }
 
 test.describe('panel and dialog motion', () => {
-  test('switching to another rail panel plays the panel enter @scenario:switching-to-another-rail-panel-plays-the-panel-enter', async ({
+  test('switching to another rail panel is instant while the sidebar still animates open and closed @scenario:switching-to-another-rail-panel-is-instant', async ({
     page,
     isMobile,
   }) => {
     test.skip(isMobile, 'The rail is a desktop control; the mobile drawer has its own slide.');
     await page.goto(NEW_CHAT_PATH, { timeout: 15000 });
     await openSidebar(page);
+    await recordStarts(page);
     await page.getByTestId('nav-panel-prompts').click();
-    await expect.poll(() => running(page, '[data-panel-transition]')).toContain('enter');
+    await expect(page.locator('[data-panel-transition]').first()).toBeVisible();
     await page.getByTestId('nav-panel-bookmarks').click();
-    await expect.poll(() => running(page, '[data-panel-transition]')).toContain('enter');
+    await expect(page.locator('[data-panel-transition]').first()).toBeVisible();
+    expect(await running(page, '[data-panel-transition]')).toEqual([]);
+    expect(await started(page)).not.toContain('enter');
+
+    await page.locator('aside [data-testid="close-sidebar-button"]').click();
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          document
+            .getAnimations()
+            .map((animation) => (animation as CSSTransition).transitionProperty),
+        ),
+      )
+      .toContain('width');
   });
 
   test('a dialog the parent unmounts while open still plays its exit @scenario:a-dialog-the-parent-unmounts-while-open-still-plays-its-exit', async ({

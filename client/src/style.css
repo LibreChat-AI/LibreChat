@@ -231,8 +231,7 @@ html[data-input-modality='keyboard'].high-contrast
   outline: 3px solid rgb(var(--focus-control)) !important;
   outline-offset: 2px !important;
 }
-/* `.btn-neutral` (the Builder's Knowledge, Code Files and Assistant selectors
- * and the delete trigger) predates the token layer and hard-codes its edge,
+/* `.btn-neutral` predates the token layer and hard-codes its edge,
  * label and hover fill. On white, `rgba(0, 0, 0, 0.1)` and #ececf1 sit at 1.1:1
  * and 1.05:1; on black, #424242 sits at 2.09:1 for both the edge and the hover
  * fill. All four are under the 3:1 non-text floor, which leaves the control
@@ -604,34 +603,6 @@ html {
   transition-property: grid-template-rows;
   transition-duration: var(--resize-dur);
   transition-timing-function: var(--resize-ease);
-}
-
-.assistant-item {
-  position: relative;
-}
-
-.assistant-item:after {
-  --tw-shadow: inset 0 0 0 1px rgb(var(--black) / 0.25);
-  --tw-shadow-colored: inset 0 0 0 1px var(--tw-shadow-color);
-  border-radius: 9999px;
-  bottom: 0;
-  content: '';
-  left: 0;
-  position: absolute;
-  right: 0;
-  top: 0;
-  box-shadow:
-    0 0 transparent,
-    0 0 transparent,
-    var(--tw-shadow);
-  box-shadow:
-    var(--tw-ring-offset-shadow, 0 0 transparent), var(--tw-ring-shadow, 0 0 transparent),
-    var(--tw-shadow);
-}
-
-.dark .assistant-item:after {
-  --tw-shadow: inset 0 0 0 1px rgb(var(--black) / 0.25);
-  --tw-shadow-colored: inset 0 0 0 0 1px var(--tw-shadow-color);
 }
 
 /* The message editor reads as the message it edits does. `.message-content` carries the same three

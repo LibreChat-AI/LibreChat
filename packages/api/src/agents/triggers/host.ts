@@ -1,6 +1,9 @@
 import { logger, tenantStorage } from '@librechat/data-schemas';
 import { Constants, EModelEndpoint } from 'librechat-data-provider';
-import { AGENT_TRIGGER_WORKER_CAPABILITY_FIXED_SCHEDULE_V1 } from '@librechat/data-schemas';
+import {
+  AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_RUN_BUDGET_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_FIXED_SCHEDULE_V1,
+} from '@librechat/data-schemas';
 import type { CodeApprovalMode, TFile, TReasoningOverride } from 'librechat-data-provider';
 import type { ScheduledMCPIdentity } from 'librechat-data-provider';
 import type {
@@ -22,6 +25,7 @@ import { MANUAL_SUBSCRIPTION_EVENT, SUBSCRIPTION_SOURCE } from '~/agents/authori
 import { fixedDispatchAnchor, fixedDispatchDigest } from '../../schedules/dispatch';
 import { FIXED_SCHEDULE_DISPATCH_PATH } from '../../crypto/jwt';
 import { readRunTrigger } from '~/agents/authority/trigger';
+import { SESSION_START_SOURCE } from '../sessions/origin';
 import { fill } from '~/agents/events/placeholders';
 import { dispatchAgentTrigger } from './dispatch';
 
@@ -89,6 +93,8 @@ export type AgentTriggerContinuePreparation =
       /** Trusted source identity committed by execution enrollment before the
        * provider-start fence opens. */
       admissionSource?: AgentContinuationAdmissionSource;
+      sessionRecipient?: true;
+      sessionCeiling?: number;
       /** Compensates a durable pre-admission claim only when the host knows
        * that no generation was admitted. Ambiguous outcomes retain the claim. */
       releaseOnDefiniteFailure?: (error?: AgentTriggerExecutionError) => MaybePromise<void>;
@@ -778,6 +784,8 @@ async function startRun(
         () =>
           deps.getBaseUrl(
             fixed ||
+              (envelope.event.source.type === 'internal' &&
+                envelope.event.source.id === SESSION_START_SOURCE) ||
               detachedCompletion != null ||
               readyPreparation?.admissionSource != null ||
               (mode === 'fire' &&
@@ -813,8 +821,33 @@ async function startRun(
     const url = triggerUrl(baseUrl, path, fire ? 'fire' : mode);
     const fetcher: AgentTriggerFetch = deps.fetch ?? globalThis.fetch;
     let response: Response;
+    const metadata = run?.metadata;
+    const sessionCeiling =
+      readyPreparation?.sessionCeiling ??
+      (envelope.event.source.type === 'internal' &&
+      envelope.event.source.id === SESSION_START_SOURCE &&
+      metadata != null &&
+      typeof metadata === 'object' &&
+      'sessionCeiling' in metadata
+        ? metadata.sessionCeiling
+        : undefined);
+    if (
+      (sessionCeiling != null) !==
+      (context.requiredWorkerCapability === AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_RUN_BUDGET_V1)
+    ) {
+      throw executionError('Session spend protection requires its exact worker capability', {
+        mode,
+        certainty: 'definite',
+        retryable: false,
+        code: 'SESSION_RUN_BUDGET_UNAVAILABLE',
+      });
+    }
     const body = JSON.stringify({
       ...ephemeral?.body,
+      ...(readyPreparation?.sessionRecipient && { sessionRecipient: true }),
+      ...(sessionCeiling != null && {
+        sessionRunBudget: { id: context.idempotencyKey, ceiling: sessionCeiling },
+      }),
       text: input,
       ...(ephemeral != null
         ? { endpoint: ephemeral.endpoint }

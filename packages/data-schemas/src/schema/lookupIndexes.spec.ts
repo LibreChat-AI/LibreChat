@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import type { FilterQuery, Model } from 'mongoose';
+import type { QueryFilter, Model } from 'mongoose';
 import { createModels } from '../models';
 
 let server: MongoMemoryServer;
@@ -23,7 +23,7 @@ afterAll(async () => {
 /** Names the index the winning plan scans, or `COLLSCAN` when it reads the whole collection. */
 async function winningScan(
   modelName: string,
-  filter: FilterQuery<unknown>,
+  filter: QueryFilter<unknown>,
   seed: Record<string, unknown>[],
 ): Promise<string> {
   const model = mongoose.models[modelName] as Model<unknown>;

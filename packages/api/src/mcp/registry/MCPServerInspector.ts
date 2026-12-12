@@ -147,11 +147,12 @@ export class MCPServerInspector {
       return;
     }
 
-    // API key auth (admin- or user-provided) is API-key, not OAuth. A credential-less
-    // probe of a bearer server returns the same 401 challenge as an OAuth server, so
-    // detection would misclassify it; trust the configured auth method. An explicit
-    // `oauth` block still wins if both are somehow set.
-    if (this.config.apiKey != null && this.config.oauth == null) {
+    // API key auth (admin- or user-provided) is API-key, not OAuth, and OBO exchanges the
+    // signed-in user's token at connect time. A credential-less probe of a bearer server
+    // returns the same 401 challenge as an OAuth server, so detection would misclassify
+    // it; trust the configured auth method. An explicit `oauth` block still wins if both
+    // are somehow set.
+    if ((this.config.apiKey != null || this.config.obo != null) && this.config.oauth == null) {
       this.config.requiresOAuth = false;
       return;
     }

@@ -16,6 +16,7 @@ const mockIngress = jest.fn((req, _res, next) => {
 });
 const mockCheckBan = jest.fn((_req, _res, next) => next());
 const mockConfigMiddleware = jest.fn((req, _res, next) => {
+  req.config = {};
   if (req.headers['x-test-private'] === 'yes') {
     req.config = { filters: { messages: { pii: { action: 'redact' } } } };
   }
@@ -23,6 +24,7 @@ const mockConfigMiddleware = jest.fn((req, _res, next) => {
 });
 
 jest.mock('@librechat/data-schemas', () => ({
+  ...jest.requireActual('@librechat/data-schemas'),
   logger: {
     debug: jest.fn(),
     warn: jest.fn(),
@@ -32,13 +34,14 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  keyRunContext: jest.requireActual('@librechat/api').keyRunContext,
   createFixedPauseAccess: jest.requireActual('@librechat/api').createFixedPauseAccess,
   createFixedStreamHandler: jest.requireActual('@librechat/api').createFixedStreamHandler,
   authenticateFixedDispatch: jest.requireActual('@librechat/api').authenticateFixedDispatch,
   rejectPrivateScheduleStream: jest.requireActual('@librechat/api').rejectPrivateScheduleStream,
   rejectFixedStreamReference: jest.requireActual('@librechat/api').rejectFixedStreamReference,
-  rejectBatchedAssistantSteer: (...args) =>
-    jest.requireActual('@librechat/api').rejectBatchedAssistantSteer(...args),
+  rejectProtectedAssistantSteer: (...args) =>
+    jest.requireActual('@librechat/api').rejectProtectedAssistantSteer(...args),
   isEnabled: jest.fn(() => true),
   createBackgroundChildAbortGuard: jest.fn(() => (_req, _res, next) => next()),
   detectGenerationRetry: async (req, _res, next) => {
@@ -52,6 +55,7 @@ jest.mock('@librechat/api', () => ({
   generationRetryProbeLimiter: (...args) => mockRetryProbeLimiter(...args),
   generationRetryLimiter: (...args) => mockRetryLimiter(...args),
   isAgentTriggerRequest: jest.fn(() => false),
+  applyDiscordAskMemoryPolicy: jest.fn(),
   captureScheduleFireContext: jest.fn(),
   exemptAgentTriggerFromIpLimiter: (...args) => mockExemptAgentTrigger(...args),
   exemptTriggerFromUserLimiter: (...args) => mockExemptSchedule(...args),

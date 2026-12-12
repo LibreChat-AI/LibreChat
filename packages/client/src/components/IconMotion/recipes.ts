@@ -242,22 +242,25 @@ export const recipes: Readonly<Record<string, readonly Part[]>> = {
     pose(p(5), ['scaleX(1)', 'scaleX(1.4)', 'scaleX(1)'], '21px 20px'),
     pose(p(6), ['scaleX(1)', 'scaleX(0.7778)', 'scaleX(1)'], '3px 20px'),
   ],
+  // One shot: slide out on the owner's spring, then spring back so the icon ends as it rests.
   folders: [
     {
       selector: p(1),
-      duration: 600,
+      duration: 1000,
       frames: [
         { transform: 'translate(0px, 0px)', easing: foldersSpring },
-        { transform: 'translate(-2px, 2px)' },
+        { transform: 'translate(-2px, 2px)', easing: foldersSpring },
+        { transform: 'translate(0px, 0px)' },
       ],
     },
     {
       selector: p(2),
       origin: '10px 14.5px',
-      duration: 600,
+      duration: 1000,
       frames: [
         { transform: 'translate(0px, 0px) scale(1)', opacity: 1, easing: foldersSpring },
-        { transform: 'translate(2px, -2px) scale(0.9)', opacity: 0 },
+        { transform: 'translate(2px, -2px) scale(0.9)', opacity: 0, easing: foldersSpring },
+        { transform: 'translate(0px, 0px) scale(1)', opacity: 1 },
       ],
     },
   ],

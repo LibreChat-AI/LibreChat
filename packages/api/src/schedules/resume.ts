@@ -15,6 +15,7 @@ import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { FixedResumeOutcome } from '~/stream/interfaces/IJobStore';
 import type { GenerationJob } from '~/types/stream';
 import type { ServerRequest } from '~/types/http';
+import type { ConversationClaim } from './claim';
 import { isRedisStreamInterrupted, retryRedisFinalization } from '~/stream/redisOutage';
 import { GENERATION_RECOVERY_FAILED_ERROR } from '~/stream/GenerationJobManager';
 import { PROJECT_CONTEXT_CHANGED_REASON } from '~/projects/resume';
@@ -24,6 +25,7 @@ import { createFixedPauseReferences } from './reference';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { persistFixedOccurrence } from './occurrence';
 import { isPrivateScheduleStream } from './private';
+import { isConversationClaimLost } from './claim';
 import { completedOutcome } from './outcome';
 
 export const FIXED_APPROVAL_HEADER = 'x-librechat-fixed-approval-token' as const;
@@ -31,9 +33,11 @@ export const FIXED_APPROVAL_HEADER = 'x-librechat-fixed-approval-token' as const
 type Target = NonNullable<
   Awaited<ReturnType<ReturnType<typeof createFixedPauseReferences>['resolve']>>
 >['target'];
-const targets = new WeakMap<Request, Target>();
+const targets = new WeakMap<object, Target>();
+/** The paused job each resume request read, so later steps of the request reuse it. */
+const reads = new WeakMap<object, ReturnType<GenerationJobManagerClass['getJob']>>();
 
-export function readFixedApproval(req: Request): Target | undefined {
+export function readFixedApproval(req: object): Target | undefined {
   return targets.get(req);
 }
 
@@ -74,6 +78,7 @@ export function createFixedApprovalResolver(deps: {
         const job = await deps.jobs.getJob(resolved.target.pause.streamId);
         if (matchesFixedApproval(job, resolved.target)) {
           targets.set(req, resolved.target);
+          reads.set(req, Promise.resolve(job));
           return job;
         }
       }
@@ -155,21 +160,27 @@ type ProviderArgs = [provider?: string];
 type CompleteArgs = [
   options?: NonNullable<Parameters<GenerationJobManagerClass['completeJob']>[3]>,
 ];
+type ClaimCleanup = {
+  rollback: (job: GenerationJob | null | undefined) => Promise<void>;
+  releaseFence: () => Promise<void>;
+  decrementPending: (userId: string) => Promise<void>;
+};
+
 interface ResumeExecution {
+  claimConversation: (
+    cleanup: ClaimCleanup,
+    reject: (rejection: ResumeRejection) => void,
+  ) => Promise<boolean>;
+  releaseConversation: () => Promise<void> | undefined;
+  assertClaim: () => void;
+  attachClaim: (controller: AbortController) => void;
   claimOptions: (options: ClaimOptions) => ClaimOptions;
   rollback: (
     current: GenerationJob | null | undefined,
     slot: number | undefined,
     release: Release,
   ) => Promise<void>;
-  recoverClaim: (
-    error: unknown,
-    cleanup: {
-      rollback: (job: GenerationJob | null | undefined) => Promise<void>;
-      releaseFence: () => Promise<void>;
-      decrementPending: (userId: string) => Promise<void>;
-    },
-  ) => Promise<boolean>;
+  recoverClaim: (error: unknown, cleanup: ClaimCleanup) => Promise<boolean>;
   previousProvider: ProviderArgs;
   provider: ProviderArgs;
   complete: (reason: string) => Promise<boolean>;
@@ -202,7 +213,10 @@ type Jobs = Pick<
   'getJob' | 'getJobStore' | 'beginProviderExecution' | 'completeJob'
 > &
   Partial<
-    Pick<GenerationJobManagerClass, 'markProviderExecutionDrained' | 'beginFencedChatProvider'>
+    Pick<
+      GenerationJobManagerClass,
+      'markProviderExecutionDrained' | 'beginFencedChatProvider' | 'claimConversation'
+    >
   >;
 
 type Log = Pick<typeof logger, 'warn' | 'error'>;
@@ -283,6 +297,26 @@ type Release = (
   ...args: ReleaseArgs
 ) => Promise<unknown>;
 
+/** The job each resume request targets, read once for whichever step reads it first. */
+/**
+ * Reads the paused job a resume request targets: the fixed approval's stream, or the
+ * conversation's. Undefined for a private schedule stream, which only a fixed approval
+ * resumes. Read once per request, so a step that needs the job before the resume host does
+ * (the key a run acts for) adds no read.
+ */
+export function readResumeJob(
+  req: object,
+  conversationId: string,
+  jobs: Pick<Jobs, 'getJob'>,
+): ReturnType<GenerationJobManagerClass['getJob']> | undefined {
+  const fixed = readFixedApproval(req);
+  const streamId = fixed?.pause.streamId ?? conversationId;
+  if (!fixed && isPrivateScheduleStream(streamId)) return undefined;
+  const read = reads.get(req) ?? jobs.getJob(streamId);
+  reads.set(req, read);
+  return read;
+}
+
 /** Owns schedule admission and settlement policy; the controller sequences the shared resume. */
 export function createScheduleResume(
   req: Request,
@@ -295,7 +329,7 @@ export function createScheduleResume(
   const streamId = fixed?.pause.streamId ?? conversationId;
   return {
     streamId,
-    getJob: () => (!fixed && isPrivateScheduleStream(streamId) ? undefined : jobs.getJob(streamId)),
+    getJob: () => readResumeJob(req, conversationId, jobs),
     rejectTarget: (job) =>
       fixed &&
       (!matchesFixedApproval(job, fixed) ||
@@ -416,10 +450,37 @@ function createResumeExecution(
     });
   const complete = async (reason: string) =>
     (await jobs.completeJob(streamId, reason, job.createdAt, ...completeArgs)) === true;
+  const cleanupClaim = async (cleanup: ClaimCleanup, current: GenerationJob | null | undefined) => {
+    await cleanup.rollback(current);
+    await cleanup.releaseFence();
+    await cleanup.decrementPending(userId);
+  };
+  let claim: ConversationClaim | undefined;
   let started = false;
   let retired = false;
   let terminal: ResumeOutcome | undefined;
   return {
+    async claimConversation(cleanup, reject) {
+      try {
+        claim = await jobs.claimConversation?.(userId, conversationId, fixed != null);
+        return true;
+      } catch (error) {
+        logger.warn(
+          '[ResumeAgentController] Conversation claim refused',
+          getSafeErrorMetadata(error),
+        );
+        await cleanupClaim(cleanup, await jobs.getJob(streamId).catch(() => null));
+        reject({
+          status: 503,
+          retryAfter: '1',
+          body: { code: 'SERVER_NOT_READY', error: 'Conversation is busy. Please retry shortly.' },
+        });
+        return false;
+      }
+    },
+    releaseConversation: () => claim?.release(),
+    assertClaim: () => claim?.assert(),
+    attachClaim: (controller) => claim?.attach(controller),
     claimOptions: (options) => ({ ...options, ...(attempt && { fixed: attempt }) }),
     async rollback(current, slot, release) {
       const { scheduleId, scheduledFor } = identity;
@@ -450,9 +511,7 @@ function createResumeExecution(
         current.metadata?.providerExecutionId === provider
       )
         return true;
-      await cleanup.rollback(current);
-      await cleanup.releaseFence();
-      await cleanup.decrementPending(userId);
+      await cleanupClaim(cleanup, current);
       logger.error('[ResumeAgentController] Failed to claim resume', getSafeErrorMetadata(error));
       return false;
     },
@@ -461,6 +520,7 @@ function createResumeExecution(
     complete,
     beginFixed: () => {
       if (!fixed) return;
+      claim?.assert();
       return jobs
         .beginProviderExecution(streamId, job.createdAt, provider, randomUUID())
         .then((ok) => {
@@ -470,6 +530,7 @@ function createResumeExecution(
     },
     beginPublic: (lease, recovery) => {
       if (fixed) return;
+      claim?.assert();
       const start = jobs.beginFencedChatProvider
         ? jobs.beginFencedChatProvider(
             streamId,
@@ -673,7 +734,7 @@ export async function refreshResumedSignal(
 }
 
 export function isResumedUserStop(signal: AbortSignal): boolean {
-  return signal.aborted && !isRedisStreamInterrupted(signal);
+  return signal.aborted && !isRedisStreamInterrupted(signal) && !isConversationClaimLost(signal);
 }
 
 export function resumedTerminalOutcome(

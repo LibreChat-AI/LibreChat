@@ -3,8 +3,8 @@ import download from 'downloadjs';
 import exportFromJSON from 'export-from-json';
 import { act, renderHook } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { Constants, QueryKeys } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { Constants, EModelEndpoint, QueryKeys } from 'librechat-data-provider';
 import type { TConversation, TMessage } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import useExportConversation from '../useExportConversation';
@@ -58,16 +58,20 @@ const canonical = {
   privacyRevision: 'revision',
 } as TMessage;
 
-function setup(type: string, pending: TMessage[] = [submitted]) {
+function setup(
+  type: string,
+  pending: TMessage[] = [submitted],
+  options: { saved?: TConversation; includeOptions?: boolean } = {},
+) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData([QueryKeys.messages, conversationId], pending);
   const hook = renderHook(
     () =>
       useExportConversation({
-        conversation,
+        conversation: options.saved ?? conversation,
         filename: 'protected',
         type,
-        includeOptions: false,
+        includeOptions: options.includeOptions ?? false,
         exportBranches: false,
         recursive: false,
       }),
@@ -133,6 +137,42 @@ it.each(['csv', 'markdown', 'text'])(
     const payload = JSON.stringify(jest.mocked(exportFromJSON).mock.calls[0][0]);
     expect(payload).toContain(canonical.text);
     expect(payload).not.toContain('alice@example.com');
+  },
+);
+
+it.each([
+  ['json', 'assistants', null],
+  ['markdown', 'azureAssistants', null],
+  ['text', EModelEndpoint.openAI, 'azureAssistants'],
+] as const)(
+  'preserves retired endpoint settings in %s without exporting internal fields',
+  async (type, endpoint, endpointType) => {
+    const settings = {
+      endpoint,
+      endpointType,
+      model: 'historical-model',
+      instructions: 'Historical instructions',
+      promptPrefix: 'Historical prefix',
+    };
+    const saved = { ...conversation, ...settings, user: 'internal-owner', key: 'private-key' };
+    mockGetMessages.mockResolvedValueOnce([canonical]);
+    const { result } = setup(type, [submitted], { saved, includeOptions: true });
+    await act(async () => {
+      await result.current.exportConversation();
+    });
+    const output =
+      type === 'json'
+        ? await readBlob(jest.mocked(download).mock.calls[0][0] as Blob)
+        : String(jest.mocked(exportFromJSON).mock.calls[0][0].data);
+    if (type === 'json') {
+      expect(JSON.parse(output).options).toMatchObject(settings);
+    } else {
+      expect(output).toContain(`model: ${settings.model}`);
+      expect(output).toContain(`instructions: ${settings.instructions}`);
+      expect(output).toContain(`promptPrefix: ${settings.promptPrefix}`);
+    }
+    expect(output).not.toContain('internal-owner');
+    expect(output).not.toContain('private-key');
   },
 );
 
