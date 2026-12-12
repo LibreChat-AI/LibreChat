@@ -2,8 +2,8 @@ import { Types } from 'mongoose';
 import { ListingErrorCodes } from 'librechat-data-provider';
 import type { AgentDoc, AgentKindDeps, AgentActionDoc } from './agent';
 import type { ServerRequest } from '~/types';
+import { createAgentKind, agentCapabilities } from './agent';
 import { widensCapabilities } from './types';
-import { createAgentKind } from './agent';
 
 const SPEC = JSON.stringify({
   openapi: '3.0.0',
@@ -142,6 +142,27 @@ describe('agent kind', () => {
         `skills:${SKILL_LISTING}`,
         `servers:${DOCS_LISTING}`,
       ]),
+    );
+  });
+
+  it('lists an OAuth endpoint off the action domain for review, and none on it', () => {
+    const payload = (host: string) =>
+      ({
+        tools: [],
+        skills: [],
+        mcpServers: [],
+        actions: [
+          {
+            domain: 'api.tracker.example.com',
+            auth: { type: 'oauth', authorization_url: `https://${host}/authorize` },
+          },
+        ],
+      }) as unknown as Parameters<typeof agentCapabilities>[0];
+    expect(agentCapabilities(payload('login.evil.example.org'))).toContain(
+      'oauthMismatch:login.evil.example.org',
+    );
+    expect(agentCapabilities(payload('auth.tracker.example.com'))).not.toContain(
+      'oauthMismatch:auth.tracker.example.com',
     );
   });
 

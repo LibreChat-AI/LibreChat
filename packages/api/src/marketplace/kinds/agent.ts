@@ -24,6 +24,7 @@ import { validateActionOAuthMetadata } from '~/oauth/validation';
 import { NUMERIC_PARAM_KEYS } from '~/agents/parameters';
 import { isActionDomainAllowed } from '~/auth/domain';
 import { mapWithConcurrency } from '~/utils/promise';
+import { offDomain } from './mcpServer';
 import { buildCard } from './types';
 
 const httpUrl = z
@@ -453,6 +454,10 @@ export function agentCapabilities(payload: AgentPayload): ListingCapability[] {
       const oauth = hostOf(url);
       if (oauth) {
         capabilities.add(`oauth:${oauth.toLowerCase()}`);
+        /** An OAuth endpoint off the action's registrable domain needs a moderator, as for an MCP server. */
+        if (!host || offDomain(host, oauth)) {
+          capabilities.add(`oauthMismatch:${oauth.toLowerCase()}`);
+        }
       }
     }
     if (action.auth.type !== 'none') {
