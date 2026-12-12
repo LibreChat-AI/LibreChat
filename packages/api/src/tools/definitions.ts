@@ -417,8 +417,12 @@ export async function loadToolDefinitions(
 
     const serverName = resolvedServerNames.get(parsed) ?? parsed;
     let serverTools = mcpServerToolsCache.get(parsed);
-    if (!expectedServers.has(serverName)) expectedServers.set(serverName, false);
+    /** A server that did not load is named by the last spelling looked up: an alias tried
+     *  after the parsed name found nothing is the configured server, whose cause was noted. */
+    const lookups = lookedUp.get(parsed) ?? [serverName];
+    const unloadedAs = lookups[lookups.length - 1] ?? serverName;
     if (!serverTools) {
+      if (!expectedServers.has(unloadedAs)) expectedServers.set(unloadedAs, false);
       continue;
     }
 
@@ -472,6 +476,7 @@ export async function loadToolDefinitions(
     }
     // A server that gave no catalog leaves an empty one here: only one that lists tools was reached.
     if (Object.keys(serverTools).length > 0) expectedServers.set(serverName, true);
+    else if (!expectedServers.has(unloadedAs)) expectedServers.set(unloadedAs, false);
 
     if (isMCPAllPlaceholder(toolName)) {
       for (const [actualToolName, toolDef] of Object.entries(serverTools)) {

@@ -1,5 +1,6 @@
 import { EModelEndpoint } from 'librechat-data-provider';
 import type { ScheduleMCPOutcome, TAgentsEndpoint } from 'librechat-data-provider';
+import type { ExecutionContext } from '~/agents/authority/context';
 import type { KeyRunRequest } from '~/agents/keyRuns';
 import {
   readMCPLoad,
@@ -8,6 +9,7 @@ import {
   PreflightError,
 } from '~/agents/authority/readiness';
 import { AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE } from '~/agents/errors';
+import { getSourceKey } from '~/agents/authority/context';
 import { isMCPInitializationError } from '~/mcp/errors';
 import { findMCPRequestContext } from '~/mcp/request';
 import { getRunKeyId } from '~/agents/keyRuns';
@@ -42,11 +44,40 @@ export async function resolveMCPStrict(
   appConfig: RemoteConfig | undefined,
   deps: MCPStrictDeps,
 ): Promise<boolean> {
+  return decideMCPStrict(req, getRunKeyId(req), appConfig, deps);
+}
+
+/**
+ * The same decision for a chat-route run an API key's event started, fresh or resumed from
+ * its saved job: the run's trusted execution context names the key when the request no longer
+ * does. Any other chat run, a person's own included, is never strict: the deployment default
+ * is for remote runs only.
+ */
+export async function resolveEventMCPStrict(
+  req: MCPLoadRequest,
+  appConfig: RemoteConfig | undefined,
+  deps: MCPStrictDeps,
+  context?: ExecutionContext,
+): Promise<boolean> {
+  const keyId =
+    getSourceKey(context) ?? (req._isAgentTrigger === true ? getRunKeyId(req) : undefined);
+  if (keyId == null) {
+    strictRuns.delete(req);
+    return false;
+  }
+  return decideMCPStrict(req, keyId, appConfig, deps);
+}
+
+async function decideMCPStrict(
+  req: MCPLoadRequest,
+  keyId: string | undefined,
+  appConfig: RemoteConfig | undefined,
+  deps: MCPStrictDeps,
+): Promise<boolean> {
   const fallback = appConfig?.endpoints?.[EModelEndpoint.agents]?.remoteApi?.mcpStrict === true;
   let strict = fallback;
   if (req.apiKeyId != null) strict = req.apiKeyMCPStrict ?? fallback;
   else {
-    const keyId = getRunKeyId(req);
     const userId = req.user?.id;
     if (keyId != null && userId != null) {
       const key = await deps.getAgentApiKeyById(keyId, userId);
@@ -56,19 +87,6 @@ export async function resolveMCPStrict(
   if (strict) strictRuns.add(req);
   else strictRuns.delete(req);
   return strict;
-}
-
-/**
- * The same decision for a chat-route run an API key's event started. Any other chat run, a
- * person's own included, is never strict: the deployment default is for remote runs only.
- */
-export async function resolveEventMCPStrict(
-  req: MCPLoadRequest,
-  appConfig: RemoteConfig | undefined,
-  deps: MCPStrictDeps,
-): Promise<boolean> {
-  if (req._isAgentTrigger !== true || getRunKeyId(req) == null) return false;
-  return resolveMCPStrict(req, appConfig, deps);
 }
 
 /**

@@ -1564,6 +1564,21 @@ describe('definitions.ts', () => {
           });
         });
 
+        it('names a server whose alias lookup also failed by its configured name', async () => {
+          const fetch: FetchMock = jest.fn(async (_userId: string, _serverName: string) => null);
+          const result = await loadToolDefinitions(
+            { ...aliasParams, tools: ['find_mcp_Connector__Company', 'ping_mcp_Other__Server'] },
+            { getOrFetchMCPServerTools: fetch, isBuiltInTool: () => false },
+          );
+          expect(calledServers(fetch)).toContain('Connector: Company');
+          expect(result.mcpResolution.unloaded).toEqual([
+            // The configured server, whose own cause the load noted, not the parsed spelling.
+            { server: 'Connector: Company', listed: false },
+            // A known server is never rerouted, so it keeps its own name.
+            { server: 'Other__Server', listed: false },
+          ]);
+        });
+
         it('shares one in-flight fetch between a direct lookup and an alias fallback to the same server', async () => {
           /** `Connector__Company` is not a known server, so it falls back to its raw alias,
            *  which the second tool key is already looking up directly. */

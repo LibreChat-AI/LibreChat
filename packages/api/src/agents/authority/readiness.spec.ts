@@ -4,6 +4,7 @@ import {
   endMCPLoad,
   readMCPLoad,
   noteMCPReinit,
+  createMCPLoad,
   mcpRefusalStatus,
   noteMCPLoadFailure,
 } from './readiness';
@@ -80,14 +81,28 @@ describe('a request tool load', () => {
     ]);
   });
 
-  it('records a server whose tools were set aside before the load, once', () => {
+  it("records each server one agent's load reports, and the ones it set aside, once", () => {
     const context = {};
-    noteMCPLoadFailure(context, 'shadowed', { reason: 'not_configured' });
-    endMCPLoad(context, 'agent_a', [{ server: 'gone', listed: false }], [], ['shadowed', 'gone']);
+    const load = createMCPLoad(context);
+    load.failed('registry', new Error('down'));
+    load.unconfigured('gone');
+    load.incomplete('docs');
+    load.setAside('shadowed');
+    load.reinit('flaky', { failureReason: 'unreachable' });
+    load.end(
+      'agent_a',
+      ['registry', 'gone', 'docs', 'flaky'].map((server) => ({ server, listed: false })),
+    );
     expect(readMCPLoad(context)).toEqual([
-      { server: 'gone', agentId: 'agent_a', status: 'mcp_unavailable' },
+      { server: 'registry', agentId: 'agent_a', status: 'mcp_unavailable' },
+      { server: 'gone', agentId: 'agent_a', status: 'mcp_configuration_missing' },
+      { server: 'docs', agentId: 'agent_a', status: 'mcp_configuration_missing' },
+      { server: 'flaky', agentId: 'agent_a', status: 'mcp_unavailable' },
       { server: 'shadowed', agentId: 'agent_a', status: 'mcp_configuration_missing' },
     ]);
+    // Another agent's load starts with nothing set aside.
+    createMCPLoad(context).end('agent_b', []);
+    expect(readMCPLoad(context)).toHaveLength(5);
   });
 
   it('keeps each agent of the request apart', () => {

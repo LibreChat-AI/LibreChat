@@ -777,7 +777,7 @@ const initializeClientWithProvider = async ({
 
   // A key's event run is refused, rather than run without, an MCP server that does not load
   // when its key or the deployment says so.
-  await resolveEventMCPStrict(req, appConfig, db);
+  await resolveEventMCPStrict(req, appConfig, db, runContext);
   /** Event-driven mode: only load tool definitions, not full instances */
   const loadTools = createToolLoader(
     req,

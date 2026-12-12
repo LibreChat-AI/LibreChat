@@ -18,6 +18,7 @@ import { createErrorResponse, buildNonStreamingResponse } from '~/agents/openai/
 import { buildResponse, createResponseTracker } from '~/agents/responses/handlers';
 import { createChunk, createFirstChunk } from '~/agents/openai/handlers';
 import { AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE } from '~/agents/errors';
+import { restoreExecutionContext } from '~/agents/authority/context';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { getMCPRequestContext } from '~/mcp/request';
 
@@ -79,6 +80,43 @@ describe('resolveMCPStrict', () => {
     const req = event({ type: 'remote_api_key', id: 'key-evt' });
     await expect(resolveEventMCPStrict(req, deployment(false), deps)).resolves.toBe(true);
     expect(deps.getAgentApiKeyById).toHaveBeenCalledWith('key-evt', 'owner');
+  });
+
+  it("keeps a key's choice when its event run resumes from the saved job", async () => {
+    const deps = { getAgentApiKeyById: jest.fn(async () => ({ mcpStrict: true })) };
+    const owner = { id: 'owner', tenantId: 'tenant' };
+    const saved = {
+      userId: 'owner',
+      tenantId: 'tenant',
+      agent_id: 'agent_a',
+      trigger: {
+        subject: { kind: 'key' as const, id: 'key-evt' },
+        delivery: {
+          key: 'trigger_abc',
+          event: { id: 'evt_1', type: 'review.submitted', occurredAt: 1_000 },
+        },
+      },
+    };
+    const context = restoreExecutionContext({ user: owner }, saved);
+    // The owner's resume request is not the event's: only the restored context names the key.
+    const req = loaded({ user: { id: 'owner' } });
+    await expect(resolveEventMCPStrict(req, deployment(false), deps, context)).resolves.toBe(true);
+    expect(deps.getAgentApiKeyById).toHaveBeenCalledWith('key-evt', 'owner');
+    expect(() => checkMCPLoad(req)).toThrow(PreflightError);
+
+    // A resumed run no key started stays as it was.
+    const scheduled = restoreExecutionContext(
+      { user: owner },
+      {
+        ...saved,
+        trigger: undefined,
+        scheduleId: 'schedule-1',
+      },
+    );
+    const own: MCPLoadRequest = { user: { id: 'owner' } };
+    await expect(resolveEventMCPStrict(own, deployment(true), deps, scheduled)).resolves.toBe(
+      false,
+    );
   });
 
   it("never makes a person's own chat, or an event no key posted, strict", async () => {

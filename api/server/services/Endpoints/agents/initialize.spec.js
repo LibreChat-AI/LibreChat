@@ -599,6 +599,38 @@ describe('initializeClient — processAgent ACL gate', () => {
       });
     });
 
+    it("holds a key's event run its owner resumes to the key's choice", async () => {
+      const { restoreExecutionContext } = jest.requireActual('@librechat/api');
+      const key = await db.createAgentApiKey({
+        userId: testUser._id,
+        name: 'events',
+        mcpStrict: true,
+      });
+      // The owner's resume request is not the event's: its restored context names the key.
+      const req = makeReq();
+      const executionContext = restoreExecutionContext(req, {
+        userId: req.user.id,
+        agent_id: PRIMARY_ID,
+        trigger: {
+          subject: { kind: 'key', id: key.id },
+          delivery: {
+            key: 'trigger_abc',
+            event: { id: 'evt_1', type: 'review.submitted', occurredAt: 0 },
+          },
+        },
+      });
+      withoutWarehouse(req);
+      const refusal = await initializeClient({
+        req,
+        res: {},
+        signal: new AbortController().signal,
+        endpointOption: makeEndpointOption(),
+        executionContext,
+      }).catch((error) => error);
+      expect(refusal).toBeInstanceOf(PreflightError);
+      expect(refusal).toMatchObject({ code: 'mcp_unavailable', status: 503 });
+    });
+
     it("runs a key's lax event run, and a person's own chat, without the server", async () => {
       const lax = await keyEvent(false);
       withoutWarehouse(lax);
@@ -1698,6 +1730,8 @@ describe('initializeClient — subagent loading', () => {
 
   it('hands the context of the run to the two places its background work starts', async () => {
     const { createTriggerExecutionContext } = require('@librechat/api');
+    /** The key the event came through: a run's context names it, so the run reads its setting. */
+    const keyId = new mongoose.Types.ObjectId().toString();
     const subagentThreadTaskStore = require('./subagentThreadStore');
     const start = jest
       .spyOn(subagentThreadTaskStore, 'start')
@@ -1730,7 +1764,7 @@ describe('initializeClient — subagent loading', () => {
             id: 'event-1',
             type: 'review.submitted',
             occurredAt: 1000,
-            source: { type: 'remote_api_key', id: 'key-1' },
+            source: { type: 'remote_api_key', id: keyId },
           },
         },
       },
@@ -1738,7 +1772,7 @@ describe('initializeClient — subagent loading', () => {
 
     try {
       expect((await initialize(executionContext)).trigger).toEqual({
-        subject: { kind: 'key', id: 'key-1' },
+        subject: { kind: 'key', id: keyId },
         origin: {
           agentId: PRIMARY_ID,
           delivery: {

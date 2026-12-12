@@ -190,6 +190,44 @@ export function endMCPLoad(
   }
 }
 
+/** One agent's tool load, as the service loading it reports each server it goes without. */
+export interface MCPLoad {
+  /** The server's configuration could not be read. */
+  failed(server: string, error: unknown): void;
+  /** The server has no configuration this user can reach. */
+  unconfigured(server: string): void;
+  /** The server needs user-provided values that are not saved. */
+  incomplete(server: string): void;
+  /** The server's tools were set aside by the name-collision audit before the load. */
+  setAside(server: string): void;
+  /** A reconnect's result: a server that gave no tools is noted with its failure reason. */
+  reinit(server: string, result: Parameters<typeof noteMCPReinit>[2]): void;
+  /** The load is done: records each server the agent went without, under its first cause. */
+  end(
+    agentId: string | undefined,
+    unloaded: readonly MCPUnloaded[],
+    signIn?: Iterable<string>,
+  ): void;
+}
+
+/** A recorder for one agent's tool load on the request's MCP context. */
+export function createMCPLoad(context: object | null | undefined): MCPLoad {
+  const setAside = new Set<string>();
+  return {
+    failed: (server, error) => noteMCPLoadFailure(context, server, { error }),
+    unconfigured: (server) => noteMCPLoadFailure(context, server, { reason: 'not_configured' }),
+    incomplete: (server) =>
+      noteMCPLoadFailure(context, server, { reason: 'missing_custom_user_vars' }),
+    setAside: (server) => {
+      noteMCPLoadFailure(context, server, { reason: 'not_configured' });
+      setAside.add(server);
+    },
+    reinit: (server, result) => noteMCPReinit(context, server, result),
+    end: (agentId, unloaded, signIn = []) =>
+      endMCPLoad(context, agentId, unloaded, signIn, setAside),
+  };
+}
+
 /** Records that an agent's MCP tools were all withheld, when its user may not use MCP. */
 export function denyMCPLoad(
   context: object | null | undefined,
