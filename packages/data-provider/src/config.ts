@@ -1409,6 +1409,15 @@ export const discordChannelConfigSchema = z
         maxApplications: z.number().int().min(1).max(4096).default(1024),
       })
       .prefault({}),
+    pacer: z
+      .strictObject({
+        invalidThreshold: z.number().int().min(1).max(3).default(3),
+        probeDelayMs: z.number().int().min(1000).max(600_000).default(60_000),
+        maxProbeDelayMs: z.number().int().min(1000).max(86_400_000).default(3_600_000),
+        timeoutMs: z.number().int().min(100).max(120_000).default(30_000),
+      })
+      .refine((value) => value.probeDelayMs <= value.maxProbeDelayMs)
+      .prefault({}),
     worker: z
       .strictObject({
         placement: z.enum(['api', 'external', 'legacy']).default('api'),

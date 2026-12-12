@@ -54,6 +54,7 @@ export function createDiscordDirectoryStorage(db: typeof import('mongoose')) {
                   botUserId: row.botUserId,
                   publicKey: row.publicKey,
                   name: row.name,
+                  ...(row.healthStatus && { healthStatus: row.healthStatus }),
                 },
               ]
             : [],

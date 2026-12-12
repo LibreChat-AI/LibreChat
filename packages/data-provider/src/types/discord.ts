@@ -15,6 +15,7 @@ export const configureDiscordApplicationSchema = z
 export type ConfigureDiscordApplication = z.infer<typeof configureDiscordApplicationSchema>;
 
 export interface DiscordApplicationSummary {
+  healthStatus?: 'token_invalid';
   applicationId: string;
   revision: string;
   botUserId: string;

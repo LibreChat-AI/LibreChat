@@ -17,6 +17,8 @@ const {
   createDiscordExecutionRuntime,
   GenerationJobManager,
   createProxyAwareFetch,
+  createDiscordPacer,
+  createDiscordCredentialHealth,
   createDiscordManagementSettingsReader,
   discordMetricsSink,
   standardCache,
@@ -24,6 +26,8 @@ const {
 const {
   configureDiscordClock,
   createDiscordApplicationLookup,
+  createDiscordPaceStore,
+  createDiscordHealthWriter,
   createDiscordPublicKeys,
   createDiscordApplicationStorage,
   createDiscordGuildStorage,
@@ -53,11 +57,24 @@ const common = {
   previousCredentialKey: () => process.env.CREDS_KEY_PREVIOUS,
   keys: createDiscordDeploymentKeys(process.env),
 };
+const applications = createDiscordApplicationStorage(mongoose);
+const fetchDiscord = createDiscordPacer({
+  warn: (event) => logger.warn(event),
+  mongo: createDiscordPaceStore(mongoose),
+  redis: ioredisClient,
+  policy: readSettings,
+  fetch: createProxyAwareFetch(),
+  health: createDiscordCredentialHealth({
+    applications,
+    write: createDiscordHealthWriter(mongoose),
+    keys: common.keys,
+  }),
+});
 const access = createDiscordAgentAccess({ access: db, findUser: db.findUser });
 const bindings = createDiscordBindingStorage(mongoose);
 const consent = createDiscordConsentStorage(mongoose);
 const personal = createDiscordPersonalLinks({
-  applications: createDiscordApplicationStorage(mongoose),
+  applications,
   guilds: createDiscordGuildStorage(mongoose),
   bindings,
   consent,
@@ -66,7 +83,7 @@ const personal = createDiscordPersonalLinks({
   keys: common.keys,
   provider: createDiscordProviderFactory({
     publicBaseUrl: process.env.DOMAIN_SERVER,
-    fetch: createProxyAwareFetch(),
+    fetch: fetchDiscord,
     cache: standardCache(CacheKeys.DISCORD_METADATA),
   }),
 });
@@ -91,7 +108,7 @@ const work = createDiscordExecutionRuntime({
   pause: createDiscordWebhookPause(mongoose),
   access: db,
   findUser: db.findUser,
-  fetch: createProxyAwareFetch(),
+  fetch: fetchDiscord,
   webBase: process.env.DOMAIN_CLIENT || process.env.DOMAIN_SERVER,
   logger,
   metrics: discordMetricsSink,
@@ -102,6 +119,7 @@ const queue = createDiscordQueue({
   warn: logger.warn.bind(logger),
 });
 module.exports = {
+  fetchDiscord,
   descriptor,
   personal,
   link: createDiscordLinkRuntime({
@@ -110,13 +128,13 @@ module.exports = {
     consent,
     bindings,
     guilds: createDiscordGuildStorage(mongoose),
-    applications: createDiscordApplicationStorage(mongoose),
+    applications,
     proofs: createDiscordProofStorage(mongoose),
     browserSessions: createDiscordBrowserSessionStorage(mongoose),
     canUse: access,
     provider: createDiscordProviderFactory({
       publicBaseUrl: process.env.DOMAIN_SERVER,
-      fetch: createProxyAwareFetch(),
+      fetch: fetchDiscord,
     }),
     sessionSecret: process.env.JWT_SECRET,
     publicBaseUrl: process.env.DOMAIN_SERVER,

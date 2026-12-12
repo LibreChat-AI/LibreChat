@@ -82,10 +82,12 @@ it('verifies authoritative application, bot and public key without returning cre
       redirect: 'error',
       signal: expect.any(AbortSignal),
     }),
+    applicationId,
   );
   expect(fetchProvider).toHaveBeenCalledWith(
     'https://discord.com/api/v10/users/@me',
     expect.objectContaining({ headers: { Authorization: `Bot ${botToken}` } }),
+    applicationId,
   );
 });
 
@@ -259,6 +261,7 @@ it.each([
     expect(fetchProvider).toHaveBeenCalledWith(
       `https://discord.com/api/v10/guilds/${guildId}`,
       expect.objectContaining({ headers: { Authorization: `Bot ${botToken}` } }),
+      applicationId,
     );
   },
 );

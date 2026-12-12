@@ -37,7 +37,8 @@ export default function Application({
     },
   });
   useEffect(() => {
-    setFocus(app ? 'name' : 'applicationId');
+    if (!app) setFocus('applicationId');
+    else setFocus(app.healthStatus === 'token_invalid' ? 'botToken' : 'name');
   }, [app, setFocus]);
   const save = useMutation({
     mutationKey: [MutationKeys.discordConfigure, principal],

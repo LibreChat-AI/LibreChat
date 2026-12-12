@@ -32,7 +32,7 @@ import { getOAuthCallbackUrl } from '~/oauth/url';
 
 export type DiscordHttpConfig = Omit<
   DiscordChannelConfig,
-  'gateway' | 'nativeReviews' | 'inbox' | 'ingress' | 'edge' | 'worker'
+  'gateway' | 'nativeReviews' | 'inbox' | 'ingress' | 'edge' | 'worker' | 'pacer'
 >;
 
 export function createDiscordManagementSettingsReader(deps: {
@@ -60,7 +60,7 @@ const disabledProvider: DiscordProviderClient = {
 };
 
 export function createDiscordProviderFactory(deps: {
-  fetch: (url: string, init: RequestInit) => Promise<Response>;
+  fetch: (url: string, init: RequestInit, applicationId?: string) => Promise<Response>;
   publicBaseUrl?: string;
   /** Shared metadata cache for read paths, bounded by `management.metadataCacheMs`. */
   cache?: DiscordMetadataCache;
@@ -96,7 +96,7 @@ export function createDiscordManagementRuntime(
     link?: (req: HttpRequest, res: HttpResponse) => Promise<boolean>;
     publicBaseUrl?: string;
     clientBaseUrl?: string;
-    fetch: (url: string, init: RequestInit) => Promise<Response>;
+    fetch: (url: string, init: RequestInit, applicationId?: string) => Promise<Response>;
     cache?: DiscordMetadataCache;
     logger: { error: (message: string, metadata: SafeErrorMetadata) => void };
   },

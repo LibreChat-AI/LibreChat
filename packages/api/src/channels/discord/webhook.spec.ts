@@ -1,7 +1,9 @@
 import mongoose from 'mongoose';
-import { createDiscordWebhookPause } from '@librechat/data-schemas';
+import { discordChannelConfigSchema } from 'librechat-data-provider';
 import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
+import { createDiscordWebhookPause, createDiscordPaceStore } from '@librechat/data-schemas';
 import { createDiscordWebhookClient } from './webhook';
+import { createDiscordPacer } from './pacer';
 
 describe.each(['standalone', 'replica set'])('Discord private webhook limits on %s', (topology) => {
   const db = new mongoose.Mongoose();
@@ -61,6 +63,169 @@ describe.each(['standalone', 'replica set'])('Discord private webhook limits on 
       content: 'This answer could not be delivered because access changed.',
       allowed_mentions: { parse: [] },
     });
+  });
+  it('enforces the same route cooldown for equivalent HTTP method casing', async () => {
+    const pacer = createDiscordPacer({
+      mongo: createDiscordPaceStore(db),
+      redis: null,
+      policy: async () => ({ pacer: discordChannelConfigSchema.shape.pacer.parse({}) }),
+      fetch: request,
+      health: async () => {},
+    });
+    const url = 'https://discord.com/api/v10/webhooks/83/casing';
+    request
+      .mockResolvedValueOnce(Response.json({ retry_after: 5 }, { status: 429 }))
+      .mockResolvedValue(new Response(null, { status: 204 }));
+    expect((await pacer(url, { method: 'POST' })).status).toBe(429);
+    expect((await pacer(url, { method: 'post' })).status).toBe(429);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps learned route buckets independent for two bot credentials', async () => {
+    const pacer = createDiscordPacer({
+      mongo: createDiscordPaceStore(db),
+      redis: null,
+      policy: async () => ({ pacer: discordChannelConfigSchema.shape.pacer.parse({}) }),
+      fetch: request,
+      health: async () => {},
+    });
+    const callRoute = (token: string, route: string) =>
+      pacer('https://discord.com/api/v10/channels/70/' + route, {
+        headers: { authorization: 'Bot ' + token },
+      });
+    const reply = (bucket: string, limit = false) =>
+      new Response(null, {
+        status: 204,
+        headers: {
+          'X-RateLimit-Bucket': bucket,
+          'X-RateLimit-Remaining': limit ? '0' : '1',
+          'X-RateLimit-Reset-After': '5',
+        },
+      });
+    request
+      .mockResolvedValueOnce(reply('x'))
+      .mockResolvedValueOnce(reply('x'))
+      .mockResolvedValueOnce(reply('y'))
+      .mockResolvedValueOnce(reply('x', true))
+      .mockResolvedValue(reply('y'));
+    await callRoute('one', 'messages');
+    await callRoute('one', 'pins');
+    await callRoute('two', 'pins');
+    await callRoute('one', 'messages');
+    await expect(callRoute('one', 'pins')).resolves.toHaveProperty('status', 429);
+    await expect(callRoute('two', 'pins')).resolves.toHaveProperty('status', 204);
+    expect(request).toHaveBeenCalledTimes(5);
+  });
+  it('keeps a rejected token blocked after an inconclusive half-open probe', async () => {
+    const store = createDiscordPaceStore(db);
+    const policy = discordChannelConfigSchema.shape.pacer.parse({});
+    let now = Date.now();
+    const health = jest.fn(async () => true);
+    const pacer = createDiscordPacer({
+      mongo: { ...store, now: async () => now },
+      redis: null,
+      policy: async () => ({ pacer: policy }),
+      fetch: request,
+      health,
+    });
+    const check = () =>
+      pacer(
+        'https://discord.com/api/v10/users/@me',
+        {
+          headers: { authorization: 'Bot inconclusive-fixture' },
+        },
+        '732',
+      );
+    request.mockImplementation(async () => new Response(null, { status: 401 }));
+    for (let i = 0; i < policy.invalidThreshold; i++) await check();
+    now += policy.probeDelayMs + 1;
+    request.mockResolvedValueOnce(new Response(null, { status: 408 }));
+    expect((await check()).status).toBe(408);
+    expect((await check()).status).toBe(401);
+    expect(request).toHaveBeenCalledTimes(policy.invalidThreshold + 1);
+    now += 2 * policy.probeDelayMs + 1;
+    request.mockResolvedValueOnce(
+      new Response('<html>Blocked</html>', {
+        status: 403,
+        headers: { 'Content-Type': 'text/html' },
+      }),
+    );
+    expect((await check()).status).toBe(403);
+    expect((await check()).status).toBe(401);
+    expect(request).toHaveBeenCalledTimes(policy.invalidThreshold + 2);
+    expect(health.mock.calls).not.toContainEqual(expect.arrayContaining([false]));
+  });
+
+  it('bounds a stalled policy refresh by the last configured request timeout', async () => {
+    const mongo = createDiscordPaceStore(db);
+    await mongo.read('warm-read');
+    const settings = { ...discordChannelConfigSchema.shape.pacer.parse({}), timeoutMs: 500 };
+    const policy = jest
+      .fn<Promise<{ pacer: typeof settings }>, []>()
+      .mockResolvedValueOnce({ pacer: settings })
+      .mockImplementation(() => new Promise(() => {}));
+    const pacer = createDiscordPacer({
+      mongo,
+      redis: null,
+      policy,
+      fetch: request,
+      health: async () => {},
+    });
+    request.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const url = 'https://discord.com/api/v10/webhooks/123/policy';
+    await expect(pacer(url)).resolves.toHaveProperty('status', 204);
+    const outer = AbortSignal.timeout(2000);
+    await expect(pacer(url, { signal: outer })).rejects.toMatchObject({ name: 'TimeoutError' });
+    expect(outer.aborted).toBe(false);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a pacer cooldown as a local pause without counting another invalid request', async () => {
+    const report = jest.fn();
+    const pacer = createDiscordPacer({
+      mongo: createDiscordPaceStore(db),
+      redis: null,
+      policy: async () => ({ pacer: discordChannelConfigSchema.shape.pacer.parse({}) }),
+      fetch: request,
+      health: async () => {},
+    });
+    request.mockResolvedValueOnce(
+      Response.json(
+        { retry_after: 2 },
+        {
+          status: 429,
+          headers: {
+            'Retry-After': '2',
+            'X-RateLimit-Scope': 'user',
+            'X-RateLimit-Bucket': 'original',
+          },
+        },
+      ),
+    );
+    const client = createDiscordWebhookClient({
+      fetch: pacer,
+      rate,
+      pause: createDiscordWebhookPause(db),
+      now: () => clock,
+    });
+    expect(await client({ ...call('cooldown'), report })).toMatchObject({ state: 'retry' });
+    // Another token can learn the bucket while the original route cooldown still applies.
+    request.mockResolvedValueOnce(
+      Response.json(
+        { id: '55' },
+        {
+          headers: { 'X-RateLimit-Bucket': 'learned' },
+        },
+      ),
+    );
+    expect(await client(call('independent'))).toMatchObject({ state: 'ok' });
+    expect(await client({ ...call('cooldown'), report })).toMatchObject({ state: 'retry' });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(rate.mock.calls).toEqual([['GET @original', 'user']]);
+    expect(report.mock.calls.map(([r]) => [r.reason, r.httpStatus])).toEqual([
+      ['rate_limited', 429],
+      ['paused', 0],
+    ]);
   });
   it('skips the followup after an unconfirmed deletion or token expiry', async () => {
     request.mockResolvedValueOnce(new Response(null, { status: 403 }));

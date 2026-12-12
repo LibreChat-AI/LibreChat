@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { channelSnowflakeSchema } from 'librechat-data-provider';
 import type { createDiscordWebhookPause } from '@librechat/data-schemas';
 import type { DiscordDeliveryCall, DiscordDeliveryReason } from './telemetry';
+import { detachOnAbort } from '~/utils/promises';
 import copy from './locales/en.json';
 
 type Outcome = { state: 'ok' | 'discard' } | { state: 'retry'; at: Date; consumedAckRetry?: true };
@@ -60,17 +61,26 @@ function responseBody({
 const original = '/messages/@original';
 const maxLifetime = 15 * 60_000;
 const details = z.object({
+  code: z.number().int().optional(),
   retry_after: z.number().finite().nonnegative().optional(),
   global: z.boolean().optional(),
 });
-async function rateBody(response: Response): Promise<z.infer<typeof details>> {
+const suppressed = new WeakSet<Response>();
+export function suppressDiscordRequest(response: Response): Response {
+  suppressed.add(response);
+  return response;
+}
+export async function discordRateBody(
+  response: Response,
+  signal?: AbortSignal,
+): Promise<{ code?: number; retry_after?: number; global?: boolean }> {
   const reader = response.body?.getReader();
   if (!reader) return {};
   const bytes: Uint8Array[] = [];
   let length = 0;
   try {
     for (;;) {
-      const item = await reader.read();
+      const item = await detachOnAbort(reader.read(), signal);
       if (item.done) break;
       length += item.value.byteLength;
       if (length > 4096) return {};
@@ -167,7 +177,7 @@ export function createDiscordWebhookClient(deps: {
       response: Response,
       route: Parameters<typeof deps.rate>[0],
     ): Promise<number> => {
-      const body = await rateBody(response);
+      const body = await discordRateBody(response);
       const raw = response.headers.get('x-ratelimit-scope');
       const local = raw === 'shared' || raw === 'user' ? raw : 'interaction';
       const global =
@@ -187,6 +197,14 @@ export function createDiscordWebhookClient(deps: {
       if (scope === 'global') await deps.pause.extend(new Date(Math.min(at, now() + maxLifetime)));
       return at;
     };
+    if (suppressed.has(response)) {
+      const after = Number(response.headers.get('retry-after'));
+      void response.body?.cancel().catch(() => {});
+      return done(
+        status === 429 ? retry(now() + Math.ceil(after * 1000)) : { state: 'discard' },
+        'paused',
+      );
+    }
     if (status === 429) {
       const exempt = shared(response);
       return done(retry(await limited(response, route)), 'rate_limited', status, exempt);
@@ -227,11 +245,13 @@ export function createDiscordWebhookClient(deps: {
         } catch {
           // A lost acknowledgement must not duplicate this best-effort notice.
         }
-        const code = notice?.status ?? 0;
+        const skipped = notice ? suppressed.has(notice) : false;
+        const code = skipped ? 0 : (notice?.status ?? 0);
         const sent = code >= 200 && code < 300;
         let reason: DiscordDeliveryReason = code >= 500 ? 'server_error' : 'client_error';
         if (code === 429) reason = 'rate_limited';
         if (!notice) reason = 'network';
+        if (skipped) reason = 'paused';
         input.report?.({
           route: 'POST followup',
           httpStatus: code,
@@ -240,7 +260,7 @@ export function createDiscordWebhookClient(deps: {
           ...(shared(notice) && { exempt: true }),
         });
         try {
-          if (notice?.status === 429) await limited(notice, 'POST followup');
+          if (notice?.status === 429 && !skipped) await limited(notice, 'POST followup');
           else void notice?.body?.cancel().catch(() => {});
         } catch {
           // The notice is best effort; its rate limit must not fail the revocation.
