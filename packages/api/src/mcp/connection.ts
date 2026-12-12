@@ -37,6 +37,8 @@ import {
   isAuthorizationRequired,
   isMCPInitializationError,
   MCPOAuthDeferredError,
+  markSseOpenRejection,
+  isSseOpenFailure,
 } from './errors';
 import {
   withMCPRequestSignal,
@@ -1128,6 +1130,8 @@ export class MCPConnection extends EventEmitter {
   private reconnectAttempts = 0;
   /** Set once per transport, so only the first of a conflict's repeat reports escalates. */
   private reportedStandaloneSseConflict = false;
+  /** Set once per transport, so an SSE stream that keeps failing to open warns only once. */
+  private reportedSseOpenFailure = false;
   private agents: Dispatcher[] = [];
   private readonly userId?: string;
   private lastConnectionCheckAt: number = 0;
@@ -1533,7 +1537,15 @@ export class MCPConnection extends EventEmitter {
         }
         // No await may separate this cutoff from network admission.
         if (reauthorize) assertDispatch?.(admissionSignal);
-        const response = await undiciFetch(currentUrlString, currentInit);
+        const response = await undiciFetch(currentUrlString, currentInit).catch((error) => {
+          /**
+           * Streamable HTTP issues `GET` only to open or resume an SSE stream, so this is a
+           * stream that never opened. `transport.onerror` receives it exactly as it does a
+           * failed `POST`; marking it here is what lets the two be told apart.
+           */
+          if (guardStreamableHTTPResponses && isGet) markSseOpenRejection(error);
+          throw error;
+        });
         if (
           (rejectDirectBearerAuthentication || (reportRejection && reauthorize)) &&
           (response.status === 401 || response.status === 403)
@@ -2604,6 +2616,7 @@ export class MCPConnection extends EventEmitter {
 
   private setupTransportErrorHandlers(transport: Transport): void {
     this.reportedStandaloneSseConflict = false;
+    this.reportedSseOpenFailure = false;
     const transportCredentialSetId = this.oauthTokens?.credential_set_id ?? null;
     this.transportCredentialSetId = transportCredentialSetId;
 
@@ -2674,6 +2687,7 @@ export class MCPConnection extends EventEmitter {
         isTransient,
       } = extractSSEErrorMessage(error);
 
+      let sessionLost = false;
       if (errorCode === 400 || errorCode === 404 || errorCode === 405 || errorCode === 406) {
         const hasSession =
           'sessionId' in transport &&
@@ -2688,6 +2702,7 @@ export class MCPConnection extends EventEmitter {
         }
 
         if (hasSession) {
+          sessionLost = true;
           logger.warn(
             `${this.getLogPrefix()} ${errorCode} with active session — session lost, triggering reconnection.`,
           );
@@ -2705,6 +2720,32 @@ export class MCPConnection extends EventEmitter {
         this.lastConnectionCheckCredentialSetId = transportCredentialSetId;
         this.connectionState = 'error';
         this.emit('oauthError', error);
+        return;
+      }
+
+      /**
+       * A stream that could not be opened leaves the session where it was: requests and their
+       * responses travel over `POST`, and nothing here says the server dropped the session.
+       * Rebuilding would close the transport under every call in flight to chase a stream the
+       * next session is no likelier to get — a gateway that cannot carry it fails each one the
+       * same way, on a loop.
+       *
+       * A stream that had been open is the SDK's to reopen; once it gives up, its "Maximum
+       * reconnection attempts" announcement still falls through to the rebuild below.
+       */
+      if (!sessionLost && isSseOpenFailure(error)) {
+        if (this.reportedSseOpenFailure) {
+          logger.debug(`${this.getLogPrefix()} SSE stream still could not be opened`);
+          return;
+        }
+
+        this.reportedSseOpenFailure = true;
+        logger.warn(
+          `${this.getLogPrefix()} SSE stream could not be opened; keeping the session. Requests ` +
+            `are unaffected, but server-initiated messages are not delivered. A gateway in front ` +
+            `of the server should pass the stream through or answer 405.`,
+          { code: errorCode, isTransient },
+        );
         return;
       }
 
