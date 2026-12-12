@@ -300,7 +300,7 @@ function Management({
             </p>
           )}
           {applications.length > 0 && (
-            <ul className="divide-border-light border-border-light flex flex-col divide-y border-t">
+            <ul className="flex flex-col gap-6">
               {applications.map((app) => {
                 const invalid = app.healthStatus === 'token_invalid';
                 const named = !!app.name && app.name !== app.applicationId;
@@ -308,7 +308,7 @@ function Management({
                   <li
                     aria-label={app.name || app.applicationId}
                     key={app.applicationId}
-                    className="flex flex-col gap-3 py-4 last:pb-0"
+                    className="flex flex-col gap-3"
                   >
                     <div className="min-w-0">
                       <h4 className="text-text-primary text-sm font-medium [overflow-wrap:anywhere]">
@@ -398,14 +398,14 @@ function Management({
             <p className="text-text-secondary text-sm">{localize('com_ui_discord_guilds_empty')}</p>
           )}
           {servers.length > 0 && (
-            <ul className="divide-border-light border-border-light flex flex-col divide-y border-t">
+            <ul className="flex flex-col gap-4">
               {servers.map((guild) => {
                 const active = guild.state === 'active';
                 return (
                   <li
                     aria-label={guild.name}
                     key={guild.installationId}
-                    className="flex items-center gap-3 py-3 last:pb-0"
+                    className="flex items-center gap-3"
                   >
                     <div className="min-w-0 flex-1">
                       <p className="text-text-primary text-sm font-medium [overflow-wrap:anywhere]">

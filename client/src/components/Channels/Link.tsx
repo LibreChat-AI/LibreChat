@@ -358,8 +358,8 @@ function OwnedLink({
             )}
 
             {!unusable && (!discord || data?.accountLabel) && !modal && (
-              <div className="divide-border-light border-border-light divide-y border-y">
-                <div className="flex items-center gap-3 py-3">
+              <div className="flex flex-col gap-4">
+                <div className="flex items-center gap-3">
                   <UserRound className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
                   <div className="min-w-0">
                     <p className="text-text-secondary text-xs">
@@ -371,7 +371,7 @@ function OwnedLink({
                   </div>
                 </div>
                 {proof && (
-                  <div className="flex items-center gap-3 py-3">
+                  <div className="flex items-center gap-3">
                     <Hash className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
                     <div className="min-w-0">
                       <p className="text-text-secondary text-xs">
@@ -384,7 +384,7 @@ function OwnedLink({
                   </div>
                 )}
                 {proof?.actorHandle && (
-                  <div className="flex items-center gap-3 py-3">
+                  <div className="flex items-center gap-3">
                     <AtSign className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
                     <div className="min-w-0">
                       <p className="text-text-secondary text-xs">
@@ -397,7 +397,7 @@ function OwnedLink({
                   </div>
                 )}
                 {!unusable && slack && (
-                  <div className="flex items-center gap-3 py-3">
+                  <div className="flex items-center gap-3">
                     <Bot className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
                     <div className="min-w-0">
                       <p className="text-text-secondary text-xs">
@@ -425,7 +425,7 @@ function OwnedLink({
               <section
                 role="status"
                 aria-labelledby={`${id}-code`}
-                className="border-border-light space-y-3 border-y py-5 text-center"
+                className="space-y-3 py-2 text-center"
               >
                 <h2 id={`${id}-code`} className="sr-only">
                   {localize('com_ui_discord_pin_code')}
@@ -537,7 +537,7 @@ function OwnedLink({
             )}
 
             {!unusable && slack && (
-              <details className="group border-border-light border-t pt-4">
+              <details className="group">
                 <summary className="text-text-secondary hover:text-text-primary focus-visible:outline-focus-control flex cursor-pointer list-none items-center justify-between gap-2 rounded-sm text-xs focus-visible:outline-2 focus-visible:outline-offset-4">
                   {localize('com_ui_channel_link_details')}
                   <ChevronDown
@@ -565,7 +565,7 @@ function OwnedLink({
             )}
           </div>
           {!unusable && (
-            <footer className="border-border-light bg-surface-primary text-text-secondary flex gap-2.5 border-t px-6 py-4 text-xs leading-5 sm:px-8">
+            <footer className="text-text-secondary flex gap-2.5 px-6 pb-6 text-xs leading-5 sm:px-7 sm:pb-7">
               <ShieldCheck className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
               <p>
                 {localize(

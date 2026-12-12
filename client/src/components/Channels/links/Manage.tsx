@@ -276,7 +276,7 @@ export default function Manage({
             />
           )}
           {visible.length > 0 && (
-            <ul aria-label={title} className="flex flex-col">
+            <ul aria-label={title} className="flex flex-col gap-5">
               {visible.map((link) => (
                 <Row
                   key={link.linkId}
