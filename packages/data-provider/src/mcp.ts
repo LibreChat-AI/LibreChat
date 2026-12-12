@@ -81,6 +81,14 @@ const OAuthOptionsBaseSchema = z.object({
   /** Skip code challenge validation and force S256 (useful for providers like AWS Cognito that support S256 but don't advertise it) */
   skip_code_challenge_check: z.boolean().optional(),
   /**
+   * Whether to omit the OIDC `prompt=consent` query parameter that `@modelcontextprotocol/sdk`
+   * appends whenever `scope` includes `offline_access`.
+   *
+   * Authorization servers such as Microsoft Entra ID reject forced user consent (`AADSTS90094`)
+   * in tenants where user consent is restricted and an admin has already granted consent.
+   */
+  skip_offline_access_consent_prompt: z.boolean().optional(),
+  /**
    * Auth0/Cognito-style `audience` parameter. Authorization servers that pre-date
    * RFC 8707 — most prominently Auth0 — issue API-scoped access tokens only when
    * the `/authorize` request advertises an `audience`. RFC 8707 `resource` (set
