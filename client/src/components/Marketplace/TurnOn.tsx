@@ -1,4 +1,6 @@
 import { useId } from 'react';
+import { QueryKeys } from 'librechat-data-provider';
+import { useIsFetching } from '@tanstack/react-query';
 import { Alert, Button, Switch, Label } from '@librechat/client';
 import useSkillActiveState from '~/hooks/Skills/useSkillActiveState';
 import { useAuthContext, useLocalize } from '~/hooks';
@@ -13,6 +15,8 @@ export default function TurnOn({ skillId }: { skillId: string }) {
     typeof toggle
   >[0];
   const active = isActive(target);
+  /* A settled install invalidates the states map; a click before the refetch lands would write from the stale map. */
+  const syncing = useIsFetching({ queryKey: [QueryKeys.skillStates] }) > 0;
 
   return (
     <div className="flex flex-col gap-2">
@@ -32,7 +36,7 @@ export default function TurnOn({ skillId }: { skillId: string }) {
         <Switch
           aria-labelledby={id}
           checked={active}
-          disabled={isLoading || isError}
+          disabled={isLoading || isError || syncing}
           onCheckedChange={() => toggle(target)}
         />
       </div>

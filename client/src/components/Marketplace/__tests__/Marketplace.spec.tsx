@@ -1,5 +1,6 @@
 import React from 'react';
 import '@testing-library/jest-dom';
+import { RecoilRoot } from 'recoil';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryKeys, dataService } from 'librechat-data-provider';
@@ -12,7 +13,6 @@ import InstallDialog from '../InstallDialog';
 import Marketplace from '../Marketplace';
 import Detail from '../Detail';
 
-const mockToggle = jest.fn();
 jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
   return {
@@ -25,6 +25,9 @@ jest.mock('librechat-data-provider', () => {
       getListing: jest.fn(),
       getListingInstall: jest.fn(),
       getListingReviews: jest.fn(),
+      getSkillStates: jest.fn(),
+      updateSkillStates: jest.fn(),
+      getStartupConfig: jest.fn(),
     },
   };
 });
@@ -43,10 +46,6 @@ jest.mock('~/hooks', () => ({
   },
 }));
 jest.mock('../Connect', () => ({ __esModule: true, default: () => null }));
-jest.mock('~/hooks/Skills/useSkillActiveState', () => ({
-  __esModule: true,
-  default: () => ({ isActive: () => false, toggle: mockToggle, isLoading: false }),
-}));
 
 const listing = (id: string, kind: TListingSummary['kind']): TListingSummary => ({
   id,
@@ -68,16 +67,21 @@ const mockService = dataService as unknown as Record<
   | 'getPromotedListings'
   | 'getListing'
   | 'getListingInstall'
-  | 'getListingReviews',
+  | 'getListingReviews'
+  | 'getSkillStates'
+  | 'updateSkillStates'
+  | 'getStartupConfig',
   jest.Mock
 >;
 
 const wrap = (ui: React.ReactElement) => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
-    <QueryClientProvider client={client}>
-      <MemoryRouter>{ui}</MemoryRouter>
-    </QueryClientProvider>,
+    <RecoilRoot>
+      <QueryClientProvider client={client}>
+        <MemoryRouter>{ui}</MemoryRouter>
+      </QueryClientProvider>
+    </RecoilRoot>,
   );
 };
 
@@ -85,6 +89,10 @@ describe('Marketplace browse', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockService.getPromotedListings.mockResolvedValue({ items: [] });
+    /* The install leaves the skill explicitly off on the server. */
+    mockService.getSkillStates.mockResolvedValue({ 'skill-1': false });
+    mockService.updateSkillStates.mockResolvedValue({ 'skill-1': true });
+    mockService.getStartupConfig.mockResolvedValue({});
   });
 
   it('asks for one kind when its chip is chosen and shows what comes back', async () => {
@@ -237,11 +245,12 @@ describe('InstallDialog', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Install' }));
 
     const toggle = await screen.findByRole('switch', { name: 'Turn on' });
+    await waitFor(() => expect(toggle).toBeEnabled());
     expect(toggle).not.toBeChecked();
-    expect(mockToggle).not.toHaveBeenCalled();
+    expect(mockService.updateSkillStates).not.toHaveBeenCalled();
 
     await userEvent.click(toggle);
-    expect(mockToggle).toHaveBeenCalledWith(expect.objectContaining({ _id: 'skill-1' }));
+    await waitFor(() => expect(mockService.updateSkillStates).toHaveBeenCalledWith({}));
   });
 
   it('waits for a pending install to finish before showing success', async () => {
