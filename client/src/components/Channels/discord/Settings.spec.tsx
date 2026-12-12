@@ -1,6 +1,6 @@
 import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
-import { dataService } from 'librechat-data-provider';
+import { dataService, QueryKeys } from 'librechat-data-provider';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import Settings from './Settings';
@@ -80,8 +80,10 @@ it('keeps admin actions in one dialog and returns focus to Manage on close', asy
   const manage = await screen.findByRole('button', { name: 'com_ui_discord_manage_apps' });
   expect(screen.queryByRole('button', { name: 'com_ui_discord_add_app' })).not.toBeInTheDocument();
   await userEvent.click(manage);
-  await userEvent.click(screen.getByRole('button', { name: 'com_ui_discord_add_app' }));
-  expect(screen.getAllByRole('dialog')).toHaveLength(1);
+  const dialog = screen.getByRole('dialog');
+  await userEvent.click(within(dialog).getByRole('button', { name: 'com_ui_discord_add_app' }));
+  expect(screen.getAllByRole('dialog', { hidden: true })).toEqual([dialog]);
+  expect(within(dialog).getByLabelText('com_ui_discord_app_id')).toBeVisible();
   await userEvent.keyboard('{Escape}');
   expect(await screen.findByRole('button', { name: 'com_ui_discord_add_app' })).toBeVisible();
   await userEvent.keyboard('{Escape}');
@@ -340,11 +342,14 @@ it('rechecks the selected server after a failed refresh before allowing disconne
     revision: 'r1',
     state: 'active' as const,
   };
-  const lookup = jest
-    .mocked(dataService.getDiscordGuilds)
-    .mockResolvedValueOnce({ guilds: [guild] });
+  const lookup = jest.mocked(dataService.getDiscordGuilds).mockResolvedValue({ guilds: [guild] });
   const client = await page();
   await userEvent.click(await screen.findByRole('button', { name: 'com_ui_discord_disconnect' }));
+  jest.mocked(dataService.getDiscordApplications).mockRejectedValueOnce(new Error('unavailable'));
+  await client.invalidateQueries({ queryKey: [QueryKeys.discordApplications] });
+  const retry = await screen.findByRole('button', { name: 'com_ui_retry' });
+  await userEvent.click(retry);
+  await waitFor(() => expect(screen.getByRole('button', { name: 'com_ui_cancel' })).toHaveFocus());
   lookup.mockRejectedValueOnce(new Error('unavailable'));
   await client.invalidateQueries();
   const confirm = screen.getByRole('dialog', { name: 'com_ui_discord_disconnect' });
