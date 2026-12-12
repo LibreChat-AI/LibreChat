@@ -19,6 +19,8 @@ import type {
   TFilePreview,
   ToolCallPartParams,
   ToolCallPartResponse,
+  TUpdateFeedbackRequest,
+  TUpdateFeedbackResponse,
 } from 'librechat-data-provider';
 import type { ChatAbortResult, ChatStreamStatus, ChatTransport } from '../types';
 import type { ChatHeaders } from './headers';
@@ -56,7 +58,21 @@ export type ChatBackend = ChatTransport & {
     options?: { toolPreviews?: boolean },
   ): Promise<TMessage[]>;
   getToolCallPart?(params: ToolCallPartParams, signal?: AbortSignal): Promise<ToolCallPartResponse>;
+  /** Saves new text for a stored message, as LibreChat's editor's Save does. */
+  updateMessage?(message: MessageTextUpdate, signal?: AbortSignal): Promise<void>;
+  /** Rates a reply, or clears its rating when `feedback` is absent. */
+  updateFeedback?(
+    target: StoredMessage,
+    request: TUpdateFeedbackRequest,
+    signal?: AbortSignal,
+  ): Promise<TUpdateFeedbackResponse>;
 };
+
+/** A message the server stores, by conversation and id. */
+export type StoredMessage = { conversationId: string; messageId: string };
+
+/** A stored message and the text it is saved with. */
+export type MessageTextUpdate = StoredMessage & { text: string };
 
 export function createChatBackend({
   baseUrl,
@@ -65,7 +81,12 @@ export function createChatBackend({
 }: ChatBackendOptions): ChatBackend {
   const base = baseUrl.replace(/\/+$/, '');
   const path = `${base}/api/agents/chat`;
-  async function request<T>(url: string, payload?: object, signal?: AbortSignal): Promise<T> {
+  async function request<T>(
+    url: string,
+    payload?: object,
+    signal?: AbortSignal,
+    method: 'POST' | 'PUT' = 'POST',
+  ): Promise<T> {
     const normalize = (error: unknown): never => {
       if (signal?.aborted || !(error instanceof TypeError)) throw error;
       throw Object.assign(new Error('Chat network request failed'), {
@@ -79,7 +100,7 @@ export function createChatBackend({
     }
     if (payload) fields.set('Content-Type', 'application/json');
     const response = await fetch(url, {
-      method: payload ? 'POST' : 'GET',
+      method: payload ? method : 'GET',
       headers: fields,
       body: payload && JSON.stringify(payload),
       signal,
@@ -103,6 +124,8 @@ export function createChatBackend({
     if (!response.ok) throw new Error('File download failed');
     return response.blob();
   }
+  const messageUrl = (conversationId: string, messageId: string): string =>
+    `${base}/api/messages/${encodeURIComponent(conversationId)}/${encodeURIComponent(messageId)}`;
   const transport = createGenerationTransport({
     baseUrl: base,
     wire: () => createSSETransport({ headers }),
@@ -158,6 +181,12 @@ export function createChatBackend({
       const url = isLocalImagePath(target) ? `${base}${target}` : codeOutputDownload(target, base);
       if (!url) throw new Error('Invalid image download path');
       return download(url, signal);
+    },
+    async updateMessage({ conversationId, messageId, text }, signal) {
+      await request(messageUrl(conversationId, messageId), { text }, signal, 'PUT');
+    },
+    updateFeedback({ conversationId, messageId }, body, signal) {
+      return request(`${messageUrl(conversationId, messageId)}/feedback`, body, signal, 'PUT');
     },
     getToolCallPart(params, signal) {
       return request(messageToolCallPart(params, base), undefined, signal);

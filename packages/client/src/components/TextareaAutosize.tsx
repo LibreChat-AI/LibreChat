@@ -9,8 +9,8 @@ import ReactTextareaAutosize from 'react-textarea-autosize';
 import type { TextareaAutosizeProps } from 'react-textarea-autosize';
 import type { FocusOutline } from './Focus';
 import { fieldBase, fieldFlush, fieldInvalid, fieldEmbedded, FIELD_OWN_FOCUS } from './Field';
+import { cn, disabledFillClasses } from '~/utils';
 import { focusOutlineVariants } from './Focus';
-import { cn } from '~/utils';
 import './Field.css';
 
 /** A rounded editor box of its own, such as a prompt or message editor. */
@@ -30,13 +30,26 @@ const fieldFilled = `${fieldBase} bg-surface-secondary`;
 const composer =
   'composer-text m-0 w-full resize-none overflow-y-auto bg-transparent px-5 py-3.25 md:py-3.5 placeholder:text-text-tertiary scrollbar-hover focus:outline-hidden focus:ring-0 focus:ring-offset-0 transition-[max-height] duration-200 motion-reduce:transition-none disabled:cursor-not-allowed data-listening:caret-transparent data-listening:placeholder:text-transparent data-locked:select-none';
 
+/** A message being edited in place: the message's own type (`message-editor-text`, from the prose
+ *  stylesheet) in a rounded box on the tertiary surface. */
+const message = `message-editor-text rounded-lg border border-border-medium bg-surface-tertiary-alt px-3 py-2 text-text-primary disabled:opacity-50 ${disabledFillClasses}`;
+
 /** The control is bare by default and the caller draws it. `field` is a form field like `Textarea`,
  *  with its outline and focus ring, that grows with its text, and `field-filled` is that field on
  *  the secondary surface, as `Textarea` draws it by default. `framed` is the bordered, rounded
  *  editor box, `flush` draws no border or ring because the surrounding frame owns the indicator,
- *  `embedded` fills a list or popover row edge to edge, and `composer` is the chat draft. */
+ *  `embedded` fills a list or popover row edge to edge, `message` is a message edited in place, and
+ *  `composer` is the chat draft. */
 const AUTOSIZE_VARIANTS: Record<
-  'default' | 'field' | 'field-filled' | 'framed' | 'filled' | 'flush' | 'embedded' | 'composer',
+  | 'default'
+  | 'field'
+  | 'field-filled'
+  | 'framed'
+  | 'filled'
+  | 'flush'
+  | 'embedded'
+  | 'message'
+  | 'composer',
   string
 > = {
   default: '',
@@ -46,6 +59,7 @@ const AUTOSIZE_VARIANTS: Record<
   filled,
   flush: `${FIELD_OWN_FOCUS} ${fieldFlush}`,
   embedded: fieldEmbedded,
+  message,
   composer,
 };
 
