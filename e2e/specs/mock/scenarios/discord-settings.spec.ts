@@ -79,7 +79,9 @@ test('configures the first Discord app, registers commands, rotates credentials 
   });
   await page.setViewportSize({ width: 1100, height: 640 });
   await page.goto('/settings/connections');
-  const settings = page.getByRole('dialog', { name: /Settings/ });
+  const settings = page
+    .getByRole('dialog')
+    .filter({ has: page.getByRole('tab', { name: 'Account', exact: true }) });
   await expect(page).toHaveURL(/\/c\/new$/);
   await expect(settings.getByRole('tab', { name: 'Account', selected: true })).toBeVisible();
   await expect(settings.getByRole('heading', { name: 'Connected accounts' })).toBeInViewport();
