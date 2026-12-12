@@ -14,7 +14,11 @@ import { useAuthContext, useLocalize } from '~/hooks';
 const storageKey = linkTicketKey;
 function initialTicket() {
   const fragment = window.location.hash.slice(1);
-  return fragment ? { pending: fromFragment(fragment), expiredDiscord: false } : readLinkTicket();
+  if (fragment) return { pending: fromFragment(fragment), expiredDiscord: false };
+  const saved = readLinkTicket();
+  if (!saved.pending && new URLSearchParams(window.location.search).get('expired') === 'discord')
+    return { ...saved, expiredDiscord: true };
+  return saved;
 }
 
 function AuthenticatedLink({
@@ -49,7 +53,11 @@ function AuthenticatedLink({
   if (!isAuthenticated)
     return (
       <Navigate
-        to={buildLoginRedirectUrl(location.pathname, location.search, location.hash)}
+        to={buildLoginRedirectUrl(
+          location.pathname,
+          expiredDiscord ? '?expired=discord' : location.search,
+          '',
+        )}
         replace
       />
     );

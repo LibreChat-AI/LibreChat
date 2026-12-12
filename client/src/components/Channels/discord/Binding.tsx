@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import { Alert, Button, ControlCombobox, Input, Label } from '@librechat/client';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -19,6 +19,7 @@ export default function Binding({
 }) {
   const localize = useLocalize();
   const id = useId();
+  const actionRef = useRef<HTMLButtonElement>(null);
   const client = useQueryClient();
   const [choice, select] = useState('');
   const [input, setInput] = useState('');
@@ -306,7 +307,10 @@ export default function Binding({
           type="button"
           variant="outline"
           disabled={write.isLoading}
-          onClick={() => setConfirm(undefined)}
+          onClick={() => {
+            setConfirm(undefined);
+            actionRef.current?.focus();
+          }}
         >
           {localize('com_ui_cancel')}
         </Button>
@@ -316,6 +320,7 @@ export default function Binding({
           type="button"
           variant="outline"
           disabled={!ready || (!state?.assignedToThisAgent && !inspection?.canAssign)}
+          ref={actionRef}
           onClick={commit}
         >
           {actionText}

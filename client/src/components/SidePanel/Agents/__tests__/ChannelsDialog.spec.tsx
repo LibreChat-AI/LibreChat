@@ -27,7 +27,7 @@ describe('ChannelsDialog', () => {
     expect(onSelect).toHaveBeenCalledWith('slack');
   });
 
-  it('shows both permitted providers directly and opens the Discord assignment dialog', async () => {
+  it('lists both permitted providers and passes the Discord selection to its owner', async () => {
     const { onSelect } = renderDialog({ discord: true });
     expect(screen.getAllByRole('listitem')).toHaveLength(2);
     expect(screen.queryByLabelText('com_ui_channels_catalog_search')).toBeNull();
