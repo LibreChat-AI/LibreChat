@@ -30,6 +30,8 @@ interface SaveSkillFileParams {
   mimeType: string;
   expectedFileId?: string;
   createOnly: boolean;
+  /** Sets the executable bit; absent keeps the existing file's. */
+  executable?: boolean;
 }
 
 type ManagementFileSaveParams = Omit<SaveSkillFileParams, 'expectedFileId' | 'createOnly'>;
@@ -59,6 +61,7 @@ async function saveSkillFile(
     mimeType,
     expectedFileId,
     createOnly,
+    executable,
   }: SaveSkillFileParams,
   revisionMode: 'captured' | 'current',
 ): Promise<SavedSkillFile> {
@@ -123,7 +126,7 @@ async function saveSkillFile(
         source: storage.source,
         mimeType,
         bytes: buffer.length,
-        isExecutable: existingFile?.isExecutable ?? false,
+        isExecutable: executable ?? existingFile?.isExecutable ?? false,
         author: user._id?.toString() ?? userId,
         tenantId,
       });
