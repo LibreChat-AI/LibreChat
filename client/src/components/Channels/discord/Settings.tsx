@@ -50,6 +50,7 @@ function Management({
   const client = useQueryClient();
   const [phase, setPhase] = useState<'closed' | 'open' | 'closing'>('closed');
   const manage = useRef<HTMLButtonElement>(null);
+  const confirmationId = useId();
   const focusCancel = useCallback((button: HTMLButtonElement | null) => button?.focus(), []);
   const [form, setForm] = useState<DiscordApplicationSummary | 'new' | null>(null);
   const saving = useIsMutating({ mutationKey: [MutationKeys.discordConfigure, principal] }) > 0;
@@ -205,7 +206,7 @@ function Management({
     title = localize('com_ui_discord_disconnect');
     content = (
       <div className="space-y-4">
-        <p>
+        <p id={confirmationId}>
           {localize('com_ui_discord_disconnect_confirm', {
             0: removing.name,
             1: applicationLabel(removing.applicationId),
@@ -226,6 +227,7 @@ function Management({
         <div className="flex justify-end gap-2">
           <Button
             ref={focusCancel}
+            aria-describedby={confirmationId}
             type="button"
             variant="outline"
             disabled={disconnect.isLoading}
@@ -236,6 +238,7 @@ function Management({
           <Button
             type="button"
             variant="destructive"
+            aria-describedby={confirmationId}
             disabled={!valid || guilds.isFetching || disconnect.isLoading}
             onClick={() => {
               if (valid && !guilds.isFetching) disconnect.mutate(current);
