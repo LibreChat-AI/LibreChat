@@ -9,11 +9,13 @@ import React, {
 } from 'react';
 import { useAtom } from 'jotai';
 import isEqual from 'lodash/isEqual';
+import { LockKeyhole, Plus } from 'lucide-react';
+import { PanelRightClose, PanelRightOpen } from 'lucide';
 import { useWatch, useForm, FormProvider } from 'react-hook-form';
-import { LockKeyhole, PanelRightClose, PanelRightOpen, Plus } from 'lucide-react';
 import {
   Button,
   OGDialog,
+  MorphIcon,
   EmptyState,
   OGDialogTitle,
   OGDialogContent,
@@ -1251,11 +1253,7 @@ export default function AgentPanel() {
                 setHistoryOpen(!historyOpen);
               }}
             >
-              {historyOpen ? (
-                <PanelRightClose className="size-4" aria-hidden="true" />
-              ) : (
-                <PanelRightOpen className="size-4" aria-hidden="true" />
-              )}
+              <MorphIcon icon={historyOpen ? PanelRightClose : PanelRightOpen} className="size-4" />
             </Button>
           }
         />
