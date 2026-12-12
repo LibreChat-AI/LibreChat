@@ -11,8 +11,8 @@ import type {
 } from './envelope';
 import type { AgentTriggerEnqueueOptions } from './delivery';
 import type { AgentTriggerService } from './service';
+import { AgentTriggerServiceUnavailableError, publicReceiptStatus } from './service';
 import { AgentTriggerEnvelopeError, createAgentTriggerEnvelope } from './envelope';
-import { AgentTriggerServiceUnavailableError } from './service';
 import { AgentTriggerDeliveryError } from './delivery';
 
 const IDEMPOTENCY_HEADER = 'idempotency-key';
@@ -156,9 +156,10 @@ function toPublicDelivery(delivery: Awaited<ReturnType<AgentTriggerService['getD
   if (delivery == null) {
     return null;
   }
+  const run = delivery.run;
   return {
     id: delivery.deliveryKey,
-    status: delivery.status,
+    status: publicReceiptStatus(delivery.status),
     attempts: delivery.attempts,
     availableAt: delivery.availableAt.toISOString(),
     createdAt: delivery.createdAt.toISOString(),
@@ -181,6 +182,16 @@ function toPublicDelivery(delivery: Awaited<ReturnType<AgentTriggerService['getD
         ...(delivery.handling.settledAt != null && {
           settledAt: delivery.handling.settledAt.toISOString(),
         }),
+      },
+    }),
+    // How the run the delivery started went. Absent until a run starts, and for a delivery
+    // admitted before runs were recorded.
+    ...(run != null && {
+      run: {
+        status: run.status,
+        ...(run.reason != null && { reason: run.reason }),
+        startedAt: run.startedAt.toISOString(),
+        ...(run.endedAt != null && { endedAt: run.endedAt.toISOString() }),
       },
     }),
   };

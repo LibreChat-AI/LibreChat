@@ -11,6 +11,8 @@ import type {
   AgentTriggerDeadLetter,
   AgentTriggerDeliveryFailure,
   AgentTriggerHandlingState,
+  AgentTriggerRunStatus,
+  AgentTriggerRunState,
   AgentTriggerDeliveryRecord,
   AgentTriggerDeliveryStatusRecord,
   AgentTriggerOrderingBlock,
@@ -327,6 +329,21 @@ export interface SettleAgentTriggerHandlingOutcomeInput {
   action?: AgentTriggerHandlingState['action'];
 }
 
+/** How the run a delivery started stands now, as the run reports it. */
+export interface RecordAgentTriggerRunInput {
+  /** A delivery starts at most one run, which every later turn of it continues. */
+  deliveryKey: string;
+  status: AgentTriggerRunStatus;
+  reason?: string;
+  at: Date;
+}
+
+/** A run still open on its delivery, for the sweep that finishes runs nobody else will. */
+export interface OpenAgentTriggerRun {
+  deliveryKey: string;
+  run: AgentTriggerRunState;
+}
+
 export interface SettleAgentEventActorReceiptInput {
   deliveryKey: string;
   user: string | Types.ObjectId;
@@ -495,10 +512,20 @@ export interface AgentTriggerDeliveryMethods {
       result: unknown;
       settledAt: Date;
       handling?: AgentTriggerHandlingState;
+      run?: AgentTriggerRunState;
       awaitTerminalHandling?: true;
     },
     recovery?: { required: boolean },
   ) => Promise<boolean>;
+  /**
+   * Records where the run a delivery started stands. An open run may pause, resume or end;
+   * an ended one is never changed. `true` when written, or when it already stood so.
+   */
+  recordAgentTriggerRun: (input: RecordAgentTriggerRunInput) => Promise<boolean>;
+  /** Open runs not looked at since `before`, oldest first. */
+  listOpenAgentTriggerRuns: (before: Date, limit: number) => Promise<OpenAgentTriggerRun[]>;
+  /** Marks an open run as looked at, so the next pass reaches the others first. */
+  touchAgentTriggerRun: (deliveryKey: string, at: Date) => Promise<void>;
   settleManualSubscriptionCap: (scope: {
     deliveryKey: string;
     subscription: string;
@@ -2576,6 +2603,7 @@ export function createAgentTriggerDeliveryMethods(
       result: unknown;
       settledAt: Date;
       handling?: AgentTriggerHandlingState;
+      run?: AgentTriggerRunState;
       awaitTerminalHandling?: true;
     },
     recovery?: { required: boolean },
@@ -2600,6 +2628,7 @@ export function createAgentTriggerDeliveryMethods(
             }),
             laneCleanupPendingAt: input.settledAt,
             ...(input.handling != null && { handling: input.handling }),
+            ...(input.run != null && { run: input.run }),
           },
           $unset: {
             leaseBy: 1,
@@ -2668,6 +2697,49 @@ export function createAgentTriggerDeliveryMethods(
       });
     }
     return true;
+  }
+
+  async function recordAgentTriggerRun(input: RecordAgentTriggerRunInput): Promise<boolean> {
+    const open = input.status === 'running' || input.status === 'paused';
+    const reason = open ? undefined : input.reason;
+    const written = await Delivery().updateOne(
+      { deliveryKey: input.deliveryKey, 'run.status': { $in: ['running', 'paused'] } },
+      {
+        $set: {
+          'run.status': input.status,
+          ...(reason != null && { 'run.reason': reason }),
+          ...(!open && { 'run.endedAt': input.at }),
+        },
+        $unset: { 'run.checkedAt': 1, ...(reason == null && { 'run.reason': 1 }) },
+      },
+    );
+    if (written.matchedCount > 0) return true;
+    // Already ended, by this outcome replayed or by another: an ended run stays as it ended.
+    const current = await Delivery()
+      .findOne({ deliveryKey: input.deliveryKey })
+      .select('run.status')
+      .lean<Pick<IAgentTriggerDelivery, 'run'>>();
+    return current?.run?.status === input.status;
+  }
+
+  async function listOpenAgentTriggerRuns(
+    before: Date,
+    limit: number,
+  ): Promise<OpenAgentTriggerRun[]> {
+    const rows = await Delivery()
+      .find({ 'run.status': { $in: ['running', 'paused'] }, updatedAt: { $lt: before } })
+      .sort({ updatedAt: 1 })
+      .limit(limit)
+      .select('-_id deliveryKey run')
+      .lean<Array<Pick<IAgentTriggerDelivery, 'deliveryKey' | 'run'>>>();
+    return rows.flatMap(({ deliveryKey, run }) => (run == null ? [] : [{ deliveryKey, run }]));
+  }
+
+  async function touchAgentTriggerRun(deliveryKey: string, at: Date): Promise<void> {
+    await Delivery().updateOne(
+      { deliveryKey, 'run.status': { $in: ['running', 'paused'] } },
+      { $set: { 'run.checkedAt': at } },
+    );
   }
 
   /** Projects the run's cap outcome without changing the transport lifecycle or its fences. */
@@ -5150,7 +5222,7 @@ export function createAgentTriggerDeliveryMethods(
         ...tenantScope,
       })
       .select(
-        '-_id deliveryKey status attempts availableAt createdAt settledAt result lastError handling',
+        '-_id deliveryKey status attempts availableAt createdAt settledAt result lastError handling run',
       )
       .lean<AgentTriggerDeliveryStatusRecord>();
     if (delivery != null && delivery.status === 'batched') {
@@ -5169,7 +5241,7 @@ export function createAgentTriggerDeliveryMethods(
           'envelope.event.source.type': 'remote_api_key',
           ...tenantScope,
         })
-        .select('-_id status attempts availableAt settledAt result lastError handling')
+        .select('-_id status attempts availableAt settledAt result lastError handling run')
         .lean<
           Pick<
             AgentTriggerDeliveryStatusRecord,
@@ -5180,6 +5252,7 @@ export function createAgentTriggerDeliveryMethods(
             | 'result'
             | 'lastError'
             | 'handling'
+            | 'run'
           >
         >();
       if (root == null) {
@@ -5830,6 +5903,9 @@ export function createAgentTriggerDeliveryMethods(
     getAgentBackgroundToolResultBatch,
     releaseAgentBackgroundToolResultClaims,
     settleAgentTriggerHandlingOutcome,
+    recordAgentTriggerRun,
+    listOpenAgentTriggerRuns,
+    touchAgentTriggerRun,
     admitAgentEventActorAction,
     releaseAgentEventActorAction,
     getAgentEventActorActionAdmission,

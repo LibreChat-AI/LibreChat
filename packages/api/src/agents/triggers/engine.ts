@@ -53,6 +53,46 @@ function startedHandling(
   };
 }
 
+/**
+ * The run a delivery a key posted has started, as its admission reports it: what the
+ * delivery's public status reads, until the run reports how it went. A delivery from any
+ * other source reports its runs to its own subject and records none here.
+ */
+function startedRun(
+  delivery: Pick<AgentTriggerDeliveryRecord, 'envelope'>,
+  result: AgentTriggerExecutionResult,
+  startedAt: Date,
+): AgentTriggerDeliveryRecord['run'] | undefined {
+  const envelope = delivery.envelope;
+  if (
+    envelope == null ||
+    typeof envelope !== 'object' ||
+    !('event' in envelope) ||
+    envelope.event == null ||
+    typeof envelope.event !== 'object' ||
+    !('source' in envelope.event) ||
+    envelope.event.source == null ||
+    typeof envelope.event.source !== 'object' ||
+    !('type' in envelope.event.source) ||
+    envelope.event.source.type !== 'remote_api_key' ||
+    result.mode === 'steer' ||
+    result.status === 'settled' ||
+    result.status === 'skipped_balance' ||
+    result.streamId == null ||
+    !result.conversationId
+  ) {
+    return undefined;
+  }
+  return {
+    status: 'running',
+    conversationId: result.conversationId,
+    ...(result.generationCreatedAt != null && {
+      generationCreatedAt: result.generationCreatedAt,
+    }),
+    startedAt,
+  };
+}
+
 /** A pre-dispatch condition that must not consume the delivery's retry budget. */
 export class AgentTriggerDeliveryDeferredError extends Error {
   readonly delayMs: number;
@@ -125,6 +165,15 @@ export interface AgentTriggerDeliveryRecord {
     error?: string;
     action?: { toolName: string; toolCallId?: string };
   };
+  run?: {
+    status: 'running' | 'paused' | 'succeeded' | 'failed' | 'cancelled';
+    reason?: string;
+    conversationId: string;
+    generationCreatedAt?: number;
+    startedAt: Date;
+    endedAt?: Date;
+    checkedAt?: Date;
+  };
 }
 
 export interface AgentTriggerOrderingBlock {
@@ -174,6 +223,7 @@ export interface AgentTriggerDeliveryStore {
     result: AgentTriggerExecutionResult;
     settledAt: Date;
     handling?: AgentTriggerDeliveryRecord['handling'];
+    run?: AgentTriggerDeliveryRecord['run'];
     awaitTerminalHandling?: true;
   }) => Promise<boolean>;
   retry: (input: {
@@ -640,6 +690,7 @@ export function createAgentTriggerDeliveryEngine(
       const settledAt = now();
       try {
         const handling = startedHandling(delivery, result, settledAt);
+        const run = startedRun(delivery, result, settledAt);
         await deps.store.complete({
           id: delivery.id,
           workerId,
@@ -649,6 +700,7 @@ export function createAgentTriggerDeliveryEngine(
           settledAt,
           ...(delivery.awaitTerminalHandling === true && { awaitTerminalHandling: true }),
           ...(handling != null && { handling }),
+          ...(run != null && { run }),
         });
       } catch (error) {
         const recorded: AgentTriggerDeliveryFailure = {

@@ -52,6 +52,27 @@ export interface AgentTriggerHandlingState {
   };
 }
 
+/** Where the run a delivery started stands. */
+export type AgentTriggerRunStatus = 'running' | 'paused' | 'succeeded' | 'failed' | 'cancelled';
+
+/**
+ * The run a delivery started, from its admission to how it ended. Kept apart from `handling`,
+ * which orders an event actor's lane: this one orders nothing and only reports.
+ */
+export interface AgentTriggerRunState {
+  status: AgentTriggerRunStatus;
+  /** A stable code for a run that failed or was cancelled, never free text. */
+  reason?: string;
+  conversationId: string;
+  /** When the run's generation job was created: which of the conversation's jobs it is. A
+   *  paused run resumes in the same job. */
+  generationCreatedAt?: number;
+  startedAt: Date;
+  endedAt?: Date;
+  /** When the sweep last found the run still open. */
+  checkedAt?: Date;
+}
+
 /** Private terminal proof for one delivery-owned event-actor invocation. */
 export interface AgentEventActorReceipt {
   bindingId: string;
@@ -185,6 +206,9 @@ export interface IAgentTriggerDelivery {
    *  an authoritative terminal handling outcome. */
   awaitTerminalHandling?: boolean;
   handling?: AgentTriggerHandlingState;
+  /** The run this delivery started. Absent for one that started no run, or that a replica
+   *  before this field admitted. */
+  run?: AgentTriggerRunState;
   actorReceipt?: AgentEventActorReceipt;
   /** Durable launch identity; excluded from ordinary delivery reads. */
   actorDetachedAction?: AgentEventActorDetachedAction;
@@ -239,6 +263,7 @@ export type AgentTriggerDeliveryStatusRecord = Pick<
   | 'result'
   | 'lastError'
   | 'handling'
+  | 'run'
 >;
 
 /**

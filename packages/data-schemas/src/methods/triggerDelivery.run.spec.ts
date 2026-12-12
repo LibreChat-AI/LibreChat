@@ -1,0 +1,188 @@
+import mongoose from 'mongoose';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import type { Model } from 'mongoose';
+import type { AgentTriggerRunState, IAgentTriggerDeliveryDocument } from '~/types/triggerDelivery';
+import {
+  createAgentTriggerDeliveryMethods,
+  type AgentTriggerDeliveryMethods,
+} from './triggerDelivery';
+import { createAgentTriggerLaneSequenceModel } from '../models/triggerLaneSequence';
+import { createAgentTriggerUserPurgeModel } from '../models/triggerUserPurge';
+import { createAgentTriggerDeliveryModel } from '../models/triggerDelivery';
+
+jest.mock('~/config/winston', () => ({
+  error: jest.fn(),
+  warn: jest.fn(),
+  info: jest.fn(),
+  debug: jest.fn(),
+}));
+
+const DB_SETUP_TIMEOUT_MS = 60_000;
+const START = new Date('2026-08-17T12:00:00.000Z');
+const SOURCE = { id: 'source-key-1', type: 'remote_api_key' };
+let mongoServer: MongoMemoryServer;
+let Delivery: Model<IAgentTriggerDeliveryDocument>;
+let methods: AgentTriggerDeliveryMethods;
+let counter = 0;
+
+beforeAll(async () => {
+  mongoServer = await MongoMemoryServer.create();
+  await mongoose.connect(mongoServer.getUri());
+  Delivery = createAgentTriggerDeliveryModel(mongoose);
+  createAgentTriggerLaneSequenceModel(mongoose);
+  createAgentTriggerUserPurgeModel(mongoose);
+  await Delivery.createIndexes();
+  methods = createAgentTriggerDeliveryMethods(mongoose);
+}, DB_SETUP_TIMEOUT_MS);
+
+afterAll(async () => {
+  await mongoose.disconnect();
+  await mongoServer?.stop();
+}, DB_SETUP_TIMEOUT_MS);
+
+beforeEach(async () => {
+  await Delivery.deleteMany({});
+});
+
+const user = new mongoose.Types.ObjectId();
+
+/** Enqueues a key's delivery, claims it and completes it, with the run its admission reports. */
+async function admitted(run?: AgentTriggerRunState): Promise<string> {
+  counter += 1;
+  const deliveryKey = `run_delivery_${counter}`;
+  const queued = await methods.enqueueAgentTriggerDelivery({
+    deliveryKey,
+    fingerprint: `fingerprint_${counter}`,
+    orderingKey: `ordering-${counter}`,
+    envelope: { event: { source: SOURCE } },
+    user,
+    tenantId: 'tenant-1',
+    availableAt: START,
+  });
+  const claimToken = `claim-${counter}`;
+  const claim = await methods.claimNextAgentTriggerDelivery({
+    workerId: 'worker-1',
+    claimToken,
+    now: START,
+    leaseUntil: new Date(START.getTime() + 60_000),
+  });
+  expect(claim?.id).toBe(queued.delivery.id);
+  const attempt = await methods.beginAgentTriggerDeliveryAttempt({
+    id: queued.delivery.id,
+    workerId: 'worker-1',
+    claimToken,
+    now: START,
+  });
+  await expect(
+    methods.completeAgentTriggerDelivery({
+      id: queued.delivery.id,
+      workerId: 'worker-1',
+      claimToken,
+      attempt: attempt!,
+      result: { mode: 'fire', status: 'started', conversationId: 'convo-1' },
+      settledAt: START,
+      ...(run != null && { run }),
+    }),
+  ).resolves.toBe(true);
+  return deliveryKey;
+}
+
+const started: AgentTriggerRunState = {
+  status: 'running',
+  conversationId: 'convo-1',
+  generationCreatedAt: START.getTime(),
+  startedAt: START,
+};
+
+const read = (deliveryKey: string) =>
+  methods.getAgentTriggerDeliveryStatus(deliveryKey, user, SOURCE.id, 'tenant-1');
+
+const at = (minutes: number) => new Date(START.getTime() + minutes * 60_000);
+
+describe('the run a delivery started', () => {
+  it('is reported from admission through a pause and a resume to how it ended', async () => {
+    const key = await admitted(started);
+    await expect(read(key)).resolves.toMatchObject({ status: 'succeeded', run: started });
+
+    await expect(
+      methods.recordAgentTriggerRun({ deliveryKey: key, status: 'paused', at: at(1) }),
+    ).resolves.toBe(true);
+    expect((await read(key))?.run?.status).toBe('paused');
+    await expect(
+      methods.recordAgentTriggerRun({ deliveryKey: key, status: 'running', at: at(2) }),
+    ).resolves.toBe(true);
+    await expect(
+      methods.recordAgentTriggerRun({ deliveryKey: key, status: 'succeeded', at: at(3) }),
+    ).resolves.toBe(true);
+
+    const run = (await read(key))?.run;
+    expect(run).toEqual({ ...started, status: 'succeeded', endedAt: at(3) });
+    expect(run).not.toHaveProperty('reason');
+  });
+
+  it('keeps a failure reason and drops it when the run is not failed', async () => {
+    const key = await admitted(started);
+    await methods.recordAgentTriggerRun({
+      deliveryKey: key,
+      status: 'failed',
+      reason: 'insufficient_quota',
+      at: at(1),
+    });
+    expect((await read(key))?.run).toMatchObject({
+      status: 'failed',
+      reason: 'insufficient_quota',
+    });
+
+    const paused = await admitted(started);
+    await methods.recordAgentTriggerRun({
+      deliveryKey: paused,
+      status: 'paused',
+      reason: 'ignored_while_open',
+      at: at(1),
+    });
+    expect((await read(paused))?.run).not.toHaveProperty('reason');
+  });
+
+  it('never changes a run that ended, and answers a replay of its end as written', async () => {
+    const key = await admitted(started);
+    await methods.recordAgentTriggerRun({ deliveryKey: key, status: 'cancelled', at: at(1) });
+
+    await expect(
+      methods.recordAgentTriggerRun({ deliveryKey: key, status: 'cancelled', at: at(2) }),
+    ).resolves.toBe(true);
+    await expect(
+      methods.recordAgentTriggerRun({ deliveryKey: key, status: 'succeeded', at: at(2) }),
+    ).resolves.toBe(false);
+    await expect(
+      methods.recordAgentTriggerRun({ deliveryKey: key, status: 'running', at: at(2) }),
+    ).resolves.toBe(false);
+    expect((await read(key))?.run).toMatchObject({ status: 'cancelled', endedAt: at(1) });
+  });
+
+  it('records nothing on a delivery that started no run', async () => {
+    const key = await admitted();
+    await expect(
+      methods.recordAgentTriggerRun({ deliveryKey: key, status: 'succeeded', at: at(1) }),
+    ).resolves.toBe(false);
+    await expect(read(key)).resolves.not.toHaveProperty('run');
+  });
+
+  it('lists open runs least recently looked at first, and a look moves one behind', async () => {
+    const first = await admitted(started);
+    const second = await admitted(started);
+    const ended = await admitted(started);
+    await methods.recordAgentTriggerRun({ deliveryKey: ended, status: 'succeeded', at: at(1) });
+    await methods.recordAgentTriggerRun({ deliveryKey: second, status: 'paused', at: at(1) });
+    const future = new Date(Date.now() + 60_000);
+
+    const open = await methods.listOpenAgentTriggerRuns(future, 10);
+    expect(open.map((item) => item.deliveryKey)).toEqual([first, second]);
+    expect(open[1].run.status).toBe('paused');
+
+    await methods.touchAgentTriggerRun(first, at(2));
+    const after = await methods.listOpenAgentTriggerRuns(future, 10);
+    expect(after.map((item) => item.deliveryKey)).toEqual([second, first]);
+    await expect(methods.listOpenAgentTriggerRuns(future, 1)).resolves.toHaveLength(1);
+    await expect(methods.listOpenAgentTriggerRuns(at(-1), 10)).resolves.toEqual([]);
+  });
+});

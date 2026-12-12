@@ -38,6 +38,7 @@ export {
   shouldPersistEventInitializationError,
 } from './events/project';
 export * from './events/reconcile';
+export * from './events/outcome';
 export { createRedeliverer } from './events/redeliver';
 export type { Redeliverer, RedeliverDeps } from './events/redeliver';
 export { createRenewer } from './events/renew';

@@ -384,6 +384,68 @@ describe('createAgentTriggerDeliveryEngine', () => {
     );
   });
 
+  describe('the run a delivery starts', () => {
+    const fired = (type: string) => ({
+      version: 1,
+      event: { id: 'event-1', type: 'review.submitted', source: { id: 'source-key', type } },
+    });
+    const started: AgentTriggerExecutionResult = {
+      mode: 'fire',
+      status: 'started',
+      conversationId: 'conversation-1',
+      streamId: 'conversation-1',
+      generationCreatedAt: 1_787_000_000_000,
+    };
+    const completeWith = async (envelope: unknown, result: AgentTriggerExecutionResult) => {
+      const store = storeWith({ claimNext: jest.fn(async () => delivery({ envelope })) });
+      const engine = createAgentTriggerDeliveryEngine(
+        { store, dispatch: jest.fn(async () => result), now: () => START, workerId: 'worker-1' },
+        { concurrency: 1 },
+      );
+      await engine.runTick();
+      return jest.mocked(store.complete).mock.calls[0][0];
+    };
+
+    it('is recorded as running for a delivery a key posted', async () => {
+      await expect(completeWith(fired('remote_api_key'), started)).resolves.toMatchObject({
+        run: {
+          status: 'running',
+          conversationId: 'conversation-1',
+          generationCreatedAt: 1_787_000_000_000,
+          startedAt: START,
+        },
+      });
+    });
+
+    it.each([
+      ['a delivery from another source', fired('schedule'), started],
+      [
+        'a start reply that settled the delivery',
+        fired('remote_api_key'),
+        { ...started, status: 'settled' },
+      ],
+      [
+        'a start reply with no generation',
+        fired('remote_api_key'),
+        { mode: 'fire', status: 'started', conversationId: 'conversation-1' },
+      ],
+      [
+        'a steer into a running generation',
+        fired('remote_api_key'),
+        {
+          mode: 'steer',
+          status: 'queued',
+          conversationId: 'conversation-1',
+          steerId: 'steer-1',
+          position: 0,
+          preempt: false,
+        },
+      ],
+    ] as const)('is not recorded for %s', async (_case, envelope, result) => {
+      await expect(completeWith(envelope, result)).resolves.not.toHaveProperty('run');
+    });
+  });
+
   it('dispatches one structured invocation for every member of a claimed batch', async () => {
     const envelope = createAgentTriggerEnvelope({
       mode: 'continue',

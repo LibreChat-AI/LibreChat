@@ -6,4 +6,8 @@ module.exports = createKeyRunRecorder({
   startAgentKeyRun: db.startAgentKeyRun,
   endAgentKeyRun: db.endAgentKeyRun,
   jobs: GenerationJobManager,
+  // Read when an event run reports, not when the run routes load this module.
+  deliveries: {
+    record: (...args) => require('~/server/services/Events/runs').runs.record(...args),
+  },
 });
