@@ -110,13 +110,13 @@ function Management({
       dataService.disconnectDiscordGuild(guild.installationId, guild.revision),
     onError: async (error) => {
       if (!axios.isAxiosError(error) || error.response?.status !== 409) return;
-      back();
       setConflict(true);
       await refresh();
+      back();
     },
     onSuccess: async () => {
-      back();
       await refresh();
+      back();
     },
   });
   const servers = guilds.data?.pages.flatMap((page) => page.guilds) ?? [];
@@ -156,14 +156,14 @@ function Management({
         app={form === 'new' ? undefined : form}
         principal={principal}
         onSaved={async () => {
-          back();
           await refresh();
+          back();
         }}
         onCancel={back}
         onConflict={async () => {
-          back();
           setConflict(true);
           await refresh();
+          back();
         }}
       />
     );
