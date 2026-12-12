@@ -1575,4 +1575,49 @@ describe('marketplace install takedown and repair', () => {
     expect(failed?.state).toBe('failed');
     expect(await count('PromptGroup')).toBe(0);
   });
+
+  it('the repair sweep revokes a shared target even when its grant is already gone', async () => {
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+    const listing = await mongoose.models.Listing.findById(id).lean<{
+      latestVersionId: Types.ObjectId;
+    }>();
+    const row = await tenantStorage.run({ tenantId: TENANT }, () =>
+      methods.beginInstall({
+        userId: VIEWER,
+        listingId: id,
+        versionId: listing!.latestVersionId,
+        targetType: ResourceType.PROMPTGROUP,
+        idempotencyKey: 'k',
+      }),
+    );
+    await runAsSystem(() =>
+      mongoose.models.Install.updateOne(
+        { _id: row._id },
+        { $set: { updatedAt: new Date(Date.now() - 3_600_000), attempts: 5 } },
+        { timestamps: false },
+      ),
+    );
+    const removed: string[] = [];
+    const shared = createInstallerRegistry([
+      {
+        ...installers().get('prompt')!,
+        sharedTarget: true,
+        exists: async () => false,
+        remove: async ({ targetId }) => {
+          removed.push(targetId);
+        },
+      },
+    ]);
+
+    await createInstallRepair({
+      db: methods,
+      installers: shared,
+      lock,
+      buildRequest: enabledRequest,
+      isBanned: async () => false,
+      canInstall: async () => true,
+    }).runOnce();
+
+    expect(removed.map(String)).toEqual([row.targetId.toString()]);
+  });
 });

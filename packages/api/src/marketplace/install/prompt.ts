@@ -109,7 +109,7 @@ export function createPromptInstaller(deps: PromptInstallDeps): MarketplaceInsta
   return {
     kind: 'prompt',
     resourceType: ResourceType.PROMPTGROUP,
-    async exists(targetId) {
+    async exists({ targetId }) {
       return (await deps.getPromptGroup({ _id: targetId })) != null;
     },
     async create(context) {
@@ -168,7 +168,7 @@ export function createPromptInstaller(deps: PromptInstallDeps): MarketplaceInsta
       await reconcile(group, context);
       return { ok: true };
     },
-    async remove(targetId) {
+    async remove({ targetId }) {
       await deps.deletePromptGroup({ _id: targetId });
       await deps
         .onRemoved?.(targetId)
