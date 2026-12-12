@@ -73,7 +73,7 @@ export function suppressDiscordRequest(response: Response): Response {
 export async function discordRateBody(
   response: Response,
   signal?: AbortSignal,
-): Promise<z.infer<typeof details>> {
+): Promise<{ code?: number; retry_after?: number; global?: boolean }> {
   const reader = response.body?.getReader();
   if (!reader) return {};
   const bytes: Uint8Array[] = [];
