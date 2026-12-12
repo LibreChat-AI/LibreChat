@@ -16,6 +16,20 @@ export function currency(value: number, locale: string, digits = 2) {
   }).format(value);
 }
 
+export function exactCurrency(value: number, locale: string) {
+  const places = [0, 1, 2, 3, 4, 5, 6, 7, 8].find((digits) => {
+    const scaled = value * 10 ** digits;
+    return Math.abs(scaled - Math.round(scaled)) < 1e-6;
+  });
+  const digits = places === 0 ? 0 : Math.max(2, places ?? 8);
+  return new Intl.NumberFormat(locale, {
+    style: 'currency',
+    currency: 'USD',
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  }).format(value);
+}
+
 export function currencyDigits(largest: number): number {
   if (largest <= 0) {
     return 2;

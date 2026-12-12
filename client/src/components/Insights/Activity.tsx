@@ -4,7 +4,7 @@ import type { TInsightsPoint, TInsightsResponse } from 'librechat-data-provider'
 import type { BarNote } from '@librechat/client';
 import type { ReactNode } from 'react';
 import type { TranslationKeys } from '~/hooks';
-import { bucketLabel, compact, currency, currencyDigits, exact } from './format';
+import { bucketLabel, compact, currency, currencyDigits, exact, exactCurrency } from './format';
 import { parseValidDate } from './dates';
 import { useLocalize } from '~/hooks';
 import Card, { Quiet } from './Card';
@@ -124,7 +124,6 @@ function Timeline({
   ];
   const largest = Math.max(0, ...series.flatMap((item) => item.values));
   const empty = largest === 0 && !notes.some((note) => note?.tag);
-  const digits = currencyDigits(largest);
   const display = (value: number) =>
     metric === 'cost' ? currency(value, locale, currencyDigits(value)) : exact(value, locale);
   const options = measures.map((item) => ({ value: item.value, label: localize(item.label) }));
@@ -169,7 +168,7 @@ function Timeline({
           label={localize('com_insights_activity_chart', { metric: localize(selected.label) })}
           format={display}
           axisFormat={(value) =>
-            metric === 'cost' ? currency(value, locale, digits) : compact(value, locale)
+            metric === 'cost' ? exactCurrency(value, locale) : compact(value, locale)
           }
           /* Shorter in a narrow card, so the bars fill the plot instead of empty headroom. */
           className="h-44 @xl/insights:h-64"

@@ -1,6 +1,7 @@
 import isEqual from 'lodash/isEqual';
 import type {
   GraphEdge,
+  AgentToolResources,
   AgentInstructionsPrompt,
   RestrictedAgentInstructionsPrompt,
 } from 'librechat-data-provider';
@@ -9,6 +10,13 @@ import { isRestrictedInstructionsPrompt } from '../instructionsPromptUtils';
 
 const edgesMatch = (versionEdges?: GraphEdge[], currentEdges?: GraphEdge[]): boolean =>
   isEqual(versionEdges ?? [], currentEdges ?? []);
+
+const linkedFiles = (resources?: AgentToolResources) =>
+  Object.fromEntries(
+    Object.entries(resources ?? {}).flatMap(([resource, linked]) =>
+      linked?.file_ids?.length ? [[resource, [...linked.file_ids].sort()]] : [],
+    ),
+  );
 
 /** Compares the linked-prompt field: source, `groupId`, and `selection`. A restricted
  * stub hides the linked group from this editor, so the client cannot deep-compare its
@@ -81,6 +89,10 @@ export const isActiveVersion = (
   );
   const matchesArtifacts = version.artifacts === currentAgent.artifacts;
   const matchesEdges = edgesMatch(version.edges, currentAgent.edges);
+  const matchesFiles = isEqual(
+    linkedFiles(version.tool_resources),
+    linkedFiles(currentAgent.tool_resources),
+  );
 
   const toolsMatch = () => {
     if (!version.tools && !currentAgent.tools) return true;
@@ -113,6 +125,7 @@ export const isActiveVersion = (
     matchesInstructionsPrompt &&
     matchesArtifacts &&
     matchesEdges &&
+    matchesFiles &&
     toolsMatch() &&
     capabilitiesMatch()
   );

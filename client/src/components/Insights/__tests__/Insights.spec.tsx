@@ -463,6 +463,25 @@ describe('Agent statistics', () => {
     expect(rows[1]).toHaveTextContent('$0.002');
   });
 
+  it('labels the spend axis with the exact amount of each line', async () => {
+    const user = userEvent.setup();
+    show({
+      summary: { ...insights.summary, totalCost: 22 },
+      timeline: [
+        { ...point('2026-12-07', 4), cost: 21 },
+        { ...point('2026-12-08', 5), cost: 1 },
+      ],
+      previousTimeline: [],
+    });
+
+    const activity = card('com_insights_activity');
+    const group = activity.getByRole('radiogroup', { name: 'com_insights_metric_label' });
+    await user.click(within(group).getByRole('radio', { name: 'com_insights_cost' }));
+    expect(activity.getByText('$25')).toBeInTheDocument();
+    expect(activity.getByText('$12.50')).toBeInTheDocument();
+    expect(activity.getByText('$0')).toBeInTheDocument();
+  });
+
   it('shows spend below a cent on the spend tile', () => {
     mockInsightsQuery.mockImplementation(() => ({
       ...loaded,

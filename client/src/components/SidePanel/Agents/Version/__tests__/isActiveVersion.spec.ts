@@ -102,6 +102,20 @@ describe('isActiveVersion', () => {
     expect(isActiveVersion(version, currentAgent, versions)).toBe(true);
   });
 
+  test('tells apart versions that link different files to the same tool', () => {
+    const linked = (file_ids: string[]) => ({ tool_resources: { file_search: { file_ids } } });
+    const versions = [createVersion(linked(['a', 'b'])), createVersion(linked(['a']))];
+    const currentAgent = createAgentState(linked(['a']));
+
+    expect(isActiveVersion(versions[0], currentAgent, versions)).toBe(false);
+    expect(isActiveVersion(versions[1], currentAgent, versions)).toBe(true);
+    expect(
+      isActiveVersion(createVersion(linked(['b', 'a'])), createAgentState(linked(['a', 'b'])), [
+        createVersion(),
+      ]),
+    ).toBe(true);
+  });
+
   test('matches tools regardless of order', () => {
     const version = createVersion({ tools: ['tool1', 'tool2'] });
     const currentAgent = createAgentState({ tools: ['tool2', 'tool1'] });

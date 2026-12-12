@@ -74,6 +74,7 @@ export function getVersionBuckets(
   const latest = dated.at(-1)?.version ?? null;
   const active = versions.find((version) => version.active)?.version ?? null;
   const current = bucketKey(now, timeZone, hourly);
+  const changedSince = dated.some(({ afterRange }) => afterRange);
   const savedIn = (date: string) =>
     dated.filter((version) => version.inRange && version.bucket === date);
   const marked = new Set(
@@ -83,12 +84,13 @@ export function getVersionBuckets(
       .slice(-limit),
   );
   return timeline.map(({ date }) => {
-    const restored = date === current && active != null && latest != null && active !== latest;
+    const live = date === current && !changedSince;
+    const restored = live && active != null && latest != null && active !== latest;
     const savedBy = dated.filter((version) => !version.afterRange && version.bucket <= date);
     const savedThen = savedIn(date);
     return {
-      inUse: date === current ? active : null,
-      savedBefore: date === current ? null : (savedBy.at(-1)?.version ?? null),
+      inUse: live ? active : null,
+      savedBefore: live ? null : (savedBy.at(-1)?.version ?? null),
       lastSaved: savedThen.at(-1)?.version ?? null,
       earlierSaved: Math.max(0, savedThen.length - 1),
       marked: marked.has(date),
