@@ -302,9 +302,12 @@ export const useAddToolFavoriteMutation = () => {
       }
       return { previous };
     },
-    onError: (_err, _favorite, context) => {
-      if (context?.previous !== undefined) {
-        queryClient.setQueryData([QueryKeys.toolFavorites], context.previous);
+    onError: (_err, favorite, context) => {
+      // Other tools may have been toggled since this optimistic write.
+      if (context?.previous && !context.previous.some((f) => sameFavorite(f, favorite))) {
+        queryClient.setQueryData<TToolFavorite[]>([QueryKeys.toolFavorites], (current) =>
+          current?.filter((f) => !sameFavorite(f, favorite)),
+        );
       }
     },
     onSettled: (_data, _err, _favorite, context) => {
@@ -329,10 +332,17 @@ export const useRemoveToolFavoriteMutation = () => {
       }
       return { previous };
     },
-    onError: (_err, _favorite, context) => {
-      if (context?.previous !== undefined) {
-        queryClient.setQueryData([QueryKeys.toolFavorites], context.previous);
-      }
+    onError: (_err, favorite, context) => {
+      const previous = context?.previous;
+      if (!previous) return;
+      const index = previous.findIndex((f) => sameFavorite(f, favorite));
+      if (index < 0) return;
+      queryClient.setQueryData<TToolFavorite[]>([QueryKeys.toolFavorites], (current) => {
+        if (!current || current.some((f) => sameFavorite(f, favorite))) return current;
+        const restored = [...current];
+        restored.splice(index, 0, previous[index]);
+        return restored;
+      });
     },
     onSettled: (_data, _err, _favorite, context) => {
       if (context?.previous === undefined) {
