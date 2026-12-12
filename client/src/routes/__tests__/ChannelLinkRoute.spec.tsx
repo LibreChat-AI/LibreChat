@@ -317,6 +317,28 @@ test('restoring an expired Discord ticket gives Discord recovery without submitt
   expect(post).not.toHaveBeenCalled();
 });
 
+test('an expired Discord link keeps only its recovery destination through login', async () => {
+  sessionStorage.setItem(
+    storageKey,
+    JSON.stringify({
+      ticket: 'discord.' + 'B'.repeat(43),
+      savedAt: Date.now() - 2000,
+      expiresAtMs: Date.now() - 1000,
+    }),
+  );
+  const before = renderRoute();
+  await screen.findByTestId('login');
+  const destination = new URLSearchParams(window.location.search).get('redirect_to');
+  expect(destination).toBe('/channels/link?expired=discord');
+  expect(savedTicket()).toBeNull();
+  before.unmount();
+  window.history.replaceState({}, '', destination!);
+  authenticated();
+  renderRoute();
+  expect(await screen.findByText('com_ui_discord_consent_expired')).toBeVisible();
+  expect(post).not.toHaveBeenCalled();
+});
+
 test.each(['expired', 'revoked', 'invalid_ticket'] as const)(
   'server %s clears persisted ticket',
   async (code) => {
