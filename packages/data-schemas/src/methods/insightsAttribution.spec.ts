@@ -1277,6 +1277,30 @@ describe('within a turn', () => {
     expect(await storedHints('Transaction')).toEqual(['agent-a']);
   });
 
+  it('keeps the spend of a chat whose interrupted conversion a report sees while it is deleted', async () => {
+    await runTurn(async () => {
+      await reply('reply');
+      await bill('reply');
+    });
+    await excludeFromInsights(mongoose, { conversationId, user: userId });
+    const { Conversation } = mongoose.models;
+    const deleteMany = Conversation.deleteMany.bind(Conversation);
+    const deletes = jest.spyOn(Conversation, 'deleteMany').mockImplementation((async (
+      ...args: Parameters<typeof deleteMany>
+    ) => {
+      const result = await deleteMany(...args);
+      await report();
+      return result;
+    }) as never);
+
+    await conversations.deleteConvos(userId, { conversationId });
+    deletes.mockRestore();
+
+    expect(await Conversation.countDocuments({ conversationId })).toBe(0);
+    expect((await report()).counted).toBe(true);
+    expect(await storedHints('Transaction')).toEqual(['agent-a']);
+  });
+
   it('keeps excluding a chat that became temporary while it was being deleted', async () => {
     await runTurn(async () => {
       await reply('reply');
@@ -1374,7 +1398,7 @@ describe('within a turn', () => {
     expect(conversationIds).toEqual([conversationId]);
     expect(await Conversation.distinct('conversationId')).toEqual([second]);
     expect(await mongoose.models.Message.countDocuments({ conversationId })).toBe(0);
-    expect(await exclusions().distinct('conversationId')).toEqual([second]);
+    expect(await exclusions().countDocuments({})).toBe(0);
   });
 
   it('stamps the agent on a reply a system job saves to a chat without a tenant', async () => {

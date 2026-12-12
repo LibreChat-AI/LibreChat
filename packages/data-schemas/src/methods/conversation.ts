@@ -46,19 +46,21 @@ import {
   MAX_AGENT_EVENT_ACTOR_TOOL_NAME_LENGTH,
 } from '~/types/convo';
 import {
+  findUnconverted,
+  confirmExclusion,
+  excludeFromInsights,
+  rememberInsightsRoot,
+  releaseUnconverted,
+  isUnmigratedInsightsChat,
+  syncInsightsAttribution,
+} from './insightsAttribution';
+import {
   closeResponseScopes,
   eraseResponseRecords,
   createResponseRetention,
   discoverResponseOwners,
   createResponseConversationReplacement,
 } from './responseScope';
-import {
-  findUnconverted,
-  rememberInsightsRoot,
-  releaseUnconverted,
-  isUnmigratedInsightsChat,
-  syncInsightsAttribution,
-} from './insightsAttribution';
 import {
   activeExpirationFilter,
   buildRetentionVisibilityFilter,
@@ -4909,22 +4911,26 @@ export function createConversationMethods(
           conversationId: { $in: waveIds.filter((conversationId) => !marked.has(conversationId)) },
         });
         let removed = result.deletedCount;
-        const released: DeletionConversation[] = [];
         const failed = new Set<string>();
         for (const conversation of wave.filter(({ conversationId }) =>
           marked.has(conversationId),
         )) {
           const { conversationId } = conversation;
+          const chat = chatOf(conversation);
           try {
+            await releaseUnconverted(mongoose, [chat]);
             const permanent = await Conversation.deleteMany({
               user,
               conversationId,
               isTemporary: { $ne: true },
             });
             if (permanent.deletedCount > 0) {
-              released.push(conversation);
               removed += permanent.deletedCount;
               continue;
+            }
+            if (await Conversation.exists({ user, conversationId, isTemporary: true })) {
+              await excludeFromInsights(mongoose, chat);
+              await confirmExclusion(mongoose, chat);
             }
             removed += (await Conversation.deleteMany({ user, conversationId })).deletedCount;
           } catch (error) {
@@ -4945,11 +4951,6 @@ export function createConversationMethods(
             });
           } catch (error) {
             logger.error('[deleteConvos] Watch removal deferred to expiry', error);
-          }
-          try {
-            await releaseUnconverted(mongoose, released.map(chatOf));
-          } catch (error) {
-            logger.error('[deleteConvos] Failed to release the Insights exclusions', error);
           }
           /** Result erasure is irreversible. Keep receipts intact when a
            * pre-delete hook or the conversation delete itself fails, so a
