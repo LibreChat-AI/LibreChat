@@ -369,6 +369,48 @@ describe('ChatPanel message actions', () => {
     );
   });
 
+  it('reopens the menu on the rating the server stored, and on none once cleared', async () => {
+    const answers = [{ rating: 'thumbsUp', tag: 'accurate_reliable' }, undefined];
+    const calls = routes({
+      [`PUT /api/messages/${id}/${reply.messageId}/feedback`]: () => ({
+        body: { messageId: reply.messageId, conversationId: id, feedback: answers.shift() },
+      }),
+    });
+    mount();
+    await open();
+    const more = () => within(replyRow()).getByRole('button', { name: 'com_ui_more_options' });
+    const puts = () => calls.filter((call) => call.method === 'PUT').length;
+
+    fireEvent.click(more());
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'com_ui_feedback_positive' }));
+    const ratings = await screen.findByRole('menu', { name: 'com_ui_feedback_positive' });
+    fireEvent.click(
+      await within(ratings).findByRole('menuitem', {
+        name: 'com_ui_feedback_tag_accurate_reliable',
+      }),
+    );
+    await waitFor(() => expect(puts()).toBe(1));
+
+    /* Closed and opened again, the menu draws the stored rating, not the one it mounted with. */
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+    fireEvent.click(more());
+    const rated = await screen.findByRole('menuitemcheckbox', {
+      name: 'com_ui_feedback_positive',
+    });
+    expect(rated).toHaveAttribute('aria-checked', 'true');
+
+    /* Pressing it clears the rating; the next opening offers both again. */
+    fireEvent.click(rated);
+    await waitFor(() => expect(puts()).toBe(2));
+    expect(calls.filter((call) => call.method === 'PUT')[1].body).toEqual({});
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+    fireEvent.click(more());
+    expect(await screen.findByRole('menuitem', { name: 'com_ui_feedback_positive' })).toBeVisible();
+    expect(screen.queryByRole('menuitemcheckbox')).toBeNull();
+  });
+
   it('leaves ratings out where the deployment turned them off', async () => {
     routes({ '/api/config': { body: { interface: { feedback: false } } } });
     mount();

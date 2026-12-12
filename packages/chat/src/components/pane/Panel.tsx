@@ -6,6 +6,7 @@ import {
   Constants,
   QueryKeys,
   ContentTypes,
+  getTagByKey,
   EModelEndpoint,
   toMinimalFeedback,
 } from 'librechat-data-provider';
@@ -255,6 +256,8 @@ function Panel({
  * One conversation in the pane: its thread, the branch the reader is on, and the composer, which
  * sends under the end of that branch.
  */
+const noRatings: ReadonlyMap<string, { feedback: TFeedback | undefined }> = new Map();
+
 function Conversation({
   state,
   backend,
@@ -277,6 +280,7 @@ function Conversation({
 }): ReactElement {
   const localize = useLocalize();
   const { messages, recovering, send, regenerate, update, stop } = state;
+  const [ratings, setRatings] = useState(noRatings);
   const rows = useThreadRows(messages, conversationId) ?? noRows;
   const tail = rows[rows.length - 1]?.message.messageId;
   const latest = useRef(messages);
@@ -331,16 +335,26 @@ function Conversation({
               await update(message.messageId, { text, privacyRevision: undefined });
             }
           : undefined,
-      /* The rating button keeps what was picked, as in LibreChat's view; a reload reads the
-         stored one back. */
+      /* The rating the server stored is held for the row, as LibreChat's view keeps it, so the
+         menu reopens on it; a failed write leaves the row on what it had. */
       rate:
         updateFeedback && rates
           ? (message, value) =>
               void updateFeedback(
                 { conversationId: message.conversationId ?? owner, messageId: message.messageId },
-                { feedback: toMinimalFeedback(value) },
-              ).catch(() => undefined)
+                { feedback: value ? toMinimalFeedback(value) : undefined },
+              )
+                .then(({ feedback }) => {
+                  const stored = feedback && {
+                    rating: feedback.rating,
+                    tag: getTagByKey(feedback.tag ?? undefined),
+                    text: feedback.text,
+                  };
+                  setRatings((held) => new Map(held).set(message.messageId, { feedback: stored }));
+                })
+                .catch(() => undefined)
           : undefined,
+      ratings,
     };
   }, [
     backend,
@@ -354,6 +368,7 @@ function Conversation({
     send,
     update,
     rates,
+    ratings,
     owner,
     onSent,
   ]);
@@ -564,6 +579,7 @@ function Row({
         latestMessageId={actions.tail}
         isLast={isLast}
         handleFeedback={rate ? onFeedback : undefined}
+        rating={actions.ratings.get(messageId)}
         isSubmitting={actions.busy}
         readOnly={false}
         withheld={prompt ? actions.withheld.prompt : actions.withheld.reply}

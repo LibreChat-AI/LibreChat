@@ -51,6 +51,9 @@ type THoverButtons = {
   isLast: boolean;
   index: number;
   handleFeedback?: ({ feedback }: { feedback: TFeedback | undefined }) => void;
+  /** The rating a surface holds since its last successful write, cleared ones included, drawn in
+   *  place of the message's stored one. */
+  rating?: { feedback: TFeedback | undefined };
   /** Controls this row leaves out whatever the message supports. Every control is offered when
    *  absent, as in LibreChat's own chat view. */
   withheld?: ReadonlySet<ToolbarAction>;
@@ -225,6 +228,7 @@ const Toolbar: NamedExoticComponent<MessageToolbarProps> = memo(function Toolbar
   getLatestMessageId,
   isLast,
   handleFeedback,
+  rating,
   isSubmitting,
   readOnly,
   withheld = noneWithheld,
@@ -384,7 +388,11 @@ const Toolbar: NamedExoticComponent<MessageToolbarProps> = memo(function Toolbar
       )}
 
       {canRate && (
-        <Feedback handleFeedback={handleFeedback} feedback={message.feedback} isLast={isLast} />
+        <Feedback
+          handleFeedback={handleFeedback}
+          feedback={rating ? rating.feedback : message.feedback}
+          isLast={isLast}
+        />
       )}
 
       {!isCreatedByUser && (

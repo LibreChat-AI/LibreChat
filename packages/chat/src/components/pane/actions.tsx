@@ -65,6 +65,8 @@ export type RowActions = {
   save?: (message: TMessage, text: string) => Promise<void>;
   /** Rates a reply, or clears its rating. Absent where the deployment turned ratings off. */
   rate?: (message: TMessage, feedback: TFeedback | undefined) => void;
+  /** The ratings the server stored since the rows loaded, by message id. */
+  ratings: ReadonlyMap<string, { feedback: TFeedback | undefined }>;
 };
 
 const RowActionsContext = createContext<RowActions | null>(null);
