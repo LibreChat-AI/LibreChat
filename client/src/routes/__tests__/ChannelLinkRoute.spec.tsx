@@ -311,9 +311,12 @@ test('restoring an expired Discord ticket gives Discord recovery without submitt
     }),
   );
   authenticated();
-  renderRoute();
+  const first = renderRoute();
   expect(await screen.findByText('com_ui_discord_consent_expired')).toBeInTheDocument();
   expect(savedTicket()).toBeNull();
+  first.unmount();
+  renderRoute();
+  expect(await screen.findByText('com_ui_discord_consent_expired')).toBeVisible();
   expect(post).not.toHaveBeenCalled();
 });
 

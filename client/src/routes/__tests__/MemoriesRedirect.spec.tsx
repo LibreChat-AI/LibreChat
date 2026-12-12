@@ -1,23 +1,30 @@
 import { Provider, createStore } from 'jotai';
 import { render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { settingsOpenAtom } from '~/components/Nav/Settings';
+import { SettingsTabValues } from 'librechat-data-provider';
+import { openSettingsAtom, settingsOpenAtom } from '~/components/Nav/Settings';
 import SettingsRedirect from '../SettingsRedirect';
 
 describe('SettingsRedirect', () => {
-  it('sends an old memories page link to a new chat with Settings open', () => {
+  it.each([
+    ['/workspace/memories', { tab: SettingsTabValues.MEMORIES }],
+    ['/settings/connections', { tab: SettingsTabValues.ACCOUNT, section: 'connections' }],
+  ] as const)('opens Settings at the requested destination from %s', (path, target) => {
     const store = createStore();
+    const set = jest.spyOn(store, 'set');
     render(
       <Provider store={store}>
-        <MemoryRouter initialEntries={['/workspace/memories']}>
+        <MemoryRouter initialEntries={[path]}>
           <Routes>
             <Route path="/workspace/memories" element={<SettingsRedirect />} />
+            <Route path="/settings/connections" element={<SettingsRedirect connections />} />
             <Route path="/c/new" element={<main aria-label="chat" />} />
           </Routes>
         </MemoryRouter>
       </Provider>,
     );
     expect(screen.getByLabelText('chat')).toBeInTheDocument();
+    expect(set).toHaveBeenCalledWith(openSettingsAtom, target);
     expect(store.get(settingsOpenAtom)).toBe(true);
   });
 });
