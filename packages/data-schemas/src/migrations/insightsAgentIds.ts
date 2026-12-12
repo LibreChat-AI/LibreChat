@@ -31,25 +31,31 @@ type InsightsBackfillOptions = {
 
 async function mergeExclusions(exclusions: Model<InsightsExclusion>): Promise<void> {
   const duplicates = exclusions
-    .aggregate<{ ids: Types.ObjectId[]; holders: number; confirmed: boolean }>([
+    .aggregate<{ ids: Types.ObjectId[] }>([
       {
         $group: {
           _id: { conversationId: '$conversationId', user: '$user', tenantId: '$tenantId' },
           ids: { $push: '$_id' },
-          holders: { $sum: '$holders' },
-          confirmed: { $max: { $ne: ['$unfinished', true] } },
         },
       },
       { $match: { 'ids.1': { $exists: true } } },
     ])
     .cursor();
-  for await (const { ids, holders, confirmed } of duplicates) {
-    const [kept, ...extra] = ids;
-    await exclusions.updateOne(
-      { _id: kept },
-      { $set: { holders }, ...(confirmed && { $unset: { unfinished: 1 } }) },
-    );
-    await exclusions.deleteMany({ _id: { $in: extra } });
+  for await (const { ids } of duplicates) {
+    for (const id of ids.slice(1)) {
+      const merged = await exclusions.findOneAndDelete({ _id: id }).lean();
+      if (!merged) continue;
+      const { conversationId, user, tenantId, createdAt, holders, unfinished } = merged;
+      await exclusions.updateOne(
+        { conversationId, user, tenantId: tenantId ?? { $exists: false } },
+        {
+          $inc: { holders: holders ?? 0 },
+          $setOnInsert: { createdAt, ...(unfinished === true && { unfinished: true }) },
+          ...(unfinished !== true && { $unset: { unfinished: 1 } }),
+        },
+        { upsert: true },
+      );
+    }
   }
 }
 

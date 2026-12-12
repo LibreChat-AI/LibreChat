@@ -82,6 +82,31 @@ it('merges the repeated exclusions of a chat before making them unique', async (
   expect(await exclusions.collection.indexExists('insights_exclusion')).toBe(true);
 });
 
+it('keeps the holders of repeated exclusions when an interrupted merge runs again', async () => {
+  const exclusions = createInsightsExclusionModel(mongoose);
+  await exclusions.init();
+  await exclusions.collection.dropIndexes();
+  const marker = { conversationId, user: owner.toString(), createdAt: new Date(), holders: 1 };
+  await exclusions.collection.insertMany([marker, marker, marker].map((entry) => ({ ...entry })));
+  const interrupt = (method: 'deleteMany' | 'findOneAndDelete', at: number) => {
+    const original = exclusions[method].bind(exclusions) as (...args: unknown[]) => unknown;
+    let calls = 0;
+    return jest.spyOn(exclusions, method).mockImplementation(((...args: unknown[]) => {
+      calls += 1;
+      if (calls === at) throw new Error('interrupted');
+      return original(...args);
+    }) as never);
+  };
+  const stops = [interrupt('deleteMany', 1), interrupt('findOneAndDelete', 2)];
+
+  await expect(createInsightsIndexes(mongoose)).rejects.toThrow('interrupted');
+  stops.forEach((stop) => stop.mockRestore());
+  await createInsightsIndexes(mongoose);
+
+  const stored = await exclusions.find({}, { _id: 0, holders: 1 }).lean();
+  expect(stored).toEqual([{ holders: 3 }]);
+});
+
 it('previews in a dry run what applying will update for legacy agent chats', async () => {
   const now = new Date();
   await mongoose.models.Conversation.collection.insertOne({
