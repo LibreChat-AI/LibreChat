@@ -20,7 +20,9 @@ export interface StartupMigrationChecks {
  * its own failure and none stops the others or startup.
  */
 export async function checkStartupMigrations(checks: StartupMigrationChecks): Promise<void> {
-  void checks.probeInsights();
+  void checks.probeInsights().catch((error: unknown) => {
+    logger.error('[checkMigrations] Failed to check the Insights migration:', error);
+  });
   await Promise.all([
     checks.probeSearchTokens(),
     checks.probeAgentFavoriteCounts(),

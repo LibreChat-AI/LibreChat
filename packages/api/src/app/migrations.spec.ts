@@ -52,6 +52,22 @@ describe('checkStartupMigrations', () => {
     expect(checks.probeInsights).toHaveBeenCalledTimes(1);
   });
 
+  it('logs a failed Insights check without waiting for it or failing startup', async () => {
+    const checks = makeChecks();
+    const error = new Error('Insights check failed');
+    checks.probeInsights.mockRejectedValue(error);
+    checks.checkAgentPermissions.mockResolvedValue({});
+    checks.checkPromptPermissions.mockResolvedValue({});
+
+    await expect(checkStartupMigrations(checks)).resolves.toBeUndefined();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(logger.error).toHaveBeenCalledWith(
+      '[checkMigrations] Failed to check the Insights migration:',
+      error,
+    );
+  });
+
   it('labels permission check failures without failing startup', async () => {
     const checks = makeChecks();
     const agentError = new Error('Agent check failed');
