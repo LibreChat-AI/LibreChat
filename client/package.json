@@ -1,6 +1,6 @@
 {
   "name": "@librechat/frontend",
-  "version": "v0.8.9",
+  "version": "v0.9.0-rc1",
   "description": "",
   "type": "module",
   "scripts": {
