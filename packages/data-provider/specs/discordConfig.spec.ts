@@ -29,6 +29,7 @@ describe('Discord deployment policy', () => {
       inbox: {
         leaseMs: 30000,
         scanLimit: 20,
+        clockRefreshMs: 30000,
         maxPendingPerApplication: 1000,
         maxPendingPerActor: 20,
         maxPendingPerChannel: 100,

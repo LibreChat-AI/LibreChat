@@ -1,9 +1,13 @@
 import mongoose from 'mongoose';
 import { randomBytes } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
+import { discordChannelConfigSchema } from 'librechat-data-provider';
 import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
 import { createDiscordInboxModel } from '~/models/discord/inbox';
+import { configureDiscordClock, readServerTime } from './clock';
 import { tenantStorage } from '~/config/tenantContext';
 import { createDiscordInboxStorage } from './inbox';
+import logger from '~/config/winston';
 
 describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (topology) => {
   const db = new mongoose.Mongoose();
@@ -35,6 +39,143 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
     await db.disconnect();
     await mongo?.stop();
   });
+
+  it('shares one read-only database clock sample across concurrent callers', async () => {
+    const database = db.connection.db!;
+    const request = database.command.bind(database);
+    const offset = 60_000;
+    const command = jest.spyOn(database, 'command').mockImplementation(async (...args) => {
+      const response = await request(...args);
+      return { ...response, localTime: new Date(+response.localTime + offset) };
+    });
+    const before = Date.now();
+    const times = await Promise.all(Array.from({ length: 16 }, () => readServerTime(db)));
+    const elapsed = jest.spyOn(performance, 'now');
+    const tick = performance.now();
+    elapsed.mockReturnValue(tick + 500);
+    try {
+      expect(+(await readServerTime(db)) - +times[0]).toBeGreaterThanOrEqual(499);
+    } finally {
+      elapsed.mockRestore();
+    }
+    times.push(await readServerTime(db));
+    const after = Date.now();
+    expect(
+      times.every((time) => +time >= before + offset - 1000 && +time <= after + offset + 1000),
+    ).toBe(true);
+    expect(command.mock.calls.filter(([body]) => body.hello === 1)).toHaveLength(1);
+    expect(await database.listCollections({ name: 'discordClocks' }).hasNext()).toBe(false);
+    command.mockRestore();
+    db.connection.getClient().emit('topologyClosed', new mongoose.mongo.TopologyClosedEvent());
+    expect(+(await readServerTime(db))).toBeLessThan(before + offset);
+  });
+
+  it('uses the collection server clock when the handshake identifies a router', async () => {
+    const database = db.connection.db!;
+    db.connection.getClient().emit('topologyClosed', new mongoose.mongo.TopologyClosedEvent());
+    const command = jest.spyOn(database, 'command').mockResolvedValue({
+      isWritablePrimary: true,
+      msg: 'isdbgrid',
+      localTime: new Date(0),
+    });
+    // Exercise the unmodified shard stats stage on a real MongoDB server first.
+    expect(+(await readServerTime(db))).toBeGreaterThan(Date.now() - 10_000);
+    const shards = database.collection('clockTestShards');
+    const original = mongoose.mongo.Collection.prototype.aggregate;
+    const aggregate = jest.spyOn(mongoose.mongo.Collection.prototype, 'aggregate');
+    const explain = jest.spyOn(mongoose.mongo.FindCursor.prototype, 'explain').mockResolvedValue({
+      executionStats: {
+        executionStages: {
+          shards: [
+            { shardName: 'a', executionStages: { nReturned: 0 } },
+            { shardName: 'b', executionStages: { nReturned: 1 } },
+          ],
+        },
+      },
+    });
+    // Simulate only the two shard-local stats rows. Mongo executes the selection pipeline.
+    aggregate.mockImplementation((pipeline, options) =>
+      original.call(shards, pipeline?.slice(1), options),
+    );
+    try {
+      const first = { shard: 'a', localTime: new Date(5000) };
+      const second = { shard: 'b', localTime: new Date(1000) };
+      for (const rows of [
+        [first, second],
+        [second, first],
+        [{ ...second, localTime: new Date(9000) }, first],
+      ]) {
+        await shards.deleteMany({});
+        await shards.insertMany(rows);
+        db.connection.getClient().emit('topologyClosed', new mongoose.mongo.TopologyClosedEvent());
+        const owner = rows.find((row) => row.shard === 'b')!;
+        expect(Math.abs(+(await readServerTime(db)) - +owner.localTime)).toBeLessThan(500);
+      }
+    } finally {
+      explain.mockRestore();
+      aggregate.mockRestore();
+      command.mockRestore();
+    }
+  });
+
+  it('can disable clock sample reuse through the deployment policy', async () => {
+    const policy = discordChannelConfigSchema.parse({ inbox: { clockRefreshMs: 0 } });
+    configureDiscordClock(db, async () => policy);
+    db.connection.getClient().emit('topologyClosed', new mongoose.mongo.TopologyClosedEvent());
+    const command = jest.spyOn(db.connection.db!, 'command');
+    try {
+      await readServerTime(db);
+      await readServerTime(db);
+      expect(command.mock.calls.filter(([body]) => body.hello === 1)).toHaveLength(2);
+    } finally {
+      configureDiscordClock(db, async () => discordChannelConfigSchema.parse({}));
+      command.mockRestore();
+    }
+  });
+
+  if (topology === 'standalone') {
+    it('uses the legacy write only for an unauthorized shard clock read and warns once', async () => {
+      const database = db.connection.db!;
+      const command = jest.spyOn(database, 'command').mockResolvedValue({
+        msg: 'isdbgrid',
+        isWritablePrimary: true,
+        localTime: new Date(0),
+      });
+      const cursor = jest.spyOn(mongoose.mongo.AggregationCursor.prototype, 'toArray');
+      const warn = jest.spyOn(logger, 'warn');
+      const invalidate = () =>
+        db.connection.getClient().emit('topologyClosed', new mongoose.mongo.TopologyClosedEvent());
+      try {
+        invalidate();
+        cursor.mockRejectedValueOnce(
+          new mongoose.mongo.MongoServerError({ code: 91, errmsg: 'unavailable' }),
+        );
+        await expect(readServerTime(db)).rejects.toMatchObject({ code: 91 });
+        const clocks = database.collection<{ _id: string; now: Date }>('discordClocks');
+        expect(await clocks.findOne({ _id: 'clock' })).toBeNull();
+        for (let call = 0; call < 2; call++) {
+          invalidate();
+          cursor.mockRejectedValueOnce(
+            new mongoose.mongo.MongoServerError({ code: 13, errmsg: 'unauthorized' }),
+          );
+          const time = await readServerTime(db);
+          const stored = await clocks.findOne({ _id: 'clock' });
+          expect(stored?.now).toBeInstanceOf(Date);
+          expect(Math.abs(+time - Number(stored?.now))).toBeLessThan(1000);
+        }
+        expect(
+          warn.mock.calls.filter(([message]) =>
+            String(message).includes('collStats on discordClocks'),
+          ),
+        ).toHaveLength(1);
+      } finally {
+        cursor.mockRestore();
+        command.mockRestore();
+        warn.mockRestore();
+        invalidate();
+      }
+    });
+  }
 
   it('converges on one occurrence after concurrent delivery and a lost acknowledgement', async () => {
     const now = new Date();
