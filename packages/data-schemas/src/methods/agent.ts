@@ -2194,7 +2194,7 @@ export function createAgentMethods(
     const unlinked = Object.entries(pullAllOps).some(
       ([path, fileIds]) => _.intersection(_.get(agent, path), fileIds).length > 0,
     );
-    if (!unlinked) return agent;
+    if (!unlinked) return saveLinkedFiles(agent);
     const updated = (await Agent.findById(agent._id).lean()) as IAgent | null;
     return updated ? saveLinkedFiles(updated) : agent;
   }

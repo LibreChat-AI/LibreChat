@@ -403,6 +403,35 @@ describe('Agent Methods', () => {
       write.mockRestore();
     });
 
+    test('should record an unlink whose version failed when the removal is retried', async () => {
+      const agent = await createBasicAgent();
+      const file = { tool_resource: EToolResources.execute_code, file_id: 'file1' };
+      await addAgentResourceFile({ agent_id: agent.id, ...file });
+      const findOneAndUpdate = Agent.findOneAndUpdate.bind(Agent);
+      const write = jest.spyOn(Agent, 'findOneAndUpdate').mockImplementation(((
+        ...args: Parameters<typeof findOneAndUpdate>
+      ) => {
+        const update = args[1] as { $push?: { versions?: object } } | null | undefined;
+        if (!update?.$push?.versions) return findOneAndUpdate(...args);
+        return {
+          lean: async () => {
+            throw new Error('unavailable');
+          },
+        };
+      }) as never);
+      await expect(removeAgentResourceFiles({ agent_id: agent.id, files: [file] })).rejects.toThrow(
+        'unavailable',
+      );
+      write.mockRestore();
+      const failed = (await versionFileIds(agent.id)) ?? [];
+      expect(failed[failed.length - 1]).toEqual(['file1']);
+
+      await removeAgentResourceFiles({ agent_id: agent.id, files: [file] });
+
+      const retried = (await versionFileIds(agent.id)) ?? [];
+      expect(retried[retried.length - 1]).toEqual([]);
+    });
+
     test('should initialize array when adding to non-existent tool resource', async () => {
       const agent = await createBasicAgent();
       const fileId = uuidv4();
