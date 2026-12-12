@@ -92,7 +92,7 @@ test('configures an empty registry, retries a cancelled install and verifies the
   await editor.getByLabel('Bot token').fill('fixture-token');
   await editor.getByLabel('Client secret', { exact: true }).fill('fixture-secret');
   await editor.getByRole('button', { name: 'Save', exact: true }).click();
-  await directory.getByRole('link', { name: 'Connect a Discord server' }).click();
+  await directory.getByRole('link', { name: 'Connect a server', exact: true }).click();
   await page.getByRole('button', { name: 'Continue to Discord' }).click();
   await expect(page.getByRole('alert')).toContainText('did not finish');
   if (process.env.E2E_CHANNEL_VISUAL_PREFIX)

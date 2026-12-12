@@ -87,38 +87,45 @@ test('configures the first Discord app, registers commands, rotates credentials 
   await expect(settings.getByRole('heading', { name: 'Connected accounts' })).toBeInViewport();
   await settings.getByRole('button', { name: 'Manage Discord applications' }).click();
   const directory = page.getByRole('dialog', { name: 'Discord', exact: true });
-  await expect(directory.getByLabel('OAuth redirect URL', { exact: true })).toHaveValue(
-    'https://chat.test/api/channels/discord/oauth/callback',
-  );
-  await expect(directory.getByText(/Discord Developer Portal under OAuth2/)).toBeVisible();
+  // Until setup is done the dialog is a checklist whose next step is the only primary action.
+  await expect(directory.getByText('Finish setup')).toBeVisible();
   await directory.getByRole('button', { name: 'Add Discord application' }).click();
   const editor = page.getByRole('dialog', { name: 'Add Discord application', exact: true });
+  await expect(editor.getByLabel('OAuth redirect URL', { exact: true })).toHaveValue(
+    'https://chat.test/api/channels/discord/oauth/callback',
+  );
   await editor.getByLabel('Application ID', { exact: true }).fill(id);
   await editor.getByLabel('Name (optional)', { exact: true }).fill('Support');
   await editor.getByLabel('Bot token').fill('fixture-token');
   await editor.getByLabel('Client secret', { exact: true }).fill('fixture-secret');
   await editor.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(directory.getByRole('heading', { name: 'Support' })).toBeVisible();
-  await directory.getByRole('button', { name: 'Slash commands' }).click();
-  await expect(directory.getByRole('status').filter({ hasText: 'Developer Portal' })).toContainText(
+  await expect(directory.getByText('A slash command needs attention')).toBeVisible();
+  await directory.getByRole('button', { name: 'Register commands' }).click();
+  const app = page.getByRole('dialog', { name: 'Support', exact: true });
+  await expect(app.getByRole('status').filter({ hasText: 'Developer Portal' })).toContainText(
     '/ask',
   );
-  await expect(directory.getByRole('button', { name: 'Register commands' })).toHaveCount(0);
+  await expect(app.getByRole('button', { name: 'Register commands' })).toHaveCount(0);
   conflict = false;
-  await directory.getByRole('button', { name: 'Check again' }).click();
-  await directory.getByRole('button', { name: 'Register commands' }).click();
-  await expect(directory.getByText('Commands are registered.')).toBeVisible();
+  await app.getByRole('button', { name: 'Check again' }).click();
+  await app.getByRole('button', { name: 'Register commands' }).click();
+  await expect(app.getByText('Commands are registered.')).toBeVisible();
   if (process.env.E2E_CHANNEL_VISUAL_PREFIX)
     await page.screenshot({ path: process.env.E2E_CHANNEL_VISUAL_PREFIX + '-settings.png' });
-  await directory.getByRole('button', { name: 'Update credentials' }).click();
+  await app.getByRole('button', { name: 'Update credentials' }).click();
   const credentials = page.getByRole('dialog', { name: 'Update credentials for Support' });
   await expect(credentials.getByLabel('Bot token')).toBeEmpty();
   await credentials.getByLabel('Bot token').fill('rotated-fixture');
   await credentials.getByRole('button', { name: 'Save', exact: true }).click();
+  await app.getByRole('button', { name: 'Back', exact: true }).click();
+  // Setup is done, so the checklist gives way to the app with its servers.
+  await expect(directory.getByText('Finish setup')).toHaveCount(0);
+  await expect(directory.getByText('Ready · Slash commands registered')).toBeVisible();
   // On a phone the confirmation keeps its desktop footer: one row, spaced, never stacked bars.
   await page.setViewportSize({ width: 390, height: 844 });
-  await directory.getByRole('button', { name: 'Disconnect Engineering' }).click();
-  const confirm = page.getByRole('dialog', { name: 'Disconnect server', exact: true });
+  await directory.getByRole('button', { name: 'Manage Engineering' }).click();
+  const confirm = page.getByRole('dialog', { name: 'Engineering', exact: true });
   const cancel = await confirm.getByRole('button', { name: 'Cancel' }).boundingBox();
   const action = confirm.getByRole('button', { name: 'Disconnect server' });
   const destructive = await action.boundingBox();
