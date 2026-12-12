@@ -39,6 +39,8 @@ describe('MorphIcon state changes', () => {
         }
       }
       expect(shape()).toBe(canonicalD(Check));
+      // At rest no frame stays queued, so a settled icon costs nothing.
+      expect(step(16)).toBe(false);
     } finally {
       raf.mockRestore();
     }
