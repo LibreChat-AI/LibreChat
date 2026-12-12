@@ -1,6 +1,16 @@
 import { useImageLoad } from '@librechat/client';
 import type { DiscordApplicationSummary, DiscordGuildSummary } from 'librechat-data-provider';
+import { statusColors } from '~/components/SidePanel/Agents/ChannelStatus';
 import { cn } from '~/utils';
+
+export type Tone = 'success' | 'warning' | 'neutral';
+
+/** The Slack connection colors, so a Discord dot means what a Slack dot means. */
+const DOT: Record<Tone, string> = {
+  success: statusColors.active,
+  warning: statusColors.pending_install,
+  neutral: statusColors.disabled,
+};
 
 const cdn = 'https://cdn.discordapp.com';
 /** Static frame even for an animated hash, so rows stay calm; 64 px covers a 32 px row at 2x. */
@@ -27,10 +37,11 @@ export function initials(name: string): string {
     .toUpperCase();
 }
 
-/** A Discord server or app image, with its initials in a neutral circle when there is none. */
-export default function Icon({ src, name }: { src?: string; name: string }) {
+/** A Discord server or app image, with its initials in a neutral circle when there is none,
+ *  and the Slack connection dot (`ChannelHeaderIcon`) at its bottom end. */
+export default function Icon({ src, name, status }: { src?: string; name: string; status?: Tone }) {
   const { showImage, isLoaded, imgRef, onLoad, onError, ...state } = useImageLoad(src);
-  return (
+  const image = (
     <span
       aria-hidden="true"
       className="bg-surface-tertiary text-text-secondary relative flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-full text-xs font-medium select-none"
@@ -49,6 +60,18 @@ export default function Icon({ src, name }: { src?: string; name: string }) {
           className={cn('absolute inset-0 size-full object-cover', !isLoaded && 'opacity-0')}
         />
       )}
+    </span>
+  );
+  if (!status) return image;
+  return (
+    <span aria-hidden="true" className="relative shrink-0">
+      {image}
+      <span
+        className={cn(
+          'ring-surface-dialog absolute -end-0.5 -bottom-0.5 size-3 rounded-full ring-2',
+          DOT[status],
+        )}
+      />
     </span>
   );
 }

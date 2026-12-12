@@ -1,8 +1,7 @@
 import { useCallback, useId, useRef, useMemo, useState, useEffect } from 'react';
 import axios from 'axios';
+import { Plus } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { Check, Plus } from 'lucide-react';
-import { Check as Copied, Copy } from 'lucide';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import {
   useQueries,
@@ -14,8 +13,6 @@ import {
 import {
   Alert,
   Button,
-  IconButton,
-  MorphIcon,
   InfoHoverCard,
   OGDialog,
   OGDialogTemplate,
@@ -28,10 +25,10 @@ import type {
   DiscordRegistrationStatus,
 } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
-import type { TranslationKeys } from '~/hooks';
+import type { Tone } from './Icon';
 import SharedLinkCopyButton from '~/components/Conversations/ConvoOptions/SharedLinkCopyButton';
-import { useCopyToClipboard, useGetAgentsConfig, useLocalize } from '~/hooks';
 import PanelTransition from '~/components/ui/PanelTransition';
+import { useGetAgentsConfig, useLocalize } from '~/hooks';
 import Icon, { appImage, serverImage } from './Icon';
 import AutoHeight from '~/components/ui/AutoHeight';
 import { useDiscordApplications } from './queries';
@@ -102,7 +99,7 @@ function Management({
     setConflict(false);
     setFrom('end');
     setView(next);
-    // Forms focus their first field and the server view its Cancel; the app view starts at its title.
+    // Forms focus their first field and the confirmation its Cancel; the bot view starts at its title.
     if (next.kind === 'app') requestAnimationFrame(() => focusTitle(dialog.current));
   };
   const back = useCallback(() => {
@@ -153,7 +150,7 @@ function Management({
       getNextPageParam: (page) => page.next,
     },
   );
-  /** Shares its key with `Commands`, so the app view and the status line read one state. */
+  /** Shares its key with `Commands`, so the bot view and the bot's dot read one state. */
   const registrations: Registration[] = useQueries({
     queries: applications.map((app) => ({
       queryKey: [QueryKeys.discordCommands, principal, app.applicationId, app.revision],
@@ -185,7 +182,7 @@ function Management({
     },
     onSuccess: async () => {
       await refresh();
-      home();
+      back();
     },
   });
   const servers = useMemo(
@@ -203,7 +200,6 @@ function Management({
     }
     setPhase(next ? 'open' : 'closing');
   };
-  const names = new Map(applications.map((app) => [app.applicationId, app.name]));
   let summary = localize('com_ui_loading');
   if (query.isError || guilds.isError) summary = localize('com_ui_discord_inventory_error');
   else if (query.isSuccess && guilds.isSuccess) {
@@ -222,6 +218,7 @@ function Management({
 
   const registration = (app: DiscordApplicationSummary): Registration | undefined =>
     registrations[applications.indexOf(app)];
+  /** What the bot's dot says; a rejected token outranks a registration cached before it. */
   const status = (app: DiscordApplicationSummary): [string, Tone] => {
     if (app.healthStatus === 'token_invalid')
       return [localize('com_ui_discord_app_token_rejected'), 'warning'];
@@ -244,33 +241,17 @@ function Management({
       ? [localize('com_ui_discord_app_ready'), 'success']
       : [localize('com_ui_discord_app_no_servers'), 'neutral'];
   };
-  /** A rejected token outranks a registration cached from before the rejection. */
-  const registered = applications.filter(
-    (app) =>
-      app.healthStatus !== 'token_invalid' && registration(app)?.data?.state === 'registered',
-  );
-  const steps = {
-    app: applications.length > 0,
-    commands: registered.length > 0,
-    server: servers.some((guild) => guild.state === 'active'),
+  const removeServer = (guild: DiscordGuildSummary) => {
+    // A failure belongs to the server it happened on, not the next one opened.
+    disconnect.reset();
+    open({ kind: 'server', guild }, 'discord-server-' + guild.installationId);
   };
-  /** The first app needs nothing else, so a failed server lookup never hides its Add action. */
-  const settled =
-    query.isSuccess &&
-    !query.hasNextPage &&
-    (!steps.app ||
-      (guilds.isSuccess &&
-        applications.every(
-          (app) => app.healthStatus === 'token_invalid' || registration(app)?.isLoading === false,
-        )));
-  /** Onboarding only: once a server is connected, faults show on their app instead. Without an
-   *  app it stays, even beside servers left from a removed app, since it holds the only Add. */
-  const setup = enabled && settled && (!steps.app || !steps.server);
+  const add = () => open({ kind: 'form', app: 'new' }, 'discord-add-app');
 
   const editing = enabled && form !== null && !staleForm;
   const removing = view.kind === 'server' ? view.guild : null;
-  /** Like the forms, the app view holds setup actions, so a disabled config falls back to the inventory. */
-  const appView = enabled && view.kind === 'app' && !!managed && !editing;
+  /** Stored servers stay reachable when Discord is off, so cleanup never depends on setup. */
+  const appView = view.kind === 'app' && !!managed && !editing;
   const sub = editing || appView || !!removing;
   let title = localize('com_ui_discord_name');
   let content: ReactNode;
@@ -296,37 +277,37 @@ function Management({
       </div>
     );
     content = (
-      <div className="flex flex-col gap-6">
-        {form === 'new' && callback && <Callback url={callback} />}
-        <Application
-          id={formId}
-          key={form === 'new' ? 'new' : form.revision}
-          verified={query.isSuccess}
-          app={form === 'new' ? undefined : form}
-          principal={principal}
-          onSaved={async () => {
-            await refresh();
-            back();
-          }}
-          onConflict={async () => {
-            setConflict(true);
-            await refresh();
-            home();
-          }}
-        />
-      </div>
+      <Application
+        id={formId}
+        key={form === 'new' ? 'new' : form.revision}
+        verified={query.isSuccess}
+        app={form === 'new' ? undefined : form}
+        callback={form === 'new' && callback ? <Callback url={callback} /> : null}
+        principal={principal}
+        onSaved={async () => {
+          await refresh();
+          back();
+        }}
+        onConflict={async () => {
+          setConflict(true);
+          await refresh();
+          home();
+        }}
+      />
     );
   } else if (appView && managed) {
     const invalid = managed.healthStatus === 'token_invalid';
-    const rotate = () =>
-      open({ kind: 'form', app: managed }, 'discord-edit-' + managed.applicationId);
+    const own = servers.filter((guild) => guild.applicationId === managed.applicationId);
+    const editId = 'discord-edit-' + managed.applicationId;
+    const rotate = () => open({ kind: 'form', app: managed }, editId);
     title = managed.name || managed.applicationId;
     content = (
       <div className="flex flex-col gap-6">
         {invalid && (
           <ErrorCard
-            message={localize('com_ui_discord_token_invalid')}
-            action={{ label: localize('com_ui_discord_rotate'), onClick: rotate }}
+            message={localize(
+              enabled ? 'com_ui_discord_token_invalid' : 'com_ui_discord_token_invalid_disabled',
+            )}
           />
         )}
         <section aria-labelledby="discord-app-id-heading" className="flex flex-col gap-2">
@@ -341,33 +322,64 @@ function Management({
             copiedMessage={localize('com_ui_copied')}
           />
         </section>
-        {callback && <Callback url={callback} section />}
-        {!invalid && (
-          <section aria-labelledby="discord-credentials-heading" className="flex flex-col gap-2">
-            <h3 id="discord-credentials-heading" className={labelVariants({ variant: 'section' })}>
-              {localize('com_ui_discord_credentials_heading')}
-            </h3>
-            <p className="text-text-secondary text-sm text-pretty">
-              {localize('com_ui_discord_credentials_help')}
-            </p>
-            <Button
-              id={'discord-edit-' + managed.applicationId}
-              className="self-start"
-              disabled={registering}
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={rotate}
-            >
-              {localize('com_ui_discord_rotate')}
-            </Button>
-          </section>
+        {enabled && (
+          <div className="flex flex-col gap-4">
+            <Commands app={managed} principal={principal} />
+            <div className="flex items-center gap-3">
+              <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                <h3 className="text-text-primary text-sm font-medium">
+                  {localize('com_ui_discord_credentials_heading')}
+                </h3>
+                <InfoHoverCard icon="info" text={localize('com_ui_discord_credentials_help')} />
+              </div>
+              <Button
+                id={editId}
+                className="shrink-0"
+                disabled={registering}
+                type="button"
+                size="sm"
+                variant={invalid ? 'submit' : 'outline'}
+                aria-label={localize('com_ui_discord_manage_credentials')}
+                onClick={rotate}
+              >
+                {localize('com_ui_manage')}
+              </Button>
+            </div>
+          </div>
         )}
-        <section aria-labelledby="discord-commands-heading" className="flex flex-col gap-2">
-          <h3 id="discord-commands-heading" className={labelVariants({ variant: 'section' })}>
-            {localize('com_ui_discord_commands')}
-          </h3>
-          <Commands app={managed} principal={principal} />
+        <section aria-labelledby="discord-servers-heading" className="flex flex-col gap-3">
+          <div className="flex items-center gap-1.5">
+            <h3 id="discord-servers-heading" className={labelVariants({ variant: 'section' })}>
+              {localize('com_ui_discord_servers_heading')}
+            </h3>
+            {enabled && (
+              <InfoHoverCard icon="info" text={localize('com_ui_discord_next_channels')} />
+            )}
+          </div>
+          {guilds.isError && (
+            <ErrorCard
+              message={localize('com_ui_discord_guild_error')}
+              action={{ label: localize('com_ui_retry'), onClick: () => void guilds.refetch() }}
+            />
+          )}
+          {guilds.isLoading && <Loading />}
+          <ul
+            aria-label={localize('com_ui_discord_servers_of', { 0: title })}
+            className="flex flex-col gap-3 empty:hidden"
+          >
+            {own.map((guild) => (
+              <Server
+                key={guild.installationId}
+                guild={guild}
+                enabled={enabled}
+                disabled={registering}
+                onDisconnect={() => removeServer(guild)}
+              />
+            ))}
+          </ul>
+          {enabled && !invalid && (
+            <Install applicationId={managed.applicationId} disabled={registering} />
+          )}
         </section>
       </div>
     );
@@ -375,9 +387,10 @@ function Management({
     const current = servers.find((guild) => guild.installationId === removing.installationId);
     const valid =
       guilds.isSuccess && current?.revision === removing.revision && current.state === 'active';
-    title = removing.name;
+    title = localize('com_ui_discord_disconnect_named', { 0: removing.name });
+    // Cancel leads and the solid red Confirm ends the row, as in the owner's drawing.
     actions = (
-      <div className="flex flex-wrap items-center justify-end gap-2">
+      <div className="flex w-full flex-wrap items-center justify-between gap-2">
         <Button
           ref={focusCancel}
           aria-describedby={confirmationId}
@@ -397,18 +410,12 @@ function Management({
             if (valid && !guilds.isFetching) disconnect.mutate(current);
           }}
         >
-          {localize('com_ui_discord_disconnect')}
+          {localize('com_ui_confirm')}
         </Button>
       </div>
     );
     content = (
       <div className="flex flex-col gap-4">
-        <div className="flex flex-col gap-1">
-          <p className="text-text-secondary text-xs">{localize('com_ui_discord_application')}</p>
-          <p className="text-text-primary text-sm [overflow-wrap:anywhere]">
-            {names.get(removing.applicationId) || removing.applicationId}
-          </p>
-        </div>
         <p id={confirmationId} className="text-text-secondary text-sm text-pretty">
           {localize('com_ui_discord_disconnect_explain')}
         </p>
@@ -429,55 +436,73 @@ function Management({
   } else {
     const known = new Set(applications.map((app) => app.applicationId));
     const orphans = servers.filter((guild) => !known.has(guild.applicationId));
-    const manageServer = (guild: DiscordGuildSummary) => {
-      // A failure belongs to the server it happened on, not the next one opened.
-      disconnect.reset();
-      open({ kind: 'server', guild }, 'discord-server-' + guild.installationId);
-    };
-    const pending = applications.find((app) => !registered.includes(app));
-    let next: ReactNode = null;
-    if (!steps.app) {
-      next = (
-        <Button
-          id="discord-add-app"
-          type="button"
-          size="sm"
-          disabled={registering}
-          onClick={() => open({ kind: 'form', app: 'new' }, 'discord-add-app')}
-        >
-          {localize('com_ui_discord_add_app')}
-        </Button>
+    if (enabled)
+      actions = (
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <Button
+            id="discord-add-app"
+            type="button"
+            variant="outline"
+            disabled={registering}
+            onClick={add}
+          >
+            {localize('com_ui_discord_add_app')}
+          </Button>
+        </div>
       );
-    } else if (!steps.commands && pending) {
-      const invalid = pending.healthStatus === 'token_invalid';
-      next = (
-        <Button
-          id="discord-setup-commands"
-          type="button"
-          size="sm"
-          disabled={registering}
-          onClick={() =>
-            open(
-              invalid ? { kind: 'form', app: pending } : { kind: 'app', id: pending.applicationId },
-              'discord-setup-commands',
-            )
-          }
-        >
-          {localize(invalid ? 'com_ui_discord_rotate' : 'com_ui_discord_setup_commands')}
-        </Button>
-      );
-    } else if (!steps.server && registered[0]) {
-      next = <Install applicationId={registered[0].applicationId} disabled={registering} primary />;
-    }
     content = (
-      <div className="flex flex-col gap-7">
+      <div className="flex flex-col gap-6">
         {conflict && <Alert variant="error">{localize('com_ui_discord_review_current')}</Alert>}
-        {setup && (
-          <Checklist
-            steps={steps}
-            app={applications[0] && (applications[0].name || applications[0].applicationId)}
-            action={next}
-          />
+        {applications.length === 0 && !query.hasNextPage && (
+          <div className="flex flex-col gap-1">
+            <p className="text-text-primary text-sm font-medium">
+              {localize('com_ui_discord_empty')}
+            </p>
+            {enabled && (
+              <p className="text-text-secondary text-sm text-pretty">
+                {localize('com_ui_discord_step_app_help')}
+              </p>
+            )}
+          </div>
+        )}
+        {applications.length > 0 && (
+          <ul aria-label={localize('com_ui_discord_applications')} className="flex flex-col gap-4">
+            {applications.map((app) => {
+              const name = app.name || app.applicationId;
+              const [line, tone] = status(app);
+              const id = 'discord-manage-' + app.applicationId;
+              return (
+                <li aria-label={name} key={app.applicationId} className="flex items-center gap-3">
+                  <Icon name={name} src={appImage(app)} status={tone} />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-text-primary text-sm font-medium [overflow-wrap:anywhere]">
+                      {name}
+                    </p>
+                    {/* Ready is the quiet default the green dot says; any other state is named. */}
+                    <p
+                      className={cn(
+                        'text-text-secondary text-xs [overflow-wrap:anywhere]',
+                        tone === 'success' && 'sr-only',
+                      )}
+                    >
+                      {line}
+                    </p>
+                  </div>
+                  <Button
+                    id={id}
+                    className="shrink-0"
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    aria-label={localize('com_ui_discord_manage_named', { 0: name })}
+                    onClick={() => open({ kind: 'app', id: app.applicationId }, id)}
+                  >
+                    {localize('com_ui_manage')}
+                  </Button>
+                </li>
+              );
+            })}
+          </ul>
         )}
         {guilds.isError && (
           <ErrorCard
@@ -485,85 +510,7 @@ function Management({
             action={{ label: localize('com_ui_retry'), onClick: () => void guilds.refetch() }}
           />
         )}
-        {applications.length > 0 && (
-          <ul className="flex flex-col gap-7">
-            {applications.map((app) => {
-              const own = servers.filter((guild) => guild.applicationId === app.applicationId);
-              const invalid = app.healthStatus === 'token_invalid';
-              /** During setup the checklist connects the first registered app; any other one keeps its own action. */
-              const connectable =
-                enabled &&
-                !invalid &&
-                (!setup || (registered.includes(app) && app !== registered[0]));
-              const name = app.name || app.applicationId;
-              const [line, tone] = status(app);
-              return (
-                <li aria-label={name} key={app.applicationId} className="flex flex-col gap-3">
-                  <div className="flex items-start gap-3">
-                    <Icon name={name} src={appImage(app)} />
-                    <div className="min-w-0 flex-1">
-                      <h3 className="text-text-primary text-sm font-semibold [overflow-wrap:anywhere]">
-                        {name}
-                      </h3>
-                      {app.name && <AppId id={app.applicationId} />}
-                      <Status tone={tone}>{line}</Status>
-                    </div>
-                    {enabled && (
-                      <Button
-                        id={'discord-manage-' + app.applicationId}
-                        className="shrink-0"
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        aria-label={localize('com_ui_discord_manage_named', { 0: name })}
-                        onClick={() =>
-                          open(
-                            { kind: 'app', id: app.applicationId },
-                            'discord-manage-' + app.applicationId,
-                          )
-                        }
-                      >
-                        {localize('com_ui_manage')}
-                      </Button>
-                    )}
-                  </div>
-                  {invalid && !enabled && (
-                    <Alert variant="error">
-                      {localize('com_ui_discord_token_invalid_disabled')}
-                    </Alert>
-                  )}
-                  {(own.length > 0 || connectable) && (
-                    // Servers belong to their app, so they sit one step in from its name.
-                    <div className="flex flex-col gap-2.5 ps-4">
-                      {own.length > 0 && (
-                        <h4 className={labelVariants({ variant: 'section' })}>
-                          {localize('com_ui_discord_servers_heading')}
-                        </h4>
-                      )}
-                      <ul
-                        aria-label={localize('com_ui_discord_servers_of', { 0: name })}
-                        className="flex flex-col gap-2.5 empty:hidden"
-                      >
-                        {own.map((guild) => (
-                          <Server
-                            key={guild.installationId}
-                            guild={guild}
-                            enabled={enabled}
-                            disabled={registering}
-                            onManage={() => manageServer(guild)}
-                          />
-                        ))}
-                      </ul>
-                      {connectable && (
-                        <Install applicationId={app.applicationId} disabled={registering} quiet />
-                      )}
-                    </div>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        )}
+        {/* Servers left by a removed app have no bot view, so they stay here to be disconnected. */}
         {orphans.length > 0 && (
           <section aria-labelledby="discord-guilds-heading" className="flex flex-col gap-3">
             <h3 id="discord-guilds-heading" className={labelVariants({ variant: 'section' })}>
@@ -576,7 +523,7 @@ function Management({
                   guild={guild}
                   enabled={enabled}
                   disabled={registering}
-                  onManage={() => manageServer(guild)}
+                  onDisconnect={() => removeServer(guild)}
                 />
               ))}
             </ul>
@@ -595,24 +542,6 @@ function Management({
             }}
           >
             {localize('com_ui_load_more')}
-          </Button>
-        )}
-        {enabled && !setup && steps.server && (
-          <p className="text-text-secondary text-xs text-pretty">
-            {localize('com_ui_discord_next_channels')}
-          </p>
-        )}
-        {enabled && steps.app && (
-          <Button
-            id="discord-add-app"
-            type="button"
-            variant="inline-link"
-            className="self-start"
-            disabled={registering}
-            onClick={() => open({ kind: 'form', app: 'new' }, 'discord-add-app')}
-          >
-            <Plus className="size-4" aria-hidden="true" />
-            {localize('com_ui_discord_add_another')}
           </Button>
         )}
       </div>
@@ -637,29 +566,29 @@ function Management({
       >
         {localize('com_ui_manage')}
       </Button>
-      <OGDialog open={phase === 'open'} onOpenChange={close} triggerRef={manage}>
+      <OGDialog
+        open={phase === 'open'}
+        // Each view's X steps back to the view that opened it, as Escape does; only the main view closes.
+        onOpenChange={(next) => {
+          if (!next && sub && query.isSuccess) {
+            if (!busy) back();
+            return;
+          }
+          close(next);
+        }}
+        triggerRef={manage}
+      >
         <OGDialogTemplate
           ref={dialog}
           className="max-w-xl"
           title={title}
-          // Forms and the confirmation offer Cancel, so they leave out the close button.
-          showCloseButton={!busy && (!sub || appView)}
+          // The confirmation answers with Cancel or Confirm only.
+          showCloseButton={!busy && !removing}
           showCancelButton={false}
           headerClassName="text-start [overflow-wrap:anywhere]"
           mainClassName="max-h-[65dvh] overflow-y-auto"
-          footerClassName={actions || appView ? undefined : 'hidden'}
-          // Back joins the right-aligned footer actions, as in the other views' Cancel.
-          buttons={
-            appView ? (
-              <div className="flex flex-wrap items-center justify-end gap-2">
-                <Button type="button" variant="outline" onClick={back}>
-                  {localize('com_ui_back')}
-                </Button>
-              </div>
-            ) : (
-              actions
-            )
-          }
+          footerClassName={actions ? undefined : 'hidden'}
+          buttons={actions}
           onOpenAutoFocus={(event) => {
             if (focusTitle(dialog.current)) event.preventDefault();
           }}
@@ -675,6 +604,10 @@ function Management({
               back();
             }
           }}
+          onInteractOutside={(event) => {
+            // A stray click must not drop a typed token or a pending confirmation.
+            if (sub || busy) event.preventDefault();
+          }}
           main={
             <>
               {phase !== 'closed' && query.isError && (
@@ -688,10 +621,7 @@ function Management({
                   this wrapper's padding, pulled into the main's own padding by the negative margins.
                   Without a footer, only the ring room stays below the list, so the bottom matches the top. */}
               <div
-                className={cn(
-                  '-mt-1 flow-root overflow-x-clip py-1',
-                  actions || appView ? '-mb-1' : '-mb-2',
-                )}
+                className={cn('-mt-1 flow-root overflow-x-clip py-1', actions ? '-mb-1' : '-mb-2')}
               >
                 <AutoHeight>
                   <PanelTransition
@@ -711,139 +641,30 @@ function Management({
   );
 }
 
-type Step = 'app' | 'commands' | 'server';
-type Tone = 'success' | 'warning' | 'neutral';
-
-const STEPS: ReadonlyArray<[Step, TranslationKeys, TranslationKeys, TranslationKeys]> = [
-  [
-    'app',
-    'com_ui_discord_step_app',
-    'com_ui_discord_step_app_done',
-    'com_ui_discord_step_app_help',
-  ],
-  [
-    'commands',
-    'com_ui_discord_step_commands',
-    'com_ui_discord_step_commands_done',
-    'com_ui_discord_step_commands_help',
-  ],
-  [
-    'server',
-    'com_ui_discord_step_server',
-    'com_ui_discord_step_server_done',
-    'com_ui_discord_step_server_help',
-  ],
-];
-
-const DOT: Record<Tone, string> = {
-  success: 'bg-status-success',
-  warning: 'bg-status-warning',
-  neutral: 'bg-status-neutral',
-};
-
-/** A row's status line: the dot carries the state, the words stay calm. */
-function Status({ tone, children }: { tone: Tone; children: ReactNode }) {
-  return (
-    <p className="text-text-secondary mt-0.5 flex items-center gap-1.5 text-xs">
-      <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', DOT[tone])} />
-      <span className="[overflow-wrap:anywhere]">{children}</span>
-    </p>
-  );
-}
-
-/** The three steps this dialog owns, shown only until a server is connected. */
-function Checklist({
-  steps,
-  app,
-  action,
-}: {
-  steps: Record<Step, boolean>;
-  app?: string;
-  action: ReactNode;
-}) {
-  const localize = useLocalize();
-  const next = STEPS.findIndex(([key]) => !steps[key]);
-  return (
-    <section aria-labelledby="discord-setup-heading" className="flex flex-col gap-4">
-      <h3 id="discord-setup-heading" className={labelVariants({ variant: 'section' })}>
-        {localize('com_ui_discord_setup_heading')}
-      </h3>
-      <ol className="flex flex-col gap-4">
-        {STEPS.map(([key, todo, finished, help], index) => {
-          const done = steps[key];
-          const current = index === next;
-          let detail: string | undefined = localize(help);
-          if (done) detail = key === 'app' ? app : undefined;
-          return (
-            <li
-              key={key}
-              aria-current={current ? 'step' : undefined}
-              className="flex items-start gap-3"
-            >
-              <span
-                aria-hidden="true"
-                className={cn(
-                  'flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-medium',
-                  done && 'bg-status-success-subtle text-status-success',
-                  !done && current && 'bg-button-primary text-text-inverted',
-                  !done && !current && 'bg-surface-tertiary text-text-secondary',
-                )}
-              >
-                {done ? <Check className="size-3.5" /> : index + 1}
-              </span>
-              <div className="flex min-h-6 min-w-0 flex-1 flex-col justify-center gap-2">
-                <div className="min-w-0">
-                  <p
-                    className={cn(
-                      'text-sm font-medium',
-                      done || current ? 'text-text-primary' : 'text-text-secondary',
-                    )}
-                  >
-                    {localize(done ? finished : todo)}
-                    {!done && (
-                      <span className="sr-only"> {localize('com_ui_discord_step_todo')}</span>
-                    )}
-                  </p>
-                  {detail && (
-                    <p className="text-text-secondary mt-0.5 text-xs text-pretty [overflow-wrap:anywhere]">
-                      {detail}
-                    </p>
-                  )}
-                </div>
-                {current && action && <div className="flex">{action}</div>}
-              </div>
-            </li>
-          );
-        })}
-      </ol>
-      <p className="text-text-secondary text-xs text-pretty">
-        {localize('com_ui_discord_next_channels')}
-      </p>
-    </section>
-  );
-}
-
+/** A connected server, or one to reconnect. Disconnect only opens its confirmation. */
 function Server({
   guild,
   enabled,
   disabled,
-  onManage,
+  onDisconnect,
 }: {
   guild: DiscordGuildSummary;
   enabled: boolean;
   disabled: boolean;
-  onManage: () => void;
+  onDisconnect: () => void;
 }) {
   const localize = useLocalize();
   const active = guild.state === 'active';
   return (
-    <li aria-label={guild.name} className="flex items-start gap-3">
-      <Icon name={guild.name} src={serverImage(guild)} />
+    <li aria-label={guild.name} className="flex items-center gap-3">
+      <Icon name={guild.name} src={serverImage(guild)} status={active ? 'success' : 'neutral'} />
       <div className="min-w-0 flex-1">
-        <p className="text-text-primary text-sm [overflow-wrap:anywhere]">{guild.name}</p>
-        <Status tone={active ? 'success' : 'neutral'}>
+        <p className="text-text-primary text-sm font-medium [overflow-wrap:anywhere]">
+          {guild.name}
+        </p>
+        <p className={cn('text-text-secondary text-xs', active && 'sr-only')}>
           {localize(active ? 'com_ui_discord_server_connected' : 'com_ui_discord_server_off')}
-        </Status>
+        </p>
       </div>
       {active ? (
         <Button
@@ -852,11 +673,11 @@ function Server({
           disabled={disabled}
           type="button"
           size="sm"
-          variant="outline"
-          aria-label={localize('com_ui_discord_manage_named', { 0: guild.name })}
-          onClick={onManage}
+          variant="destructive"
+          aria-label={localize('com_ui_discord_disconnect_named', { 0: guild.name })}
+          onClick={onDisconnect}
         >
-          {localize('com_ui_manage')}
+          {localize('com_ui_discord_disconnect')}
         </Button>
       ) : (
         enabled && <Install applicationId={guild.applicationId} guild={guild} disabled={disabled} />
@@ -865,32 +686,26 @@ function Server({
   );
 }
 
+/** Reconnect on a disconnected server, else the calm "Connect a server" under a bot's servers. */
 function Install({
   applicationId,
   guild,
   disabled,
-  primary = false,
-  quiet = false,
 }: {
   applicationId: string;
   guild?: DiscordGuildSummary;
   disabled: boolean;
-  /** The checklist's next step. */
-  primary?: boolean;
-  /** The calm text action that ends an app's servers. */
-  quiet?: boolean;
 }) {
   const localize = useLocalize();
-  let label = localize(guild ? 'com_ui_slack_workspaces_reconnect' : 'com_ui_discord_install');
-  if (quiet) label = localize('com_ui_discord_connect_server');
+  const label = localize(
+    guild ? 'com_ui_slack_workspaces_reconnect' : 'com_ui_discord_connect_server',
+  );
   const name = guild ? localize('com_ui_slack_reconnect_named', { 0: guild.name }) : undefined;
-  let variant: 'default' | 'inline-link' | 'outline' = 'outline';
-  if (primary) variant = 'default';
-  else if (quiet) variant = 'inline-link';
-  const size = quiet ? undefined : 'sm';
+  const variant = guild ? 'outline' : 'inline-link';
+  const size = guild ? 'sm' : undefined;
   const body = (
     <>
-      {quiet && <Plus className="size-4" aria-hidden="true" />}
+      {!guild && <Plus className="size-4" aria-hidden="true" />}
       {label}
     </>
   );
@@ -910,16 +725,16 @@ function Install({
   }
   const params = new URLSearchParams({ applicationId });
   if (guild) params.set('installationId', guild.installationId);
-  // The prose rule `.dark li a` would otherwise paint these as inline links.
-  let ink = 'text-text-primary!';
-  if (primary) ink = 'text-text-inverted!';
-  else if (quiet) ink = 'text-text-secondary! hover:text-text-primary!';
   return (
     <Button asChild size={size} variant={variant} className="shrink-0 self-start">
       <Link
         to={'/channels/discord/install?' + params}
         aria-label={name}
-        className={cn('no-underline', ink)}
+        // The prose rule `.dark li a` would otherwise paint these as inline links.
+        className={cn(
+          'no-underline',
+          guild ? 'text-text-primary!' : 'text-text-secondary! hover:text-text-primary!',
+        )}
       >
         {body}
       </Link>
@@ -927,35 +742,13 @@ function Install({
   );
 }
 
-/** The app's ID beside its name, so an admin can match it to the Discord Developer Portal. */
-function AppId({ id }: { id: string }) {
-  const localize = useLocalize();
-  const [copied, setCopied] = useState(false);
-  const copy = useCopyToClipboard({ text: id });
-  return (
-    <div className="flex items-center gap-1">
-      <p className="text-text-secondary font-mono text-xs [overflow-wrap:anywhere] tabular-nums">
-        <span className="sr-only">{localize('com_ui_discord_app_id')} </span>
-        {id}
-      </p>
-      <IconButton
-        size="xs"
-        label={localize(copied ? 'com_ui_copied' : 'com_ui_discord_copy_app_id')}
-        onClick={() => copy(setCopied)}
-      >
-        <MorphIcon icon={copied ? Copied : Copy} className="size-3.5" />
-      </IconButton>
-    </div>
-  );
-}
-
-function Callback({ url, section = false }: { url: string; section?: boolean }) {
+function Callback({ url }: { url: string }) {
   const localize = useLocalize();
   const id = useId();
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex flex-col gap-1.5">
       <div className="flex items-center gap-1.5">
-        <Label htmlFor={id} variant={section ? 'section' : undefined} className="w-fit">
+        <Label htmlFor={id} className="w-fit">
           {localize('com_ui_discord_oauth_callback')}
         </Label>
         <InfoHoverCard icon="info" text={localize('com_ui_discord_oauth_callback_help')} />

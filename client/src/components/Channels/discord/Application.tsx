@@ -3,11 +3,13 @@ import axios from 'axios';
 import { useForm } from 'react-hook-form';
 import { useMutation } from '@tanstack/react-query';
 import { dataService, MutationKeys } from 'librechat-data-provider';
-import { Alert, Input, Label, SecretInput } from '@librechat/client';
+import { Alert, Input, Label, InfoHoverCard, SecretInput, labelVariants } from '@librechat/client';
 import type {
   ConfigureDiscordApplication,
   DiscordApplicationSummary,
 } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
+import SharedLinkCopyButton from '~/components/Conversations/ConvoOptions/SharedLinkCopyButton';
 import { useLocalize } from '~/hooks';
 
 type Fields = { applicationId: string; name: string; botToken: string; clientSecret: string };
@@ -17,6 +19,7 @@ export default function Application({
   id: formId,
   app,
   verified,
+  callback,
   principal,
   onSaved,
   onConflict,
@@ -24,6 +27,8 @@ export default function Application({
   id: string;
   app?: DiscordApplicationSummary;
   verified: boolean;
+  /** The OAuth redirect URL field, which leads the Add form. */
+  callback?: ReactNode;
   principal: string;
   onSaved: () => Promise<void>;
   onConflict: () => Promise<void>;
@@ -78,18 +83,20 @@ export default function Application({
         await save.mutateAsync().catch(() => undefined);
       })}
     >
-      {app && (
-        <p className="text-text-secondary text-sm">{localize('com_ui_discord_rotate_help')}</p>
-      )}
+      {callback}
       {app ? (
-        // The ID names the app being updated, so it reads as fixed text, not a field.
+        // The ID names the app being updated, so it is a read-only value to copy, not a field.
         <div className="flex flex-col gap-1.5">
-          <p className="text-text-secondary text-sm font-medium">
+          <p id={id + '-app'} className={labelVariants({ variant: 'section' })}>
             {localize('com_ui_discord_app_id')}
           </p>
-          <p className="text-text-primary font-mono text-sm [overflow-wrap:anywhere]">
-            {app.applicationId}
-          </p>
+          <SharedLinkCopyButton
+            sharedLink={app.applicationId}
+            labelledBy={id + '-app'}
+            align="start"
+            copyLabel={localize('com_ui_discord_copy_app_id')}
+            copiedMessage={localize('com_ui_copied')}
+          />
         </div>
       ) : (
         <div className="flex flex-col gap-1.5">
@@ -111,7 +118,12 @@ export default function Application({
         <Input id={id + '-name'} {...register('name')} maxLength={100} />
       </div>
       <div className="flex flex-col gap-1.5">
-        <Label htmlFor={id + '-token'}>{localize('com_ui_discord_bot_token')}</Label>
+        <div className="flex items-center gap-1.5">
+          <Label htmlFor={id + '-token'} className="w-fit">
+            {localize('com_ui_discord_bot_token')}
+          </Label>
+          {app && <InfoHoverCard icon="info" text={localize('com_ui_discord_rotate_help')} />}
+        </div>
         <SecretInput
           id={id + '-token'}
           {...register('botToken')}
