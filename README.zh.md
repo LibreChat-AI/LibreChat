@@ -86,14 +86,14 @@
 
 - 🔦 **Agents 与工具集成**：  
   - **[LibreChat Agents](https://www.librechat.ai/docs/features/agents)**:
-    - 无代码自定义助手：构建专业的 AI 驱动助手
+    - 无代码 Agent 构建器：构建专业化的 AI 驱动助手
     - Agent 市场：发现并部署社区构建的 Agents
     - 协作共享：与特定用户和群组共享 Agents
-    - 灵活可扩展：支持使用 MCP 服务器、工具、文件搜索、代码执行等
-    - [Skills](https://www.librechat.ai/docs/features/skills)：创建可复用的 `SKILL.md` 指令包，用于手动、自动或始终启用的 Agent 工作流
+    - 灵活且可扩展：支持使用 MCP 服务器、工具、文件搜索、代码执行等
+    - [Skills](https://www.librechat.ai/docs/features/skills)：创建可复用的 `SKILL.md` 指令包，用于手动、自动或始终开启的 Agent 工作流
     - [Agent 插件](https://www.librechat.ai/docs/features/agent_plugins)：实验性地将部署级 Skills 和 MCP 服务器打包为启动时加载的软件包
-    - [Subagents](https://www.librechat.ai/docs/features/subagents)：将专注的任务委派给拥有各自独立上下文窗口的隔离子 Agent 运行
-    - Agent 管理 API：通过绑定部署的 OIDC 客户端自动化管理 Agent、文件和 Skill
+    - [Subagents](https://www.librechat.ai/docs/features/subagents)：将专项任务委派给拥有各自独立上下文窗口的隔离子 Agent 运行
+    - Agent 管理 API：通过绑定到部署的 OIDC 客户端，自动化管理 Agent、文件和 Skill
     - 附加代码工作区：让 Agents 在受管或个人工作区中检查、搜索、编辑并运行命令(高度实验性)
     - 兼容自定义端点、OpenAI、Azure、Anthropic、AWS Bedrock、Google、Vertex AI、Responses API 等
     - 工具支持 [Model Context Protocol (MCP)](https://modelcontextprotocol.io/clients#librechat)
