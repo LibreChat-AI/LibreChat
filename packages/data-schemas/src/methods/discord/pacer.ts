@@ -9,7 +9,14 @@ export interface DiscordPaceState {
   version: string;
   permit?: string;
   writer?: { permit: string; until: number };
-  readers?: { permit: string; until: number; bucket: string; route: string; hint?: string }[];
+  readers?: {
+    permit: string;
+    until: number;
+    bucket: string;
+    route: string;
+    hint?: string;
+    resource?: string;
+  }[];
   leasedUntil?: number;
   pausedUntil?: number;
   bucket?: string;

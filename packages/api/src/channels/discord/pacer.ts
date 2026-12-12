@@ -171,6 +171,7 @@ export function createDiscordPacer(deps: {
     init.signal?.throwIfAborted();
     const scope = route(url, init);
     const read = scope.bot && ['GET', 'HEAD'].includes(scope.method);
+    const resourceKey = read ? digest(scope.major) : undefined;
     const started = performance.now();
     const settingsTimeout = AbortSignal.timeout(policyTimeout);
     const settingsSignal = init.signal
@@ -266,6 +267,7 @@ export function createDiscordPacer(deps: {
           const bucketKey = bucket(alias);
           const suggested =
             common?.bucket && common.bucket !== alias ? bucket(common.bucket) : undefined;
+          const discovering = !known?.bucket && !common?.bucket;
           const parallel = read && !guard?.openings;
           const allowance = Math.min(
             pacer.readConcurrency ?? 3,
@@ -276,6 +278,9 @@ export function createDiscordPacer(deps: {
             readers.length >= allowance ||
             readers.some(
               (r) =>
+                // Until Discord identifies the bucket, only the major resource can separate routes safely.
+                ((!r.resource || r.resource === resourceKey) &&
+                  (discovering || (r.route === r.bucket && !r.hint))) ||
                 r.route === routeKey ||
                 r.bucket === bucketKey ||
                 r.hint === bucketKey ||
@@ -338,7 +343,14 @@ export function createDiscordPacer(deps: {
           const active = parallel
             ? [
                 ...readers,
-                { permit, until: untilLease, bucket: bucketKey, route: routeKey, hint: suggested },
+                {
+                  permit,
+                  until: untilLease,
+                  bucket: bucketKey,
+                  route: routeKey,
+                  hint: suggested,
+                  resource: resourceKey,
+                },
               ]
             : undefined;
           const next = {
