@@ -422,8 +422,11 @@ function Management({
   } else {
     const known = new Set(applications.map((app) => app.applicationId));
     const orphans = servers.filter((guild) => !known.has(guild.applicationId));
-    const manageServer = (guild: DiscordGuildSummary) =>
+    const manageServer = (guild: DiscordGuildSummary) => {
+      // A failure belongs to the server it happened on, not the next one opened.
+      disconnect.reset();
       open({ kind: 'server', guild }, 'discord-server-' + guild.installationId);
+    };
     const pending = applications.find((app) => registration(app)?.data?.state !== 'registered');
     let next: ReactNode = null;
     if (!steps.app) {
