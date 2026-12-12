@@ -22,6 +22,7 @@ const PERMISSION_ROUTE_TYPES: ReadonlySet<ResourceType> = new Set([
   ResourceType.CODE_ENVIRONMENT,
   ResourceType.EVENT_CONNECTION,
   ResourceType.SHARED_LINK,
+  ResourceType.CHAT_PROJECT,
 ]);
 
 /**

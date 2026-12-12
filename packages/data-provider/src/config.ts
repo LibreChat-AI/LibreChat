@@ -4382,13 +4382,17 @@ export const interfaceSchema = z
     /** Seeds the PROJECTS role permissions at startup. `false` (or `use: false`) turns Chat
      *  Projects off for the seeded roles: no project UI, `/api/projects` answers 403, and chats
      *  filed under a project run without its instructions and files. `create: false` keeps
-     *  existing projects usable but refuses new ones. */
+     *  existing projects usable but refuses new ones. `share` and `public` seed whether users
+     *  may share a project with other people or with everyone. Project limits live in the
+     *  top-level `projects` block. */
     projects: z
       .union([
         z.boolean(),
         z.object({
           use: z.boolean().optional(),
           create: z.boolean().optional(),
+          share: z.boolean().optional(),
+          public: z.boolean().optional(),
         }),
       ])
       .optional(),
@@ -4699,6 +4703,8 @@ export const interfaceSchema = z
     projects: {
       use: true,
       create: true,
+      share: false,
+      public: false,
     },
     agents: {
       use: true,

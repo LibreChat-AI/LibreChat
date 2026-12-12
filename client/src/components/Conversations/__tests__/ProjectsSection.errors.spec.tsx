@@ -25,6 +25,7 @@ jest.mock('~/hooks/Roles/useProjectsAccess', () => ({
 
 jest.mock('~/hooks', () => ({
   useProjectsAccess: () => ({ loaded: true, canUse: true, canCreate: true }),
+  useProjectPermissions: jest.requireActual('~/hooks/Projects/useProjectPermissions').default,
   useLocalize: () => (key: string) => key,
   useLocalStorage: () => [true, () => undefined],
   useNewConvo: () => ({ newConversation: () => undefined }),

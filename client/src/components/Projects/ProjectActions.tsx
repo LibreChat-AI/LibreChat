@@ -6,7 +6,7 @@ import type { TChatProject } from 'librechat-data-provider';
 import type { RefObject } from 'react';
 import type { MenuItemProps } from '~/common';
 import { cn, rowActionClasses } from '~/utils';
-import { useLocalize } from '~/hooks';
+import { useLocalize, useProjectPermissions } from '~/hooks';
 
 export type ProjectDialogOpener = (
   project: TChatProject,
@@ -30,6 +30,7 @@ export default function ProjectActions({
   onOpenChange?: (open: boolean) => void;
 }) {
   const localize = useLocalize();
+  const permissions = useProjectPermissions(project);
   const menuId = useId();
   const editRef = useRef<HTMLButtonElement>(null);
   const deleteRef = useRef<HTMLButtonElement>(null);
@@ -44,27 +45,48 @@ export default function ProjectActions({
   const closeMenu = useCallback(() => setOpen(false), [setOpen]);
   const items = useMemo<MenuItemProps[]>(
     () => [
-      {
-        id: `${menuId}-edit`,
-        label: localize('com_ui_edit_project'),
-        icon: <Pencil className="text-text-secondary size-4" aria-hidden="true" />,
-        onClick: () => onEdit(project, editRef, closeMenu),
-        hideOnClick: false,
-        ref: editRef,
-        render: (props) => <button {...props} />,
-      },
-      {
-        id: `${menuId}-delete`,
-        label: localize('com_ui_delete'),
-        icon: <Trash2 className="text-text-secondary size-4" aria-hidden="true" />,
-        onClick: () => onDelete(project, deleteRef, closeMenu),
-        hideOnClick: false,
-        ref: deleteRef,
-        render: (props) => <button {...props} />,
-      },
+      ...(permissions.canEdit
+        ? [
+            {
+              id: `${menuId}-edit`,
+              label: localize('com_ui_edit_project'),
+              icon: <Pencil className="text-text-secondary size-4" aria-hidden="true" />,
+              onClick: () => onEdit(project, editRef, closeMenu),
+              hideOnClick: false,
+              ref: editRef,
+              render: (props) => <button {...props} />,
+            },
+          ]
+        : []),
+      ...(permissions.canManage
+        ? [
+            {
+              id: `${menuId}-delete`,
+              label: localize('com_ui_delete'),
+              icon: <Trash2 className="text-text-secondary size-4" aria-hidden="true" />,
+              onClick: () => onDelete(project, deleteRef, closeMenu),
+              hideOnClick: false,
+              ref: deleteRef,
+              render: (props) => <button {...props} />,
+            },
+          ]
+        : []),
     ],
-    [closeMenu, localize, menuId, onDelete, onEdit, project],
+    [
+      closeMenu,
+      localize,
+      menuId,
+      onDelete,
+      onEdit,
+      permissions.canEdit,
+      permissions.canManage,
+      project,
+    ],
   );
+  /** A viewer of a shared project can open it but neither edit nor delete it. */
+  if (items.length === 0) {
+    return null;
+  }
   return (
     <DropdownPopup
       portal={true}

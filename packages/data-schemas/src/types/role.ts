@@ -112,6 +112,8 @@ export interface IRole extends Document {
     [PermissionTypes.PROJECTS]?: {
       [Permissions.USE]?: boolean;
       [Permissions.CREATE]?: boolean;
+      [Permissions.SHARE]?: boolean;
+      [Permissions.SHARE_PUBLIC]?: boolean;
     };
     [PermissionTypes.AGENT_EVENTS]?: {
       [Permissions.USE]?: boolean;

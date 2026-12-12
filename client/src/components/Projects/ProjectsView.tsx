@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { Plus } from 'lucide-react';
+import { Plus, Users } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { Button, Skeleton, EmptyState, FilterInput, TooltipAnchor } from '@librechat/client';
@@ -22,7 +22,7 @@ import { useGetStartupConfig, useProjectsInfiniteQuery } from '~/data-provider';
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { TileGrid, Tile } from '~/components/Workspace/Tile';
-import { useLocalize, useProjectsAccess } from '~/hooks';
+import { useLocalize, useProjectPermissions, useProjectsAccess } from '~/hooks';
 import { projectIdFromPath, projectPath } from './links';
 import ProjectCreateDialog from './ProjectCreateDialog';
 import ProjectDeleteDialog from './ProjectDeleteDialog';
@@ -62,6 +62,7 @@ const ProjectItem = memo(function ProjectItem({
 }: ProjectItemProps) {
   const localize = useLocalize();
   const workspace = useWorkspace();
+  const permissions = useProjectPermissions(project);
   const count =
     project.conversationCount === 1
       ? localize('com_ui_project_chat_count_single')
@@ -88,6 +89,15 @@ const ProjectItem = memo(function ProjectItem({
       to={projectPath(project._id)}
       meta={
         <span className="flex min-w-0 flex-wrap items-center gap-x-2 tabular-nums">
+          {permissions.isShared ? (
+            <span className="inline-flex items-center gap-2">
+              <span className="inline-flex items-center gap-1">
+                <Users className="size-3.5" aria-hidden="true" />
+                {localize('com_ui_project_shared')}
+              </span>
+              <span aria-hidden="true">·</span>
+            </span>
+          ) : null}
           <span>{count}</span>
           {activity ? (
             <span className="inline-flex items-center gap-2">
@@ -97,8 +107,12 @@ const ProjectItem = memo(function ProjectItem({
           ) : null}
         </span>
       }
-      actionsGutter="pe-10"
-      actions={<ProjectActions project={project} onEdit={onEdit} onDelete={onDelete} />}
+      actionsGutter={permissions.canEdit || permissions.canManage ? 'pe-10' : undefined}
+      actions={
+        permissions.canEdit || permissions.canManage ? (
+          <ProjectActions project={project} onEdit={onEdit} onDelete={onDelete} />
+        ) : undefined
+      }
     />
   );
 });

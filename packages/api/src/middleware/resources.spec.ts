@@ -31,6 +31,7 @@ describe('createResourcePermissionAccess', () => {
     ResourceType.CODE_ENVIRONMENT,
     ResourceType.EVENT_CONNECTION,
     ResourceType.SHARED_LINK,
+    ResourceType.CHAT_PROJECT,
   ])('checks %s by the id the route names it by', (resourceType) => {
     const next: NextFunction = jest.fn();
     const req = request(resourceType);

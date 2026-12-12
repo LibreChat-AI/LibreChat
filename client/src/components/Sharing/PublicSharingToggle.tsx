@@ -30,6 +30,7 @@ const accessDescriptions: Partial<
     | 'com_ui_mcp_server'
     | 'com_ui_skill'
     | 'com_ui_shared_link'
+    | 'com_ui_project'
     | 'com_ui_events_connection_resource'
   >
 > = {
@@ -39,6 +40,7 @@ const accessDescriptions: Partial<
   [ResourceType.REMOTE_AGENT]: 'com_ui_agent',
   [ResourceType.SKILL]: 'com_ui_skill',
   [ResourceType.SHARED_LINK]: 'com_ui_shared_link',
+  [ResourceType.CHAT_PROJECT]: 'com_ui_project',
   [ResourceType.EVENT_CONNECTION]: 'com_ui_events_connection_resource',
 };
 
