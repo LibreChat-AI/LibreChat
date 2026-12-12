@@ -9,7 +9,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import yaml from 'js-yaml';
 import { expect, test } from '@playwright/test';
@@ -49,6 +49,22 @@ function scratch(source: string): Scratch {
 
 /** A stand-in `bun` that logs its arguments; `check --help` answers `helpStatus`. */
 function fakeBun(bin: string, log: string, helpStatus: number, checkStatus: number): void {
+  if (process.platform === 'win32') {
+    const helper = join(bin, 'fake-bun.cjs');
+    writeFileSync(
+      helper,
+      [
+        "const fs = require('node:fs');",
+        'const args = process.argv.slice(2);',
+        `fs.appendFileSync(${JSON.stringify(log)}, process.cwd() + ': ' + args.join(' ') + '\\n');`,
+        `if (args[1] === '--help') process.exit(${helpStatus});`,
+        `process.exit(${checkStatus});`,
+        '',
+      ].join('\n'),
+    );
+    writeFileSync(join(bin, 'bun.cmd'), `@echo off\r\n"${process.execPath}" "${helper}" %*\r\n`);
+    return;
+  }
   const path = join(bin, 'bun');
   writeFileSync(
     path,
@@ -63,12 +79,21 @@ function fakeBun(bin: string, log: string, helpStatus: number, checkStatus: numb
   chmodSync(path, 0o755);
 }
 
+/** Builds a minimal PATH containing only `bin`, node, and system utilities. */
+function controlledPath(bin: string): string {
+  if (process.platform === 'win32') {
+    const sysRoot = process.env.SYSTEMROOT ?? 'C:\\Windows';
+    return [bin, dirname(process.execPath), join(sysRoot, 'System32'), sysRoot].join(delimiter);
+  }
+  return [bin, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter);
+}
+
 /** Runs the script from the repository root with only `bin` and node on PATH. */
 function typecheck(bin: string, project: string) {
   const result = spawnSync(process.execPath, [SCRIPT, '-p', project], {
     cwd: repoRoot,
     encoding: 'utf8',
-    env: { ...process.env, PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin` },
+    env: { ...process.env, PATH: controlledPath(bin) },
   });
   return { status: result.status, output: `${result.stdout ?? ''}${result.stderr ?? ''}` };
 }
@@ -144,7 +169,8 @@ test.describe('the shared type checker', () => {
         spawnSync('npm', ['run', 'typecheck', '--silent'], {
           cwd: repoRoot,
           encoding: 'utf8',
-          env: { ...process.env, PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin` },
+          shell: process.platform === 'win32',
+          env: { ...process.env, PATH: controlledPath(bin) },
         });
       const passing = run();
       expect(passing.status, `${passing.stdout}${passing.stderr}`).toBe(0);
@@ -155,7 +181,7 @@ test.describe('the shared type checker', () => {
       ].filter((path) => existsSync(join(repoRoot, path, 'tsconfig.json')));
       const checked = logged(log)
         .trim()
-        .split('\n')
+        .split(/\r?\n/)
         .filter((line) => line.includes(': check') && !line.includes('--help'));
       expect(checked.sort()).toEqual(
         [

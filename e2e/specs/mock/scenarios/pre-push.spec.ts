@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { expect, test } from '@playwright/test';
 import { inOneProject, repoRoot, run } from './lint.helpers';
@@ -92,11 +92,23 @@ test.describe('the pre-push gate', () => {
       const bin = join(dir, 'bin');
       const log = join(dir, 'bun.log');
       mkdirSync(bin);
-      writeFileSync(
-        join(bin, 'bun'),
-        ['#!/bin/sh', `printf '%s\\n' "$*" >> '${log}'`, 'exit 0', ''].join('\n'),
-      );
-      chmodSync(join(bin, 'bun'), 0o755);
+      if (process.platform === 'win32') {
+        const helper = join(bin, 'fake-bun.cjs');
+        writeFileSync(
+          helper,
+          `const fs = require('node:fs');\nfs.appendFileSync(${JSON.stringify(log)}, process.argv.slice(2).join(' ') + '\\n');\n`,
+        );
+        writeFileSync(
+          join(bin, 'bun.cmd'),
+          `@echo off\r\n"${process.execPath}" "${helper}" %*\r\nexit /b 0\r\n`,
+        );
+      } else {
+        writeFileSync(
+          join(bin, 'bun'),
+          ['#!/bin/sh', `printf '%s\\n' "$*" >> '${log}'`, 'exit 0', ''].join('\n'),
+        );
+        chmodSync(join(bin, 'bun'), 0o755);
+      }
       writeFileSync(log, '');
 
       // A stand-in `bun` first on PATH: the planner's choice of projects is
@@ -107,13 +119,13 @@ test.describe('the pre-push gate', () => {
         {
           cwd: repoRoot,
           encoding: 'utf8',
-          env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}` },
+          env: { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH ?? ''}` },
         },
       );
       const output = `${result.stdout ?? ''}${result.stderr ?? ''}`;
       expect(result.status, output).toBe(0);
       const checked = readFileSync(log, 'utf8')
-        .split('\n')
+        .split(/\r?\n/)
         .filter((line) => line.startsWith('check -p'));
       expect(checked).toEqual([
         'check -p packages/chat/tsconfig.json',
