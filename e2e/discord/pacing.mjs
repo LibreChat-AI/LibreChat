@@ -201,6 +201,7 @@ export async function pacing(uri, socket) {
         fetch: async () => {
           upstream++;
           if (status === 0) throw new Error('test network interruption');
+          if (status === 403) return Response.json({ code: 50013 }, { status });
           return new Response(null, { status });
         },
       });

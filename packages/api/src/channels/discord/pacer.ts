@@ -280,7 +280,12 @@ export function createDiscordPacer(deps: {
           timeout.removeEventListener('abort', expire);
         }
         // Reserve the bounded accounting read before cancellation can expose the original body.
-        const rateBody = response.status === 429 ? discordRateBody(response.clone()) : undefined;
+        const readDetails =
+          response.status === 429 ||
+          (scope.bot &&
+            response.status === 403 &&
+            response.headers.get('content-type')?.toLowerCase().startsWith('application/json'));
+        const body = readDetails ? discordRateBody(response.clone(), signal) : undefined;
         // A provider can consume a successful mutation before its caller's deadline.
         // Return its headers while the credential lease still protects the accounting work.
         if (
@@ -292,10 +297,13 @@ export function createDiscordPacer(deps: {
         }
         const now = await deps.mongo.now();
         const status = response.status;
+        const details = (await body) ?? {};
         let health: { token: string; invalid: boolean } | undefined;
         if (scope.bot) {
           const failures = status === 401 ? (before?.failures ?? 0) + 1 : 0;
-          const authenticated = response.ok || status === 403;
+          // Only Discord's missing-access and missing-permissions codes establish authenticated access.
+          const authenticated =
+            response.ok || (status === 403 && (details.code === 50001 || details.code === 50013));
           const opens =
             failures >= pacer.invalidThreshold || (!!before?.openings && !authenticated);
           const openings = opens ? (before?.openings ?? 0) + 1 : 0;
@@ -337,7 +345,6 @@ export function createDiscordPacer(deps: {
         const learned = headers.get('x-ratelimit-bucket');
         if (learned) alias = learned;
         const limited = response.status === 429;
-        const details = (await rateBody) ?? {};
         const raw = headers.get('x-ratelimit-scope');
         const whole =
           limited &&

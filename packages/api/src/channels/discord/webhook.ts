@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { channelSnowflakeSchema } from 'librechat-data-provider';
 import type { createDiscordWebhookPause } from '@librechat/data-schemas';
 import type { DiscordDeliveryCall, DiscordDeliveryReason } from './telemetry';
+import { detachOnAbort } from '~/utils/promises';
 import copy from './locales/en.json';
 
 type Outcome = { state: 'ok' | 'discard' } | { state: 'retry'; at: Date; consumedAckRetry?: true };
@@ -60,6 +61,7 @@ function responseBody({
 const original = '/messages/@original';
 const maxLifetime = 15 * 60_000;
 const details = z.object({
+  code: z.number().int().optional(),
   retry_after: z.number().finite().nonnegative().optional(),
   global: z.boolean().optional(),
 });
@@ -70,14 +72,15 @@ export function suppressDiscordRequest(response: Response): Response {
 }
 export async function discordRateBody(
   response: Response,
-): Promise<{ retry_after?: number; global?: boolean }> {
+  signal?: AbortSignal,
+): Promise<z.infer<typeof details>> {
   const reader = response.body?.getReader();
   if (!reader) return {};
   const bytes: Uint8Array[] = [];
   let length = 0;
   try {
     for (;;) {
-      const item = await reader.read();
+      const item = await detachOnAbort(reader.read(), signal);
       if (item.done) break;
       length += item.value.byteLength;
       if (length > 4096) return {};

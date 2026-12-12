@@ -143,6 +143,16 @@ describe.each(['standalone', 'replica set'])('Discord private webhook limits on 
     expect((await check()).status).toBe(408);
     expect((await check()).status).toBe(401);
     expect(request).toHaveBeenCalledTimes(policy.invalidThreshold + 1);
+    now += 2 * policy.probeDelayMs + 1;
+    request.mockResolvedValueOnce(
+      new Response('<html>Blocked</html>', {
+        status: 403,
+        headers: { 'Content-Type': 'text/html' },
+      }),
+    );
+    expect((await check()).status).toBe(403);
+    expect((await check()).status).toBe(401);
+    expect(request).toHaveBeenCalledTimes(policy.invalidThreshold + 2);
     expect(health.mock.calls).not.toContainEqual(expect.arrayContaining([false]));
   });
 
