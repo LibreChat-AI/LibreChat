@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { channelSnowflakeSchema } from 'librechat-data-provider';
+import { channelSnowflakeSchema, discordIconHashSchema } from 'librechat-data-provider';
 import type { GuildRecord } from '~/models/discord/guild';
 import { createApplicationModel } from '~/models/discord/application';
 import { createDiscordApplicationStorage } from './application';
@@ -19,15 +19,13 @@ interface Installation {
   claimTtlMs: number;
 }
 
-const discordIconHash = z.string().regex(/^(a_)?[a-f0-9]{32}$/);
-
 const installation: z.ZodType<Installation> = z
   .object({
     applicationId: channelSnowflakeSchema,
     applicationRevision: z.uuid(),
     guildId: channelSnowflakeSchema,
     name: z.string().trim().min(1).max(256),
-    icon: discordIconHash.optional(),
+    icon: discordIconHashSchema.optional(),
     actorId: z.string().min(1),
     operationId: z.uuid(),
     expectedRevision: z.uuid().optional(),
@@ -285,7 +283,7 @@ export function createDiscordGuildStorage(db: typeof import('mongoose')) {
     /** Stores a read made under the claim at `at`; a newer install or claim wins. */
     async storeIcon(installationId: string, at: Date, icon?: string): Promise<boolean> {
       z.uuid().parse(installationId);
-      if (icon !== undefined) discordIconHash.parse(icon);
+      if (icon !== undefined) discordIconHashSchema.parse(icon);
       const result = await guilds.updateOne(
         { tenantId: tenant() ?? null, _id: installationId, state: 'active', iconCheckedAt: at },
         icon ? { $set: { icon } } : { $unset: { icon: '' } },

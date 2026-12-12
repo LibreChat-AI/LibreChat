@@ -19,7 +19,6 @@ import {
   InfoHoverCard,
   OGDialog,
   OGDialogTemplate,
-  Input,
   Label,
   labelVariants,
 } from '@librechat/client';
@@ -30,14 +29,15 @@ import type {
 } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { TranslationKeys } from '~/hooks';
+import SharedLinkCopyButton from '~/components/Conversations/ConvoOptions/SharedLinkCopyButton';
 import { useCopyToClipboard, useGetAgentsConfig, useLocalize } from '~/hooks';
 import PanelTransition from '~/components/ui/PanelTransition';
+import Icon, { appImage, serverImage } from './Icon';
 import AutoHeight from '~/components/ui/AutoHeight';
 import { useDiscordApplications } from './queries';
 import ErrorCard from '~/components/ui/ErrorCard';
 import ProviderIcon from '../links/ProviderIcon';
 import Application from './Application';
-import ServerIcon from './ServerIcon';
 import Commands from './Commands';
 import Loading from '../Loading';
 import { cn } from '~/utils';
@@ -333,9 +333,12 @@ function Management({
           <h3 id="discord-app-id-heading" className={labelVariants({ variant: 'section' })}>
             {localize('com_ui_discord_app_id')}
           </h3>
-          <p className="text-text-primary font-mono text-sm [overflow-wrap:anywhere]">
-            {managed.applicationId}
-          </p>
+          <SharedLinkCopyButton
+            sharedLink={managed.applicationId}
+            labelledBy="discord-app-id-heading"
+            copyLabel={localize('com_ui_discord_copy_app_id')}
+            copiedMessage={localize('com_ui_copied')}
+          />
         </section>
         {callback && <Callback url={callback} section />}
         {!invalid && (
@@ -496,6 +499,7 @@ function Management({
               return (
                 <li aria-label={name} key={app.applicationId} className="flex flex-col gap-3">
                   <div className="flex items-start gap-3">
+                    <Icon name={name} src={appImage(app)} />
                     <div className="min-w-0 flex-1">
                       <h3 className="text-text-primary text-sm font-semibold [overflow-wrap:anywhere]">
                         {name}
@@ -829,7 +833,7 @@ function Server({
   const active = guild.state === 'active';
   return (
     <li aria-label={guild.name} className="flex items-start gap-3">
-      <ServerIcon guildId={guild.guildId} name={guild.name} icon={guild.icon} />
+      <Icon name={guild.name} src={serverImage(guild)} />
       <div className="min-w-0 flex-1">
         <p className="text-text-primary text-sm [overflow-wrap:anywhere]">{guild.name}</p>
         <Status tone={active ? 'success' : 'neutral'}>
@@ -943,8 +947,6 @@ function AppId({ id }: { id: string }) {
 function Callback({ url, section = false }: { url: string; section?: boolean }) {
   const localize = useLocalize();
   const id = useId();
-  const [copied, setCopied] = useState(false);
-  const copy = useCopyToClipboard({ text: url });
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-center gap-1.5">
@@ -956,22 +958,12 @@ function Callback({ url, section = false }: { url: string; section?: boolean }) 
       <p id={`${id}-help`} className="sr-only">
         {localize('com_ui_discord_oauth_callback_help')}
       </p>
-      <div className="flex items-center gap-2">
-        <Input
-          id={id}
-          readOnly
-          value={url}
-          aria-describedby={`${id}-help`}
-          onFocus={(event) => event.target.select()}
-        />
-        <IconButton
-          size="sm"
-          label={localize(copied ? 'com_ui_copied' : 'com_ui_discord_copy_callback')}
-          onClick={() => copy(setCopied)}
-        >
-          <MorphIcon icon={copied ? Copied : Copy} className="size-4" />
-        </IconButton>
-      </div>
+      <SharedLinkCopyButton
+        sharedLink={url}
+        id={id}
+        describedBy={`${id}-help`}
+        copyLabel={localize('com_ui_discord_copy_callback')}
+      />
     </div>
   );
 }

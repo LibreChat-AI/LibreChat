@@ -1,4 +1,5 @@
-import { channelSnowflakeSchema } from 'librechat-data-provider';
+import { z } from 'zod';
+import { channelSnowflakeSchema, discordIconHashSchema } from 'librechat-data-provider';
 import type { DiscordRegistration, DiscordCommandName } from 'librechat-data-provider';
 import type { ApplicationRecord } from '~/models/discord/application';
 import type { DiscordApplicationAuthority } from './admission';
@@ -423,6 +424,65 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
         ok: false,
         code: (await active(db, actorId, tenantId)) ? 'claim_expired' : 'owner_unavailable',
       };
+    },
+    /** Published applications among `applicationIds` whose images were not read since `before`. */
+    async staleIcons(applicationIds: string[], before: Date): Promise<string[]> {
+      const ids = z.array(channelSnowflakeSchema).max(100).parse(applicationIds);
+      if (ids.length === 0) return [];
+      const rows = await applications
+        .find({
+          tenantId: tenant() ?? null,
+          _id: { $in: ids },
+          pendingUntil: { $exists: false },
+          healthStatus: { $exists: false },
+          $or: [{ iconCheckedAt: { $exists: false } }, { iconCheckedAt: { $lt: before } }],
+        })
+        .select('_id')
+        .read('primary')
+        .lean();
+      return rows.map((row) => row._id);
+    },
+    /** Claims one image read per window; the claim stands even when the read fails. */
+    async claimIcon(applicationId: string, before: Date, at: Date): Promise<boolean> {
+      channelSnowflakeSchema.parse(applicationId);
+      const result = await applications.updateOne(
+        {
+          tenantId: tenant() ?? null,
+          _id: applicationId,
+          pendingUntil: { $exists: false },
+          $or: [{ iconCheckedAt: { $exists: false } }, { iconCheckedAt: { $lt: before } }],
+        },
+        { $set: { iconCheckedAt: at } },
+      );
+      return result.modifiedCount === 1;
+    },
+    /**
+     * Stores the images read at `at`. With `claimed`, only the read that holds the claim at `at`
+     * writes, so a later save or claim wins; without it the write is a fresh verified read.
+     */
+    async storeIcon(
+      applicationId: string,
+      at: Date,
+      images: { icon?: string; avatar?: string },
+      claimed = true,
+    ): Promise<boolean> {
+      channelSnowflakeSchema.parse(applicationId);
+      const icon = discordIconHashSchema.optional().parse(images.icon);
+      const avatar = discordIconHashSchema.optional().parse(images.avatar);
+      const unset = { ...(!icon && { icon: '' }), ...(!avatar && { avatar: '' }) };
+      const result = await applications.updateOne(
+        {
+          tenantId: tenant() ?? null,
+          _id: applicationId,
+          pendingUntil: { $exists: false },
+          ...(claimed && { iconCheckedAt: at }),
+        },
+        {
+          $set: { iconCheckedAt: at, ...(icon && { icon }), ...(avatar && { avatar }) },
+          ...(Object.keys(unset).length > 0 && { $unset: unset }),
+        },
+      );
+      return result.matchedCount === 1;
     },
   };
 }

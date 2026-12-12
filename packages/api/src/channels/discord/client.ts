@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
-import { channelSnowflakeSchema } from 'librechat-data-provider';
+import { channelSnowflakeSchema, discordIconHashSchema } from 'librechat-data-provider';
 import type { CommandName } from './manifest';
 import { desired, remoteCommands } from './manifest';
 
@@ -43,10 +43,8 @@ const channelSchema = z.object({
     .transform((value) => value ?? []),
 });
 const guildSchema = z.object({ id: channelSnowflakeSchema, name: z.string().min(1).max(256) });
-/** A malformed icon is dropped rather than failing the install it rides on. */
-const iconSchema = z
-  .string()
-  .regex(/^(a_)?[a-f0-9]{32}$/)
+/** A malformed image hash is dropped rather than failing the read it rides on. */
+const iconSchema = discordIconHashSchema
   .nullish()
   .catch(undefined)
   .transform((value) => value ?? undefined);
@@ -54,11 +52,18 @@ const guildIconSchema = guildSchema.extend({ icon: iconSchema });
 const applicationSchema = z.object({
   id: channelSnowflakeSchema,
   name: z.string().min(1).max(100),
-  bot: z.object({ id: channelSnowflakeSchema, bot: z.literal(true).optional() }).optional(),
+  icon: iconSchema,
+  bot: z
+    .object({ id: channelSnowflakeSchema, bot: z.literal(true).optional(), avatar: iconSchema })
+    .optional(),
   verify_key: z.string().regex(/^[a-f0-9]{64}$/i),
   bot_require_code_grant: z.boolean(),
 });
-const botSchema = z.object({ id: channelSnowflakeSchema, bot: z.literal(true) });
+const botSchema = z.object({
+  id: channelSnowflakeSchema,
+  bot: z.literal(true),
+  avatar: iconSchema,
+});
 const grantSchema = z.object({
   access_token: z.string().min(1).max(4096),
   token_type: z.literal('Bearer'),
@@ -128,6 +133,9 @@ export interface VerifiedDiscordApplication {
   botUserId: string;
   publicKey: string;
   name: string;
+  /** Public image hashes: the application's icon and its bot user's avatar. */
+  icon?: string;
+  avatar?: string;
 }
 
 export interface VerifiedDiscordGuildInstallation {
@@ -210,6 +218,11 @@ export interface DiscordProviderClient {
   exchangeGuild(
     input: ExchangeDiscordGuild,
   ): Promise<DiscordProviderResult<VerifiedDiscordGuildInstallation>>;
+  /** Reads the application's icon and its bot's avatar hashes with the bot token. */
+  applicationIcon(input: {
+    applicationId: string;
+    botToken: string;
+  }): Promise<DiscordProviderResult<{ icon?: string; avatar?: string }>>;
   /** Reads a server's public icon hash with the bot token; absent when the server has none. */
   guildIcon(input: {
     applicationId: string;
@@ -529,11 +542,14 @@ export function createDiscordProviderClient(deps: {
     )
       failure('application_changed');
     if (!app.bot_require_code_grant) failure('unsupported_installation');
+    const avatar = bot.avatar ?? app.bot?.avatar;
     return {
       applicationId: app.id,
       botUserId: bot.id,
       publicKey: app.verify_key.toLowerCase(),
       name: app.name,
+      ...(app.icon && { icon: app.icon }),
+      ...(avatar && { avatar }),
     };
   }
 
@@ -682,6 +698,28 @@ export function createDiscordProviderClient(deps: {
           code_challenge_method: 'S256',
         }).toString();
         return { ok: true, value: url.toString() };
+      } catch (error) {
+        return resultError(error);
+      }
+    },
+    async applicationIcon(input) {
+      try {
+        snowflake(input.applicationId);
+        credential(input.botToken);
+        const app = await lookup(
+          'application',
+          '/applications/@me',
+          input.botToken,
+          applicationSchema,
+          false,
+          input.applicationId,
+        );
+        if (app.id !== input.applicationId) failure('application_changed');
+        const avatar = app.bot?.avatar;
+        return {
+          ok: true,
+          value: { ...(app.icon && { icon: app.icon }), ...(avatar && { avatar }) },
+        };
       } catch (error) {
         return resultError(error);
       }
