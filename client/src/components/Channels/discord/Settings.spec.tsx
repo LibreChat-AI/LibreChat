@@ -476,8 +476,15 @@ it('sends setup to new credentials once Discord rejects a token that had registe
     setup: { oauthCallbackUrl: 'https://chat.test/oauth' },
   });
   await client.invalidateQueries({ queryKey: [QueryKeys.discordApplications] });
-  expect(await screen.findByRole('button', { name: 'com_ui_discord_rotate' })).toBeVisible();
+  const rotation = await screen.findByRole('button', { name: 'com_ui_discord_rotate' });
   expect(screen.queryByRole('link', { name: 'com_ui_discord_install' })).toBeNull();
+  // Cancelling the form it opened returns to the checklist, with focus on the same step.
+  await userEvent.click(rotation);
+  await userEvent.click(await screen.findByRole('button', { name: 'com_ui_cancel' }));
+  expect(await screen.findByText('com_ui_discord_setup_heading')).toBeVisible();
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'com_ui_discord_rotate' })).toHaveFocus(),
+  );
 });
 
 it('offers server disconnect only inside that server view, without carrying a failure to the next', async () => {
