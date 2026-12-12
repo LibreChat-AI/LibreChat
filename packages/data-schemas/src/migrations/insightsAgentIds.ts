@@ -1,7 +1,7 @@
 import { Types } from 'mongoose';
 import { MongoServerError } from 'mongodb';
 import type { AnyBulkWriteOperation, Collection, Document, IndexSpecification } from 'mongodb';
-import type { Model } from 'mongoose';
+import type { Model, Schema } from 'mongoose';
 import type { InsightsRecordIdentity } from '~/methods/insightsAttribution';
 import type { InsightsExclusion } from '~/models/insightsExclusion';
 import { resolveInsightsAttributions, insightsIdentityKey } from '~/methods/insightsAttribution';
@@ -29,6 +29,43 @@ type InsightsBackfillOptions = {
   apply?: boolean;
 };
 
+async function mergeDuplicate(
+  exclusions: Model<InsightsExclusion>,
+  kept: Types.ObjectId,
+  id: Types.ObjectId,
+): Promise<Types.ObjectId> {
+  const moved = `merged.${id.toString()}`;
+  for (;;) {
+    const [duplicate, target] = await Promise.all([
+      exclusions.findById(id).lean(),
+      exclusions.findById(kept, { merged: 1 }).lean<{ merged?: Record<string, number> } | null>(),
+    ]);
+    if (!target) return id;
+    const before = target.merged?.[id.toString()];
+    const holders = duplicate?.holders ?? 0;
+    const confirmed = duplicate != null && duplicate.unfinished !== true;
+    if (holders !== (before ?? 0) || confirmed) {
+      const { matchedCount } = await exclusions.updateOne(
+        { _id: kept, [moved]: before ?? { $exists: false } },
+        {
+          $inc: { holders: holders - (before ?? 0) },
+          $set: { [moved]: holders },
+          ...(confirmed && { $unset: { unfinished: '' } }),
+        },
+        { strict: false, strictQuery: false },
+      );
+      if (matchedCount === 0) continue;
+    }
+    if (!duplicate) return kept;
+    const { deletedCount } = await exclusions.deleteOne({
+      _id: id,
+      holders: duplicate.holders ?? null,
+      unfinished: duplicate.unfinished ?? null,
+    });
+    if (deletedCount > 0) return kept;
+  }
+}
+
 async function mergeExclusions(exclusions: Model<InsightsExclusion>): Promise<void> {
   const duplicates = exclusions
     .aggregate<{ ids: Types.ObjectId[] }>([
@@ -45,32 +82,52 @@ async function mergeExclusions(exclusions: Model<InsightsExclusion>): Promise<vo
   for await (const { ids } of duplicates) {
     let [kept] = ids;
     for (const id of ids.slice(1)) {
-      const duplicate = await exclusions.findById(id).lean();
-      if (!duplicate) continue;
-      const { matchedCount } = await exclusions.updateOne(
-        { _id: kept, merged: { $ne: id } },
-        {
-          $inc: { holders: duplicate.holders ?? 0 },
-          $push: { merged: id },
-          ...(duplicate.unfinished !== true && { $unset: { unfinished: '' } }),
-        },
-        { strict: false, strictQuery: false },
-      );
-      if (matchedCount === 0 && !(await exclusions.exists({ _id: kept }))) {
-        kept = id;
-        continue;
-      }
-      await exclusions.deleteOne({ _id: id });
+      kept = await mergeDuplicate(exclusions, kept, id);
     }
   }
 }
 
-export async function createInsightsIndexes(mongoose: typeof import('mongoose')): Promise<void> {
+const insightsModels = (mongoose: typeof import('mongoose')) => {
   const { Message, Transaction } = mongoose.models;
-  const exclusions = createInsightsExclusionModel(mongoose);
-  await mergeExclusions(exclusions);
-  const models = [exclusions, Message, Transaction];
-  for (const { schema, collection } of models) {
+  return { exclusions: createInsightsExclusionModel(mongoose), Message, Transaction };
+};
+
+const insightsIndexes = (schema: Schema) =>
+  schema.indexes().flatMap(([, { name }]) => (name?.startsWith('insights_') ? [name] : []));
+
+async function missingIndexes(
+  mongoose: typeof import('mongoose'),
+  name: string,
+  schema: Schema,
+  options: { maxTimeMS?: number } = {},
+): Promise<string[]> {
+  const indexes = await mongoose.connection
+    .db!.collection(name)
+    .indexes(options)
+    .catch((error: { codeName?: string }) => {
+      if (error?.codeName === 'NamespaceNotFound') return [];
+      throw error;
+    });
+  return insightsIndexes(schema).filter(
+    (indexName) => !indexes.some((index) => index.name === indexName),
+  );
+}
+
+export async function findMissingInsightsIndexes(
+  mongoose: typeof import('mongoose'),
+): Promise<string[]> {
+  const missing: string[] = [];
+  for (const { schema, collection } of Object.values(insightsModels(mongoose))) {
+    const names = await missingIndexes(mongoose, collection.name, schema);
+    missing.push(...names.map((indexName) => `${collection.name}.${indexName}`));
+  }
+  return missing;
+}
+
+export async function createInsightsIndexes(mongoose: typeof import('mongoose')): Promise<void> {
+  const models = insightsModels(mongoose);
+  await mergeExclusions(models.exclusions);
+  for (const { schema, collection } of Object.values(models)) {
     for (const [keys, { name, sparse, unique }] of schema.indexes()) {
       if (!name?.startsWith('insights_')) continue;
       await buildIndexWithRetry(
@@ -193,33 +250,23 @@ const startProbe = () => {
 async function lacksIndex(
   mongoose: typeof import('mongoose'),
   name: string,
-  indexName: string,
+  schema: Schema,
   remaining: () => number,
 ): Promise<boolean> {
-  const collection = mongoose.connection.db!.collection(name);
-  const indexes = await collection
-    .indexes({ maxTimeMS: remaining() })
-    .catch((error: { codeName?: string }) => {
-      if (error?.codeName === 'NamespaceNotFound') return null;
-      throw error;
-    });
-  if (indexes == null || indexes.some((index) => index.name === indexName)) return false;
-  const stored = await collection.findOne({}, { projection: { _id: 1 }, maxTimeMS: remaining() });
+  const missing = await missingIndexes(mongoose, name, schema, { maxTimeMS: remaining() });
+  if (missing.length === 0) return false;
+  const stored = await mongoose.connection
+    .db!.collection(name)
+    .findOne({}, { projection: { _id: 1 }, maxTimeMS: remaining() });
   return stored != null;
 }
 
 async function needsBackfill(
   mongoose: typeof import('mongoose'),
-  name: 'messages' | 'transactions',
+  { schema, collection: { name } }: Model<Document>,
 ): Promise<boolean | null> {
   const remaining = startProbe();
-  if (await lacksIndex(mongoose, name, 'insights_root_period', remaining)) return true;
-  if (
-    name === 'transactions' &&
-    (await lacksIndex(mongoose, name, 'insights_reply_usage', remaining))
-  ) {
-    return true;
-  }
+  if (await lacksIndex(mongoose, name, schema, remaining)) return true;
   const collection = mongoose.connection.db!.collection(name);
   const tenants: unknown[] = await collection.distinct('tenantId', {}, { maxTimeMS: remaining() });
   const belongToAgent = async (records: InsightsRecordIdentity[]) => {
@@ -259,11 +306,12 @@ export async function warnOnUnbackfilledInsights(
       logger.error('[InsightsMigration] Failed to check the Insights migration:', error);
       return false;
     });
-  const { collection: exclusions } = createInsightsExclusionModel(mongoose);
+  const { exclusions, Message, Transaction } = insightsModels(mongoose);
+  const { schema, collection } = exclusions;
   const pending = await Promise.all([
-    settle(needsBackfill(mongoose, 'messages')),
-    settle(needsBackfill(mongoose, 'transactions')),
-    settle(lacksIndex(mongoose, exclusions.name, 'insights_exclusion', startProbe())),
+    settle(needsBackfill(mongoose, Message)),
+    settle(needsBackfill(mongoose, Transaction)),
+    settle(lacksIndex(mongoose, collection.name, schema, startProbe())),
   ]);
   if (pending.includes(true)) {
     logger.warn(

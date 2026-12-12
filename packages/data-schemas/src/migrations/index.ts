@@ -9,6 +9,7 @@ export { backfillSearchTokens, warnOnMissingSearchTokens } from './searchTokens'
 export {
   backfillInsightsAttribution,
   createInsightsIndexes,
+  findMissingInsightsIndexes,
   warnOnUnbackfilledInsights,
 } from './insightsAgentIds';
 export type { SearchTokenBackfillResult } from './searchTokens';

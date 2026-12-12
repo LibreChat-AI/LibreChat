@@ -4,6 +4,7 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import {
   backfillInsightsAttribution,
   createInsightsIndexes,
+  findMissingInsightsIndexes,
   warnOnUnbackfilledInsights,
 } from './insightsAgentIds';
 import { createInsightsExclusionModel } from '~/models/insightsExclusion';
@@ -45,8 +46,16 @@ it('builds the reporting indexes a deployment without automatic indexing is miss
   await Promise.all(
     [exclusions, Message, Transaction].map(({ collection }) => collection.dropIndexes()),
   );
+  expect(await findMissingInsightsIndexes(mongoose)).toEqual([
+    'insightsexclusions.insights_exclusion',
+    'insightsexclusions.insights_exclusion_period',
+    'messages.insights_root_period',
+    'transactions.insights_root_period',
+    'transactions.insights_reply_usage',
+  ]);
   await createInsightsIndexes(mongoose);
   await createInsightsIndexes(mongoose);
+  expect(await findMissingInsightsIndexes(mongoose)).toEqual([]);
   expect(await Message.collection.indexExists('insights_root_period')).toBe(true);
   expect(await Transaction.collection.indexExists('insights_root_period')).toBe(true);
   expect(await Transaction.collection.indexExists('insights_reply_usage')).toBe(true);
@@ -110,6 +119,46 @@ it('keeps the holders of repeated exclusions when an interrupted merge runs agai
   const stored = await exclusions.find({}, { _id: 0, holders: 1 }).lean();
   expect(stored).toEqual([{ holders: 3 }]);
 });
+
+it.each([
+  [
+    'gains a holder and its confirmation',
+    { $inc: { holders: 1 }, $unset: { unfinished: '' } },
+    { holders: 3 },
+  ],
+  ['is released', null, { holders: 1, unfinished: true }],
+])(
+  'keeps a repeated exclusion right when it %s while the merge runs',
+  async (_change, update, expected) => {
+    const exclusions = createInsightsExclusionModel(mongoose);
+    await exclusions.init();
+    await exclusions.collection.dropIndexes();
+    const marker = { conversationId, user: owner.toString(), holders: 1, unfinished: true };
+    await exclusions.collection.insertMany(
+      [1, 2].map((second) => ({ ...marker, createdAt: new Date(second * 1000) })),
+    );
+    const remove = exclusions.deleteOne.bind(exclusions) as (...args: unknown[]) => unknown;
+    let changed = false;
+    const deletes = jest.spyOn(exclusions, 'deleteOne').mockImplementation((async (
+      ...args: unknown[]
+    ) => {
+      if (!changed) {
+        changed = true;
+        const { _id } = args[0] as { _id: mongoose.Types.ObjectId };
+        await (update
+          ? exclusions.collection.updateOne({ _id }, update)
+          : exclusions.collection.deleteOne({ _id }));
+      }
+      return remove(...args);
+    }) as never);
+
+    await createInsightsIndexes(mongoose);
+    deletes.mockRestore();
+
+    const stored = await exclusions.find({}, { _id: 0, holders: 1, unfinished: 1 }).lean();
+    expect(stored).toEqual([expected]);
+  },
+);
 
 it('previews in a dry run what applying will update for legacy agent chats', async () => {
   const now = new Date();
@@ -475,7 +524,7 @@ describe('warnOnUnbackfilledInsights', () => {
     expect(limits[0]).toBeLessThanOrEqual(5_000);
   });
 
-  it('counts the index checks against the same deadline as the lookups after them', async () => {
+  it('lists the indexes of each collection once, against the same deadline as the lookups after them', async () => {
     await mongoose.models.Message.collection.insertOne({
       conversationId: 'deleted',
       user: owner.toString(),
@@ -498,8 +547,10 @@ describe('warnOnUnbackfilledInsights', () => {
     const limits = distinct.mock.calls.map(
       (call) => (call as unknown[])[2] as { maxTimeMS?: number },
     );
+    const listings = listed.mock.calls.length;
     [listed, distinct, clock].forEach((spy) => spy.mockRestore());
 
+    expect(listings).toBe(3);
     expect(limits.length).toBeGreaterThan(0);
     for (const { maxTimeMS } of limits) {
       expect(maxTimeMS).toBeLessThanOrEqual(1_000);

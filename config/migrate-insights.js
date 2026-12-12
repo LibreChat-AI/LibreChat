@@ -3,7 +3,11 @@ process.env.MONGO_AUTO_INDEX = 'false';
 process.env.MONGO_AUTO_CREATE = 'false';
 const path = require('path');
 const mongoose = require('mongoose');
-const { backfillInsightsAttribution, createInsightsIndexes } = require('@librechat/data-schemas');
+const {
+  backfillInsightsAttribution,
+  createInsightsIndexes,
+  findMissingInsightsIndexes,
+} = require('@librechat/data-schemas');
 
 require('module-alias')({ base: path.resolve(__dirname, '..', 'api') });
 const connect = require('./connect');
@@ -49,7 +53,8 @@ require('~/db/models');
       } while (after);
       results[collection] = totals;
     }
-    console.log(JSON.stringify({ dryRun, ...results }, null, 2));
+    const missingIndexes = await findMissingInsightsIndexes(mongoose);
+    console.log(JSON.stringify({ dryRun, missingIndexes, ...results }, null, 2));
   } catch (error) {
     console.error('Insights migration failed:', error);
     exitCode = 1;
