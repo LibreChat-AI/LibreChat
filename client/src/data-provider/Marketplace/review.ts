@@ -144,7 +144,7 @@ const active = (jobs?: TListingJob[]): boolean =>
 
 /**
  * Takedown jobs of a listing; polls while one is still running. When a run it watched finishes,
- * the copies it may have disabled and their install statuses are refreshed.
+ * the copies it may have disabled (a failed run included) and their install statuses are refreshed.
  */
 export const useListingJobsQuery = (id: string, enabled: boolean) => {
   const queryClient = useQueryClient();
@@ -158,8 +158,9 @@ export const useListingJobsQuery = (id: string, enabled: boolean) => {
       refetchOnWindowFocus: false,
       refetchInterval: (jobs) => (active(jobs) ? 5000 : false),
       onSuccess: (jobs) => {
+        /* A run that failed partway has already disabled some copies, so it refreshes them too. */
         const done = jobs
-          .filter((job) => job.state === 'done')
+          .filter((job) => job.state === 'done' || job.state === 'failed')
           .map((job) => `${job.updatedAt ?? ''}:${job.attempts}`)
           .filter((key) => !seen.current.has(key));
         done.forEach((key) => seen.current.add(key));
