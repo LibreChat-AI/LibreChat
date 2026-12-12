@@ -2714,18 +2714,21 @@ export function createAgentTriggerDeliveryMethods(
   async function recordAgentTriggerRun(input: RecordAgentTriggerRunInput): Promise<boolean> {
     const open = input.status === 'running' || input.status === 'paused';
     const reason = open ? undefined : input.reason;
-    const written = await Delivery().updateOne(
-      { deliveryKey: input.deliveryKey, 'run.status': { $in: ['running', 'paused'] } },
-      {
-        $set: {
-          'run.status': input.status,
-          ...(reason != null && { 'run.reason': reason }),
-          ...(!open && { 'run.endedAt': input.at }),
+    const advance = async (): Promise<boolean> => {
+      const written = await Delivery().updateOne(
+        { deliveryKey: input.deliveryKey, 'run.status': { $in: ['running', 'paused'] } },
+        {
+          $set: {
+            'run.status': input.status,
+            ...(reason != null && { 'run.reason': reason }),
+            ...(!open && { 'run.endedAt': input.at }),
+          },
+          $unset: { 'run.checkedAt': 1, ...(reason == null && { 'run.reason': 1 }) },
         },
-        $unset: { 'run.checkedAt': 1, ...(reason == null && { 'run.reason': 1 }) },
-      },
-    );
-    if (written.matchedCount > 0) return true;
+      );
+      return written.matchedCount > 0;
+    };
+    if (await advance()) return true;
     if (input.conversationId) {
       // Reported before its admission was recorded: the report starts the run's record.
       const first: AgentTriggerRunState = {
@@ -2747,6 +2750,8 @@ export function createAgentTriggerDeliveryMethods(
         { $set: { run: first } },
       );
       if (started.matchedCount > 0) return true;
+      // The admission was recorded between the two writes: the run it opened takes the report.
+      if (await advance()) return true;
     }
     // Already ended, by this outcome replayed or by another: an ended run stays as it ended.
     const current = await Delivery()

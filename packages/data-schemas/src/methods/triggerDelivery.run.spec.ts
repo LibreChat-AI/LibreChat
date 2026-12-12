@@ -188,6 +188,39 @@ describe('the run a delivery started', () => {
     });
   });
 
+  it('keeps the end a run reported while the queue recorded its admission', async () => {
+    const key = await admitted(started, async (deliveryKey) => {
+      // The admission lands after the report found no run to advance, before it starts one.
+      const updateOne = Delivery.updateOne.bind(Delivery);
+      const spy = jest.spyOn(Delivery, 'updateOne');
+      let calls = 0;
+      spy.mockImplementation(((...args: Parameters<typeof Delivery.updateOne>) => {
+        calls += 1;
+        if (calls === 2) {
+          spy.mockRestore();
+          return Delivery.updateOne({ deliveryKey }, { $set: { run: started } }).then(() =>
+            updateOne(...args),
+          );
+        }
+        return updateOne(...args);
+      }) as typeof Delivery.updateOne);
+      try {
+        await expect(
+          methods.recordAgentTriggerRun({
+            deliveryKey,
+            status: 'succeeded',
+            conversationId: 'convo-1',
+            at: at(1),
+          }),
+        ).resolves.toBe(true);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    expect((await read(key))?.run).toEqual({ ...started, status: 'succeeded', endedAt: at(1) });
+  });
+
   it('starts no record from a report on a delivery no key posted', async () => {
     const key = await admitted();
     await Delivery.updateOne(
