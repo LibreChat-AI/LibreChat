@@ -5247,7 +5247,7 @@ export function createAgentTriggerDeliveryMethods(
   ): Promise<AgentTriggerDeliveryStatusRecord | null> {
     const tenantScope =
       tenantId == null ? { tenantId: null } : { $or: [{ tenantId: null }, { tenantId }] };
-    let delivery = await Delivery()
+    const found = await Delivery()
       .findOne({
         deliveryKey,
         user,
@@ -5256,45 +5256,52 @@ export function createAgentTriggerDeliveryMethods(
         ...tenantScope,
       })
       .select(
-        '-_id deliveryKey status attempts availableAt createdAt settledAt result lastError handling run',
+        '-_id deliveryKey status attempts availableAt createdAt settledAt result lastError handling run batchRootId',
       )
-      .lean<AgentTriggerDeliveryStatusRecord>();
-    if (delivery != null && delivery.status === 'batched') {
-      const member = await Delivery()
-        .findOne({ deliveryKey, user, ...tenantScope })
-        .select('batchRootId')
-        .lean<Pick<IAgentTriggerDelivery, 'batchRootId'>>();
-      if (member?.batchRootId == null) {
-        return null;
-      }
-      const root = await Delivery()
-        .findOne({
-          _id: member.batchRootId,
-          user,
-          'envelope.event.source.id': sourceKeyId,
-          'envelope.event.source.type': 'remote_api_key',
-          ...tenantScope,
-        })
-        .select('-_id status attempts availableAt settledAt result lastError handling run')
-        .lean<
-          Pick<
-            AgentTriggerDeliveryStatusRecord,
-            | 'status'
-            | 'attempts'
-            | 'availableAt'
-            | 'settledAt'
-            | 'result'
-            | 'lastError'
-            | 'handling'
-            | 'run'
-          >
-        >();
-      if (root == null) {
-        return null;
-      }
-      delivery = { ...delivery, ...root, deliveryKey };
+      .lean<AgentTriggerDeliveryStatusRecord & Pick<IAgentTriggerDelivery, 'batchRootId'>>();
+    if (found == null) {
+      return null;
     }
-    return delivery;
+    const { batchRootId, ...delivery } = found;
+    if (delivery.status === 'batched' && batchRootId == null) {
+      return null;
+    }
+    if (batchRootId == null || (delivery.status !== 'batched' && delivery.run != null)) {
+      return delivery;
+    }
+    const batched = delivery.status === 'batched';
+    // A batch starts one run, recorded on its root: a member reports that run throughout,
+    // and while it waits, the root's progress as its own.
+    const root = await Delivery()
+      .findOne({
+        _id: batchRootId,
+        user,
+        'envelope.event.source.id': sourceKeyId,
+        'envelope.event.source.type': 'remote_api_key',
+        ...tenantScope,
+      })
+      .select(
+        batched
+          ? '-_id status attempts availableAt settledAt result lastError handling run'
+          : '-_id run',
+      )
+      .lean<
+        Pick<
+          AgentTriggerDeliveryStatusRecord,
+          | 'status'
+          | 'attempts'
+          | 'availableAt'
+          | 'settledAt'
+          | 'result'
+          | 'lastError'
+          | 'handling'
+          | 'run'
+        >
+      >();
+    if (batched) {
+      return root == null ? null : { ...delivery, ...root, deliveryKey };
+    }
+    return root?.run != null ? { ...delivery, run: root.run } : delivery;
   }
 
   async function getManualSubscriptionReceipts(

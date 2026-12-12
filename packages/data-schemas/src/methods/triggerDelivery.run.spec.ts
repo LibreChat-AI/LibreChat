@@ -205,6 +205,40 @@ describe('the run a delivery started', () => {
     expect((await Delivery.findOne({ deliveryKey: key }).lean())?.run).toBeUndefined();
   });
 
+  it('reports the run of its batch on an event folded into it, after the batch settled', async () => {
+    const key = await admitted(started);
+    const root = await Delivery.findOne({ deliveryKey: key }).lean();
+    const member = await Delivery.create({
+      deliveryKey: 'run_delivery_member',
+      fingerprint: 'fingerprint_member',
+      orderingKey: root!.orderingKey,
+      laneSequence: root!.laneSequence + 1,
+      envelope: { event: { source: SOURCE } },
+      user,
+      tenantId: 'tenant-1',
+      status: 'succeeded',
+      availableAt: START,
+      settledAt: START,
+      batchRootId: root!._id,
+    });
+    await expect(read(member.deliveryKey)).resolves.toMatchObject({
+      status: 'succeeded',
+      run: started,
+    });
+
+    await methods.recordAgentTriggerRun({
+      deliveryKey: key,
+      status: 'failed',
+      reason: 'run_failed',
+      at: at(1),
+    });
+    await expect(read(member.deliveryKey)).resolves.toMatchObject({
+      status: 'succeeded',
+      run: { status: 'failed', reason: 'run_failed', endedAt: at(1) },
+    });
+    expect(await read(member.deliveryKey)).not.toHaveProperty('batchRootId');
+  });
+
   it('records nothing on a delivery that started no run', async () => {
     const key = await admitted();
     await expect(
