@@ -258,7 +258,7 @@ it('keeps stored servers and disconnect accessible while gating setup actions wh
     revision: 'rev-2',
     state: 'disconnected',
   });
-  jest.spyOn(dataService, 'getDiscordGuilds').mockResolvedValue({
+  const guilds = jest.spyOn(dataService, 'getDiscordGuilds').mockResolvedValueOnce({
     guilds: [
       {
         installationId: 'inst-1',
@@ -278,6 +278,13 @@ it('keeps stored servers and disconnect accessible while gating setup actions wh
       },
     ],
   });
+  let finish!: () => void;
+  guilds.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = () => resolve({ guilds: [] });
+      }),
+  );
   await page();
   const user = userEvent.setup();
   expect(await screen.findByText('Engineering')).toBeInTheDocument();
@@ -293,6 +300,12 @@ it('keeps stored servers and disconnect accessible while gating setup actions wh
   const buttons = screen.getAllByRole('button', { name: 'com_ui_discord_disconnect' });
   await user.click(buttons[buttons.length - 1]);
   await waitFor(() => expect(disconnect).toHaveBeenCalledWith('inst-1', 'rev-1'));
+  await waitFor(() => expect(finish).toBeDefined());
+  expect(screen.getByRole('dialog', { name: 'com_ui_discord_disconnect' })).toBeVisible();
+  finish();
+  await waitFor(() =>
+    expect(screen.getByRole('heading', { name: 'com_ui_discord_applications' })).toHaveFocus(),
+  );
 });
 
 it('keeps Discord cleanup reachable when disabled and the first applications page is empty', async () => {
