@@ -47,7 +47,11 @@ beforeEach(async () => {
 const user = new mongoose.Types.ObjectId();
 
 /** Enqueues a key's delivery, claims it and completes it, with the run its admission reports. */
-async function admitted(run?: AgentTriggerRunState): Promise<string> {
+async function admitted(
+  run?: AgentTriggerRunState,
+  /** What happens between dispatch and the worker recording the admission. */
+  between?: (deliveryKey: string) => Promise<void>,
+): Promise<string> {
   counter += 1;
   const deliveryKey = `run_delivery_${counter}`;
   const queued = await methods.enqueueAgentTriggerDelivery({
@@ -73,6 +77,7 @@ async function admitted(run?: AgentTriggerRunState): Promise<string> {
     claimToken,
     now: START,
   });
+  await between?.(deliveryKey);
   await expect(
     methods.completeAgentTriggerDelivery({
       id: queued.delivery.id,
@@ -157,6 +162,47 @@ describe('the run a delivery started', () => {
       methods.recordAgentTriggerRun({ deliveryKey: key, status: 'running', at: at(2) }),
     ).resolves.toBe(false);
     expect((await read(key))?.run).toMatchObject({ status: 'cancelled', endedAt: at(1) });
+  });
+
+  it('keeps the end a run reported before the queue recorded its admission', async () => {
+    const key = await admitted(started, async (deliveryKey) => {
+      await expect(
+        methods.recordAgentTriggerRun({
+          deliveryKey,
+          status: 'failed',
+          reason: 'initialization_failed',
+          conversationId: 'convo-1',
+          generationCreatedAt: START.getTime(),
+          at: at(1),
+        }),
+      ).resolves.toBe(true);
+    });
+
+    expect((await read(key))?.run).toEqual({
+      status: 'failed',
+      reason: 'initialization_failed',
+      conversationId: 'convo-1',
+      generationCreatedAt: START.getTime(),
+      startedAt: at(1),
+      endedAt: at(1),
+    });
+  });
+
+  it('starts no record from a report on a delivery no key posted', async () => {
+    const key = await admitted();
+    await Delivery.updateOne(
+      { deliveryKey: key },
+      { $set: { 'envelope.event.source.type': 'schedule' } },
+    );
+    await expect(
+      methods.recordAgentTriggerRun({
+        deliveryKey: key,
+        status: 'succeeded',
+        conversationId: 'convo-1',
+        at: at(1),
+      }),
+    ).resolves.toBe(false);
+    expect((await Delivery.findOne({ deliveryKey: key }).lean())?.run).toBeUndefined();
   });
 
   it('records nothing on a delivery that started no run', async () => {

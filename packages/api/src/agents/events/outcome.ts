@@ -12,9 +12,6 @@ import { isTopologySafeToArm } from '~/schedules/topology';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { runSettings } from './settings';
 
-/** Open runs one sweep looks at, at most. */
-const PASS_LIMIT = 50;
-
 /** Where a run's generation left it when no turn reported how it went. */
 const LEFT: Readonly<Record<string, { status: AgentTriggerRunStatus; reason?: string }>> = {
   requires_action: { status: 'paused' },
@@ -30,17 +27,28 @@ export interface DeliveryRunsDeps {
   jobs: JobSource;
   /** The deployment's settings. A run unreported for `endpoints.agents.events.runs.staleMinutes`,
    *  as for a subscription's runs, has its generation read by the sweep. */
-  getAppConfig: (options: { baseOnly: true }) => Promise<AppConfig | undefined>;
+  getAppConfig: (options: { baseOnly: true }) => Promise<Pick<AppConfig, 'endpoints'> | undefined>;
   now?: () => Date;
 }
 
 /** The runs deliveries a key posted have started, as `GET /events/:id` reports them. */
+/** Where a run stands, as one of its turns reports it. */
+export interface DeliveryRunReport {
+  deliveryKey: string;
+  status: AgentTriggerRunStatus;
+  reason?: string;
+  /** The run's conversation and generation, which start its record if the turn ended before
+   *  the queue recorded the run it admitted. */
+  conversationId?: string;
+  generationCreatedAt?: number;
+}
+
 export interface DeliveryRuns {
   /**
    * Records where the run a delivery started stands. Never throws: a run is never failed or
    * held for its report, and one left open is finished by the sweep.
    */
-  record(deliveryKey: string, status: AgentTriggerRunStatus, reason?: string): Promise<void>;
+  record(report: DeliveryRunReport): Promise<void>;
   /** Finishes open runs whose generation ended or went without a report; answers how many. */
   sweep(): Promise<number>;
   /** How long a pass waits for the next, from the stale age. */
@@ -49,16 +57,13 @@ export interface DeliveryRuns {
 
 export function createDeliveryRuns(deps: DeliveryRunsDeps): DeliveryRuns {
   const now = deps.now ?? (() => new Date());
-  const staleMs = async (): Promise<number> =>
-    runSettings((await deps.getAppConfig({ baseOnly: true }))?.endpoints?.agents?.events).staleMs;
+  const settings = async () =>
+    runSettings((await deps.getAppConfig({ baseOnly: true }))?.endpoints?.agents?.events);
+  const staleMs = async (): Promise<number> => (await settings()).staleMs;
 
-  async function record(
-    deliveryKey: string,
-    status: AgentTriggerRunStatus,
-    reason?: string,
-  ): Promise<void> {
+  async function record({ reason, ...report }: DeliveryRunReport): Promise<void> {
     try {
-      await deps.record({ deliveryKey, status, ...(reason ? { reason } : {}), at: now() });
+      await deps.record({ ...report, ...(reason ? { reason } : {}), at: now() });
     } catch (error) {
       logger.error('[agents] could not record how an event run went', getSafeErrorMetadata(error));
     }
@@ -81,8 +86,8 @@ export function createDeliveryRuns(deps: DeliveryRunsDeps): DeliveryRuns {
   }
 
   async function sweep(): Promise<number> {
-    const before = new Date(now().getTime() - (await staleMs()));
-    const open = await deps.listOpen(before, PASS_LIMIT);
+    const { staleMs: stale, sweepBatch } = await settings();
+    const open = await deps.listOpen(new Date(now().getTime() - stale), sweepBatch);
     let finished = 0;
     for (const { deliveryKey, run } of open) {
       try {

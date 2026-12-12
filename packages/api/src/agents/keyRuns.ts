@@ -215,7 +215,14 @@ export function createKeyRunRecorder(deps: KeyRunRecorderDeps): KeyRunRecorder {
     }
   };
 
-  async function settle({ request, executionContext, status, error }: Settle): Promise<boolean> {
+  async function settle({
+    request,
+    executionContext,
+    status,
+    error,
+    conversationId,
+    jobCreatedAt,
+  }: Settle): Promise<boolean> {
     const run = request ? runs.get(request) : undefined;
     const source = executionContext?.source;
     const ended = SETTLED[status];
@@ -226,7 +233,14 @@ export function createKeyRunRecorder(deps: KeyRunRecorderDeps): KeyRunRecorder {
     // deliveries of one event, to two agents or from two keys, have their own.
     const key = source.delivery.key;
     await Promise.all([
-      key != null && deps.deliveries?.record(key, ended.state, reason),
+      key != null &&
+        deps.deliveries?.record({
+          deliveryKey: key,
+          status: ended.state,
+          ...(reason ? { reason } : {}),
+          ...(conversationId ? { conversationId } : {}),
+          ...(jobCreatedAt != null && { generationCreatedAt: jobCreatedAt }),
+        }),
       run != null &&
         end(
           run,
@@ -299,7 +313,7 @@ export function createKeyRunRecorder(deps: KeyRunRecorderDeps): KeyRunRecorder {
       async resumed({ executionContext }) {
         const source = executionContext?.source;
         const key = source?.type === 'trigger' ? source.delivery?.key : undefined;
-        if (key != null) await deps.deliveries?.record(key, 'running');
+        if (key != null) await deps.deliveries?.record({ deliveryKey: key, status: 'running' });
       },
     },
   };

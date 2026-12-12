@@ -2902,6 +2902,9 @@ export const agentsEndpointSchema = baseEndpointSchema
               /** Minutes a run may stay active with no live generation before it is ended as
                *  interrupted. Default 30. */
               staleMinutes: z.number().int().min(5).max(1440).optional(),
+              /** Runs one pass of the sweep that finishes event runs a key posted, and nobody
+               *  reported, reads at most. Default 50. */
+              sweepBatch: z.number().int().min(1).max(1000).optional(),
               /** The most of a subscription's runs one request for its history may ask for; a
                *  request for more is refused. Default 20. */
               listed: z.number().int().min(1).max(100).optional(),

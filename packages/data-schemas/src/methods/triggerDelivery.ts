@@ -336,6 +336,12 @@ export interface RecordAgentTriggerRunInput {
   status: AgentTriggerRunStatus;
   reason?: string;
   at: Date;
+  /**
+   * The run as its turn knows it. A turn can end before the queue records the run it admitted:
+   * with these, its report starts the record, and the admission that follows keeps it.
+   */
+  conversationId?: string;
+  generationCreatedAt?: number;
 }
 
 /** A run still open on its delivery, for the sweep that finishes runs nobody else will. */
@@ -2628,7 +2634,6 @@ export function createAgentTriggerDeliveryMethods(
             }),
             laneCleanupPendingAt: input.settledAt,
             ...(input.handling != null && { handling: input.handling }),
-            ...(input.run != null && { run: input.run }),
           },
           $unset: {
             leaseBy: 1,
@@ -2677,6 +2682,13 @@ export function createAgentTriggerDeliveryMethods(
     if (completed?._id == null) {
       return false;
     }
+    // The run's own report may have reached the delivery first; it says more than "running".
+    if (input.run != null) {
+      await Delivery().updateOne(
+        { _id: completed._id, run: { $exists: false } },
+        { $set: { run: input.run } },
+      );
+    }
 
     try {
       await settleBatchMembers(completed, {
@@ -2714,6 +2726,28 @@ export function createAgentTriggerDeliveryMethods(
       },
     );
     if (written.matchedCount > 0) return true;
+    if (input.conversationId) {
+      // Reported before its admission was recorded: the report starts the run's record.
+      const first: AgentTriggerRunState = {
+        status: input.status,
+        ...(reason != null && { reason }),
+        conversationId: input.conversationId,
+        ...(input.generationCreatedAt != null && {
+          generationCreatedAt: input.generationCreatedAt,
+        }),
+        startedAt: input.at,
+        ...(!open && { endedAt: input.at }),
+      };
+      const started = await Delivery().updateOne(
+        {
+          deliveryKey: input.deliveryKey,
+          'envelope.event.source.type': 'remote_api_key',
+          run: { $exists: false },
+        },
+        { $set: { run: first } },
+      );
+      if (started.matchedCount > 0) return true;
+    }
     // Already ended, by this outcome replayed or by another: an ended run stays as it ended.
     const current = await Delivery()
       .findOne({ deliveryKey: input.deliveryKey })

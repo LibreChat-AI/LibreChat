@@ -234,6 +234,8 @@ export interface RunSettings {
   failures: number;
   /** How long a run may stay active with no live generation before it is ended. */
   staleMs: number;
+  /** Event runs one pass of their sweep reads, at most. */
+  sweepBatch: number;
   /** The most of a subscription's runs one request for its history may ask for. */
   listed: number;
   /** The most conditions one subscription may hold. */
@@ -247,6 +249,7 @@ export const RUN_DEFAULTS: RunSettings = {
   maxPerHour: 100,
   failures: 5,
   staleMs: 30 * 60_000,
+  sweepBatch: 50,
   listed: 20,
   rules: SUBSCRIPTION_RULES_DEFAULT,
   activity: 20,
@@ -261,6 +264,7 @@ export function runSettings(config: Partial<EventConfig> | null | undefined): Ru
     maxPerHour,
     failures: runs?.failures ?? RUN_DEFAULTS.failures,
     staleMs: runs?.staleMinutes != null ? runs.staleMinutes * 60_000 : RUN_DEFAULTS.staleMs,
+    sweepBatch: runs?.sweepBatch ?? RUN_DEFAULTS.sweepBatch,
     listed: runs?.listed ?? RUN_DEFAULTS.listed,
     rules: config?.conditions?.maxRules ?? RUN_DEFAULTS.rules,
     activity: config?.log?.pageSize ?? RUN_DEFAULTS.activity,

@@ -4,7 +4,7 @@ import request from 'supertest';
 import { EventEmitter } from 'node:events';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createMethods, createModels } from '@librechat/data-schemas';
-import type { AgentTriggerRunState } from '@librechat/data-schemas';
+import type { AgentTriggerRunState, AppConfig } from '@librechat/data-schemas';
 import type { GenerationJob } from '~/types/stream';
 import type { DeliveryRuns } from './outcome';
 import { createRunSettler, createResumeMarker, createResumeSettler } from '~/agents/authority';
@@ -31,7 +31,7 @@ const jobs = new Map<string, { status: string; createdAt: number }>();
 const source = { getJobStore: () => ({ getJob: async (id: string) => jobs.get(id) ?? null }) };
 
 /** One replica's view: its own run recorder and key-run subject, over the shared store. */
-function replica(): {
+function replica(config?: Pick<AppConfig, 'endpoints'>): {
   runs: DeliveryRuns;
   subject: ReturnType<typeof createKeyRunRecorder>['subject'];
 } {
@@ -40,7 +40,7 @@ function replica(): {
     listOpen: methods.listOpenAgentTriggerRuns,
     touch: methods.touchAgentTriggerRun,
     jobs: source,
-    getAppConfig: async () => undefined,
+    getAppConfig: async () => config,
   });
   const recorder = createKeyRunRecorder({ ...methods, jobs: source, deliveries: runs });
   return { runs, subject: recorder.subject };
@@ -64,7 +64,12 @@ afterAll(async () => {
 });
 
 /** A delivery a key posted, admitted by the queue with the run its start reply reported. */
-async function admitted(): Promise<{ key: string; conversationId: string }> {
+async function admitted(
+  options: {
+    /** What happens between the run's dispatch and the worker recording its admission. */
+    between?: (key: string, conversationId: string) => Promise<unknown>;
+  } = {},
+): Promise<{ key: string; conversationId: string }> {
   counter += 1;
   const key = `trigger_${counter.toString(16).padStart(64, '0')}`;
   const conversationId = `conversation-${counter}`;
@@ -90,6 +95,7 @@ async function admitted(): Promise<{ key: string; conversationId: string }> {
     claimToken,
     now: STARTED,
   });
+  await options.between?.(key, conversationId);
   const run: AgentTriggerRunState = {
     status: 'running',
     conversationId,
@@ -244,6 +250,23 @@ describe('GET /api/agents/v1/events/:id reports how the run went', () => {
     expect((await get(key)).run.status).toBe('cancelled');
   });
 
+  it('keeps how a run ended when its turn reported before the queue recorded the start', async () => {
+    const { key } = await admitted({
+      between: (key, conversationId) =>
+        createRunSettler([replica().subject])(turn(key), {
+          status: 'error',
+          error: 'initialization_failed',
+          conversationId,
+          jobCreatedAt: GENERATION,
+        }),
+    });
+    expect((await get(key)).run).toMatchObject({
+      status: 'failed',
+      reason: 'initialization_failed',
+      endedAt: expect.any(String),
+    });
+  });
+
   it('leaves a delivery admitted before runs were recorded without a run', async () => {
     const { key } = await admitted();
     await models.AgentTriggerDelivery.updateOne({ deliveryKey: key }, { $unset: { run: 1 } });
@@ -291,6 +314,19 @@ describe('the sweep of event runs nobody reported', () => {
     expect(await runOf(ended)).toMatchObject({ status: 'succeeded' });
     expect(await runOf(live)).toMatchObject({ status: 'running' });
     expect(await runOf(replaced)).toMatchObject({ status: 'cancelled', reason: 'interrupted' });
+  });
+
+  it('reads as many runs a pass as the deployment sets', async () => {
+    const first = await admitted();
+    const second = await admitted();
+    jobs.delete(first.conversationId);
+    jobs.delete(second.conversationId);
+    await age();
+    const config: Pick<AppConfig, 'endpoints'> = {
+      endpoints: { agents: { events: { enabled: true, runs: { sweepBatch: 1 } } } },
+    };
+    await expect(replica(config).runs.sweep()).resolves.toBe(1);
+    await expect(replica().runs.sweep()).resolves.toBe(1);
   });
 
   it('reads no run reported within the stale age', async () => {
