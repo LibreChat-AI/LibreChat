@@ -6,6 +6,7 @@ import {
   AccessRoleIds,
   ListingErrorCodes,
   getMarketplaceConfig,
+  normalizeServerName,
 } from 'librechat-data-provider';
 import type { MCPOptions, TMarketplaceConfigInput } from 'librechat-data-provider';
 import type { AllMethods } from '@librechat/data-schemas';
@@ -371,7 +372,9 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
         parsed = await registry.inspectServerUpdate(existing.serverName, config, 'DB', authorId);
       } else {
         /** A first server has no grants yet, so nobody reaches it before the approval. */
-        const reserved = Object.keys((await deps.getAppConfig?.())?.mcpConfig ?? {});
+        const names = Object.keys((await deps.getAppConfig?.())?.mcpConfig ?? {});
+        /** Slugs are normalized server names, so a name reserves its normalized form too. */
+        const reserved = [...names, ...names.map(normalizeServerName)];
         /** A first server is created once, under the lock: a worker whose lock lapsed creates none. */
         if (!held()) {
           throw lockLost();
