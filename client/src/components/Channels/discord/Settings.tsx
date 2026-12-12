@@ -330,7 +330,6 @@ function Management({
                 <h3 className="text-text-primary text-sm font-medium">
                   {localize('com_ui_discord_credentials_heading')}
                 </h3>
-                <InfoHoverCard icon="info" text={localize('com_ui_discord_credentials_help')} />
               </div>
               <Button
                 id={editId}
@@ -353,7 +352,7 @@ function Management({
               {localize('com_ui_discord_servers_heading')}
             </h3>
             {enabled && (
-              <InfoHoverCard icon="info" text={localize('com_ui_discord_next_channels')} />
+              <InfoHoverCard icon="info" text={localize('com_ui_discord_servers_help')} />
             )}
           </div>
           {guilds.isError && (
