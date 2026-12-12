@@ -157,8 +157,9 @@ export const BASE_PRINCIPAL_CONFIG_SECTIONS = ['langfuse'] as const;
  * and which environment secret is sent with them, and the shared cache's slot count where every
  * replica looks for a shared answer. Vertex AI always authenticates with the deployment's service
  * account: its key file (a path, inline JSON or a URL the server fetches) and its region, which
- * is part of the API host, stay librechat.yaml's. The admin catalog's model-list lifetime is one
- * value for the whole deployment, which `GET /api/admin/config/meta` reports. */
+ * is part of the API host, stay librechat.yaml's. Only the operator can enable Google STT or
+ * select the project and region that use the server's credentials. The admin catalog's model-list
+ * lifetime is one value for the whole deployment, which `GET /api/admin/config/meta` reports. */
 export const BASE_ONLY_CONFIG_PATHS = [
   'endpoints.agents.sdkRuntimes',
   'endpoints.agents.pullRequests.provider',
@@ -168,6 +169,7 @@ export const BASE_ONLY_CONFIG_PATHS = [
   'endpoints.anthropic.vertex.serviceKeyFile',
   'endpoints.anthropic.vertex.region',
   'endpoints.catalogModelsTtlMs',
+  'speech.stt.google',
 ] as const;
 /** Fields the server derives from another librechat.yaml field, which no config document writes:
  * the merge leaves a document's value or tombstone there out and derives them itself, and writes
@@ -3760,10 +3762,24 @@ const sttAzureOpenAISchema = z.object({
   apiVersion: z.string(),
 });
 
+/** Google Cloud supports recorded Gemini Transcribe 1 requests in these multi-regions. */
+const sttGoogleSchema = z
+  .object({
+    model: z.literal('gemini-transcribe-1'),
+    location: z.enum(['eu', 'us']),
+    projectId: z.string().regex(/^(?:[a-z][a-z0-9-]{4,28}[a-z0-9]|\d+)$/),
+    mode: z.enum(['VERBATIM', 'SMART']).optional(),
+    customVocabulary: z.array(z.string().trim().min(1)).max(1000).optional(),
+  })
+  .strict();
+
+export type GoogleSTTConfig = z.infer<typeof sttGoogleSchema>;
+
 const sttSchema = z.object({
   allowedAddresses: allowedAddressesSchema,
   openai: sttOpenaiSchema.optional(),
   azureOpenAI: sttAzureOpenAISchema.optional(),
+  google: sttGoogleSchema.optional(),
 });
 
 /**
@@ -7248,6 +7264,7 @@ export enum SettingsTabValues {
 }
 
 export enum STTProviders {
+  GOOGLE = 'google',
   /**
    * Provider for OpenAI STT
    */

@@ -710,6 +710,19 @@ registration:
 #       - '127.0.0.1:8020'
 #
 #   stt:
+#     # Choose one STT provider. For Google Cloud, replace the openai block below
+#     # with google and select External in the speech-to-text settings.
+#     # Enable the Vertex AI API for the project. Authenticate on the server
+#     # with Application Default Credentials or set
+#     # GOOGLE_SERVICE_KEY_FILE to the mounted service account file.
+#     # Leave the speech language unset for automatic detection.
+#     # https://docs.cloud.google.com/gemini/platform/models/gemini/transcribe-1
+#     # google:
+#     #   model: 'gemini-transcribe-1'
+#     #   projectId: 'my-cloud-project'
+#     #   location: 'eu' # Required, 'eu' or 'us'
+#     #   mode: 'VERBATIM' # Optional, use 'SMART' for cleaned-up dictation
+#     #   customVocabulary: ['LibreChat'] # Optional, up to 1000 terms
 #     openai:
 #       url: ''
 #       apiKey: '${STT_API_KEY}'

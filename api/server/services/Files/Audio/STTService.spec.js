@@ -6,6 +6,11 @@ jest.mock('@librechat/data-schemas', () => ({
   logger: { warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
 }));
 jest.mock('@librechat/api', () => ({
+  createGoogleSTT: ({ http }) =>
+    jest.requireActual('@librechat/api').createGoogleSTT({
+      http,
+      auth: { getAccessToken: async () => 'test-token' },
+    }),
   inspectContent: jest.fn(),
   extractFileContent: jest.fn((input) => [input]),
   hasActiveFileFieldPolicy: jest.fn((filters, candidates) => {
@@ -47,7 +52,7 @@ jest.mock('@librechat/api', () => ({
     field: finding.field,
   })),
   getBlockedUninspectableFileField: jest.fn(),
-  configuredRequestBudget: jest.fn(() => ({ timeout: 1000 })),
+  configuredRequestBudget: jest.requireActual('@librechat/api').configuredRequestBudget,
   contentFilterUninspectableResponse: jest.fn((field) => ({
     error: 'content_filter_uninspectable',
     source: 'file',
@@ -233,13 +238,12 @@ describe('STT error disclosure protection', () => {
       },
     });
     const service = new STTService();
-    service.providerStrategies.test = () => ['https://provider.test/stt', Buffer.from('audio'), {}];
     axios.post.mockRejectedValueOnce(providerError);
 
     await expect(
       service.sttRequest(
-        'test',
-        {},
+        'openai',
+        { model: 'whisper-1' },
         {
           audioBuffer: Buffer.from('audio'),
           audioFile: { mimetype: 'audio/webm' },
@@ -249,7 +253,7 @@ describe('STT error disclosure protection', () => {
     ).rejects.toBe(providerError);
 
     expect(getSafeErrorMetadata).toHaveBeenCalledWith(providerError);
-    expect(logger.error).toHaveBeenCalledWith('[STT] Request failed for provider test:', {
+    expect(logger.error).toHaveBeenCalledWith('[STT] Request failed for provider openai:', {
       type: 'Error',
       status: 502,
     });
@@ -297,6 +301,50 @@ describe('STT transcript content filtering', () => {
     jest.spyOn(service, 'sttRequest').mockResolvedValue(transcript);
     return service;
   };
+
+  const google = { model: 'gemini-transcribe-1', location: 'eu', projectId: 'voice-project' };
+
+  it('passes a Google recording through the same transcript checks, response and cleanup', async () => {
+    const req = createRequest({
+      speech: { stt: { google } },
+      filters: { files: { pii: {} } },
+      timeouts: { speechMs: 12000 },
+    });
+    req.body.language = 'de-DE';
+    const res = createResponse();
+    axios.post.mockResolvedValueOnce({
+      status: 200,
+      data: { candidates: [{ content: { parts: [{ text: 'Guten Morgen' }] } }] },
+    });
+
+    await new STTService().processSpeechToText(req, res);
+
+    expect(axios.post).toHaveBeenCalledWith(
+      expect.stringContaining('/gemini-transcribe-1:generateContent'),
+      expect.objectContaining({
+        generationConfig: {
+          audioTranscriptionConfig: { mode: 'VERBATIM', languageCodes: ['de-DE'] },
+        },
+      }),
+      expect.objectContaining({ timeout: 12000 }),
+    );
+    expect(extractFileContent).toHaveBeenCalledWith({ transcript: 'Guten Morgen' });
+    expect(res.json).toHaveBeenCalledWith({ text: 'Guten Morgen' });
+    expect(unlinkSpy).toHaveBeenCalledWith(req.file.path);
+  });
+
+  it('cleans up a Google recording on failure without returning provider details', async () => {
+    const req = createRequest({ speech: { stt: { google } } });
+    const res = createResponse();
+    axios.post.mockRejectedValueOnce(new Error('private provider response'));
+
+    await new STTService().processSpeechToText(req, res);
+
+    expect(axios.post).toHaveBeenCalledTimes(1);
+    expect(res.sendStatus).toHaveBeenCalledWith(500);
+    expect(res.json).not.toHaveBeenCalled();
+    expect(unlinkSpy).toHaveBeenCalledWith(req.file.path);
+  });
 
   it('blocks a configured transcript before returning it to the client', async () => {
     const filters = { files: { pii: {} } };
