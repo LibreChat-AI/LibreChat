@@ -349,7 +349,7 @@ function Management({
         )}
         <section aria-labelledby="discord-servers-heading" className="flex flex-col gap-3">
           <div className="flex items-center gap-1.5">
-            <h3 id="discord-servers-heading" className={labelVariants({ variant: 'section' })}>
+            <h3 id="discord-servers-heading" className="text-text-primary text-sm font-medium">
               {localize('com_ui_discord_servers_heading')}
             </h3>
             {enabled && (
@@ -377,6 +377,19 @@ function Management({
               />
             ))}
           </ul>
+          {/* Servers load in pages across every app, so later ones stay reachable from here too. */}
+          {guilds.hasNextPage && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="self-start"
+              disabled={guilds.isFetchingNextPage}
+              onClick={() => void guilds.fetchNextPage()}
+            >
+              {localize('com_ui_load_more')}
+            </Button>
+          )}
           {enabled && !invalid && (
             <Install applicationId={managed.applicationId} disabled={registering} />
           )}
@@ -576,7 +589,6 @@ function Management({
           }
           close(next);
         }}
-        triggerRef={manage}
       >
         <OGDialogTemplate
           ref={dialog}
@@ -587,8 +599,8 @@ function Management({
           showCancelButton={false}
           headerClassName="text-start [overflow-wrap:anywhere]"
           mainClassName="max-h-[65dvh] overflow-y-auto"
-          footerClassName={actions ? undefined : 'hidden'}
-          buttons={actions}
+          // Each view's actions ride inside its panel, so a view change resizes the dialog in one motion.
+          footerClassName="hidden"
           onOpenAutoFocus={(event) => {
             if (focusTitle(dialog.current)) event.preventDefault();
           }}
@@ -619,17 +631,19 @@ function Management({
               {/* AutoHeight bleeds 4px past its box for focus rings. Inside the scrolling main that
                   bleed must not overflow: the inline bleed is clipped, and the block bleed becomes
                   this wrapper's padding, pulled into the main's own padding by the negative margins.
-                  Without a footer, only the ring room stays below the list, so the bottom matches the top. */}
-              <div
-                className={cn('-mt-1 flow-root overflow-x-clip py-1', actions ? '-mb-1' : '-mb-2')}
-              >
+                  Only the ring room stays below the view, so the bottom matches the top. */}
+              <div className="-mt-1 -mb-2 flow-root overflow-x-clip py-1">
                 <AutoHeight>
                   <PanelTransition
                     id={view.kind === 'app' ? 'app' + view.id : view.kind}
                     from={from}
                     skipInitial
                   >
-                    {content}
+                    {/* One wrapper either way, so a form keeps its draft while its actions come and go. */}
+                    <div className="flex flex-col gap-6">
+                      {content}
+                      {actions}
+                    </div>
                   </PanelTransition>
                 </AutoHeight>
               </div>

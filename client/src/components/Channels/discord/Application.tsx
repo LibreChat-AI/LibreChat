@@ -133,7 +133,12 @@ export default function Application({
         />
       </div>
       <div className="flex flex-col gap-1.5">
-        <Label htmlFor={id + '-secret'}>{localize('com_ui_slack_apps_client_secret')}</Label>
+        <div className="flex items-center gap-1.5">
+          <Label htmlFor={id + '-secret'} className="w-fit">
+            {localize('com_ui_slack_apps_client_secret')}
+          </Label>
+          {app && <InfoHoverCard icon="info" text={localize('com_ui_discord_rotate_help')} />}
+        </div>
         <SecretInput
           id={id + '-secret'}
           {...register('clientSecret')}
