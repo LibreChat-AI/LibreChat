@@ -156,9 +156,16 @@ export function createDiscordPacer(deps: {
     string,
     { limit: ReturnType<typeof createConcurrencyLimiter>; count: number }
   >();
-  function queueRead(credential: string, run: () => Promise<Response | number>) {
+  function queueRead(
+    credential: string,
+    concurrency: number,
+    run: () => Promise<Response | number>,
+  ) {
     // At most three local readers may poll. Mongo enforces the current configured allowance across processes.
-    const queue = queues.get(credential) ?? { limit: createConcurrencyLimiter(3), count: 0 };
+    const queue = queues.get(credential) ?? {
+      limit: createConcurrencyLimiter(concurrency),
+      count: 0,
+    };
     queue.count++;
     queues.set(credential, queue);
     return queue.limit(run).finally(() => {
@@ -611,7 +618,9 @@ export function createDiscordPacer(deps: {
       for (;;) {
         signal.throwIfAborted();
         const result = await (read
-          ? queueRead(scope.credential, () => detachOnAbort(run(), signal))
+          ? queueRead(scope.credential, pacer.readConcurrency ?? 3, () =>
+              detachOnAbort(run(), signal),
+            )
           : run());
         if (typeof result !== 'number') return result;
         await sleep(result, undefined, { signal });
