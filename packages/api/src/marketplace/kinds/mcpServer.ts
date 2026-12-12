@@ -145,6 +145,12 @@ export function projectMCPServer(source: ListingMCPSource): KindResult<Projectio
     return fail(ListingErrorCodes.FIELD_UNSUPPORTED, 'url');
   }
   const oauth = config.oauth;
+  for (const field of ['authorization_url', 'token_url', 'scope', 'client_id'] as const) {
+    const value = oauth?.[field];
+    if (typeof value === 'string' && /\{\{|%7B%7B/i.test(value)) {
+      return fail(ListingErrorCodes.FIELD_UNSUPPORTED, `oauth.${field}`);
+    }
+  }
   /**
    * A confidential client's secret is the publisher's and is never published, and installers have
    * no way to bring their own, so such a server could never sign in: it is refused instead.

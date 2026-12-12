@@ -31,6 +31,7 @@ function setup(
     config?: unknown;
     lock?: ListingMCPDeps['lock'];
     addDelay?: number;
+    mcpConfig?: Record<string, unknown>;
   } = {},
 ) {
   const calls: string[] = [];
@@ -100,7 +101,10 @@ function setup(
     deleteAclEntries: async () => undefined,
     uninstallOAuthMCP,
     lock: extra.lock,
-    getAppConfig: async () => ({ config: { marketplace: { mcp: { lockMs: 1000 } } } }),
+    getAppConfig: async () => ({
+      config: { marketplace: { mcp: { lockMs: 1000 } } },
+      mcpConfig: extra.mcpConfig,
+    }),
   } as unknown as ListingMCPDeps;
   return { mcp: createListingMCP(deps), calls, registry };
 }
@@ -115,6 +119,15 @@ describe('listing MCP servers', () => {
     ]);
     await commit?.();
     expect(calls[calls.length - 1]).toBe('tools:search|create_issue');
+  });
+
+  it('reserves the normalized form of each Config server name', async () => {
+    const { mcp, registry } = setup(undefined, versionId, 2, undefined, {
+      mcpConfig: { '!tracker!': {} },
+    });
+    await mcp.materialize({ listingId, versionId, kind: 'mcpServer' });
+    const reserved = (registry.addListingServer as jest.Mock).mock.calls[0][3];
+    expect(reserved).toEqual(expect.arrayContaining(['!tracker!', 'tracker']));
   });
 
   it('leaves the live server alone until the approval lands, then updates it', async () => {

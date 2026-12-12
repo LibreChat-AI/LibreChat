@@ -75,6 +75,12 @@ describe('projectMCPServer', () => {
       'url',
     ],
     [
+      'a user variable in an OAuth field',
+      { oauth: { client_id: '{{MY_CLIENT_ID}}' } },
+      ListingErrorCodes.FIELD_UNSUPPORTED,
+      'oauth.client_id',
+    ],
+    [
       'a key in the URL',
       { url: 'https://mcp.example.com/mcp?api_key=publisher-secret' },
       ListingErrorCodes.SECRET_DETECTED,
