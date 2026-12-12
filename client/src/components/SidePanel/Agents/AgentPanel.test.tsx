@@ -46,6 +46,7 @@ let mockModelPanelProps: Pick<
 > | null = null;
 let mockFormDefaults: Partial<AgentForm> = {};
 let mockAgentConfigStatus: InstructionsPromptStatus | undefined;
+let mockAgentConfigIsOfficial: boolean | undefined;
 let mockAgentSelectAgentQueryData: Agent | undefined;
 let mockUserRole = 'USER';
 let mockHasPermission = true;
@@ -234,9 +235,11 @@ jest.mock('./AgentConfig', () => ({
   __esModule: true,
   default: (props: {
     instructionsPromptStatus?: InstructionsPromptStatus;
+    isOfficial: boolean;
     channels?: React.ReactNode;
   }) => {
     mockAgentConfigStatus = props.instructionsPromptStatus;
+    mockAgentConfigIsOfficial = props.isOfficial;
     return (
       <div>
         {`Agent Config - ${props.instructionsPromptStatus ?? 'ready'}`}
@@ -244,6 +247,17 @@ jest.mock('./AgentConfig', () => ({
       </div>
     );
   },
+}));
+
+jest.mock('./AgentOfficialStatus', () => ({
+  __esModule: true,
+  default: ({ agentId, isOfficial }: { agentId: string; isOfficial: boolean }) => (
+    <div
+      data-testid="agent-official-status"
+      data-agent-id={agentId}
+      data-official={String(isOfficial)}
+    />
+  ),
 }));
 
 jest.mock('./AgentSelect', () => ({
@@ -443,6 +457,7 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
     capturedFormMethods = null;
     mockModelPanelProps = null;
     mockAgentConfigStatus = undefined;
+    mockAgentConfigIsOfficial = undefined;
     mockAgentSelectAgentQueryData = undefined;
     mockUserRole = 'USER';
     mockHasPermission = true;
@@ -466,6 +481,36 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
   });
 
   describe('AgentPanel', () => {
+    it.each([
+      ['official', { is_official: true }, true],
+      ['unmarked', {}, false],
+    ] as const)(
+      'passes the already-loaded %s agent status without querying another agent',
+      async (_label, status, expected) => {
+        const { mockUseGetAgentByIdQuery } = setupMocks();
+        mockAgentQuery(mockUseGetAgentByIdQuery, status);
+
+        render(<AgentPanel />, { wrapper: createWrapper() });
+
+        await waitFor(() => expect(mockAgentConfigIsOfficial).toBe(expected));
+        expect(mockUseGetAgentByIdQuery).toHaveBeenCalled();
+        expect(mockUseGetAgentByIdQuery.mock.calls.every(([id]) => id === 'agent-123')).toBe(true);
+      },
+    );
+
+    it('shows the status control in the read-only builder for a VIEW-only agent', async () => {
+      const { mockUseGetAgentByIdQuery } = setupMocks();
+      mockAgentQuery(mockUseGetAgentByIdQuery, { is_official: true });
+      mockPermissionBits = PermissionBits.VIEW;
+
+      render(<AgentPanel />, { wrapper: createWrapper() });
+
+      const control = await screen.findByTestId('agent-official-status');
+      expect(control).toHaveAttribute('data-agent-id', 'agent-123');
+      expect(control).toHaveAttribute('data-official', 'true');
+      expect(screen.queryByTestId('save-agent-button')).not.toBeInTheDocument();
+    });
+
     it.each([
       [PermissionBits.SHARE, true, true],
       [PermissionBits.SHARE, false, true],
@@ -1925,6 +1970,19 @@ describe('AgentPanel - full page', () => {
     ).toBeInTheDocument();
     expect(mockFooterProps?.save).toBe('saved');
     expect(screen.getByTestId('agent-back')).toBeInTheDocument();
+  });
+
+  it('shows official status management in the full-page read-only builder for VIEW-only access', async () => {
+    mockPermissionBits = PermissionBits.VIEW;
+    const { mockUseGetAgentByIdQuery } = setupMocks();
+    mockAgentQuery(mockUseGetAgentByIdQuery, { is_official: false });
+
+    render(<AgentPanel />, { wrapper: createPageWrapper() });
+
+    const control = await screen.findByTestId('agent-official-status');
+    expect(control).toHaveAttribute('data-agent-id', 'agent-123');
+    expect(control).toHaveAttribute('data-official', 'false');
+    expect(screen.queryByText(/Agent Config/)).not.toBeInTheDocument();
   });
 
   it('opens a chat at once when nothing is pending, and saves first when something is', () => {

@@ -109,7 +109,11 @@ export default function ColumnHeader({
   useBranch,
 }: ParallelColumnHeaderProps & { useBranch?: UseColumnBranch }): ReactNode {
   const localize = useLocalize();
-  const { useAgentsMap, useEndpointsConfig = noEndpointsConfig } = useMessagesHost();
+  const {
+    useAgentsMap,
+    useEndpointsConfig = noEndpointsConfig,
+    renderOfficialAgentAdornment,
+  } = useMessagesHost();
   const agentsMap = useAgentsMap();
   const endpointsConfig = useEndpointsConfig() ?? undefined;
 
@@ -159,6 +163,7 @@ export default function ColumnHeader({
           />
         </div>
         <span className="text-text-primary truncate text-sm font-medium">{author.name}</span>
+        {author.agent?.is_official === true && renderOfficialAgentAdornment?.()}
         <MessageTimestamp value={createdAt} />
       </div>
       {useBranch != null && (

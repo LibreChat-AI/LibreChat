@@ -13,6 +13,11 @@ import './motion.css';
 interface CategoryTabsProps {
   /** Array of agent categories to display as tabs */
   categories: t.TMarketplaceCategory[];
+  /** Optional non-tab filter inserted before the matching category chip. */
+  contentBeforeCategory?: {
+    category: string;
+    content: React.ReactNode;
+  };
   /** Currently selected tab value */
   activeTab: string;
   /** Whether categories are currently loading */
@@ -68,6 +73,7 @@ const resolveEdgeFade = ({ start, end, rtl }: TabScrollState): FadeEdge => {
 /** Keyboard-accessible category filters with immediate selection feedback. */
 const CategoryTabs: React.FC<CategoryTabsProps> = ({
   categories,
+  contentBeforeCategory,
   activeTab,
   isLoading,
   onChange,
@@ -244,8 +250,14 @@ const CategoryTabs: React.FC<CategoryTabsProps> = ({
   // Early return if no categories available
   if (!isLoading && (!categories || categories.length === 0)) {
     return (
-      <div className="text-text-secondary flex min-h-8 items-center justify-center text-center">
-        {localize('com_ui_no_categories')}
+      <div
+        className={cn(
+          'text-text-secondary flex min-h-8 min-w-0 flex-1 items-center justify-center gap-1.5 text-center',
+          isSmallScreen ? 'hide-scrollbar overflow-x-auto' : 'flex-wrap',
+        )}
+      >
+        <div>{localize('com_ui_no_categories')}</div>
+        {contentBeforeCategory?.content}
       </div>
     );
   }
@@ -284,36 +296,40 @@ const CategoryTabs: React.FC<CategoryTabsProps> = ({
         {categories.map((category, index) => {
           const displayName = getCategoryDisplayName(category);
           return (
-            <button
-              key={category.value}
-              id={`category-tab-${category.value}`}
-              type="button"
-              title={displayName}
-              onClick={() => onChange(category.value)}
-              onKeyDown={(e) => handleKeyDown(e, category.value)}
-              className={cn(
-                'focus-visible:ring-text-primary inline-flex h-8 min-w-0 cursor-pointer items-center justify-center rounded-full border px-2.5 text-xs font-medium whitespace-nowrap select-none focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset',
-                isSmallScreen ? 'max-w-[min(12rem,100%)] shrink-0' : 'max-w-[min(16rem,100%)]',
-                activeTab === category.value
-                  ? 'border-border-chrome-heavy bg-surface-active-alt text-text-primary'
-                  : 'border-border-chrome bg-surface-secondary text-text-secondary hover:bg-surface-hover hover:text-text-primary',
-              )}
-              role="tab"
-              aria-selected={activeTab === category.value}
-              aria-controls={`category-panel-${category.value}`}
-              tabIndex={activeTab === category.value ? 0 : -1}
-              aria-label={localize('com_agents_category_tab_label', {
-                category: displayName,
-                position: index + 1,
-                total: categories.length,
-              })}
-            >
-              <span dir="auto" className="min-w-0 truncate">
-                {displayName}
-              </span>
-            </button>
+            <React.Fragment key={category.value}>
+              {contentBeforeCategory?.category === category.value && contentBeforeCategory.content}
+              <button
+                id={`category-tab-${category.value}`}
+                type="button"
+                title={displayName}
+                onClick={() => onChange(category.value)}
+                onKeyDown={(e) => handleKeyDown(e, category.value)}
+                className={cn(
+                  'focus-visible:ring-text-primary inline-flex h-8 min-w-0 cursor-pointer items-center justify-center rounded-full border px-2.5 text-xs font-medium whitespace-nowrap select-none focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset',
+                  isSmallScreen ? 'max-w-[min(12rem,100%)] shrink-0' : 'max-w-[min(16rem,100%)]',
+                  activeTab === category.value
+                    ? 'border-border-chrome-heavy bg-surface-active-alt text-text-primary'
+                    : 'border-border-chrome bg-surface-secondary text-text-secondary hover:bg-surface-hover hover:text-text-primary',
+                )}
+                role="tab"
+                aria-selected={activeTab === category.value}
+                aria-controls={`category-panel-${category.value}`}
+                tabIndex={activeTab === category.value ? 0 : -1}
+                aria-label={localize('com_agents_category_tab_label', {
+                  category: displayName,
+                  position: index + 1,
+                  total: categories.length,
+                })}
+              >
+                <span dir="auto" className="min-w-0 truncate">
+                  {displayName}
+                </span>
+              </button>
+            </React.Fragment>
           );
         })}
+        {!categories.some((category) => category.value === contentBeforeCategory?.category) &&
+          contentBeforeCategory?.content}
       </div>
       {isSmallScreen && scrollState.end && (
         <Button
@@ -340,7 +356,22 @@ const CategoryTabs: React.FC<CategoryTabsProps> = ({
       delay={100} // Very short delay since categories should load quickly
       loadingComponent={loadingSkeleton}
     >
-      {tabsContent}
+      <div
+        className={cn(
+          'flex min-w-0 flex-1 items-center gap-1.5',
+          isSmallScreen ? 'hide-scrollbar overflow-x-auto' : 'flex-wrap',
+        )}
+      >
+        <SmartLoader
+          className="contents"
+          isLoading={isLoading}
+          hasData={categories?.length > 0}
+          delay={100}
+          loadingComponent={loadingSkeleton}
+        >
+          {tabsContent}
+        </SmartLoader>
+      </div>
     </SmartLoader>
   );
 };

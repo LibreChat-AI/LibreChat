@@ -185,6 +185,7 @@ export const DynamicQueryKeys = {
 } as const;
 
 export enum MutationKeys {
+  setAgentOfficialStatus = 'setAgentOfficialStatus',
   resumeFixedSchedule = 'resumeFixedSchedule',
   stopFixedSchedule = 'stopFixedSchedule',
   discordBindingChange = 'discordBindingChange',

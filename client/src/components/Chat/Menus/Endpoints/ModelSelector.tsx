@@ -2,7 +2,7 @@ import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useIsFetching } from '@tanstack/react-query';
 import { Skeleton, TooltipAnchor } from '@librechat/client';
-import { Constants, QueryKeys, isAgentsEndpoint } from 'librechat-data-provider';
+import { Constants, EModelEndpoint, QueryKeys, isAgentsEndpoint } from 'librechat-data-provider';
 import type { ModelSelectorProps } from '~/common';
 import {
   renderModelSpecs,
@@ -14,6 +14,7 @@ import { ModelSelectorChatProvider, useModelSelectorChatContext } from './ModelS
 import { isModelSelectorResolving, readTriggerWidth, writeTriggerWidth } from './bounds';
 import { ModelSelectorProvider, useModelSelectorContext } from './ModelSelectorContext';
 import { useShortcutAriaKey, useShortcutHint } from '~/hooks/useKeyboardShortcuts';
+import OfficialAgentIcon from '~/components/Agents/OfficialAgentIcon';
 import { useGetEndpointsQuery, useGetStartupConfig } from '~/data-provider';
 import { getSelectedIcon, getDisplayValue } from './utils';
 import { activateCatalog } from '~/hooks/useCatalogWarmup';
@@ -78,6 +79,11 @@ export function ModelSelectorContent({
     onOpenChange,
     keyDialogEndpoint,
   } = useModelSelectorContext();
+  const selectedIsOfficialAgent =
+    !selectedValues.modelSpec &&
+    selectedValues.endpoint === EModelEndpoint.agents &&
+    selectedValues.model != null &&
+    agentsMap?.[selectedValues.model]?.is_official === true;
 
   const selectedIcon = useMemo(
     () =>
@@ -156,6 +162,7 @@ export function ModelSelectorContent({
           <span id={valueId} dir="auto" className="min-w-0 truncate text-start">
             {selectedDisplayValue}
           </span>
+          {selectedIsOfficialAgent && <OfficialAgentIcon static />}
         </>
       )}
     </button>
@@ -202,14 +209,11 @@ export function ModelSelectorContent({
           renderSearchResults(searchResults, localize, searchValue)
         ) : (
           <>
-            {/* Render ungrouped modelSpecs (no group field) */}
             {renderModelSpecs(
               modelSpecs?.filter((spec) => !spec.group) || [],
               selectedValues.modelSpec || '',
             )}
-            {/* Render endpoints (will include grouped specs matching endpoint names) */}
             {renderEndpoints(mappedEndpoints ?? [])}
-            {/* Render custom groups (specs with group field not matching any endpoint) */}
             {renderCustomGroups(modelSpecs || [], mappedEndpoints ?? [])}
           </>
         )}

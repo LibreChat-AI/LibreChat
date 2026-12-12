@@ -18,7 +18,7 @@ import type { Request, Response, RequestHandler } from 'express';
 import type { SkillsHandlers, SkillsHandlersDeps } from './handlers';
 import type { AgentManagementReadDeps } from '../agents/reads';
 import type { ServerRequest } from '~/types';
-import { agentManagementListSchema, mapAgentManagementError } from '../agents/management';
+import { agentManagementPaginationSchema, mapAgentManagementError } from '../agents/management';
 import { isContentFilterError } from '../middleware/contentFilter';
 import { checkAccessWithRequestCache } from '../middleware/access';
 import { assertSkillFileContentAllowed } from './protection';
@@ -136,7 +136,7 @@ export const skillDeleteResponseSchema: z.ZodType<TDeleteSkillResponse> = z.obje
   deleted: z.literal(true),
   cleanupComplete: z.boolean(),
 });
-const listSchema = agentManagementListSchema;
+const listSchema = agentManagementPaginationSchema;
 
 type ManagementRequest = Request &
   Pick<ServerRequest, 'user' | 'config'> & {

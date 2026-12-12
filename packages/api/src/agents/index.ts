@@ -5,6 +5,7 @@ export * from './attachments';
 export * from './attachable';
 export * from './chain';
 export * from './callerCapabilities';
+export * from './officialStatus';
 export * from './client';
 export * from './config';
 export * from './checkpointer';

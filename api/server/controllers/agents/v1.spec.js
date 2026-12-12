@@ -790,6 +790,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         });
 
       expect(createdResponse.status).toBe(201);
+      expect(createdResponse.body.is_official).toBe(false);
       expect(createdResponse.body).toEqual(
         expect.objectContaining({
           id: expect.stringMatching(/^agent_/),
@@ -859,6 +860,9 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         },
       );
 
+      await tenantStorage.run({ tenantId }, () =>
+        Agent.updateOne({ id: createdResponse.body.id, tenantId }, { $set: { is_official: true } }),
+      );
       const updatedResponse = await request(app)
         .patch(`/api/agents/v1/agents/${createdResponse.body.id}`)
         .set('Authorization', 'Bearer valid-token')
@@ -874,6 +878,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
           id: createdResponse.body.id,
           name: 'Updated Managed Agent',
           description: 'Description that remains unchanged',
+          is_official: true,
           avatar: null,
           conversation_starters: [],
           version: 2,
@@ -900,6 +905,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       expect(created.tenantId).toBe(tenantId);
       expect(created.author.toString()).toBe(userId);
       expect(created.name).toBe('Updated Managed Agent');
+      expect(created.is_official).toBe(true);
       expect(created.description).toBe('Description that remains unchanged');
       expect(created.avatar).toBeNull();
       expect(created.conversation_starters).toEqual([]);
@@ -1522,6 +1528,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         provider: 'azureOpenAI',
         model: 'gpt-5.5',
         author: mockReq.user.id,
+        is_official: true,
         model_parameters: {
           useResponsesApi: true,
           web_search: true,
@@ -1551,6 +1558,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         reasoning_effort: 'low',
         maxContextTokens: 4096,
       });
+      expect(response.is_official).toBe(true);
       expect(response.model_parameters.temperature).toBeUndefined();
       expect(response.model_parameters.apiKey).toBeUndefined();
     });
@@ -3810,6 +3818,38 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       listSpy.mockRestore();
     });
 
+    test('filters the list to official agents alongside category and search', async () => {
+      const listSpy = jest.spyOn(db, 'getListAgentsByAccess').mockResolvedValue({
+        object: 'list',
+        data: [],
+        first_id: null,
+        last_id: null,
+        has_more: false,
+        after: null,
+      });
+      mockReq.query = {
+        category: 'productivity',
+        search: 'support',
+        is_official: 'true',
+      };
+
+      try {
+        await getListAgentsHandler(mockReq, mockRes);
+
+        expect(listSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            otherParams: expect.objectContaining({
+              category: 'productivity',
+              is_official: true,
+              $or: expect.any(Array),
+            }),
+          }),
+        );
+      } finally {
+        listSpy.mockRestore();
+      }
+    });
+
     test('lets a manage:agents role discover unshared agents by search', async () => {
       await db.grantCapability({
         principalType: PrincipalType.ROLE,
@@ -4108,6 +4148,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
           'description',
           'edges',
           'id',
+          'is_official',
           'isEditable',
           'is_promoted',
           'name',
@@ -4125,6 +4166,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
           author: userA.toString(),
           category: 'general',
           is_promoted: true,
+          is_official: false,
           tools: ['execute_code'],
           edges: [{ from: agentA1.id, to: agentA2.id }],
           subagents: { enabled: true, agent_ids: [agentA2.id] },
@@ -6725,6 +6767,29 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
     });
 
     describe('duplicateAgentHandler', () => {
+      test('does not copy official status to the duplicate', async () => {
+        const source = await Agent.create({
+          id: `agent_${nanoid()}`,
+          author: mockReq.user.id,
+          name: 'Official source',
+          provider: 'openai',
+          model: 'gpt-4',
+          is_official: true,
+        });
+
+        mockReq.params = { id: source.id };
+
+        await duplicateAgentHandler(mockReq, mockRes);
+
+        const duplicateId = mockRes.json.mock.calls[0][0].agent.id;
+        const [original, duplicate] = await Promise.all([
+          Agent.findOne({ id: source.id }).lean(),
+          Agent.findOne({ id: duplicateId }).lean(),
+        ]);
+        expect(original.is_official).toBe(true);
+        expect(duplicate.is_official).toBe(false);
+      });
+
       test('copies the link verbatim, with no extra ACL check on the write', async () => {
         const { groupId } = await createPromptGroupFixture();
         // No VIEW grant: duplication must succeed regardless.

@@ -52,6 +52,7 @@ export type AgentManagementUpdate = Omit<
 export type AgentManagementList = {
   limit: number;
   cursor?: string;
+  is_official?: boolean;
 };
 export type AgentManagementResponse = Omit<
   z.output<typeof agentUpdateSchema>,
@@ -60,6 +61,7 @@ export type AgentManagementResponse = Omit<
   id: string;
   provider: string;
   model: string | null;
+  is_official: boolean;
   version: number;
   createdAt: string;
   updatedAt: string;
@@ -155,10 +157,23 @@ const agentManagementCursorSchema = z
     }
   });
 
+const agentManagementPaginationShape = {
+  limit: z.coerce.number().int().min(1).max(MAX_LIST_LIMIT).default(DEFAULT_LIST_LIMIT),
+  cursor: agentManagementCursorSchema.optional(),
+};
+
+export const agentManagementPaginationSchema: z.ZodType<
+  Pick<AgentManagementList, 'limit' | 'cursor'>,
+  unknown
+> = z.object(agentManagementPaginationShape).strict();
+
 export const agentManagementListSchema: z.ZodType<AgentManagementList, unknown> = z
   .object({
-    limit: z.coerce.number().int().min(1).max(MAX_LIST_LIMIT).default(DEFAULT_LIST_LIMIT),
-    cursor: agentManagementCursorSchema.optional(),
+    ...agentManagementPaginationShape,
+    is_official: z
+      .boolean()
+      .optional()
+      .describe('When true, return only centrally official agents.'),
   })
   .strict();
 
@@ -204,6 +219,7 @@ export const agentManagementResponseSchema: z.ZodType<AgentManagementResponse> =
     id: z.string().min(1),
     provider: z.string(),
     model: z.string().nullable(),
+    is_official: z.boolean(),
     version: z.number().int().nonnegative(),
     createdAt: timestampSchema,
     updatedAt: timestampSchema,
@@ -294,6 +310,7 @@ export function projectAgentManagementResponse(
     provider: source.provider,
     sdk_runtime: source.sdk_runtime,
     model: source.model,
+    is_official: source.is_official === true,
     version: getVersion(source),
     createdAt: toTimestamp(source.createdAt),
     updatedAt: toTimestamp(source.updatedAt),

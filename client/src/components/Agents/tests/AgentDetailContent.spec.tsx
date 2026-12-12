@@ -14,6 +14,7 @@ import AgentDetailContent from '../AgentDetailContent';
 const mockToggleFavoriteAgent = jest.fn();
 let mockIsFavorite = false;
 let mockIsUpdating = false;
+let mockCanManageOfficialStatus = false;
 const mockOpenerLabel = 'Marketplace opener';
 const queryClients = new Set<QueryClient>();
 
@@ -23,6 +24,11 @@ jest.mock('@librechat/client', () => ({
 }));
 
 jest.mock('~/hooks', () => ({
+  useAgentOfficialStatus: () => ({
+    enabled: true,
+    description: 'Official agent',
+    canManage: mockCanManageOfficialStatus,
+  }),
   useFavorites: () => ({
     isFavoriteAgent: () => mockIsFavorite,
     toggleFavoriteAgent: mockToggleFavoriteAgent,
@@ -43,6 +49,7 @@ jest.mock('~/hooks', () => ({
         'Choose a prompt to open a new chat. You can edit it before sending.',
       com_agents_start_chat: 'Start chat',
       com_ui_agent: 'Agent',
+      com_ui_official_agent: 'Official agent',
       com_ui_close: 'Close',
       com_ui_pin: 'Pin',
       com_ui_unpin: 'Unpin',
@@ -183,6 +190,7 @@ describe('AgentDetailContent', () => {
     jest.clearAllMocks();
     mockIsFavorite = false;
     mockIsUpdating = false;
+    mockCanManageOfficialStatus = false;
   });
 
   afterEach(() => {
@@ -211,6 +219,22 @@ describe('AgentDetailContent', () => {
       'mailto:support@example.com',
     );
     expect(screen.queryByText('Contact:')).not.toBeInTheDocument();
+    expect(screen.queryByText('Official status')).not.toBeInTheDocument();
+  });
+
+  it('shows the official status badge in the detail title', () => {
+    renderDetail({ ...baseAgent, is_official: true });
+
+    expect(screen.getByRole('img', { name: 'Official agent' })).toBeInTheDocument();
+  });
+
+  it('keeps status management out of the detail view while displaying the Official badge', () => {
+    mockCanManageOfficialStatus = true;
+    renderDetail({ ...baseAgent, is_official: true });
+
+    expect(screen.getByRole('img', { name: 'Official agent' })).toBeInTheDocument();
+    expect(screen.queryByText('Official status')).not.toBeInTheDocument();
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
   });
 
   it('renders a rich description as sanitized markup outside a paragraph', () => {

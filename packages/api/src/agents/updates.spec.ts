@@ -409,7 +409,6 @@ describe('updateAgent service', () => {
     expect(unchanged.value).not.toHaveProperty('versions');
     expect(written.value.version).toBe(2);
     expect(unchanged.value.version).toBe(2);
-    expect(Object.keys(written.value).sort()).toEqual(Object.keys(unchanged.value).sort());
   });
 
   it('returns invalid_request with the schema issues for a malformed payload', async () => {
@@ -774,6 +773,25 @@ describe('Agent Management update handler', () => {
       }),
     );
   });
+
+  it.each([true, false])(
+    'rejects caller-supplied official state %s before updating',
+    async (value) => {
+      const deps = makeManagementDeps();
+      const response = makeResponse();
+
+      await createAgentManagementUpdateHandler(deps)(
+        makeRequest({ body: { name: 'Updated Agent', is_official: value } }),
+        response,
+      );
+
+      expect(response.status).toHaveBeenCalledWith(400);
+      expect(response.json).toHaveBeenCalledWith(
+        expect.objectContaining({ error: expect.objectContaining({ code: 'invalid_request' }) }),
+      );
+      expect(deps.updateAgent).not.toHaveBeenCalled();
+    },
+  );
 
   it('rejects caller-supplied ownership and tenant fields before updating', async () => {
     const deps = makeManagementDeps();

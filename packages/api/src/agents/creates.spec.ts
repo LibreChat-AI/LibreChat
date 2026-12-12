@@ -561,6 +561,7 @@ describe('Agent Management create handler', () => {
       name: 'Managed Agent',
       provider: 'openAI',
       model: 'gpt-5',
+      is_official: false,
       version: 1,
       createdAt: '2026-09-03T10:00:00.000Z',
       updatedAt: '2026-09-03T10:00:00.000Z',
@@ -582,6 +583,25 @@ describe('Agent Management create handler', () => {
     );
     expect(deps.createAgent).not.toHaveBeenCalled();
   });
+
+  it.each([true, false])(
+    'rejects caller-supplied official state %s before creation',
+    async (value) => {
+      const deps = makeManagementDeps();
+      const response = makeResponse();
+
+      await createAgentManagementCreateHandler(deps)(
+        makeRequest({ body: { ...validBody, is_official: value } }),
+        response,
+      );
+
+      expect(response.status).toHaveBeenCalledWith(400);
+      expect(response.json).toHaveBeenCalledWith(
+        expect.objectContaining({ error: expect.objectContaining({ code: 'invalid_request' }) }),
+      );
+      expect(deps.createAgent).not.toHaveBeenCalled();
+    },
+  );
 
   it('rejects a null model as invalid input before persistence', async () => {
     const deps = makeManagementDeps();

@@ -3,6 +3,7 @@ import {
   AGENT_SORT_OPTIONS,
   mapMarketplaceListError,
   marketplaceMineFilter,
+  marketplaceOfficialFilter,
   resolveMarketplaceListQuery,
 } from './marketplace';
 
@@ -21,6 +22,16 @@ describe('resolveMarketplaceListQuery', () => {
 
   test('ignores a repeated sort parameter rather than passing an array on', () => {
     expect(resolveMarketplaceListQuery({ sort: ['popular', 'author'] }).sort).toBeUndefined();
+  });
+
+  test('restricts to official agents only for is_official=true', () => {
+    expect(resolveMarketplaceListQuery({ is_official: 'true' }).officialOnly).toBe(true);
+    for (const is_official of ['false', '', ['true'], undefined]) {
+      expect(
+        resolveMarketplaceListQuery({ is_official } as { is_official?: string | string[] })
+          .officialOnly,
+      ).toBe(false);
+    }
   });
 
   test('restricts to the caller only for mine=1', () => {
@@ -44,6 +55,18 @@ describe('marketplaceMineFilter', () => {
         marketplaceMineFilter(resolveMarketplaceListQuery({ mine } as { mine?: string }), 'user_1'),
       ).toEqual({});
     }
+  });
+});
+
+describe('marketplaceOfficialFilter', () => {
+  test('adds only the official-agent condition when the filter is on', () => {
+    expect(marketplaceOfficialFilter(resolveMarketplaceListQuery({ is_official: 'true' }))).toEqual(
+      { is_official: true },
+    );
+  });
+
+  test('contributes nothing when the filter is off', () => {
+    expect(marketplaceOfficialFilter(resolveMarketplaceListQuery({}))).toEqual({});
   });
 });
 

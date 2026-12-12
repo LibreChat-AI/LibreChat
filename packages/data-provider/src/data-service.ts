@@ -1249,6 +1249,12 @@ export const revertAgentVersion = ({
   version_index: number;
 }): Promise<ag.Agent> => request.post(endpoints.revertAgentVersion(agent_id), { version_index });
 
+export const setAgentOfficialStatus = ({
+  agent_id,
+  is_official,
+}: ag.AgentOfficialStatusParams): Promise<ag.AgentOfficialStatusResponse> =>
+  request.put(endpoints.agentOfficialStatus(agent_id), { is_official });
+
 /* Marketplace */
 
 /**

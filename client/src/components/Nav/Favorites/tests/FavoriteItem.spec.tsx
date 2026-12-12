@@ -1,3 +1,4 @@
+import userEvent from '@testing-library/user-event';
 import { render, screen, fireEvent } from '@testing-library/react';
 import type { Agent, TModelSpec, TEndpointsConfig } from 'librechat-data-provider';
 import type { FavoriteModel } from '~/store/favorites';
@@ -9,6 +10,11 @@ const mockRemoveFavoriteModel = jest.fn();
 const mockRemoveFavoriteSpec = jest.fn();
 
 jest.mock('~/hooks', () => ({
+  useAgentOfficialStatus: () => ({
+    enabled: true,
+    description: 'Official agent',
+    canManage: false,
+  }),
   useLocalize: () => (key: string) => key,
   useFavorites: () => ({
     removeFavoriteAgent: mockRemoveFavoriteAgent,
@@ -70,6 +76,38 @@ describe('FavoriteItem', () => {
       render(<FavoriteItem type="agent" item={baseAgent} onSelectEndpoint={onSelectEndpoint} />);
       expect(screen.getByText('Research Agent')).toBeInTheDocument();
       expect(screen.getByTestId('agent-avatar')).toBeInTheDocument();
+    });
+
+    it('shows the official status badge for a pinned official agent', () => {
+      render(
+        <FavoriteItem
+          type="agent"
+          item={{ ...baseAgent, is_official: true }}
+          onSelectEndpoint={jest.fn()}
+        />,
+      );
+
+      expect(screen.getByRole('img', { name: 'com_ui_official_agent' })).toBeInTheDocument();
+    });
+
+    it('shows the badge tooltip on focus without activating the favorite row', async () => {
+      const user = userEvent.setup();
+      const onSelectEndpoint = jest.fn();
+      render(
+        <FavoriteItem
+          type="agent"
+          item={{ ...baseAgent, is_official: true }}
+          onSelectEndpoint={onSelectEndpoint}
+        />,
+      );
+
+      await user.tab();
+      await user.tab();
+      const badge = screen.getByRole('img', { name: 'com_ui_official_agent' });
+      expect(badge).toHaveFocus();
+      expect(await screen.findByRole('tooltip')).toHaveTextContent('Official agent');
+      await user.keyboard('{Enter}');
+      expect(onSelectEndpoint).not.toHaveBeenCalled();
     });
 
     it('has aria-label formatted as "<name> (com_ui_agent)"', () => {

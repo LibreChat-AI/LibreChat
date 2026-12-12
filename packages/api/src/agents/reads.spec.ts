@@ -1,3 +1,5 @@
+import express from 'express';
+import request from 'supertest';
 import { Types } from 'mongoose';
 import { SystemCapabilities } from '@librechat/data-schemas';
 import {
@@ -196,6 +198,33 @@ describe('Agent list access', () => {
 });
 
 describe('Agent Management read handlers', () => {
+  it('accepts is_official=true on the Management list HTTP endpoint', async () => {
+    const deps = makeDeps({
+      getAgentManagementListByAccess: jest.fn().mockResolvedValue({
+        data: [{ ...agent, is_official: true }],
+        has_more: false,
+        after: null,
+      }),
+    });
+    const app = express();
+    app.use((req, _res, next) => {
+      req.user = user;
+      next();
+    });
+    const list = createAgentManagementReadHandlers(deps).list;
+    app.get('/agents', (req, res, next) => {
+      void list(req, res).catch(next);
+    });
+
+    const response = await request(app).get('/agents?is_official=true');
+
+    expect(response.status).toBe(200);
+    expect(response.body.data).toEqual([expect.objectContaining({ is_official: true })]);
+    expect(deps.getAgentManagementListByAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ isOfficial: true }),
+    );
+  });
+
   it('keeps legacy oversized approval options readable in GET and list responses', async () => {
     const legacy = {
       ...agent,
@@ -253,6 +282,39 @@ describe('Agent Management read handlers', () => {
         data: [expect.objectContaining({ id: 'agent-one' })],
       }),
     );
+  });
+
+  it('accepts the official filter from an HTTP query and forwards it to persistence', async () => {
+    const deps = makeDeps();
+    const response = makeResponse();
+
+    await createAgentManagementReadHandlers(deps).list(
+      makeRequest({ query: { is_official: 'true' } }),
+      response,
+    );
+
+    expect(deps.getAgentManagementListByAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ isOfficial: true }),
+    );
+    expect(response.status).toHaveBeenCalledWith(200);
+  });
+
+  it('treats a false official filter as no filtering and rejects invalid values', async () => {
+    const deps = makeDeps();
+    const handler = createAgentManagementReadHandlers(deps).list;
+    const falseResponse = makeResponse();
+
+    await handler(makeRequest({ query: { is_official: 'false' } }), falseResponse);
+
+    expect(deps.getAgentManagementListByAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ isOfficial: false }),
+    );
+    const invalidResponse = makeResponse();
+
+    await handler(makeRequest({ query: { is_official: 'yes' } }), invalidResponse);
+
+    expect(invalidResponse.status).toHaveBeenCalledWith(400);
+    expect(deps.getAgentManagementListByAccess).toHaveBeenCalledTimes(1);
   });
 
   it('rejects malformed cursors before ACL or persistence work', async () => {

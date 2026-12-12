@@ -1,4 +1,5 @@
 import React from 'react';
+import userEvent from '@testing-library/user-event';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useForm, useWatch, Controller, FormProvider } from 'react-hook-form';
 import type { UseMutationResult, QueryObserverResult } from '@tanstack/react-query';
@@ -7,9 +8,11 @@ import type { UseFormReturn } from 'react-hook-form';
 import type { AgentForm } from '~/common';
 import AgentSelect from '../AgentSelect';
 
-const mockListAgents = jest.fn<{ data: { id: string; name: string }[] }, unknown[]>(() => ({
-  data: [],
-}));
+const mockListAgents = jest.fn<
+  { data: { id: string; name: string; is_official?: boolean }[] },
+  unknown[]
+>(() => ({ data: [] }));
+const mockSelectOption = jest.fn();
 
 jest.mock('~/data-provider', () => ({
   useListAgentsQuery: (...args: unknown[]) => mockListAgents(...args),
@@ -19,20 +22,40 @@ jest.mock('~/data-provider', () => ({
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
   useAgentDefaultPermissionLevel: () => 1,
+  useAgentOfficialStatus: () => ({
+    enabled: true,
+    description: 'Official agent',
+    canManage: false,
+  }),
 }));
 
 jest.mock('@librechat/client', () => ({
   ControlCombobox: ({
     searchActions,
     items,
+    selectedRightAdornment,
   }: {
     searchActions?: React.ReactNode;
-    items: { label: string; value: string }[];
+    items: { label: string; value: string; rightAdornment?: React.ReactNode }[];
+    selectedRightAdornment?: React.ReactNode;
   }) => (
     <div data-testid="agent-select-combobox">
       {searchActions}
+      <div data-testid="selected-right-adornment">{selectedRightAdornment}</div>
       {items.map((item) => (
-        <span key={item.value}>{item.label}</span>
+        <div
+          key={item.value}
+          role="option"
+          aria-selected={false}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+              mockSelectOption(item.value);
+            }
+          }}
+        >
+          <span>{item.label}</span>
+          {item.rightAdornment}
+        </div>
       ))}
     </div>
   ),
@@ -41,6 +64,12 @@ jest.mock('@librechat/client', () => ({
   ),
   TooltipAnchor: ({ render }: { render: React.ReactNode }) => render,
 }));
+
+beforeEach(() => {
+  mockListAgents.mockClear();
+  mockListAgents.mockReturnValue({ data: [] });
+  mockSelectOption.mockClear();
+});
 
 /**
  * Renders `AgentSelect` with an already-successful `agentQuery`, which drives its
@@ -207,6 +236,32 @@ describe('AgentSelect resetAgentForm', () => {
 });
 
 describe('AgentSelect ownership filter', () => {
+  it('keeps official badges in the selected control and dropdown without activating the option', async () => {
+    const user = userEvent.setup();
+    mockListAgents.mockReturnValue({
+      data: [{ id: 'agent_1', name: 'Agent', is_official: true }],
+    });
+
+    render(
+      <Harness
+        agent={createAgent({ is_official: true })}
+        selectedAgentId="agent_1"
+        onMethods={() => undefined}
+      />,
+    );
+
+    const badges = screen.getAllByRole('img', { name: 'com_ui_official_agent' });
+    expect(badges).toHaveLength(2);
+    expect(badges[0]).not.toHaveAttribute('tabindex');
+
+    await user.tab();
+    await user.tab();
+
+    expect(badges[1]).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(mockSelectOption).not.toHaveBeenCalled();
+  });
+
   it('renders an icon-only quiet filter with an accessible name', () => {
     render(<Harness agent={createAgent()} onMethods={() => undefined} />);
     const toggle = screen.getByRole('button', { name: 'com_agents_my_agents' });

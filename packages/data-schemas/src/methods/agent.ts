@@ -1319,6 +1319,10 @@ export function createAgentMethods(
     versionIndex: number,
     options?: RevertAgentVersionOptions,
   ) => Promise<IAgent>;
+  setAgentOfficialStatus: (
+    id: string,
+    isOfficial: boolean,
+  ) => Promise<{ id: string; is_official: boolean } | null>;
   countPromotedAgents: () => Promise<number>;
   addAgentResourceFile: ({
     agent_id,
@@ -1371,6 +1375,7 @@ export function createAgentMethods(
     tenantId: string;
     limit: number;
     after?: string | null;
+    isOfficial?: boolean;
   }) => Promise<{
     data: Array<IAgent & { version: number; createdAt: Date; updatedAt: Date }>;
     has_more: boolean;
@@ -1478,7 +1483,7 @@ export function createAgentMethods(
         agentData.skills_enabled = false;
       }
     }
-    const { author: _author, ...versionData } = agentData;
+    const { author: _author, is_official: _isOfficial, ...versionData } = agentData;
     const timestamp = new Date();
     const initialAgentData = {
       ...agentData,
@@ -1785,6 +1790,7 @@ export function createAgentMethods(
     if (currentAgent) {
       const currentObject = currentAgent.toObject() as unknown as Record<string, unknown>;
       const { __v, _id, id: __id, versions, author: _author, ...versionData } = currentObject;
+      delete versionData.is_official;
       const { $push, $pull, $addToSet, $unset, ...directUpdates } = updateData;
 
       /** Self-heal: drop allowlist ids whose skill no longer exists in the
@@ -2474,7 +2480,6 @@ export function createAgentMethods(
         ? { tenantId: tenantId ?? null }
         : { _id: { $in: accessibleIds } }),
     };
-
     // `.find()` casts query values against the schema automatically; the aggregate
     // branch below builds a raw `$match` stage, which does not. Cast unconditionally
     // (both branches) so this stays true even if the `.find()` branch changes later.
@@ -2495,6 +2500,7 @@ export function createAgentMethods(
       category: 1,
       support_contact: 1,
       is_promoted: 1,
+      is_official: 1,
     };
 
     if (includeSkillConfig) {
@@ -2521,6 +2527,7 @@ export function createAgentMethods(
     }
 
     const finalizeAgent = (agent: Record<string, unknown>): Record<string, unknown> => {
+      agent.is_official = agent.is_official === true;
       if (includeExecutionConfig) {
         agent.tools =
           Array.isArray(agent.tools) && agent.tools.includes(EToolResources.execute_code)
@@ -3238,12 +3245,14 @@ export function createAgentMethods(
     tenantId,
     limit,
     after = null,
+    isOfficial,
   }: {
     /** `null` means the caller already passed the unrestricted management-capability check. */
     accessibleIds: Types.ObjectId[] | null;
     tenantId: string;
     limit: number;
     after?: string | null;
+    isOfficial?: boolean;
   }): Promise<{
     data: Array<IAgent & { version: number; createdAt: Date; updatedAt: Date }>;
     has_more: boolean;
@@ -3253,6 +3262,7 @@ export function createAgentMethods(
     const match: QueryFilter<IAgent> = {
       tenantId,
       ...(accessibleIds != null ? { _id: { $in: accessibleIds } } : {}),
+      ...(isOfficial === true ? { is_official: true } : {}),
     };
 
     if (after) {
@@ -3330,6 +3340,7 @@ export function createAgentMethods(
     delete revertToVersion.versions;
     delete revertToVersion.author;
     delete revertToVersion.updatedBy;
+    delete revertToVersion.is_official;
 
     /** Version snapshots can predate skill deletions; restoring one verbatim
      *  would resurrect dangling allowlist ids that scope the catalog to
@@ -3432,6 +3443,26 @@ export function createAgentMethods(
   }
 
   /**
+   * Sets central official status without creating a version, so history never carries it and a
+   * revert cannot restore it. Returns `null` when no agent matches the id in the current tenant.
+   */
+  async function setAgentOfficialStatus(
+    id: string,
+    isOfficial: boolean,
+  ): Promise<{ id: string; is_official: boolean } | null> {
+    const Agent = mongoose.models.Agent as Model<IAgent>;
+    const updated = await Agent.findOneAndUpdate(
+      { id },
+      { $set: { is_official: isOfficial } },
+      { new: true, projection: { id: 1, is_official: 1 } },
+    ).lean<IAgent>();
+    if (!updated) {
+      return null;
+    }
+    return { id: updated.id, is_official: updated.is_official === true };
+  }
+
+  /**
    * Counts the number of promoted agents.
    */
   async function countPromotedAgents(): Promise<number> {
@@ -3489,6 +3520,7 @@ export function createAgentMethods(
     deleteAgent,
     deleteUserAgents,
     revertAgentVersion,
+    setAgentOfficialStatus,
     countPromotedAgents,
     addAgentResourceFile,
     getListAgentsByAccess,

@@ -1,11 +1,14 @@
 import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
-import { dataService, EModelEndpoint } from 'librechat-data-provider';
+import { configSchema, dataService, EModelEndpoint } from 'librechat-data-provider';
+import type { TStartupConfig } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { RecoilRoot } from 'recoil';
 import { MemoryRouter, Routes, Route, useLocation, useNavigate } from 'react-router-dom';
 import type t from 'librechat-data-provider';
 import Marketplace from '../Marketplace';
+import { startupConfigKey } from '~/data-provider/Endpoints/queries';
 
 const mockCategories = [
   { value: 'promoted', label: 'com_agents_top_picks' },
@@ -21,6 +24,7 @@ const mockLocalize = jest.fn(
       com_nav_toggle_nav: 'Open sidebar',
       com_agents_marketplace: 'Agent Marketplace',
       com_agents_filter_mine: 'Only Agents I created',
+      com_agents_filter_official_agents: 'Official',
       com_agents_my_agents: 'My agents',
       com_agents_sort_label: 'Sort by',
       com_agents_sort_newest: 'Newest first',
@@ -56,6 +60,7 @@ let mockAppTitle: string | undefined;
 let mockHasAccess = true;
 
 jest.mock('~/hooks', () => ({
+  useAgentOfficialStatus: jest.requireActual('~/hooks/Agents/useAgentOfficialStatus').default,
   useLocalize: () => mockLocalize,
   useDocumentTitle: jest.requireActual('~/hooks/useDocumentTitle').default,
   useHasAccess: jest.fn(() => mockHasAccess),
@@ -64,7 +69,7 @@ jest.mock('~/hooks', () => ({
 }));
 
 jest.mock('~/data-provider', () => ({
-  useGetStartupConfig: () => ({ data: { appTitle: mockAppTitle } }),
+  ...jest.requireActual('~/data-provider'),
   useGetEndpointsQuery: jest.fn(() => ({ data: {} })),
   useGetAgentCategoriesQuery: jest.fn(() => ({ data: mockCategories, isLoading: false })),
 }));
@@ -146,21 +151,33 @@ const LocationDisplay = () => {
 const renderMarketplace = (
   initialEntry = '/workspace/marketplace/productivity',
   agents: t.Agent[] = [agent('one')],
+  officialStatusEnabled = true,
 ) => {
   marketplace.mockResolvedValue(response(agents));
 
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClients.add(queryClient);
+  const startup: Pick<TStartupConfig, 'appTitle' | 'interface'> = {
+    ...configSchema.parse({
+      version: '1.3.18',
+      interface: { agentOfficialStatus: { enabled: officialStatusEnabled } },
+    }),
+    appTitle: mockAppTitle ?? 'LibreChat',
+  };
+  queryClient.setQueryData(startupConfigKey(false), startup);
+
   return render(
-    <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={[initialEntry]}>
-        <LocationDisplay />
-        <Routes>
-          <Route path="/workspace/marketplace" element={<Marketplace />} />
-          <Route path="/workspace/marketplace/:category" element={<Marketplace />} />
-        </Routes>
-      </MemoryRouter>
-    </QueryClientProvider>,
+    <RecoilRoot>
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={[initialEntry]}>
+          <LocationDisplay />
+          <Routes>
+            <Route path="/workspace/marketplace" element={<Marketplace />} />
+            <Route path="/workspace/marketplace/:category" element={<Marketplace />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    </RecoilRoot>,
   );
 };
 
@@ -289,6 +306,58 @@ describe('Marketplace controls and agent results', () => {
       expect(screen.queryByText('Other Agent')).not.toBeInTheDocument();
       expect(screen.getByText('Owned Agent')).toBeInTheDocument();
     });
+  });
+
+  it('filters official agents without dropping category or search', async () => {
+    renderMarketplace('/workspace/marketplace/productivity?q=invoice');
+    await screen.findByRole('list');
+
+    const officialFilter = screen.getByRole('button', { name: 'Official' });
+    expect(officialFilter).toHaveClass('min-h-theme-target', 'rounded-full');
+    expect(officialFilter).toHaveAttribute('aria-pressed', 'false');
+    expect(
+      officialFilter.compareDocumentPosition(screen.getByRole('tab', { name: /All category/ })),
+    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(screen.getByRole('tablist')).toContainElement(officialFilter);
+
+    fireEvent.click(officialFilter);
+
+    expect(officialFilter).toHaveAttribute('aria-pressed', 'true');
+    await waitFor(() => {
+      expect(currentUrl()).toBe('/workspace/marketplace/productivity?q=invoice&is_official=true');
+      expect(marketplace).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          category: 'productivity',
+          search: 'invoice',
+          is_official: true,
+        }),
+      );
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Official' }));
+    expect(officialFilter).toHaveAttribute('aria-pressed', 'false');
+    await waitFor(() => {
+      expect(currentUrl()).toBe('/workspace/marketplace/productivity?q=invoice');
+    });
+    expect(marketplace).toHaveBeenCalledWith(
+      expect.objectContaining({
+        category: 'productivity',
+        search: 'invoice',
+      }),
+    );
+    expect(marketplace.mock.calls[0][0]).not.toHaveProperty('is_official');
+  });
+
+  it('hides the official filter and ignores a shared filter link while official status is off', async () => {
+    renderMarketplace(
+      '/workspace/marketplace/productivity?is_official=true',
+      [agent('one')],
+      false,
+    );
+    await screen.findByRole('list');
+
+    expect(screen.queryByRole('button', { name: 'Official' })).not.toBeInTheDocument();
+    expect(marketplace.mock.calls[0][0]).not.toHaveProperty('is_official');
   });
 
   it('announces search emptiness instead of claiming no owned agents', async () => {

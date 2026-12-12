@@ -309,6 +309,8 @@ export interface MessagesHost {
    * card of its own. Without it a row draws the package's `Wakeup`.
    */
   renderWakeup?: (props: WakeupSlotProps) => ReactNode;
+  /** Renders an optional official-agent marker beside the message author. */
+  renderOfficialAgentAdornment?: () => ReactNode;
   /** Renders the owner's original text of a message stored with a privacy revision. */
   renderPrivateText: (props: MessageSlotProps) => ReactNode;
   /**

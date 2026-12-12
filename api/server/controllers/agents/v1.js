@@ -43,6 +43,7 @@ const {
   validateAgentAdditionalWorkspaceDefaults,
   validateAgentCodeEnvironmentAllowlist,
   marketplaceMineFilter,
+  marketplaceOfficialFilter,
   resolveMarketplaceListQuery,
   mapMarketplaceListError,
   instructionsContentForScan,
@@ -602,6 +603,7 @@ const getAgentHandler = async (req, res, expandProperties) => {
         model: agent.model,
         model_parameters: getAgentChatParameters(agent.model_parameters),
         tools: getAgentUploadTools(agent.tools),
+        is_official: agent.is_official === true,
         isPublic: agent.isPublic,
         version: agent.version,
         // Safe metadata
@@ -742,6 +744,7 @@ const duplicateAgentHandler = async (req, res) => {
       updatedAt: _updatedAt,
       tool_resources: _tool_resources = {},
       versions: _versions,
+      is_official: _is_official,
       __v: _v,
       ...cloneData
     } = agent;
@@ -1012,6 +1015,7 @@ const deleteAgentHandler = async (req, res) => {
  *   serving its most-recently-edited order; the marketplace asks for 'newest' explicitly.
  * @param {string} [req.query.mine] - '1' to restrict results to agents authored by the
  *   caller; any other value is ignored.
+ * @param {string} [req.query.is_official] - 'true' to restrict results to official agents.
  * @returns {Promise<AgentListResponse>} 200 - success response - application/json
  */
 const getListAgentsHandler = async (req, res) => {
@@ -1048,6 +1052,7 @@ const getListAgentsHandler = async (req, res) => {
     // "Only my agents": the contribution comes from `marketplaceMineFilter`, which owns
     // what the filter says; this merges it on top of the ACL-resolved `accessibleIds`.
     Object.assign(filter, marketplaceMineFilter(listQuery, userId));
+    Object.assign(filter, marketplaceOfficialFilter(listQuery));
 
     // Handle search filter (escape regex and cap length)
     if (search && search.trim() !== '') {

@@ -11,6 +11,7 @@ import { useWorkspace } from '~/components/Workspace/presentation';
 import { FieldLabel } from '~/components/Workspace/Page/Field';
 import AgentCategorySelector from './AgentCategorySelector';
 import { useLocalize, useAgentCapabilities } from '~/hooks';
+import AgentOfficialStatus from './AgentOfficialStatus';
 import { validateEmail, getModelLabel, cn } from '~/utils';
 import AdvancedPanel from './Advanced/AdvancedPanel';
 import { useAgentFileEntries } from './Tools/hooks';
@@ -18,6 +19,7 @@ import { useAgentPanelContext } from '~/Providers';
 import { useProviderIcon } from '~/hooks/Endpoint';
 import VersionPanel from './Version/VersionPanel';
 import ToolsSection from './Tools/ToolsSection';
+import { isEphemeralAgent } from '~/common';
 import Instructions from './Instructions';
 import FileContext from './FileContext';
 import AgentAvatar from './AgentAvatar';
@@ -36,9 +38,11 @@ export default function AgentConfig({
   profileAction,
   capabilitiesAction,
   events,
+  isOfficial,
 }: {
   instructionsPromptStatus?: InstructionsPromptStatus;
   onRetryInstructionsPrompt?: () => void;
+  isOfficial: boolean;
   /** The endpoints an agent may run on, which is all the page's model selector lists. */
   providers?: StringOption[];
   /** The Channels section, placed with the other parts that shape how people reach the agent. */
@@ -237,6 +241,11 @@ export default function AgentConfig({
     <>
       {/* CONVERSATION STARTERS */}
       <Starters />
+
+      {/* OFFICIAL STATUS — admin-only, saved independently of the form */}
+      {agent_id && !isEphemeralAgent(agent_id) && (
+        <AgentOfficialStatus agentId={agent_id} isOfficial={isOfficial} />
+      )}
     </>
   );
   const supportContact = (

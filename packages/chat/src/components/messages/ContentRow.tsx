@@ -174,6 +174,7 @@ export default function ContentRow({
   const {
     renderMessageBody: renderBody = renderMessageBody,
     renderMessageIcon: renderIcon,
+    renderOfficialAgentAdornment,
     renderWakeup: renderWakeupCard = renderWakeup,
     useEndpointsConfig = noEndpointsConfig,
   } = useMessagesHost();
@@ -214,6 +215,10 @@ export default function ContentRow({
     id: message.messageId,
     icon: author.icon,
     label: author.label,
+    labelAdornment:
+      !isCreatedByUser && agent?.is_official === true
+        ? renderOfficialAgentAdornment?.()
+        : undefined,
     hoverLabel: resolveHeaderHoverLabel(
       endpointsConfig,
       message.endpoint ?? conversation?.endpoint,

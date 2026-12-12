@@ -9,6 +9,7 @@ import {
   useUpdateAgentAction,
   useDeleteAgentMutation,
   useDuplicateAgentMutation,
+  useSetAgentOfficialStatusMutation,
   useUpdateAgentMutation,
   invalidateAgentMarketplaceQueries,
 } from '../mutations';
@@ -24,6 +25,7 @@ jest.mock('librechat-data-provider', () => {
       deleteAgent: jest.fn(),
       updateAgent: jest.fn(),
       duplicateAgent: jest.fn(),
+      setAgentOfficialStatus: jest.fn(),
     },
   };
 });
@@ -53,6 +55,68 @@ const createWrapper = (queryClient: QueryClient) =>
   function Wrapper({ children }: { children: ReactNode }) {
     return createElement(QueryClientProvider, { client: queryClient }, children);
   };
+
+describe('useSetAgentOfficialStatusMutation', () => {
+  it('updates official status in paginated list and detail caches without losing cursors', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const agentId = 'agent_official';
+    const listKey = [
+      QueryKeys.agents,
+      { requiredPermission: PermissionBits.VIEW, category: 'general', search: 'research' },
+    ];
+    const first = {
+      object: 'list' as const,
+      data: [createAgent(agentId), createAgent('agent_other')],
+      first_id: agentId,
+      last_id: 'agent_other',
+      has_more: true,
+      after: 'cursor-page-two',
+    };
+    const second = {
+      object: 'list' as const,
+      data: [createAgent('agent_last')],
+      first_id: 'agent_last',
+      last_id: 'agent_last',
+      has_more: false,
+      after: null,
+    };
+    client.setQueryData(listKey, {
+      pages: [first, second],
+      pageParams: [undefined, 'cursor-page-two'],
+    });
+    client.setQueryData<Agent>([QueryKeys.agent, agentId], createAgent(agentId));
+
+    jest.mocked(dataService.setAgentOfficialStatus).mockResolvedValue({
+      id: agentId,
+      is_official: true,
+    });
+    const { result } = renderHook(() => useSetAgentOfficialStatusMutation(), {
+      wrapper: createWrapper(client),
+    });
+
+    await act(async () => {
+      await result.current.mutateAsync({ agent_id: agentId, is_official: true });
+    });
+
+    const cached = client.getQueryData<{
+      pages: AgentListResponse[];
+      pageParams: unknown[];
+    }>(listKey);
+    expect(cached?.pages).toEqual([
+      {
+        ...first,
+        data: [{ ...first.data[0], is_official: true }, first.data[1]],
+      },
+      second,
+    ]);
+    expect(cached?.pageParams).toEqual([undefined, 'cursor-page-two']);
+    expect(client.getQueryData<Agent>([QueryKeys.agent, agentId])).toMatchObject({
+      id: agentId,
+      is_official: true,
+    });
+    client.clear();
+  });
+});
 
 describe('useDeleteAgentMutation', () => {
   it.each(['legacy', 'direct', 'team'] as const)(

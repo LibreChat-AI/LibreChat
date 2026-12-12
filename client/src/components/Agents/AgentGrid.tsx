@@ -21,6 +21,8 @@ interface AgentGridProps {
   sort?: t.AgentSortOption;
   /** When 1, restrict the list to agents authored by the current user. */
   mine?: 0 | 1;
+  /** When true, restrict the list to centrally official agents. */
+  official?: boolean;
   /** Clears the search, offered when it is what left the grid empty. */
   onClearSearch?: () => void;
 }
@@ -35,6 +37,7 @@ const AgentGrid: React.FC<AgentGridProps> = ({
   scrollElementRef,
   sort,
   mine,
+  official = false,
   onClearSearch,
 }) => {
   const localize = useLocalize();
@@ -49,6 +52,9 @@ const AgentGrid: React.FC<AgentGridProps> = ({
       requiredPermission: PermissionBits.VIEW,
       limit: 32,
     };
+    if (official) {
+      params.is_official = true;
+    }
 
     if (searchQuery) {
       params.search = searchQuery;
@@ -70,7 +76,7 @@ const AgentGrid: React.FC<AgentGridProps> = ({
     }
 
     return params;
-  }, [category, searchQuery, sort, mine]);
+  }, [category, searchQuery, sort, mine, official]);
 
   // Use infinite query for marketplace agents
   const {

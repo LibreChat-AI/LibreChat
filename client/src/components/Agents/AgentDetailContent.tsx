@@ -18,6 +18,7 @@ import Description, { getPlainDescription, isHtmlDescription } from '~/component
 import AgentContact, { resolveAgentContact } from './AgentContact';
 import { useMarketplaceHost } from './MarketplaceContext';
 import { useFavorites, useLocalize } from '~/hooks';
+import OfficialAgentIcon from './OfficialAgentIcon';
 import { cn, renderAgentAvatar } from '~/utils';
 import ResetApprovals from './ResetApprovals';
 import AgentCategoryBadge from './Category';
@@ -219,9 +220,13 @@ const AgentDetailContent: React.FC<AgentDetailContentProps> = ({
                   focusOutline="hidden"
                   ref={titleRef}
                   tabIndex={-1}
-                  className="text-2xl leading-tight font-semibold break-words sm:text-3xl"
+                  aria-label={agent.name?.trim() || localize('com_ui_agent')}
+                  className="flex min-w-0 items-center gap-2 text-2xl leading-tight font-semibold sm:text-3xl"
                 >
-                  {agent.name?.trim() || localize('com_ui_agent')}
+                  <span className="min-w-0 truncate">
+                    {agent.name?.trim() || localize('com_ui_agent')}
+                  </span>
+                  {agent.is_official === true && <OfficialAgentIcon />}
                 </OGDialogTitle>
                 {/* Sanitized markup can carry blocks of its own, so the rich branch is a
                     block and plain text stays inside a semantic paragraph. */}
