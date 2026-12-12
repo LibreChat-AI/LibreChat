@@ -107,6 +107,7 @@ function cooldown(until: number, now: number, scope: 'user' | 'shared' | 'global
 async function change(
   store: CounterStore,
   key: string,
+  now: number,
   alter: (row: DiscordPaceState) => DiscordPaceState | null,
   ttl = retention,
   initial?: DiscordPaceState | null,
@@ -116,7 +117,7 @@ async function change(
     const next = alter(row ?? { version: '' });
     if (!next) return null;
     const saved = { ...next, version: randomUUID() };
-    if (await store.write(key, row?.version, saved, ttl)) return saved;
+    if (await store.write(key, row?.version, saved, ttl, now)) return saved;
     row = await store.read(key);
   }
 }
@@ -229,7 +230,7 @@ export function createDiscordPacer(deps: {
                 guard.observedAt ?? now,
               );
               if (recorded !== false)
-                await change(deps.mongo, lease, (row) =>
+                await change(deps.mongo, lease, now, (row) =>
                   row.openings && row.observedAt === guard.observedAt
                     ? { ...row, healthTarget: target, healthKnown: true, healthPending: undefined }
                     : null,
@@ -282,7 +283,7 @@ export function createDiscordPacer(deps: {
           permit,
           leasedUntil: now + pacer.timeoutMs + 5000,
         };
-        if (await deps.mongo.write(lease, guard?.version, next, retention)) {
+        if (await deps.mongo.write(lease, guard?.version, next, retention, now)) {
           before = guard;
           snapshot = next;
           break;
@@ -352,6 +353,7 @@ export function createDiscordPacer(deps: {
             (await change(
               deps.mongo,
               lease,
+              now,
               (row) =>
                 row.permit !== permit
                   ? null
@@ -410,6 +412,7 @@ export function createDiscordPacer(deps: {
               change(
                 rates,
                 key,
+                now,
                 (row) => ({ ...row, pausedUntil: Math.max(row.pausedUntil ?? 0, now + ms) }),
                 // Mongo's update preserves the later of the existing expiry and this interval.
                 Math.max(retention, ms + 1000),
@@ -421,11 +424,11 @@ export function createDiscordPacer(deps: {
         const ttl = Math.max(retention, pause + 1000);
         if (learned) {
           await Promise.all([
-            rates.observeBucket(mapping, learned, observedAt, ttl),
-            rates.observeBucket(hint, learned, observedAt, ttl),
+            rates.observeBucket(mapping, learned, observedAt, ttl, now),
+            rates.observeBucket(hint, learned, observedAt, ttl, now),
           ]);
         } else if (pause && alias !== scope.alias) {
-          await rates.observeBucket(mapping, alias, observedAt, ttl);
+          await rates.observeBucket(mapping, alias, observedAt, ttl, now);
         }
         let reported = false;
         if (health && applicationId) {
@@ -440,6 +443,7 @@ export function createDiscordPacer(deps: {
         await change(
           deps.mongo,
           lease,
+          now,
           (row) =>
             row.permit !== permit
               ? null
@@ -463,6 +467,7 @@ export function createDiscordPacer(deps: {
           void change(
             metrics,
             id,
+            now,
             (row) => ({ ...row, [name]: (row[name] ?? 0) + 1 }),
             1_200_000,
           ).catch(() => deps.warn?.('discord_pacer_accounting_unavailable'));
@@ -477,7 +482,7 @@ export function createDiscordPacer(deps: {
         if (!completed && !response) {
           try {
             const now = await deps.mongo.now();
-            await change(deps.mongo, lease, (row) =>
+            await change(deps.mongo, lease, now, (row) =>
               row.permit !== permit
                 ? null
                 : {
