@@ -53,6 +53,7 @@ function Management({
   const focusCancel = useCallback((button: HTMLButtonElement | null) => button?.focus(), []);
   const [form, setForm] = useState<DiscordApplicationSummary | 'new' | null>(null);
   const saving = useIsMutating({ mutationKey: [MutationKeys.discordConfigure, principal] }) > 0;
+  const registering = useIsMutating({ mutationKey: [MutationKeys.discordRegister, principal] }) > 0;
   const [conflict, setConflict] = useState(false);
   const opener = useRef<string>();
   const [commands, setCommands] = useState<string>();
@@ -135,8 +136,9 @@ function Management({
     () => guilds.data?.pages.flatMap((page) => page.guilds) ?? [],
     [guilds.data],
   );
+  const busy = saving || registering || disconnect.isLoading;
   const close = (next: boolean) => {
-    if (!next && (saving || disconnect.isLoading)) return;
+    if (!next && busy) return;
     if (next) {
       setForm(null);
       setRemoving(null);
@@ -259,6 +261,7 @@ function Management({
           {enabled && (
             <Button
               id="discord-add-app"
+              disabled={registering}
               type="button"
               onClick={() => {
                 opener.current = 'discord-add-app';
@@ -277,7 +280,7 @@ function Management({
           const update = enabled && (
             <Button
               id={'discord-edit-' + app.applicationId}
-              disabled={form !== null}
+              disabled={form !== null || registering}
               type="button"
               variant="outline"
               onClick={() => {
@@ -321,6 +324,7 @@ function Management({
                   <Button
                     type="button"
                     variant="outline"
+                    disabled={registering}
                     aria-controls={'discord-commands-' + app.applicationId}
                     aria-expanded={commands === app.applicationId}
                     onClick={() =>
@@ -388,6 +392,7 @@ function Management({
                 {guild.state === 'active' ? (
                   <Button
                     id={'discord-remove-' + guild.installationId}
+                    disabled={registering}
                     type="button"
                     variant="outline"
                     onClick={() => {
@@ -458,7 +463,7 @@ function Management({
         <OGDialogTemplate
           className="max-w-xl"
           title={title}
-          showCloseButton={!saving && !disconnect.isLoading}
+          showCloseButton={!busy}
           showCancelButton={false}
           mainClassName="max-h-[65dvh] overflow-y-auto"
           onCloseAutoFocus={(event) => {
@@ -467,7 +472,7 @@ function Management({
             manage.current?.focus();
           }}
           onEscapeKeyDown={(event) => {
-            if (saving || disconnect.isLoading) event.preventDefault();
+            if (busy) event.preventDefault();
             else if (editing || removing) {
               event.preventDefault();
               back();

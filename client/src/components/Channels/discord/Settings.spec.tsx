@@ -234,9 +234,15 @@ it('keeps the form with Code Grant guidance instead of treating a setup failure 
 
 it('refreshes the application revision before retrying registration', async () => {
   jest.spyOn(dataService, 'getDiscordCommands').mockResolvedValue({ state: 'missing' });
+  let reject!: () => void;
   const write = jest
     .spyOn(dataService, 'registerDiscordCommands')
-    .mockRejectedValueOnce({ isAxiosError: true, response: { status: 409 } })
+    .mockImplementationOnce(
+      () =>
+        new Promise((_, fail) => {
+          reject = () => fail({ isAxiosError: true, response: { status: 409 } });
+        }),
+    )
     .mockResolvedValue({ state: 'registered' });
   jest
     .spyOn(dataService, 'getDiscordApplications')
@@ -249,6 +255,10 @@ it('refreshes the application revision before retrying registration', async () =
   const user = userEvent.setup();
   await user.click(await screen.findByRole('button', { name: 'com_ui_discord_commands' }));
   await user.click(await screen.findByRole('button', { name: 'com_ui_discord_restore_commands' }));
+  await user.keyboard('{Escape}');
+  expect(screen.getByRole('dialog')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'com_ui_discord_commands' })).toBeDisabled();
+  reject();
   await waitFor(() =>
     expect(dataService.getDiscordCommands).toHaveBeenCalledWith(app.applicationId, 'current'),
   );
