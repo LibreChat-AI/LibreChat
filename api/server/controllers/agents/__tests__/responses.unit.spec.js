@@ -212,7 +212,29 @@ jest.mock('~/server/services/ApiKeys/grants', () => ({
   prepare: (...args) => mockPrepareKeyGrant(...args),
 }));
 
+jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
+
 jest.mock('@librechat/api', () => ({
+  discoverRemoteRunAgents: (params, deps) => {
+    const {
+      discoverConnectedAgents,
+      resolveSubagentGraphs,
+      createRemoteSubagentHooks,
+    } = require('@librechat/api');
+    return jest.requireActual('@librechat/api').discoverRemoteRunAgents(params, deps, {
+      discoverConnectedAgents,
+      resolveSubagentGraphs,
+      createRemoteSubagentHooks,
+    });
+  },
+  createRemoteSubagentHooks: (params) =>
+    jest.requireActual('@librechat/api').createRemoteSubagentHooks(params, {
+      buildAgentContextAttachmentsByAgentId: (...args) =>
+        mockBuildAgentContextAttachmentsByAgentId(...args),
+      buildAgentScopedContext: (...args) => mockBuildAgentScopedContext(...args),
+      buildInlineMemoryContext: (...args) => mockBuildInlineMemoryContext(...args),
+      applyContextToAgent: (...args) => mockApplyContextToAgent(...args),
+    }),
   isGranted: (...args) => mockIsGranted(...args),
   createKeyRunRecorder: jest.requireActual('@librechat/api').createKeyRunRecorder,
   collectModelBoundAgentFiles: (...args) =>
@@ -1150,7 +1172,7 @@ describe('createResponse controller', () => {
     });
   });
 
-  it('resolves saved graph subagents for remote Responses API runs', async () => {
+  it.each(['graph', 'explicit'])('loads %s subagents', async (kind) => {
     const { initializeAgent, resolveSubagentGraphs } = require('@librechat/api');
     const primaryConfig = {
       id: 'agent-123',
@@ -1162,7 +1184,9 @@ describe('createResponse controller', () => {
       agentContextAttachments: [],
       subagents: {
         enabled: true,
-        graphs: [{ type: 'team', agent_ids: ['agent-123'], edges: [] }],
+        ...(kind === 'graph'
+          ? { graphs: [{ type: 'team', agent_ids: ['agent-123'], edges: [] }] }
+          : { allowSelf: false, agent_ids: ['agent-graph-member'] }),
       },
     };
     initializeAgent.mockResolvedValueOnce(primaryConfig);
@@ -1172,10 +1196,31 @@ describe('createResponse controller', () => {
       agentContextAttachments: [{ file_id: 'member-file' }],
     };
     resolveSubagentGraphs.mockImplementationOnce(async ({ rootConfigs }, deps) => {
-      rootConfigs[0].subagentGraphConfigs = [
-        { definition: { type: 'team' }, memberConfigs: [memberConfig] },
-      ];
-      deps.onAgentInitialized(memberConfig.id, memberConfig, memberConfig);
+      if (kind === 'graph') {
+        rootConfigs[0].subagentGraphConfigs = [
+          { definition: { type: 'team' }, memberConfigs: [memberConfig] },
+        ];
+        deps.onAgentInitialized(memberConfig.id, memberConfig, memberConfig);
+      } else {
+        rootConfigs[0].lazySubagentConfigs = [
+          {
+            id: memberConfig.id,
+            resolve: async () => {
+              await deps.prepareSelectedAgent(memberConfig);
+              deps.onAgentInitialized(memberConfig.id, memberConfig, memberConfig);
+              return memberConfig;
+            },
+          },
+        ];
+        require('@librechat/api').createRun.mockResolvedValueOnce({
+          processStream: async () => {
+            expect(mockApplyContextToAgent).not.toHaveBeenCalledWith(
+              expect.objectContaining({ agentId: memberConfig.id }),
+            );
+            await rootConfigs[0].lazySubagentConfigs[0].resolve();
+          },
+        });
+      }
     });
     req.config.endpoints.agents.capabilities = ['subagents'];
 
@@ -1189,14 +1234,24 @@ describe('createResponse controller', () => {
         resourceType: ResourceType.REMOTE_AGENT,
         memoryAvailable: true,
       }),
-      expect.objectContaining({ getAgent: expect.any(Function) }),
+      expect.objectContaining({
+        getAgent: expect.any(Function),
+        getAppConfig: expect.any(Function),
+        codeRouting: expect.objectContaining({
+          describe: expect.any(Function),
+          place: expect.any(Function),
+          settleExecution: expect.any(Function),
+          getToolContext: expect.any(Function),
+        }),
+      }),
     );
-    expect(mockBuildAgentContextAttachmentsByAgentId).toHaveBeenCalledWith([
-      primaryConfig,
-      memberConfig,
-    ]);
+    expect(mockBuildAgentContextAttachmentsByAgentId).toHaveBeenCalledWith(
+      kind === 'graph' ? [primaryConfig, memberConfig] : [memberConfig],
+    );
     expect(mockBuildAgentScopedContext).toHaveBeenCalledWith(
-      expect.objectContaining({ agentIds: ['agent-123', 'agent-graph-member'] }),
+      expect.objectContaining({
+        agentIds: kind === 'graph' ? [primaryConfig.id, memberConfig.id] : [memberConfig.id],
+      }),
     );
     expect(mockApplyContextToAgent).toHaveBeenCalledWith(
       expect.objectContaining({ agent: memberConfig, agentId: 'agent-graph-member' }),

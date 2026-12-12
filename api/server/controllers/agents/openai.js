@@ -3,11 +3,9 @@ const { logger } = require('@librechat/data-schemas');
 const { Callback, formatAgentMessages } = require('@librechat/agents');
 const {
   CacheKeys,
-  hasSubagentCapability,
   EModelEndpoint,
   ResourceType,
   PermissionBits,
-  hasPermissions,
   AgentCapabilities,
 } = require('librechat-data-provider');
 const { getLogStores } = require('~/cache');
@@ -19,6 +17,7 @@ const {
   getRemoteRunKeyId,
   createChunk,
   createChatCompletionToolProjection,
+  discoverRemoteRunAgents,
   applyContextToAgent,
   buildRunToolSet,
   convertMessages,
@@ -55,8 +54,6 @@ const {
   extractSkillContent,
   contentFilterBlockResponse,
   contentFilterUninspectableResponse,
-  discoverConnectedAgents,
-  resolveSubagentGraphs,
   getBlockedOpaqueFileField,
   getContentTraversalFragments,
   isContentTraversalProtected,
@@ -70,7 +67,6 @@ const {
   getSafeErrorMetadata,
   getUserFacingProviderError,
   getAgentErrorMetadata,
-  getRemoteAgentPermissions,
   createToolExecuteHandler,
   createOwnedToolEndHandler,
   buildNonStreamingResponse,
@@ -117,6 +113,7 @@ const {
   resolveMemoryAvailability,
   enrichLoadedToolsWithAgentContext,
 } = require('~/server/services/Endpoints/agents/skillDeps');
+const { getAppConfig } = require('~/server/services/Config');
 const { createProvisionFilesCallback } = require('~/server/services/Files/provisionCallback');
 const { checkSessionsAlive, loadCodeApiKey } = require('~/server/services/Files/provision');
 const {
@@ -501,12 +498,14 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
       });
 
       // Create tool loader
-      const loadTools = createToolLoader({
-        req,
-        res,
-        signal: execution.signal,
-        unattended: executionContext.unattended,
-      });
+      const loadToolsForSignal = (signal) =>
+        createToolLoader({
+          req,
+          res,
+          signal,
+          unattended: executionContext.unattended,
+        });
+      const loadTools = loadToolsForSignal(execution.signal);
 
       // Initialize the agent first to check for disableStreaming
       const endpointOption = {
@@ -647,123 +646,66 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
         dbMethods,
       );
 
-      /**
-       * Per-agent tool-execution context map, keyed by agentId.
-       * Needed so the ON_TOOL_EXECUTE callback routes each sub-agent's tool calls
-       * to the correct toolRegistry / userMCPAuthMap / tool_resources.
-       * @type {Map<string, {
-       *   agent: object,
-       *   toolRegistry?: import('@librechat/agents').LCToolRegistry,
-       *   requestScopedConnections?: import('@librechat/api').RequestScopedMCPConnectionStore,
-       *   userMCPAuthMap?: Record<string, Record<string, string>>,
-       *   tool_resources?: object,
-       *   actionsEnabled?: boolean,
-       * }>}
-       */
-      const agentToolContexts = new Map();
-      agentToolContexts.set(
-        primaryConfig.id,
-        buildAgentToolContext({ agent, config: primaryConfig }),
-      );
-
-      let handoffAgentConfigs = new Map();
-      let discoveredEdges = [];
-      let discoveredMCPAuthMap;
-      const subagentsCapabilityEnabled = hasSubagentCapability([...enabledCapabilities]);
-      const primaryHasGraphSubagents =
-        subagentsCapabilityEnabled &&
-        primaryConfig.subagents?.enabled === true &&
-        (primaryConfig.subagents.graphs?.length ?? 0) > 0;
-      if (primaryConfig.edges?.length || primaryHasGraphSubagents) {
-        const discoveryParams = {
+      const {
+        agentToolContexts,
+        handoffAgentConfigs,
+        runAgents,
+        userMCPAuthMap,
+        getRoutedToolContext,
+        getToolContext,
+      } = await discoverRemoteRunAgents(
+        {
           req,
           res,
           signal: execution.signal,
+          agent,
           primaryConfig,
           endpointOption,
           allowedProviders,
           getEndpointModels,
           loadTools,
-          requestFiles: [],
           conversationId,
           parentMessageId,
           requestBody: mcpRequestBody,
-          useChatProjectContext: true,
-          resourceType: ResourceType.REMOTE_AGENT,
-          computeAccessibleSkillIds: (handoffAgent) =>
-            resolveAgentScopedSkillIds({
-              agent: handoffAgent,
-              accessibleSkillIds,
-              skillsCapabilityEnabled,
-              ephemeralSkillsToggle,
-            }),
-          computeSkillAuthoringAvailable: (handoffAgent) =>
-            canAuthorSkillFiles({
-              agent: handoffAgent,
-              scopedEditableSkillIds: resolveAgentScopedSkillIds({
-                agent: handoffAgent,
-                accessibleSkillIds: editableSkillIds,
-                skillsCapabilityEnabled,
-                ephemeralSkillsToggle,
-              }),
-              skillCreateAllowed,
-              skillsCapabilityEnabled,
-              ephemeralSkillsToggle,
-            }),
-          skillStates,
-          defaultActiveOnShare,
           codeEnvAvailable,
           fileSearchAvailable,
           resolveWebSearchGrant,
           resolveLinkedInstructions,
-          backgroundToolsAvailable: enabledCapabilities.has(AgentCapabilities.run_in_background),
-          toolIntentsAvailable: enabledCapabilities.has(AgentCapabilities.tool_intents),
-          statefulSessionsAvailable: enabledCapabilities.has(
-            AgentCapabilities.stateful_code_sessions,
-          ),
-          allowedStatefulCodeEnvironments: agentsEConfig?.statefulCodeSessions?.allowedEnvironments,
           memoryAvailable,
-        };
-        const discoveryDeps = {
+          skillCreateAllowed,
+          skillAccess: {
+            accessibleSkillIds,
+            editableSkillIds,
+            skillsCapabilityEnabled,
+            ephemeralSkillsToggle,
+            skillStates,
+            defaultActiveOnShare,
+            listSkillsByAccess: skillDbMethods.listSkillsByAccess,
+            listAlwaysApplySkills: skillDbMethods.listAlwaysApplySkills,
+            getAccessibleMcpServerNames,
+          },
+          getRunContext: () => ({
+            userId,
+            memoryAvailable,
+            getFormattedMemories: db.getFormattedMemories,
+            mcpManager,
+            configServers,
+            user: req.user,
+            logger,
+          }),
+        },
+        {
           getAgent: db.getAgent,
-          checkPermission: async ({ userId, role, resourceId, requiredPermission }) => {
-            const permissions = await getRemoteAgentPermissions(
-              { getEffectivePermissions },
-              userId,
-              role,
-              resourceId,
-            );
-            return hasPermissions(permissions, requiredPermission);
-          },
-          db: dbMethods,
-          onAgentInitialized: (loadedAgentId, loadedAgent, config) => {
-            agentToolContexts.set(
-              loadedAgentId,
-              buildAgentToolContext({ agent: loadedAgent, config }),
-            );
-          },
+          getVersionedAgent: db.getAgentWithVersionCount,
+          loadToolsForSignal,
+          getAppConfig,
+          buildAgentToolContext,
+          canAuthorSkillFiles,
           initializeAgent,
-        };
-        if (primaryConfig.edges?.length) {
-          ({
-            agentConfigs: handoffAgentConfigs,
-            edges: discoveredEdges,
-            userMCPAuthMap: discoveredMCPAuthMap,
-          } = await discoverConnectedAgents(discoveryParams, discoveryDeps));
-        }
-        if (subagentsCapabilityEnabled) {
-          discoveredMCPAuthMap = await resolveSubagentGraphs(
-            {
-              ...discoveryParams,
-              rootConfigs: [primaryConfig, ...handoffAgentConfigs.values()],
-            },
-            discoveryDeps,
-          );
-        }
-      }
-
-      primaryConfig.edges = discoveredEdges;
-      const runAgents = [primaryConfig, ...handoffAgentConfigs.values()];
+          db: dbMethods,
+          getEffectivePermissions,
+        },
+      );
       const { resolveEndpointTokenConfig } = await createAgentTokenConfigResolver({
         agentToolContexts,
         fallback: primaryConfig.endpointTokenConfig,
@@ -849,6 +791,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
         queueGeneratedFile: createGeneratedFileQueue({
           agentToolContexts,
           resolvePrimaryAgentId: () => primaryConfig.id,
+          resolveExecutionContext: getRoutedToolContext,
         }),
       });
 
@@ -868,6 +811,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
           req,
           agentToolContexts,
           resolvePrimaryAgentId: () => primaryConfig.id,
+          resolveExecutionContext: getRoutedToolContext,
         }),
         loadTools: async (
           toolNames,
@@ -875,9 +819,9 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
           _configurable,
           callerCapabilityProjection,
           runSignal,
+          childExecution,
         ) => {
-          const ctx =
-            agentToolContexts.get(agentId) ?? agentToolContexts.get(primaryConfig.id) ?? {};
+          const ctx = getToolContext(agentId, childExecution);
           const result = await loadToolsForExecution({
             req,
             res,
@@ -1033,10 +977,6 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
 
       // Create and run the agent
       const userId = principal.userId;
-
-      // Extract merged userMCPAuthMap (needed for MCP tool connections across
-      // the primary and any discovered handoff sub-agents)
-      const userMCPAuthMap = discoveredMCPAuthMap ?? primaryConfig.userMCPAuthMap;
 
       const mcpManager = getMCPManager();
       const configServers = await resolveConfigServers(req);
@@ -1215,7 +1155,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
  */
 const handleOpenAIChatCompletion = async (req, res) => {
   const receivedAt = Date.now();
-  const validation = validateRequest(req.body);
+  const validation = validateRequest(req.body, { admitsWorkspaceDecisions: true });
   if (isChatCompletionValidationFailure(validation)) {
     return sendErrorResponse(res, 400, validation.error);
   }

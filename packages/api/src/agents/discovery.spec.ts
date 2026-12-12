@@ -1,11 +1,14 @@
 import { Types } from 'mongoose';
 import {
   ResourceType,
+  PermissionBits,
+  MAX_SUBAGENT_DEPTH,
   ErrorTypes,
   EModelEndpoint,
   MAX_SUBAGENT_GRAPH_NODES,
 } from 'librechat-data-provider';
 import type { Agent, GraphEdge } from 'librechat-data-provider';
+import type { SubagentResolveContext } from '@librechat/agents';
 import type { Response } from 'express';
 import type { GraphSubagentHostConfig } from './discovery';
 import type { InitializedAgent } from './initialize';
@@ -1573,6 +1576,443 @@ describe('resolveSubagentGraphs', () => {
     mockInitializeAgent.mockImplementation(async ({ agent }: { agent: Agent }) =>
       makeConfig(agent.id),
     );
+  });
+
+  const select = (signal = new AbortController().signal) =>
+    ({ signal, executionId: 'call', parentRunId: 'parent' }) as SubagentResolveContext;
+
+  const directParams = (root: GraphSubagentHostConfig) => ({
+    req: makeReq(),
+    res: makeRes(),
+    primaryConfig: root,
+    rootConfigs: [root],
+    allowedProviders: new Set<string>(),
+    getEndpointModels: async () => ({}),
+    loadTools: jest.fn(),
+    resourceType: ResourceType.REMOTE_AGENT,
+  });
+
+  it.each([true, false])(
+    'advertises permitted targets only and initializes the selected child with allowSelf=%s',
+    async (allowSelf) => {
+      const root: GraphSubagentHostConfig = {
+        ...makeConfig('A'),
+        subagents: {
+          enabled: true,
+          allowSelf,
+          agent_ids: ['A', 'B', 'C', 'B', 'denied', 'missing'],
+        },
+      };
+      const getAgent = jest.fn(async ({ id }: { id: string }) =>
+        id === 'missing'
+          ? null
+          : {
+              ...makeAgent(id),
+              ...(id === 'B' && {
+                subagents: {
+                  enabled: true,
+                  allowSelf: false,
+                  agent_ids: ['C', 'leaf', 'denied', 'A'],
+                },
+              }),
+            },
+      );
+      const checkPermission = jest.fn(async ({ resourceId }) => resourceId !== 'mongo-denied');
+      const onAgentSkipped = jest.fn();
+      const onAgentInitialized = jest.fn();
+      const prepareSelectedAgent = jest.fn().mockResolvedValue(undefined);
+      mockInitializeAgent.mockImplementation(async ({ agent }: { agent: Agent }) => ({
+        ...makeConfig(agent.id),
+        subagents: agent.subagents,
+        userMCPAuthMap: { [agent.id]: { token: agent.id } },
+      }));
+      const auth = await resolveSubagentGraphs(directParams(root), {
+        getAgent,
+        checkPermission,
+        onAgentSkipped,
+        onAgentInitialized,
+        prepareSelectedAgent,
+        db: {} as never,
+      });
+      expect(root.subagents?.allowSelf).toBe(allowSelf);
+      expect(root.lazySubagentConfigs?.map(({ id }) => id)).toEqual(['B', 'C']);
+      const nested = root.lazySubagentConfigs![0].lazySubagentConfigs;
+      expect(nested?.map(({ id }) => id)).toEqual(['C', 'leaf']);
+      expect(nested?.[0].configId).toBe(root.lazySubagentConfigs![1].configId);
+      expect(onAgentInitialized).not.toHaveBeenCalled();
+      expect(mockInitializeAgent).not.toHaveBeenCalled();
+      expect(onAgentSkipped.mock.calls.flat().sort()).toEqual(['denied', 'missing']);
+      expect(getAgent).toHaveBeenCalledTimes(5);
+      expect(checkPermission.mock.calls.map(([params]) => params)).toEqual(
+        ['B', 'C', 'denied', 'leaf'].map((id) => ({
+          userId: 'u1',
+          role: 'USER',
+          resourceType: ResourceType.REMOTE_AGENT,
+          requiredPermission: PermissionBits.VIEW,
+          resourceId: 'mongo-' + id,
+        })),
+      );
+      const selected = await root.lazySubagentConfigs![0].resolve(select());
+      expect(selected.lazySubagentConfigs).toBe(nested);
+      expect(getAgent).toHaveBeenCalledTimes(6);
+      expect(prepareSelectedAgent).toHaveBeenCalledWith(selected);
+      expect(onAgentInitialized.mock.calls.map(([id]) => id)).toEqual(['B']);
+      expect(auth).toEqual({ B: { token: 'B' } });
+    },
+  );
+
+  it('keeps the healthy sibling usable and fails closed when the selected child requires unavailable MCP tools', async () => {
+    const root: GraphSubagentHostConfig = {
+      ...makeConfig('A'),
+      subagents: { enabled: true, agent_ids: ['unavailable', 'healthy'] },
+    };
+    const failure = Object.assign(new Error('The configured MCP tools are unavailable.'), {
+      code: 'AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE',
+    });
+    mockInitializeAgent.mockImplementation(async ({ agent }: { agent: Agent }) => {
+      if (agent.id === 'unavailable') throw failure;
+      return makeConfig(agent.id);
+    });
+    const onAgentInitialized = jest.fn();
+    await resolveSubagentGraphs(directParams(root), {
+      getAgent: async ({ id }) => makeAgent(id),
+      checkPermission: async () => true,
+      onAgentInitialized,
+      db: {} as never,
+    });
+    expect(mockInitializeAgent).not.toHaveBeenCalled();
+    const [unavailable, healthy] = root.lazySubagentConfigs!;
+    await expect(healthy.resolve(select())).resolves.toMatchObject({ id: 'healthy' });
+    await expect(unavailable.resolve(select())).rejects.toBe(failure);
+    expect(onAgentInitialized.mock.calls.map(([id]) => id)).toEqual(['healthy']);
+  });
+
+  it.each(['revoked', 'edited', 'cancelled', 'policy'])(
+    'fails selected initialization when %s',
+    async (reason) => {
+      const root: GraphSubagentHostConfig = {
+        ...makeConfig('root'),
+        subagents: { enabled: true, agent_ids: ['child'] },
+      };
+      const getAgent = jest.fn(async () => makeAgent('child'));
+      const checkPermission = jest.fn(async () => true);
+      const onAgentInitialized = jest.fn();
+      const failure = new Error(reason);
+      const prepareSelectedAgent = jest.fn(async () => {
+        if (reason === 'policy') throw failure;
+      });
+      await resolveSubagentGraphs(directParams(root), {
+        getAgent,
+        checkPermission,
+        prepareSelectedAgent,
+        onAgentInitialized,
+        db: {} as never,
+      });
+      const cancellation = new AbortController();
+      if (reason === 'revoked') checkPermission.mockResolvedValue(false);
+      if (reason === 'edited')
+        getAgent.mockResolvedValue({ ...makeAgent('child'), instructions: 'updated' });
+      if (reason === 'cancelled') cancellation.abort(failure);
+      const selected = root.lazySubagentConfigs![0].resolve(select(cancellation.signal));
+      if (reason === 'policy' || reason === 'cancelled')
+        await expect(selected).rejects.toBe(failure);
+      else await expect(selected).rejects.toThrow('no longer available');
+      expect(onAgentInitialized).not.toHaveBeenCalled();
+      if (reason !== 'policy') expect(mockInitializeAgent).not.toHaveBeenCalled();
+    },
+  );
+
+  it('bounds direct fan-out before queuing lookups', async () => {
+    const ids = Array.from({ length: MAX_SUBAGENT_GRAPH_NODES + 1 }, (_, i) => String(i));
+    const root = { ...makeConfig('root'), subagents: { enabled: true, agent_ids: ids } };
+    const getAgent = jest.fn(async ({ id }) => makeAgent(id));
+    await expect(
+      resolveSubagentGraphs(directParams(root), {
+        getAgent,
+        checkPermission: async () => true,
+        db: {} as never,
+      }),
+    ).rejects.toThrow('unique agents');
+    expect(getAgent).not.toHaveBeenCalled();
+  });
+
+  it('reuses the initialized handoff and excludes its denied references without another lookup', async () => {
+    const root: GraphSubagentHostConfig = {
+      ...makeConfig('root'),
+      subagents: { enabled: true, agent_ids: ['handoff', 'denied'] },
+    };
+    const handoff = makeConfig('handoff');
+    const getAgent = jest.fn();
+    await resolveSubagentGraphs(
+      { ...directParams(root), rootConfigs: [root, handoff], skippedAgentIds: new Set(['denied']) },
+      {
+        getAgent,
+        checkPermission: async () => true,
+        db: {} as never,
+      },
+    );
+    expect(root.subagentAgentConfigs).toEqual([handoff]);
+    expect(root.lazySubagentConfigs).toEqual([]);
+    expect(getAgent).not.toHaveBeenCalled();
+    expect(mockInitializeAgent).not.toHaveBeenCalled();
+  });
+
+  it.each(['complete', 'cancel'])(
+    'bounds sibling projection and preserves order on %s',
+    async (mode) => {
+      const ids = ['a', 'b', 'c', 'd'];
+      const root: GraphSubagentHostConfig = {
+        ...makeConfig('root'),
+        subagents: { enabled: true, allowSelf: false, agent_ids: ids },
+      };
+      const owner = new AbortController();
+      const pending = new Map<string, () => void>();
+      const started: string[] = [];
+      const history = {
+        alwaysApplySkillPrimes: [],
+        historicalToolNames: [],
+        historicalMcpServerNames: [],
+        skillAuthoringAvailable: false,
+      };
+      const discovering = resolveSubagentGraphs(
+        {
+          ...directParams(root),
+          req: {
+            ...makeReq(),
+            config: { concurrency: { connectedAgentLoads: 2 } },
+          } as ServerRequest,
+          signal: owner.signal,
+        },
+        {
+          getAgent: async ({ id }) => ({
+            ...makeAgent(id),
+            ...(id === 'a' && { subagents: { enabled: true, allowSelf: false, agent_ids: ['d'] } }),
+          }),
+          checkPermission: async () => true,
+          getLazyHistory: async ({ agent }) => {
+            started.push(agent.id);
+            await new Promise<void>((resolve) => pending.set(agent.id, resolve));
+            return history;
+          },
+          db: {} as never,
+        },
+      );
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(started).toEqual(ids.slice(0, 2));
+      if (mode === 'cancel') {
+        owner.abort(new Error('Cancelled discovery'));
+        await expect(discovering).rejects.toThrow('Cancelled discovery');
+        pending.forEach((release) => release());
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(started).toEqual(ids.slice(0, 2));
+        return;
+      }
+      pending.get('b')!();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(started).toEqual(ids.slice(0, 3));
+      pending.get('c')!();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(started).toEqual(ids);
+      pending.forEach((release) => release());
+      await discovering;
+      expect(root.lazySubagentConfigs?.map(({ id }) => id)).toEqual(ids);
+      expect(root.lazySubagentConfigs?.[0].lazySubagentConfigs?.map(({ id }) => id)).toEqual(['d']);
+      expect(started).toEqual(ids);
+    },
+  );
+
+  it('keeps primary and handoff configs on their admitted routes when a selected child reuses them', async () => {
+    const root: GraphSubagentHostConfig = {
+      ...makeConfig('root'),
+      subagents: { enabled: true, allowSelf: false, agent_ids: ['relay'] },
+    };
+    const handoff = makeConfig('handoff');
+    const team = {
+      type: 'team',
+      name: 'Team',
+      description: 'Work',
+      agent_ids: ['relay', 'root', 'handoff'],
+      entry_agent_id: 'relay',
+      result_agent_id: 'handoff',
+      edges: [],
+    };
+    const getAgent = jest.fn(async ({ id }: { id: string }) => ({
+      ...makeAgent(id),
+      ...(id === 'relay' && { subagents: { enabled: true, graphs: [team] } }),
+    }));
+    const revoked = new Set<string>();
+    const checkPermission = jest.fn(async ({ resourceId }) => !revoked.has(resourceId));
+    const onAgentInitialized = jest.fn();
+    await resolveSubagentGraphs(
+      { ...directParams(root), rootConfigs: [root, handoff] },
+      {
+        getAgent,
+        checkPermission,
+        onAgentInitialized,
+        db: {} as never,
+      },
+    );
+    const [relay] = root.lazySubagentConfigs!;
+    for (let i = 0; i < 2; i++) {
+      const selected = await relay.resolve(select());
+      const members = selected.subagentGraphConfigs![0].memberConfigs;
+      expect(members[0]).toBe(selected);
+      expect(members[1]).toBe(root);
+      expect(members[2]).toBe(handoff);
+    }
+    revoked.add('mongo-handoff');
+    await expect(relay.resolve(select())).rejects.toThrow('no longer available');
+    revoked.clear();
+    getAgent.mockImplementation(async ({ id }) => ({
+      ...makeAgent(id),
+      ...(id === 'root' && { instructions: 'edited' }),
+      ...(id === 'relay' && { subagents: { enabled: true, graphs: [team] } }),
+    }));
+    await expect(relay.resolve(select())).rejects.toThrow('no longer available');
+    expect(mockInitializeAgent.mock.calls.every(([{ agent }]) => agent.id === 'relay')).toBe(true);
+    expect(onAgentInitialized.mock.calls.map(([id]) => id)).toEqual(['relay', 'relay']);
+  });
+
+  it('checks saved teams hosted by a lazy child and initializes their members only on selection', async () => {
+    const root: GraphSubagentHostConfig = {
+      ...makeConfig('root'),
+      subagents: { enabled: true, agent_ids: ['relay', 'denied'] },
+    };
+    const team = (type: string, id: string) => ({
+      type,
+      name: type,
+      description: 'Work',
+      agent_ids: ['relay', id],
+      entry_agent_id: 'relay',
+      result_agent_id: id,
+      edges: [],
+    });
+    const getAgent = jest.fn(async ({ id }: { id: string }) => ({
+      ...makeAgent(id),
+      ...(id === 'relay' && {
+        subagents: {
+          enabled: true,
+          graphs: [team('available', 'member'), team('incomplete', 'denied')],
+        },
+      }),
+    }));
+    const onAgentInitialized = jest.fn();
+    await resolveSubagentGraphs(directParams(root), {
+      getAgent,
+      checkPermission: async ({ resourceId }) => resourceId !== 'mongo-denied',
+      onAgentInitialized,
+      db: {} as never,
+    });
+    expect(getAgent.mock.calls.map(([query]) => query.id)).toEqual(['relay', 'denied', 'member']);
+    expect(onAgentInitialized).not.toHaveBeenCalled();
+    expect(root.lazySubagentConfigs![0].subagentGraphMemberMetadata?.map(({ id }) => id)).toEqual([
+      'relay',
+      'member',
+    ]);
+    const relay = await root.lazySubagentConfigs![0].resolve(select());
+    expect(
+      relay.subagentGraphConfigs?.map(({ definition, memberConfigs }) => [
+        definition.type,
+        memberConfigs.map(({ id }) => id),
+      ]),
+    ).toEqual([['available', ['relay', 'member']]]);
+    expect(onAgentInitialized.mock.calls.map(([id]) => id)).toEqual(['relay', 'member']);
+    onAgentInitialized.mockClear();
+    const failure = Object.assign(new Error('MCP unavailable'), {
+      code: 'AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE',
+    });
+    mockInitializeAgent.mockImplementation(async ({ agent }: { agent: Agent }) => {
+      if (agent.id === 'member') throw failure;
+      return makeConfig(agent.id);
+    });
+    await expect(root.lazySubagentConfigs![0].resolve(select())).rejects.toBe(failure);
+    expect(onAgentInitialized).not.toHaveBeenCalled();
+  });
+
+  it('bounds repeated diamond expansion even when there are few unique agents', async () => {
+    const ids = (level: number) => [0, 1, 2, 3].map((n) => level + '-' + n);
+    const root: GraphSubagentHostConfig = {
+      ...makeConfig('root'),
+      subagents: { enabled: true, allowSelf: false, agent_ids: ids(1) },
+    };
+    const getAgent = jest.fn(async ({ id }: { id: string }) => {
+      const level = Number(id.split('-')[0]);
+      return {
+        ...makeAgent(id),
+        ...(level < 4 && {
+          subagents: { enabled: true, allowSelf: false, agent_ids: ids(level + 1) },
+        }),
+      };
+    });
+    await expect(
+      resolveSubagentGraphs(directParams(root), {
+        getAgent,
+        checkPermission: async () => true,
+        db: {} as never,
+      }),
+    ).rejects.toThrow('expanded entries');
+    expect(getAgent.mock.calls.length).toBeLessThanOrEqual(16);
+    expect(mockInitializeAgent).not.toHaveBeenCalled();
+  });
+
+  it('rejects a child cancelled during initialization without publishing its context', async () => {
+    const root: GraphSubagentHostConfig = {
+      ...makeConfig('root'),
+      subagents: { enabled: true, agent_ids: ['child'] },
+    };
+    const start = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<InitializedAgent>();
+    mockInitializeAgent.mockImplementation(async () => {
+      start.resolve();
+      return finish.promise;
+    });
+    const onAgentInitialized = jest.fn();
+    const parent = new AbortController();
+    const child = new AbortController();
+    await resolveSubagentGraphs(
+      { ...directParams(root), signal: parent.signal },
+      {
+        getAgent: async ({ id }) => makeAgent(id),
+        checkPermission: async () => true,
+        onAgentInitialized,
+        db: {} as never,
+      },
+    );
+    const resolving = root.lazySubagentConfigs![0].resolve(select(child.signal));
+    await start.promise;
+    const reason = new Error('parent cancelled during child initialization');
+    parent.abort(reason);
+    await expect(resolving).rejects.toBe(reason);
+    finish.resolve(makeConfig('child'));
+    expect(onAgentInitialized).not.toHaveBeenCalled();
+  });
+
+  it('bounds explicit nesting before initializing the first over-depth child', async () => {
+    const child = (id: string) => ({ enabled: true, agent_ids: [String(Number(id) + 1)] });
+    const root = { ...makeConfig('0'), subagents: child('0') };
+    const getAgent = jest.fn(async ({ id }: { id: string }) => ({
+      ...makeAgent(id),
+      subagents: child(id),
+    }));
+    mockInitializeAgent.mockImplementation(async ({ agent }: { agent: Agent }) => ({
+      ...makeConfig(agent.id),
+      subagents: child(agent.id),
+    }));
+    await expect(
+      resolveSubagentGraphs(
+        {
+          req: makeReq(),
+          res: makeRes(),
+          primaryConfig: root,
+          rootConfigs: [root],
+          allowedProviders: new Set(),
+          getEndpointModels: async () => ({}),
+          loadTools: jest.fn(),
+        },
+        { getAgent, checkPermission: async () => true, db: {} as never },
+      ),
+    ).rejects.toThrow('maximum depth');
+    expect(getAgent).toHaveBeenCalledTimes(MAX_SUBAGENT_DEPTH);
   });
 
   it('admits the same 50 graph members behind a discovered handoff as resume preflight', async () => {

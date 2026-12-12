@@ -3,17 +3,16 @@ const { logger } = require('@librechat/data-schemas');
 const { Callback } = require('@librechat/agents');
 const {
   CacheKeys,
-  hasSubagentCapability,
   EModelEndpoint,
   ResourceType,
   PermissionBits,
-  hasPermissions,
   AgentCapabilities,
 } = require('librechat-data-provider');
 const { getLogStores } = require('~/cache');
 const {
   createRun,
   isGranted,
+  discoverRemoteRunAgents,
   applyContextToAgent,
   createRemoteExecutionContext,
   getRemoteRunKeyId,
@@ -38,7 +37,6 @@ const {
   createSubagentUsageSink,
   getTransactionsConfig,
   createAgentTokenConfigResolver,
-  resolveSubagentGraphs,
   inspectContent,
   extractAgentContent,
   extractMessageContent,
@@ -47,7 +45,6 @@ const {
   extractToolArgumentContent,
   contentFilterBlockResponse,
   contentFilterUninspectableResponse,
-  discoverConnectedAgents,
   getBlockedOpaqueFileField,
   getContentTraversalFragments,
   isContentTraversalProtected,
@@ -65,7 +62,6 @@ const {
   createToolExecuteHandler,
   createOwnedToolEndHandler,
   resolveRecursionLimit,
-  getRemoteAgentPermissions,
   resolveAgentScopedSkillIds,
   // Responses API
   buildResponseInputChain,
@@ -140,6 +136,7 @@ const {
   resolveMemoryAvailability,
   enrichLoadedToolsWithAgentContext,
 } = require('~/server/services/Endpoints/agents/skillDeps');
+const { getAppConfig } = require('~/server/services/Config');
 const { createProvisionFilesCallback } = require('~/server/services/Files/provisionCallback');
 const { checkSessionsAlive, loadCodeApiKey } = require('~/server/services/Files/provision');
 const {
@@ -631,13 +628,15 @@ const executeResponse = async (envelope, { req, res }) => {
       });
 
       // Create tool loader
-      const loadTools = createToolLoader({
-        req,
-        res,
-        signal: execution.signal,
-        ...responseRuntime.toolContext(execution),
-        unattended: executionContext.unattended,
-      });
+      const loadToolsForSignal = (signal) =>
+        createToolLoader({
+          req,
+          res,
+          ...responseRuntime.toolContext(execution),
+          signal,
+          unattended: executionContext.unattended,
+        });
+      const loadTools = loadToolsForSignal(execution.signal);
       const skillDbMethods = getSkillDbMethods();
 
       // Initialize the agent first to check for disableStreaming
@@ -778,122 +777,67 @@ const executeResponse = async (envelope, { req, res }) => {
         dbMethods,
       );
 
-      /**
-       * Per-agent tool-execution context map, keyed by agentId. Ensures the
-       * ON_TOOL_EXECUTE callback routes each sub-agent's tool calls to the
-       * correct toolRegistry / userMCPAuthMap / tool_resources.
-       * @type {Map<string, {
-       *   agent: object,
-       *   toolRegistry?: import('@librechat/agents').LCToolRegistry,
-       *   requestScopedConnections?: import('@librechat/api').RequestScopedMCPConnectionStore,
-       *   userMCPAuthMap?: Record<string, Record<string, string>>,
-       *   tool_resources?: object,
-       *   actionsEnabled?: boolean,
-       * }>}
-       */
-      const agentToolContexts = new Map();
-      agentToolContexts.set(
-        primaryConfig.id,
-        buildAgentToolContext({ agent, config: primaryConfig }),
-      );
-
-      let handoffAgentConfigs = new Map();
-      let discoveredEdges = [];
-      let discoveredMCPAuthMap;
-      const subagentsCapabilityEnabled = hasSubagentCapability([...enabledCapabilities]);
-      const primaryHasGraphSubagents =
-        subagentsCapabilityEnabled &&
-        primaryConfig.subagents?.enabled === true &&
-        (primaryConfig.subagents.graphs?.length ?? 0) > 0;
-      if (primaryConfig.edges?.length || primaryHasGraphSubagents) {
-        const discoveryParams = {
+      const {
+        agentToolContexts,
+        handoffAgentConfigs,
+        runAgents,
+        userMCPAuthMap,
+        getRoutedToolContext,
+        getToolContext,
+      } = await discoverRemoteRunAgents(
+        {
           req,
           res,
           signal: execution.signal,
+          agent,
           primaryConfig,
           endpointOption,
           allowedProviders,
           getEndpointModels,
           loadTools,
-          requestFiles: [],
           conversationId,
           parentMessageId,
-          useChatProjectContext: true,
           requestBody: mcpRequestBody,
-          resourceType: ResourceType.REMOTE_AGENT,
-          computeAccessibleSkillIds: (handoffAgent) =>
-            resolveAgentScopedSkillIds({
-              agent: handoffAgent,
-              accessibleSkillIds,
-              skillsCapabilityEnabled,
-              ephemeralSkillsToggle,
-            }),
-          computeSkillAuthoringAvailable: (handoffAgent) =>
-            canAuthorSkillFiles({
-              agent: handoffAgent,
-              scopedEditableSkillIds: resolveAgentScopedSkillIds({
-                agent: handoffAgent,
-                accessibleSkillIds: editableSkillIds,
-                skillsCapabilityEnabled,
-                ephemeralSkillsToggle,
-              }),
-              skillCreateAllowed,
-              skillsCapabilityEnabled,
-              ephemeralSkillsToggle,
-            }),
-          skillStates,
-          defaultActiveOnShare,
           codeEnvAvailable,
           fileSearchAvailable,
           resolveWebSearchGrant,
           resolveLinkedInstructions,
-          backgroundToolsAvailable: enabledCapabilities.has(AgentCapabilities.run_in_background),
-          toolIntentsAvailable: enabledCapabilities.has(AgentCapabilities.tool_intents),
-          statefulSessionsAvailable: enabledCapabilities.has(
-            AgentCapabilities.stateful_code_sessions,
-          ),
-          allowedStatefulCodeEnvironments: agentsEConfig?.statefulCodeSessions?.allowedEnvironments,
           memoryAvailable,
-        };
-        const discoveryDeps = {
+          skillCreateAllowed,
+          skillAccess: {
+            accessibleSkillIds,
+            editableSkillIds,
+            skillsCapabilityEnabled,
+            ephemeralSkillsToggle,
+            skillStates,
+            defaultActiveOnShare,
+            listSkillsByAccess: skillDbMethods.listSkillsByAccess,
+            listAlwaysApplySkills: skillDbMethods.listAlwaysApplySkills,
+            getAccessibleMcpServerNames,
+          },
+          getRunContext: () => ({
+            userId: principal.userId,
+            memoryAvailable,
+            getFormattedMemories: db.getFormattedMemories,
+            mcpManager,
+            configServers,
+            user: req.user,
+            logger,
+          }),
+          getClientToolNames: () => clientTools.clientToolNames,
+        },
+        {
           getAgent: db.getAgent,
-          checkPermission: async ({ userId, role, resourceId, requiredPermission }) => {
-            const permissions = await getRemoteAgentPermissions(
-              { getEffectivePermissions },
-              userId,
-              role,
-              resourceId,
-            );
-            return hasPermissions(permissions, requiredPermission);
-          },
-          db: dbMethods,
-          onAgentInitialized: (loadedAgentId, loadedAgent, config) => {
-            agentToolContexts.set(
-              loadedAgentId,
-              buildAgentToolContext({ agent: loadedAgent, config }),
-            );
-          },
+          getVersionedAgent: db.getAgentWithVersionCount,
+          loadToolsForSignal,
+          getAppConfig,
+          buildAgentToolContext,
+          canAuthorSkillFiles,
           initializeAgent,
-        };
-        if (primaryConfig.edges?.length) {
-          ({
-            agentConfigs: handoffAgentConfigs,
-            edges: discoveredEdges,
-            userMCPAuthMap: discoveredMCPAuthMap,
-          } = await discoverConnectedAgents(discoveryParams, discoveryDeps));
-        }
-        if (subagentsCapabilityEnabled) {
-          discoveredMCPAuthMap = await resolveSubagentGraphs(
-            {
-              ...discoveryParams,
-              rootConfigs: [primaryConfig, ...handoffAgentConfigs.values()],
-            },
-            discoveryDeps,
-          );
-        }
-      }
-
-      primaryConfig.edges = discoveredEdges;
+          db: dbMethods,
+          getEffectivePermissions,
+        },
+      );
       const { resolveEndpointTokenConfig } = await createAgentTokenConfigResolver({
         agentToolContexts,
         fallback: primaryConfig.endpointTokenConfig,
@@ -903,7 +847,6 @@ const executeResponse = async (envelope, { req, res }) => {
         tenantId: req.user?.tenantId,
         tokenConfigStore: getLogStores(CacheKeys.TOKEN_CONFIG),
       });
-      const runAgents = [primaryConfig, ...handoffAgentConfigs.values()];
       const initialSessions = buildInitialToolSessions({ agents: runAgents });
       const modelBoundAgentsById = new Map();
       const pendingModelBoundAgents = [...runAgents];
@@ -921,7 +864,6 @@ const executeResponse = async (envelope, { req, res }) => {
         }
       }
       const modelBoundAgents = [...modelBoundAgentsById.values()];
-      const mergedMCPAuthMap = discoveredMCPAuthMap ?? primaryConfig.userMCPAuthMap;
       assertModelBoundContent({
         onTraversalFailure: reportLocatorTraversalFailure,
         filters: appConfig?.filters,
@@ -1088,6 +1030,7 @@ const executeResponse = async (envelope, { req, res }) => {
           queueGeneratedFile: createGeneratedFileQueue({
             agentToolContexts,
             resolvePrimaryAgentId: () => primaryConfig.id,
+            resolveExecutionContext: getRoutedToolContext,
           }),
         });
 
@@ -1101,6 +1044,7 @@ const executeResponse = async (envelope, { req, res }) => {
             req,
             agentToolContexts,
             resolvePrimaryAgentId: () => primaryConfig.id,
+            resolveExecutionContext: getRoutedToolContext,
           }),
           loadTools: async (
             toolNames,
@@ -1108,9 +1052,9 @@ const executeResponse = async (envelope, { req, res }) => {
             _configurable,
             callerCapabilityProjection,
             runSignal,
+            childExecution,
           ) => {
-            const ctx =
-              agentToolContexts.get(agentId) ?? agentToolContexts.get(primaryConfig.id) ?? {};
+            const ctx = getToolContext(agentId, childExecution);
             const result = await loadToolsForExecution({
               ...responseRuntime.toolContext(execution),
               req,
@@ -1180,7 +1124,6 @@ const executeResponse = async (envelope, { req, res }) => {
 
         // Create and run the agent
         const userId = principal.userId;
-        const userMCPAuthMap = mergedMCPAuthMap;
 
         const run = await createRun({
           sdkModelHost: req?.app?.locals?.sdkModelHost,
@@ -1340,6 +1283,7 @@ const executeResponse = async (envelope, { req, res }) => {
           queueGeneratedFile: createGeneratedFileQueue({
             agentToolContexts,
             resolvePrimaryAgentId: () => primaryConfig.id,
+            resolveExecutionContext: getRoutedToolContext,
           }),
         });
 
@@ -1352,6 +1296,7 @@ const executeResponse = async (envelope, { req, res }) => {
             req,
             agentToolContexts,
             resolvePrimaryAgentId: () => primaryConfig.id,
+            resolveExecutionContext: getRoutedToolContext,
           }),
           loadTools: async (
             toolNames,
@@ -1359,9 +1304,9 @@ const executeResponse = async (envelope, { req, res }) => {
             _configurable,
             callerCapabilityProjection,
             runSignal,
+            childExecution,
           ) => {
-            const ctx =
-              agentToolContexts.get(agentId) ?? agentToolContexts.get(primaryConfig.id) ?? {};
+            const ctx = getToolContext(agentId, childExecution);
             const result = await loadToolsForExecution({
               ...responseRuntime.toolContext(execution),
               req,
@@ -1427,7 +1372,6 @@ const executeResponse = async (envelope, { req, res }) => {
         };
 
         const userId = principal.userId;
-        const userMCPAuthMap = mergedMCPAuthMap;
 
         const run = await createRun({
           sdkModelHost: req?.app?.locals?.sdkModelHost,

@@ -1,12 +1,21 @@
+import { FakeChatModel } from '@librechat/agents';
+import { HumanMessage } from '@langchain/core/messages';
+import { ChatGenerationChunk } from '@langchain/core/outputs';
+import { AIMessageChunk } from '@librechat/agents/langchain/messages';
+import { ResourceType, PermissionBits } from 'librechat-data-provider';
+import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { SubagentExecutionContext } from '@librechat/agents';
 import type { AppConfig } from '@librechat/data-schemas';
+import type { Agent } from 'librechat-data-provider';
 import type {
   SubagentCodeAgent,
   SubagentCodeFlags,
   SubagentCodeTargets,
   SubagentCodeTargetParams,
 } from './targets';
+import type { GraphSubagentHostConfig } from '~/agents/discovery';
 import type { CodeEnvironmentConfig } from '~/agents/execution';
+import type { InitializedAgent } from '~/agents/initialize';
 import {
   SUBAGENT_MACHINE_ARG,
   SUBAGENT_WORKSPACE_ARG,
@@ -26,6 +35,8 @@ import {
 } from '~/agents/execution';
 import { collectCodeExecutionProfileRoutes } from '~/agents/codeFilesSession';
 import { collectAttachedCodeEnvironmentAgentIds } from '~/agents/hitl/byom';
+import { discoverRemoteRunAgents } from '~/agents/remote/discovery';
+import { createRun } from '~/agents/run';
 
 /**
  * Stands in for the SDK's `SubagentHostArgumentError` until LibreChat depends
@@ -473,6 +484,204 @@ describe('subagent code routing', () => {
     jest.restoreAllMocks();
     delete process.env[TOKEN_ENV];
   });
+
+  async function discoverRemoteWorkspace(codeEnvironmentMode?: 'without_attached') {
+    const probe = serveWorkers({ ...allOnline, 'w-laptop': { online: false, workspaces: [] } });
+    const models = { model: 'gpt-4o', apiKey: 'fixture' };
+    const root = {
+      id: 'root',
+      name: 'root',
+      provider: 'openAI',
+      endpoint: 'openAI',
+      instructions: 'Root',
+      model_parameters: models,
+      tools: [],
+      maxContextTokens: 100000,
+      subagents: { enabled: true, allowSelf: false, agent_ids: [reviewer.id] },
+    } as unknown as GraphSubagentHostConfig;
+    const child = {
+      ...reviewer,
+      code_environment_ids: ['buildbox', 'foreign'],
+      subagents: { enabled: true, allowSelf: false, agent_ids: ['leaf'] },
+      _id: 'record',
+      name: 'reviewer',
+      provider: 'openAI',
+      endpoint: 'openAI',
+      model: 'gpt-4o',
+      model_parameters: models,
+      tools: ['execute_code'],
+      stateful_code_sessions: true,
+      stateful_code_environment: 'conversation',
+    } as unknown as Agent;
+    const leaf = { ...child, id: 'leaf', subagents: undefined };
+    const requested = [...sealed, { environmentId: 'foreign', workspaceId: 'outside-tenant' }];
+    const config = {
+      endpoints: {
+        agents: {
+          capabilities: ['subagents', 'execute_code', 'stateful_code_sessions'],
+          statefulCodeSessions: { allowEnvironmentSelection: true, environments },
+        },
+      },
+    } as AppConfig;
+    const params = {
+      req: {
+        user: { id: 'user-1' },
+        config,
+        resolvedConversation: { codeWorkspaces: requested },
+      } as never,
+      res: {} as never,
+      primaryConfig: root,
+      requestBody: { codeWorkspaces: requested, codeEnvironmentMode } as never,
+      conversationId: 'convo-1',
+      allowedProviders: new Set<string>(),
+      getEndpointModels: async () => ({ openAI: ['gpt-4o'] }),
+      loadTools: jest.fn(),
+      codeEnvAvailable: true,
+      agent: { ...child, id: root.id },
+      skillCreateAllowed: false,
+      skillAccess: {
+        accessibleSkillIds: [],
+        editableSkillIds: [],
+        ephemeralSkillsToggle: false,
+        skillsCapabilityEnabled: false,
+      },
+      getRunContext: () => ({
+        userId: 'user-1',
+        memoryAvailable: false,
+        getFormattedMemories: jest.fn(),
+        mcpManager: {} as never,
+      }),
+    };
+    const getEffectivePermissions = jest.fn(async ({ resourceType }) =>
+      resourceType === ResourceType.REMOTE_AGENT ? PermissionBits.VIEW : 0,
+    );
+    const initialize = jest.fn(
+      async ({ agent }: { agent: Agent }) =>
+        ({
+          ...root,
+          id: agent.id,
+          subagents: agent.subagents,
+          instructions: 'Child',
+          codeExecutionContext: { environmentId: agent.code_environment_id },
+        }) as unknown as InitializedAgent,
+    );
+    const getAgent = async ({ id }: { id?: string }) => (id === 'leaf' ? leaf : child);
+    const discovery = await discoverRemoteRunAgents(params, {
+      getAppConfig,
+      getAgent,
+      getVersionedAgent: getAgent,
+      getEffectivePermissions,
+      db: {} as never,
+      initializeAgent: initialize,
+      loadToolsForSignal: () => params.loadTools,
+      canAuthorSkillFiles: () => false,
+      buildAgentToolContext: ({ agent }) => agent.code_environment_id ?? 'primary',
+    });
+    expect(discovery.getToolContext('missing')).toBe(discovery.getToolContext(root.id));
+    return { root, config, initialize, discovery, getEffectivePermissions, probe };
+  }
+
+  it('disables the remote child workspace before probing workers when the conversation opts out', async () => {
+    const { root, initialize, probe } = await discoverRemoteWorkspace('without_attached');
+    const [child] = root.lazySubagentConfigs!;
+    expect(child.codeEnvAvailable).toBe(false);
+    expect(child.statefulCodeSessions).toBe(false);
+    expect(child.codeExecutionContext).toBeUndefined();
+    expect(child.subagentHostArgs).toBeUndefined();
+    expect(probe).not.toHaveBeenCalled();
+    expect(initialize).not.toHaveBeenCalled();
+  });
+
+  it.each(['buildbox', 'spare', 'foreign'])(
+    'runs remote lazy selection through the SDK with machine %s',
+    async (machineId) => {
+      const { root, config, initialize, discovery, getEffectivePermissions } =
+        await discoverRemoteWorkspace();
+      const [descriptor] = root.lazySubagentConfigs!;
+      expect(descriptor.subagentHostArgs?.machine.enum).toEqual(['buildbox']);
+      expect(descriptor.description).toContain('Pass "machine"');
+      expect(initialize).not.toHaveBeenCalled();
+      const messages = [new HumanMessage('Begin.')];
+      const signal = new AbortController().signal;
+      const runParams = {
+        agents: [root] as never,
+        messages,
+        runId: 'remote-workspace-' + machineId,
+        signal,
+        appConfig: config,
+        streaming: true,
+      };
+      await expect(createRun(runParams)).rejects.toThrow('tool-approval capable client');
+      const run = await createRun({
+        ...runParams,
+        appConfig: {
+          ...config,
+          endpoints: {
+            ...config.endpoints,
+            agents: { ...config.endpoints?.agents, toolApproval: { enabled: false } },
+          },
+        } as AppConfig,
+      });
+      class RouterModel extends FakeChatModel {
+        async *_streamResponseChunks(chat: BaseMessage[]): AsyncGenerator<ChatGenerationChunk> {
+          const last = chat[chat.length - 1];
+          if (
+            last?.getType() === 'tool' ||
+            chat.some((message) => String(message.content).includes('leaf-task'))
+          ) {
+            yield this._createResponseChunk('finished');
+            return;
+          }
+          const nested = chat.some((message) => String(message.content).includes('child-task'));
+          yield new ChatGenerationChunk({
+            text: '',
+            message: new AIMessageChunk({
+              content: '',
+              tool_call_chunks: [
+                {
+                  id: nested ? 'leaf-call' : 'route-call',
+                  index: 0,
+                  name: 'subagent',
+                  args: JSON.stringify({
+                    subagent_type: nested ? 'leaf' : reviewer.id,
+                    description: nested ? 'leaf-task' : 'child-task',
+                    ...(nested ? {} : { machine: machineId }),
+                  }),
+                },
+              ],
+            }),
+          });
+        }
+      }
+      const model = new RouterModel({ responses: ['unused'] });
+      run.Graph!.overrideModel = model;
+      run.Graph!.setSubagentModelOverride(model);
+      await run.processStream(
+        { messages },
+        {
+          configurable: { thread_id: 'remote-workspace-' + machineId },
+          recursionLimit: 8,
+          version: 'v2',
+        },
+      );
+      if (machineId === 'buildbox') {
+        expect(
+          initialize.mock.calls.map(([{ agent }]) => [agent.id, agent.code_environment_id]),
+        ).toEqual([
+          [reviewer.id, 'buildbox'],
+          ['leaf', 'buildbox'],
+        ]);
+        expect(initialize.mock.calls[0][0].agent.code_environment_id).toBe('buildbox');
+        expect(discovery.getToolContext(reviewer.id)).toBe('buildbox');
+        expect(getEffectivePermissions).toHaveBeenCalledWith(
+          expect.objectContaining({ resourceType: ResourceType.REMOTE_AGENT }),
+        );
+      } else {
+        expect(initialize).not.toHaveBeenCalled();
+        expect([...discovery.agentToolContexts.keys()]).toEqual([root.id]);
+      }
+    },
+  );
 
   it('describes per-child choices and their approval targets', async () => {
     serveWorkers(allOnline);
