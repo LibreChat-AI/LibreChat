@@ -123,6 +123,10 @@ export enum QueryKeys {
   skill = 'skill',
   skillFiles = 'skillFiles',
   skillFileContent = 'skillFileContent',
+  skillRevisions = 'skillRevisions',
+  skillRevision = 'skillRevision',
+  skillSuggestions = 'skillSuggestions',
+  skillSuggestion = 'skillSuggestion',
   /* Skill tree (phase 2 — filesystem-style node view) */
   skillTree = 'skillTree',
   skillNodeContent = 'skillNodeContent',

@@ -1,5 +1,7 @@
 import {
+  SKILL_NAME_CONFLICT,
   SKILL_NAME_MAX_LENGTH,
+  SKILL_SUGGESTION_STALE,
   SKILL_BODY_MAX_LENGTH,
   SKILL_DESCRIPTION_MAX_LENGTH,
 } from 'librechat-data-provider';
@@ -57,6 +59,35 @@ export function skillError(error: unknown, creating: boolean, localize: Localize
     result.message = localize('com_ui_skill_validation_error');
   }
   return result;
+}
+
+/** What to tell someone whose restore failed: the skill moved on since the page loaded, another
+ *  skill took the name the version had, or nothing more specific than that it did not work. */
+export function restoreError(error: unknown, localize: Localize): string {
+  const response = (error as { response?: { status?: number; data?: { code?: string } } })
+    ?.response;
+  if (response?.status === 409) {
+    const taken = response.data?.code === SKILL_NAME_CONFLICT;
+    return localize(taken ? 'com_ui_skill_revision_name_taken' : 'com_ui_skill_revision_stale');
+  }
+  return localize('com_ui_skill_revision_restore_error');
+}
+
+/** What to tell someone whose approval failed: the skill moved on and the suggestion went with
+ *  it, another skill took the name, or nothing more specific than that it did not work. */
+export function suggestionError(error: unknown, localize: Localize): string {
+  const response = (error as { response?: { status?: number; data?: { code?: string } } })
+    ?.response;
+  if (response?.status === 409) {
+    const code = response.data?.code;
+    if (code === SKILL_SUGGESTION_STALE) {
+      return localize('com_ui_skill_suggestion_stale');
+    }
+    if (code === SKILL_NAME_CONFLICT) {
+      return localize('com_ui_skill_revision_name_taken');
+    }
+  }
+  return localize('com_ui_skill_suggestion_approve_error');
 }
 
 function issueMessage(field: string, code: string, localize: Localize): string | null {

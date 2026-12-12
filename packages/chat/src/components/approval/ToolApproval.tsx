@@ -174,6 +174,8 @@ export default function ToolApproval({
   const locked =
     !available || status === 'submitting' || status === 'submitted' || status === 'expired';
   const unavailableId = useId();
+  const toggle = framed ? 'outline-tray' : 'outline-toggle';
+  const field = framed ? 'field-tray' : 'field';
   const descriptionKey = approvalDescriptionKey(description);
   let safeDescription: string | undefined;
   if (descriptionKey != null) safeDescription = localize(descriptionKey);
@@ -404,8 +406,7 @@ export default function ToolApproval({
               <Button
                 key={decision}
                 size="compact"
-                shape="round"
-                variant="outline-toggle"
+                variant={toggle}
                 disabled={locked}
                 aria-pressed={pressed}
                 aria-describedby={available ? undefined : unavailableId}
@@ -421,8 +422,7 @@ export default function ToolApproval({
           {canAllowAlways && (
             <Button
               size="compact"
-              shape="round"
-              variant="outline-toggle"
+              variant={toggle}
               disabled={locked}
               aria-pressed={allowAlways}
               aria-describedby={allowAlwaysHintId}
@@ -462,7 +462,7 @@ export default function ToolApproval({
               onKeyDown={handleEditKeyDown}
               minRows={3}
               maxRows={16}
-              variant="field"
+              variant={field}
               className="resize-none"
               aria-label={localize('com_ui_edit')}
               aria-invalid={!editIsValid}
@@ -485,7 +485,7 @@ export default function ToolApproval({
             minRows={2}
             maxRows={12}
             placeholder={localize('com_ui_tool_response_placeholder')}
-            variant="field"
+            variant={field}
             className="mt-2 resize-none"
             aria-label={localize('com_ui_respond')}
           />
@@ -500,7 +500,7 @@ export default function ToolApproval({
             minRows={1}
             maxRows={6}
             placeholder={localize('com_ui_reject_reason_placeholder')}
-            variant="field"
+            variant={field}
             className="mt-2 resize-none"
             aria-label={localize('com_ui_reject')}
           />
@@ -517,7 +517,6 @@ export default function ToolApproval({
         <div className="mt-3 flex items-center gap-3">
           <Button
             size="compact"
-            shape="round"
             variant="submit"
             disabled={!ready || locked}
             onClick={() => submitToolApproval(actionId)}

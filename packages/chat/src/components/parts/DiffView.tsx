@@ -207,10 +207,27 @@ const DiffRow = memo(function DiffRow({ type, text, num, hasLineNumbers }: DiffR
   );
 });
 
+/** How the pane sits in its host. Static strings, so the pane merges no classes per render. */
+const PANE_CLASSES = {
+  /** A pane of its own inside a tool call's window. */
+  window: 'bg-surface-code-body max-h-[18.75rem] px-2 py-3 text-sm',
+  /** Set into a host that frames it and captions it, such as a review card: the host's fill
+   *  shows through, at the size of the host's own code, and the rows join into one block that
+   *  is rounded only at its first row's top and its last row's bottom. */
+  inset:
+    'max-h-52 px-1.5 pt-0.5 pb-2 text-xs *:rounded-none *:first:rounded-t-md *:last:rounded-b-md',
+} as const;
+
 /** Index keys are safe: the parser walks the text top to bottom and the stream
  *  only appends, so a row's index, type and line numbers are stable once
  *  emitted. Only the trailing, still-growing line changes, and its props do too. */
-export default function DiffView({ parsed }: { parsed: ParsedDiff }): ReactNode {
+export default function DiffView({
+  parsed,
+  frame = 'window',
+}: {
+  parsed: ParsedDiff;
+  frame?: keyof typeof PANE_CLASSES;
+}): ReactNode {
   const { lines, hasLineNumbers } = parsed;
   const firstContentIndex = lines.findIndex((line) => line.type !== 'hunk');
 
@@ -218,7 +235,7 @@ export default function DiffView({ parsed }: { parsed: ParsedDiff }): ReactNode 
     <div
       data-testid="diff-view"
       dir="ltr"
-      className="bg-surface-code-body max-h-[18.75rem] overflow-y-auto px-2 py-3 font-mono text-sm leading-5"
+      className={`${PANE_CLASSES[frame]} overflow-y-auto font-mono leading-5`}
     >
       {lines.map((line, index) => {
         if (line.type === 'hunk' && (index < firstContentIndex || firstContentIndex === -1)) {

@@ -293,6 +293,17 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
     resourceIds?: Types.ObjectId[],
     readPrimary?: boolean,
   ) => Promise<Types.ObjectId[]>;
+  /**
+   * Of these resources, the ids anyone besides `ownerId` holds an active grant on (another user,
+   * a group, a role or the public), in one read.
+   */
+  findSharedResourceIds: (
+    resourceType: ResourceType,
+    resourceIds: readonly string[],
+    ownerId: string,
+    /** Count only grants that carry all of these bits, such as `PermissionBits.EDIT`. */
+    requiredBits?: number,
+  ) => Promise<string[]>;
   aggregateAclEntries: (pipeline: PipelineStage[]) => Promise<unknown[]>;
   findResourcePermissionEntries: (
     resourceType: ResourceType,
@@ -909,6 +920,32 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
    * Runs an aggregation pipeline on the AclEntry collection.
    * @param pipeline - MongoDB aggregation pipeline stages
    */
+  async function findSharedResourceIds(
+    resourceType: ResourceType,
+    resourceIds: readonly string[],
+    ownerId: string,
+    requiredBits?: number,
+  ): Promise<string[]> {
+    const ids = resourceIds
+      .filter((id) => OBJECT_ID_HEX.test(id))
+      .map((id) => new Types.ObjectId(id));
+    if (ids.length === 0 || !OBJECT_ID_HEX.test(ownerId)) {
+      return [];
+    }
+    const AclEntry = mongoose.models.AclEntry as Model<IAclEntry>;
+    const shared = await AclEntry.distinct('resourceId', {
+      resourceType,
+      resourceId: { $in: ids },
+      $or: [
+        { principalType: { $ne: PrincipalType.USER } },
+        { principalId: { $ne: new Types.ObjectId(ownerId) } },
+      ],
+      ...(requiredBits != null && { permBits: { $in: permissionBitSupersets(requiredBits) } }),
+      ...activeGrantFilter(),
+    });
+    return shared.map((id) => String(id));
+  }
+
   async function aggregateAclEntries(pipeline: PipelineStage[]): Promise<unknown[]> {
     const AclEntry = mongoose.models.AclEntry as Model<IAclEntry>;
     return AclEntry.aggregate(pipeline);
@@ -1127,6 +1164,7 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
     replaceRoleBits,
     bulkWriteAclEntries,
     findPublicResourceIds,
+    findSharedResourceIds,
     aggregateAclEntries,
     findResourcePermissionEntries,
     getFirstOwnerIdsByResource,

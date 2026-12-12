@@ -1,4 +1,5 @@
 import { Schema } from 'mongoose';
+import { skillLearningModes } from 'librechat-data-provider';
 import type { ISkillDocument } from '~/types/skill';
 
 /** Max length for a skill `name` (kebab-case identifier). */
@@ -218,6 +219,19 @@ const skillSchema: Schema<ISkillDocument> = new Schema(
       type: Boolean,
       default: false,
       index: true,
+    },
+    /**
+     * How agent edits to this skill are handled. No default: absent means the admin default.
+     * Set only by the author through `updateSkill`, never derived from frontmatter or body.
+     */
+    learning: {
+      type: String,
+      enum: skillLearningModes,
+      default: undefined,
+    },
+    /** The revision attempt that wrote the current version; see `ISkill.revisionAttempt`. */
+    revisionAttempt: {
+      type: String,
     },
     tenantId: {
       type: String,

@@ -7,8 +7,9 @@ import {
   SKILL_DISPLAY_TITLE_MAX_LENGTH,
   SKILL_BODY_MAX_LENGTH,
   SKILL_NAME_PATTERN as SKILL_NAME_PATTERN_SHARED,
+  skillLearningModes,
 } from 'librechat-data-provider';
-import type { CodeEnvRef } from 'librechat-data-provider';
+import type { CodeEnvRef, SkillLearningMode } from 'librechat-data-provider';
 import type { Model, Types, QueryFilter } from 'mongoose';
 import type {
   ISkill,
@@ -21,6 +22,7 @@ import type { ISkillUploadIntentDocument } from '~/types/skillDeletion';
 import type { IAgent } from '~/types/agent';
 import { createSkillLifecycleMethods } from './skillLifecycle';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
+import { createSkillRevisionMethods } from './skillRevision';
 import { isValidObjectIdString } from '~/utils/objectId';
 import { stripYamlTrailingComment } from '~/utils/yaml';
 import { escapeRegExp } from '~/utils/string';
@@ -50,6 +52,7 @@ export type DeleteSkillCleanupStep =
   | 'agent_allowlists'
   | 'skill_files'
   | 'permissions'
+  | 'skill_revisions'
   | 'upload_intents';
 
 export type DeleteSkillResult = {
@@ -61,6 +64,20 @@ export type DeleteSkillResult = {
   cleanupComplete: boolean;
   failedCleanupSteps: DeleteSkillCleanupStep[];
 };
+
+/** A skill as far as the learning gate reads it. */
+export type SkillLearningTargetRow = Pick<
+  ISkill,
+  'author' | 'learning' | 'source' | 'alwaysApply'
+> & { _id: Types.ObjectId };
+
+const SKILL_LEARNING_TARGET_PROJECTION = {
+  _id: 1,
+  author: 1,
+  learning: 1,
+  source: 1,
+  alwaysApply: 1,
+} as const;
 
 type SkillFileUpsertResult = {
   value: (ISkillFile & { _id: Types.ObjectId }) | null;
@@ -247,6 +264,26 @@ export function validateAlwaysApply(alwaysApply: unknown): ValidationIssue[] {
         field: 'alwaysApply',
         code: 'INVALID_TYPE',
         message: 'alwaysApply must be a boolean',
+      },
+    ];
+  }
+  return [];
+}
+
+/**
+ * Validate the `learning` column input. Only the three modes persist: `null` and unknown
+ * strings are rejected, so a value that reaches `$set` is always one the runtime recognizes.
+ */
+export function validateSkillLearning(learning: unknown): ValidationIssue[] {
+  if (learning === undefined) {
+    return [];
+  }
+  if (!skillLearningModes.includes(learning as SkillLearningMode)) {
+    return [
+      {
+        field: 'learning',
+        code: 'INVALID_VALUE',
+        message: `learning must be one of ${skillLearningModes.join(', ')}`,
       },
     ];
   }
@@ -601,6 +638,10 @@ export interface SkillDeps {
   ) => Promise<Types.ObjectId[]>;
 }
 
+/**
+ * There is no `learning` input: a new skill, whether created, imported, synced or copied from
+ * another, starts with the admin default and only its author's PATCH changes that.
+ */
 export type CreateSkillInput = {
   name: string;
   displayTitle?: string;
@@ -630,6 +671,13 @@ export type UpdateSkillInput = {
   frontmatter?: Record<string, unknown>;
   category?: string;
   alwaysApply?: boolean;
+  /**
+   * How agent edits to this skill are handled. Written only from this input, never derived from
+   * `frontmatter` or `body`. The caller must have checked that the requester is the skill's author.
+   */
+  learning?: SkillLearningMode;
+  /** The revision attempt recording this write (`withSkillRevision`), stored with it. */
+  revisionAttempt?: string;
   source?: 'inline' | 'github' | 'notion';
   sourceMetadata?: Record<string, unknown>;
 };
@@ -815,8 +863,10 @@ export type ListAlwaysApplySkillsResult = {
     name: string;
     body: string;
     author: Types.ObjectId;
+    source: ISkill['source'];
     frontmatter?: Record<string, unknown>;
     allowedTools?: string[];
+    learning?: SkillLearningMode;
     version: number;
   }>;
   /** `true` when another page exists beyond this one. */
@@ -1021,6 +1071,9 @@ export function createSkillMethods(
 ): {
   createSkill: (data: CreateSkillInput) => Promise<CreateSkillResult>;
   getSkillById: (id: string | Types.ObjectId) => Promise<(ISkill & { _id: Types.ObjectId }) | null>;
+  listSkillLearningTargets: (name: string) => Promise<SkillLearningTargetRow[]>;
+  /** The same fields for skills by id, for the skills a conversation already used. */
+  getSkillLearningTargets: (ids: string[]) => Promise<SkillLearningTargetRow[]>;
   getSkillByName: (
     name: string,
     accessibleIds: Types.ObjectId[],
@@ -1272,6 +1325,33 @@ export function createSkillMethods(
     return (doc as unknown as (ISkill & { _id: Types.ObjectId }) | null) ?? null;
   }
 
+  /**
+   * Every live skill with this name in the current tenant, projected to what the learning gate
+   * reads. Names are unique per author only, so more than one row can match; the caller filters
+   * by permission. Uses the `{ name, author, tenantId }` index prefix.
+   */
+  async function listSkillLearningTargets(name: string): Promise<SkillLearningTargetRow[]> {
+    const Skill = mongoose.models.Skill as Model<ISkillDocument>;
+    const docs = await Skill.find(
+      { name, deletingAt: { $exists: false } },
+      SKILL_LEARNING_TARGET_PROJECTION,
+    ).lean();
+    return docs as unknown as SkillLearningTargetRow[];
+  }
+
+  async function getSkillLearningTargets(ids: string[]): Promise<SkillLearningTargetRow[]> {
+    const valid = ids.filter(isValidObjectIdString);
+    if (valid.length === 0) {
+      return [];
+    }
+    const Skill = mongoose.models.Skill as Model<ISkillDocument>;
+    const docs = await Skill.find(
+      { _id: { $in: valid }, deletingAt: { $exists: false } },
+      SKILL_LEARNING_TARGET_PROJECTION,
+    ).lean();
+    return docs as unknown as SkillLearningTargetRow[];
+  }
+
   async function getSkillByName(
     name: string,
     accessibleIds: Types.ObjectId[],
@@ -1395,7 +1475,7 @@ export function createSkillMethods(
          still called below as defensive code; it short-circuits when
          `frontmatter` is undefined. */
       .select(
-        'name displayTitle description category author authorName version source sourceMetadata fileCount alwaysApply tenantId disableModelInvocation userInvocable allowedTools createdAt updatedAt',
+        'name displayTitle description category author authorName version source sourceMetadata fileCount alwaysApply learning tenantId disableModelInvocation userInvocable allowedTools createdAt updatedAt',
       )
       .lean();
 
@@ -1455,7 +1535,7 @@ export function createSkillMethods(
     const rows = await Skill.find(filter)
       .sort({ updatedAt: -1, _id: 1 })
       .limit(limit + 1)
-      .select('name body author frontmatter updatedAt allowedTools version')
+      .select('name body author source learning frontmatter updatedAt allowedTools version')
       .lean();
 
     const has_more = rows.length > limit;
@@ -1484,11 +1564,15 @@ export function createSkillMethods(
         name: row.name,
         body: row.body ?? '',
         author: row.author as Types.ObjectId,
+        source: row.source ?? 'inline',
         version: row.version,
         frontmatter: row.frontmatter,
       };
       if (row.allowedTools !== undefined) {
         result.allowedTools = row.allowedTools;
+      }
+      if (row.learning !== undefined) {
+        result.learning = row.learning;
       }
       return result;
     });
@@ -1531,6 +1615,7 @@ export function createSkillMethods(
       issues.push(...validateSkillDisplayTitle(update.displayTitle));
     if (update.frontmatter !== undefined) issues.push(...validateSkillFrontmatter(frontmatter));
     if (update.alwaysApply !== undefined) issues.push(...validateAlwaysApply(update.alwaysApply));
+    issues.push(...validateSkillLearning(update.learning));
     /* Body-level `always-apply:` only needs to be well-formed when a
        higher-precedence source won't override it (see
        `resolveAlwaysApplyFromInput` for precedence). Rejecting a typo
@@ -1564,6 +1649,10 @@ export function createSkillMethods(
     if (update.displayTitle !== undefined) setPayload.displayTitle = update.displayTitle;
     if (update.description !== undefined) setPayload.description = update.description;
     if (update.body !== undefined) setPayload.body = update.body;
+    /* `learning` is only ever taken from the caller's input: no frontmatter or body edit below
+       reads or writes it. */
+    if (update.learning !== undefined) setPayload.learning = update.learning;
+    if (update.revisionAttempt !== undefined) setPayload.revisionAttempt = update.revisionAttempt;
     if (update.source !== undefined) setPayload.source = update.source;
     if (update.sourceMetadata !== undefined) setPayload.sourceMetadata = update.sourceMetadata;
     if (update.frontmatter !== undefined) {
@@ -1794,6 +1883,12 @@ export function createSkillMethods(
     } catch {
       failedCleanupSteps.push('permissions');
       logger.error(`[finalizeSkillDeletion] Error removing permissions for ${id}`);
+    }
+    try {
+      await createSkillRevisionMethods(mongoose).deleteSkillRevisionsBySkill(id);
+    } catch {
+      failedCleanupSteps.push('skill_revisions');
+      logger.error(`[finalizeSkillDeletion] Error removing revisions for ${id}`);
     }
     if (failedCleanupSteps.length > 0) {
       return {
@@ -2168,6 +2263,8 @@ export function createSkillMethods(
     createSkill,
     getSkillById,
     getSkillByName,
+    listSkillLearningTargets,
+    getSkillLearningTargets,
     getAuthorSkillByName,
     listSkillsByAccess,
     listAlwaysApplySkills,

@@ -22,6 +22,7 @@ import { createChannelIdentityModel } from './channelIdentity';
 import { createSkillSyncStatusModel } from './skillSyncStatus';
 import { createConversationTagModel } from './conversationTag';
 import { createCodeEnvironmentModel } from './codeEnvironment';
+import { createSkillRevisionModel } from './skillRevision';
 import { createSkillDeletionModel } from './skillDeletion';
 import { createAgentCategoryModel } from './agentCategory';
 import { createResponseScopeModel } from './responseScope';
@@ -113,6 +114,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
   Skill: ReturnType<typeof createSkillModel>;
   SkillFile: ReturnType<typeof createSkillFileModel>;
   SkillDeletion: ReturnType<typeof createSkillDeletionModel>;
+  SkillRevision: ReturnType<typeof createSkillRevisionModel>;
   SkillUploadIntent: ReturnType<typeof createSkillUploadIntentModel>;
   SkillSyncCredential: ReturnType<typeof createSkillSyncCredentialModel>;
   SkillSyncStatus: ReturnType<typeof createSkillSyncStatusModel>;
@@ -184,6 +186,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
     Skill: createSkillModel(mongoose),
     SkillFile: createSkillFileModel(mongoose),
     SkillDeletion: createSkillDeletionModel(mongoose),
+    SkillRevision: createSkillRevisionModel(mongoose),
     SkillUploadIntent: createSkillUploadIntentModel(mongoose),
     SkillSyncCredential: createSkillSyncCredentialModel(mongoose),
     SkillSyncStatus: createSkillSyncStatusModel(mongoose),

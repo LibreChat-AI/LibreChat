@@ -5,12 +5,15 @@ import { Alert, Button, Skeleton, Spinner, TrashIcon } from '@librechat/client';
 import type { TSkill } from 'librechat-data-provider';
 import EditorDialog, { EditorOpener, useEditorFocus } from '~/components/Workspace/Editor/Dialog';
 import useSkillForm, { SKILL_FORM_ID } from '~/components/Skills/page/form';
+import { useLocalize, useClockFormat, useSkillPermissions } from '~/hooks';
 import SkillState from '~/components/Skills/display/SkillState';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
+import Suggestions from '~/components/Skills/page/Suggestions';
 import { NEW_SKILL } from '~/components/Skills/utils/links';
-import { useLocalize, useSkillPermissions } from '~/hooks';
 import Settings from '~/components/Skills/page/Settings';
+import Learned from '~/components/Skills/page/Learned';
 import Details from '~/components/Skills/page/Details';
+import History from '~/components/Skills/page/History';
 import Fields from '~/components/Skills/page/Fields';
 import { useGetSkillQuery } from '~/data-provider';
 import Body from '~/components/Skills/page/Body';
@@ -109,6 +112,7 @@ function SkillDialogForm({
   onRefetch: () => void;
 }) {
   const localize = useLocalize();
+  const hour12 = useClockFormat();
   const [deleting, setDeleting] = useState(false);
   const deleteRef = useRef<HTMLButtonElement>(null);
   const f = useSkillForm({ skill, permissions, onOpen, onRefetch });
@@ -174,6 +178,12 @@ function SkillDialogForm({
             </div>
             <Settings skill={skill} readOnly={f.locked} portal={false} divided={false} />
             {skill != null && <Details skill={skill} collapsible={true} />}
+            {skill != null && permissions.isOwner && !readOnly && (
+              <>
+                <Suggestions skill={skill} hour12={hour12} />
+                <History skill={skill} hour12={hour12} />
+              </>
+            )}
           </form>
         </FormProvider>
       }
@@ -209,6 +219,7 @@ function SkillDialogForm({
                 resourceDbId={skill._id}
                 resourceName={skill.name}
                 resourceType={ResourceType.SKILL}
+                notice={<Learned skill={skill} />}
                 buttonClassName="h-theme-button"
               />
             )}

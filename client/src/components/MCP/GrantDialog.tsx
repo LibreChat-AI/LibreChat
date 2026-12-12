@@ -163,7 +163,7 @@ function Grant({
       {!query.isLoading && query.isError && (
         <div role="alert">
           <p>{localize('com_ui_schedule_consent_error')}</p>
-          <Button size="compact" shape="round" variant="outline" onClick={() => query.refetch()}>
+          <Button size="compact" variant="outline" onClick={() => query.refetch()}>
             {localize('com_ui_retry')}
           </Button>
         </div>
@@ -215,7 +215,6 @@ function Grant({
               />
               <Button
                 size="compact"
-                shape="round"
                 variant="submit"
                 onClick={commit}
                 disabled={
@@ -242,13 +241,7 @@ function Grant({
             </>
           )}
           {data.revision && data.state !== 'revoked' && (
-            <Button
-              size="compact"
-              shape="round"
-              variant="outline"
-              disabled={busy}
-              onClick={withdraw}
-            >
+            <Button size="compact" variant="outline" disabled={busy} onClick={withdraw}>
               {localize('com_ui_schedule_consent_revoke')}
             </Button>
           )}

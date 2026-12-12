@@ -1652,6 +1652,51 @@ describe('Skill routes', () => {
     });
   });
 
+  describe('Revisions and suggestions', () => {
+    it('serve the author only while the author still holds a grant on the skill', async () => {
+      const created = await createSkillAsOwner();
+      const id = created.body._id;
+      const revisionId = new mongoose.Types.ObjectId().toString();
+
+      const listed = await request(app).get(`/api/skills/${id}/revisions`);
+      expect(listed.status).toBe(200);
+      expect(listed.body.revisions).toEqual([]);
+
+      /** A co-owner removed the author's grant. */
+      await AclEntry.deleteMany({ resourceId: created.body._id, principalId: testUsers.owner._id });
+
+      const routes = [
+        request(app).get(`/api/skills/${id}/revisions`),
+        request(app).get(`/api/skills/${id}/suggestions`),
+        request(app)
+          .post(`/api/skills/${id}/revisions/${revisionId}/restore`)
+          .send({ expectedVersion: 1 }),
+        request(app).post(`/api/skills/${id}/suggestions/${revisionId}/approve`),
+        request(app).delete(`/api/skills/${id}/revisions/${revisionId}`),
+      ];
+      for (const response of await Promise.all(routes)) {
+        expect(response.status).toBe(403);
+      }
+      const skill = await Skill.findById(id).lean();
+      expect(skill.version).toBe(1);
+    });
+
+    it('answer an editor who is not the author as for a missing skill', async () => {
+      const created = await createSkillAsOwner();
+      await grantPermission({
+        principalType: PrincipalType.USER,
+        principalId: testUsers.editor._id,
+        resourceType: ResourceType.SKILL,
+        resourceId: created.body._id,
+        accessRoleId: AccessRoleIds.SKILL_EDITOR,
+        grantedBy: testUsers.owner._id,
+      });
+      setTestUser(testUsers.editor);
+      const res = await request(app).get(`/api/skills/${created.body._id}/revisions`);
+      expect(res.status).toBe(404);
+    });
+  });
+
   describe('Sharing via ACL (editor grant)', () => {
     it('allows an editor to patch a shared skill', async () => {
       const created = await createSkillAsOwner();

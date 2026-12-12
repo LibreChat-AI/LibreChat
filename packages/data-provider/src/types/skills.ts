@@ -32,6 +32,91 @@ export const SKILL_NAME_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 export type SkillSource = 'inline' | 'deployment' | 'github' | 'notion';
 
 /**
+ * How edits an agent makes to a skill are handled, chosen by the skill's author. `off` keeps
+ * today's behavior, `review` asks before an edit lands, `automatic` applies edits within the
+ * admin limits. A skill with no value follows the admin default, which is `off`. The value is
+ * a column of its own: it is never read from the skill's frontmatter or body. The list runs from
+ * least to most autonomous, so an index comparison ranks two modes.
+ */
+export const skillLearningModes = ['off', 'review', 'automatic'] as const;
+export type SkillLearningMode = (typeof skillLearningModes)[number];
+
+/** `code` on the 403 a caller other than the skill's author gets for sending `learning`. */
+export const SKILL_LEARNING_AUTHOR_ONLY = 'SKILL_LEARNING_AUTHOR_ONLY';
+
+/** `code` on the 409 a revision restore gets when the restored name belongs to another skill. */
+export const SKILL_NAME_CONFLICT = 'SKILL_NAME_CONFLICT';
+
+/**
+ * Why an edit to a skill in `automatic` mode was held for a person to review instead of applied.
+ * Stable codes the chat and the skill page map to localized text.
+ * - `collaborator`: the caller is not the skill's author.
+ * - `unused`: the skill was not used in this conversation.
+ * - `file`: the write targets a bundled file or rewrites `SKILL.md` whole.
+ * - `frontmatter`: the edit changes the frontmatter, not only the body.
+ * - `growth`: the edit adds more than the admin allows in one edit.
+ * - `always_apply`: the skill is applied to every conversation.
+ * - `shared`: the skill is shared with others or public.
+ * - `tainted`: the conversation read content from outside it (files, web, tools, other skills).
+ * - `subagent`: a subagent, not the agent the user talks to, made the edit.
+ * - `turn_cap`: this turn already applied its automatic edits.
+ * - `daily_cap`: the skill already took its automatic edits for the day.
+ * - `unresolved`: the skill could not be checked.
+ */
+export const skillLearningHoldReasons = [
+  'collaborator',
+  'unused',
+  'file',
+  'frontmatter',
+  'growth',
+  'always_apply',
+  'shared',
+  'tainted',
+  'subagent',
+  'turn_cap',
+  'daily_cap',
+  'unresolved',
+] as const;
+export type SkillLearningHoldReason = (typeof skillLearningHoldReasons)[number];
+
+/**
+ * Server stamp on a model's `create_file`/`edit_file` call that changed a skill under learning,
+ * so the chat can label the edit and offer Undo. Public share links leave it out.
+ */
+export type TSkillLearningStamp = TSkillAppliedStamp | TSkillSuggestedStamp;
+
+type TSkillStampBase = {
+  skillId: string;
+  /** The version the edit started from. */
+  fromVersion: number;
+  /** The skill's effective mode when the edit landed. */
+  mode: SkillLearningMode;
+};
+
+/** An edit that changed the skill. */
+export type TSkillAppliedStamp = TSkillStampBase & {
+  toVersion: number;
+  /** `automatic`: applied without review. `review`: a person approved it. */
+  verdict: 'automatic' | 'review';
+  /** Set when an edit in `automatic` mode was held for review first. */
+  held?: SkillLearningHoldReason;
+};
+
+/** An edit in `automatic` mode that was queued for the author instead; the skill is unchanged. */
+export type TSkillSuggestedStamp = TSkillStampBase & {
+  verdict: 'suggested';
+  /** Why the edit was queued instead of applied. */
+  held: SkillLearningHoldReason;
+};
+
+/** `code` on the 409 an approval gets when the skill moved on since the suggestion was made. */
+export const SKILL_SUGGESTION_STALE = 'SKILL_SUGGESTION_STALE';
+
+/** What caused a skill edit that a revision can undo: an agent write or a restore. */
+export const skillRevisionActors = ['agent', 'restore'] as const;
+export type SkillRevisionActor = (typeof skillRevisionActors)[number];
+
+/**
  * Category inferred from a skill file's top-level directory prefix.
  * `script` for `scripts/...`, `reference` for `references/...`, `asset` for `assets/...`,
  * everything else (including root-level files) is `other`.
@@ -172,6 +257,8 @@ export type TSkill = {
    * show a pin badge on rows that apply ambiently.
    */
   alwaysApply?: boolean;
+  /** How agent edits to this skill are handled. Absent means the admin default, `off`. */
+  learning?: SkillLearningMode;
   isPublic?: boolean;
   tenantId?: string;
   createdAt: string;
@@ -315,6 +402,8 @@ export type TUpdateSkillPayload = {
   frontmatter?: Partial<SkillFrontmatter>;
   category?: string;
   alwaysApply?: boolean;
+  /** Author only: any other caller gets a 403 with `SKILL_LEARNING_AUTHOR_ONLY`. */
+  learning?: SkillLearningMode;
 };
 
 /** Variables passed into the update mutation: id + expectedVersion + partial payload. */
@@ -331,6 +420,100 @@ export type TUpdateSkillResponse = TSkill;
 export type TSkillConflictResponse = {
   error: 'skill_version_conflict';
   current: TSkill;
+};
+
+/** Response from a 409 on restore when the restored name belongs to another of the author's skills. */
+export type TSkillNameConflictResponse = {
+  error: string;
+  code: typeof SKILL_NAME_CONFLICT;
+};
+
+/**
+ * One recorded edit to a skill, newest first in a listing. Each revision keeps the skill as it
+ * stood before the edit (`fromVersion`), so restoring one writes that content back.
+ */
+export type TSkillRevisionSummary = {
+  _id: string;
+  skillId: string;
+  /** Version of the skill this revision preserves. */
+  fromVersion: number;
+  /** Version the edit produced. */
+  toVersion: number;
+  actor: SkillRevisionActor;
+  /** The skill's learning mode when the edit was made. */
+  mode: SkillLearningMode;
+  /** Who caused or approved the edit. Absent once that account is erased. */
+  userId?: string;
+  conversationId?: string;
+  messageId?: string;
+  agentId?: string;
+  /** The agent's stated reason, when it gave one. */
+  reason?: string;
+  /** The agent's short name for the change, when it gave one. Model-written: plain text only. */
+  title?: string;
+  /** Why an edit in `automatic` mode was held for review before a person approved it. */
+  held?: SkillLearningHoldReason;
+  createdAt: string;
+};
+
+/** The skill fields a revision preserves. */
+export type TSkillRevisionPreImage = {
+  name: string;
+  description: string;
+  body: string;
+  frontmatter?: SkillFrontmatter;
+  alwaysApply?: boolean;
+};
+
+/** A revision with the content it preserves; the listing leaves this out. */
+export type TSkillRevision = TSkillRevisionSummary & {
+  preImage: TSkillRevisionPreImage;
+};
+
+/** Response from GET `/api/skills/:id/revisions`. */
+export type TSkillRevisionsResponse = {
+  revisions: TSkillRevisionSummary[];
+};
+
+/** An edit an agent proposed in `automatic` mode that waits for the author. */
+export type TSkillSuggestion = {
+  _id: string;
+  skillId: string;
+  /** Version of the skill the suggestion was written against. */
+  fromVersion: number;
+  userId?: string;
+  conversationId?: string;
+  messageId?: string;
+  agentId?: string;
+  reason?: string;
+  /** The agent's short name for the change, when it gave one. Model-written: plain text only. */
+  title?: string;
+  /** Why the edit was queued instead of applied. */
+  held?: SkillLearningHoldReason;
+  createdAt: string;
+};
+
+/** A suggestion with the skill fields it would write. */
+export type TSkillSuggestionRecord = TSkillSuggestion & {
+  proposed: TSkillRevisionPreImage;
+};
+
+/** Response from GET `/api/skills/:id/suggestions`; the content is read per suggestion. */
+export type TSkillSuggestionsResponse = {
+  suggestions: TSkillSuggestion[];
+};
+
+/** Response from a 409 on approve when the skill changed since the suggestion was made. */
+export type TSkillSuggestionStaleResponse = {
+  error: string;
+  code: typeof SKILL_SUGGESTION_STALE;
+};
+
+/** Variables for restoring a revision: the version the caller last saw guards the write. */
+export type TRestoreSkillRevisionVariables = {
+  skillId: string;
+  revisionId: string;
+  expectedVersion: number;
 };
 
 /** Query params for GET `/api/skills` (list). */

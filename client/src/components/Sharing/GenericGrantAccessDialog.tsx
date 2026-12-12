@@ -55,6 +55,7 @@ export default function GenericGrantAccessDialog({
   compact = false,
   canSharePublic: sharePublic,
   children,
+  notice,
   open,
   onOpenChange,
   triggerRef,
@@ -74,6 +75,8 @@ export default function GenericGrantAccessDialog({
    */
   canSharePublic?: boolean;
   children?: React.ReactNode;
+  /** A note the dialog shows above the people it is shared with. */
+  notice?: React.ReactNode;
   /** Opens the dialog from elsewhere, such as a menu item, instead of its own trigger. */
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -427,6 +430,7 @@ export default function GenericGrantAccessDialog({
           className="min-h-0 flex-1 overflow-y-auto px-5 py-3 sm:px-6 sm:py-4"
           aria-busy={isLoadingPermissions}
         >
+          {notice}
           {(canManagePrincipals || peopleUnavailable) && (
             <section aria-labelledby={peopleSectionId} className="w-full min-w-0">
               <div className="flex items-center justify-between gap-3 px-1 pb-3">

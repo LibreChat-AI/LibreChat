@@ -1300,6 +1300,54 @@ describe('AclEntry Model Tests', () => {
     });
   });
 
+  describe('findSharedResourceIds', () => {
+    test('finds the resources anyone besides their owner holds a grant on', async () => {
+      const owner = new mongoose.Types.ObjectId();
+      const [own, withUser, withPublic] = [1, 2, 3].map(() => new mongoose.Types.ObjectId());
+      for (const id of [own, withUser, withPublic]) {
+        await methods.grantPermission(
+          PrincipalType.USER,
+          owner,
+          ResourceType.SKILL,
+          id,
+          PermissionBits.VIEW | PermissionBits.EDIT,
+          owner,
+        );
+      }
+      await methods.grantPermission(
+        PrincipalType.USER,
+        userId,
+        ResourceType.SKILL,
+        withUser,
+        PermissionBits.EDIT,
+        owner,
+      );
+      await methods.grantPermission(
+        PrincipalType.PUBLIC,
+        null,
+        ResourceType.SKILL,
+        withPublic,
+        PermissionBits.VIEW,
+        owner,
+      );
+
+      const shared = await methods.findSharedResourceIds(
+        ResourceType.SKILL,
+        [own, withUser, withPublic].map(String),
+        owner.toString(),
+      );
+
+      expect(shared.sort()).toEqual([withUser, withPublic].map(String).sort());
+      const editable = await methods.findSharedResourceIds(
+        ResourceType.SKILL,
+        [own, withUser, withPublic].map(String),
+        owner.toString(),
+        PermissionBits.EDIT,
+      );
+      expect(editable).toEqual([String(withUser)]);
+    });
+  });
+
   describe('findPublicResourceIds', () => {
     test('should find resources with public VIEW access', async () => {
       const publicRes1 = new mongoose.Types.ObjectId();

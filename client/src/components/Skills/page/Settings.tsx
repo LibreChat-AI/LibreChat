@@ -8,6 +8,7 @@ import type { TranslationKeys } from '~/hooks';
 import type { SkillValues } from './values';
 import { RowHead, Rows, Section } from '~/components/Workspace/Page/Section';
 import { useCategories, useLocalize, useSkillActiveState } from '~/hooks';
+import Learning from './Learning';
 
 const MODES: ReadonlyArray<{ mode: InvocationMode; label: TranslationKeys }> = [
   { mode: InvocationMode.auto, label: 'com_ui_invocation_auto' },
@@ -139,6 +140,8 @@ export default function Settings({
             />
           </RowHead>
         )}
+        {/* Saved the moment it changes, like the row above, and only for the skill's author. */}
+        {skill != null && !readOnly && <Learning skill={skill} portal={portal} />}
       </Wrapper>
     </Section>
   );

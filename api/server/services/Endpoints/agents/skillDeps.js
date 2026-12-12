@@ -333,6 +333,15 @@ const skillToolDeps = {
   canCreateSkill,
   canEditSkill,
   grantSkillOwner,
+  skillRevisions: {
+    createPendingSkillRevision: db.createPendingSkillRevision,
+    commitSkillRevision: db.commitSkillRevision,
+    recoverSkillRevision: db.recoverSkillRevision,
+    discardSkillRevision: db.discardSkillRevision,
+    trimSkillRevisions: db.trimSkillRevisions,
+    countAutomaticSkillRevisions: db.countAutomaticSkillRevisions,
+    createSkillSuggestion: db.createSkillSuggestion,
+  },
   saveSkillFileContent,
   listSkillFiles: deploymentSkillMethods.listSkillFiles,
   getStrategyFunctions: getSkillStrategyFunctions,
@@ -370,8 +379,24 @@ function getSkillToolDeps() {
   return skillToolDeps;
 }
 
+const skillLearningDeps = {
+  findSkillsByName: db.listSkillLearningTargets,
+  getSkillsByIds: db.getSkillLearningTargets,
+  findSkillAccess: (skillId) => db.findEntriesByResource(ResourceType.SKILL, skillId),
+  findSharedSkillIds: (skillIds, ownerId) =>
+    db.findSharedResourceIds(ResourceType.SKILL, skillIds, ownerId, PermissionBits.EDIT),
+  findEditableSharedAgentIds: (agentIds, ownerId) =>
+    db.findSharedResourceIds(ResourceType.AGENT, agentIds, ownerId, PermissionBits.EDIT),
+  canEditSkill,
+};
+
+function getSkillLearningDeps() {
+  return skillLearningDeps;
+}
+
 module.exports = {
   getSkillToolDeps,
+  getSkillLearningDeps,
   getSkillManagementFileSaver,
   canAuthorSkillFiles,
   getSkillDbMethods,

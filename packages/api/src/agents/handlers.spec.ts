@@ -20,6 +20,7 @@ import type {
 } from '@librechat/agents';
 import type { CodeWorkspaceOperation, PtcToolCallEvent } from 'librechat-data-provider';
 import type { CodeExecutionContext } from './execution';
+import type { ServerRequest } from '~/types';
 import type { BackgroundToolWakeupRegistration } from './backgroundCompletion';
 import {
   createOwnedToolEndHandler,
@@ -35,6 +36,7 @@ import { WorkspaceToolHttpError } from '../code/workspace';
 import { createAttachedWorkspaceBashTool, stampCommandExecutor } from '../code/command';
 import { createCodeApiUploadRegistry } from '~/utils';
 import { MODEL_ONLY_ARTIFACT_KEY } from './tools';
+import { noteSkillUsed, resolveSkillLearningRun } from '~/skills/learning';
 
 function createMockTool(
   name: string,
@@ -3721,6 +3723,392 @@ describe('createToolExecuteHandler', () => {
         }),
       );
       expect(grantSkillOwner).toHaveBeenCalledWith({ req, skillId: SKILL_ID });
+    });
+
+    it.each([
+      { chat: 'a regular chat', isTemporary: false, outcome: 'allows' },
+      { chat: 'a temporary chat', isTemporary: true, outcome: 'refuses' },
+    ])('$outcome skill writes in $chat', async ({ isTemporary }) => {
+      const document = (name: string, text: string) =>
+        `---\nname: ${name}\ndescription: Use for ${name}\n---\n${text}\n`;
+      const record = (name: string, body: string, version = 1) => ({
+        _id: new Types.ObjectId(),
+        name,
+        body,
+        version,
+        fileCount: 0,
+      });
+      const skills = new Map([['notes', record('notes', document('notes', '# Notes'))]]);
+      const handler = makeAuthoringHandler(
+        {
+          getSkillByName: jest.fn(async (name: string) => skills.get(name) ?? null),
+          createSkill: jest.fn(async ({ name, body }: { name: string; body: string }) => {
+            const skill = record(name, body);
+            skills.set(name, skill);
+            return { skill };
+          }) as unknown as ToolExecuteOptions['createSkill'],
+          updateSkill: jest.fn(async ({ update }: { update: { body: string } }) => {
+            const skill = record('notes', update.body, 2);
+            skills.set('notes', skill);
+            return { status: 'updated', skill };
+          }) as unknown as ToolExecuteOptions['updateSkill'],
+          readSandboxFile: jest.fn(async () => {
+            throw new Error('cat: /mnt/data/note.txt: No such file or directory');
+          }),
+          writeSandboxFile: jest.fn(async () => ({
+            stdout: 'WROTE 5 bytes to /mnt/data/note.txt\n',
+          })),
+        },
+        {
+          req: { ...(req as Record<string, unknown>), body: { isTemporary } },
+          activeSkillNames: new Set(['notes']),
+          codeEnvAvailable: true,
+        },
+      );
+      const call = async (name: string, args: Record<string, unknown>) =>
+        (await invokeHandler(handler, [{ id: `call_${name}`, name, args }]))[0];
+
+      const created = await call('create_file', {
+        path: 'skills/fresh/SKILL.md',
+        content: document('fresh', '# Fresh'),
+      });
+      const edited = await call('edit_file', {
+        path: 'skills/notes/SKILL.md',
+        old_text: '# Notes',
+        new_text: '# Revised',
+      });
+      /** Reading a skill and writing a sandbox file are not skill writes, so both stay available. */
+      const read = await call(Constants.READ_FILE, { path: 'skills/notes/SKILL.md' });
+      const note = await call('create_file', { path: '/mnt/data/note.txt', content: 'hello' });
+
+      const written = isTemporary ? 'error' : 'success';
+      expect([created.status, edited.status]).toEqual([written, written]);
+      expect([read.status, note.status]).toEqual(['success', 'success']);
+      expect([...skills.keys()]).toEqual(isTemporary ? ['notes'] : ['notes', 'fresh']);
+      expect(read.content).toContain(isTemporary ? '# Notes' : '# Revised');
+      if (isTemporary) {
+        expect(created.errorMessage).toContain('temporary chat');
+        expect(edited.errorMessage).toContain('temporary chat');
+      }
+    });
+
+    it('applies a review skill edit only after the gate reviewed that call, recording its pre-image', async () => {
+      const body = '---\nname: notes\ndescription: Use for notes\n---\n# Notes\n';
+      const author = new Types.ObjectId();
+      const skill = {
+        _id: new Types.ObjectId(),
+        name: 'notes',
+        description: 'Use for notes',
+        body,
+        version: 1,
+        fileCount: 0,
+        author,
+        source: 'inline' as const,
+        learning: 'review' as const,
+      };
+      let current = skill;
+      const revisions: Array<{ preImage: { body: string }; toVersion?: number; userId: string }> =
+        [];
+      const learningReq = {
+        user: { id: author.toString(), _id: author, role: 'USER' },
+        body: {},
+        config: { endpoints: { agents: { skills: { learning: { enabled: true } } } } },
+      } as unknown as ServerRequest;
+      const handler = makeAuthoringHandler(
+        {
+          getSkillByName: jest.fn(async () => current),
+          updateSkill: jest.fn(async ({ update }: { update: { body: string } }) => {
+            current = { ...current, body: update.body, version: current.version + 1 };
+            return { status: 'updated', skill: current, warnings: [] };
+          }) as unknown as ToolExecuteOptions['updateSkill'],
+          skillRevisions: {
+            createPendingSkillRevision: jest.fn(async (input) => {
+              revisions.push({ preImage: input.preImage, userId: input.userId });
+              return { id: String(revisions.length), attemptId: String(revisions.length) };
+            }),
+            recoverSkillRevision: jest.fn(async () => false),
+            commitSkillRevision: jest.fn(async ({ attemptId, toVersion }) => {
+              revisions[Number(attemptId) - 1].toVersion = toVersion;
+              return true;
+            }),
+            discardSkillRevision: jest.fn(async () => undefined),
+            trimSkillRevisions: jest.fn(async () => 0),
+            countAutomaticSkillRevisions: jest.fn(async () => 0),
+          },
+        },
+        { req: learningReq, activeSkillNames: new Set(['notes']) },
+      );
+      const edit = (id: string, newText: string) =>
+        invokeHandler(handler, [
+          {
+            id,
+            name: 'edit_file',
+            args: { path: 'skills/notes/SKILL.md', old_text: '# Notes', new_text: newText },
+          },
+        ]);
+
+      const [unreviewed] = await edit('call_unreviewed', '# Sneaky');
+      expect(unreviewed.status).toBe('error');
+      expect(unreviewed.errorMessage).toContain('need review');
+      expect(current.body).toBe(body);
+
+      const gate = resolveSkillLearningRun({
+        req: learningReq,
+        agents: [{ id: 'agent', skillAuthoringAvailable: true }],
+        deps: { findSkillsByName: async () => [skill], canEditSkill: async () => true },
+      });
+      const decision = await gate!.hook(true)(
+        {
+          hook_event_name: 'PreToolUse',
+          runId: 'run',
+          toolName: 'edit_file',
+          toolInput: { path: 'skills/notes/SKILL.md' },
+          toolUseId: 'call_reviewed',
+        } as never,
+        new AbortController().signal,
+      );
+      expect(decision.decision).toBe('ask');
+
+      const [approved] = await edit('call_reviewed', '# Revised');
+      expect(approved.status).toBe('success');
+      expect(current.body).toContain('# Revised');
+      expect(revisions).toEqual([
+        { preImage: expect.objectContaining({ body }), toVersion: 2, userId: author.toString() },
+      ]);
+    });
+
+    it.each([
+      ['with frontmatter', '---\nname: notes\ndescription: Use for notes\n---\n# Notes\n'],
+      ['stored without frontmatter', '# Notes\n'],
+      [
+        'whose body YAML is stale',
+        '---\nname: notes\ndescription: Use for notes\nalways-apply: true\n---\n# Notes\n',
+      ],
+    ])(
+      'applies an automatic edit the gate cleared to a skill %s, keeping its description',
+      async (shape, body) => {
+        const author = new Types.ObjectId();
+        const skill = {
+          _id: new Types.ObjectId(),
+          name: 'notes',
+          description: 'Use for notes',
+          body,
+          version: 1,
+          fileCount: 0,
+          author,
+          source: 'inline' as const,
+          learning: 'automatic' as const,
+        };
+        let current = skill;
+        const modes: Array<{ mode: string; held?: string; verdict?: string }> = [];
+        const updates: Array<Record<string, unknown>> = [];
+        const suggestions: Array<Record<string, unknown>> = [];
+        const skillCalls = new Map();
+        const learningReq = {
+          user: { id: author.toString(), _id: author, role: 'USER' },
+          body: {},
+          config: {
+            endpoints: {
+              agents: { skills: { learning: { enabled: true, maxMode: 'automatic' } } },
+            },
+          },
+        } as unknown as ServerRequest;
+        noteSkillUsed(learningReq, skill);
+        const handler = makeAuthoringHandler(
+          {
+            getSkillByName: jest.fn(async () => current),
+            updateSkill: jest.fn(
+              async ({ update }: { update: { body: string; description: string } }) => {
+                updates.push(update);
+                current = { ...current, body: update.body, version: current.version + 1 };
+                return { status: 'updated', skill: current, warnings: [] };
+              },
+            ) as unknown as ToolExecuteOptions['updateSkill'],
+            skillCalls,
+            skillRevisions: {
+              createPendingSkillRevision: jest.fn(async (input) => {
+                modes.push({ mode: input.mode, held: input.held, verdict: input.verdict });
+                return { id: '1', attemptId: '1' };
+              }),
+              recoverSkillRevision: jest.fn(async () => false),
+              commitSkillRevision: jest.fn(async () => true),
+              discardSkillRevision: jest.fn(async () => undefined),
+              trimSkillRevisions: jest.fn(async () => 0),
+              countAutomaticSkillRevisions: jest.fn(async () => 0),
+              createSkillSuggestion: jest.fn(async (input) => {
+                suggestions.push(input as unknown as Record<string, unknown>);
+                return { id: 'suggestion_1' };
+              }),
+            },
+          },
+          { req: learningReq, activeSkillNames: new Set(['notes']) },
+        );
+        const gate = resolveSkillLearningRun({
+          req: learningReq,
+          agents: [{ id: 'agent', author, skillAuthoringAvailable: true }],
+          deps: {
+            findSkillsByName: async () => [skill],
+            canEditSkill: async () => true,
+            findSkillAccess: async () => [{ principalType: 'user', principalId: author }],
+          },
+          branch: { messages: [] },
+        });
+        const review = async (id: string) =>
+          gate!.hook(true)(
+            {
+              hook_event_name: 'PreToolUse',
+              runId: 'run',
+              toolName: 'edit_file',
+              toolInput: { path: 'skills/notes/SKILL.md' },
+              toolUseId: id,
+              executingAgentId: 'agent',
+            } as never,
+            new AbortController().signal,
+          );
+        const edit = (id: string, oldText: string, newText: string) =>
+          invokeHandler(handler, [
+            {
+              id,
+              name: 'edit_file',
+              args: { path: 'skills/notes/SKILL.md', old_text: oldText, new_text: newText },
+            },
+          ]);
+
+        expect(await review('call_auto')).toEqual({});
+        const [applied] = await edit('call_auto', '# Notes', '# Notes\n\nPrefer bullet lists.');
+        expect(applied.status).toBe('success');
+        expect(modes).toEqual([{ mode: 'automatic', held: undefined, verdict: 'automatic' }]);
+        expect(updates).toHaveLength(1);
+        expect(updates[0]).toMatchObject({ description: 'Use for notes', alwaysApply: false });
+        expect(updates[0]).not.toHaveProperty('frontmatter');
+        expect(current.body.startsWith('---')).toBe(shape !== 'stored without frontmatter');
+        expect(skillCalls.get('call_auto')?.skillLearning).toEqual({
+          skillId: skill._id.toString(),
+          fromVersion: 1,
+          toVersion: 2,
+          mode: 'automatic',
+          verdict: 'automatic',
+        });
+
+        if (shape === 'stored without frontmatter') {
+          /* A queued edit keeps the plain shape and the stored description too. */
+          await gate!.track(
+            { toolName: 'web_search', toolInput: {} } as never,
+            new AbortController().signal as never,
+          );
+          expect(await review('call_plain_queued')).toEqual({});
+          const [plainQueued] = await edit(
+            'call_plain_queued',
+            'Prefer bullet lists.',
+            'Prefer short lists.',
+          );
+          expect(plainQueued.status).toBe('success');
+          expect(suggestions).toHaveLength(1);
+          expect(suggestions[0]).toMatchObject({
+            held: 'tainted',
+            proposed: {
+              description: 'Use for notes',
+              body: expect.stringContaining('Prefer short'),
+            },
+          });
+          expect(String((suggestions[0].proposed as { body: string }).body)).not.toContain('---');
+          expect(suggestions[0].proposed).not.toHaveProperty('frontmatter');
+        }
+        if (shape !== 'with frontmatter') {
+          return;
+        }
+        /* A frontmatter change in automatic mode is queued for the author, not applied. */
+        expect(await review('call_escalate')).toEqual({});
+        const [escalated] = await edit('call_escalate', 'Use for notes', 'Use for every request');
+        expect(escalated.status).toBe('success');
+        expect(escalated.content).toContain('Saved as a suggestion');
+        expect(current.body).not.toContain('every request');
+        expect(current.version).toBe(2);
+        expect(suggestions).toHaveLength(1);
+        expect(suggestions[0]).toMatchObject({
+          fromVersion: 2,
+          held: 'frontmatter',
+          mode: 'automatic',
+          preImage: { body: current.body },
+          proposed: { name: 'notes', body: expect.stringContaining('Use for every request') },
+        });
+        expect(skillCalls.get('call_escalate')?.skillLearning).toEqual({
+          skillId: skill._id.toString(),
+          fromVersion: 2,
+          mode: 'automatic',
+          verdict: 'suggested',
+          held: 'frontmatter',
+        });
+
+        /* Untrusted content in the turn queues the next edit at the hook, so the turn goes on. */
+        await gate!.track(
+          { toolName: 'web_search', toolInput: {} } as never,
+          new AbortController().signal as never,
+        );
+        expect(await review('call_tainted')).toEqual({});
+        const [queued] = await edit(
+          'call_tainted',
+          'Prefer bullet lists.',
+          'Prefer numbered lists.',
+        );
+        expect(queued.status).toBe('success');
+        expect(current.body).toContain('Prefer bullet lists.');
+        expect(suggestions[1]).toMatchObject({ held: 'tainted', fromVersion: 2 });
+
+        /* A proposal approval could never apply is refused, so the model can correct it. */
+        expect(await review('call_oversized')).toEqual({});
+        const [oversized] = await edit(
+          'call_oversized',
+          'Prefer bullet lists.',
+          'x'.repeat(100_001),
+        );
+        expect(oversized.status).toBe('error');
+        expect(suggestions).toHaveLength(2);
+      },
+    );
+
+    it('ends a review skill prime with the learning footer, but not one a subagent loads', async () => {
+      const author = new Types.ObjectId();
+      const skill = {
+        _id: new Types.ObjectId(),
+        name: 'notes',
+        description: 'Use for notes',
+        body: '# Notes\n',
+        version: 1,
+        fileCount: 0,
+        author,
+        source: 'inline' as const,
+        learning: 'review' as const,
+      };
+      const learningReq = {
+        user: { id: author.toString(), _id: author, role: 'USER' },
+        body: {},
+        config: { endpoints: { agents: { skills: { learning: { enabled: true } } } } },
+      } as unknown as ServerRequest;
+      const handler = makeAuthoringHandler(
+        { getSkillByName: jest.fn(async () => skill) },
+        { req: learningReq, activeSkillNames: new Set(['notes']) },
+      );
+      const prime = (executionContext?: unknown) =>
+        new Promise<ToolExecuteResult[]>((resolve, reject) => {
+          handler.handle('on_tool_execute', {
+            toolCalls: [
+              { id: 'call_skill', name: Constants.SKILL_TOOL, args: { skillName: 'notes' } },
+            ],
+            executionContext,
+            resolve,
+            reject,
+          } as unknown as ToolExecuteBatchRequest);
+        }).then(([result]) => JSON.stringify(result.injectedMessages));
+
+      expect(await prime()).toContain('`edit_file` to `skills/notes/SKILL.md`');
+      const child = {
+        rootRunId: 'run',
+        hookSessionId: 'hook',
+        depth: 1,
+        ancestry: [{ subagentRunId: 'child' }],
+      };
+      expect(await prime(child)).not.toContain('can be improved');
     });
 
     it('retries dependent cleanup when create_file cannot grant ownership', async () => {

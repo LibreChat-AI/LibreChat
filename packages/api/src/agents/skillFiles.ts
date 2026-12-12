@@ -8,6 +8,7 @@ import {
   type CodeEnvRefMap,
 } from 'librechat-data-provider';
 import type { CodeEnvFile, ToolSessionMap, CodeSessionContext } from '@librechat/agents';
+import type { SkillLearningMode } from 'librechat-data-provider';
 import type { Types } from 'mongoose';
 import type { SkillInstructionLocation } from './skills';
 import type { ServerRequest } from '~/types';
@@ -36,6 +37,7 @@ import { seedCodeFilesIntoSessions, type CodeExecutionProfileRoute } from './cod
 import { ContentFilterError, isContentFilterError } from '~/middleware/contentFilter';
 import { getCodeExecutionRouteKey, type CodeExecutionContext } from './execution';
 import { assertSkillFileContentAllowed } from '~/skills/protection';
+import { noteSkillUsed, shouldGuideSkill } from '~/skills/learning';
 import { getCodeFileLocation } from '~/files/code/priming';
 import { createSkillContentDigest } from './compatibility';
 import { getLookupConcurrency } from '~/utils/concurrency';
@@ -725,7 +727,13 @@ export interface PrimeInvokedSkillsDeps {
     _id: Types.ObjectId;
     version: number;
     fileCount: number;
+    source?: string;
+    /** Any id type: the learning checks compare it as a string. */
+    author?: string | { toString(): string };
+    learning?: SkillLearningMode;
   } | null>;
+  /** The primary agent can author skill files; its history primes then carry the learning footer. */
+  skillAuthoringAvailable?: boolean;
   listSkillFiles: (skillId: Types.ObjectId | string) => Promise<SkillFileRecord[]>;
   getStrategyFunctions: PrimeSkillFilesParams['getStrategyFunctions'];
   batchUploadCodeEnvFiles: PrimeSkillFilesParams['batchUploadCodeEnvFiles'];
@@ -804,8 +812,15 @@ export async function primeInvokedSkills(
   for (const r of resolveResults) {
     if (r.status === 'fulfilled' && r.value) {
       assertStoredSkillBodyAllowed(r.value, deps.req);
-      skills.set(r.value.name, formatSkillInstructions(r.value, instructionLocation));
+      const guidance = shouldGuideSkill({
+        req: deps.req,
+        skill: r.value,
+        authoring: deps.skillAuthoringAvailable === true,
+      });
+      skills.set(r.value.name, formatSkillInstructions(r.value, instructionLocation, { guidance }));
       resolvedSkills.push(r.value);
+      /** History primes resolve by name, so the gate checks the record that actually ran. */
+      noteSkillUsed(deps.req, r.value);
     } else if (r.status === 'rejected') {
       logger.warn('[primeInvokedSkills] Skill resolution failed:', getSafeErrorMetadata(r.reason));
     }

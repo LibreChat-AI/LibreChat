@@ -71,6 +71,8 @@ const {
   hasDurableAgentInterruptCheckpoint,
   isHITLEnabled,
   resolveToolApprovalPolicy,
+  resolveSkillLearningRun,
+  noteSkillLearningFiles,
   buildToolApprovalHooks,
   buildToolApprovalExecutionConfig,
   collectAttachedCodeEnvironmentAgentIds,
@@ -493,6 +495,7 @@ class AgentClient extends BaseClient {
 
   admitSteerAttachments(files, steerId) {
     const modelBoundFiles = files.filter(isModelBoundAttachmentFile);
+    noteSkillLearningFiles(this.options.req, modelBoundFiles);
     assertModelBoundContent({
       onTraversalFailure: reportLocatorTraversalFailure,
       filters: this.options.req?.config?.filters,
@@ -2811,6 +2814,8 @@ class AgentClient extends BaseClient {
       }
     }
     this.memoryPayload = memoryPayload;
+    /** Read by the skill learning gate: formatting drops what these rows read from outside. */
+    this.branchRows = orderedMessages;
     messages = orderedMessages;
     promptTokens = promptTokenTotal;
 
@@ -4494,10 +4499,24 @@ class AgentClient extends BaseClient {
         collectAttachedCodeApprovalPolicies(topLevelAgents),
         agentsEConfig?.toolApproval?.enabled !== false,
       );
+      const skillLearning = resolveSkillLearningRun({
+        req: this.options.req,
+        agents: topLevelAgents,
+        deps: () => require('~/server/services/Endpoints/agents/skillDeps').getSkillLearningDeps(),
+        conversationId: this.conversationId,
+        messageId: this.responseMessageId,
+        branch: {
+          messages: payload,
+          rows: this.branchRows,
+          files: this.message_file_map,
+          compacted: this.previous_summary != null,
+        },
+      });
       const effectiveToolApprovalPolicy = resolveToolApprovalPolicy({
         endpoint: agentsEConfig?.toolApproval,
         attachedCodeEnvironment: attachedCodeEnvironmentAgentIds.size > 0,
         ownerApproval: runGrant?.mayAsk === true,
+        skillLearning: skillLearning?.layer,
         asks: sessionSendApprovalAsks(
           resolveAgentBuilderRunApproval({
             config: agentsEConfig,
@@ -4525,6 +4544,7 @@ class AgentClient extends BaseClient {
           collectAttachedCodeRoutePolicies(topLevelAgents),
         ),
         ...approvalHooks(runGrant),
+        ...(skillLearning?.admission ?? []),
       ];
       const askUserQuestionAdminDisabled = isAskUserQuestionAdminDisabled(appConfig);
       const runCanPause = canAgentGraphPause({
@@ -4987,6 +5007,7 @@ class AgentClient extends BaseClient {
           pauseGap: pause.missing,
           toolApprovalStorage: db,
           resolvedToolApprovalHooks,
+          skillLearning,
           toolApprovalAllows: resolveRunToolApprovalAllows(
             agentsEConfig?.toolApproval,
             this.options.req?.resolvedConversation,
@@ -5837,6 +5858,15 @@ class AgentClient extends BaseClient {
         toolApprovalStorage: db,
         reviewedToolApprovals,
         resolvedToolApprovalHooks,
+        skillLearning: resolveSkillLearningRun({
+          req: this.options.req,
+          agents: graphAgents,
+          deps: () =>
+            require('~/server/services/Endpoints/agents/skillDeps').getSkillLearningDeps(),
+          conversationId: this.conversationId,
+          messageId: this.responseMessageId,
+          reviewed: reviewedToolApprovals,
+        }),
         toolApprovalAllows: resolveRunToolApprovalAllows(
           agentsEConfig?.toolApproval,
           this.options.req?.resolvedConversation,

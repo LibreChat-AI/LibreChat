@@ -3,7 +3,12 @@ import {
   ResourceType,
   AccessRoleIds,
   PrincipalType,
+  EModelEndpoint,
   PermissionBits,
+  SKILL_NAME_CONFLICT,
+  SKILL_SUGGESTION_STALE,
+  resolveSkillLearningConfig,
+  SKILL_LEARNING_AUTHOR_ONLY,
 } from 'librechat-data-provider';
 import type {
   TSkill,
@@ -11,9 +16,17 @@ import type {
   TSkillSummary,
   TSkillWarning,
   TCreateSkill,
+  TSkillRevision,
   TUpdateSkillPayload,
+  TSkillSuggestion,
+  TSkillRevisionSummary,
+  TSkillSuggestionRecord,
+  TSkillRevisionsResponse,
+  TSkillSuggestionsResponse,
+  TSkillSuggestionStaleResponse,
   TListSkillFilesResponse,
   TDeleteSkillResponse,
+  TSkillNameConflictResponse,
   TDeleteSkillFileResponse,
   TSkillConflictResponse,
   TSkillFileContentResponse,
@@ -25,6 +38,12 @@ import type {
   CreateSkillInput,
   CreateSkillResult,
   UpdateSkillInput,
+  SkillRevisionRecord,
+  SkillRevisionMethods,
+  SkillRevisionSummary,
+  SkillSuggestionRecord,
+  SkillSuggestionSummary,
+  ISkillRevisionPreImage,
   ListSkillsByAccessResult,
   ListSkillsByAccessParams,
   UpdateSkillResult,
@@ -35,8 +54,10 @@ import type { Response } from 'express';
 import type { Types } from 'mongoose';
 import type { ServerRequest, StrategyFunctions } from '~/types';
 import type { SkillDeletionProgress } from './deletion';
+import type { SkillRevisionDeps } from './revisions';
 import { extractSkillContent, inspectContentWithTraversal } from '~/protection';
 import { contentFilterBlockResponse } from '~/middleware/contentFilter';
+import { withSkillRevision, recoverSkillRevision } from './revisions';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getDeploymentSkillIds } from './deployment';
 import { resolveDownloadPath } from '~/storage/path';
@@ -63,7 +84,19 @@ function skillFileDeletionRequest(req: ServerRequest, file: ISkillFile): ServerR
  * from the legacy api layer (`~/models`, `PermissionService`) so the TS handlers
  * stay pure — no direct imports of mongoose, no direct filesystem I/O.
  */
-export interface SkillsHandlersDeps {
+export interface SkillsHandlersDeps
+  extends SkillRevisionDeps,
+    Pick<
+      SkillRevisionMethods,
+      | 'listSkillRevisions'
+      | 'getSkillRevision'
+      | 'deleteSkillRevision'
+      | 'listSkillSuggestions'
+      | 'getSkillSuggestion'
+      | 'claimSkillSuggestion'
+      | 'releaseSkillSuggestion'
+      | 'deleteSkillSuggestion'
+    > {
   /** Skill CRUD — from `@librechat/data-schemas` `createMethods` output. */
   createSkill: (data: CreateSkillInput) => Promise<CreateSkillResult>;
   getSkillById: (id: string | Types.ObjectId) => Promise<(ISkill & { _id: Types.ObjectId }) | null>;
@@ -175,6 +208,7 @@ function serializeSkill(
     sourceMetadata: serializeSourceMetadata(skill.sourceMetadata),
     fileCount: skill.fileCount,
     alwaysApply: skill.alwaysApply,
+    learning: skill.learning,
     isPublic: pub,
     tenantId: skill.tenantId,
     createdAt: (skill.createdAt ?? new Date()).toISOString(),
@@ -203,11 +237,80 @@ function serializeSkillSummary(
     sourceMetadata: serializeSourceMetadata(skill.sourceMetadata),
     fileCount: skill.fileCount,
     alwaysApply: skill.alwaysApply,
+    learning: skill.learning,
     isPublic: pub,
     tenantId: skill.tenantId,
     createdAt: (skill.createdAt ?? new Date()).toISOString(),
     updatedAt: (skill.updatedAt ?? new Date()).toISOString(),
   };
+}
+
+/**
+ * A revision as the author sees it. The conversation of an edit someone else made (a
+ * collaborator's approved write) is theirs, so its ids are left out.
+ */
+function serializeRevisionSummary(
+  row: SkillRevisionSummary,
+  viewer?: string,
+): TSkillRevisionSummary {
+  /** A row whose user was erased has no owner to show it to. */
+  const own = row.userId != null && row.userId === viewer;
+  return {
+    _id: row.id,
+    skillId: row.skillId,
+    fromVersion: row.fromVersion,
+    toVersion: row.toVersion,
+    actor: row.actor,
+    mode: row.mode,
+    userId: row.userId,
+    conversationId: own ? row.conversationId : undefined,
+    messageId: own ? row.messageId : undefined,
+    agentId: row.agentId,
+    reason: row.reason,
+    title: row.title,
+    held: row.held,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+function serializePreImage(preImage: ISkillRevisionPreImage): TSkillRevision['preImage'] {
+  return {
+    name: preImage.name,
+    description: preImage.description,
+    body: preImage.body,
+    frontmatter: serializeFrontmatter(preImage.frontmatter),
+    alwaysApply: preImage.alwaysApply,
+  };
+}
+
+function serializeRevision(row: SkillRevisionRecord, viewer?: string): TSkillRevision {
+  return { ...serializeRevisionSummary(row, viewer), preImage: serializePreImage(row.preImage) };
+}
+
+/** A suggestion as the author sees it. An edit a collaborator's run queued came from their
+ *  conversation, so its ids are left out, as on a revision. */
+function serializeSuggestion(row: SkillSuggestionSummary, viewer?: string): TSkillSuggestion {
+  const own = row.userId != null && row.userId === viewer;
+  return {
+    _id: row.id,
+    skillId: row.skillId,
+    fromVersion: row.fromVersion,
+    userId: row.userId,
+    conversationId: own ? row.conversationId : undefined,
+    messageId: own ? row.messageId : undefined,
+    agentId: row.agentId,
+    reason: row.reason,
+    title: row.title,
+    held: row.held,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+function serializeSuggestionRecord(
+  row: SkillSuggestionRecord,
+  viewer?: string,
+): TSkillSuggestionRecord {
+  return { ...serializeSuggestion(row, viewer), proposed: serializePreImage(row.proposed) };
 }
 
 function serializeSkillFile(file: ISkillFile & { _id: Types.ObjectId }): TSkillFile {
@@ -314,6 +417,18 @@ function blockFilteredSkillContent(
   return false;
 }
 
+/**
+ * A skill's learning mode is its author's call. EDIT access and `canManageSkills` do not stand
+ * in for it, so the author must match in the same tenant.
+ */
+function isSkillAuthor(skill: ISkill, user: ServerRequest['user']): boolean {
+  return (
+    user?.id != null &&
+    skill.author.toString() === user.id &&
+    (skill.tenantId || null) === (user.tenantId || null)
+  );
+}
+
 type SkillResponseOptions = { includePublicStatus?: boolean };
 
 type SkillListOptions = Pick<ListSkillsByAccessParams, 'manageTenantId' | 'limit' | 'cursor'>;
@@ -333,6 +448,14 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
   listFiles: (req: ServerRequest, res: Response) => Promise<Response>;
   downloadFile: (req: ServerRequest, res: Response) => Promise<Response | undefined>;
   deleteFile: (req: ServerRequest, res: Response) => Promise<Response>;
+  listRevisions: (req: ServerRequest, res: Response) => Promise<Response>;
+  getRevision: (req: ServerRequest, res: Response) => Promise<Response>;
+  restoreRevision: (req: ServerRequest, res: Response) => Promise<Response>;
+  deleteRevision: (req: ServerRequest, res: Response) => Promise<Response>;
+  listSuggestions: (req: ServerRequest, res: Response) => Promise<Response>;
+  getSuggestion: (req: ServerRequest, res: Response) => Promise<Response>;
+  approveSuggestion: (req: ServerRequest, res: Response) => Promise<Response>;
+  dismissSuggestion: (req: ServerRequest, res: Response) => Promise<Response>;
 } {
   const {
     createSkill,
@@ -351,6 +474,14 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
     hasPublicPermission,
     grantPermission,
     isValidObjectIdString,
+    listSkillRevisions,
+    getSkillRevision,
+    deleteSkillRevision,
+    listSkillSuggestions,
+    getSkillSuggestion,
+    claimSkillSuggestion,
+    releaseSkillSuggestion,
+    deleteSkillSuggestion,
   } = deps;
 
   /** O(1) public check for a single skill (avoids fetching all public IDs). */
@@ -535,6 +666,27 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
     }
   }
 
+  /** The response a compare-and-swap skill write earns, shared by PATCH and a revision restore. */
+  async function respondWithUpdate(
+    res: Response,
+    id: string,
+    result: UpdateSkillResult,
+    options?: SkillResponseOptions,
+  ) {
+    if (result.status === 'not_found') {
+      return res.status(404).json({ error: 'Skill not found' });
+    }
+    const pub = options?.includePublicStatus === false ? false : await isSkillPublic(id);
+    if (result.status === 'conflict') {
+      const conflict: TSkillConflictResponse = {
+        error: 'skill_version_conflict',
+        current: serializeSkill(result.current, pub),
+      };
+      return res.status(409).json(conflict);
+    }
+    return res.status(200).json(attachWarnings(serializeSkill(result.skill, pub), result.warnings));
+  }
+
   async function patchHandler(req: ServerRequest, res: Response, options?: SkillResponseOptions) {
     try {
       const { id } = req.params as { id: string };
@@ -575,6 +727,26 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
       }
       if (rest.category !== undefined) update.category = rest.category;
       if (rest.alwaysApply !== undefined) update.alwaysApply = rest.alwaysApply;
+      if (rest.learning !== undefined) {
+        // The middleware already loaded the skill; fall back to a read when the handler is
+        // called without it.
+        const skill =
+          (
+            req as ServerRequest & {
+              resourceAccess?: { resourceInfo?: ISkill & { _id: Types.ObjectId } };
+            }
+          ).resourceAccess?.resourceInfo ?? (await getSkillById(id));
+        if (!skill) {
+          return res.status(404).json({ error: 'Skill not found' });
+        }
+        if (!isSkillAuthor(skill, req.user)) {
+          return res.status(403).json({
+            error: 'Only the author of a skill can change its learning mode',
+            code: SKILL_LEARNING_AUTHOR_ONLY,
+          });
+        }
+        update.learning = rest.learning;
+      }
 
       if (Object.keys(update).length === 0) {
         return res.status(400).json({ error: 'At least one field must be provided for update' });
@@ -596,23 +768,396 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
         throw error;
       }
 
-      if (result.status === 'not_found') {
-        return res.status(404).json({ error: 'Skill not found' });
-      }
-      const pub = options?.includePublicStatus === false ? false : await isSkillPublic(id);
-      if (result.status === 'conflict') {
-        const conflict: TSkillConflictResponse = {
-          error: 'skill_version_conflict',
-          current: serializeSkill(result.current, pub),
-        };
-        return res.status(409).json(conflict);
-      }
-      return res
-        .status(200)
-        .json(attachWarnings(serializeSkill(result.skill, pub), result.warnings));
+      return await respondWithUpdate(res, id, result, options);
     } catch (error) {
       logger.error('[PATCH /skills/:id] Error updating skill', error);
       return res.status(500).json({ error: 'Error updating skill' });
+    }
+  }
+
+  /**
+   * Revisions are the author's: anyone else, EDIT access or not, gets the answer a missing skill
+   * gets. Responds itself and returns `undefined` when the caller may not go on.
+   */
+  async function authoredSkill(req: ServerRequest, res: Response, id: string) {
+    const userId = req.user?.id;
+    if (!userId) {
+      res.status(401).json({ error: 'Authentication required' });
+      return undefined;
+    }
+    /** The access middleware in front of these routes already loaded the skill. */
+    const loaded = (
+      req as ServerRequest & {
+        resourceAccess?: { resourceInfo?: ISkill & { _id: Types.ObjectId } };
+      }
+    ).resourceAccess?.resourceInfo;
+    let skill: (ISkill & { _id: Types.ObjectId }) | null = null;
+    if (loaded != null && loaded._id?.toString() === id) {
+      skill = loaded;
+    } else if (isValidObjectIdString(id)) {
+      skill = await getSkillById(id);
+    }
+    if (skill == null || !isSkillAuthor(skill, req.user)) {
+      res.status(404).json({ error: 'Skill not found' });
+      return undefined;
+    }
+    return { skill, userId };
+  }
+
+  async function listRevisionsHandler(req: ServerRequest, res: Response) {
+    try {
+      const { id } = req.params as { id: string };
+      const authored = await authoredSkill(req, res, id);
+      if (authored == null) {
+        return res;
+      }
+      await recoverSkillRevision(deps, authored.skill);
+      const rows = await listSkillRevisions({ skillId: id });
+      const response: TSkillRevisionsResponse = {
+        revisions: rows.map((row) => serializeRevisionSummary(row, authored.userId)),
+      };
+      return res.status(200).json(response);
+    } catch (error) {
+      logger.error('[GET /skills/:id/revisions] Error', getSafeErrorMetadata(error));
+      return res.status(500).json({ error: 'Error listing skill revisions' });
+    }
+  }
+
+  async function getRevisionHandler(req: ServerRequest, res: Response) {
+    try {
+      const { id, revisionId } = req.params as { id: string; revisionId: string };
+      const authored = await authoredSkill(req, res, id);
+      if (authored == null) {
+        return res;
+      }
+      const row = await getSkillRevision({ skillId: id, revisionId });
+      if (row == null) {
+        return res.status(404).json({ error: 'Revision not found' });
+      }
+      return res.status(200).json(serializeRevision(row, authored.userId));
+    } catch (error) {
+      logger.error('[GET /skills/:id/revisions/:revisionId] Error', getSafeErrorMetadata(error));
+      return res.status(500).json({ error: 'Error fetching skill revision' });
+    }
+  }
+
+  /**
+   * Writes a revision's pre-image back through the same compare-and-swap PATCH uses, and records
+   * what it replaced as a revision of its own, so a restore can be undone like any other edit. The
+   * skill's learning mode is not part of a revision and stays as it is.
+   */
+  async function restoreRevisionHandler(req: ServerRequest, res: Response) {
+    try {
+      const { id, revisionId } = req.params as { id: string; revisionId: string };
+      const authored = await authoredSkill(req, res, id);
+      if (authored == null) {
+        return res;
+      }
+      const { skill, userId } = authored;
+      if ((skill.source ?? 'inline') !== 'inline') {
+        return res.status(403).json({ error: 'Externally managed skills are read-only' });
+      }
+      const { expectedVersion } = (req.body ?? {}) as { expectedVersion?: unknown };
+      if (
+        typeof expectedVersion !== 'number' ||
+        !Number.isInteger(expectedVersion) ||
+        expectedVersion < 1
+      ) {
+        return res
+          .status(400)
+          .json({ error: 'expectedVersion is required and must be a positive integer' });
+      }
+      const revision = await getSkillRevision({ skillId: id, revisionId });
+      if (revision == null) {
+        return res.status(404).json({ error: 'Revision not found' });
+      }
+      const { preImage } = revision;
+      const update: UpdateSkillInput = {
+        name: preImage.name,
+        description: preImage.description,
+        body: preImage.body,
+        frontmatter: preImage.frontmatter ?? {},
+      };
+      update.alwaysApply = preImage.alwaysApply ?? false;
+      if (
+        blockFilteredSkillContent(req, res, {
+          name: preImage.name,
+          description: preImage.description,
+          body: preImage.body,
+          frontmatter: serializeFrontmatter(preImage.frontmatter),
+        })
+      ) {
+        return res;
+      }
+      if (skill.version !== expectedVersion) {
+        return await respondWithUpdate(res, id, { status: 'conflict', current: skill });
+      }
+
+      const { revisions } = resolveSkillLearningConfig(
+        req.config?.endpoints?.[EModelEndpoint.agents]?.skills?.learning,
+      );
+      let result: UpdateSkillResult;
+      try {
+        result = await withSkillRevision(
+          deps,
+          {
+            skill: {
+              _id: skill._id.toString(),
+              author: skill.author.toString(),
+              tenantId: skill.tenantId,
+              version: skill.version,
+              name: skill.name,
+              description: skill.description,
+              body: skill.body,
+              frontmatter: skill.frontmatter,
+              alwaysApply: skill.alwaysApply,
+              revisionAttempt: skill.revisionAttempt,
+            },
+            context: { actor: 'restore', userId, mode: skill.learning ?? 'off' },
+            revisions,
+          },
+          (revisionAttempt) =>
+            updateSkill({ id, expectedVersion, update: { ...update, revisionAttempt } }),
+        );
+      } catch (error) {
+        if (isValidationError(error)) {
+          return res.status(400).json({ error: 'Validation failed', issues: error.issues });
+        }
+        if (isDuplicateKeyError(error)) {
+          const conflict: TSkillNameConflictResponse = {
+            error: 'A skill with this name already exists',
+            code: SKILL_NAME_CONFLICT,
+          };
+          return res.status(409).json(conflict);
+        }
+        throw error;
+      }
+      return await respondWithUpdate(res, id, result);
+    } catch (error) {
+      logger.error(
+        '[POST /skills/:id/revisions/:revisionId/restore] Error',
+        getSafeErrorMetadata(error),
+      );
+      return res.status(500).json({ error: 'Error restoring skill revision' });
+    }
+  }
+
+  async function deleteRevisionHandler(req: ServerRequest, res: Response) {
+    try {
+      const { id, revisionId } = req.params as { id: string; revisionId: string };
+      if ((await authoredSkill(req, res, id)) == null) {
+        return res;
+      }
+      if (!(await deleteSkillRevision({ skillId: id, revisionId }))) {
+        return res.status(404).json({ error: 'Revision not found' });
+      }
+      return res.status(204).end();
+    } catch (error) {
+      logger.error('[DELETE /skills/:id/revisions/:revisionId] Error', getSafeErrorMetadata(error));
+      return res.status(500).json({ error: 'Error deleting skill revision' });
+    }
+  }
+
+  async function listSuggestionsHandler(req: ServerRequest, res: Response) {
+    try {
+      const { id } = req.params as { id: string };
+      const authored = await authoredSkill(req, res, id);
+      if (authored == null) {
+        return res;
+      }
+      /** An approval that wrote the skill but never committed leaves the queue here. */
+      await recoverSkillRevision(deps, authored.skill);
+      const rows = await listSkillSuggestions({ skillId: id });
+      const response: TSkillSuggestionsResponse = {
+        suggestions: rows.map((row) => serializeSuggestion(row, authored.userId)),
+      };
+      return res.status(200).json(response);
+    } catch (error) {
+      logger.error('[GET /skills/:id/suggestions] Error', getSafeErrorMetadata(error));
+      return res.status(500).json({ error: 'Error listing skill suggestions' });
+    }
+  }
+
+  async function getSuggestionHandler(req: ServerRequest, res: Response) {
+    try {
+      const { id, suggestionId } = req.params as { id: string; suggestionId: string };
+      const authored = await authoredSkill(req, res, id);
+      if (authored == null) {
+        return res;
+      }
+      const row = await getSkillSuggestion({ skillId: id, suggestionId });
+      if (row == null) {
+        return res.status(404).json({ error: 'Suggestion not found' });
+      }
+      return res.status(200).json(serializeSuggestionRecord(row, authored.userId));
+    } catch (error) {
+      logger.error(
+        '[GET /skills/:id/suggestions/:suggestionId] Error',
+        getSafeErrorMetadata(error),
+      );
+      return res.status(500).json({ error: 'Error fetching skill suggestion' });
+    }
+  }
+
+  /**
+   * Applies a suggestion through the compare-and-swap PATCH uses, against the version the
+   * suggestion was written for. A skill that moved on since discards the suggestion instead, so
+   * an edit the author never saw against the current text cannot go live. The write records its
+   * own revision the way every reviewed write does (the pre-image row and the attempt id stamped
+   * in the same write, recovered on the next write or listing), so an applied edit always has a
+   * revision and Undo, even when its suggestion expired or was dismissed meanwhile. The claim only
+   * keeps a second approval or a dismissal from taking the suggestion while this one runs.
+   */
+  async function approveSuggestionHandler(req: ServerRequest, res: Response) {
+    try {
+      const { id, suggestionId } = req.params as { id: string; suggestionId: string };
+      const authored = await authoredSkill(req, res, id);
+      if (authored == null) {
+        return res;
+      }
+      const { skill, userId } = authored;
+      if ((skill.source ?? 'inline') !== 'inline') {
+        return res.status(403).json({ error: 'Externally managed skills are read-only' });
+      }
+      const { revisions } = resolveSkillLearningConfig(
+        req.config?.endpoints?.[EModelEndpoint.agents]?.skills?.learning,
+      );
+      const suggestion = await claimSkillSuggestion({ skillId: id, suggestionId });
+      if (suggestion == null) {
+        return res.status(404).json({ error: 'Suggestion not found' });
+      }
+      const { claim } = suggestion;
+      let settled = false;
+      const release = async (discard: boolean) => {
+        settled = true;
+        await releaseSkillSuggestion({ skillId: id, suggestionId, claim, discard });
+      };
+      let result: UpdateSkillResult;
+      try {
+        const { proposed, fromVersion } = suggestion;
+        const blocked = blockFilteredSkillContent(req, res, {
+          name: proposed.name,
+          description: proposed.description,
+          body: proposed.body,
+          frontmatter: serializeFrontmatter(proposed.frontmatter),
+        });
+        if (blocked) {
+          await release(false);
+          return res;
+        }
+        const stale = async () => {
+          await release(true);
+          const response: TSkillSuggestionStaleResponse = {
+            error: 'The skill changed since this suggestion was made',
+            code: SKILL_SUGGESTION_STALE,
+          };
+          return res.status(409).json(response);
+        };
+        if (skill.version !== fromVersion) {
+          return await stale();
+        }
+        /** The edit came from its editor's conversation, which goes with it only when the
+         *  approver is that editor; the revision is credited to the approver. */
+        const own = suggestion.userId === userId;
+        const update: UpdateSkillInput = {
+          description: proposed.description,
+          body: proposed.body,
+          ...(proposed.frontmatter !== undefined ? { frontmatter: proposed.frontmatter } : {}),
+          ...(proposed.alwaysApply !== undefined ? { alwaysApply: proposed.alwaysApply } : {}),
+        };
+        try {
+          result = await withSkillRevision(
+            deps,
+            {
+              skill: {
+                _id: skill._id.toString(),
+                author: skill.author.toString(),
+                tenantId: skill.tenantId,
+                version: skill.version,
+                name: skill.name,
+                description: skill.description,
+                body: skill.body,
+                frontmatter: skill.frontmatter,
+                alwaysApply: skill.alwaysApply,
+                revisionAttempt: skill.revisionAttempt,
+              },
+              context: {
+                actor: 'agent',
+                userId,
+                mode: 'automatic',
+                verdict: 'review',
+                agentId: suggestion.agentId,
+                reason: suggestion.reason,
+                title: suggestion.title,
+                held: suggestion.held,
+                ...(own && {
+                  conversationId: suggestion.conversationId,
+                  messageId: suggestion.messageId,
+                }),
+              },
+              revisions,
+            },
+            (revisionAttempt) =>
+              updateSkill({
+                id,
+                expectedVersion: fromVersion,
+                update: { ...update, revisionAttempt },
+              }),
+          );
+        } catch (error) {
+          if (isValidationError(error)) {
+            await release(false);
+            return res.status(400).json({ error: 'Validation failed', issues: error.issues });
+          }
+          if (isDuplicateKeyError(error)) {
+            await release(false);
+            const conflict: TSkillNameConflictResponse = {
+              error: 'A skill with this name already exists',
+              code: SKILL_NAME_CONFLICT,
+            };
+            return res.status(409).json(conflict);
+          }
+          throw error;
+        }
+        if (result.status === 'conflict') {
+          return await stale();
+        }
+        /** Written or gone either way: the suggestion leaves the queue. */
+        await release(true);
+      } finally {
+        /** An unexpected failure before the write leaves the suggestion in the queue. */
+        if (!settled) {
+          await releaseSkillSuggestion({ skillId: id, suggestionId, claim, discard: false }).catch(
+            () => undefined,
+          );
+        }
+      }
+      return await respondWithUpdate(res, id, result);
+    } catch (error) {
+      logger.error(
+        '[POST /skills/:id/suggestions/:suggestionId/approve] Error',
+        getSafeErrorMetadata(error),
+      );
+      return res.status(500).json({ error: 'Error approving skill suggestion' });
+    }
+  }
+
+  async function dismissSuggestionHandler(req: ServerRequest, res: Response) {
+    try {
+      const { id, suggestionId } = req.params as { id: string; suggestionId: string };
+      if ((await authoredSkill(req, res, id)) == null) {
+        return res;
+      }
+      if (!(await deleteSkillSuggestion({ skillId: id, suggestionId }))) {
+        return res.status(404).json({ error: 'Suggestion not found' });
+      }
+      return res.status(204).end();
+    } catch (error) {
+      logger.error(
+        '[DELETE /skills/:id/suggestions/:suggestionId] Error',
+        getSafeErrorMetadata(error),
+      );
+      return res.status(500).json({ error: 'Error dismissing skill suggestion' });
     }
   }
 
@@ -874,6 +1419,14 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
     listFiles: listFilesHandler,
     downloadFile: downloadFileHandler,
     deleteFile: deleteFileHandler,
+    listRevisions: listRevisionsHandler,
+    getRevision: getRevisionHandler,
+    restoreRevision: restoreRevisionHandler,
+    deleteRevision: deleteRevisionHandler,
+    listSuggestions: listSuggestionsHandler,
+    getSuggestion: getSuggestionHandler,
+    approveSuggestion: approveSuggestionHandler,
+    dismissSuggestion: dismissSuggestionHandler,
   };
 }
 
