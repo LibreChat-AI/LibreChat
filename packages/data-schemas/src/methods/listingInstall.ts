@@ -183,7 +183,7 @@ export function createListingInstallMethods(
   }
 
   async function getInstall(userId: Id, listingId: Id): Promise<InstallRow | null> {
-    const row = await Install().findOne({ userId, listingId }).lean<IInstall>();
+    const row = await Install().findOne({ userId, listingId }).read('primary').lean<IInstall>();
     return row && toRecord(row);
   }
 
