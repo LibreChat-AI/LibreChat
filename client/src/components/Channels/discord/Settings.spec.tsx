@@ -157,23 +157,30 @@ it('fences rotation and keeps credentials out of mutation and query records', as
     ),
   ).not.toContain('fixture-password');
 });
-it.each(['rotated', 'removed'] as const)(
+it.each(['unchanged', 'rotated', 'removed'] as const)(
   'blocks edits across an inventory failure and a %s application',
   async (change) => {
     const client = await page();
     await userEvent.click(await screen.findByRole('button', { name: 'com_ui_discord_rotate' }));
-    expect(screen.getByLabelText('com_ui_discord_bot_token')).toBeVisible();
+    await userEvent.type(screen.getByLabelText('com_ui_discord_bot_token'), 'draft-value');
     jest.mocked(dataService.getDiscordApplications).mockRejectedValueOnce(new Error('unavailable'));
     await client.invalidateQueries();
     expect(await screen.findByRole('button', { name: 'com_ui_retry' })).toBeVisible();
     expect(screen.queryByLabelText('com_ui_discord_bot_token')).not.toBeInTheDocument();
     jest.mocked(dataService.getDiscordApplications).mockResolvedValueOnce({
-      applications: change === 'rotated' ? [{ ...app, revision: 'newer' }] : [],
+      applications:
+        change === 'removed'
+          ? []
+          : [{ ...app, revision: change === 'rotated' ? 'newer' : app.revision }],
       setup: { oauthCallbackUrl: 'https://chat.test/oauth' },
     });
     await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
-    expect(await screen.findByText('com_ui_discord_review_current')).toBeVisible();
-    expect(screen.queryByLabelText('com_ui_discord_bot_token')).not.toBeInTheDocument();
+    if (change === 'unchanged') {
+      expect(await screen.findByLabelText('com_ui_discord_bot_token')).toHaveValue('draft-value');
+    } else {
+      expect(await screen.findByText('com_ui_discord_review_current')).toBeVisible();
+      expect(screen.queryByLabelText('com_ui_discord_bot_token')).not.toBeInTheDocument();
+    }
     expect(dataService.configureDiscordApplication).not.toHaveBeenCalled();
   },
 );

@@ -164,18 +164,9 @@ function Management({
   const editing = enabled && form !== null && !staleForm;
   let title = localize('com_ui_discord_name');
   let content;
-  if (phase === 'closed') {
+  if (phase === 'closed' || (query.isError && !editing)) {
     content = null;
-  } else if (query.isError) {
-    content = (
-      <Alert variant="error">
-        {localize('com_ui_discord_management_error')}{' '}
-        <Button type="button" variant="link" onClick={() => void query.refetch()}>
-          {localize('com_ui_retry')}
-        </Button>
-      </Alert>
-    );
-  } else if (!query.isSuccess) {
+  } else if (!query.isSuccess && !editing) {
     content = <p role="status">{localize('com_ui_loading')}</p>;
   } else if (editing) {
     title =
@@ -185,6 +176,7 @@ function Management({
     content = (
       <Application
         key={form === 'new' ? 'new' : form.revision}
+        verified={query.isSuccess}
         app={form === 'new' ? undefined : form}
         principal={principal}
         onSaved={async () => {
@@ -465,7 +457,19 @@ function Management({
               back();
             }
           }}
-          main={content}
+          main={
+            <>
+              {phase !== 'closed' && query.isError && (
+                <Alert variant="error">
+                  {localize('com_ui_discord_management_error')}{' '}
+                  <Button type="button" variant="link" onClick={() => void query.refetch()}>
+                    {localize('com_ui_retry')}
+                  </Button>
+                </Alert>
+              )}
+              {content}
+            </>
+          }
         />
       </OGDialog>
     </section>
