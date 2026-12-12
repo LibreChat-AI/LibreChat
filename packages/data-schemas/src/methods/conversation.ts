@@ -866,6 +866,8 @@ export interface ConversationMethodDeps
   allowSharedLinks?: boolean;
 }
 
+const withoutRootFields = /(^|\s)-(isTemporary|subagentThread|initial_agent_id)(\s|$)/;
+
 export function createConversationMethods(
   mongoose: typeof import('mongoose'),
   deps?: ConversationMethodDeps,
@@ -971,7 +973,10 @@ export function createConversationMethods(
   ) {
     try {
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
-      if (fieldsToSelect != null && !fieldsToSelect.startsWith('-')) {
+      if (
+        fieldsToSelect != null &&
+        (!fieldsToSelect.startsWith('-') || withoutRootFields.test(fieldsToSelect))
+      ) {
         return await Conversation.findOne({ conversationId }, fieldsToSelect).lean<IConversation>();
       }
       return rememberInsightsRoot(

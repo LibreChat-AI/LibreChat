@@ -266,10 +266,20 @@ describe('within a turn', () => {
     expect(await storedHints('Transaction')).toEqual(['agent-a']);
   });
 
-  it('never reuses a chat loaded with only some of its fields', async () => {
+  it.each([
+    ['only some of its fields', () => conversations.searchConversation(conversationId)],
+    [
+      'its temporary flag left out',
+      () => conversations.searchConversation(conversationId, '-isTemporary'),
+    ],
+    [
+      'its thread left out',
+      () => conversations.searchConversation(conversationId, '-subagentThread'),
+    ],
+  ])('never reuses a chat loaded with %s', async (_kind, load) => {
     const reads = jest.spyOn(mongoose.models.Conversation, 'find');
     await runTurn(async () => {
-      await conversations.searchConversation(conversationId);
+      await load();
       await reply('reply');
     });
     expect(reads).toHaveBeenCalledTimes(1);
@@ -1482,6 +1492,16 @@ describe('a Responses turn saved in a transaction', () => {
       inspect: async (session) => {
         expect(await counted(session)).toEqual([2, 1]);
         expect(await counted()).toEqual([0, 0]);
+      },
+    });
+    expect(await counted()).toEqual([2, 1]);
+  });
+
+  it('counts the usage billed while its chat was being created', async () => {
+    const { Transaction } = mongoose.models;
+    await commit({
+      inspect: async () => {
+        await Transaction.collection.insertOne({ user: owner, conversationId, messageId: 'reply' });
       },
     });
     expect(await counted()).toEqual([2, 1]);

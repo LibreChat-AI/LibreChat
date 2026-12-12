@@ -266,6 +266,16 @@ export async function syncInsightsAttribution(
     return runAfterTransaction(session, async () => {
       hints.set(key, hint);
       pending.delete(key);
+      if (!created || unneeded) return;
+      await storeAttribution(mongoose, identity, hint, stamp).catch(async (error: unknown) => {
+        logger.error(
+          '[syncInsightsAttribution] Failed to attribute records saved meanwhile',
+          error,
+        );
+        await mark(true).catch((markError: unknown) =>
+          logger.error('[syncInsightsAttribution] Failed to mark the chat for repair', markError),
+        );
+      });
     });
   }
   hints.set(key, hint);
