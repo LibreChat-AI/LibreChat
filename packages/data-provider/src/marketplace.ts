@@ -205,6 +205,22 @@ export const marketplaceConfigSchema = z
           .min(1)
           .max(20)
           .default([30_000, 120_000, 600_000, 1_800_000, 3_600_000]),
+        /** Install rows or copies one takedown batch handles before it saves its cursor. */
+        batchSize: z.number().int().min(1).max(1_000).default(100),
+      })
+      .strict()
+      .prefault({}),
+    /** The sweep that finishes or fails installs a request left `pending`. */
+    installRepair: z
+      .object({
+        /** A pending install this old has no request still working on it. */
+        staleMs: z.number().int().min(10_000).max(86_400_000).default(120_000),
+        /** Attempts before an install that never finishes is marked `failed`. */
+        maxAttempts: z.number().int().min(1).max(50).default(5),
+        /** How often each process looks for stale installs. */
+        intervalMs: z.number().int().min(1_000).max(3_600_000).default(60_000),
+        /** Out-of-attempts installs failed per sweep; the rest wait for the next one. */
+        exhaustedBatch: z.number().int().min(1).max(1_000).default(50),
       })
       .strict()
       .prefault({}),

@@ -132,11 +132,15 @@ function makeLogger(): LinkedInstructionsLogger & { warn: jest.Mock; error: jest
   return { warn: jest.fn(), error: jest.fn() };
 }
 
-function makePromptService(
-  overrides: Partial<Pick<PromptService, 'resolvePrompt' | 'incrementPromptGroupUsage'>> = {},
-): Pick<PromptService, 'resolvePrompt' | 'incrementPromptGroupUsage'> {
+type LinkedPromptService = Pick<
+  PromptService,
+  'resolvePrompt' | 'readPromptGroup' | 'incrementPromptGroupUsage'
+>;
+
+function makePromptService(overrides: Partial<LinkedPromptService> = {}): LinkedPromptService {
   return {
     resolvePrompt: jest.fn().mockResolvedValue({ ok: true, value: makeResolvedPrompt() }),
+    readPromptGroup: jest.fn().mockResolvedValue(null),
     incrementPromptGroupUsage: jest.fn().mockResolvedValue({ numberOfGenerations: 1 }),
     ...overrides,
   };
@@ -148,6 +152,33 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
 describe('createLinkedInstructionsResolver', () => {
   beforeEach(() => {
     mockAssertModelBoundContent.mockImplementation(actualAssertModelBoundContent);
+  });
+
+  it('treats a cached Marketplace copy as missing once a takedown disables it', async () => {
+    const cache = new FakeCache();
+    const group = { _id: groupId, marketplace: { disabled: false } };
+    const readPromptGroup = jest.fn().mockResolvedValue(group);
+    const promptService = makePromptService({
+      readPromptGroup,
+      resolvePrompt: jest
+        .fn()
+        .mockResolvedValue({ ok: true, value: makeResolvedPrompt({ marketplace: true }) }),
+    });
+    const resolver = createLinkedInstructionsResolver({
+      promptService,
+      cache,
+      logger: makeLogger(),
+    });
+    await resolver({ link: productionLink });
+    await flush();
+
+    expect((await resolver({ link: productionLink })).status).toBe('resolved');
+    group.marketplace.disabled = true;
+
+    expect(await resolver({ link: productionLink })).toEqual({
+      status: 'unavailable',
+      reason: 'unavailable_selection',
+    });
   });
 
   it('resolves the production selection on a cache miss and caches the result', async () => {
@@ -169,7 +200,7 @@ describe('createLinkedInstructionsResolver', () => {
       selection: { type: 'production' },
       filters: undefined,
     });
-    await expect(cache.get(`native:${groupId}:production`)).resolves.toMatchObject({
+    await expect(cache.get(`native:v2:${groupId}:production`)).resolves.toMatchObject({
       groupId,
       promptId,
       prompt: 'You are a helpful assistant.',
@@ -191,12 +222,12 @@ describe('createLinkedInstructionsResolver', () => {
       selection: { type: 'exact', promptId },
       filters: undefined,
     });
-    await expect(cache.get(`native:${groupId}:exact:${promptId}`)).resolves.toBeDefined();
+    await expect(cache.get(`native:v2:${groupId}:exact:${promptId}`)).resolves.toBeDefined();
   });
 
   it('serves a cache hit without calling resolvePrompt', async () => {
     const cache = new FakeCache();
-    await cache.set(`native:${groupId}:production`, {
+    await cache.set(`native:v2:${groupId}:production`, {
       groupId,
       promptId,
       prompt: 'Cached instructions',
@@ -216,9 +247,29 @@ describe('createLinkedInstructionsResolver', () => {
     expect(promptService.resolvePrompt).not.toHaveBeenCalled();
   });
 
-  it('re-inspects a cache hit and blocks it when current prompt filters now block the content', async () => {
+  it('never serves an entry stored under the key format that predates the marketplace marker', async () => {
     const cache = new FakeCache();
     await cache.set(`native:${groupId}:production`, {
+      groupId,
+      promptId,
+      prompt: 'Cached instructions',
+      type: 'text',
+    });
+    const promptService = makePromptService();
+    const resolver = createLinkedInstructionsResolver({
+      promptService,
+      cache,
+      logger: makeLogger(),
+    });
+
+    await resolver({ link: productionLink });
+
+    expect(promptService.resolvePrompt).toHaveBeenCalled();
+  });
+
+  it('re-inspects a cache hit and blocks it when current prompt filters now block the content', async () => {
+    const cache = new FakeCache();
+    await cache.set(`native:v2:${groupId}:production`, {
       groupId,
       promptId,
       prompt: 'Contains PRIVATE-SECRET marker',
@@ -236,7 +287,7 @@ describe('createLinkedInstructionsResolver', () => {
 
   it('blocks a cache hit under the agent-instructions policy alone (prompts.pii is untouched)', async () => {
     const cache = new FakeCache();
-    await cache.set(`native:${groupId}:production`, {
+    await cache.set(`native:v2:${groupId}:production`, {
       groupId,
       promptId,
       prompt: 'Contains SECRET-VALUE marker',
@@ -273,7 +324,7 @@ describe('createLinkedInstructionsResolver', () => {
 
     expect(result).toEqual({ status: 'unavailable', reason: 'blocked_content' });
     // Blocked before the cache write: a violation is never cached.
-    await expect(cache.get(`native:${groupId}:production`)).resolves.toBeUndefined();
+    await expect(cache.get(`native:v2:${groupId}:production`)).resolves.toBeUndefined();
   });
 
   it('does not re-run the prompt-library policy on a fresh resolution, leaving it to resolvePrompt', async () => {
@@ -923,9 +974,9 @@ describe('createLinkedInstructionsResolver', () => {
       await tenantStorage.run({ tenantId: 'tenant-b' }, () => resolver({ link: productionLink }));
 
       const keys = cache.keys();
-      expect(keys).toContain(`native:${groupId}:production:tenant-a`);
-      expect(keys).toContain(`native:${groupId}:production:tenant-b`);
-      expect(keys).not.toContain(`native:${groupId}:production`);
+      expect(keys).toContain(`native:v2:${groupId}:production:tenant-a`);
+      expect(keys).toContain(`native:v2:${groupId}:production:tenant-b`);
+      expect(keys).not.toContain(`native:v2:${groupId}:production`);
       // Neither tenant's cached entry satisfied the other's read.
       expect(promptService.resolvePrompt).toHaveBeenCalledTimes(2);
     });
@@ -994,21 +1045,21 @@ describe('createLinkedInstructionsResolver', () => {
   describe('invalidateLinkedPrompt', () => {
     it('clears only the production key when no promptIds are given', async () => {
       const cache = new FakeCache();
-      await cache.set(`native:${groupId}:production`, 'cached');
-      await cache.set(`native:${groupId}:exact:${promptId}`, 'cached');
+      await cache.set(`native:v2:${groupId}:production`, 'cached');
+      await cache.set(`native:v2:${groupId}:exact:${promptId}`, 'cached');
 
       await invalidateLinkedPrompt(cache, groupId, []);
 
-      await expect(cache.get(`native:${groupId}:production`)).resolves.toBeUndefined();
-      await expect(cache.get(`native:${groupId}:exact:${promptId}`)).resolves.toBe('cached');
+      await expect(cache.get(`native:v2:${groupId}:production`)).resolves.toBeUndefined();
+      await expect(cache.get(`native:v2:${groupId}:exact:${promptId}`)).resolves.toBe('cached');
     });
 
     it('clears the production key plus one exact key per promptId', async () => {
       const otherPromptId = '507f1f77bcf86cd799439013';
       const cache = new FakeCache();
-      await cache.set(`native:${groupId}:production`, 'cached');
-      await cache.set(`native:${groupId}:exact:${promptId}`, 'cached');
-      await cache.set(`native:${groupId}:exact:${otherPromptId}`, 'cached');
+      await cache.set(`native:v2:${groupId}:production`, 'cached');
+      await cache.set(`native:v2:${groupId}:exact:${promptId}`, 'cached');
+      await cache.set(`native:v2:${groupId}:exact:${otherPromptId}`, 'cached');
 
       await invalidateLinkedPrompt(cache, groupId, [promptId, otherPromptId]);
 
@@ -1018,12 +1069,12 @@ describe('createLinkedInstructionsResolver', () => {
     it('does not disturb another group sharing the same cache', async () => {
       const otherGroupId = '507f1f77bcf86cd799439099';
       const cache = new FakeCache();
-      await cache.set(`native:${groupId}:production`, 'cached');
+      await cache.set(`native:v2:${groupId}:production`, 'cached');
       await cache.set(`native:${otherGroupId}:production`, 'cached');
 
       await invalidateLinkedPrompt(cache, groupId, []);
 
-      await expect(cache.get(`native:${groupId}:production`)).resolves.toBeUndefined();
+      await expect(cache.get(`native:v2:${groupId}:production`)).resolves.toBeUndefined();
       await expect(cache.get(`native:${otherGroupId}:production`)).resolves.toBe('cached');
     });
 
@@ -1032,17 +1083,17 @@ describe('createLinkedInstructionsResolver', () => {
         const { tenantStorage } = await import('@librechat/data-schemas');
         const cache = new FakeCache();
         await tenantStorage.run({ tenantId: 'tenant-a' }, () =>
-          cache.set(`native:${groupId}:production:tenant-a`, 'cached'),
+          cache.set(`native:v2:${groupId}:production:tenant-a`, 'cached'),
         );
         await tenantStorage.run({ tenantId: 'tenant-b' }, () =>
-          cache.set(`native:${groupId}:production:tenant-b`, 'cached'),
+          cache.set(`native:v2:${groupId}:production:tenant-b`, 'cached'),
         );
 
         await tenantStorage.run({ tenantId: 'tenant-a' }, () =>
           invalidateLinkedPrompt(cache, groupId, []),
         );
 
-        expect(cache.keys()).toEqual([`native:${groupId}:production:tenant-b`]);
+        expect(cache.keys()).toEqual([`native:v2:${groupId}:production:tenant-b`]);
       });
     });
   });

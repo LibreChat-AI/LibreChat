@@ -127,7 +127,7 @@ export interface SkillInstallDeps {
     mimeType: string;
     executable: boolean;
   }) => Promise<unknown>;
-  getListingBlob: (sha256: string) => Promise<string | null>;
+  getListingBlobs: (sha256s: string[]) => Promise<Map<string, string>>;
   /** The user's explicit active state for a skill; the copy starts off. */
   setSkillState: (
     userId: string,
@@ -193,11 +193,15 @@ export function createSkillInstaller(deps: SkillInstallDeps): MarketplaceInstall
     );
     /** Every file is read and held to the filters before the first is written, so a blocked one leaves the copy as it was. */
     const pending: Array<{ path: string; sha256: string; content: string }> = [];
+    const wanted: typeof context.version.files = [];
     for (const file of context.version.files) {
-      if (!replace && (await deps.getSkillFileByPath(context.targetId, file.path))) {
-        continue;
+      if (replace || !(await deps.getSkillFileByPath(context.targetId, file.path))) {
+        wanted.push(file);
       }
-      const content = await deps.getListingBlob(file.sha256);
+    }
+    const blobs = await deps.getListingBlobs([...new Set(wanted.map((file) => file.sha256))]);
+    for (const file of wanted) {
+      const content = blobs.get(file.sha256);
       if (content == null) {
         return { ok: false, code: ListingErrorCodes.SOURCE_UNAVAILABLE };
       }
