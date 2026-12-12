@@ -383,7 +383,7 @@ describe('Agent Methods', () => {
       expect(history?.[history.length - 1]).toEqual([]);
     });
 
-    test('should report a conflict when the version cannot keep up with the files', async () => {
+    test('should report a conflict and attach nothing when the version cannot be recorded', async () => {
       const agent = await createBasicAgent();
       const findOneAndUpdate = Agent.findOneAndUpdate.bind(Agent);
       const write = jest.spyOn(Agent, 'findOneAndUpdate').mockImplementation(((
@@ -401,6 +401,9 @@ describe('Agent Methods', () => {
         }),
       ).rejects.toThrow(AgentRevisionConflictError);
       write.mockRestore();
+      const stored = await Agent.findOne({ id: agent.id }).lean();
+      expect(stored?.tool_resources?.execute_code?.file_ids ?? []).toEqual([]);
+      expect(stored?.tools ?? []).not.toContain(EToolResources.execute_code);
     });
 
     test('should keep a file linked when its unlink version cannot be recorded', async () => {
@@ -3609,12 +3612,14 @@ describe('Agent Methods', () => {
         file_id: 'f1',
       });
 
-      const suppressedUpdate = spy.mock.calls[spy.mock.calls.length - 1][1] as UpdateQuery<IAgent>;
+      const sent = spy.mock.calls.map(([, update]) => update as UpdateQuery<IAgent>);
       spy.mockRestore();
 
-      expect(suppressedUpdate.$addToSet).toBeUndefined();
-      expect(suppressedUpdate.$push).toBeUndefined();
-      expect(suppressedUpdate.$pull).toBeUndefined();
+      for (const suppressedUpdate of sent) {
+        expect(suppressedUpdate.$addToSet).toBeUndefined();
+        expect(suppressedUpdate.$push).toBeUndefined();
+        expect(suppressedUpdate.$pull).toBeUndefined();
+      }
       expect((await getAgent({ id: agentId }, {}))!.versions).toHaveLength(versionCount);
     });
 
@@ -5787,6 +5792,31 @@ describe('Agent Methods', () => {
         beforeEach(async () => {
           File = mongoose.models.File as mongoose.Model<IMongoFile>;
           await File.deleteMany({});
+        });
+
+        test('should leave a deleted file out of the versions the editor compares', async () => {
+          const keptId = `file_${uuidv4()}`;
+          const unlinkedId = `file_${uuidv4()}`;
+          const deletedId = `file_${uuidv4()}`;
+          const agent = await createBasicAgent();
+          await Promise.all([keptId, unlinkedId, deletedId].map(holdFile));
+          await referenceFile(agent.id, keptId);
+          await referenceFile(agent.id, unlinkedId);
+          await removeAgentResourceFiles({
+            agent_id: agent.id,
+            files: [{ tool_resource: EToolResources.file_search, file_id: unlinkedId }],
+          });
+          await referenceFile(agent.id, deletedId);
+          await File.deleteOne({ file_id: deletedId });
+          await removeAgentResourceFilesFromAllAgents({ file_ids: [deletedId] });
+
+          const versions = (await getAgentVersions({ id: agent.id })) ?? [];
+          expect(
+            versions.map(
+              ({ tool_resources }) => tool_resources?.[EToolResources.file_search]?.file_ids ?? [],
+            ),
+          ).toEqual([[], [keptId], [keptId, unlinkedId], [keptId], [keptId]]);
+          expect(await referencedIds(agent.id)).toEqual([keptId]);
         });
 
         test('should keep the references to an id another File document holds', async () => {
@@ -9530,8 +9560,8 @@ function createFileOperations(agentId: string, fileIds: string[], operation = 'a
 }
 
 async function versionFileIds(agentId: string) {
-  const versions = await getAgentVersions({ id: agentId });
-  return versions?.map(
+  const stored = await Agent.findOne({ id: agentId }, { versions: 1 }).lean();
+  return stored?.versions?.map(
     ({ tool_resources }) => tool_resources?.[EToolResources.execute_code]?.file_ids ?? [],
   );
 }
