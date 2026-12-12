@@ -311,9 +311,14 @@ export function createDiscordPacer(deps: {
             common?.bucket && common.bucket !== alias ? bucket(common.bucket) : undefined;
           const discovering = !known?.bucket;
           const parallel = read && !guard?.openings;
+          // Each outstanding read can still return a 401 under the policy of its admitting worker.
+          const threshold = Math.min(
+            pacer.invalidThreshold,
+            ...readers.map((reader) => reader.threshold ?? pacer.invalidThreshold),
+          );
           const allowance = Math.min(
             pacer.readConcurrency ?? 3,
-            pacer.invalidThreshold - (guard?.failures ?? 0),
+            threshold - (guard?.failures ?? 0),
           );
           const blocker = readers.find(
             (r) =>
@@ -388,6 +393,7 @@ export function createDiscordPacer(deps: {
                 {
                   permit,
                   until: untilLease,
+                  threshold: pacer.invalidThreshold,
                   bucket: bucketKey,
                   route: routeKey,
                   hint: suggested,
@@ -480,6 +486,8 @@ export function createDiscordPacer(deps: {
             (row) => {
               health = undefined;
               if (!owns(row, permit)) return null;
+              // A read already in flight when a different worker trips the breaker is not a probe.
+              if (read && row.openings && !before?.openings) return null;
               const failures = status === 401 ? (row.failures ?? 0) + 1 : 0;
               const opens =
                 failures >= pacer.invalidThreshold || Boolean(row.openings && !authenticated);
