@@ -99,6 +99,10 @@ it('keeps admin views in one dialog, steps back with X, and returns focus to Man
   expect(within(dialog).getByLabelText('com_ui_discord_app_id')).toBeVisible();
   // A view's X steps back to the view that opened it; only the main view's X closes.
   await userEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+  // Focus returns to the control that opened the form, not to the Manage button behind the dialog.
+  await waitFor(() =>
+    expect(within(dialog).getByRole('button', { name: 'com_ui_discord_add_app' })).toHaveFocus(),
+  );
   expect(await screen.findByRole('button', { name: 'com_ui_discord_add_app' })).toBeVisible();
   await userEvent.keyboard('{Escape}');
   await waitFor(() => expect(manage).toHaveFocus());
@@ -563,4 +567,23 @@ it.each([
   await page();
   expect(await screen.findByText(shown)).toBeVisible();
   expect(screen.getByRole('button', { name: 'com_ui_discord_add_app' })).toBeEnabled();
+});
+
+it("loads a bot's later servers from its own view", async () => {
+  const guild = {
+    installationId: 'inst',
+    applicationId: '123',
+    guildId: '456',
+    name: 'Engineering',
+    revision: 'r1',
+    state: 'active' as const,
+  };
+  jest
+    .mocked(dataService.getDiscordGuilds)
+    .mockResolvedValueOnce({ guilds: [guild], next: 'cursor' })
+    .mockResolvedValueOnce({ guilds: [{ ...guild, installationId: 'inst2', name: 'Design' }] });
+  await page();
+  await openApp();
+  await userEvent.click(await screen.findByRole('button', { name: 'com_ui_load_more' }));
+  expect(await screen.findByRole('listitem', { name: 'Design' })).toBeVisible();
 });
