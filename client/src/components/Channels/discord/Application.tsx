@@ -14,12 +14,14 @@ type Fields = { applicationId: string; name: string; botToken: string; clientSec
 
 export default function Application({
   app,
+  verified,
   principal,
   onSaved,
   onCancel,
   onConflict,
 }: {
   app?: DiscordApplicationSummary;
+  verified: boolean;
   principal: string;
   onSaved: () => Promise<void>;
   onCancel: () => void;
@@ -37,9 +39,10 @@ export default function Application({
     },
   });
   useEffect(() => {
+    if (!verified) return;
     if (!app) setFocus('applicationId');
     else setFocus(app.healthStatus === 'token_invalid' ? 'botToken' : 'name');
-  }, [app, setFocus]);
+  }, [app, setFocus, verified]);
   const save = useMutation({
     mutationKey: [MutationKeys.discordConfigure, principal],
     mutationFn: async () => {
@@ -58,6 +61,7 @@ export default function Application({
     },
     onSuccess: onSaved,
   });
+  if (!verified) return null;
   return (
     <form
       className="space-y-3"
