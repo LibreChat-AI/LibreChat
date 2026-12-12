@@ -28,6 +28,8 @@ export interface DiscordGuildSummary {
   guildId: string;
   revision: string;
   name: string;
+  /** Discord's public icon hash, when the server has one. */
+  icon?: string;
   state: 'active' | 'disconnected';
 }
 export interface DiscordApplicationsPage {

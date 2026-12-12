@@ -37,6 +37,7 @@ import { useDiscordApplications } from './queries';
 import ErrorCard from '~/components/ui/ErrorCard';
 import ProviderIcon from '../links/ProviderIcon';
 import Application from './Application';
+import ServerIcon from './ServerIcon';
 import Commands from './Commands';
 import Loading from '../Loading';
 import { cn } from '~/utils';
@@ -499,6 +500,7 @@ function Management({
                       <h3 className="text-text-primary text-sm font-semibold [overflow-wrap:anywhere]">
                         {name}
                       </h3>
+                      {app.name && <AppId id={app.applicationId} />}
                       <Status tone={tone}>{line}</Status>
                     </div>
                     {enabled && (
@@ -827,6 +829,7 @@ function Server({
   const active = guild.state === 'active';
   return (
     <li aria-label={guild.name} className="flex items-start gap-3">
+      <ServerIcon guildId={guild.guildId} name={guild.name} icon={guild.icon} />
       <div className="min-w-0 flex-1">
         <p className="text-text-primary text-sm [overflow-wrap:anywhere]">{guild.name}</p>
         <Status tone={active ? 'success' : 'neutral'}>
@@ -912,6 +915,28 @@ function Install({
         {body}
       </Link>
     </Button>
+  );
+}
+
+/** The app's ID beside its name, so an admin can match it to the Discord Developer Portal. */
+function AppId({ id }: { id: string }) {
+  const localize = useLocalize();
+  const [copied, setCopied] = useState(false);
+  const copy = useCopyToClipboard({ text: id });
+  return (
+    <div className="flex items-center gap-1">
+      <p className="text-text-secondary font-mono text-xs [overflow-wrap:anywhere] tabular-nums">
+        <span className="sr-only">{localize('com_ui_discord_app_id')} </span>
+        {id}
+      </p>
+      <IconButton
+        size="xs"
+        label={localize(copied ? 'com_ui_copied' : 'com_ui_discord_copy_app_id')}
+        onClick={() => copy(setCopied)}
+      >
+        <MorphIcon icon={copied ? Copied : Copy} className="size-3.5" />
+      </IconButton>
+    </div>
   );
 }
 

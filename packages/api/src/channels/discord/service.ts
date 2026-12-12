@@ -41,6 +41,8 @@ export interface DiscordManagementSettings {
   flowLifetimeMs: number;
   applicationClaimTtlMs: number;
   commandRecreationTtlMs: number;
+  /** How long a stored server icon stays fresh; 0 disables the lazy refresh. */
+  iconRefreshMs?: number;
 }
 export type DiscordManagementError =
   | DiscordProviderError
@@ -67,6 +69,8 @@ export interface DiscordConnectView {
 export function digest(value: string): string {
   return createHash('sha256').update(value).digest('hex');
 }
+/** Apps whose server icons are read at once; each app's servers are read one at a time. */
+const iconConcurrency = 2;
 const rawState = /^[A-Za-z0-9_-]{43}$/;
 const stateId = /^[a-f\d]{64}$/;
 const installationId = z.uuid();
@@ -130,6 +134,53 @@ export function createDiscordManagementService(deps: {
       deps.logError?.(getSafeErrorMetadata(error));
       return failure('unavailable');
     }
+  }
+  /**
+   * Re-reads stale or missing server icons, best effort, a few at a time. Each read is claimed
+   * first, so a server is read at most once per window whatever the outcome; an app whose token
+   * is flagged invalid is skipped, and a refused or rate-limited read stops that app's batch.
+   */
+  async function refreshIcons(page: Array<{ installationId: string; state: string }>) {
+    const config = await settings();
+    const window = config.iconRefreshMs ?? 0;
+    if (!config.enabled || window <= 0) return;
+    const ids = page.filter((guild) => guild.state === 'active').map((g) => g.installationId);
+    const stale = await deps.guilds.stale(ids, new Date(now() - window));
+    const byApp = new Map<string, typeof stale>();
+    for (const guild of stale) {
+      byApp.set(guild.applicationId, [...(byApp.get(guild.applicationId) ?? []), guild]);
+    }
+    const apps = [...byApp.entries()];
+    const worker = async () => {
+      for (let next = apps.shift(); next; next = apps.shift()) {
+        const [applicationId, guilds] = next;
+        const app = await deps.applications.credentials(applicationId);
+        if (!app || app.healthStatus === 'token_invalid') continue;
+        const botToken = await open(app.encryptedBotToken, app);
+        for (const guild of guilds) {
+          const at = new Date(now());
+          if (
+            !(await deps.guilds.claimIcon(
+              guild.installationId,
+              new Date(at.getTime() - window),
+              at,
+            ))
+          )
+            continue;
+          const read = await deps.provider.guildIcon({
+            applicationId,
+            guildId: guild.guildId,
+            botToken,
+          });
+          if (!read.ok) {
+            if (['provider_refused', 'rate_limited'].includes(read.error.code)) break;
+            continue;
+          }
+          await deps.guilds.storeIcon(guild.installationId, at, read.value.icon);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(iconConcurrency, apps.length) }, worker));
   }
   async function allowed(principal: DiscordManagementPrincipal, agentId: string) {
     return (await authorized(principal)) && (await deps.canShare(principal, agentId));
@@ -344,6 +395,10 @@ export function createDiscordManagementService(deps: {
       return protect(async () => {
         if (!(await authorized(principal))) return failure('forbidden');
         const page = await deps.directory.guilds(cursor, deps.pageSize);
+        // Icons are decoration: the page never waits on Discord for them.
+        void refreshIcons(page.items).catch((error) =>
+          deps.logError?.(getSafeErrorMetadata(error)),
+        );
         return { ok: true, value: { guilds: page.items, next: page.next } };
       });
     },
@@ -561,6 +616,7 @@ export function createDiscordManagementService(deps: {
           applicationRevision: flow.applicationRevision,
           guildId: verified.value.guildId,
           name: verified.value.guildName,
+          ...(verified.value.guildIcon && { icon: verified.value.guildIcon }),
           expectedRevision: flow.installationRevision,
           operationId: randomUUID(),
           claimTtlMs: config.applicationClaimTtlMs,
