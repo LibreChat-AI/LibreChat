@@ -303,8 +303,14 @@ export default function Presentation({
               <SidePanelGroup panel={panelElement}>
                 {/* A size container: the composer caps its width against this column
                     (`cqw`), so it keeps clear of the edges when the sidebar or a side panel
-                    narrows the column, which a viewport unit cannot see. */}
-                <main className="@container flex h-full flex-col overflow-y-auto" role="main">
+                    narrows the column, which a viewport unit cannot see. Its being the
+                    positioned ancestor keeps the absolute header inside this column instead
+                    of spanning the whole group, over a side panel's own toolbar. The column
+                    itself scrolls (`data-chat-pane`), so the header does not. */}
+                <main
+                  className="@container relative flex h-full flex-col overflow-y-auto"
+                  role="main"
+                >
                   <MessageSurfaceContext.Provider value="bg-surface-canvas">
                     {children}
                   </MessageSurfaceContext.Provider>
