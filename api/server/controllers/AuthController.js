@@ -182,7 +182,11 @@ const getReusableOpenIDSessionToken = (openidTokens) => {
   }
 
   return selectReusableOpenIDBearer(openidTokens, {
-    audiences: getOpenIDBearerAudiences(process.env.OPENID_CLIENT_ID, process.env.OPENID_AUDIENCE),
+    audiences: getOpenIDBearerAudiences(
+      process.env.OPENID_CLIENT_ID,
+      process.env.OPENID_AUDIENCE,
+      process.env.OPENID_RESOURCE,
+    ),
     expiryBufferSeconds: OPENID_EXPIRY_BUFFER_SECONDS,
   });
 };

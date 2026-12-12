@@ -355,18 +355,21 @@ describe('setOpenIDAuthTokens', () => {
     describe('with configured bearer audiences', () => {
       const originalClientId = process.env.OPENID_CLIENT_ID;
       const originalAudience = process.env.OPENID_AUDIENCE;
+      const originalResource = process.env.OPENID_RESOURCE;
       const signAccessToken = (aud) =>
         jwt.sign({ aud, exp: Math.floor(Date.now() / 1000) + 600 }, 'idp-secret');
 
       beforeEach(() => {
         process.env.OPENID_CLIENT_ID = 'app-client-id';
         process.env.OPENID_AUDIENCE = 'api://app-resource';
+        delete process.env.OPENID_RESOURCE;
       });
 
       afterEach(() => {
         for (const [key, value] of [
           ['OPENID_CLIENT_ID', originalClientId],
           ['OPENID_AUDIENCE', originalAudience],
+          ['OPENID_RESOURCE', originalResource],
         ]) {
           if (value === undefined) {
             delete process.env[key];
@@ -388,6 +391,15 @@ describe('setOpenIDAuthTokens', () => {
 
       it('returns a JWT access token minted for a configured audience', () => {
         const accessToken = signAccessToken('api://app-resource');
+        const tokenset = { access_token: accessToken, refresh_token: 'the-refresh-token' };
+
+        const result = setOpenIDAuthTokens(tokenset, mockRequest(), mockResponse(), 'user-123');
+        expect(result).toBe(accessToken);
+      });
+
+      it('returns a JWT access token minted for the OPENID_RESOURCE indicator', () => {
+        process.env.OPENID_RESOURCE = 'https://api.example.com';
+        const accessToken = signAccessToken('https://api.example.com');
         const tokenset = { access_token: accessToken, refresh_token: 'the-refresh-token' };
 
         const result = setOpenIDAuthTokens(tokenset, mockRequest(), mockResponse(), 'user-123');

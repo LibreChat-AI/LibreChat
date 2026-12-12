@@ -211,7 +211,11 @@ const getOpenIDAppAuthToken = (tokenset, sessionIdToken) =>
   getUnexpiredOpenIDSessionIdToken(sessionIdToken) ||
   getOpenIDAppAccessToken(
     tokenset?.access_token,
-    getOpenIDBearerAudiences(process.env.OPENID_CLIENT_ID, process.env.OPENID_AUDIENCE),
+    getOpenIDBearerAudiences(
+      process.env.OPENID_CLIENT_ID,
+      process.env.OPENID_AUDIENCE,
+      process.env.OPENID_RESOURCE,
+    ),
   );
 
 const clearOpenIDAuthTokens = (req, res, userId, tenantId) => {

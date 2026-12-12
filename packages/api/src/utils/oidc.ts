@@ -166,10 +166,23 @@ function parseOpenIDAudiences(audience?: string): string[] {
     .filter(Boolean);
 }
 
-/** Every audience the OpenID bearer verifier accepts: the client id plus each `OPENID_AUDIENCE` entry. */
-export function getOpenIDBearerAudiences(clientId?: string, audience?: string): string[] {
+/**
+ * Every audience the OpenID bearer verifier accepts: the client id, each `OPENID_AUDIENCE` entry
+ * and the RFC 8707 `OPENID_RESOURCE` indicator, which providers such as Logto issue as `aud`.
+ */
+export function getOpenIDBearerAudiences(
+  clientId?: string,
+  audience?: string,
+  resource?: string,
+): string[] {
   const configured = parseOpenIDAudiences(audience);
-  return [...new Set([clientId, ...configured].filter((value): value is string => Boolean(value)))];
+  return [
+    ...new Set(
+      [clientId, ...configured, resource?.trim()].filter((value): value is string =>
+        Boolean(value),
+      ),
+    ),
+  ];
 }
 
 /** Access-token role claims are trusted only for an explicitly accepted resource audience. */

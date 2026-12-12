@@ -1337,16 +1337,19 @@ describe('refreshController – OpenID path', () => {
   describe('access token fallback audience', () => {
     const originalClientId = process.env.OPENID_CLIENT_ID;
     const originalAudience = process.env.OPENID_AUDIENCE;
+    const originalResource = process.env.OPENID_RESOURCE;
 
     beforeEach(() => {
       process.env.OPENID_CLIENT_ID = 'app-client-id';
       process.env.OPENID_AUDIENCE = 'api://app-resource';
+      delete process.env.OPENID_RESOURCE;
     });
 
     afterEach(() => {
       for (const [key, value] of [
         ['OPENID_CLIENT_ID', originalClientId],
         ['OPENID_AUDIENCE', originalAudience],
+        ['OPENID_RESOURCE', originalResource],
       ]) {
         if (value === undefined) {
           delete process.env[key];
@@ -1397,6 +1400,24 @@ describe('refreshController – OpenID path', () => {
       expect(openIdClient.refreshTokenGrant).not.toHaveBeenCalled();
       expect(res.status).toHaveBeenCalledWith(200);
       expect(res.send).toHaveBeenCalledWith(expect.objectContaining({ token: appAccessToken }));
+    });
+
+    it('reuses a time-valid access token minted for the OPENID_RESOURCE indicator', async () => {
+      process.env.OPENID_RESOURCE = 'https://api.example.com';
+      const resourceAccessToken = makeSessionToken({
+        aud: 'https://api.example.com',
+        scp: 'access',
+      });
+      armReuse(resourceAccessToken);
+      getUserById.mockResolvedValue({ ...defaultUser });
+
+      await refreshController(req, res);
+
+      expect(openIdClient.refreshTokenGrant).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.send).toHaveBeenCalledWith(
+        expect.objectContaining({ token: resourceAccessToken }),
+      );
     });
   });
 
