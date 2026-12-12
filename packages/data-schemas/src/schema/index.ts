@@ -30,6 +30,7 @@ export { default as listingSchema } from './listing';
 export { default as listingVersionSchema } from './listingVersion';
 export { default as listingBlobSchema } from './listingBlob';
 export { default as listingReportSchema } from './listingReport';
+export { default as listingJobSchema } from './listingJob';
 export { default as tokenSchema } from './token';
 export { default as toolCallSchema } from './toolCall';
 export { default as transactionSchema } from './transaction';

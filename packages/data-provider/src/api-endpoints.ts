@@ -354,6 +354,11 @@ export const relistListing = (id: string) => listingAction(id, 'relist');
 export const promoteListing = (id: string) => listingAction(id, 'promote');
 export const demoteListing = (id: string) => listingAction(id, 'demote');
 export const reportListing = (id: string) => listingAction(id, 'report');
+export const takedownListing = (id: string) => listingAction(id, 'takedown');
+export const incompleteListingJobs = (cursor?: string) =>
+  `${BASE_URL}/api/marketplace/jobs${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`;
+export const listingJobs = (id: string) => listingAction(id, 'jobs');
+export const retryListingJob = (id: string) => listingAction(id, 'jobs/retry');
 
 export const projectsRoot = `${BASE_URL}/api/projects`;
 
