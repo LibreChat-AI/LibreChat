@@ -8,6 +8,8 @@ import {
   warnOnUnbackfilledInsights,
 } from './insightsAgentIds';
 import { createInsightsExclusionModel } from '~/models/insightsExclusion';
+import { createResourceLockMethods } from '~/methods/resourceLock';
+import { createResourceLockModel } from '~/models/resourceLock';
 import { createTransactionModel } from '~/models/transaction';
 import { createInsightsMethods } from '~/methods/insights';
 import { createConversationModel } from '~/models/convo';
@@ -118,6 +120,27 @@ it('keeps the holders of repeated exclusions when an interrupted merge runs agai
 
   const stored = await exclusions.find({}, { _id: 0, holders: 1 }).lean();
   expect(stored).toEqual([{ holders: 3 }]);
+});
+
+it('leaves repeated exclusions alone while another migration merges them', async () => {
+  const exclusions = createInsightsExclusionModel(mongoose);
+  await exclusions.init();
+  await exclusions.collection.dropIndexes();
+  const marker = { conversationId, user: owner.toString(), createdAt: new Date(), holders: 1 };
+  await exclusions.collection.insertMany([marker, marker].map((entry) => ({ ...entry })));
+  createResourceLockModel(mongoose);
+  const locks = createResourceLockMethods(mongoose);
+  const other = { key: 'insights-exclusion-merge', ownerId: 'other-migration' };
+  expect(await locks.acquireResourceLock({ ...other, ttlMs: 60_000 })).toBe(true);
+
+  await expect(createInsightsIndexes(mongoose)).rejects.toThrow('Another Insights migration');
+  const waiting = await exclusions.find({}, { _id: 0, holders: 1 }).lean();
+  expect(waiting).toEqual([{ holders: 1 }, { holders: 1 }]);
+
+  await locks.releaseResourceLock(other);
+  await createInsightsIndexes(mongoose);
+  const merged = await exclusions.find({}, { _id: 0, holders: 1 }).lean();
+  expect(merged).toEqual([{ holders: 2 }]);
 });
 
 it.each([

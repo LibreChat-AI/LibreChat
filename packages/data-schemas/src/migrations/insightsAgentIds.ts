@@ -6,8 +6,11 @@ import type { InsightsRecordIdentity } from '~/methods/insightsAttribution';
 import type { InsightsExclusion } from '~/models/insightsExclusion';
 import { resolveInsightsAttributions, insightsIdentityKey } from '~/methods/insightsAttribution';
 import { createInsightsExclusionModel } from '~/models/insightsExclusion';
+import { createResourceLockMethods } from '~/methods/resourceLock';
+import { createResourceLockModel } from '~/models/resourceLock';
 import { runAsSystem } from '~/config/tenantContext';
 import { buildIndexWithRetry } from '~/utils/retry';
+import { withStoredLease } from '~/utils/lease';
 import logger from '~/config/winston';
 
 const STARTUP_PROBE_MAX_TIME_MS = 5_000;
@@ -28,6 +31,8 @@ type InsightsBackfillOptions = {
   batchSize: number;
   apply?: boolean;
 };
+
+const mergeLockKey = 'insights-exclusion-merge';
 
 async function mergeDuplicate(
   exclusions: Model<InsightsExclusion>,
@@ -66,7 +71,10 @@ async function mergeDuplicate(
   }
 }
 
-async function mergeExclusions(exclusions: Model<InsightsExclusion>): Promise<void> {
+async function mergeExclusions(
+  exclusions: Model<InsightsExclusion>,
+  fence: () => Promise<void>,
+): Promise<void> {
   const duplicates = exclusions
     .aggregate<{ ids: Types.ObjectId[] }>([
       { $sort: { _id: 1 } },
@@ -80,6 +88,7 @@ async function mergeExclusions(exclusions: Model<InsightsExclusion>): Promise<vo
     ])
     .cursor();
   for await (const { ids } of duplicates) {
+    await fence();
     let [kept] = ids;
     for (const id of ids.slice(1)) {
       kept = await mergeDuplicate(exclusions, kept, id);
@@ -126,7 +135,21 @@ export async function findMissingInsightsIndexes(
 
 export async function createInsightsIndexes(mongoose: typeof import('mongoose')): Promise<void> {
   const models = insightsModels(mongoose);
-  await mergeExclusions(models.exclusions);
+  createResourceLockModel(mongoose);
+  await withStoredLease(
+    createResourceLockMethods(mongoose),
+    mergeLockKey,
+    (fence) => mergeExclusions(models.exclusions, fence),
+    {
+      busy: () =>
+        new Error('Another Insights migration is merging exclusions. Run it again once it ends.'),
+      unavailable: (cause?: unknown) => {
+        throw Object.assign(new Error('The Insights migration lock is unavailable'), { cause });
+      },
+      releaseFailure: () =>
+        logger.warn('[InsightsMigration] Could not release the exclusion merge lock'),
+    },
+  );
   for (const { schema, collection } of Object.values(models)) {
     for (const [keys, { name, sparse, unique }] of schema.indexes()) {
       if (!name?.startsWith('insights_')) continue;
