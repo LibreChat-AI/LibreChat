@@ -110,6 +110,7 @@
   "com_ui_discord_manage_credentials": "Manage credentials",
   "com_ui_discord_disconnect_named": "Disconnect {{0}}",
   "com_ui_discord_app_no_servers": "No servers yet",
+  "com_ui_discord_app_servers_unknown": "Slash commands active · Server list incomplete",
   "com_ui_discord_commands_after_token": "Check slash commands after you update the bot token.",
   "com_ui_discord_servers_help": "The Discord servers this bot has been added to. To have an agent reply in one, its owner picks the server's channels in Agent Builder > Channels.",
   "com_ui_discord_connect_server": "Connect a server",

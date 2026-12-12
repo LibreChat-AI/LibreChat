@@ -237,9 +237,12 @@ function Management({
     const live = servers.some(
       (guild) => guild.applicationId === app.applicationId && guild.state === 'active',
     );
-    return live
-      ? [localize('com_ui_discord_app_ready'), 'success']
-      : [localize('com_ui_discord_app_no_servers'), 'neutral'];
+    if (live) return [localize('com_ui_discord_app_ready'), 'success'];
+    // "No servers" needs the whole list; a loading, failed or partial one only says it is unknown.
+    if (guilds.isLoading) return [localize('com_ui_loading'), 'neutral'];
+    if (!guilds.isSuccess || guilds.hasNextPage)
+      return [localize('com_ui_discord_app_servers_unknown'), 'neutral'];
+    return [localize('com_ui_discord_app_no_servers'), 'neutral'];
   };
   const removeServer = (guild: DiscordGuildSummary) => {
     // A failure belongs to the server it happened on, not the next one opened.
