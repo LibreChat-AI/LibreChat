@@ -52,10 +52,7 @@ export default function Row({
   else if (link.state !== 'revoked')
     when = localize('com_ui_channel_links_expires', { 0: date(link.expiresAtMs) });
   return (
-    <li
-      ref={rowRef}
-      className="border-border-light flex flex-col gap-2 border-b py-3 last:border-b-0 sm:flex-row sm:flex-wrap sm:items-center"
-    >
+    <li ref={rowRef} className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <span className="text-text-primary text-sm font-medium [overflow-wrap:anywhere]">
           {label}
