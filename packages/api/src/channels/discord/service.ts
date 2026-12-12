@@ -43,6 +43,8 @@ export interface DiscordManagementSettings {
   commandRecreationTtlMs: number;
   /** How long a stored server icon stays fresh; 0 disables the lazy refresh. */
   iconRefreshMs?: number;
+  /** Apps whose server icons one refresh reads at once; defaults to 2. */
+  iconConcurrency?: number;
 }
 export type DiscordManagementError =
   | DiscordProviderError
@@ -69,8 +71,6 @@ export interface DiscordConnectView {
 export function digest(value: string): string {
   return createHash('sha256').update(value).digest('hex');
 }
-/** Apps whose server icons are read at once; each app's servers are read one at a time. */
-const iconConcurrency = 2;
 const rawState = /^[A-Za-z0-9_-]{43}$/;
 const stateId = /^[a-f\d]{64}$/;
 const installationId = z.uuid();
@@ -180,7 +180,8 @@ export function createDiscordManagementService(deps: {
         }
       }
     };
-    await Promise.all(Array.from({ length: Math.min(iconConcurrency, apps.length) }, worker));
+    const lanes = Math.min(config.iconConcurrency ?? 2, apps.length);
+    await Promise.all(Array.from({ length: lanes }, worker));
   }
   async function allowed(principal: DiscordManagementPrincipal, agentId: string) {
     return (await authorized(principal)) && (await deps.canShare(principal, agentId));

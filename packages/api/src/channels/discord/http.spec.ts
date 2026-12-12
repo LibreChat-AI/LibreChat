@@ -161,7 +161,13 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
       requestTimeoutMs: 1000,
       maxResponseBytes: 8192,
       botPermissions: '274877975552',
-      management: { readsPerMinute: 15, writesPerMinute: 30, metadataCacheMs: 0, iconRefreshMs: 0 },
+      management: {
+        readsPerMinute: 15,
+        writesPerMinute: 30,
+        metadataCacheMs: 0,
+        iconRefreshMs: 0,
+        iconConcurrency: 2,
+      },
       linking: { mode: 'oauth', proofLifetimeMs: 300000, pinAttempts: 5 },
     };
     logError.mockClear();
@@ -975,6 +981,7 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
         writesPerMinute: 30,
         metadataCacheMs: 45_000,
         iconRefreshMs: 0,
+        iconConcurrency: 2,
       },
     };
     const flow = await connect();
