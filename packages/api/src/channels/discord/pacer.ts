@@ -610,7 +610,9 @@ export function createDiscordPacer(deps: {
     const execute = async () => {
       for (;;) {
         signal.throwIfAborted();
-        const result = await (read ? queueRead(scope.credential, run) : run());
+        const result = await (read
+          ? queueRead(scope.credential, () => detachOnAbort(run(), signal))
+          : run());
         if (typeof result !== 'number') return result;
         await sleep(result, undefined, { signal });
       }
