@@ -39,7 +39,7 @@ test('configures an empty registry, retries a cancelled install and verifies the
             },
     });
   });
-  await page.route('**/api/channels/discord/apps/*/commands', (route) =>
+  await page.route('**/api/channels/discord/apps/*/commands?*', (route) =>
     route.fulfill({ json: { state: 'registered' } }),
   );
   await page.route('**/api/channels/discord/guilds', (route) =>
