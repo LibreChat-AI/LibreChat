@@ -1,14 +1,15 @@
 import { useCallback, useId, useRef, useMemo, useState, useEffect } from 'react';
 import axios from 'axios';
-import { Plus } from 'lucide-react';
 import { Link } from 'react-router-dom';
+import { Check, Plus } from 'lucide-react';
 import { CopyButton } from '@librechat/chat/components';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import {
-  useInfiniteQuery,
-  useIsMutating,
+  useQueries,
   useMutation,
+  useIsMutating,
   useQueryClient,
+  useInfiniteQuery,
 } from '@tanstack/react-query';
 import {
   Alert,
@@ -20,15 +21,31 @@ import {
   Label,
   labelVariants,
 } from '@librechat/client';
-import type { DiscordGuildSummary, DiscordApplicationSummary } from 'librechat-data-provider';
+import type {
+  DiscordGuildSummary,
+  DiscordApplicationSummary,
+  DiscordRegistrationStatus,
+} from 'librechat-data-provider';
 import type { ReactNode } from 'react';
+import type { TranslationKeys } from '~/hooks';
 import { useCopyToClipboard, useGetAgentsConfig, useLocalize } from '~/hooks';
-import { useDiscordApplications } from './queries';
 import ErrorCard from '~/components/ui/ErrorCard';
 import ProviderIcon from '../links/ProviderIcon';
+import { useDiscordApplications } from './queries';
 import Application from './Application';
 import Commands from './Commands';
 import Loading from '../Loading';
+import { cn } from '~/utils';
+
+type View =
+  | { kind: 'main' }
+  | { kind: 'app'; id: string }
+  | { kind: 'form'; app: DiscordApplicationSummary | 'new' }
+  | { kind: 'server'; guild: DiscordGuildSummary };
+
+type Registration = { data?: DiscordRegistrationStatus; isLoading: boolean; isError: boolean };
+
+const MAIN: View = { kind: 'main' };
 
 export default function DiscordSettings() {
   const { agentsConfig } = useGetAgentsConfig();
@@ -39,6 +56,15 @@ export default function DiscordSettings() {
   return (
     <Management key={principal} query={query} principal={principal} enabled={discordEnabled} />
   );
+}
+
+/** Focuses the open dialog's title: an Info trigger opens on focus, so it must not get it. */
+function focusTitle() {
+  const title = document.querySelector<HTMLElement>('[role="dialog"] h2');
+  if (!title) return false;
+  title.tabIndex = -1;
+  title.focus();
+  return true;
 }
 
 function Management({
@@ -57,31 +83,40 @@ function Management({
   const confirmationId = useId();
   const formId = useId();
   const focusCancel = useCallback((button: HTMLButtonElement | null) => button?.focus(), []);
-  const [form, setForm] = useState<DiscordApplicationSummary | 'new' | null>(null);
+  const [view, setView] = useState<View>(MAIN);
   const saving = useIsMutating({ mutationKey: [MutationKeys.discordConfigure, principal] }) > 0;
   const registering = useIsMutating({ mutationKey: [MutationKeys.discordRegister, principal] }) > 0;
   const [conflict, setConflict] = useState(false);
-  const opener = useRef<string>();
-  const [commands, setCommands] = useState<string>();
-  const [removing, setRemoving] = useState<DiscordGuildSummary | null>(null);
+  /** The control that opened each view, so leaving it returns focus there. */
+  const openers = useRef<string[]>([]);
+  const open = (next: View, opener: string) => {
+    openers.current.push(opener);
+    setConflict(false);
+    setView(next);
+  };
   const back = useCallback(() => {
-    setForm(null);
-    setRemoving(null);
+    const opener = openers.current.pop();
+    setView((current) =>
+      current.kind === 'form' && current.app !== 'new'
+        ? { kind: 'app', id: current.app.applicationId }
+        : MAIN,
+    );
     requestAnimationFrame(() => {
-      const target =
-        document.getElementById(opener.current ?? '') ??
-        document.getElementById('discord-apps-heading');
-      target?.focus();
+      const target = document.getElementById(opener ?? '');
+      if (target) target.focus();
+      else focusTitle();
     });
   }, []);
-  const { applications, names, hasRejectedToken } = useMemo(() => {
-    const applications = query.data?.pages.flatMap((page) => page.applications) ?? [];
-    return {
-      applications,
-      names: new Map(applications.map((app) => [app.applicationId, app.name])),
-      hasRejectedToken: applications.some((app) => app.healthStatus === 'token_invalid'),
-    };
-  }, [query.data]);
+  const home = useCallback(() => {
+    openers.current = [];
+    setView(MAIN);
+    requestAnimationFrame(() => focusTitle());
+  }, []);
+  const applications = useMemo(
+    () => query.data?.pages.flatMap((page) => page.applications) ?? [],
+    [query.data],
+  );
+  const form = view.kind === 'form' ? view.app : null;
   const staleForm =
     form != null &&
     form !== 'new' &&
@@ -90,18 +125,14 @@ function Management({
     !applications.some(
       (app) => app.applicationId === form.applicationId && app.revision === form.revision,
     );
+  const managed =
+    view.kind === 'app' ? applications.find((app) => app.applicationId === view.id) : undefined;
+  const staleApp = view.kind === 'app' && query.isSuccess && !managed;
   useEffect(() => {
-    if (staleForm) {
-      setConflict(true);
-      back();
-    }
-  }, [staleForm, back]);
-  const applicationLabel = (id: string) => {
-    const name = names.get(id);
-    return name && name !== id
-      ? localize('com_ui_discord_application_identifier', { 0: name, 1: id })
-      : id;
-  };
+    if (!staleForm && !staleApp) return;
+    setConflict(true);
+    home();
+  }, [staleForm, staleApp, home]);
   const callback = query.data?.pages[0]?.setup.oauthCallbackUrl;
   const guilds = useInfiniteQuery(
     [QueryKeys.discordGuilds, principal],
@@ -113,6 +144,16 @@ function Management({
       getNextPageParam: (page) => page.next,
     },
   );
+  /** Shares its key with `Commands`, so the app view and the status line read one state. */
+  const registrations: Registration[] = useQueries({
+    queries: applications.map((app) => ({
+      queryKey: [QueryKeys.discordCommands, principal, app.applicationId, app.revision],
+      queryFn: () => dataService.getDiscordCommands(app.applicationId, app.revision),
+      enabled: enabled && phase !== 'closed' && app.healthStatus !== 'token_invalid',
+      retry: false,
+      cacheTime: 0,
+    })),
+  });
   const refresh = async () => {
     await Promise.all(
       [
@@ -131,11 +172,11 @@ function Management({
       if (!axios.isAxiosError(error) || error.response?.status !== 409) return;
       setConflict(true);
       await refresh();
-      back();
+      home();
     },
     onSuccess: async () => {
       await refresh();
-      back();
+      home();
     },
   });
   const servers = useMemo(
@@ -146,13 +187,19 @@ function Management({
   const close = (next: boolean) => {
     if (!next && busy) return;
     if (next) {
-      setForm(null);
-      setRemoving(null);
-      setCommands(undefined);
+      openers.current = [];
+      setView(MAIN);
       setConflict(false);
       disconnect.reset();
     }
     setPhase(next ? 'open' : 'closing');
+  };
+  const names = new Map(applications.map((app) => [app.applicationId, app.name]));
+  const applicationLabel = (id: string) => {
+    const name = names.get(id);
+    return name && name !== id
+      ? localize('com_ui_discord_application_identifier', { 0: name, 1: id })
+      : id;
   };
   let summary = localize('com_ui_loading');
   if (query.isError || guilds.isError) summary = localize('com_ui_discord_inventory_error');
@@ -165,10 +212,43 @@ function Management({
             1: localize('com_ui_discord_server_count', { count: servers.length }),
           });
   }
-  if (hasRejectedToken) summary = localize('com_ui_discord_inventory_invalid', { 0: summary });
+  if (applications.some((app) => app.healthStatus === 'token_invalid'))
+    summary = localize('com_ui_discord_inventory_invalid', { 0: summary });
+
+  const registration = (app: DiscordApplicationSummary): Registration | undefined =>
+    registrations[applications.indexOf(app)];
+  const status = (app: DiscordApplicationSummary): string => {
+    if (app.healthStatus === 'token_invalid') return localize('com_ui_discord_app_token_rejected');
+    if (!enabled) return localize('com_ui_discord_app_paused');
+    const result = registration(app);
+    if (!result || result.isLoading) return localize('com_ui_loading');
+    if (result.isError) return localize('com_ui_discord_app_unchecked');
+    if (result.data?.state === 'registered') return localize('com_ui_discord_app_ready');
+    if (result.data?.state === 'conflict') return localize('com_ui_discord_app_command_conflict');
+    return localize('com_ui_discord_app_commands_needed');
+  };
+  const registered = applications.filter((app) => registration(app)?.data?.state === 'registered');
+  const steps = {
+    app: applications.length > 0,
+    commands: registered.length > 0,
+    server: servers.some((guild) => guild.state === 'active'),
+  };
+  /** The first app needs nothing else, so a failed server lookup never hides its Add action. */
+  const settled =
+    query.isSuccess &&
+    !query.hasNextPage &&
+    (!steps.app ||
+      (guilds.isSuccess &&
+        applications.every(
+          (app) => app.healthStatus === 'token_invalid' || registration(app)?.isLoading === false,
+        )));
+  const setup = enabled && settled && !(steps.app && steps.commands && steps.server);
+
   const editing = enabled && form !== null && !staleForm;
+  const removing = view.kind === 'server' ? view.guild : null;
+  const sub = editing || (view.kind === 'app' && !!managed) || !!removing;
   let title = localize('com_ui_discord_name');
-  let content;
+  let content: ReactNode;
   /** The view's footer actions, in one wrapper so they stay a row at every width. */
   let actions: ReactNode = null;
   if (phase === 'closed' || (query.isError && !editing)) {
@@ -191,28 +271,81 @@ function Management({
       </div>
     );
     content = (
-      <Application
-        id={formId}
-        key={form === 'new' ? 'new' : form.revision}
-        verified={query.isSuccess}
-        app={form === 'new' ? undefined : form}
-        principal={principal}
-        onSaved={async () => {
-          await refresh();
-          back();
-        }}
-        onConflict={async () => {
-          setConflict(true);
-          await refresh();
-          back();
-        }}
-      />
+      <div className="flex flex-col gap-6">
+        {form === 'new' && callback && <Callback url={callback} />}
+        <Application
+          id={formId}
+          key={form === 'new' ? 'new' : form.revision}
+          verified={query.isSuccess}
+          app={form === 'new' ? undefined : form}
+          principal={principal}
+          onSaved={async () => {
+            await refresh();
+            back();
+          }}
+          onConflict={async () => {
+            setConflict(true);
+            await refresh();
+            home();
+          }}
+        />
+      </div>
+    );
+  } else if (view.kind === 'app' && managed) {
+    title = managed.name || managed.applicationId;
+    actions = (
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <Button type="button" variant="outline" onClick={back}>
+          {localize('com_ui_back')}
+        </Button>
+      </div>
+    );
+    content = (
+      <div className="flex flex-col gap-6">
+        {managed.healthStatus === 'token_invalid' && (
+          <Alert variant="error">{localize('com_ui_discord_token_invalid')}</Alert>
+        )}
+        <div className="flex flex-col gap-1">
+          <p className="text-text-secondary text-xs">{localize('com_ui_discord_app_id')}</p>
+          <p className="text-text-primary font-mono text-sm [overflow-wrap:anywhere]">
+            {managed.applicationId}
+          </p>
+        </div>
+        {callback && <Callback url={callback} />}
+        <section aria-labelledby="discord-credentials-heading" className="flex flex-col gap-2">
+          <h3 id="discord-credentials-heading" className={labelVariants({ variant: 'section' })}>
+            {localize('com_ui_discord_credentials_heading')}
+          </h3>
+          <p className="text-text-secondary text-sm text-pretty">
+            {localize('com_ui_discord_credentials_help')}
+          </p>
+          <Button
+            id={'discord-edit-' + managed.applicationId}
+            className="self-start"
+            disabled={registering}
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() =>
+              open({ kind: 'form', app: managed }, 'discord-edit-' + managed.applicationId)
+            }
+          >
+            {localize('com_ui_discord_rotate')}
+          </Button>
+        </section>
+        <section aria-labelledby="discord-commands-heading" className="flex flex-col gap-2">
+          <h3 id="discord-commands-heading" className={labelVariants({ variant: 'section' })}>
+            {localize('com_ui_discord_commands')}
+          </h3>
+          <Commands app={managed} principal={principal} />
+        </section>
+      </div>
     );
   } else if (removing) {
     const current = servers.find((guild) => guild.installationId === removing.installationId);
     const valid =
       guilds.isSuccess && current?.revision === removing.revision && current.state === 'active';
-    title = localize('com_ui_discord_disconnect');
+    title = removing.name;
     actions = (
       <div className="flex flex-wrap items-center justify-end gap-2">
         <Button
@@ -240,11 +373,14 @@ function Management({
     );
     content = (
       <div className="flex flex-col gap-4">
-        <p id={confirmationId}>
-          {localize('com_ui_discord_disconnect_confirm', {
-            0: removing.name,
-            1: applicationLabel(removing.applicationId),
-          })}
+        <div className="flex flex-col gap-1">
+          <p className="text-text-secondary text-xs">{localize('com_ui_discord_application')}</p>
+          <p className="text-text-primary text-sm [overflow-wrap:anywhere]">
+            {applicationLabel(removing.applicationId)}
+          </p>
+        </div>
+        <p id={confirmationId} className="text-text-secondary text-sm text-pretty">
+          {localize('com_ui_discord_disconnect_explain')}
         </p>
         {guilds.isError && (
           <ErrorCard
@@ -261,210 +397,194 @@ function Management({
       </div>
     );
   } else {
+    const known = new Set(applications.map((app) => app.applicationId));
+    const orphans = servers.filter((guild) => !known.has(guild.applicationId));
+    const manageServer = (guild: DiscordGuildSummary) =>
+      open({ kind: 'server', guild }, 'discord-server-' + guild.installationId);
+    const pending = applications.find(
+      (app) =>
+        app.healthStatus !== 'token_invalid' && registration(app)?.data?.state !== 'registered',
+    );
+    let next: ReactNode = null;
+    if (!steps.app) {
+      next = (
+        <Button
+          id="discord-add-app"
+          type="button"
+          size="sm"
+          disabled={registering}
+          onClick={() => open({ kind: 'form', app: 'new' }, 'discord-add-app')}
+        >
+          {localize('com_ui_discord_add_app')}
+        </Button>
+      );
+    } else if (!steps.commands && pending) {
+      next = (
+        <Button
+          id="discord-setup-commands"
+          type="button"
+          size="sm"
+          disabled={registering}
+          onClick={() => open({ kind: 'app', id: pending.applicationId }, 'discord-setup-commands')}
+        >
+          {localize('com_ui_discord_register')}
+        </Button>
+      );
+    } else if (!steps.server && registered[0]) {
+      next = <Install applicationId={registered[0].applicationId} disabled={registering} primary />;
+    }
     content = (
-      <div className="flex flex-col gap-6">
-        <section aria-labelledby="discord-apps-heading" className="flex flex-col gap-4">
-          <div className="flex min-h-9 items-center gap-2">
-            <h3
-              id="discord-apps-heading"
-              tabIndex={-1}
-              className={labelVariants({ variant: 'section' })}
-            >
-              {localize('com_ui_discord_apps_heading')}
-            </h3>
-            <InfoHoverCard icon="info" text={localize('com_ui_discord_dedicated')} />
-            {enabled && (
-              <Button
-                id="discord-add-app"
-                size="sm"
-                className="ms-auto"
-                disabled={registering}
-                type="button"
-                aria-label={localize('com_ui_discord_add_app')}
-                onClick={() => {
-                  opener.current = 'discord-add-app';
-                  setConflict(false);
-                  setForm('new');
-                }}
-              >
-                <Plus className="size-4" aria-hidden="true" />
-                {localize('com_ui_add')}
-              </Button>
-            )}
-          </div>
-          {enabled && callback && <Callback url={callback} />}
-          {conflict && <Alert variant="error">{localize('com_ui_discord_review_current')}</Alert>}
-          {applications.length === 0 && !query.hasNextPage && (
-            <p className="text-text-secondary text-sm text-pretty">
-              {localize('com_ui_discord_apps_empty')}
-            </p>
-          )}
-          {applications.length > 0 && (
-            <ul className="flex flex-col gap-6">
-              {applications.map((app) => {
-                const invalid = app.healthStatus === 'token_invalid';
-                const named = !!app.name && app.name !== app.applicationId;
-                return (
-                  <li
-                    aria-label={app.name || app.applicationId}
-                    key={app.applicationId}
-                    className="flex flex-col gap-3"
-                  >
-                    <div className="min-w-0">
-                      <h4 className="text-text-primary text-sm font-medium [overflow-wrap:anywhere]">
-                        {app.name || app.applicationId}
-                      </h4>
-                      {named && (
-                        <p className="text-text-secondary mt-0.5 font-mono text-xs">
-                          {app.applicationId}
-                        </p>
-                      )}
-                    </div>
-                    {invalid && (
-                      <Alert variant="error">
-                        {localize(
-                          enabled
-                            ? 'com_ui_discord_token_invalid'
-                            : 'com_ui_discord_token_invalid_disabled',
-                        )}
-                      </Alert>
-                    )}
-                    {enabled && (
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Install applicationId={app.applicationId} disabled={registering} />
-                        <Button
-                          id={'discord-edit-' + app.applicationId}
-                          disabled={form !== null || registering}
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          onClick={() => {
-                            opener.current = 'discord-edit-' + app.applicationId;
-                            setConflict(false);
-                            setForm(app);
-                          }}
-                        >
-                          {localize('com_ui_discord_rotate')}
-                        </Button>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          disabled={registering}
-                          aria-controls={'discord-commands-' + app.applicationId}
-                          aria-expanded={commands === app.applicationId}
-                          onClick={() =>
-                            setCommands(
-                              commands === app.applicationId ? undefined : app.applicationId,
-                            )
-                          }
-                        >
-                          {localize('com_ui_discord_commands')}
-                        </Button>
-                      </div>
-                    )}
-                    {enabled && commands === app.applicationId && (
-                      <Commands app={app} principal={principal} />
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-          {query.hasNextPage && (
-            <Button
-              type="button"
-              variant="outline"
-              className="self-start"
-              disabled={query.isFetchingNextPage}
-              onClick={() => void query.fetchNextPage()}
-            >
-              {localize('com_ui_load_more')}
-            </Button>
-          )}
-        </section>
-        <section aria-labelledby="discord-guilds-heading" className="flex flex-col gap-4">
-          <h3 id="discord-guilds-heading" className={labelVariants({ variant: 'section' })}>
-            {localize('com_ui_discord_servers_heading')}
-          </h3>
-          {guilds.isError && (
-            <ErrorCard
-              message={localize('com_ui_discord_guild_error')}
-              action={{ label: localize('com_ui_retry'), onClick: () => void guilds.refetch() }}
-            />
-          )}
-          {guilds.isLoading && <Loading />}
-          {guilds.data && !guilds.hasNextPage && servers.length === 0 && (
-            <p className="text-text-secondary text-sm">{localize('com_ui_discord_guilds_empty')}</p>
-          )}
-          {servers.length > 0 && (
-            <ul className="flex flex-col gap-4">
-              {servers.map((guild) => {
-                const active = guild.state === 'active';
-                return (
-                  <li
-                    aria-label={guild.name}
-                    key={guild.installationId}
-                    className="flex items-center gap-3"
-                  >
+      <div className="flex flex-col gap-8">
+        {conflict && <Alert variant="error">{localize('com_ui_discord_review_current')}</Alert>}
+        {setup && (
+          <Checklist
+            steps={steps}
+            app={applications[0] && (applications[0].name || applications[0].applicationId)}
+            server={servers.find((guild) => guild.state === 'active')?.name}
+            action={next}
+          />
+        )}
+        {guilds.isError && (
+          <ErrorCard
+            message={localize('com_ui_discord_guild_error')}
+            action={{ label: localize('com_ui_retry'), onClick: () => void guilds.refetch() }}
+          />
+        )}
+        {applications.length > 0 && (
+          <ul className="flex flex-col gap-8">
+            {applications.map((app) => {
+              const own = servers.filter((guild) => guild.applicationId === app.applicationId);
+              const invalid = app.healthStatus === 'token_invalid';
+              const name = app.name || app.applicationId;
+              return (
+                <li aria-label={name} key={app.applicationId} className="flex flex-col gap-4">
+                  <div className="flex items-center gap-3">
                     <div className="min-w-0 flex-1">
-                      <p className="text-text-primary text-sm font-medium [overflow-wrap:anywhere]">
-                        {guild.name}
-                      </p>
-                      <p className="text-text-secondary mt-0.5 text-xs [overflow-wrap:anywhere]">
-                        {active
-                          ? applicationLabel(guild.applicationId)
-                          : localize('com_ui_discord_guild_disconnected', {
-                              0: applicationLabel(guild.applicationId),
-                            })}
+                      <h3 className="text-text-primary text-sm font-medium [overflow-wrap:anywhere]">
+                        {name}
+                      </h3>
+                      <p
+                        className={cn(
+                          'mt-0.5 text-xs',
+                          invalid ? 'text-text-destructive' : 'text-text-secondary',
+                        )}
+                      >
+                        {status(app)}
                       </p>
                     </div>
-                    {active ? (
+                    {enabled && (
                       <Button
-                        id={'discord-remove-' + guild.installationId}
+                        id={'discord-manage-' + app.applicationId}
                         className="shrink-0"
-                        disabled={registering}
                         type="button"
                         size="sm"
-                        variant="destructive-soft"
-                        aria-label={localize('com_ui_channel_links_disconnect_named', {
-                          0: guild.name,
-                        })}
-                        onClick={() => {
-                          setConflict(false);
-                          opener.current = 'discord-remove-' + guild.installationId;
-                          disconnect.reset();
-                          setRemoving(guild);
-                        }}
+                        variant="outline"
+                        aria-label={localize('com_ui_discord_manage_named', { 0: name })}
+                        onClick={() =>
+                          open(
+                            { kind: 'app', id: app.applicationId },
+                            'discord-manage-' + app.applicationId,
+                          )
+                        }
                       >
-                        {localize('com_ui_channel_link_revoke')}
+                        {localize('com_ui_manage')}
                       </Button>
-                    ) : (
-                      enabled && (
-                        <Install
-                          applicationId={guild.applicationId}
-                          guild={guild}
-                          disabled={registering}
-                        />
-                      )
                     )}
-                  </li>
-                );
-              })}
+                  </div>
+                  {invalid && !enabled && (
+                    <Alert variant="error">
+                      {localize('com_ui_discord_token_invalid_disabled')}
+                    </Alert>
+                  )}
+                  {own.length > 0 && (
+                    <div className="flex flex-col gap-3">
+                      <h4 className={labelVariants({ variant: 'section' })}>
+                        {localize('com_ui_discord_servers_heading')}
+                      </h4>
+                      <ul
+                        aria-label={localize('com_ui_discord_servers_of', { 0: name })}
+                        className="flex flex-col gap-3"
+                      >
+                        {own.map((guild) => (
+                          <Server
+                            key={guild.installationId}
+                            guild={guild}
+                            enabled={enabled}
+                            disabled={registering}
+                            subtitle={localize(
+                              guild.state === 'active'
+                                ? 'com_ui_discord_server_connected'
+                                : 'com_ui_discord_server_off',
+                            )}
+                            onManage={() => manageServer(guild)}
+                          />
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {enabled && !invalid && (
+                    <Install applicationId={app.applicationId} disabled={registering} quiet />
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {orphans.length > 0 && (
+          <section aria-labelledby="discord-guilds-heading" className="flex flex-col gap-3">
+            <h3 id="discord-guilds-heading" className={labelVariants({ variant: 'section' })}>
+              {localize('com_ui_discord_servers_heading')}
+            </h3>
+            <ul className="flex flex-col gap-3">
+              {orphans.map((guild) => (
+                <Server
+                  key={guild.installationId}
+                  guild={guild}
+                  enabled={enabled}
+                  disabled={registering}
+                  subtitle={
+                    guild.state === 'active'
+                      ? applicationLabel(guild.applicationId)
+                      : localize('com_ui_discord_guild_disconnected', {
+                          0: applicationLabel(guild.applicationId),
+                        })
+                  }
+                  onManage={() => manageServer(guild)}
+                />
+              ))}
             </ul>
-          )}
-          {guilds.hasNextPage && (
-            <Button
-              type="button"
-              variant="outline"
-              className="self-start"
-              disabled={guilds.isFetchingNextPage}
-              onClick={() => void guilds.fetchNextPage()}
-            >
-              {localize('com_ui_load_more')}
-            </Button>
-          )}
-        </section>
+          </section>
+        )}
+        {guilds.isLoading && <Loading />}
+        {(query.hasNextPage || guilds.hasNextPage) && (
+          <Button
+            type="button"
+            variant="outline"
+            className="self-start"
+            disabled={query.isFetchingNextPage || guilds.isFetchingNextPage}
+            onClick={() => {
+              if (query.hasNextPage) void query.fetchNextPage();
+              if (guilds.hasNextPage) void guilds.fetchNextPage();
+            }}
+          >
+            {localize('com_ui_load_more')}
+          </Button>
+        )}
+        {enabled && steps.app && (
+          <Button
+            id="discord-add-app"
+            type="button"
+            variant="ghost"
+            size="sm"
+            // Pulls the label back to the column edge, so the action is not indented.
+            className="-ms-3 self-start"
+            disabled={registering}
+            onClick={() => open({ kind: 'form', app: 'new' }, 'discord-add-app')}
+          >
+            <Plus className="size-4" aria-hidden="true" />
+            {localize('com_ui_discord_add_another')}
+          </Button>
+        )}
       </div>
     );
   }
@@ -491,19 +611,15 @@ function Management({
         <OGDialogTemplate
           className="max-w-xl"
           title={title}
-          // Forms and confirmations offer Cancel, so only the overview shows the close button.
-          showCloseButton={!busy && !editing && !removing}
+          // Sub-views offer Back or Cancel, so only the overview shows the close button.
+          showCloseButton={!busy && !sub}
           showCancelButton={false}
           headerClassName="text-start [overflow-wrap:anywhere]"
           mainClassName="max-h-[65dvh] overflow-y-auto"
           footerClassName={actions ? undefined : 'hidden'}
           buttons={actions}
           onOpenAutoFocus={(event) => {
-            // The first tabbable control is an Info trigger, which opens on focus.
-            const heading = document.getElementById('discord-apps-heading');
-            if (!heading) return;
-            event.preventDefault();
-            heading.focus();
+            if (focusTitle()) event.preventDefault();
           }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
@@ -512,7 +628,7 @@ function Management({
           }}
           onEscapeKeyDown={(event) => {
             if (busy) event.preventDefault();
-            else if (query.isSuccess && (editing || removing)) {
+            else if (query.isSuccess && sub) {
               event.preventDefault();
               back();
             }
@@ -527,7 +643,12 @@ function Management({
                   </Button>
                 </Alert>
               )}
-              {content}
+              <div
+                key={view.kind === 'app' ? 'app' + view.id : view.kind}
+                className="animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-2 motion-safe:duration-200 motion-reduce:animate-none"
+              >
+                {content}
+              </div>
             </>
           }
         />
@@ -536,36 +657,196 @@ function Management({
   );
 }
 
+type Step = 'app' | 'commands' | 'server';
+
+const STEPS: ReadonlyArray<[Step, TranslationKeys, TranslationKeys]> = [
+  ['app', 'com_ui_discord_step_app', 'com_ui_discord_step_app_help'],
+  ['commands', 'com_ui_discord_step_commands', 'com_ui_discord_step_commands_help'],
+  ['server', 'com_ui_discord_step_server', 'com_ui_discord_step_server_help'],
+];
+
+/** Shown only until an app, its slash commands and a connected server are in place. */
+function Checklist({
+  steps,
+  app,
+  server,
+  action,
+}: {
+  steps: Record<Step, boolean>;
+  app?: string;
+  server?: string;
+  action: ReactNode;
+}) {
+  const localize = useLocalize();
+  const next = STEPS.findIndex(([key]) => !steps[key]);
+  const done: Partial<Record<Step, string>> = { app, server };
+  const rows = [
+    ...STEPS.map(([key, label, help]) => ({
+      key,
+      label,
+      done: steps[key],
+      detail: steps[key] ? done[key] : localize(help),
+    })),
+    {
+      key: 'channels',
+      label: 'com_ui_discord_step_channels' as TranslationKeys,
+      done: false,
+      detail: localize('com_ui_discord_step_channels_help'),
+    },
+  ];
+  return (
+    <section aria-labelledby="discord-setup-heading" className="flex flex-col gap-4">
+      <h3 id="discord-setup-heading" className={labelVariants({ variant: 'section' })}>
+        {localize('com_ui_discord_setup_heading')}
+      </h3>
+      <ol className="flex flex-col gap-4">
+        {rows.map((row, index) => {
+          const current = index === next;
+          return (
+            <li
+              key={row.key}
+              aria-current={current ? 'step' : undefined}
+              className="flex items-start gap-3"
+            >
+              <span
+                aria-hidden="true"
+                className={cn(
+                  'flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-medium',
+                  row.done && 'bg-status-success-subtle text-status-success',
+                  !row.done && current && 'bg-button-primary text-text-inverted',
+                  !row.done && !current && 'bg-surface-tertiary text-text-secondary',
+                )}
+              >
+                {row.done ? <Check className="size-3.5" /> : index + 1}
+              </span>
+              <div className="flex min-w-0 flex-1 flex-col gap-2">
+                <div className="min-w-0">
+                  <p
+                    className={cn(
+                      'text-sm font-medium',
+                      row.done || current ? 'text-text-primary' : 'text-text-secondary',
+                    )}
+                  >
+                    {localize(row.label)}
+                    <span className="sr-only">
+                      {' '}
+                      {localize(row.done ? 'com_ui_discord_step_done' : 'com_ui_discord_step_todo')}
+                    </span>
+                  </p>
+                  {row.detail && (
+                    <p className="text-text-secondary mt-0.5 text-xs text-pretty [overflow-wrap:anywhere]">
+                      {row.detail}
+                    </p>
+                  )}
+                </div>
+                {current && action && <div className="flex">{action}</div>}
+              </div>
+            </li>
+          );
+        })}
+      </ol>
+    </section>
+  );
+}
+
+function Server({
+  guild,
+  enabled,
+  disabled,
+  subtitle,
+  onManage,
+}: {
+  guild: DiscordGuildSummary;
+  enabled: boolean;
+  disabled: boolean;
+  subtitle: string;
+  onManage: () => void;
+}) {
+  const localize = useLocalize();
+  return (
+    <li aria-label={guild.name} className="flex items-center gap-3">
+      <div className="min-w-0 flex-1">
+        <p className="text-text-primary text-sm [overflow-wrap:anywhere]">{guild.name}</p>
+        <p className="text-text-secondary mt-0.5 text-xs [overflow-wrap:anywhere]">{subtitle}</p>
+      </div>
+      {guild.state === 'active' ? (
+        <Button
+          id={'discord-server-' + guild.installationId}
+          className="shrink-0"
+          disabled={disabled}
+          type="button"
+          size="sm"
+          variant="outline"
+          aria-label={localize('com_ui_discord_manage_named', { 0: guild.name })}
+          onClick={onManage}
+        >
+          {localize('com_ui_manage')}
+        </Button>
+      ) : (
+        enabled && <Install applicationId={guild.applicationId} guild={guild} disabled={disabled} />
+      )}
+    </li>
+  );
+}
+
 function Install({
   applicationId,
   guild,
   disabled,
+  primary = false,
+  quiet = false,
 }: {
   applicationId: string;
   guild?: DiscordGuildSummary;
   disabled: boolean;
+  /** The checklist's next step. */
+  primary?: boolean;
+  /** The calm text action that ends an app's servers. */
+  quiet?: boolean;
 }) {
   const localize = useLocalize();
-  const label = localize(guild ? 'com_ui_slack_workspaces_reconnect' : 'com_ui_discord_install');
+  let label = localize(guild ? 'com_ui_slack_workspaces_reconnect' : 'com_ui_discord_install');
+  if (quiet) label = localize('com_ui_discord_connect_server');
   const name = guild ? localize('com_ui_slack_reconnect_named', { 0: guild.name }) : undefined;
+  let variant: 'default' | 'ghost' | 'outline' = 'outline';
+  if (primary) variant = 'default';
+  else if (quiet) variant = 'ghost';
+  const body = (
+    <>
+      {quiet && <Plus className="size-4" aria-hidden="true" />}
+      {label}
+    </>
+  );
   if (disabled) {
     return (
-      <Button type="button" disabled size="sm" variant="outline" aria-label={name}>
-        {label}
+      <Button
+        type="button"
+        disabled
+        size="sm"
+        variant={variant}
+        className={cn('shrink-0 self-start', quiet && '-ms-3')}
+        aria-label={name}
+      >
+        {body}
       </Button>
     );
   }
   const params = new URLSearchParams({ applicationId });
   if (guild) params.set('installationId', guild.installationId);
   return (
-    <Button asChild size="sm" variant="outline" className="shrink-0">
+    <Button
+      asChild
+      size="sm"
+      variant={variant}
+      className={cn('shrink-0 self-start', quiet && '-ms-3')}
+    >
       {/* The prose rule `.dark li a` would otherwise paint it as an inline link. */}
       <Link
         to={'/channels/discord/install?' + params}
         aria-label={name}
-        className="text-text-primary! no-underline"
+        className={cn('no-underline', primary ? 'text-text-inverted!' : 'text-text-primary!')}
       >
-        {label}
+        {body}
       </Link>
     </Button>
   );
