@@ -79,6 +79,8 @@ export function describeCapabilities(capabilities: ListingCapability[] = []): Ca
         return { id: capability, group: 'hosts', key: 'com_marketplace_cap_network', value };
       case 'oauth':
         return { id: capability, group: 'hosts', key: 'com_marketplace_cap_oauth', value };
+      case 'oauthMismatch':
+        return { id: capability, group: 'hosts', key: 'com_marketplace_cap_oauth_mismatch', value };
       case 'tools':
       case 'allowedTools':
         return { id: capability, group: 'tools', key: 'com_marketplace_cap_tool', value };

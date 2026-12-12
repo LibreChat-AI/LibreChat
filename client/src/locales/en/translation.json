@@ -13,6 +13,7 @@
   "com_marketplace_cap_network": "Connects to {{0}}",
   "com_marketplace_cap_none": "This version asks for no special capabilities.",
   "com_marketplace_cap_oauth": "Signs you in at {{0}} (OAuth)",
+  "com_marketplace_cap_oauth_mismatch": "Signs you in at a different domain than the server: {{0}}",
   "com_marketplace_cap_tool": "Tool: {{0}}",
   "com_marketplace_cap_tools": "Tools",
   "com_marketplace_capabilities": "Capabilities",
