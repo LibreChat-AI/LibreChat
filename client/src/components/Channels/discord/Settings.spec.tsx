@@ -105,8 +105,8 @@ it.each([true, false])(
     await page(false);
     expect(await screen.findByText(/^com_ui_discord_inventory_invalid /)).toBeVisible();
     await userEvent.click(screen.getByRole('button', { name: 'com_ui_discord_manage_apps' }));
-    const region = await screen.findByRole('region', { name: app.name });
-    const other = screen.getByRole('region', { name: 'Other' });
+    const region = await screen.findByRole('listitem', { name: app.name });
+    const other = screen.getByRole('listitem', { name: 'Other' });
     const message = enabled
       ? 'com_ui_discord_token_invalid'
       : 'com_ui_discord_token_invalid_disabled';
@@ -356,7 +356,9 @@ it('keeps stored servers and disconnect accessible while gating setup actions wh
     screen.queryByRole('link', { name: 'com_ui_slack_reconnect_named' }),
   ).not.toBeInTheDocument();
   expect(screen.queryByLabelText('com_ui_discord_oauth_callback')).not.toBeInTheDocument();
-  await user.click(screen.getByRole('button', { name: 'com_ui_discord_disconnect' }));
+  await user.click(
+    screen.getByRole('button', { name: 'com_ui_channel_links_disconnect_named Engineering' }),
+  );
   expect(screen.getByRole('button', { name: 'com_ui_cancel' })).toHaveAccessibleDescription(
     'com_ui_discord_disconnect_confirm Engineering com_ui_discord_application_identifier Support 123',
   );
@@ -367,7 +369,7 @@ it('keeps stored servers and disconnect accessible while gating setup actions wh
   expect(screen.getByRole('dialog', { name: 'com_ui_discord_disconnect' })).toBeVisible();
   finish();
   await waitFor(() =>
-    expect(screen.getByRole('heading', { name: 'com_ui_discord_applications' })).toHaveFocus(),
+    expect(screen.getByRole('heading', { name: 'com_ui_discord_apps_heading' })).toHaveFocus(),
   );
 });
 
@@ -382,7 +384,11 @@ it('rechecks the selected server after a failed refresh before allowing disconne
   };
   const lookup = jest.mocked(dataService.getDiscordGuilds).mockResolvedValue({ guilds: [guild] });
   const client = await page();
-  await userEvent.click(await screen.findByRole('button', { name: 'com_ui_discord_disconnect' }));
+  await userEvent.click(
+    await screen.findByRole('button', {
+      name: 'com_ui_channel_links_disconnect_named Engineering',
+    }),
+  );
   jest.mocked(dataService.getDiscordApplications).mockRejectedValueOnce(new Error('unavailable'));
   await client.invalidateQueries({ queryKey: [QueryKeys.discordApplications] });
   const retry = await screen.findByRole('button', { name: 'com_ui_retry' });

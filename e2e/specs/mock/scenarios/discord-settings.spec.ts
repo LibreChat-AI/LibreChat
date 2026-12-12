@@ -2,7 +2,7 @@ import { expect, test } from '../fixtures';
 
 test.use({ serviceWorkers: 'block' });
 
-test('configures the first Discord app, registers commands, rotates credentials and disconnects a server', async ({
+test('configures the first Discord app, registers commands, rotates credentials and disconnects a server @scenario:discord-admin-settings-dialog', async ({
   page,
 }) => {
   const id = '123456789012345678';
@@ -115,11 +115,18 @@ test('configures the first Discord app, registers commands, rotates credentials 
   await expect(credentials.getByLabel('Bot token')).toBeEmpty();
   await credentials.getByLabel('Bot token').fill('rotated-fixture');
   await credentials.getByRole('button', { name: 'Save', exact: true }).click();
-  await directory.getByRole('button', { name: 'Disconnect server' }).click();
-  await page
-    .getByRole('dialog', { name: 'Disconnect server', exact: true })
-    .getByRole('button', { name: 'Disconnect server' })
-    .click();
+  // On a phone the confirmation keeps its desktop footer: one row, spaced, never stacked bars.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await directory.getByRole('button', { name: 'Disconnect Engineering' }).click();
+  const confirm = page.getByRole('dialog', { name: 'Disconnect server', exact: true });
+  const cancel = await confirm.getByRole('button', { name: 'Cancel' }).boundingBox();
+  const action = confirm.getByRole('button', { name: 'Disconnect server' });
+  const destructive = await action.boundingBox();
+  expect(cancel && destructive && Math.abs(cancel.y - destructive.y)).toBe(0);
+  expect(cancel && destructive && destructive.x - (cancel.x + cancel.width)).toBeGreaterThanOrEqual(
+    8,
+  );
+  await action.click();
   await expect(directory.getByRole('link', { name: 'Reconnect Engineering' })).toHaveAttribute(
     'href',
     '/channels/discord/install?applicationId=' + id + '&installationId=' + installationId,
