@@ -1,7 +1,7 @@
 import { Provider, createStore } from 'jotai';
 import { render, screen } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { SettingsTabValues } from 'librechat-data-provider';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { openSettingsAtom, settingsOpenAtom } from '~/components/Nav/Settings';
 import SettingsRedirect from '../SettingsRedirect';
 

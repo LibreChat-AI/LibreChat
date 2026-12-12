@@ -26,7 +26,8 @@ jest.mock('~/hooks/AuthContext', () => ({
 const copiedTexts: string[] = [];
 let mockDiscordEnabled = true;
 jest.mock('~/hooks', () => ({
-  useLocalize: () => (key: string) => key,
+  useLocalize: () => (key: string, values?: Record<string, string | number>) =>
+    values ? [key, ...Object.values(values)].join(' ') : key,
   useGetAgentsConfig: () => ({
     agentsConfig: {
       channels: { enabled: mockDiscordEnabled, discord: { enabled: mockDiscordEnabled } },
@@ -102,7 +103,7 @@ it.each([true, false])(
       setup: { oauthCallbackUrl: 'https://chat.test/oauth' },
     });
     await page(false);
-    expect(await screen.findByText('com_ui_discord_inventory_invalid')).toBeVisible();
+    expect(await screen.findByText(/^com_ui_discord_inventory_invalid /)).toBeVisible();
     await userEvent.click(screen.getByRole('button', { name: 'com_ui_discord_manage_apps' }));
     const region = await screen.findByRole('region', { name: app.name });
     const other = screen.getByRole('region', { name: 'Other' });
@@ -305,6 +306,10 @@ it('displays and copies the OAuth redirect URL with setup instructions before in
 
 it('keeps stored servers and disconnect accessible while gating setup actions when Discord is disabled', async () => {
   mockDiscordEnabled = false;
+  jest.mocked(dataService.getDiscordApplications).mockResolvedValue({
+    applications: [{ ...app, applicationId: '456', name: 'Other' }, app],
+    setup: { oauthCallbackUrl: '/callback' },
+  });
   const disconnect = jest.spyOn(dataService, 'disconnectDiscordGuild').mockResolvedValue({
     installationId: 'inst-1',
     applicationId: '123',
@@ -353,7 +358,7 @@ it('keeps stored servers and disconnect accessible while gating setup actions wh
   expect(screen.queryByLabelText('com_ui_discord_oauth_callback')).not.toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: 'com_ui_discord_disconnect' }));
   expect(screen.getByRole('button', { name: 'com_ui_cancel' })).toHaveAccessibleDescription(
-    'com_ui_discord_disconnect_confirm',
+    'com_ui_discord_disconnect_confirm Engineering com_ui_discord_application_identifier Support 123',
   );
   const buttons = screen.getAllByRole('button', { name: 'com_ui_discord_disconnect' });
   await user.click(buttons[buttons.length - 1]);
