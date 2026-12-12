@@ -48,6 +48,14 @@ export function createChunk(
   };
 }
 
+/** The stream's first chunk, which names the MCP servers the run went without. */
+export function createFirstChunk(context: OpenAIResponseContext): ChatCompletionChunk {
+  return {
+    ...createChunk(context, { role: 'assistant' }),
+    ...(context.mcp != null && { mcp: context.mcp }),
+  };
+}
+
 /** One synchronous output frame; HTTP connection and lifecycle stay with the caller. */
 export interface OpenAIWriter {
   write(frame: string): boolean | void;

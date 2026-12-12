@@ -35,6 +35,7 @@ import {
   LIBRECHAT_CHECKPOINT_NAMESPACE_KEY,
 } from '../checkpointer';
 import { combineResponseSegments, seedResponseAggregator } from './segments';
+import { AgentRunBalanceError, MCP_NOT_READY_MESSAGE } from '../errors';
 import { checkpointOwnerNamespacePrefix } from '~/stream/checkpoints';
 import { getRunDiscoveredTools, getRunMCPToolAliases } from '../run';
 import { markNativeCodeToolApprovalRequests } from '../hitl/byom';
@@ -47,11 +48,12 @@ import { buildPendingBackgroundResponse } from './background';
 import { resolveResponseContinuation } from './persistence';
 import { captureRunPendingAction } from '../hitl/capture';
 import { cleanupResponseCheckpoint } from './checkpoint';
+import { PreflightError } from '../authority/readiness';
 import { createResponseRetirement } from './retirement';
 import { collectReachableAgents } from '../traversal';
 import { pauseResponseForReview } from './pause';
-import { AgentRunBalanceError } from '../errors';
 import { generateResponseId } from './service';
+import { refusedMCP } from '../remote/mcp';
 import { responseTenantId } from './scope';
 
 type TerminalResponse = Response & { status: ResponseTerminalReceipt['status'] };
@@ -160,6 +162,13 @@ export interface ResponseExecutionRuntime {
 function backgroundFailure(error: unknown): ResponseError {
   if (error instanceof AgentRunBalanceError)
     return { type: error.type, code: error.code, message: error.message };
+  // A strict run refused because an MCP server it needs did not load, as a foreground one is.
+  if (error instanceof PreflightError)
+    return {
+      type: error.status === 503 ? 'server_error' : 'invalid_request',
+      code: error.code,
+      message: MCP_NOT_READY_MESSAGE,
+    };
   return {
     type: 'server_error',
     code: 'execution_failed',
@@ -423,6 +432,7 @@ export function createResponseExecutionRuntime(
             completed_at: Math.floor(Date.now() / 1000),
             required_action: undefined,
             error: cancelled ? null : backgroundFailure(error),
+            ...(!cancelled && { mcp: refusedMCP(error) }),
           };
           let final = result;
           if (cancelled)

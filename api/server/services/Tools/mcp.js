@@ -8,6 +8,7 @@ const {
   requiresEphemeralUserConnection,
   getMissingRuntimeBodyPlaceholderFields,
   isMCPInitializationError,
+  noteMCPLoadFailure,
   prepareMCPAuthorizationMutation,
   resolveMCPClientCapabilityProfile,
   recordScheduledMCPToolAuthFailure,
@@ -311,6 +312,7 @@ async function reinitMCPServer({
       if (isMCPInitializationError(err, signal)) {
         throw err;
       }
+      noteMCPLoadFailure(requestScopedConnections, serverName, { error: err });
       logger.info('[MCP Reinitialize] Connection attempt failed');
       logger.info(
         `[MCP Reinitialize] OAuth state - oauthRequired: ${oauthRequired}, oauthUrl: ${oauthUrl ? 'present' : 'null'}`,

@@ -550,6 +550,67 @@ describe('initializeClient — processAgent ACL gate', () => {
     expect(resolveUpstreamTokenProvider).not.toHaveBeenCalled();
   });
 
+  describe('an MCP server the run went without', () => {
+    const { getMCPRequestContext, noteMCPLoadFailure, endMCPLoad, PreflightError } =
+      jest.requireActual('@librechat/api');
+    /** As the primary agent's tool load does when the warehouse server does not answer. */
+    const withoutWarehouse = (req) =>
+      mockInitializeAgent.mockImplementationOnce(async () => {
+        const context = getMCPRequestContext(req, undefined, { cleanupOnResponse: false });
+        noteMCPLoadFailure(context, 'warehouse', { reason: 'unreachable' });
+        endMCPLoad(context, PRIMARY_ID, [{ server: 'warehouse', listed: false }]);
+        return makePrimaryConfig([]);
+      });
+    const keyEvent = async (mcpStrict) => {
+      const key = await db.createAgentApiKey({ userId: testUser._id, name: 'events', mcpStrict });
+      const req = makeReq();
+      req._isAgentTrigger = true;
+      req.body.agent_id = PRIMARY_ID;
+      req.body.clientRequestId = 'trigger_abc';
+      req.body.agentTrigger = {
+        version: 1,
+        deliveryId: 'caller-key',
+        event: {
+          id: 'evt_1',
+          type: 'review.submitted',
+          occurredAt: 0,
+          source: { type: 'remote_api_key', id: key.id },
+        },
+      };
+      return req;
+    };
+    const start = (req) =>
+      initializeClient({
+        req,
+        res: {},
+        signal: new AbortController().signal,
+        endpointOption: makeEndpointOption(),
+      });
+
+    it("refuses an event run whose key needs every MCP server, with the servers' state", async () => {
+      const req = await keyEvent(true);
+      withoutWarehouse(req);
+      const refusal = await start(req).catch((error) => error);
+      expect(refusal).toBeInstanceOf(PreflightError);
+      expect(refusal).toMatchObject({
+        code: 'mcp_unavailable',
+        status: 503,
+        outcomes: [{ server: 'warehouse', agentId: PRIMARY_ID, status: 'mcp_unavailable' }],
+      });
+    });
+
+    it("runs a key's lax event run, and a person's own chat, without the server", async () => {
+      const lax = await keyEvent(false);
+      withoutWarehouse(lax);
+      await expect(start(lax)).resolves.toBeDefined();
+
+      const own = makeReq();
+      own.config = { endpoints: { agents: { remoteApi: { mcpStrict: true } } } };
+      withoutWarehouse(own);
+      await expect(start(own)).resolves.toBeDefined();
+    });
+  });
+
   it('forwards the saved repository instruction mode to the tool loader', async () => {
     const prefetchRepositoryInstructions = jest.fn();
     mockInitializeAgent.mockImplementationOnce(async ({ loadTools, agent }) => {

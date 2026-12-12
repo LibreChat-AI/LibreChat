@@ -47,6 +47,11 @@ const {
   findShadowedServerNames,
   isNormalizationSensitiveName,
   AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE,
+  asMCPLoadError,
+  noteMCPLoadFailure,
+  noteMCPReinit,
+  denyMCPLoad,
+  endMCPLoad,
   isFatalAgentInitializationError,
   codeExecutionAuthHeaders,
   createLaneGitRecorder,
@@ -540,10 +545,11 @@ async function loadToolDefinitionsWrapper({
     canUseTool,
     filter: isDefinitionToolAllowed,
   });
+  denyMCPLoad(getMCPRequestContext(req, res), agent.id, agent.tools, canUseMCP);
 
   if (!filteredTools || filteredTools.length === 0) {
     if (hasExpectedMCPTools) {
-      throw createExpectedMCPToolsUnavailableError(agent.name);
+      throw asMCPLoadError(req, createExpectedMCPToolsUnavailableError(agent.name));
     }
     return { toolDefinitions: [] };
   }
@@ -735,10 +741,11 @@ async function loadToolDefinitionsWrapper({
         req.user?.role,
         { idOnTheSource: req.user?.idOnTheSource },
       );
-    } catch {
+    } catch (error) {
       logger.warn(
         '[Tool Definitions] MCP registry unavailable; skipping tool exposure for one server',
       );
+      noteMCPLoadFailure(requestScopedConnections, serverName, { error });
       return null;
     }
 
@@ -746,6 +753,7 @@ async function loadToolDefinitionsWrapper({
       logger.warn(
         '[Tool Definitions] Skipping one MCP server because its configuration is unavailable',
       );
+      noteMCPLoadFailure(requestScopedConnections, serverName, { reason: 'not_configured' });
       return null;
     }
 
@@ -761,6 +769,9 @@ async function loadToolDefinitionsWrapper({
     if (missingUserVars.length > 0) {
       logger.warn('[Tool Definitions] Skipping one MCP server with missing user configuration', {
         missingVariableCount: missingUserVars.length,
+      });
+      noteMCPLoadFailure(requestScopedConnections, serverName, {
+        reason: 'missing_custom_user_vars',
       });
       return null;
     }
@@ -812,6 +823,7 @@ async function loadToolDefinitionsWrapper({
       mcpApps,
     });
 
+    noteMCPReinit(requestScopedConnections, serverName, result);
     rememberMCPAvailableTools(serverName, result?.availableTools);
     return oauthDeferral.resolveReconnectTools(serverName, serverConfig, result?.availableTools);
   };
@@ -1074,8 +1086,14 @@ async function loadToolDefinitionsWrapper({
     }
   }
 
+  endMCPLoad(
+    requestScopedConnections,
+    agent.id,
+    mcpResolution?.unloaded ?? [],
+    pendingOAuthServers,
+  );
   if (hasExpectedMCPTools && mcpResolution?.resolvedToolCount === 0) {
-    throw createExpectedMCPToolsUnavailableError(agent.name);
+    throw asMCPLoadError(req, createExpectedMCPToolsUnavailableError(agent.name));
   }
 
   /** @type {Record<string, string>} */
@@ -1273,7 +1291,7 @@ async function loadAgentTools({
       ) {
         throw error;
       }
-      throw createExpectedMCPToolsUnavailableError(agent.name, error);
+      throw asMCPLoadError(req, createExpectedMCPToolsUnavailableError(agent.name, error));
     }
   }
 

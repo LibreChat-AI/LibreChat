@@ -43,6 +43,10 @@ const {
   injectSkillPrimes,
   extractManualSkills,
   createErrorResponse,
+  createFirstChunk,
+  resolveMCPStrict,
+  checkMCPLoad,
+  refusedMCP,
   withChatCompletionOutputAdmission,
   recordCollectedUsage,
   createSubagentUsageSink,
@@ -220,6 +224,13 @@ function handleExecutionError({ error, res, context, appConfig }) {
     errorMetadata?.type ??
     (statusCode >= 400 && statusCode < 500 ? 'invalid_request_error' : 'server_error');
   const errorCode = errorMetadata?.code ?? null;
+  // A run refused for an MCP server it needs names each server's state beside the error.
+  const mcp = refusedMCP(error);
+  if (mcp) {
+    return res
+      .status(statusCode)
+      .json(createErrorResponse(errorMessage, errorType, errorCode, mcp));
+  }
   sendErrorResponse(res, statusCode, errorMessage, errorType, errorCode);
 }
 
@@ -500,6 +511,8 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
         signal: execution.signal,
       });
 
+      // Whether the run is refused, rather than run without, an MCP server that does not load.
+      await resolveMCPStrict(req, appConfig, db);
       // Create tool loader
       const loadTools = createToolLoader({
         req,
@@ -802,6 +815,8 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
         files: modelBoundFiles,
       });
 
+      // Every agent's tools have loaded: a strict run refuses here, before its first byte.
+      context.mcp = checkMCPLoad(req);
       await scope.admitBalance({
         req,
         res,
@@ -826,9 +841,8 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
         res.setHeader('X-Accel-Buffering', 'no');
         res.flushHeaders();
 
-        // Send initial chunk with role
-        const initialChunk = createChunk(context, { role: 'assistant' });
-        writeSSE(res, initialChunk);
+        // Send initial chunk with role, and the MCP servers the run goes without
+        writeSSE(res, createFirstChunk(context));
       }
 
       // Create handler config for OpenAI streaming (only used when streaming)

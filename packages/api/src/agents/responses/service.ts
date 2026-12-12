@@ -10,7 +10,7 @@ import {
   isCodeEnvironmentMode,
   isCodeWorkspaceSelections,
 } from 'librechat-data-provider';
-import type { ResponsesToolSchemaLimits } from 'librechat-data-provider';
+import type { ResponsesToolSchemaLimits, ScheduleMCPOutcome } from 'librechat-data-provider';
 import type { ProcessedToolCall } from '@librechat/agents';
 import type { Response as ServerResponse } from 'express';
 import type {
@@ -624,6 +624,8 @@ export function sendResponsesErrorResponse(
   message: string,
   type: string = 'invalid_request',
   code?: string,
+  /** For a run refused because an MCP server it needs did not load: each server's state. */
+  mcp?: ScheduleMCPOutcome[],
 ): void {
   res.status(statusCode).json({
     error: {
@@ -632,6 +634,7 @@ export function sendResponsesErrorResponse(
       code: code ?? null,
       param: null,
     },
+    ...(mcp != null && mcp.length > 0 && { mcp }),
   });
 }
 
@@ -1405,6 +1408,7 @@ export function buildAggregatedResponse(
     output,
     error: null,
     tools: context.tools ?? [],
+    ...(context.mcp != null && { mcp: context.mcp }),
     /** Not forwarded to the model, so reporting the request's ask would misstate the run. */
     tool_choice: 'auto',
     truncation: 'disabled',

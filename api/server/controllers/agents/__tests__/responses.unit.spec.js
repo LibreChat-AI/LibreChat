@@ -433,9 +433,13 @@ jest.mock('@librechat/api', () => ({
   /** Mirrors the real helper's contract: generic copy under content protection, otherwise the
    *  provider's own message. Stripping of LangChain's docs URL is covered in its own unit test. */
   getUserFacingProviderError: (error, protectionEnabled) => {
-    const { AgentModelPolicyError, AgentRunBalanceError } = jest.requireActual('@librechat/api');
+    const { AgentModelPolicyError, AgentRunBalanceError, PreflightError, MCP_NOT_READY_MESSAGE } =
+      jest.requireActual('@librechat/api');
     if (error instanceof AgentModelPolicyError || error instanceof AgentRunBalanceError) {
       return error.message;
+    }
+    if (error instanceof PreflightError) {
+      return MCP_NOT_READY_MESSAGE;
     }
     if (protectionEnabled) {
       return 'An error occurred while processing the request';
@@ -485,6 +489,9 @@ jest.mock('@librechat/api', () => ({
     usage: { inputTokens: 100, outputTokens: 50, reasoningTokens: 0, cachedTokens: 0 },
   }),
   sendResponsesErrorResponse: jest.fn(),
+  resolveMCPStrict: (...args) => jest.requireActual('@librechat/api').resolveMCPStrict(...args),
+  checkMCPLoad: (...args) => jest.requireActual('@librechat/api').checkMCPLoad(...args),
+  refusedMCP: (...args) => jest.requireActual('@librechat/api').refusedMCP(...args),
   createResponsesEventHandlers: jest.fn().mockReturnValue({
     handlers: {
       on_message_delta: { handle: jest.fn() },
@@ -1308,6 +1315,53 @@ describe('createResponse controller', () => {
     expect(
       require('~/server/services/ToolService').isFatalAgentInitializationError,
     ).toHaveBeenCalledWith(toolError, { signal: loadAgentTools.mock.calls.at(-1)[0].signal });
+  });
+
+  /** As a run's tool load does when the warehouse server needs its owner to sign in again. */
+  const withoutWarehouse = () => {
+    const { initializeAgent } = require('@librechat/api');
+    const actual = jest.requireActual('@librechat/api');
+    const original = initializeAgent.getMockImplementation();
+    initializeAgent.mockImplementationOnce(async (params) => {
+      // The run's own request: its tool loads share one MCP context.
+      const context = actual.getMCPRequestContext(req, undefined, { cleanupOnResponse: false });
+      actual.noteMCPLoadFailure(context, 'warehouse', { reason: 'oauth_required' });
+      actual.endMCPLoad(context, 'agent-123', [{ server: 'warehouse', listed: false }]);
+      return original(params);
+    });
+  };
+  const outcome = { server: 'warehouse', agentId: 'agent-123', status: 'mcp_reauth_required' };
+
+  it('refuses a strict run whose MCP server is not ready before its first byte, naming the server', async () => {
+    const api = require('@librechat/api');
+    req.body.stream = true;
+    req.config.endpoints.agents.remoteApi = { mcpStrict: true };
+    withoutWarehouse();
+
+    await createResponse(req, res);
+
+    expect(api.sendResponsesErrorResponse).toHaveBeenCalledWith(
+      res,
+      400,
+      jest.requireActual('@librechat/api').MCP_NOT_READY_MESSAGE,
+      'invalid_request',
+      'mcp_reauth_required',
+      [outcome],
+    );
+    expect(api.setupStreamingResponse).not.toHaveBeenCalled();
+    expect(api.createRun).not.toHaveBeenCalled();
+  });
+
+  it('runs without an MCP server that is not ready, and names it on the Response', async () => {
+    const api = require('@librechat/api');
+    withoutWarehouse();
+
+    await createResponse(req, res);
+
+    expect(api.sendResponsesErrorResponse).not.toHaveBeenCalled();
+    expect(api.buildAggregatedResponse.mock.calls.at(-1)[0]).toMatchObject({
+      mcp: [{ ...outcome, skipped: true }],
+    });
   });
 
   it('refuses an exhausted balance with 429 insufficient_quota before any model call', async () => {

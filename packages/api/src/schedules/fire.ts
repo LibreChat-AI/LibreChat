@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
-import type { ScheduleMCPOutcome } from 'librechat-data-provider';
 import type { ScheduleEngineDeps, ScheduleLimits, FireResult, FireableSchedule } from './types';
 import type { AgentTriggerEnvelope } from '../agents/triggers/envelope';
 import type { JsonValue } from '../agents/json';
@@ -13,6 +12,7 @@ import { AgentTriggerServiceUnavailableError } from '../agents/triggers/service'
 import { AgentTriggerDeliveryError } from '../agents/triggers/delivery';
 import { computeNextRunAt, cadenceIntervalMinutes } from './cadence';
 import { PreflightError } from '~/agents/authority/preflight';
+import { skipUnready } from '~/agents/authority/readiness';
 import { renderSchedulePrompt } from './placeholders';
 import { resolveScheduleProjectId } from './types';
 import { skippedMCPServers } from './trigger';
@@ -111,31 +111,6 @@ function buildScheduleTriggerEnvelope(
       },
     },
   });
-}
-
-/**
- * How a server that was not ready is recorded on a run that starts without it: where, why
- * and what its owner can do about it, marked as skipped.
- *
- * `automaticReplay` and `detail` are left off. A run row that carries `automaticReplay:
- * false` beside a reason, or `detail`, is a denial of the run: it is settled as an error and
- * its schedule suspended, by replicas from before this mark existed as well. The reason is
- * kept, since the owner's way out depends on it (authorize the schedule, not reconnect the
- * server), and the unattended-auth diagnosis is kept as the reason it amounts to.
- */
-function skipUnready(outcome: ScheduleMCPOutcome): ScheduleMCPOutcome {
-  if (outcome.status === 'ready') return outcome;
-  const reason =
-    outcome.reason ??
-    (outcome.detail === 'unattended_auth_required' ? ('provider_missing' as const) : undefined);
-  return {
-    server: outcome.server,
-    ...(outcome.agentId != null && { agentId: outcome.agentId }),
-    ...(reason != null && { reason }),
-    ...(outcome.recovery != null && { recovery: outcome.recovery }),
-    status: outcome.status,
-    skipped: true,
-  };
 }
 
 async function enqueueScheduleTrigger(

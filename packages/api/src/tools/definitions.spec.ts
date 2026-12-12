@@ -630,7 +630,11 @@ describe('definitions.ts', () => {
 
         expect(mockGetOrFetchMCPServerTools).not.toHaveBeenCalled();
         expect(result.toolDefinitions).toEqual([]);
-        expect(result.mcpResolution).toEqual({ expectedToolCount: 0, resolvedToolCount: 0 });
+        expect(result.mcpResolution).toEqual({
+          expectedToolCount: 0,
+          resolvedToolCount: 0,
+          unloaded: [],
+        });
       });
 
       it('refreshes a non-empty server catalog once when the selected tool is missing', async () => {
@@ -675,7 +679,11 @@ describe('definitions.ts', () => {
         expect(result.toolDefinitions).toEqual([
           expect.objectContaining({ name: selectedTool, serverName: 'warehouse' }),
         ]);
-        expect(result.mcpResolution).toEqual({ expectedToolCount: 1, resolvedToolCount: 1 });
+        expect(result.mcpResolution).toEqual({
+          expectedToolCount: 1,
+          resolvedToolCount: 1,
+          unloaded: [],
+        });
       });
 
       it('refreshes an empty server catalog once when a selected tool is expected', async () => {
@@ -709,7 +717,11 @@ describe('definitions.ts', () => {
         expect(result.toolDefinitions).toEqual([
           expect.objectContaining({ name: selectedTool, serverName: 'warehouse' }),
         ]);
-        expect(result.mcpResolution).toEqual({ expectedToolCount: 1, resolvedToolCount: 1 });
+        expect(result.mcpResolution).toEqual({
+          expectedToolCount: 1,
+          resolvedToolCount: 1,
+          unloaded: [],
+        });
       });
 
       it('refreshes an empty server catalog once when all server tools are expected', async () => {
@@ -744,7 +756,11 @@ describe('definitions.ts', () => {
         expect(result.toolDefinitions).toEqual([
           expect.objectContaining({ name: refreshedTool, serverName: 'warehouse' }),
         ]);
-        expect(result.mcpResolution).toEqual({ expectedToolCount: 1, resolvedToolCount: 1 });
+        expect(result.mcpResolution).toEqual({
+          expectedToolCount: 1,
+          resolvedToolCount: 1,
+          unloaded: [],
+        });
       });
 
       it('should load MCP tools with underscored server names (server_one)', async () => {
@@ -1349,7 +1365,11 @@ describe('definitions.ts', () => {
 
         const result = await loading;
         expect(toolNames(result)).toEqual(['search_mcp_alpha', 'list_mcp_beta']);
-        expect(result.mcpResolution).toEqual({ expectedToolCount: 2, resolvedToolCount: 2 });
+        expect(result.mcpResolution).toEqual({
+          expectedToolCount: 2,
+          resolvedToolCount: 2,
+          unloaded: [],
+        });
       });
 
       it('fetches a server once however many of its tools are selected', async () => {
@@ -1364,7 +1384,11 @@ describe('definitions.ts', () => {
 
         expect(calledServers(fetch).sort()).toEqual(['alpha', 'beta']);
         expect(toolNames(result)).toEqual(['search_mcp_alpha', 'list_mcp_beta', 'list_mcp_alpha']);
-        expect(result.mcpResolution).toEqual({ expectedToolCount: 3, resolvedToolCount: 3 });
+        expect(result.mcpResolution).toEqual({
+          expectedToolCount: 3,
+          resolvedToolCount: 3,
+          unloaded: [],
+        });
       });
 
       it('keeps tool order in the output whatever order the fetches settle in', async () => {
@@ -1476,6 +1500,26 @@ describe('definitions.ts', () => {
         expect(result.mcpServerLookupOrder).toEqual(['alpha', 'beta', 'gamma']);
       });
 
+      it('names each server none of whose selected tools loaded, and whether it listed tools', async () => {
+        const fetch: FetchMock = jest.fn(async (_userId, serverName) => {
+          if (serverName === 'alpha') return catalogOf('alpha', 'other');
+          if (serverName === 'gamma') return catalogOf('gamma', 'c');
+          return null;
+        });
+        const result = await loadToolDefinitions(
+          { ...baseParams, tools: ['missing_mcp_alpha', 'b_mcp_beta', 'c_mcp_gamma'] },
+          { getOrFetchMCPServerTools: fetch, isBuiltInTool: () => false },
+        );
+        expect(result.mcpResolution).toEqual({
+          expectedToolCount: 3,
+          resolvedToolCount: 1,
+          unloaded: [
+            { server: 'alpha', listed: true },
+            { server: 'beta', listed: false },
+          ],
+        });
+      });
+
       describe('alias fallback', () => {
         const aliasParams = {
           ...baseParams,
@@ -1512,7 +1556,12 @@ describe('definitions.ts', () => {
             ['search_mcp_alpha', 'alpha'],
             ['find_mcp_Connector__Company', 'Connector: Company'],
           ]);
-          expect(result.mcpResolution).toEqual({ expectedToolCount: 3, resolvedToolCount: 2 });
+          expect(result.mcpResolution).toEqual({
+            expectedToolCount: 3,
+            resolvedToolCount: 2,
+            // A known server that gave no catalog: unavailable, never rerouted to its alias.
+            unloaded: [{ server: 'Other__Server', listed: false }],
+          });
         });
 
         it('shares one in-flight fetch between a direct lookup and an alias fallback to the same server', async () => {
@@ -1591,7 +1640,11 @@ describe('definitions.ts', () => {
           'calculator',
           'web_search',
         ]);
-        expect(result.mcpResolution).toEqual({ expectedToolCount: 3, resolvedToolCount: 3 });
+        expect(result.mcpResolution).toEqual({
+          expectedToolCount: 3,
+          resolvedToolCount: 3,
+          unloaded: [],
+        });
         expect(result.oauthActionToolNames).toEqual(['sendMail_action_mail_example_com']);
         expect(calledServers(fetch).sort()).toEqual(['alpha', 'beta']);
         expect(getActionToolDefinitions).toHaveBeenCalledWith('agent-123', [
@@ -1655,7 +1708,15 @@ describe('definitions.ts', () => {
             { getOrFetchMCPServerTools: async () => null, isBuiltInTool: () => false },
           );
           expect(unavailable.toolDefinitions).toEqual([]);
-          expect(unavailable.mcpResolution).toEqual({ expectedToolCount: 2, resolvedToolCount: 0 });
+          expect(unavailable.mcpResolution).toEqual({
+            expectedToolCount: 2,
+            resolvedToolCount: 0,
+            // Neither gave a catalog: each is unavailable, not missing configuration.
+            unloaded: [
+              { server: 'alpha', listed: false },
+              { server: 'beta', listed: false },
+            ],
+          });
         });
 
         it('rejects with the error of the action fetch', async () => {
@@ -1784,7 +1845,11 @@ describe('definitions.ts', () => {
             'search_mcp_Connector__Company',
             'lookup_mcp_Connector: Company',
           ]);
-          expect(result.mcpResolution).toEqual({ expectedToolCount: 2, resolvedToolCount: 2 });
+          expect(result.mcpResolution).toEqual({
+            expectedToolCount: 2,
+            resolvedToolCount: 2,
+            unloaded: [],
+          });
         });
 
         it('resolves a later spelling again after a refresh made its server available', async () => {
@@ -1860,7 +1925,11 @@ describe('definitions.ts', () => {
             't2_mcp_Connector__Company',
             't3_mcp_Connector: Company',
           ]);
-          expect(result.mcpResolution).toEqual({ expectedToolCount: 3, resolvedToolCount: 2 });
+          expect(result.mcpResolution).toEqual({
+            expectedToolCount: 3,
+            resolvedToolCount: 2,
+            unloaded: [],
+          });
         });
       });
     });

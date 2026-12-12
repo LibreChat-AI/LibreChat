@@ -95,6 +95,9 @@ const {
   buildResponsesUsage,
   createResponseAggregator,
   sendResponsesErrorResponse,
+  resolveMCPStrict,
+  checkMCPLoad,
+  refusedMCP,
   createResponsesEventHandlers,
   createAggregatorEventHandlers,
   createClientToolHandoff,
@@ -184,7 +187,11 @@ function handleExecutionError({ error, res, appConfig }) {
     errorMetadata?.type ??
     (statusCode >= 400 && statusCode < 500 ? 'invalid_request' : 'server_error');
   const errorCode = errorMetadata?.code;
-  if (errorCode === undefined) {
+  // A run refused for an MCP server it needs names each server's state beside the error.
+  const mcp = refusedMCP(error);
+  if (mcp) {
+    sendResponsesErrorResponse(res, statusCode, errorMessage, errorType, errorCode, mcp);
+  } else if (errorCode === undefined) {
     sendResponsesErrorResponse(res, statusCode, errorMessage, errorType);
   } else {
     sendResponsesErrorResponse(res, statusCode, errorMessage, errorType, errorCode);
@@ -630,6 +637,8 @@ const executeResponse = async (envelope, { req, res }) => {
         signal: execution.signal,
       });
 
+      // Whether the run is refused, rather than run without, an MCP server that does not load.
+      await resolveMCPStrict(req, appConfig, db);
       // Create tool loader
       const loadTools = createToolLoader({
         req,
@@ -967,6 +976,8 @@ const executeResponse = async (envelope, { req, res }) => {
         }),
       );
 
+      // Every agent's tools have loaded: a strict run refuses here, before its first byte.
+      context.mcp = checkMCPLoad(req);
       await scope.admitBalance({
         req,
         res,

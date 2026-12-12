@@ -30,6 +30,7 @@ import type {
   MessageFilterConfig,
   MessageFilterPiiConfig,
   StatefulCodeEnvironment,
+  ScheduleMCPOutcome,
   TAgentsEndpoint,
 } from 'librechat-data-provider';
 import type { Response as ServerResponse, Request, RequestHandler } from 'express';
@@ -555,6 +556,7 @@ export function createErrorResponse(
   message: string,
   type = 'invalid_request_error',
   code: string | null = null,
+  mcp?: ScheduleMCPOutcome[],
 ): OpenAIErrorResponse {
   return {
     error: {
@@ -563,6 +565,7 @@ export function createErrorResponse(
       param: null,
       code,
     },
+    ...(mcp != null && mcp.length > 0 && { mcp }),
   };
 }
 
@@ -713,6 +716,7 @@ export function buildNonStreamingResponse(
       },
     ],
     usage,
+    ...(context.mcp != null && { mcp: context.mcp }),
   };
 }
 

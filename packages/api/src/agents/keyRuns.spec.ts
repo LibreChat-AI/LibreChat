@@ -12,6 +12,8 @@ import {
 import type { ChatCompletionRunEnvelope } from './envelope';
 import type { GenerationJob } from '~/types/stream';
 import type { KeyRunRequest } from './keyRuns';
+import { PreflightError } from './authority/preflight';
+import { keepMCPLoad } from './authority/readiness';
 import { readResumeJob } from '~/schedules/resume';
 import { GenerationJobManager } from '~/stream';
 import { executeAgentRun } from './remote/host';
@@ -239,6 +241,47 @@ describe('API key run records', () => {
     expect(run).toMatchObject({ state: 'failed', reason: 'run_failed' });
   });
 
+  it('keeps the MCP servers a run went without, or was refused for, on its record', async () => {
+    const skipped = { server: 'docs', status: 'mcp_unavailable' as const, skipped: true as const };
+    const lax = apiRequest();
+    await within(lax, () =>
+      executeAgentRun({
+        envelope: envelope(),
+        runId: 'lax',
+        conversationId: 'conversation-1',
+        isPrincipalActive: async () => true,
+        record: recorder.open(lax, { runId: 'lax', entry: 'responses', background: false }),
+        execute: async () => {
+          keepMCPLoad(lax, [skipped]);
+          return 'done';
+        },
+      }),
+    );
+
+    const refused = { server: 'warehouse', status: 'mcp_reauth_required' as const };
+    const strict = apiRequest();
+    await within(strict, () =>
+      executeAgentRun({
+        envelope: envelope(),
+        runId: 'strict',
+        conversationId: 'conversation-1',
+        isPrincipalActive: async () => true,
+        record: recorder.open(strict, { runId: 'strict', entry: 'responses', background: false }),
+        execute: async () => {
+          keepMCPLoad(strict, [refused]);
+          throw new PreflightError([refused]);
+        },
+        handleExecutionError: () => 'rendered',
+      }),
+    );
+
+    const runs = await models.AgentKeyRun.find({}).sort({ runId: 1 }).lean();
+    expect(runs.map(({ runId, state, reason, mcp }) => ({ runId, state, reason, mcp }))).toEqual([
+      { runId: 'lax', state: 'succeeded', reason: undefined, mcp: [skipped] },
+      { runId: 'strict', state: 'failed', reason: 'mcp_reauth_required', mcp: [refused] },
+    ]);
+  });
+
   it('records a run that answered the caller with an error as failed, not succeeded', async () => {
     const req = apiRequest();
     const reply = { statusCode: 200 };
@@ -380,6 +423,11 @@ describe('API key event run records', () => {
     ['error', 'Free text with spaces', { state: 'failed', reason: 'run_failed' }],
     ['interrupted', undefined, { state: 'cancelled' }],
     ['skipped_balance', undefined, { state: 'failed', reason: 'insufficient_quota' }],
+    [
+      'error',
+      new PreflightError([{ server: 'warehouse', status: 'mcp_unavailable' }]).message,
+      { state: 'failed', reason: 'mcp_unavailable' },
+    ],
     ['requires_action', undefined, { state: 'paused' }],
   ] as const)('records a %s turn', async (status, error, expected) => {
     const req = delivery({ type: 'remote_api_key', id: 'key-evt' });
