@@ -87,10 +87,9 @@ test('configures the first Discord app, registers commands, rotates credentials 
   await expect(settings.getByRole('heading', { name: 'Connected accounts' })).toBeInViewport();
   await settings.getByRole('button', { name: 'Manage Discord applications' }).click();
   const directory = page.getByRole('dialog', { name: 'Discord', exact: true });
-  // Until setup is done the dialog is a checklist whose next step is the only primary action.
-  await expect(directory.getByText('Finish setup')).toBeVisible();
-  await directory.getByRole('button', { name: 'Add Discord application' }).click();
-  const editor = page.getByRole('dialog', { name: 'Add Discord application', exact: true });
+  await expect(directory.getByText('No Discord apps yet')).toBeVisible();
+  await directory.getByRole('button', { name: 'Add Discord app' }).click();
+  const editor = page.getByRole('dialog', { name: 'Add Discord app', exact: true });
   await expect(editor.getByLabel('OAuth redirect URL', { exact: true })).toHaveValue(
     'https://chat.test/api/channels/discord/oauth/callback',
   );
@@ -99,10 +98,9 @@ test('configures the first Discord app, registers commands, rotates credentials 
   await editor.getByLabel('Bot token').fill('fixture-token');
   await editor.getByLabel('Client secret', { exact: true }).fill('fixture-secret');
   await editor.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(directory.getByRole('heading', { name: 'Support' })).toBeVisible();
-  // Engineering is already connected, so setup is complete and the app row carries the warning.
-  await expect(directory.getByText('Finish setup')).toHaveCount(0);
-  await expect(directory.getByText('Command /ask needs attention')).toBeVisible();
+  // The bot row names what needs attention beside its dot.
+  const bot = directory.getByRole('listitem', { name: 'Support' });
+  await expect(bot.getByText('Command /ask needs attention')).toBeVisible();
   await directory.getByRole('button', { name: 'Manage Support' }).click();
   const app = page.getByRole('dialog', { name: 'Support', exact: true });
   await expect(app.getByRole('status').filter({ hasText: 'Developer Portal' })).toContainText(
@@ -110,26 +108,28 @@ test('configures the first Discord app, registers commands, rotates credentials 
   );
   await expect(app.getByRole('button', { name: 'Register commands' })).toHaveCount(0);
   conflict = false;
-  await app.getByRole('button', { name: 'Check again' }).click();
+  await app.getByRole('button', { name: 'Refresh', exact: true }).click();
   await app.getByRole('button', { name: 'Register commands' }).click();
   await expect(app.getByText('Commands are registered.')).toBeVisible();
   if (process.env.E2E_CHANNEL_VISUAL_PREFIX)
     await page.screenshot({ path: process.env.E2E_CHANNEL_VISUAL_PREFIX + '-settings.png' });
-  await app.getByRole('button', { name: 'Update credentials' }).click();
+  await app.getByRole('button', { name: 'Manage credentials' }).click();
   const credentials = page.getByRole('dialog', { name: 'Update credentials for Support' });
   await expect(credentials.getByLabel('Bot token')).toBeEmpty();
   await credentials.getByLabel('Bot token').fill('rotated-fixture');
   await credentials.getByRole('button', { name: 'Save', exact: true }).click();
-  await app.getByRole('button', { name: 'Back', exact: true }).click();
-  await expect(directory.getByText('Ready · Slash commands active')).toBeVisible();
+  // The bot view's X steps back to the list.
+  await app.getByRole('button', { name: 'Close' }).click();
+  await expect(bot.getByText('Ready · Slash commands active')).toHaveClass(/sr-only/);
   // On a phone the confirmation keeps its desktop footer: one row, spaced, never stacked bars.
   await page.setViewportSize({ width: 390, height: 844 });
-  await directory.getByRole('button', { name: 'Manage Engineering' }).click();
-  const confirm = page.getByRole('dialog', { name: 'Engineering', exact: true });
-  const action = confirm.getByRole('button', { name: 'Disconnect server' });
+  await directory.getByRole('button', { name: 'Manage Support' }).click();
+  await app.getByRole('button', { name: 'Disconnect Engineering' }).click();
+  const confirm = page.getByRole('dialog', { name: 'Disconnect Engineering', exact: true });
+  const action = confirm.getByRole('button', { name: 'Confirm', exact: true });
   // Both rects come from one frame: the centered dialog moves while its height eases.
   const row = await confirm.evaluate((dialog) => {
-    const [cancel, destructive] = ['Cancel', 'Disconnect server'].map((name) =>
+    const [cancel, destructive] = ['Cancel', 'Confirm'].map((name) =>
       [...dialog.querySelectorAll('button')]
         .find((button) => button.textContent?.trim() === name)
         ?.getBoundingClientRect(),
@@ -141,7 +141,7 @@ test('configures the first Discord app, registers commands, rotates credentials 
   expect(row?.dy).toBe(0);
   expect(row?.gap).toBeGreaterThanOrEqual(8);
   await action.click();
-  await expect(directory.getByRole('link', { name: 'Reconnect Engineering' })).toHaveAttribute(
+  await expect(app.getByRole('link', { name: 'Reconnect Engineering' })).toHaveAttribute(
     'href',
     '/channels/discord/install?applicationId=' + id + '&installationId=' + installationId,
   );
