@@ -70,11 +70,12 @@ function Management({
   useEffect(() => {
     if (removing) cancel.current?.focus();
   }, [removing]);
-  const { applications, names } = useMemo(() => {
+  const { applications, names, hasRejectedToken } = useMemo(() => {
     const applications = query.data?.pages.flatMap((page) => page.applications) ?? [];
     return {
       applications,
       names: new Map(applications.map((app) => [app.applicationId, app.name])),
+      hasRejectedToken: applications.some((app) => app.healthStatus === 'token_invalid'),
     };
   }, [query.data]);
   const applicationLabel = (id: string) => {
@@ -145,6 +146,7 @@ function Management({
             1: localize('com_ui_discord_server_count', { count: servers.length }),
           });
   }
+  if (hasRejectedToken) summary = localize('com_ui_discord_inventory_invalid', { 0: summary });
   const editing = enabled && form !== null;
   let title = localize('com_ui_discord_name');
   let content;
@@ -184,6 +186,9 @@ function Management({
       />
     );
   } else if (removing) {
+    const current = servers.find((guild) => guild.installationId === removing.installationId);
+    const valid =
+      guilds.isSuccess && current?.revision === removing.revision && current.state === 'active';
     title = localize('com_ui_discord_disconnect');
     content = (
       <div className="space-y-4">
@@ -193,6 +198,15 @@ function Management({
             1: applicationLabel(removing.applicationId),
           })}
         </p>
+        {guilds.isError && (
+          <ErrorCard
+            message={localize('com_ui_discord_guild_error')}
+            action={{ label: localize('com_ui_retry'), onClick: () => void guilds.refetch() }}
+          />
+        )}
+        {!valid && guilds.isSuccess && !disconnect.isLoading && (
+          <Alert variant="error">{localize('com_ui_discord_review_current')}</Alert>
+        )}
         {disconnect.isError && (
           <Alert variant="error">{localize('com_ui_discord_disconnect_error')}</Alert>
         )}
@@ -209,8 +223,10 @@ function Management({
           <Button
             type="button"
             variant="destructive"
-            disabled={disconnect.isLoading}
-            onClick={() => disconnect.mutate(removing)}
+            disabled={!valid || guilds.isFetching || disconnect.isLoading}
+            onClick={() => {
+              if (valid && !guilds.isFetching) disconnect.mutate(current);
+            }}
           >
             {localize('com_ui_discord_disconnect')}
           </Button>

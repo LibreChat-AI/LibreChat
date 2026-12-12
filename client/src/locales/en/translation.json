@@ -159,6 +159,7 @@
   "com_ui_discord_server_count_one": "{{count}} server",
   "com_ui_discord_server_count_other": "{{count}} servers",
   "com_ui_discord_inventory": "{{0}}, {{1}}",
+  "com_ui_discord_inventory_invalid": "{{0}} · Bot token rejected",
   "com_ui_discord_inventory_partial": "Applications and servers",
   "com_ui_discord_inventory_error": "Could not load Discord settings.",
   "com_ui_discord_management_error": "Could not load Discord applications.",

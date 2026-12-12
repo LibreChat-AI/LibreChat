@@ -99,7 +99,9 @@ it.each([true, false])(
       ],
       setup: { oauthCallbackUrl: 'https://chat.test/oauth' },
     });
-    await page();
+    await page(false);
+    expect(await screen.findByText('com_ui_discord_inventory_invalid')).toBeVisible();
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_discord_manage_apps' }));
     const region = await screen.findByRole('region', { name: app.name });
     const other = screen.getByRole('region', { name: 'Other' });
     const message = enabled
@@ -317,6 +319,32 @@ it('keeps stored servers and disconnect accessible while gating setup actions wh
   await waitFor(() =>
     expect(screen.getByRole('heading', { name: 'com_ui_discord_applications' })).toHaveFocus(),
   );
+});
+
+it('rechecks the selected server after a failed refresh before allowing disconnect', async () => {
+  const guild = {
+    installationId: 'inst',
+    applicationId: '123',
+    guildId: '456',
+    name: 'Engineering',
+    revision: 'r1',
+    state: 'active' as const,
+  };
+  const lookup = jest
+    .mocked(dataService.getDiscordGuilds)
+    .mockResolvedValueOnce({ guilds: [guild] });
+  const client = await page();
+  await userEvent.click(await screen.findByRole('button', { name: 'com_ui_discord_disconnect' }));
+  lookup.mockRejectedValueOnce(new Error('unavailable'));
+  await client.invalidateQueries();
+  const confirm = screen.getByRole('dialog', { name: 'com_ui_discord_disconnect' });
+  const action = within(confirm).getByRole('button', { name: 'com_ui_discord_disconnect' });
+  await waitFor(() => expect(action).toBeDisabled());
+  lookup.mockResolvedValueOnce({ guilds: [{ ...guild, revision: 'r2', state: 'disconnected' }] });
+  await userEvent.click(within(confirm).getByRole('button', { name: 'com_ui_retry' }));
+  expect(await within(confirm).findByText('com_ui_discord_review_current')).toBeVisible();
+  expect(action).toBeDisabled();
+  expect(dataService.disconnectDiscordGuild).not.toHaveBeenCalled();
 });
 
 it('keeps Discord cleanup reachable when disabled and the first applications page is empty', async () => {
