@@ -4885,7 +4885,7 @@ describe('Conversation Operations', () => {
 
       const deleteSpy = jest
         .spyOn(Conversation, 'deleteMany')
-        .mockResolvedValueOnce({ acknowledged: true, deletedCount: 0 } as never);
+        .mockResolvedValue({ acknowledged: true, deletedCount: 0 } as never);
 
       await deleteConvos('user123', { conversationId: convoId });
 

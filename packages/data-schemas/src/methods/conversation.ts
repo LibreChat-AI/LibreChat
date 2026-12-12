@@ -2708,6 +2708,7 @@ export function createConversationMethods(
       delete unsetFields.lastResponseMessageId;
       delete unsetFields.lastResponseAt;
       delete unsetFields.initial_agent_id;
+      delete unsetFields.insightsRepair;
       delete unsetFields.titleSetByUser;
       delete unsetFields.sessionStarted;
       delete unsetFields.titleRevision;
@@ -4078,6 +4079,7 @@ export function createConversationMethods(
         delete sanitized.codeApprovalMode;
         delete sanitized.codeApprovalModeChangedAt;
         delete sanitized.initial_agent_id;
+        delete sanitized.insightsRepair;
         delete sanitized.toolApprovalAllows;
         stripFields(sanitized, LANE_PRIVATE_FIELDS);
         delete sanitized.codeEnvironmentRevision;
@@ -4890,8 +4892,20 @@ export function createConversationMethods(
         );
         // Like subagent content, response erasure is an irreversible part of deletion intent.
         await eraseResponses(wave);
+        const permanent = wave.filter(({ isTemporary }) => isTemporary !== true);
+        const stillPermanent =
+          permanent.length > 0
+            ? (
+                await Conversation.deleteMany({
+                  user,
+                  conversationId: { $in: permanent.map(({ conversationId }) => conversationId) },
+                  isTemporary: { $ne: true },
+                })
+              ).deletedCount
+            : 0;
         const result = await Conversation.deleteMany({ user, conversationId: { $in: waveIds } });
-        if (result.deletedCount > 0) {
+        const removed = stillPermanent + result.deletedCount;
+        if (removed > 0) {
           /** A deleted conversation can be continued by nothing, so its watches end with it. A
            * watch left behind by a failure here refuses its next event and expires on its own. */
           try {
@@ -4905,13 +4919,13 @@ export function createConversationMethods(
           try {
             await releaseUnconverted(
               mongoose,
-              wave
-                .filter(({ isTemporary }) => isTemporary !== true)
-                .map(({ conversationId, tenantId }) => ({
+              (stillPermanent === permanent.length ? permanent : []).map(
+                ({ conversationId, tenantId }) => ({
                   conversationId,
                   user,
                   ...(tenantId != null && { tenantId }),
-                })),
+                }),
+              ),
             );
           } catch (error) {
             logger.error('[deleteConvos] Failed to release the Insights exclusions', error);
@@ -4926,8 +4940,8 @@ export function createConversationMethods(
           }
         }
         acknowledged &&= result.acknowledged;
-        deletedCount += result.deletedCount;
-        await reconcileDeletedWave(wave, result.deletedCount);
+        deletedCount += removed;
+        await reconcileDeletedWave(wave, removed);
         for (const conversation of wave) {
           seen.add(conversation.conversationId);
           deletedConversations.push(conversation);

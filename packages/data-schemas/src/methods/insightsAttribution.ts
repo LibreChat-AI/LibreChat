@@ -164,9 +164,19 @@ export async function lookupInsightsAttributions(
   const missing = records.filter((record) => !hints.has(insightsIdentityKey(record)));
   const unread = missing.filter((record) => !isLegacy(record));
   try {
-    for (const [key, hint] of await readRoots(mongoose, unread, { session })) {
-      remember(turn, key, hint);
+    const read = await readRoots(mongoose, unread, { session });
+    const publish = (target: Turn) => {
+      for (const [key, hint] of read) remember(target, key, hint);
+    };
+    if (session?.inTransaction()) {
+      const local = { ...turn, hints: new Map(hints), legacy: new Set(legacy) };
+      publish(local);
+      await runAfterTransaction(session, async () => publish(turn));
+      const unknown = (record: InsightsRecordIdentity) =>
+        local.legacy.has(insightsIdentityKey(record));
+      return { fresh: !missing.some(unknown), hints: local.hints };
     }
+    publish(turn);
     return { fresh: !missing.some(isLegacy), hints };
   } catch (error) {
     logger.error('[lookupInsightsAttributions] Failed to read Insights attribution', error);

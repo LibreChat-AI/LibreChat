@@ -7,15 +7,16 @@ import {
   includeInInsights,
   excludeFromInsights,
   insightsIdentityKey,
+  lookupInsightsAttributions,
   resolveInsightsAttributions,
 } from './insightsAttribution';
 import { createInsightsExclusionModel } from '../models/insightsExclusion';
+import { runAsSystem, tenantStorage } from '../config/tenantContext';
 import { createTransactionModel } from '../models/transaction';
 import { createConversationMethods } from './conversation';
 import { createConversationModel } from '../models/convo';
 import { createTransactionMethods } from './transaction';
 import { materializeResponseTurn } from './responseTurn';
-import { tenantStorage } from '../config/tenantContext';
 import { createMessageModel } from '../models/message';
 import { createAgentModel } from '../models/agent';
 import { createInsightsMethods } from './insights';
@@ -409,6 +410,28 @@ describe('within a turn', () => {
       .select('+insightsRepair')
       .lean<{ insightsRepair?: boolean }>();
     expect(stored?.insightsRepair).toBeUndefined();
+  });
+
+  it('keeps a pending repair through an import', async () => {
+    const { Conversation } = mongoose.models;
+    await Conversation.collection.updateOne({ conversationId }, { $set: { insightsRepair: true } });
+    await conversations.bulkSaveConvos([{ conversationId, user: userId, insightsRepair: false }]);
+    const stored = await Conversation.findOne({ conversationId })
+      .select('+insightsRepair')
+      .lean<{ insightsRepair?: boolean }>();
+    expect(stored?.insightsRepair).toBe(true);
+  });
+
+  it('repairs a chat on a save that clears fields', async () => {
+    const { Conversation, Message } = mongoose.models;
+    await Message.collection.insertOne({ conversationId, user: userId, messageId: 'late' });
+    await Conversation.collection.updateOne({ conversationId }, { $set: { insightsRepair: true } });
+    await conversations.saveConvo(
+      { userId },
+      { conversationId, endpoint: 'agents' },
+      { unsetFields: { insightsRepair: 1 } },
+    );
+    expect(await storedHints('Message')).toEqual(['agent-a']);
   });
 
   it('keeps saving, billing and the stored agent when the conversation cannot be read', async () => {
@@ -1203,6 +1226,35 @@ describe('within a turn', () => {
     expect(await storedHints('Transaction')).toEqual(['agent-a']);
   });
 
+  it('keeps excluding a chat that became temporary while it was being deleted', async () => {
+    await runTurn(async () => {
+      await reply('reply');
+      await bill('reply');
+    });
+    await conversations.deleteConvos(
+      userId,
+      { conversationId },
+      {
+        beforeDelete: async () => {
+          await mongoose.models.Conversation.collection.updateOne(
+            { conversationId },
+            { $set: { isTemporary: true } },
+          );
+          await excludeFromInsights(mongoose, { conversationId, user: userId });
+        },
+      },
+    );
+    expect(await mongoose.models.Conversation.countDocuments({ conversationId })).toBe(0);
+    expect((await report()).counted).toBe(false);
+  });
+
+  it('stamps the agent on a reply a system job saves to a chat without a tenant', async () => {
+    await runAsSystem(async () => {
+      await reply('system');
+    });
+    expect(await storedHints('Message')).toEqual(['agent-a']);
+  });
+
   it('sets no deadline on the content of a chat it could not exclude', async () => {
     await runTurn(async () => {
       await reply('reply');
@@ -1505,6 +1557,23 @@ describe('a Responses turn saved in a transaction', () => {
       },
     });
     expect(await counted()).toEqual([2, 1]);
+  });
+
+  it('forgets the agent of a chat whose creation was rolled back', async () => {
+    const { Conversation } = mongoose.models;
+    const chat = { conversationId, user: userId, endpoint: 'agents', initial_agent_id: 'agent-a' };
+    await tenantStorage.run({ userId }, async () => {
+      await expect(
+        mongoose.connection.transaction(async (session) => {
+          await Conversation.collection.insertOne(chat, { session });
+          const { hints } = await lookupInsightsAttributions(mongoose, [chat], session);
+          expect([...hints.values()]).toEqual(['agent-a']);
+          throw new Error('rolled back');
+        }),
+      ).rejects.toThrow('rolled back');
+      await bill();
+    });
+    expect(await counted()).toEqual([0, 0]);
   });
 
   it('fills in the usage an earlier turn could not attribute', async () => {

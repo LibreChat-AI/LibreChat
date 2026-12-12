@@ -39,6 +39,7 @@ import { FixedScheduleConflict, noFixedScheduleHold } from './fixedSchedule';
 import { fitBoundAppSnapshots, hasBoundAppSnapshots } from './appSnapshots';
 import { clearDeletionJournal, deletionJournal } from './deletionJournal';
 import { applySharedParents, retainSharedParents } from './shareParents';
+import { SYSTEM_TENANT_ID, tenantStorage } from '~/config/tenantContext';
 import { prepareSubagentContentDeletion } from './subagentContent';
 import { withoutMeiliIndexing } from '~/models/plugins/mongoMeili';
 import { SERVER_AUTHORED_MESSAGE_FILTER } from '~/utils/authored';
@@ -49,7 +50,6 @@ import { holdFiles, holdRows, holdScope } from './fileHolds';
 import { createConversationRetention } from './retention';
 import { hideTrashedMessageFiles } from './messageFiles';
 import { CLIENT_MESSAGE_SELECT } from './messageSelect';
-import { tenantStorage } from '~/config/tenantContext';
 import { fixedScheduleClaim } from './fixedSchedule';
 import { referencedFileIds } from './fileReferences';
 import { createAclEntryMethods } from './aclEntry';
@@ -1222,6 +1222,11 @@ export interface MessageDependencies extends FixedScheduleWrites {
   getMCPAppMessageBudget?: () => Promise<number | undefined>;
 }
 
+const attributionTenant = (): { tenantId?: string } => {
+  const tenantId = tenantStorage.getStore()?.tenantId;
+  return tenantId && tenantId !== SYSTEM_TENANT_ID ? { tenantId } : {};
+};
+
 export function createMessageMethods(
   mongoose: typeof import('mongoose'),
   deps: MessageDependencies = {},
@@ -1300,7 +1305,7 @@ export function createMessageMethods(
     const attributionIdentity = {
       conversationId: typeof update.conversationId === 'string' ? update.conversationId : undefined,
       user: typeof update.user === 'string' ? update.user : undefined,
-      tenantId: tenantStorage.getStore()?.tenantId,
+      ...attributionTenant(),
     };
     if (!attributionIdentity.user && typeof identity.user === 'string') {
       attributionIdentity.user = identity.user;
@@ -1676,7 +1681,7 @@ export function createMessageMethods(
         const attributionIdentity = {
           conversationId,
           user: userId,
-          tenantId: tenantStorage.getStore()?.tenantId,
+          ...attributionTenant(),
         };
         const { hints } = await lookupInsightsAttributions(
           mongoose,
@@ -1919,7 +1924,7 @@ export function createMessageMethods(
         conversationId:
           typeof message.conversationId === 'string' ? message.conversationId : undefined,
         user: typeof message.user === 'string' ? message.user : undefined,
-        tenantId: tenantStorage.getStore()?.tenantId,
+        ...attributionTenant(),
       }));
       const { fresh, hints } = await lookupInsightsAttributions(
         mongoose,
