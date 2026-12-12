@@ -100,8 +100,10 @@ test('configures the first Discord app, registers commands, rotates credentials 
   await editor.getByLabel('Client secret', { exact: true }).fill('fixture-secret');
   await editor.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(directory.getByRole('heading', { name: 'Support' })).toBeVisible();
+  // Engineering is already connected, so setup is complete and the app row carries the warning.
+  await expect(directory.getByText('Finish setup')).toHaveCount(0);
   await expect(directory.getByText('Command /ask needs attention')).toBeVisible();
-  await directory.getByRole('button', { name: 'Set up slash commands' }).click();
+  await directory.getByRole('button', { name: 'Manage Support' }).click();
   const app = page.getByRole('dialog', { name: 'Support', exact: true });
   await expect(app.getByRole('status').filter({ hasText: 'Developer Portal' })).toContainText(
     '/ask',
@@ -119,8 +121,6 @@ test('configures the first Discord app, registers commands, rotates credentials 
   await credentials.getByLabel('Bot token').fill('rotated-fixture');
   await credentials.getByRole('button', { name: 'Save', exact: true }).click();
   await app.getByRole('button', { name: 'Back', exact: true }).click();
-  // Setup is done, so the checklist gives way to the app with its servers.
-  await expect(directory.getByText('Finish setup')).toHaveCount(0);
   await expect(directory.getByText('Ready · Slash commands active')).toBeVisible();
   // On a phone the confirmation keeps its desktop footer: one row, spaced, never stacked bars.
   await page.setViewportSize({ width: 390, height: 844 });

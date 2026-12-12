@@ -662,15 +662,20 @@ function Management({
                   action={{ label: localize('com_ui_retry'), onClick: () => void query.refetch() }}
                 />
               )}
-              <AutoHeight>
-                <PanelTransition
-                  id={view.kind === 'app' ? 'app' + view.id : view.kind}
-                  from={from}
-                  skipInitial
-                >
-                  {content}
-                </PanelTransition>
-              </AutoHeight>
+              {/* AutoHeight bleeds past its box for focus rings; clipping the inline bleed keeps
+                  the scrolling main from scrolling sideways or drawing a horizontal scrollbar.
+                  Without a footer, the main's bottom padding and the bleed would stack on the dialog's. */}
+              <div className={cn('overflow-x-clip', !(actions || appView) && '-mb-3')}>
+                <AutoHeight>
+                  <PanelTransition
+                    id={view.kind === 'app' ? 'app' + view.id : view.kind}
+                    from={from}
+                    skipInitial
+                  >
+                    {content}
+                  </PanelTransition>
+                </AutoHeight>
+              </div>
             </>
           }
         />
