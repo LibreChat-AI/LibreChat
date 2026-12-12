@@ -403,7 +403,7 @@ describe('Agent Methods', () => {
       write.mockRestore();
     });
 
-    test('should record an unlink whose version failed when the removal is retried', async () => {
+    test('should keep a file linked when its unlink version cannot be recorded', async () => {
       const agent = await createBasicAgent();
       const file = { tool_resource: EToolResources.execute_code, file_id: 'file1' };
       await addAgentResourceFile({ agent_id: agent.id, ...file });
@@ -425,6 +425,8 @@ describe('Agent Methods', () => {
       write.mockRestore();
       const failed = (await versionFileIds(agent.id)) ?? [];
       expect(failed[failed.length - 1]).toEqual(['file1']);
+      const kept = await Agent.findOne({ id: agent.id }).lean();
+      expect(kept?.tool_resources?.execute_code?.file_ids).toEqual(['file1']);
 
       await removeAgentResourceFiles({ agent_id: agent.id, files: [file] });
 
