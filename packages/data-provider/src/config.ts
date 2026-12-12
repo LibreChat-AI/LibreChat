@@ -1407,7 +1407,17 @@ export const discordChannelConfigSchema = z
       .object({
         leaseMs: z.number().int().min(5000).max(120_000).default(30_000),
         scanLimit: z.number().int().min(1).max(100).default(20),
+        recoveryCooldownMs: z.number().int().min(0).max(60_000).default(1000),
+        recoveryScanLimit: z.number().int().min(1).max(1000).default(8),
         clockRefreshMs: z.number().int().min(0).max(30_000).default(30_000),
+        /** Drain all old writers before enabling. Changing modes requires a drained interaction lifetime after the last admission attempt. */
+        admissionsPerMinute: z
+          .strictObject({
+            application: z.number().int().min(1).max(100_000),
+            actor: z.number().int().min(1).max(100_000),
+            channel: z.number().int().min(1).max(100_000),
+          })
+          .optional(),
         maxPendingPerApplication: z.number().int().min(1).max(100_000).default(1000),
         maxPendingPerActor: z.number().int().min(1).max(1000).default(20),
         maxPendingPerChannel: z.number().int().min(1).max(100_000).default(100),

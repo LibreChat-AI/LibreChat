@@ -34,6 +34,7 @@ export * from './methods/discord/flow';
 export { createDiscordProofStorage } from './methods/discord/proof';
 export type { DiscordProofStorage, StartDiscordProof } from './methods/discord/proof';
 export type { DiscordProofView } from './models/discord/proof';
+export type { DiscordBucketStore, DiscordQuota } from './methods/discord/buckets';
 export { createDiscordInboxStorage } from './methods/discord/inbox';
 export type { DiscordInboxSubmission } from './methods/discord/inbox';
 export * from './methods/discord/effects';

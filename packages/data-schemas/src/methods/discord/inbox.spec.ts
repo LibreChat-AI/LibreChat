@@ -6,8 +6,11 @@ import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
 import { createDiscordInboxModel } from '~/models/discord/inbox';
 import { configureDiscordClock, readServerTime } from './clock';
 import { tenantStorage } from '~/config/tenantContext';
+import { createDiscordEffectStorage } from './effects';
 import { createDiscordInboxStorage } from './inbox';
+import { createDiscordBuckets } from './buckets';
 import logger from '~/config/winston';
+import * as clock from './clock';
 
 describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (topology) => {
   const db = new mongoose.Mongoose();
@@ -216,6 +219,180 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
     expect(JSON.stringify(rows)).not.toContain(item.actorId);
   });
 
+  it('keeps processing ordered and enforces the actor cap across overlapping routing keys', () =>
+    scope(async () => {
+      const now = new Date();
+      const rotated = [randomBytes(32), routingKey];
+      for (const [applicationId, limit] of [
+        ['71831', 1],
+        ['71832', 3],
+      ] as const) {
+        const policy = async () => ({ maxPendingPerActor: limit });
+        const first = createDiscordInboxStorage(db, routingKey, policy);
+        const second = createDiscordInboxStorage(db, rotated, policy);
+        const effects = createDiscordEffectStorage(db);
+        const item = { ...make(now), applicationId };
+        expect((await first.submit({ ...item, eventId: '51' }, now)).ok).toBe(true);
+        const running = await effects.claim(applicationId);
+        if (!running) throw new Error('expected first claim');
+        const result = await second.submit({ ...item, eventId: '52' }, now);
+        if (limit === 1) expect(result).toEqual({ ok: false, code: 'capacity' });
+        else {
+          expect(result.ok).toBe(true);
+          expect(await first.submit({ ...item, eventId: '52' }, now)).toMatchObject({
+            ok: true,
+            duplicate: true,
+          });
+          expect(await effects.claim(applicationId)).toBeNull();
+        }
+        expect(await effects.discard(running)).toBe(true);
+        if (limit === 3) expect((await effects.claim(applicationId))?.eventId).toBe('52');
+      }
+    }));
+
+  it('drains live pre-upgrade slots before selecting a new lane generation', () =>
+    scope(async () => {
+      const now = new Date();
+      const applicationId = '71833';
+      const original = createDiscordInboxStorage(db, routingKey);
+      const rotated = createDiscordInboxStorage(db, [randomBytes(32), routingKey]);
+      const effects = createDiscordEffectStorage(db);
+      const item = { ...make(now), applicationId };
+      expect((await original.submit({ ...item, eventId: '51' }, now)).ok).toBe(true);
+      const current = await effects.claim(applicationId);
+      if (!current) throw new Error('expected live legacy claim');
+      await db.connection.db!.collection<{ _id: string }>('discordbuckets').deleteOne({
+        _id: JSON.stringify(['inbox', applicationId]) + '/mode',
+      });
+      const next = { ...item, eventId: '52' };
+      expect(await rotated.submit(next, now)).toEqual({ ok: false, code: 'busy' });
+      expect(await effects.discard(current)).toBe(true);
+      expect((await rotated.submit(next, now)).ok).toBe(true);
+    }));
+
+  it('releases pending capacity on settlement while keeping the minute charge', async () => {
+    const now = new Date((Math.floor(Date.now() / 60_000) + 1) * 60_000);
+    const sample = jest.spyOn(clock, 'readServerTime').mockResolvedValue(now);
+    try {
+      const item = { ...make(now), applicationId: '6071' };
+      const limits = {
+        maxPendingPerActor: 1,
+        admissionsPerMinute: { application: 2, actor: 2, channel: 2 },
+      };
+      const store = createDiscordInboxStorage(db, routingKey, async () => limits);
+      const submit = (eventId: string) => scope(() => store.submit({ ...item, eventId }, now));
+      await expect(submit('11')).resolves.toEqual({ ok: true, duplicate: false });
+      await expect(submit('11')).resolves.toEqual({ ok: true, duplicate: true });
+      const rotated = createDiscordInboxStorage(
+        db,
+        [randomBytes(32), routingKey],
+        async () => limits,
+      );
+      await expect(scope(() => rotated.submit({ ...item, eventId: '12' }, now))).resolves.toEqual({
+        ok: false,
+        code: 'capacity',
+      });
+      await expect(submit('12')).resolves.toEqual({ ok: false, code: 'capacity' });
+      const effects = createDiscordEffectStorage(db);
+      const claim = await scope(() => effects.claim(item.applicationId));
+      expect(claim).toBeTruthy();
+      await scope(() => effects.discard(claim!));
+      await expect(submit('12')).resolves.toEqual({ ok: true, duplicate: false });
+      await expect(submit('13')).resolves.toEqual({ ok: false, code: 'rate_limited' });
+    } finally {
+      sample.mockRestore();
+    }
+  });
+
+  it('recovers saturated capacity when expired members outlive their inbox rows', async () => {
+    const buckets = createDiscordBuckets(db);
+    const now = new Date();
+    const id = 'inbox-orphan-recovery';
+    const quota = {
+      id,
+      limit: 1,
+      deadline: new Date(+now + 30_000),
+      expires: new Date(+now + 60_000),
+    };
+    await scope(async () => {
+      expect(await buckets.reserve(quota, 'original')).toBe(true);
+      await db.connection
+        .db!.collection<{
+          _id: string;
+          earliest: Date;
+          members: Record<string, Date>;
+        }>('discordbuckets')
+        .updateOne({ _id: id }, { $set: { earliest: now, 'members.original': now } });
+      expect(await buckets.reserve(quota, 'replacement')).toBe(true);
+      await buckets.release([id], 'original');
+      expect(await buckets.reserve(quota, 'another')).toBe(false);
+      await buckets.release([id], 'replacement');
+      expect(await buckets.reserve(quota, 'another')).toBe(true);
+    });
+  });
+
+  it('reclaims a terminal reservation left by a crashed worker before admitting new work', async () => {
+    const now = new Date();
+    const item = { ...make(now), applicationId: '6074' };
+    const store = createDiscordInboxStorage(db, routingKey, async () => ({
+      maxPendingPerApplication: 1,
+      admissionsPerMinute: { application: 10, actor: 10, channel: 10 },
+    }));
+    expect(await scope(() => store.submit(item, now))).toEqual({ ok: true, duplicate: false });
+    await db.connection
+      .collection('discordinboxes')
+      .updateOne(
+        { applicationId: item.applicationId, eventId: item.eventId },
+        { $set: { state: 'expired' }, $unset: { encryptedPayload: '' } },
+      );
+    expect(await scope(() => store.submit({ ...item, eventId: '23' }, now))).toEqual({
+      ok: true,
+      duplicate: false,
+    });
+  });
+
+  it('admits one contender and prevents a second rate store from reopening its budget', async () => {
+    const now = new Date();
+    const item = { ...make(now), applicationId: '6110' };
+    const limits = {
+      maxPendingPerApplication: 2,
+      maxPendingPerChannel: 1,
+      maxPendingPerActor: 1,
+      admissionsPerMinute: { application: 2, actor: 2, channel: 2 },
+    };
+    const store = createDiscordInboxStorage(db, routingKey, async () => limits);
+    const redis = { backend: 'redis' as const, reserve: jest.fn(), release: jest.fn() };
+    const other = createDiscordInboxStorage(db, routingKey, async () => limits, redis);
+    await scope(async () => {
+      const pairs = await Promise.all([
+        store.submit(item, now),
+        store.submit({ ...item, eventId: '71' }, now),
+      ]);
+      expect(pairs.filter((result) => result.ok)).toHaveLength(1);
+      expect(await other.submit({ ...item, eventId: '72' }, now)).toEqual({
+        ok: false,
+        code: 'busy',
+      });
+      expect(redis.reserve).not.toHaveBeenCalled();
+    });
+  });
+
+  it('allows only one quota mode to admit simultaneous writers', async () => {
+    const now = new Date();
+    const item = { ...make(now), applicationId: '6072' };
+    const limits = { maxPendingPerApplication: 1 };
+    const slots = createDiscordInboxStorage(db, routingKey, async () => limits);
+    const buckets = createDiscordInboxStorage(db, routingKey, async () => ({
+      ...limits,
+      admissionsPerMinute: { application: 2, actor: 2, channel: 2 },
+    }));
+    const outcomes = await scope(() =>
+      Promise.all([slots.submit(item, now), buckets.submit({ ...item, eventId: '22' }, now)]),
+    );
+    expect(outcomes).toContainEqual({ ok: true, duplicate: false });
+    expect(outcomes).toContainEqual({ ok: false, code: 'busy' });
+  });
+
   it('isolates actor and channel limits and respects a live capacity reduction', async () => {
     const now = new Date();
     const item = make(now);
@@ -341,7 +518,12 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
     // Hide initial lookup plus the first collision retry, then expose the committed row.
     let remainingHidden = 3;
     const spy = jest.spyOn(model, 'findOne').mockImplementation((...args) => {
-      if (remainingHidden > 0) {
+      if (
+        args[0] &&
+        'eventId' in args[0] &&
+        args[0].eventId === item.eventId &&
+        remainingHidden > 0
+      ) {
         remainingHidden--;
         return hiddenQuery();
       }

@@ -1,5 +1,6 @@
 import { tenantStorage } from '@librechat/data-schemas';
 import type {
+  DiscordBucketStore,
   createDiscordAdmissionLookup,
   createDiscordApplicationLookup,
   createDiscordInboxStorage,
@@ -23,9 +24,11 @@ export function createDiscordIngressRuntime(deps: {
   slackToken: () => string | undefined;
   security: ReturnType<typeof createDiscordApplicationLookup>;
   admission: ReturnType<typeof createDiscordAdmissionLookup>;
+  rateStore?: DiscordBucketStore<'redis'>;
   inbox: (
     routing: readonly Buffer[],
     readPolicy: () => Promise<DiscordChannelConfig['inbox']>,
+    rateStore?: DiscordBucketStore<'redis'>,
   ) => ReturnType<typeof createDiscordInboxStorage>;
   markFlushed: (applicationId: string, eventId: string) => Promise<void>;
   keys: Pick<DiscordKeyring, 'seal' | 'routes' | 'mac' | 'macs' | 'verify'>;
@@ -76,7 +79,11 @@ export function createDiscordIngressRuntime(deps: {
         );
         if (!admission) return 'conflict';
         if (!inbox) {
-          inbox = deps.inbox(deps.keys.routes(), async () => (await deps.readSettings()).inbox);
+          inbox = deps.inbox(
+            deps.keys.routes(),
+            async () => (await deps.readSettings()).inbox,
+            deps.rateStore,
+          );
         }
         const captured = { ...event, applicationRevision: security.revision, ...admission };
         let sender: AdmittedInteraction['sender'] | null;
@@ -143,7 +150,7 @@ export function createDiscordIngressRuntime(deps: {
           const state = result.duplicate ? 'duplicate' : 'accepted';
           return result.publicReply ? ({ state, publicReply: true } as const) : state;
         }
-        if (result.code === 'capacity') return 'capacity';
+        if (result.code === 'capacity' || result.code === 'rate_limited') return result.code;
         return result.code === 'busy' ? 'unavailable' : 'conflict';
       }),
   });
