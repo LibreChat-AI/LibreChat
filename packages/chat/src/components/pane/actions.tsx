@@ -1,0 +1,198 @@
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
+import { Constants } from 'librechat-data-provider';
+import { Alert, Button, useLocalize } from '@librechat/client';
+import type { TConversation, TFeedback, TMessage } from 'librechat-data-provider';
+import type { KeyboardEvent, Provider, ReactElement } from 'react';
+import type { MessageBodySlotProps } from '../../react/messages/host';
+import type { ToolbarAction } from '../messages/HoverButtons';
+import type { Carried } from './rerun';
+import { useMessagePartsHost } from '../../react/host';
+import { EditorSurface } from '../messages/Editor';
+import Container from '../parts/Container';
+
+/** A per-message action of the panel's rows. */
+export type MessageAction = 'copy' | 'edit' | 'regenerate' | 'feedback' | 'siblings';
+
+/**
+ * The per-message actions the panel's rows offer. Absent or `true`: every action LibreChat's chat
+ * view offers that the panel supports. `false`: none, for read-only rows. An object turns single
+ * actions off by setting them to `false`; an action it leaves out stays on.
+ */
+export type MessageActions = boolean | Partial<Record<MessageAction, boolean>>;
+
+const every: readonly MessageAction[] = ['copy', 'edit', 'regenerate', 'feedback', 'siblings'];
+
+/** The actions a `messageActions` value turns on. */
+export function resolveMessageActions(actions: MessageActions = true): ReadonlySet<MessageAction> {
+  if (actions === true) {
+    return new Set(every);
+  }
+  if (actions === false) {
+    return new Set();
+  }
+  return new Set(every.filter((action) => actions[action] !== false));
+}
+
+/** The toolbar controls a row leaves out, for the actions turned off and those the panel lacks. */
+export function withheldControls(
+  offered: ReadonlySet<MessageAction>,
+  editable: boolean,
+): ReadonlySet<ToolbarAction> {
+  const withheld = new Set<ToolbarAction>(['continue']);
+  if (!offered.has('copy')) withheld.add('copy');
+  if (!offered.has('regenerate')) withheld.add('regenerate');
+  if (!offered.has('edit') || !editable) withheld.add('edit');
+  return withheld;
+}
+
+/** What a row of the panel acts through. */
+export type RowActions = {
+  /** The conversation the rows belong to, as the toolbar reads it. */
+  conversation: TConversation;
+  offered: ReadonlySet<MessageAction>;
+  /** Toolbar controls a prompt row (`prompt`) and a reply row (`reply`) leave out. */
+  withheld: { prompt: ReadonlySet<ToolbarAction>; reply: ReadonlySet<ToolbarAction> };
+  /** Whether a turn is running or the transcript is catching up, which holds every rerun. */
+  busy: boolean;
+  /** The message the visible branch ends at. */
+  tail?: string;
+  /** Every message the transcript holds, read when an action needs them. */
+  getMessages: () => TMessage[];
+  regenerate?: (messageId: string) => void;
+  /** Sends `text` as a new prompt under `parentMessageId`, carrying what `source` held. */
+  rerun?: (text: string, parentMessageId: string, source: Carried) => void;
+  /** Saves new text for a prompt; rejects when the server refused it. */
+  save?: (message: TMessage, text: string) => Promise<void>;
+  /** Rates a reply, or clears its rating. Absent where the deployment turned ratings off. */
+  rate?: (message: TMessage, feedback: TFeedback | undefined) => void;
+};
+
+const RowActionsContext = createContext<RowActions | null>(null);
+
+export const RowActionsProvider: Provider<RowActions | null> = RowActionsContext.Provider;
+
+/** The actions of the nearest panel, or `null` outside one. */
+export function useRowActions(): RowActions | null {
+  return useContext(RowActionsContext);
+}
+
+const noMessages = (): TMessage[] | undefined => undefined;
+
+/** The transcript's messages for the toolbar, which checks a reply has a prompt to rerun. */
+export function useRowMessages(): () => TMessage[] | undefined {
+  return useRowActions()?.getMessages ?? noMessages;
+}
+
+/**
+ * A prompt opened for editing in the panel: LibreChat's editor, whose Save writes the new text in
+ * place and whose rerun sends it as a new branch of the conversation beside the original.
+ */
+export function PromptEditor({ text, message, enterEdit }: MessageBodySlotProps): ReactElement {
+  const localize = useLocalize();
+  const actions = useRowActions();
+  const direction = useMessagePartsHost().useChatDirection();
+  const field = useRef<HTMLTextAreaElement | null>(null);
+  const saveRef = useRef<HTMLButtonElement | null>(null);
+  const rerunRef = useRef<HTMLButtonElement | null>(null);
+  const [draft, setDraft] = useState(text);
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    const node = field.current;
+    if (node) {
+      node.focus();
+      node.setSelectionRange(node.value.length, node.value.length);
+    }
+  }, []);
+
+  const busy = actions?.busy === true;
+  const dirty = draft !== text;
+  const sendable = draft.trim().length > 0 || (message.files?.length ?? 0) > 0;
+  const close = () => enterEdit(true);
+
+  const save = async () => {
+    if (!actions?.save || !dirty || !sendable || saving) {
+      return;
+    }
+    setFailed(false);
+    setSaving(true);
+    try {
+      await actions.save(message, draft);
+      close();
+    } catch {
+      setFailed(true);
+      setSaving(false);
+    }
+  };
+
+  /** Started at once, as LibreChat's editor does: the new branch streams into the thread. */
+  const rerun = () => {
+    if (!actions?.rerun || busy || saving || (dirty && !sendable)) {
+      return;
+    }
+    actions.rerun(draft, message.parentMessageId ?? Constants.NO_PARENT, message);
+    close();
+  };
+
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      rerunRef.current?.click();
+    }
+    if (event.key === 's' && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      saveRef.current?.click();
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      close();
+    }
+  };
+
+  const canRerun = actions?.rerun != null;
+  const canSave = actions?.save != null;
+  return (
+    <Container message={message}>
+      <EditorSurface
+        label={localize('com_ui_edit_message')}
+        localize={localize}
+        header={failed && <Alert variant="error">{localize('com_ui_save_message_error')}</Alert>}
+        status={dirty ? localize('com_ui_unsaved_changes') : ''}
+        fieldRef={field}
+        saveButtonRef={saveRef}
+        textarea={{
+          value: draft,
+          onChange: (event) => setDraft(event.target.value),
+          onKeyDown,
+          dir: direction,
+          disabled: saving,
+          'aria-keyshortcuts': [
+            canRerun && 'Control+Enter Meta+Enter',
+            canSave && 'Control+S Meta+S',
+            'Escape',
+          ]
+            .filter(Boolean)
+            .join(' '),
+        }}
+        saving={saving}
+        saveDisabled={busy || saving || !dirty || !sendable}
+        onCancel={close}
+        onSave={canSave ? () => void save() : undefined}
+        action={
+          canRerun && (
+            <Button
+              ref={rerunRef}
+              size="sm"
+              variant="submit"
+              disabled={busy || saving || (dirty && !sendable)}
+              onClick={rerun}
+            >
+              {dirty ? localize('com_ui_update_rerun') : localize('com_ui_rerun')}
+            </Button>
+          )
+        }
+      />
+    </Container>
+  );
+}

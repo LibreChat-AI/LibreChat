@@ -605,23 +605,6 @@ html {
   transition-timing-function: var(--resize-ease);
 }
 
-/* The message editor reads as the message it edits does. `.message-content` carries the same three
- * declarations in @librechat/client (theme/prose.css), after the `.prose` and `.markdown` rules
- * it has to follow. Its code block sizes ship with `@librechat/chat/style.css`. */
-.message-editor-text {
-  font-size: var(--markdown-font-size, var(--font-size-base));
-  line-height: 1.6;
-  /* `.prose` sets max-width: 65ch; fill the chat-form column instead. */
-  max-width: none;
-}
-
-/* iOS zooms into a focused field under 16px and the installed PWA never zooms back out. */
-@media (any-pointer: coarse) {
-  .message-editor-text {
-    font-size: max(16px, var(--markdown-font-size, var(--font-size-base)));
-  }
-}
-
 .tooltip {
   z-index: 150;
   cursor: pointer;

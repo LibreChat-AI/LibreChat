@@ -4,15 +4,14 @@ import { createInstance } from 'i18next';
 import { createStore, Provider } from 'jotai';
 import { I18nextProvider } from 'react-i18next';
 import { createDragDropManager } from 'dnd-core';
-import { QueryKeys } from 'librechat-data-provider';
 import { HTML5Backend } from 'react-dnd-html5-backend';
-import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { PortalProvider, ThemeProvider, resolveDeploymentTheme } from '@librechat/client';
 import type { ThemeDefinition } from 'librechat-data-provider';
 import type { ReactElement, ReactNode } from 'react';
 import type { ChatBackend } from '../../core/transport/backend';
 import { FilePreviews } from './FilePreviews';
-import { backendId } from './backend';
+import { useChatInterface } from './config';
 import { Results } from './Results';
 import { locales } from './locales';
 
@@ -115,16 +114,8 @@ function DeploymentTheme({
   children,
 }: ChatRootProps & { root: HTMLElement }): ReactElement {
   const override = useMemo(() => resolveDeploymentTheme(theme), [theme]);
-  const { data: deployment } = useQuery({
-    queryKey: [QueryKeys.chatDeploymentTheme, backendId(backend)],
-    enabled: backend != null && override == null,
-    staleTime: Infinity,
-    queryFn: async ({ signal }) => {
-      if (!backend) return null;
-      const config = await backend.getStartupConfig(signal);
-      return resolveDeploymentTheme(config?.interface?.theme) ?? null;
-    },
-  });
+  const ui = useChatInterface(backend, override == null);
+  const deployment = useMemo(() => resolveDeploymentTheme(ui?.theme), [ui]);
   const definition = override ?? deployment ?? undefined;
   return (
     <ThemeProvider target={root} themeDefinition={definition} initialTheme={mode}>

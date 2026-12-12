@@ -372,6 +372,7 @@ export default [
             'prose',
             'prose-sm',
             'message-content',
+            'message-editor-text',
             'submitting',
             'result-streaming',
             'result-thinking',
