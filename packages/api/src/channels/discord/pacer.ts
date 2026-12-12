@@ -18,7 +18,6 @@ import { discordCredentialScope } from './keys';
 import { withKeyLock } from '~/utils/keylock';
 
 type Policy = DiscordChannelConfig['pacer'];
-type Retry = () => Promise<void>;
 const retention = 24 * 60 * 60_000;
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const increment = `
@@ -96,6 +95,13 @@ function owns(row: DiscordPaceState, permit: string): boolean {
         row.readers.some((reader) => reader.permit === permit),
     )
   );
+}
+
+function healthTime(row: DiscordPaceState): number | undefined {
+  // A legacy writer preserves unknown fields but changes pausedUntil when it reopens the breaker.
+  return row.healthPausedUntil === row.pausedUntil
+    ? (row.healthObservedAt ?? row.observedAt)
+    : row.observedAt;
 }
 
 function released(row: DiscordPaceState, permit: string): DiscordPaceState {
@@ -190,17 +196,13 @@ export function createDiscordPacer(deps: {
       }
     }
   }
-  function queueRead(credential: string, run: () => Promise<Response | Retry>) {
-    // At most three local readers may poll. Mongo enforces the current configured allowance across processes.
-    const queue = queues.get(credential) ?? {
-      limit: createConcurrencyLimiter(readConcurrency),
-      count: 0,
-    };
-    queue.limit.setConcurrency(readConcurrency);
+  function queueRead<T>(key: string, capacity: number, signal: AbortSignal, run: () => Promise<T>) {
+    const queue = queues.get(key) ?? { limit: createConcurrencyLimiter(capacity), count: 0 };
+    queue.limit.setConcurrency(capacity);
     queue.count++;
-    queues.set(credential, queue);
-    return queue.limit(run).finally(() => {
-      if (--queue.count === 0) queues.delete(credential);
+    queues.set(key, queue);
+    return queue.limit(run, signal).finally(() => {
+      if (--queue.count === 0) queues.delete(key);
     });
   }
   const defaults = discordChannelConfigSchema.shape.pacer.parse({});
@@ -277,19 +279,18 @@ export function createDiscordPacer(deps: {
                   applicationId,
                   scope.auth.slice(4),
                   true,
-                  guard.healthObservedAt ?? guard.observedAt ?? now,
+                  healthTime(guard) ?? now,
                 );
                 if (recorded !== false)
                   await change(deps.mongo, lease, now, (row) =>
-                    row.openings &&
-                    (row.healthObservedAt ?? row.observedAt) ===
-                      (guard.healthObservedAt ?? guard.observedAt)
+                    row.openings && healthTime(row) === healthTime(guard)
                       ? {
                           ...row,
                           healthTarget: target,
                           healthKnown: true,
                           healthPending: undefined,
                           healthObservedAt: undefined,
+                          healthPausedUntil: undefined,
                         }
                       : null,
                   );
@@ -493,15 +494,17 @@ export function createDiscordPacer(deps: {
               if (inspect && !report && !row.failures && !row.openings) return null;
               const at = Math.max(now, (row.observedAt ?? 0) + 1);
               if (report && auth) health = { token: auth.slice(4), invalid: opens, at };
+              const pausedUntil = now + (opens ? backoff(openings) : 0);
               return {
                 ...row,
                 failures,
                 openings,
                 observedAt: at,
-                pausedUntil: now + (opens ? backoff(openings) : 0),
+                pausedUntil,
                 ...((report || (!applicationId && (opens || row.openings))) && {
                   healthPending: true,
                   healthObservedAt: at,
+                  healthPausedUntil: pausedUntil,
                 }),
               };
             },
@@ -590,9 +593,10 @@ export function createDiscordPacer(deps: {
           (row) => {
             if (!owns(row, permit)) return null;
             const next = released(row, permit);
-            if (reported && (row.healthObservedAt ?? row.observedAt) === health?.at) {
+            if (reported && healthTime(row) === health?.at) {
               next.healthPending = undefined;
               next.healthObservedAt = undefined;
+              next.healthPausedUntil = undefined;
               next.healthKnown = true;
               next.healthTarget = target;
             }
@@ -652,13 +656,14 @@ export function createDiscordPacer(deps: {
       for (;;) {
         signal.throwIfAborted();
         const result = await (read
-          ? queueRead(scope.credential, () => detachOnAbort(run(), signal))
+          ? queueRead(scope.credential, readConcurrency, signal, () => detachOnAbort(run(), signal))
           : run());
         if (typeof result !== 'function') return result;
         await result();
       }
     };
-    const queued = withKeyLock(key, () => Promise.race([execute(), aborted]));
+    const start = () => Promise.race([execute(), aborted]);
+    const queued = read ? queueRead(key, 1, signal, start) : withKeyLock(key, start);
     const bounded = Promise.race([queued, aborted]).finally(() => {
       signal.removeEventListener('abort', cancel);
     });

@@ -42,7 +42,7 @@ export async function withTimeout<T>(
 }
 
 type ConcurrencyLimiter = {
-  <T>(task: () => Promise<T>): Promise<T>;
+  <T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T>;
   setConcurrency: (concurrency: number) => void;
 };
 
@@ -69,9 +69,13 @@ type ConcurrencyLimiter = {
  */
 export function createConcurrencyLimiter(concurrency: number): ConcurrencyLimiter {
   let active = 0;
-  const queue: Array<() => void> = [];
+  const queue = new Set<() => void>();
   const drain = (): void => {
-    while (active < concurrency && queue.length) queue.shift()?.();
+    for (const run of queue) {
+      if (active >= concurrency) break;
+      queue.delete(run);
+      run();
+    }
   };
   const setConcurrency = (value: number): void => {
     if (!Number.isInteger(value) || value < 1) {
@@ -88,9 +92,15 @@ export function createConcurrencyLimiter(concurrency: number): ConcurrencyLimite
     active--;
     drain();
   };
-  const limit = <T>(task: () => Promise<T>): Promise<T> =>
+  const limit = <T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> =>
     new Promise<T>((resolve, reject) => {
-      queue.push(() => {
+      signal?.throwIfAborted();
+      const cancel = () => {
+        queue.delete(run);
+        reject(signal?.reason);
+      };
+      const run = () => {
+        signal?.removeEventListener('abort', cancel);
         active++;
         Promise.resolve()
           .then(task)
@@ -104,7 +114,9 @@ export function createConcurrencyLimiter(concurrency: number): ConcurrencyLimite
               reject(error);
             },
           );
-      });
+      };
+      signal?.addEventListener('abort', cancel, { once: true });
+      queue.add(run);
       drain();
     });
 
