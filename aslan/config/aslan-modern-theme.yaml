@@ -1,0 +1,397 @@
+# Merge this interface block into librechat.yaml to apply the Aslan Modern theme.
+# It changes presentation only; agent routing, tools, permissions, and stored data are unchanged.
+interface:
+  logo:
+    url: /assets/aslan-horizontal-lockup.svg
+    darkUrl: /assets/aslan-horizontal-lockup.svg
+    iconUrl: /assets/aslan-social-icon.png
+  landingFooter: composer
+  messageAuthor: always
+  theme:
+    version: 1
+    name: aslan-modern
+    modes:
+      dark:
+        colors:
+          rgb-page-canvas: '12 9 8'
+          rgb-surface-canvas: '12 9 8'
+          rgb-surface-primary: '12 9 8'
+          rgb-surface-primary-alt: '28 26 26'
+          rgb-surface-secondary: '28 26 26'
+          rgb-surface-secondary-alt: '39 39 39'
+          rgb-surface-tertiary: '39 39 39'
+          rgb-surface-tertiary-alt: '39 39 39'
+          rgb-surface-dialog: '28 26 26'
+          rgb-surface-card: '28 26 26'
+          rgb-surface-card-hover: '39 39 39'
+          rgb-surface-nav-hover: '39 39 39'
+          rgb-surface-nav-selected: '39 39 39'
+          rgb-surface-tab-selected: '39 39 39'
+          rgb-surface-menu: '28 26 26'
+          rgb-surface-popover: '28 26 26'
+          rgb-surface-composer: '28 26 26'
+          rgb-surface-search: '28 26 26'
+          rgb-surface-sidebar: '12 9 8'
+          rgb-surface-user-message: '28 26 26'
+          rgb-surface-chat: '12 9 8'
+          rgb-surface-code: '28 26 26'
+          rgb-surface-code-body: '28 26 26'
+          rgb-surface-code-inline: '39 39 39'
+          rgb-surface-inverted: '237 233 229'
+          rgb-surface-inverted-hover: '255 255 255'
+          rgb-surface-inverted-pressed: '210 201 193'
+          rgb-surface-fixed: '28 26 26'
+          rgb-surface-fixed-hover: '39 39 39'
+          rgb-surface-overlay: '0 0 0'
+          rgb-surface-media-overlay: '0 0 0'
+          rgb-surface-media-chip: '39 39 39'
+          rgb-surface-active: '39 39 39'
+          rgb-surface-active-alt: '39 39 39'
+          rgb-surface-hover: '39 39 39'
+          rgb-surface-hover-alt: '39 39 39'
+          rgb-surface-pressed: '39 39 39'
+          rgb-surface-composer-hover: '39 39 39'
+          rgb-surface-submit: '255 74 14'
+          rgb-surface-submit-hover: '255 98 46'
+          rgb-text-primary: '237 233 229'
+          rgb-text-secondary: '210 201 193'
+          rgb-text-secondary-alt: '170 159 150'
+          rgb-text-tertiary: '170 159 150'
+          rgb-text-muted: '170 159 150'
+          rgb-badge-label: '237 233 229'
+          rgb-link: '255 98 46'
+          rgb-link-hover: '255 98 46'
+          rgb-link-visited: '255 98 46'
+          rgb-link-prose: '255 98 46'
+          rgb-accent-primary: '255 74 14'
+          rgb-accent-primary-hover: '255 98 46'
+          rgb-ring-primary: '255 74 14'
+          rgb-focus-outline: '255 98 46'
+          rgb-focus-control: '255 98 46'
+          rgb-header-primary: '237 233 229'
+          rgb-header-hover: '255 255 255'
+          rgb-header-button-hover: '39 39 39'
+          rgb-text-inverted: '28 26 26'
+          rgb-text-fixed: '237 233 229'
+          rgb-text-on-media: '237 233 229'
+          rgb-border-light: '98 90 86'
+          rgb-border-medium: '98 90 86'
+          rgb-border-medium-alt: '98 90 86'
+          rgb-border-heavy: '98 90 86'
+          rgb-border-xheavy: '170 159 150'
+          rgb-drawer-edge: '98 90 86'
+          rgb-border-control: '98 90 86'
+          rgb-border-field-focus: '255 98 46'
+          rgb-focus-subtle: '255 98 46'
+          rgb-field-fill: '28 26 26'
+          rgb-field-text: '237 233 229'
+          rgb-surface-tooltip: '39 39 39'
+          rgb-text-tooltip: '237 233 229'
+          rgb-brand-purple: '255 74 14'
+          rgb-avatar-fill: '255 74 14'
+          rgb-avatar-text: '28 26 26'
+          rgb-avatar-placeholder: '98 90 86'
+          rgb-avatar-edge: '98 90 86'
+          rgb-illustration-subtle: '98 90 86'
+          rgb-illustration: '170 159 150'
+          rgb-illustration-strong: '210 201 193'
+          rgb-scrollbar-thumb: '98 90 86'
+          rgb-select-fill: '39 39 39'
+          rgb-select-edge: '98 90 86'
+          rgb-button-neutral-border: '98 90 86'
+          rgb-button-neutral-text: '237 233 229'
+          rgb-button-neutral-hover: '39 39 39'
+          rgb-link-inline: '255 98 46'
+          rgb-toast-edge: '98 90 86'
+          rgb-stroke-ink: '170 159 150'
+          rgb-prose-bullet: '255 74 14'
+          rgb-prose-quote-bar: '98 90 86'
+          rgb-switch-unchecked: '98 90 86'
+          rgb-switch-thumb: '237 233 229'
+          rgb-checkbox-fill: '12 9 8'
+          rgb-table-header-text: '210 201 193'
+          rgb-table-header-fill: '28 26 26'
+          rgb-presentation: '28 26 26'
+          rgb-surface-qr: '237 233 229'
+          rgb-button-primary: '255 74 14'
+          rgb-button-primary-hover: '255 98 46'
+        appearance:
+          fontFamily: "'Helvetica Neue', Helvetica, Arial, sans-serif"
+          displayFontFamily: "'Helvetica Neue', Helvetica, Arial, sans-serif"
+          monoFontFamily: "ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace"
+          textXs: 0.75rem
+          textSm: 0.875rem
+          textBase: 1rem
+          textLg: 1.125rem
+          textXl: 1.25rem
+          text2xl: 1.5rem
+          text3xl: 1.875rem
+          leadingBase: '1.6'
+          leadingLg: '1.65'
+          leadingXl: '1.65'
+          leading2xl: '1.5'
+          leading3xl: '1.35'
+          controlRadius: 0.375rem
+          roundControlRadius: 0.5rem
+          surfaceRadius: 0.75rem
+          largeSurfaceRadius: 1rem
+          menuRadius: 0.5rem
+          popoverRadius: 0.5rem
+          menuPanelRadius: 0.5rem
+          compactPanelRadius: 0.375rem
+          composerActionRadius: 0.5rem
+          tooltipRadius: 0.375rem
+          tabRadius: 0.375rem
+          dialogStroke: 1px
+          authControlRadius: 0.375rem
+          authActionRadius: 0.375rem
+          checkboxRadius: 0.25rem
+          controlHeight: 2.5rem
+          buttonHeight: 2.5rem
+          buttonHeightSm: 2.25rem
+          buttonHeightXs: 2rem
+          buttonHeightLg: 2.75rem
+          buttonHeightCompact: 2rem
+          iconButtonSizeSm: 2rem
+          fieldHeight: 2.75rem
+          fieldHeightLg: 3rem
+          authFieldHeight: 2.75rem
+          authButtonHeight: 2.75rem
+          authActionHeight: 2.75rem
+          iconSize: 1rem
+          iconSizeMd: 1.25rem
+          iconSizeLg: 1.5rem
+          focusRingWidth: 2px
+          focusRingOffset: 2px
+          controlPaddingX: 0.75rem
+          buttonPaddingX: 0.875rem
+          controlGap: 0.375rem
+          dialogPaddingX: 1.5rem
+          dialogHeaderGap: 0.5rem
+          dialogTitleSize: 1.125rem
+          dialogTitleLeading: '1.4'
+          dialogTitleFontWeight: '600'
+          dialogTitleFontFamily: "'Helvetica Neue', Helvetica, Arial, sans-serif"
+          tooltipPaddingX: 0.625rem
+          tooltipPaddingY: 0.375rem
+          tooltipTextSize: 0.75rem
+          labelSize: 0.75rem
+          labelLeading: '1.25'
+          labelFontWeight: '500'
+          fieldFocusStyle: ring
+          fieldFillStyle: fill
+          destructiveStyle: soft
+          disabledStyle: dim
+          checkboxFillStyle: transparent
+          spaceCompact: 0.5rem
+          spaceNormal: 0.75rem
+          motionFast: 120ms
+          motionNormal: 180ms
+          chromeBorderAlpha: '0.5'
+          insetBorderAlpha: '0.35'
+          scrimOpacity: '0.5'
+          alertScrimOpacity: '0.35'
+          modalScrimOpacity: '0.5'
+          shadow2xs: 0 1px 1px 0 rgb(0 0 0 / 0.08)
+          shadowXs: 0 1px 2px 0 rgb(0 0 0 / 0.10)
+          shadowSm: 0 2px 4px 0 rgb(0 0 0 / 0.12)
+          shadowMd: 0 4px 10px 0 rgb(0 0 0 / 0.14)
+          shadowLg: 0 8px 20px 0 rgb(0 0 0 / 0.16)
+          shadowXl: 0 12px 28px 0 rgb(0 0 0 / 0.18)
+          shadow2xl: 0 18px 40px 0 rgb(0 0 0 / 0.20)
+          menuShadow: 0 10px 28px 0 rgb(0 0 0 / 0.22)
+          tooltipShadow: 0 4px 12px 0 rgb(0 0 0 / 0.18)
+          elevationDrag: 0 8px 18px 0 rgb(0 0 0 / 0.18)
+          welcomeBackdrop: dots
+      light:
+        colors:
+          rgb-page-canvas: '242 240 238'
+          rgb-surface-canvas: '242 240 238'
+          rgb-surface-primary: '255 255 255'
+          rgb-surface-primary-alt: '242 240 238'
+          rgb-surface-secondary: '242 240 238'
+          rgb-surface-secondary-alt: '237 233 229'
+          rgb-surface-tertiary: '237 233 229'
+          rgb-surface-tertiary-alt: '237 233 229'
+          rgb-surface-dialog: '255 255 255'
+          rgb-surface-card: '255 255 255'
+          rgb-surface-card-hover: '242 240 238'
+          rgb-surface-nav-hover: '237 233 229'
+          rgb-surface-nav-selected: '223 215 209'
+          rgb-surface-tab-selected: '255 255 255'
+          rgb-surface-menu: '255 255 255'
+          rgb-surface-popover: '255 255 255'
+          rgb-surface-composer: '255 255 255'
+          rgb-surface-search: '255 255 255'
+          rgb-surface-sidebar: '242 240 238'
+          rgb-surface-user-message: '237 233 229'
+          rgb-surface-chat: '242 240 238'
+          rgb-surface-code: '28 26 26'
+          rgb-surface-code-body: '39 39 39'
+          rgb-surface-code-inline: '237 233 229'
+          rgb-surface-inverted: '28 26 26'
+          rgb-surface-inverted-hover: '39 39 39'
+          rgb-surface-inverted-pressed: '98 90 86'
+          rgb-surface-fixed: '255 255 255'
+          rgb-surface-fixed-hover: '242 240 238'
+          rgb-surface-overlay: '0 0 0'
+          rgb-surface-media-overlay: '0 0 0'
+          rgb-surface-media-chip: '237 233 229'
+          rgb-surface-active: '237 233 229'
+          rgb-surface-active-alt: '223 215 209'
+          rgb-surface-hover: '237 233 229'
+          rgb-surface-hover-alt: '223 215 209'
+          rgb-surface-pressed: '223 215 209'
+          rgb-surface-composer-hover: '237 233 229'
+          rgb-surface-submit: '255 74 14'
+          rgb-surface-submit-hover: '255 98 46'
+          rgb-text-primary: '28 26 26'
+          rgb-text-secondary: '98 90 86'
+          rgb-text-secondary-alt: '98 90 86'
+          rgb-text-tertiary: '170 159 150'
+          rgb-text-muted: '170 159 150'
+          rgb-badge-label: '28 26 26'
+          rgb-link: '98 90 86'
+          rgb-link-hover: '255 74 14'
+          rgb-link-visited: '98 90 86'
+          rgb-link-prose: '98 90 86'
+          rgb-accent-primary: '255 74 14'
+          rgb-accent-primary-hover: '255 74 14'
+          rgb-ring-primary: '255 74 14'
+          rgb-focus-outline: '255 74 14'
+          rgb-focus-control: '255 74 14'
+          rgb-header-primary: '28 26 26'
+          rgb-header-hover: '0 0 0'
+          rgb-header-button-hover: '237 233 229'
+          rgb-text-inverted: '28 26 26'
+          rgb-text-fixed: '28 26 26'
+          rgb-text-on-media: '255 255 255'
+          rgb-border-light: '223 215 209'
+          rgb-border-medium: '210 201 193'
+          rgb-border-medium-alt: '223 215 209'
+          rgb-border-heavy: '170 159 150'
+          rgb-border-xheavy: '98 90 86'
+          rgb-drawer-edge: '223 215 209'
+          rgb-border-control: '210 201 193'
+          rgb-border-field-focus: '255 74 14'
+          rgb-focus-subtle: '255 74 14'
+          rgb-field-fill: '255 255 255'
+          rgb-field-text: '28 26 26'
+          rgb-surface-tooltip: '28 26 26'
+          rgb-text-tooltip: '237 233 229'
+          rgb-brand-purple: '255 74 14'
+          rgb-avatar-fill: '255 74 14'
+          rgb-avatar-text: '28 26 26'
+          rgb-avatar-placeholder: '237 233 229'
+          rgb-avatar-edge: '210 201 193'
+          rgb-illustration-subtle: '223 215 209'
+          rgb-illustration: '170 159 150'
+          rgb-illustration-strong: '98 90 86'
+          rgb-scrollbar-thumb: '210 201 193'
+          rgb-select-fill: '255 255 255'
+          rgb-select-edge: '210 201 193'
+          rgb-button-neutral-border: '210 201 193'
+          rgb-button-neutral-text: '28 26 26'
+          rgb-button-neutral-hover: '237 233 229'
+          rgb-link-inline: '98 90 86'
+          rgb-toast-edge: '210 201 193'
+          rgb-stroke-ink: '98 90 86'
+          rgb-prose-bullet: '255 74 14'
+          rgb-prose-quote-bar: '210 201 193'
+          rgb-switch-unchecked: '210 201 193'
+          rgb-switch-thumb: '255 255 255'
+          rgb-checkbox-fill: '255 255 255'
+          rgb-table-header-text: '98 90 86'
+          rgb-table-header-fill: '242 240 238'
+          rgb-presentation: '255 255 255'
+          rgb-surface-qr: '255 255 255'
+          rgb-button-primary: '255 74 14'
+          rgb-button-primary-hover: '255 98 46'
+        appearance:
+          fontFamily: "'Helvetica Neue', Helvetica, Arial, sans-serif"
+          displayFontFamily: "'Helvetica Neue', Helvetica, Arial, sans-serif"
+          monoFontFamily: "ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace"
+          textXs: 0.75rem
+          textSm: 0.875rem
+          textBase: 1rem
+          textLg: 1.125rem
+          textXl: 1.25rem
+          text2xl: 1.5rem
+          text3xl: 1.875rem
+          leadingBase: '1.6'
+          leadingLg: '1.65'
+          leadingXl: '1.65'
+          leading2xl: '1.5'
+          leading3xl: '1.35'
+          controlRadius: 0.375rem
+          roundControlRadius: 0.5rem
+          surfaceRadius: 0.75rem
+          largeSurfaceRadius: 1rem
+          menuRadius: 0.5rem
+          popoverRadius: 0.5rem
+          menuPanelRadius: 0.5rem
+          compactPanelRadius: 0.375rem
+          composerActionRadius: 0.5rem
+          tooltipRadius: 0.375rem
+          tabRadius: 0.375rem
+          dialogStroke: 1px
+          authControlRadius: 0.375rem
+          authActionRadius: 0.375rem
+          checkboxRadius: 0.25rem
+          controlHeight: 2.5rem
+          buttonHeight: 2.5rem
+          buttonHeightSm: 2.25rem
+          buttonHeightXs: 2rem
+          buttonHeightLg: 2.75rem
+          buttonHeightCompact: 2rem
+          iconButtonSizeSm: 2rem
+          fieldHeight: 2.75rem
+          fieldHeightLg: 3rem
+          authFieldHeight: 2.75rem
+          authButtonHeight: 2.75rem
+          authActionHeight: 2.75rem
+          iconSize: 1rem
+          iconSizeMd: 1.25rem
+          iconSizeLg: 1.5rem
+          focusRingWidth: 2px
+          focusRingOffset: 2px
+          controlPaddingX: 0.75rem
+          buttonPaddingX: 0.875rem
+          controlGap: 0.375rem
+          dialogPaddingX: 1.5rem
+          dialogHeaderGap: 0.5rem
+          dialogTitleSize: 1.125rem
+          dialogTitleLeading: '1.4'
+          dialogTitleFontWeight: '600'
+          dialogTitleFontFamily: "'Helvetica Neue', Helvetica, Arial, sans-serif"
+          tooltipPaddingX: 0.625rem
+          tooltipPaddingY: 0.375rem
+          tooltipTextSize: 0.75rem
+          labelSize: 0.75rem
+          labelLeading: '1.25'
+          labelFontWeight: '500'
+          fieldFocusStyle: ring
+          fieldFillStyle: fill
+          destructiveStyle: soft
+          disabledStyle: dim
+          checkboxFillStyle: transparent
+          spaceCompact: 0.5rem
+          spaceNormal: 0.75rem
+          motionFast: 120ms
+          motionNormal: 180ms
+          chromeBorderAlpha: '0.5'
+          insetBorderAlpha: '0.35'
+          scrimOpacity: '0.5'
+          alertScrimOpacity: '0.35'
+          modalScrimOpacity: '0.5'
+          shadow2xs: 0 1px 1px 0 rgb(0 0 0 / 0.08)
+          shadowXs: 0 1px 2px 0 rgb(0 0 0 / 0.10)
+          shadowSm: 0 2px 4px 0 rgb(0 0 0 / 0.12)
+          shadowMd: 0 4px 10px 0 rgb(0 0 0 / 0.14)
+          shadowLg: 0 8px 20px 0 rgb(0 0 0 / 0.16)
+          shadowXl: 0 12px 28px 0 rgb(0 0 0 / 0.18)
+          shadow2xl: 0 18px 40px 0 rgb(0 0 0 / 0.20)
+          menuShadow: 0 10px 28px 0 rgb(0 0 0 / 0.22)
+          tooltipShadow: 0 4px 12px 0 rgb(0 0 0 / 0.18)
+          elevationDrag: 0 8px 18px 0 rgb(0 0 0 / 0.18)
+          welcomeBackdrop: dots
