@@ -12,6 +12,7 @@ export interface DiscordPaceState {
   readers?: {
     permit: string;
     until: number;
+    threshold?: number;
     bucket: string;
     route: string;
     hint?: string;

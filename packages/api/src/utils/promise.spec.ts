@@ -194,9 +194,9 @@ describe('createConcurrencyLimiter', () => {
     const canceled = limit(task, controller.signal).catch(() => 'aborted');
     controller.abort();
     const live = limit(async () => 'started');
-    limit.setConcurrency(2);
     try {
       expect(await canceled).toBe('aborted');
+      limit.setConcurrency(2);
       expect(await live).toBe('started');
       expect(task).not.toHaveBeenCalled();
     } finally {
