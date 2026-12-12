@@ -3256,8 +3256,14 @@ describe('Newer model pricing', () => {
     'command-a',
     'minimax-m2.7',
     'minimax-m3',
+    'minimax-m4',
     'qwen3-coder-next',
   ];
+
+  it('uses MiniMax-M4 input, output, and cache rates', () => {
+    expect(tokenValues['minimax-m4']).toEqual({ prompt: 0.8, completion: 3.1 });
+    expect(cacheTokenValues['minimax-m4']).toEqual({ write: 0.8, read: 0.05 });
+  });
 
   it.each(newlyPriced)('bills %s at its own rate rather than the default', (model) => {
     const valueKey = getValueKey(model);

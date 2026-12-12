@@ -436,6 +436,7 @@ const customProviders = new Set<string>([
   Providers.DEEPSEEK,
   Providers.MOONSHOT,
   Providers.OPENROUTER,
+  'minimax',
   KnownEndpoints.ollama,
 ]);
 
