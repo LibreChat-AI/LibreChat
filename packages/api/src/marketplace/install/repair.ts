@@ -7,32 +7,22 @@ import {
   isMarketplaceEnabled,
   LISTING_KIND_PERMISSION,
 } from 'librechat-data-provider';
-import type { AllMethods, AppConfig, IRole, IUser } from '@librechat/data-schemas';
+import type { AppConfig, IRole, IUser } from '@librechat/data-schemas';
 import type { TMarketplaceConfigInput } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
 import type { InstallServiceDeps } from './service';
 import type { DistributedLock } from '~/cache/lock';
+import type { RepairRow, RepairDb } from './db';
 import type { ListingReadDeps } from '../read';
 import type { ServerRequest } from '~/types';
 import { principalsOf, withInstallLock, installLockKey, createInstallService } from './service';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { checkAccess } from '~/middleware/access';
 
-type Methods = Pick<
-  AllMethods,
-  | 'claimStaleInstall'
-  | 'releaseInstallAttempt'
-  | 'touchInstall'
-  | 'listExhaustedInstalls'
-  | 'getInstall'
-  | 'setInstallState'
-  | 'getListingVersion'
-  | 'getListing'
->;
-type Row = NonNullable<Awaited<ReturnType<Methods['claimStaleInstall']>>>;
+type Row = RepairRow;
 
 export interface InstallRepairDeps {
-  db: Methods & InstallServiceDeps['db'];
+  db: RepairDb & InstallServiceDeps['db'];
   installers: InstallServiceDeps['installers'];
   lock: DistributedLock;
   /** The request an installer needs to write files for this user: their identity and config. `null` when the user no longer exists. */
@@ -202,7 +192,7 @@ export function createInstallRepair(deps: InstallRepairDeps): InstallRepair {
         await tenantStorage.run({ tenantId: row.tenantId }, () =>
           exclusive(row, async (held) => {
             const current = await deps.db.getInstall(row.userId, row.listingId);
-            if (current?.state === 'pending' && current.attempts >= maxAttempts) {
+            if (current?.state === 'pending' && (current.attempts ?? 0) >= maxAttempts) {
               await exhaust(current, undefined, held);
             }
           }),
