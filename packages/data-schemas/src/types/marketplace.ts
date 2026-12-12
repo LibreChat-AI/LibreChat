@@ -119,3 +119,19 @@ export interface IListingBlob {
 }
 
 export type IListingBlobDocument = IListingBlob & Document<Types.ObjectId>;
+
+/** One user's report of a listing. Reports raise queue priority and never hide anything. */
+export interface IListingReport {
+  _id: Types.ObjectId;
+  tenantId?: string;
+  listingId: Types.ObjectId;
+  versionId?: Types.ObjectId;
+  reporterId: Types.ObjectId;
+  reason: string;
+  note?: string;
+  state: 'open' | 'resolved';
+  createdAt?: Date;
+  updatedAt?: Date;
+}
+
+export type IListingReportDocument = IListingReport & Document<Types.ObjectId>;

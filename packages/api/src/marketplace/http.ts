@@ -2,6 +2,7 @@ import { logger } from '@librechat/data-schemas';
 import {
   isMarketplaceEnabled,
   ListingErrorCodes,
+  ModerationErrorCodes,
   ListingCursorErrorCodes,
 } from 'librechat-data-provider';
 import type { TMarketplaceConfigInput } from 'librechat-data-provider';
@@ -42,6 +43,10 @@ const STATUS: Record<string, number> = {
   [ListingErrorCodes.VERSION_TOO_LARGE]: 422,
   [ListingErrorCodes.LIMIT_REACHED]: 429,
   [ListingErrorCodes.BASELINE_MISSING]: 500,
+  [ModerationErrorCodes.NOT_PENDING]: 409,
+  [ModerationErrorCodes.INVALID_STATE]: 409,
+  [ModerationErrorCodes.SELF_APPROVAL_DISABLED]: 403,
+  [ModerationErrorCodes.AUDIT_FAILED]: 500,
   [ListingCursorErrorCodes.ORDERING_MISMATCH]: 409,
   [ListingCursorErrorCodes.INVALID]: 400,
 };

@@ -538,10 +538,30 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
     await ListingVersion.deleteOne({ _id: versionId, 'review.state': 'pending' });
   }
 
-  /** A listing whose first version awaits review shows as `pending`; published ones are untouched. */
+  /** A listing whose first version, or resubmission after a rejection, awaits review shows as `pending`. */
   async function markListingPending(id: Id): Promise<void> {
     const Listing = mongoose.models.Listing as Model<IListingDocument>;
-    await Listing.updateOne({ _id: id, state: 'draft' }, { $set: { state: 'pending' } });
+    /** A rejected listing is resubmitted by publishing a new version. */
+    await Listing.updateOne(
+      { _id: id, state: { $in: ['draft', 'rejected'] } },
+      { $set: { state: 'pending' } },
+    );
+    /**
+     * A moderator may reject the version between its store and the flip above, leaving a pending
+     * listing nobody can review. The primary shows whether a version still waits; if none does,
+     * the listing returns to `rejected`, as a rejection reconciles it.
+     */
+    const ListingVersion = mongoose.models.ListingVersion as Model<IListingVersionDocument>;
+    const waits = () =>
+      ListingVersion.exists({ listingId: id, 'review.state': 'pending' }).read('primary');
+    if (await waits()) {
+      return;
+    }
+    await Listing.updateOne({ _id: id, state: 'pending' }, { $set: { state: 'rejected' } });
+    /** A resubmission stored after the check above is seen here, so the revert cannot strand it. */
+    if (await waits()) {
+      await Listing.updateOne({ _id: id, state: 'rejected' }, { $set: { state: 'pending' } });
+    }
   }
 
   /** Listings a user owns that count against the publish cap (everything but `removed`). */

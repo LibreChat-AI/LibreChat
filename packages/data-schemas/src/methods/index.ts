@@ -257,6 +257,7 @@ import {
 } from './triggerDelivery';
 import { createSkillSyncMethods, type SkillSyncMethods } from './skillSync';
 import { createListingMethods, type ListingMethods } from './listing';
+import { createListingModerationMethods, type ListingModerationMethods } from './listingModeration';
 import { createListingBrowseMethods, type ListingBrowseMethods } from './listingBrowse';
 import { createSkillLifecycleMethods, type SkillLifecycleMethods } from './skillLifecycle';
 import type {
@@ -403,6 +404,7 @@ export type AllMethods = {
   SkillSyncMethods &
   SkillLifecycleMethods &
   ListingMethods &
+  ListingModerationMethods &
   ListingBrowseMethods &
   AgentTriggerDeliveryMethods &
   AgentQueuedTurnMethods &
@@ -683,6 +685,7 @@ export function createMethods(
     ...createSkillSyncMethods(mongoose),
     ...createSkillLifecycleMethods(mongoose),
     ...createListingMethods(mongoose),
+    ...createListingModerationMethods(mongoose),
     ...createListingBrowseMethods(mongoose, {
       findAccessibleResources: aclEntryMethods.findAccessibleResources,
     }),
@@ -707,6 +710,12 @@ export function createMethods(
 
 export { ChatProjectError } from './chatProject';
 export { deriveListingVisibility } from './listing';
+export type {
+  PendingVersion,
+  ReviewQueueItem,
+  ReviewQueuePage,
+  ModerationResult,
+} from './listingModeration';
 export type { ListingShareView } from './listing';
 export type {
   ListingRow,
