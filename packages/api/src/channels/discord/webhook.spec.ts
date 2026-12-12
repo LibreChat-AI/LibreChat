@@ -111,9 +111,21 @@ describe.each(['standalone', 'replica set'])('Discord private webhook limits on 
     expect(replies.map((r) => r.status)).toEqual([204, 204]);
   });
   it('serializes a learned shared bucket and an exclusive write across pacer instances', async () => {
+    const store = createDiscordPaceStore(db);
+    let reserved!: () => void;
+    const reservation = new Promise<void>((resolve) => {
+      reserved = resolve;
+    });
     const make = () =>
       createDiscordPacer({
-        mongo: createDiscordPaceStore(db),
+        mongo: {
+          ...store,
+          write: async (...args) => {
+            const written = await store.write(...args);
+            if (written && args[2].writer) reserved();
+            return written;
+          },
+        },
         redis: null,
         policy: async () => ({ pacer: discordChannelConfigSchema.shape.pacer.parse({}) }),
         fetch: request,
@@ -147,15 +159,19 @@ describe.each(['standalone', 'replica set'])('Discord private webhook limits on 
       await expect(
         second(base + 'messages', { headers, signal: AbortSignal.timeout(150) }),
       ).rejects.toMatchObject({ name: 'TimeoutError' });
-      await expect(
-        second(base + 'typing', { method: 'POST', headers, signal: AbortSignal.timeout(150) }),
-      ).rejects.toMatchObject({ name: 'TimeoutError' });
-      expect(request).toHaveBeenCalledTimes(3);
+      const writer = second(base + 'typing', { method: 'POST', headers });
+      await reservation;
+      const later = first(base + 'threads', { headers });
+      release();
+      await Promise.all([writer, later]);
+      expect(request.mock.calls.slice(-2).map(([url]) => url)).toEqual([
+        base + 'typing',
+        base + 'threads',
+      ]);
     } finally {
       release();
       await pending;
     }
-    expect((await second(base + 'typing', { method: 'POST', headers })).status).toBe(204);
   });
 
   it('keeps learned route buckets independent for two bot credentials', async () => {
