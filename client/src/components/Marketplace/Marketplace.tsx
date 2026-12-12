@@ -7,6 +7,7 @@ import type { ListingKind, ListingSort, TListingSummary } from 'librechat-data-p
 import type React from 'react';
 import {
   useGetStartupConfig,
+  useGetAgentCategoriesQuery,
   useListingsInfiniteQuery,
   usePromotedListingsQuery,
 } from '~/data-provider';
@@ -73,6 +74,8 @@ export default function Marketplace() {
   const list = useListingsInfiniteQuery(filters);
   const filtered = kind != null || category != null || q !== '' || mine || shared;
   const promoted = usePromotedListingsQuery({ enabled: !filtered });
+  /* The legacy Agents grid has a category list of its own, so the picker works before any listing is seen. */
+  const agentCategories = useGetAgentCategoriesQuery({ enabled: kind === 'agent' });
 
   const rail = useMemo(
     () => (filtered ? [] : (promoted.data?.items.slice(0, 3) ?? [])),
@@ -92,13 +95,16 @@ export default function Marketplace() {
   /* Categories are not their own endpoint: the filter offers every one a page has shown. */
   const categories = useMemo(() => {
     const next = new Set(seen);
+    if (kind === 'agent') {
+      agentCategories.data?.forEach((item) => item.value && next.add(item.value));
+    }
     /** Promoted listings are filtered out of `items`, so their categories are read from the rail. */
     [...items, ...rail].forEach((item) => item.card.category && next.add(item.card.category));
     if (category) {
       next.add(category);
     }
     return [...next].sort();
-  }, [items, rail, seen, category]);
+  }, [items, rail, seen, category, kind, agentCategories.data]);
   if (categories.length !== seen.length) {
     setSeen(categories);
   }
