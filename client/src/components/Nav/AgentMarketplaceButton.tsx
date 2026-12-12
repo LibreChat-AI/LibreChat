@@ -4,6 +4,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Button, TooltipAnchor } from '@librechat/client';
 import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
+import { MARKETPLACE_PATH } from '~/components/Workspace/paths';
 import { useLocalize, useShowMarketplace } from '~/hooks';
 import { cn } from '~/utils';
 
@@ -55,7 +56,7 @@ export default function AgentMarketplaceButton({
       className={cn('shrink-0', isRow ? 'w-full justify-start' : 'h-9 w-9')}
     >
       <Link
-        to="/agents"
+        to={MARKETPLACE_PATH}
         data-testid="nav-agents-marketplace-button"
         aria-label={isRow ? undefined : localize('com_agents_marketplace')}
         onClick={(event) => {
@@ -66,7 +67,7 @@ export default function AgentMarketplaceButton({
           if (guard) {
             event.preventDefault();
             guard(() => {
-              navigate('/agents');
+              navigate(MARKETPLACE_PATH);
               onNavigate?.();
             });
             return;
@@ -93,6 +94,11 @@ export default function AgentMarketplaceButton({
   }
 
   return (
-    <TooltipAnchor side={side} description={localize('com_agents_marketplace')} render={button} />
+    <TooltipAnchor
+      side={side}
+      description={localize('com_agents_marketplace')}
+      enabled={layout !== 'labels'}
+      render={button}
+    />
   );
 }

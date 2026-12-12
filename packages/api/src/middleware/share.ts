@@ -1,5 +1,14 @@
 import { logger, ResourceCapabilityMap } from '@librechat/data-schemas';
-import { Permissions, PermissionTypes, PrincipalType, ResourceType } from 'librechat-data-provider';
+import {
+  Permissions,
+  ResourceType,
+  PrincipalType,
+  PermissionTypes,
+  getShareScopes,
+  isShareScopeType,
+  principalShareScope,
+} from 'librechat-data-provider';
+import type { ShareScope } from 'librechat-data-provider';
 import type { NextFunction, Response } from 'express';
 import type { IRole } from '@librechat/data-schemas';
 import type { CapabilityUser, HasCapabilityFn } from './capabilities';
@@ -71,6 +80,29 @@ const publicByCapability: ReadonlySet<ResourceType> = new Set([ResourceType.EVEN
  * permission for these types. Sharing with everyone stays with `publicByCapability`.
  */
 const sharedByAcl: ReadonlySet<ResourceType> = new Set([ResourceType.EVENT_CONNECTION]);
+
+/**
+ * Whether a role may make this update on a resource type with sharing scopes: each granted
+ * principal needs its own scope (people for users, groups for groups and roles), public grants
+ * are left to `checkSharePublicAccess`, and an update granting no principal needs any scope.
+ */
+function canShareScopes(
+  perms: ShareResourcePermissions,
+  updated: Array<{ type?: string }> | undefined,
+): boolean {
+  const scopes = getShareScopes(perms);
+  const needed = new Set<ShareScope>();
+  for (const principal of Array.isArray(updated) ? updated : []) {
+    const scope = principalShareScope[principal?.type as PrincipalType];
+    if (scope) {
+      needed.add(scope);
+    }
+  }
+  if (needed.size === 0) {
+    return Object.values(scopes).some(Boolean);
+  }
+  return [...needed].every((scope) => scopes[scope]);
+}
 
 function formatError(error: unknown): string {
   if (error instanceof Error) {
@@ -207,7 +239,9 @@ export function createSharePolicyMiddleware({ getRoleByName, hasCapability }: Sh
       }
 
       const { user, resourceType, resourcePerms } = result;
-      const canShare = resourcePerms[Permissions.SHARE] === true;
+      const canShare = isShareScopeType(context.permissionType)
+        ? canShareScopes(resourcePerms, req.body?.updated)
+        : resourcePerms[Permissions.SHARE] === true;
 
       if (!canShare) {
         logger.warn(`[checkShareAccess][${user.id}] User denied SHARE for ${resourceType}`);

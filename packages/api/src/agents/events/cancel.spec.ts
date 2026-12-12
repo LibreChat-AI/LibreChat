@@ -16,6 +16,8 @@ const stop: Occurrence = {
   stop: true,
   occurredAt: 1_700_000_000_000,
 };
+const delivery = { identity: 'signed-id', expiresAt: new Date(stop.occurredAt + 60_000) };
+const scope = { item: ITEM, cutoff: stop.occurredAt, subjects: ['sub_1'] };
 const OK: StopGenerationResult = {
   ok: true,
   value: { streamId: 'convo_1', persistenceFailed: false },
@@ -52,6 +54,11 @@ function setup(
   };
   const stopGeneration = jest.fn(async () => result);
   const deps: CancelDeps = {
+    receipts: {
+      record: jest.fn(async () => ({ cutoff: stop.occurredAt, applied: false })),
+      applied: jest.fn(async () => undefined),
+    },
+    subjects: jest.fn(async () => scope.subjects),
     runs: {
       requestStop: jest.fn(async () => ({ running, answered })),
       skip: jest.fn(async () => ({ firedAt: new Date(), revision: 2 })) as never,
@@ -68,15 +75,28 @@ function setup(
 }
 
 describe('stopping an item a person asked to stop', () => {
+  it('uses the original receipt cutoff and does not look up a completed delivery again', async () => {
+    const { cancel, deps, source } = setup([], OK, true);
+    const record = jest.mocked(deps.receipts.record);
+    record.mockResolvedValueOnce({ cutoff: 1, applied: false });
+    record.mockResolvedValueOnce({ cutoff: 1, applied: true });
+    await cancel(connection, stop, source, delivery);
+    await cancel(connection, stop, source, delivery);
+    expect(record.mock.calls[0][1]).toBe(record.mock.calls[1][1]);
+    expect(deps.queued).toHaveBeenCalledTimes(1);
+    expect(deps.runs.requestStop).toHaveBeenCalledTimes(1);
+    expect(deps.runs.requestStop).toHaveBeenCalledWith({ ...scope, cutoff: 1 });
+  });
+
   it("stops its running turn as the run's owner, at the run's generation, and leaves the answer to the run's end", async () => {
     const { cancel, deps, post, stopGeneration, job, source } = setup([run()], OK);
-    await expect(cancel(connection, stop, source)).resolves.toEqual({
+    await expect(cancel(connection, stop, source, delivery)).resolves.toEqual({
       withdrawn: 0,
       stopped: 1,
       over: 0,
       failed: 0,
     });
-    expect(deps.runs.requestStop).toHaveBeenCalledWith(ITEM);
+    expect(deps.runs.requestStop).toHaveBeenCalledWith(scope);
     expect(stopGeneration).toHaveBeenCalledWith(
       {
         streamId: 'convo_1',
@@ -95,13 +115,16 @@ describe('stopping an item a person asked to stop', () => {
     const previous = run({ jobCreatedAt: undefined });
     const { cancel, job, source, stopGeneration } = setup([previous], OK);
     job.metadata.trigger.delivery.key = 'd2';
-    await expect(cancel(connection, stop, source)).resolves.toMatchObject({ over: 1, stopped: 0 });
+    await expect(cancel(connection, stop, source, delivery)).resolves.toMatchObject({
+      over: 1,
+      stopped: 0,
+    });
     expect(stopGeneration).not.toHaveBeenCalled();
   });
 
   it('stops an unstamped run only when its stored subscription delivery matches', async () => {
     const { cancel, job, source, stopGeneration } = setup([run({ jobCreatedAt: undefined })], OK);
-    await expect(cancel(connection, stop, source)).resolves.toMatchObject({ stopped: 1 });
+    await expect(cancel(connection, stop, source, delivery)).resolves.toMatchObject({ stopped: 1 });
     expect(stopGeneration).toHaveBeenCalledWith(
       expect.objectContaining({ generationCreatedAt: job.createdAt }),
       expect.anything(),
@@ -110,7 +133,7 @@ describe('stopping an item a person asked to stop', () => {
 
   it('tells an item with nothing running that it stopped, named by the stop', async () => {
     const { cancel, post, stopGeneration, source } = setup([], OK);
-    await expect(cancel(connection, stop, source)).resolves.toEqual({
+    await expect(cancel(connection, stop, source, delivery)).resolves.toEqual({
       withdrawn: 0,
       stopped: 0,
       over: 0,
@@ -118,10 +141,10 @@ describe('stopping an item a person asked to stop', () => {
     });
     expect(stopGeneration).not.toHaveBeenCalled();
     expect(post).toHaveBeenCalledWith(
-      'ws_1',
+      connection,
       { item: ITEM },
       STOPPED_REPLY,
-      `${ITEM}@stop:${stop.occurredAt}`,
+      expect.stringMatching(/^[a-f0-9]{64}$/),
       'answer',
     );
   });
@@ -137,8 +160,10 @@ describe('stopping an item a person asked to stop', () => {
     };
     // The session's last turn already answered it; the prompt still queued is what is stopped.
     const { cancel, deps, post, source } = setup([], OK, true, [queued]);
-    await expect(cancel(connection, stop, source)).resolves.toMatchObject({ withdrawn: 1 });
-    expect(deps.queued).toHaveBeenCalledWith(ITEM, stop.occurredAt);
+    await expect(cancel(connection, stop, source, delivery)).resolves.toMatchObject({
+      withdrawn: 1,
+    });
+    expect(deps.queued).toHaveBeenCalledWith(scope);
     const ref = {
       subject: { kind: 'subscription', id: 'sub_1' },
       delivery: { key: 'queued_1', event: { occurredAt: queued.occurredAt } },
@@ -149,6 +174,7 @@ describe('stopping an item a person asked to stop', () => {
       configRevision: 2,
       status: 'refused',
       error: 'stopped',
+      stopItem: ITEM,
     });
     expect(deps.runs.settled).toHaveBeenCalledWith(ref);
     // Withdrawn first: a run that began since is either flagged or finds the row and never starts.
@@ -157,10 +183,10 @@ describe('stopping an item a person asked to stop', () => {
     );
     expect(post).toHaveBeenCalledTimes(1);
     expect(post).toHaveBeenCalledWith(
-      'ws_1',
+      connection,
       { item: ITEM },
       STOPPED_REPLY,
-      `${ITEM}@stop:${stop.occurredAt}`,
+      expect.stringMatching(/^[a-f0-9]{64}$/),
       'answer',
     );
   });
@@ -174,7 +200,7 @@ describe('stopping an item a person asked to stop', () => {
     };
     const { cancel, deps, post, source } = setup([run()], OK, false, [queued]);
     (deps.runs.skip as jest.Mock).mockResolvedValueOnce(null);
-    await expect(cancel(connection, stop, source)).resolves.toMatchObject({
+    await expect(cancel(connection, stop, source, delivery)).resolves.toMatchObject({
       withdrawn: 0,
       stopped: 1,
     });
@@ -185,27 +211,28 @@ describe('stopping an item a person asked to stop', () => {
 
   it('posts nothing for an item whose run already answered it', async () => {
     const { cancel, post, source } = setup([], OK, true);
-    await cancel(connection, stop, source);
+    await cancel(connection, stop, source, delivery);
     expect(post).not.toHaveBeenCalled();
   });
 
-  it('counts a turn already over, or whose generation is gone, and one it could not stop, without throwing', async () => {
+  it('counts a turn already over, or whose generation is gone, and one it could not stop, leaves a failed Stop open for redelivery', async () => {
     const settled = setup([run()], { ok: false, error: { code: 'already_settled' } });
-    await expect(settled.cancel(connection, stop, settled.source)).resolves.toMatchObject({
+    await expect(settled.cancel(connection, stop, settled.source, delivery)).resolves.toMatchObject(
+      {
+        over: 1,
+      },
+    );
+    const gone = setup([run({ conversationId: 'convo_gone' })], OK);
+    await expect(gone.cancel(connection, stop, gone.source, delivery)).resolves.toMatchObject({
       over: 1,
     });
-    const gone = setup([run({ conversationId: 'convo_gone' })], OK);
-    await expect(gone.cancel(connection, stop, gone.source)).resolves.toMatchObject({ over: 1 });
     expect(gone.stopGeneration).not.toHaveBeenCalled();
     const refused = setup([run()], { ok: false, error: { code: 'run_still_active' } });
-    await expect(refused.cancel(connection, stop, refused.source)).resolves.toMatchObject({
-      failed: 1,
-    });
+    await expect(refused.cancel(connection, stop, refused.source, delivery)).rejects.toThrow();
+    expect(refused.deps.receipts.applied).not.toHaveBeenCalled();
     const thrown = setup([run()], OK);
     thrown.stopGeneration.mockRejectedValueOnce(new Error('down'));
-    await expect(thrown.cancel(connection, stop, thrown.source)).resolves.toMatchObject({
-      failed: 1,
-    });
+    await expect(thrown.cancel(connection, stop, thrown.source, delivery)).rejects.toThrow();
     // Its own end still says it stopped: the flag is on the run, not on this call.
     expect(refused.post).not.toHaveBeenCalled();
   });

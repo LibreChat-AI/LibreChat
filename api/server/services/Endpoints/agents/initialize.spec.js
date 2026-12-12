@@ -133,7 +133,7 @@ describe('initializeClient — processAgent ACL gate', () => {
   let testUser;
 
   beforeAll(async () => {
-    mongoServer = await MongoMemoryServer.create();
+    mongoServer = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
     await mongoose.connect(mongoServer.getUri());
   });
 
@@ -194,6 +194,53 @@ describe('initializeClient — processAgent ACL gate', () => {
       executionProfile: 'default',
       statefulSessions: false,
     },
+  });
+
+  it('does not discover models or initialize tools until the resolved agent is admitted', async () => {
+    const refusal = new Error('admission not confirmed');
+    const admitAgent = jest.fn(async () => {
+      throw refusal;
+    });
+
+    await expect(
+      initializeClient({
+        req: makeReq(),
+        res: {},
+        signal: new AbortController().signal,
+        endpointOption: { ...makeEndpointOption(), agent_id: TARGET_ID },
+        admitAgent,
+      }),
+    ).rejects.toBe(refusal);
+
+    expect(admitAgent).toHaveBeenCalledWith(PRIMARY_ID);
+    expect(mockValidateAgentModel).not.toHaveBeenCalled();
+    expect(getEndpointModelsConfig).not.toHaveBeenCalled();
+    expect(mockInitializeAgent).not.toHaveBeenCalled();
+    expect(loadAgentTools).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['without_attached', undefined],
+    ['attached', [{ environmentId: 'worker', workspaceId: 'repo' }]],
+  ])('initializes an ordinary chat with workspace mode %s', async (mode, codeWorkspaces) => {
+    const req = makeReq();
+    if (codeWorkspaces) {
+      req.body.codeWorkspaces = codeWorkspaces;
+    }
+    mockInitializeAgent.mockResolvedValue(makePrimaryConfig([]));
+
+    await initializeClient({
+      req,
+      res: {},
+      signal: new AbortController().signal,
+      endpointOption: makeEndpointOption(),
+    });
+
+    expect(req._codeEnvironmentDecision).toStrictEqual({
+      mode,
+      ...(codeWorkspaces && { codeWorkspaces }),
+    });
+    expect(mockInitializeAgent).toHaveBeenCalledTimes(1);
   });
 
   it.each([false, true])('defers host credential resolution with restored=%s', async (restored) => {

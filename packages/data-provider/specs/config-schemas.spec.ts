@@ -39,8 +39,9 @@ import {
   EModelEndpoint,
   ReasoningParameterFormat,
   ReasoningResponseKey,
+  resolveLocalizedString,
 } from '../src/schemas';
-import { specsConfigSchema, materializeModelSpecEndpoints } from '../src/models';
+import { specsConfigSchema, tModelSpecSchema, materializeModelSpecEndpoints } from '../src/models';
 import { FileSources } from '../src/types/files';
 
 describe('paramDefinitionSchema', () => {
@@ -299,6 +300,62 @@ describe('endpointSchema deprecated fields', () => {
     expect(result.success).toBe(true);
     if (result.success) {
       expect(result.data).not.toHaveProperty('customOrder');
+    }
+  });
+});
+
+describe('endpointSchema modelLabels', () => {
+  const validEndpoint = {
+    name: 'CustomEndpoint',
+    apiKey: 'test-key',
+    baseURL: 'https://api.example.com',
+    models: { default: ['claude-opus-4-8'] },
+  };
+
+  it('keeps a declared label map, which is otherwise stripped as an unknown key', () => {
+    const result = endpointSchema.safeParse({
+      ...validEndpoint,
+      modelLabels: { 'claude-opus-4-8': 'Opus 4.8' },
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.modelLabels).toEqual({ 'claude-opus-4-8': 'Opus 4.8' });
+    }
+  });
+
+  it('rejects a non-string label', () => {
+    const result = endpointSchema.safeParse({
+      ...validEndpoint,
+      modelLabels: { 'claude-opus-4-8': 4.8 },
+    });
+    expect(result.success).toBe(false);
+  });
+
+  it('trims declared labels', () => {
+    const result = endpointSchema.safeParse({
+      ...validEndpoint,
+      modelLabels: { 'claude-opus-4-8': ' Opus 4.8 ' },
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.modelLabels).toEqual({ 'claude-opus-4-8': 'Opus 4.8' });
+    }
+  });
+
+  it('stays optional and accepts labels for undeclared models', () => {
+    const omitted = endpointSchema.safeParse(validEndpoint);
+    expect(omitted.success).toBe(true);
+    if (omitted.success) {
+      expect(omitted.data.modelLabels).toBeUndefined();
+    }
+
+    const extra = endpointSchema.safeParse({
+      ...validEndpoint,
+      modelLabels: { 'undeclared-model': 'Undeclared Model' },
+    });
+    expect(extra.success).toBe(true);
+    if (extra.success) {
+      expect(extra.data.modelLabels).toEqual({ 'undeclared-model': 'Undeclared Model' });
     }
   });
 });
@@ -1908,6 +1965,24 @@ describe('interfaceSchema', () => {
   });
 });
 
+describe('summarization compaction policy', () => {
+  it.each([
+    { threshold: 0.85 },
+    { threshold: 1 },
+    { threshold: false },
+    { overflowRecovery: false },
+  ])('accepts %j', (compaction) => {
+    expect(summarizationConfigSchema.safeParse({ compaction }).success).toBe(true);
+  });
+
+  it.each([{ threshold: 0 }, { threshold: 1.5 }, { threshold: true }, { overflowRecovery: 'no' }])(
+    'rejects %j',
+    (compaction) => {
+      expect(summarizationConfigSchema.safeParse({ compaction }).success).toBe(false);
+    },
+  );
+});
+
 describe('summarizationTriggerSchema', () => {
   it.each([
     ['token_ratio', 0.8],
@@ -2217,6 +2292,125 @@ describe('specsConfigSchema', () => {
     });
     setMaxSubagents(undefined);
     expect(withinRaised.success).toBe(true);
+  });
+});
+
+describe('tModelSpecSchema localized label and description', () => {
+  const baseSpec = {
+    name: 'my-spec',
+    preset: { endpoint: EModelEndpoint.openAI },
+  };
+
+  it('accepts a plain string label (backward compatible)', () => {
+    const result = tModelSpecSchema.safeParse({ ...baseSpec, label: 'My Model' });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.label).toBe('My Model');
+    }
+  });
+
+  it('accepts a language-keyed object label', () => {
+    const result = tModelSpecSchema.safeParse({
+      ...baseSpec,
+      label: { en: 'My Model', de: 'Mein Modell', fr: 'Mon modèle' },
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.label).toEqual({ en: 'My Model', de: 'Mein Modell', fr: 'Mon modèle' });
+    }
+  });
+
+  it('accepts a plain string description (backward compatible)', () => {
+    const result = tModelSpecSchema.safeParse({
+      ...baseSpec,
+      label: 'My Model',
+      description: 'Best for complex tasks',
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.description).toBe('Best for complex tasks');
+    }
+  });
+
+  it('accepts a language-keyed object description', () => {
+    const result = tModelSpecSchema.safeParse({
+      ...baseSpec,
+      label: 'My Model',
+      description: { en: 'Best for complex tasks', de: 'Ideal für komplexe Aufgaben' },
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.description).toEqual({
+        en: 'Best for complex tasks',
+        de: 'Ideal für komplexe Aufgaben',
+      });
+    }
+  });
+
+  it('rejects a numeric label', () => {
+    const result = tModelSpecSchema.safeParse({ ...baseSpec, label: 42 });
+    expect(result.success).toBe(false);
+  });
+
+  it('rejects non-string values inside a localized label object', () => {
+    const result = tModelSpecSchema.safeParse({ ...baseSpec, label: { en: 42 } });
+    expect(result.success).toBe(false);
+  });
+});
+
+describe('resolveLocalizedString', () => {
+  it('returns plain strings as-is including empty string', () => {
+    expect(resolveLocalizedString('Smart Assistant', 'de-DE', 'fallback')).toBe('Smart Assistant');
+    expect(resolveLocalizedString('', 'de-DE', 'fallback')).toBe('');
+  });
+
+  it('returns fallback for null or undefined', () => {
+    expect(resolveLocalizedString(undefined, 'en-US', 'fallback')).toBe('fallback');
+    expect(resolveLocalizedString(null, 'en-US', 'fallback')).toBe('fallback');
+  });
+
+  it('resolves exact locale, case-insensitive locale, base language, en, then first non-empty value', () => {
+    const localized = {
+      'de-DE': 'Assistent (DE)',
+      de: 'Assistent',
+      en: 'Assistant',
+      fr: 'Assistant FR',
+    };
+    expect(resolveLocalizedString(localized, 'de-DE', 'fb')).toBe('Assistent (DE)');
+    expect(resolveLocalizedString(localized, 'de-AT', 'fb')).toBe('Assistent');
+    expect(resolveLocalizedString(localized, 'de_AT', 'fb')).toBe('Assistent');
+    expect(resolveLocalizedString(localized, 'es-ES', 'fb')).toBe('Assistant');
+    expect(resolveLocalizedString({ 'de-de': 'Deutsch', de: 'Base' }, 'de-DE', 'fb')).toBe(
+      'Deutsch',
+    );
+    expect(resolveLocalizedString({ fr: '', de: 'Deutsch' }, 'es-ES', 'fb')).toBe('Deutsch');
+  });
+
+  it('prefers exact region over normalized candidate locales, and normalized locales over base/en', () => {
+    expect(
+      resolveLocalizedString(
+        { 'zh-TW': '台灣', 'zh-Hant': '繁體', zh: '中文', en: 'English' },
+        ['zh-TW', 'zh-Hant'],
+        'fb',
+      ),
+    ).toBe('台灣');
+    expect(
+      resolveLocalizedString(
+        { 'zh-Hant': '繁體', zh: '中文', en: 'English' },
+        ['zh-TW', 'zh-Hant'],
+        'fb',
+      ),
+    ).toBe('繁體');
+    expect(
+      resolveLocalizedString({ 'zh-Hans': '简体', en: 'English' }, ['zh-CN', 'zh-Hans'], 'fb'),
+    ).toBe('简体');
+  });
+
+  it('falls back when record is empty or all entries are empty, and ignores prototype keys', () => {
+    expect(resolveLocalizedString({}, 'de-DE', 'fallback')).toBe('fallback');
+    expect(resolveLocalizedString({ en: '', de: '' }, 'de-DE', 'fallback')).toBe('fallback');
+    expect(resolveLocalizedString({ en: 'English' }, 'toString', 'fallback')).toBe('English');
+    expect(resolveLocalizedString({ en: 'English' }, 'constructor', 'fallback')).toBe('English');
   });
 });
 
@@ -2592,4 +2786,23 @@ describe('librechat.example.yaml Groq configuration', () => {
       expect(defaults).toContain(spec.preset.model);
     }
   });
+});
+
+describe('interface.logo', () => {
+  it('accepts http(s) URLs and app-relative paths', () => {
+    const logo = {
+      url: 'https://cdn.example.com/logo.svg',
+      darkUrl: '/assets/logo-dark.svg',
+      iconUrl: 'assets/icon.png',
+    };
+
+    expect(interfaceSchema.parse({ logo }).logo).toEqual(logo);
+  });
+
+  it.each(['javascript:alert(1)', 'data:image/svg+xml,<svg/>', '//evil.example/logo.svg', ' '])(
+    'refuses %p so it never reaches an image source',
+    (url) => {
+      expect(interfaceSchema.safeParse({ logo: { url } }).success).toBe(false);
+    },
+  );
 });

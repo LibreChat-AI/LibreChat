@@ -9,6 +9,7 @@ import { touchChannelOwnerAdmission } from './channelOwner';
 import { touchSlackWorkspace } from './slackWorkspaceScope';
 import { createSlackRouteModel } from '~/models/slackRoute';
 import { createAgentChannelModel } from '~/models/channel';
+import { slackIdentityFilter } from './channelProvider';
 
 export function assertChannelTenant(tenantId: string | undefined): void {
   const current = getTenantId();
@@ -101,6 +102,7 @@ export async function touchChannelAuthority(
           ? { $in: [null, ''] }
           : authority.tenantId,
       channelId: authority.channelId,
+      type: 'slack',
       agentId: authority.agentId,
       revision:
         authority.channelRevision === authority.channelId
@@ -162,6 +164,7 @@ export async function touchChannelAuthority(
         'identity.channelId': authority.channelId,
         'identity.channelRevision': authority.channelRevision,
         'identity.agentId': authority.agentId,
+        ...slackIdentityFilter,
         'identity.teamId': authority.teamId,
         'identity.externalUserId': authority.externalUserId,
       })

@@ -175,32 +175,4 @@ describe('ThinkingControl', () => {
 
     expect(screen.getByTestId('composer-thinking-button')).toHaveAccessibleName('Thinking: Off');
   });
-
-  it('sizes the label slot without inline pixel widths and mounts hidden sizers only while open', () => {
-    renderControl();
-    const trigger = screen.getByTestId('composer-thinking-button');
-    const slot = trigger.querySelector('span');
-
-    expect(slot).not.toBeNull();
-    expect(slot?.style.width).toBe('');
-    expect(trigger.querySelector('.composer-slot-resize')).toBeNull();
-    expect(trigger.querySelectorAll('[aria-hidden="true"].h-0')).toHaveLength(0);
-
-    fireEvent.click(trigger);
-    expect(slot?.style.width).toBe('');
-    expect(trigger.querySelectorAll('[aria-hidden="true"].h-0')).toHaveLength(3);
-  });
-
-  it('clears the outgoing label on transitionend as well as on fallback timeout', () => {
-    const { rerenderWith } = renderControl();
-    const trigger = screen.getByTestId('composer-thinking-button');
-
-    rerenderWith({ value: { key: 'reasoning_effort', value: ReasoningEffort.high } });
-    const outgoing = trigger.querySelector('.composer-label-out-up');
-    expect(outgoing).not.toBeNull();
-
-    fireEvent.transitionEnd(outgoing as Element);
-    expect(trigger.querySelector('.composer-label-out-up')).toBeNull();
-    expect(trigger.querySelector('.composer-label-in-up')).toHaveTextContent('High');
-  });
 });

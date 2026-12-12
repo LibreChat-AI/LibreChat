@@ -261,8 +261,6 @@ export function MyFilesModal({
           />
           {trash && (
             <div className="flex min-h-0 flex-1 flex-col">
-              {/* Reserve the Files toolbar slot across every Trash state. */}
-              <div aria-hidden="true" className="h-theme-button-sm mb-3 min-h-9 shrink-0" />
               <Trash />
             </div>
           )}

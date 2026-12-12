@@ -79,20 +79,22 @@ TableFooter.displayName = 'TableFooter';
 
 interface TableRowProps extends React.HTMLAttributes<HTMLTableRowElement> {
   selectable?: boolean;
+  /** Suppresses row hover tint and focus ring for non-interactive rows such as empty states. */
+  interactive?: boolean;
 }
 
 const TableRow: React.ForwardRefExoticComponent<
   TableRowProps & React.RefAttributes<HTMLTableRowElement>
 > = React.forwardRef<HTMLTableRowElement, TableRowProps>(
-  ({ className, selectable = false, ...props }, ref) => (
+  ({ className, selectable = false, interactive = true, ...props }, ref) => (
     <tr
       ref={ref}
       className={cn(
-        'hover:bg-surface-hover transition-colors',
+        interactive && 'hover:bg-surface-hover transition-colors',
         selectable
           ? 'duration-theme-fast data-[state=selected]:bg-surface-active motion-reduce:transition-none'
           : 'data-[state=selected]:bg-surface-hover',
-        focusOutlineRole,
+        interactive && focusOutlineRole,
         className,
       )}
       {...props}

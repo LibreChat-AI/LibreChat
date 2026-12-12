@@ -176,7 +176,8 @@ test.describe('the stylesheet for an app without Tailwind', () => {
           `style="${document.style.replace(/"/g, '&quot;')}"><head><style>${css}</style></head>` +
           '<body><h1 id="heading" class="table collapse border">A heading of the app’s own</h1>' +
           '<button id="button" type="button">A button of the app’s own</button>' +
-          `<div class="librechat">${document.body}</div></body></html>`,
+          `<div class="librechat ${mode}" style="${document.style.replace(/"/g, '&quot;')}">` +
+          `${document.body}</div></body></html>`,
       );
       await host.waitForTimeout(1500);
       const standalone = await host.evaluate(read, PROPERTIES);

@@ -14,6 +14,7 @@ const { getLogStores } = require('~/cache');
 const {
   writeSSE,
   createRun,
+  isGranted,
   createRemoteExecutionContext,
   getRemoteRunKeyId,
   createChunk,
@@ -42,6 +43,7 @@ const {
   injectSkillPrimes,
   extractManualSkills,
   createErrorResponse,
+  withChatCompletionOutputAdmission,
   recordCollectedUsage,
   createSubagentUsageSink,
   getTransactionsConfig,
@@ -121,8 +123,10 @@ const {
   getLinkedInstructionsResolver,
 } = require('~/server/services/Endpoints/agents/linkedInstructions');
 const { getEndpointModelsConfig } = require('~/server/controllers/ModelController');
+const agentRunBalance = require('~/server/services/Agents/balance');
 const { filterFilesByAgentAccess } = require('~/server/services/Files/permissions');
 const { resolveConfigServers } = require('~/server/services/MCP');
+const agentKeyRuns = require('~/server/services/Agents/keyRuns');
 const { getMCPManager } = require('~/config');
 const db = require('~/models');
 
@@ -213,7 +217,8 @@ function handleExecutionError({ error, res, context, appConfig }) {
   const errorMetadata = getAgentErrorMetadata(error, protectionEnabled);
   const statusCode = errorMetadata?.status ?? 500;
   const errorType =
-    statusCode >= 400 && statusCode < 500 ? 'invalid_request_error' : 'server_error';
+    errorMetadata?.type ??
+    (statusCode >= 400 && statusCode < 500 ? 'invalid_request_error' : 'server_error');
   const errorCode = errorMetadata?.code ?? null;
   sendErrorResponse(res, statusCode, errorMessage, errorType, errorCode);
 }
@@ -350,6 +355,12 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
     envelope,
     runId: responseId,
     conversationId,
+    record: agentKeyRuns.open(req, {
+      runId: responseId,
+      agentId,
+      entry: 'chat_completions',
+      background: false,
+    }),
     connection: {
       isClosed: () => res.destroyed === true && res.writableEnded !== true,
       onClose: (listener) => {
@@ -385,7 +396,8 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
       terminalRunError.log(error, signal);
       return handleExecutionError({ error, res, context, appConfig });
     },
-    execute: async (execution) => {
+    balance: agentRunBalance,
+    execute: async (execution, scope) => {
       const agentPromise = db.getAgent({ id: agentId });
       // Validation may return before this promise is awaited; preserve the original
       // promise for the later await while avoiding an unhandled speculative rejection.
@@ -790,6 +802,15 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
         files: modelBoundFiles,
       });
 
+      await scope.admitBalance({
+        req,
+        res,
+        user: principal.userId,
+        appConfig,
+        agent: primaryConfig,
+        prompt: request.messages,
+      });
+
       // Determine if streaming is enabled (check both request and agent config)
       const streamingDisabled = !!primaryConfig.model_parameters?.disableStreaming;
       const isStreaming = request.stream === true && !streamingDisabled;
@@ -1063,6 +1084,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
         user: { ...createSafeUser(req.user), id: userId },
         traceContext: { endpoint: EModelEndpoint.agents },
         tenantId: principal.tenantId,
+        granted: isGranted(req),
         isTemporary: isTemporaryTurn(req),
         /** Bills subagent child-run model calls (reported outside the
          *  streamEvents loop) into the same collectedUsage array. */
@@ -1191,7 +1213,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
  *
  * POST /v1/chat/completions
  */
-const OpenAIChatCompletionController = async (req, res) => {
+const handleOpenAIChatCompletion = async (req, res) => {
   const receivedAt = Date.now();
   const validation = validateRequest(req.body);
   if (isChatCompletionValidationFailure(validation)) {
@@ -1338,7 +1360,7 @@ const GetModelController = async (req, res) => {
 };
 
 module.exports = {
-  OpenAIChatCompletionController,
+  OpenAIChatCompletionController: withChatCompletionOutputAdmission(handleOpenAIChatCompletion),
   ListModelsController,
   GetModelController,
 };

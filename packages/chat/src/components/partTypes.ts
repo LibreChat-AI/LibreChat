@@ -1,5 +1,5 @@
 import type { ContentTypes, StoredContentPart, TAttachment } from 'librechat-data-provider';
-import type { ReactNode } from 'react';
+import type { ComponentType, ReactNode } from 'react';
 
 /** A content part of one type. */
 export type ContentPart<T extends ContentTypes = ContentTypes> = Extract<
@@ -10,7 +10,7 @@ export type ContentPart<T extends ContentTypes = ContentTypes> = Extract<
 type ToolCallPart = ContentPart<ContentTypes.TOOL_CALL>;
 type ToolCallValue = ToolCallPart[ContentTypes.TOOL_CALL];
 
-/** A tool call an agent made, as opposed to the Assistants code, retrieval and function shapes. */
+/** A tool call an agent made, as opposed to historical code, retrieval and function shapes. */
 export type AgentToolCall = Extract<ToolCallValue, { args?: unknown }>;
 
 /** What a part renderer receives. */
@@ -37,7 +37,24 @@ export type ToolRenderProps = PartRenderProps<ToolCallPart> & {
   toolCall: AgentToolCall;
   /** The provider's id for the call, when it has one. */
   toolCallId: string | undefined;
+  /** The host's body for this tool's expanded card, from `PartRenderers.toolInfo`. */
+  info?: ToolInfo;
 };
+
+/** What a tool card's expanded body draws: the call's arguments and its result. */
+export type ToolInfoProps = {
+  name: string;
+  /** The arguments as JSON text, as the card's own parameters view reads them. */
+  args: string;
+  output?: string | null;
+};
+
+/**
+ * The expanded body of the package's tool card, in place of its parameters and output. It mounts
+ * as a component of its own, so it may hold state; keep each entry the same component across
+ * renders, or its state resets.
+ */
+export type ToolInfo = ComponentType<ToolInfoProps>;
 
 /** Draws one agent tool call. */
 export type ToolRenderer = (props: ToolRenderProps) => ReactNode;
@@ -50,7 +67,7 @@ export type ToolRenderer = (props: ToolRenderProps) => ReactNode;
 export type PartRenderers = {
   /** Claims a part before it is routed by type, or returns `undefined` to let it through. */
   claim?: PartRenderer;
-  /** Parts by content type. A tool call reaches its entry only in the Assistants shapes. */
+  /** Parts by content type. A tool call reaches its entry only in historical tool shapes. */
   parts: { [T in ContentTypes]?: PartRenderer<ContentPart<T>> };
   /** Agent tool calls by tool name. */
   tools: Record<string, ToolRenderer>;
@@ -58,6 +75,12 @@ export type PartRenderers = {
   matchTool?: (toolCall: AgentToolCall) => ToolRenderer | undefined;
   /** Agent tool calls no other entry claims. */
   defaultTool: ToolRenderer;
+  /**
+   * Bodies for the package's tool card by tool name. The card keeps its header, status, expand
+   * and attachments and draws this in place of its parameters and output. A tool with an entry
+   * in `tools` draws that card instead.
+   */
+  toolInfo?: Record<string, ToolInfo>;
   /** Wraps every agent tool call's card, for state shared by all of them. */
   wrapTool?: (card: ReactNode, props: ToolRenderProps) => ReactNode;
 };

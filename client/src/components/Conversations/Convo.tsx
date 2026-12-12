@@ -13,11 +13,20 @@ import {
 import type { TConversation } from 'librechat-data-provider';
 import type { ConversationDragItem } from './dnd';
 import {
+  cn,
+  logger,
+  setDocumentTitle,
+  isConversationUnseen,
+  hasRealTitle,
+  rowActionCellClasses,
+  rowActionBesideClasses,
+  rowActionBesideReserve,
+} from '~/utils';
+import {
   useGetStartupConfig,
   usePinConversationMutation,
   useUpdateConversationMutation,
 } from '~/data-provider';
-import { cn, logger, setDocumentTitle, isConversationUnseen, hasRealTitle } from '~/utils';
 import { useNavigateToConvo, useLocalize, useShiftKey, useProjectsAccess } from '~/hooks';
 import { isCodeConversation } from '~/components/Chat/PullRequest/code';
 import PullRequestRowMark from '~/components/Chat/PullRequest/RowMark';
@@ -27,6 +36,7 @@ import ConversationEndpointIcon from './ConversationEndpointIcon';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { focusableInRow, resolveRowBeside } from './focus';
 import { areConversationRenderPropsEqual } from './utils';
+import { withBasePath } from '~/utils/redirect';
 import { NotificationSeverity } from '~/common';
 import { CONVERSATION_DRAG_TYPE } from './dnd';
 import ProjectBadge from './ProjectBadge';
@@ -278,7 +288,7 @@ function Conversation({
     if (ctrlOrMetaKey && !isGenerating) {
       toggleNav();
       const baseUrl = window.location.origin;
-      const path = `/c/${conversationId}`;
+      const path = withBasePath(`/c/${conversationId}`);
       window.open(baseUrl + path, '_blank');
       return;
     }
@@ -361,16 +371,34 @@ function Conversation({
     />
   ) : null;
 
+  const sharedBadge = isSharedBadgeVisible ? (
+    <Link2 className="icon-sm text-text-secondary me-1 shrink-0" aria-hidden="true" />
+  ) : null;
+
   const leading = (
     <span
-      className={cn('flex shrink-0 items-center', !workspace && projectBadgeProjectId && 'ps-2')}
+      className={cn(
+        'flex shrink-0 items-center',
+        !workspace && projectBadgeProjectId && 'ps-2',
+        workspace && 'relative z-10 -me-3.5 gap-1 empty:me-0',
+      )}
     >
       {projectBadgeProjectId && (
         <ProjectBadge projectId={projectBadgeProjectId} labelId={projectLabelId} />
       )}
       {workspace && pullRequest}
+      {workspace && sharedBadge}
     </span>
   );
+
+  const unpinProps = {
+    testId: 'convo-unpin-button',
+    keepVisible: isPopoverActive,
+    onClick: (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      unpinConvo();
+    },
+  };
 
   return (
     <div
@@ -514,28 +542,24 @@ function Conversation({
         </ConvoLink>
       )}
       {workspace && leading}
-      {isSharedBadgeVisible && (
-        <Link2 className="icon-sm text-text-secondary me-1 shrink-0" aria-hidden="true" />
-      )}
-      {conversation.pinned === true && (
-        <UnpinButton
-          testId="convo-unpin-button"
-          className="me-1"
-          keepVisible={isPopoverActive}
-          onClick={(e) => {
-            e.stopPropagation();
-            unpinConvo();
-          }}
-        />
+      {!workspace && sharedBadge}
+      {conversation.pinned === true && !workspace && (
+        <UnpinButton {...unpinProps} className="me-1" />
       )}
       {!workspace && <span className="flex shrink-0 items-center">{pullRequest}</span>}
       <div
         className={cn(
-          'me-1 flex shrink-0 items-center justify-center',
+          workspace
+            ? cn(rowActionCellClasses, conversation.pinned === true && rowActionBesideReserve)
+            : cn('me-1 flex shrink-0 items-center justify-center', actionWidthClassName),
           actionVisibilityClassName,
-          actionWidthClassName,
         )}
       >
+        {workspace && conversation.pinned === true && (
+          <span className={rowActionBesideClasses}>
+            <UnpinButton {...unpinProps} />
+          </span>
+        )}
         {/* Only render ConvoOptions when user interacts (hover/focus) or for active conversation */}
         {actionContent}
       </div>

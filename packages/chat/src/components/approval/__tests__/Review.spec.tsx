@@ -3,7 +3,8 @@
  */
 import React, { useEffect } from 'react';
 import { Provider as JotaiProvider, createStore } from 'jotai';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { SCHEDULE_APPROVAL_REASON } from 'librechat-data-provider';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import type { Agents } from 'librechat-data-provider';
 import type { ApprovalRequestRenderProps, ApprovalReviewCopy } from '../Review';
 import type { ApprovalResumeHost } from '../../../react/approval';
@@ -26,6 +27,8 @@ const localize: ApprovalReviewCopy = (key, values) => {
     com_ui_proposed_replacements: 'Proposed replacements',
     com_ui_proposed_arguments: 'Proposed arguments',
     com_ui_decisions_selected: `${values?.[0]} of ${values?.[1]} decisions selected`,
+    com_ui_approval_schedule_owner:
+      'You asked to approve each use of this tool when this schedule runs.',
     com_ui_approve: 'Approve',
     com_ui_reject: 'Reject',
     com_ui_continue: 'Continue',
@@ -61,6 +64,7 @@ function renderRequest(props: ApprovalRequestRenderProps) {
 }
 
 jest.mock('@librechat/client', () => ({
+  cn: (...names: unknown[]) => names.filter(Boolean).join(' '),
   Button: jest
     .requireActual('react')
     .forwardRef(
@@ -135,7 +139,7 @@ describe('PendingToolApproval', () => {
     expect(await screen.findByRole('region', { name: 'Review 2 actions' })).toBeInTheDocument();
     expect(jotaiStore.get(composerOverlayCountFamily('conversation-1'))).toBe(1);
     expect(screen.getByText(/Create src\/new\.ts/)).toBeInTheDocument();
-    expect(screen.getByText('npm test -- new')).toBeInTheDocument();
+    expect(screen.getByText('npm test -- new')).toHaveAttribute('dir', 'ltr');
     expect(screen.getByText('0 of 2 decisions selected')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled();
 
@@ -306,6 +310,68 @@ describe('PendingToolApproval', () => {
       await screen.findByRole('region', { name: 'Review 2 actions' });
       fireEvent.click(screen.getByRole('button', { name: 'Collapse' }));
       expect(screen.getByTestId('pending-tool-approval-button')).toHaveFocus();
+    });
+  });
+
+  describe('what a card says above its preview', () => {
+    const describedAction = (description: string): Agents.PendingAction => ({
+      ...pendingAction,
+      actionId: 'action-3',
+      payload: {
+        type: 'tool_approval',
+        action_requests: [
+          {
+            name: 'send_email',
+            tool_call_id: 'call-1',
+            description,
+            arguments: { to: 'someone@example.com' },
+          },
+        ],
+        review_configs: [
+          {
+            action_name: 'send_email',
+            tool_call_id: 'call-1',
+            allowed_decisions: ['approve', 'reject'],
+          },
+        ],
+      },
+    });
+
+    const renderAction = (action: Agents.PendingAction) => {
+      const jotaiStore = createStore();
+      jotaiStore.set(pendingApprovalActionFamily('conversation-1'), action);
+      render(
+        <JotaiProvider store={jotaiStore}>
+          <ApprovalProvider pendingAction={action}>
+            <PendingToolApprovalPanel
+              conversationId="conversation-1"
+              localize={localize}
+              renderRequest={renderRequest}
+            />
+          </ApprovalProvider>
+        </JotaiProvider>,
+      );
+    };
+
+    test("puts the call's description with its title, a coded one in the reader's language", async () => {
+      renderAction(describedAction('Sends an email on your behalf'));
+      /* A single call carries no number. */
+      const card = within(
+        (await screen.findByRole('heading', { name: 'send_email' })).closest(
+          'section',
+        ) as HTMLElement,
+      );
+      expect(card.getByText('Sends an email on your behalf')).toBeInTheDocument();
+      expect(card.getByText('Proposed arguments')).toBeInTheDocument();
+
+      cleanup();
+      renderAction(describedAction(SCHEDULE_APPROVAL_REASON));
+      expect(
+        await screen.findByText(
+          'You asked to approve each use of this tool when this schedule runs.',
+        ),
+      ).toBeInTheDocument();
+      expect(screen.queryByText(SCHEDULE_APPROVAL_REASON)).not.toBeInTheDocument();
     });
   });
 });

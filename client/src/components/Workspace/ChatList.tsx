@@ -1,16 +1,19 @@
 import { memo, useCallback, useLayoutEffect, useMemo, useRef } from 'react';
+import { atom, useStore } from 'jotai';
 import { MessagesSquare } from 'lucide-react';
 import { EmptyState, Spinner } from '@librechat/client';
 import type { TConversation } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { ChatSort } from '~/components/Conversations/chatFilters';
+import type { GridMeasurements } from '~/components/ui/VirtualGrid';
 import { isAlphabeticalSort } from '~/components/Conversations/chatFilters';
 import { GridHeading, NoMatches, VirtualGrid } from '~/components/ui';
 import { DateLabel } from '~/components/Conversations/Conversations';
+import EdgeFades, { fadeInset } from '~/components/ui/EdgeFades';
 import ErrorDisplay from '~/components/Agents/ErrorDisplay';
 import Convo from '~/components/Conversations/Convo';
+import { cn, groupConversations } from '~/utils';
 import { useActiveJobs } from '~/data-provider';
-import { groupConversations } from '~/utils';
 import { useLocalize } from '~/hooks';
 
 /** A tile is a 40px mark beside three lines of text, plus its padding. */
@@ -41,13 +44,25 @@ interface ChatListProps {
   onRetry: () => void;
 }
 
-/** The workspace page unmounts when a chat opens, so the scroll offset has to
- *  outlive the list. One slot is enough: a new listing starts at the top, and
- *  only the listing that was open when the reader left is restored. */
 /** The heading pinned chats sit under; also the key DateLabel reads its name from. */
 const PINNED_CHATS_GROUP = 'com_ui_pinned';
 
-const retainedScroll: { key: string; top: number } = { key: '', top: 0 };
+interface Place {
+  /** The listing the place belongs to. */
+  key: string;
+  /** How far the reader had scrolled. */
+  top: number;
+  /** How tall each row had measured. Rows the reader scrolled past are not measured again, so an
+   *  offset alone lands on the rows `TILE_HEIGHT` puts there, not the ones they saw. */
+  rows: GridMeasurements;
+}
+
+/** The workspace page unmounts when a chat opens, so the place the reader left has to outlive the
+ *  list. One slot is enough: a new listing starts at the top, and only the listing that was open
+ *  when the reader left is restored. Read through the store and never subscribed to, since it
+ *  changes with every scroll. */
+const placeAtom = atom<Place>({ key: '', top: 0, rows: [] });
+const FRESH = { top: 0, rows: [] as GridMeasurements };
 
 function ChatList({
   conversations,
@@ -70,6 +85,7 @@ function ChatList({
     () => new Set(activeJobsData?.activeJobIds ?? []),
     [activeJobsData?.activeJobIds],
   );
+  const store = useStore();
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const scrollKeyRef = useRef(scrollKey);
   scrollKeyRef.current = scrollKey;
@@ -78,25 +94,45 @@ function ChatList({
   const restoredKeyRef = useRef<string | null>(null);
   const hasRows = conversations.length > 0 || (pinnedConversations?.length ?? 0) > 0;
 
+  /** Where the reader left the listing `key`, or a fresh list's top. */
+  const savedPlace = useCallback(
+    (key: string) => {
+      const place = store.get(placeAtom);
+      return place.key === key ? place : FRESH;
+    },
+    [store],
+  );
+
   useLayoutEffect(() => {
     const node = scrollerRef.current;
     if (node == null || !hasRows || restoredKeyRef.current === scrollKey) {
       return;
     }
     restoredKeyRef.current = scrollKey;
-    const top = retainedScroll.key === scrollKey ? retainedScroll.top : 0;
-    retainedScroll.key = scrollKey;
-    retainedScroll.top = top;
+    const { top, rows } = savedPlace(scrollKey);
+    store.set(placeAtom, { key: scrollKey, top, rows });
     node.scrollTop = top;
-  }, [hasRows, scrollKey]);
+  }, [hasRows, scrollKey, savedPlace, store]);
+
+  const retainRows = useCallback(
+    (rows: GridMeasurements) => {
+      if (restoredKeyRef.current === scrollKeyRef.current) {
+        store.set(placeAtom, (place) => ({ ...place, key: scrollKeyRef.current, rows }));
+      }
+    },
+    [store],
+  );
 
   const retainView = useCallback(() => {
     const node = scrollerRef.current;
     if (node != null && restoredKeyRef.current === scrollKeyRef.current) {
-      retainedScroll.key = scrollKeyRef.current;
-      retainedScroll.top = node.scrollTop;
+      store.set(placeAtom, (place) => ({
+        ...place,
+        key: scrollKeyRef.current,
+        top: node.scrollTop,
+      }));
     }
-  }, []);
+  }, [store]);
 
   const openConversation = useCallback(
     (after?: () => void) => {
@@ -131,6 +167,7 @@ function ChatList({
   onLoadMoreRef.current = onLoadMore;
   const loadMore = useCallback(() => onLoadMoreRef.current(), []);
 
+  const place = savedPlace(scrollKey);
   const pageable = hasNextPage && !suspended && !isLoading;
   const waitingForRows = !hasRows && (isLoading || suspended || (hasNextPage && !isError));
 
@@ -191,6 +228,9 @@ function ChatList({
           loading={isFetchingNextPage}
           disabled={isError}
           onLoadMore={loadMore}
+          initialOffset={place.top}
+          initialMeasurements={place.rows}
+          onMeasure={retainRows}
         >
           {groups.flatMap(([groupName, convos], groupIndex) => [
             <GridHeading key={`heading-${groupName}`}>
@@ -221,18 +261,21 @@ function ChatList({
   }
 
   return (
-    <div
-      ref={scrollerRef}
-      className="min-h-0 flex-1 overflow-y-auto"
-      aria-busy={isLoading || isFetchingNextPage}
-      onScroll={(event) => {
-        if (restoredKeyRef.current === scrollKeyRef.current) {
-          retainedScroll.key = scrollKeyRef.current;
-          retainedScroll.top = event.currentTarget.scrollTop;
-        }
-      }}
-    >
-      {body}
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      <div
+        ref={scrollerRef}
+        className={cn('min-h-0 flex-1 overflow-y-auto', fadeInset)}
+        aria-busy={isLoading || isFetchingNextPage}
+        onScroll={(event) => {
+          if (restoredKeyRef.current === scrollKeyRef.current) {
+            const top = event.currentTarget.scrollTop;
+            store.set(placeAtom, (place) => ({ ...place, key: scrollKeyRef.current, top }));
+          }
+        }}
+      >
+        {body}
+      </div>
+      <EdgeFades surface="page" />
     </div>
   );
 }

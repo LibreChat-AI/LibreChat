@@ -7,6 +7,15 @@ version: 1.3.19
 # Cache settings: Set to true to enable caching
 cache: true
 
+# Readiness checks used by /readyz in addition to mandatory server startup checks.
+# Redis is checked by default; set false to opt out. OIDC is opt-in and only gates
+# readiness after OpenID login is configured.
+# server:
+#   readiness:
+#     checks:
+#       redis: true
+#       oidc: true
+
 # Upgrade every replica before enabling regional role caching, then restart all
 # replicas together with the same setting. Mixed settings use different cache keys.
 # To disable it again, stop all replicas, clear the ROLES namespace in each backing
@@ -257,13 +266,15 @@ projects:
 
 # Custom interface configuration
 interface:
-  # Enforce desktop sidebar labels (true) or icons only (false).
-  # Omit this setting to let users choose in Settings > General > Layout.
+  # Force desktop sidebar labels (true) or icons only (false) for every user.
+  # The yaml value always wins over a saved browser choice, and the user's switch in
+  # Settings > General > Layout is disabled with a note. Omit it to let users choose.
   # sidebarLabels: true
-  # Open sections as full pages instead of side panels (default: panel).
+  # Force sections to open as full pages (workspace) or as side panels (panel) for every user.
+  # Same behavior as sidebarLabels. Omit it to let users choose (default: panel).
   # sidebarPresentation: workspace
   # Allow conversation owners to insert user or assistant text without sending a model request.
-  # Each conversation opens with playground mode off.
+  # Each conversation opens with playground mode off. Enabled by default; set false to disable.
   # playground: false
   customWelcome: 'Welcome to LibreChat! Enjoy your experience.'
   # What heads the welcome screen when an agent, assistant or model spec is selected (default: entity).
@@ -294,6 +305,18 @@ interface:
   # and how many of the most recently left conversations keep that grace (default: 1). Older ones are refetched.
   # historyCacheTtlMs: 60000
   # historyCacheRecent: 1
+  # Your own logo wherever LibreChat shows its logo: sign-in and registration, OAuth and channel
+  # link pages (default: the bundled logo). Each value is an http(s) URL or a path served by the
+  # app, such as /assets/logo.svg after mounting the file into client/dist/assets. The bundled
+  # logo returns if an image fails to load. Each field also reads an environment variable when
+  # the yaml leaves it unset: APP_LOGO_URL, APP_LOGO_DARK_URL and APP_ICON_URL.
+  # logo:
+  #   url: https://example.com/logo.svg
+  #   # Shown instead of url in dark mode.
+  #   darkUrl: https://example.com/logo-dark.svg
+  #   # Browser tab and home screen icon. Read once at server start. The web app manifest keeps
+  #   # the bundled icons.
+  #   iconUrl: https://example.com/icon.png
   # Deployment theme applied to every user, in both light and dark mode (default: unset).
   # It is not saved to the browser, outranks REACT_APP_THEME_* colors and stored themes,
   # and yields to the high-contrast modes. Either a bundled theme name (librechat, clickhouse):
@@ -397,6 +420,10 @@ interface:
   # Ask each viewer before loading Google Tag Manager (ANALYTICS_GTM_ID).
   # Set false when the deployment settles consent itself, e.g. internal use. Default: true.
   # analyticsConsent: true
+  # Sharing has three scopes, each turned on per resource (agents, prompts, mcpServers,
+  # remoteAgents, skills): `share` (specific people), `shareGroups` (groups and roles;
+  # follows `share` when left out) and `public` (everyone in the org). A scope needs the
+  # matching peoplePicker lookup (users; groups and roles), which the admin UI turns on with it.
   agents:
     use: true
     create: true
@@ -414,6 +441,19 @@ interface:
   # schedules:
   #   use: true
   #   create: true
+  #   # Fixed-chat schedules are off by default. `fixed` allows an owner to choose
+  #   # an existing chat at creation; `fixedDispatch` also needs deployment-wide opt-in.
+  #   # The destination is immutable. Choose an owned, retained agent chat with
+  #   # the same saved agent and project, and a committed assistant reply. Temporary,
+  #   # expiring, subagent, and event-bound chats are not eligible.
+  #   # Upgrade and drain old scheduler and chat-writer replicas and their in-flight
+  #   # work before enabling fixedDispatch. Use shared Redis streams on multiple
+  #   # replicas and a durable shared checkpointer for runs that can pause.
+  #   # Rollback: stop new scheduled runs (for example, SCHEDULES_DISABLED=true),
+  #   # then settle or stop active fixed runs and drain their writes before turning
+  #   # off fixedDispatch or downgrading. Keep the conversation write fence on until drained.
+  #   fixed: false
+  #   fixedDispatch: false
   #   maxPerUser: 10
   #   minIntervalMinutes: 60
   #   autoDisableAfterFailures: 5
@@ -441,6 +481,13 @@ interface:
   fileCitations: true
   # Show the thumbs up/thumbs down feedback buttons on responses (default: true)
   feedback: true
+  # Show administrators the Insights dashboard (default: true). false leaves Insights to the
+  # ENABLE_INSIGHTS environment variable, which opens it to everyone with agent access.
+  # The object form also sets how many rows each ranking (models, agents, people) returns:
+  # insights:
+  #   enabled: true
+  #   limit: 8
+  insights: true
   # Unseen-reply alerts: what this deployment lets a reader turn on. Each field gates a
   # capability; the preference itself stays per device, because notification permission and
   # audio output belong to the machine the reader is sitting at. Sidebar unread dots and
@@ -738,6 +785,15 @@ registration:
 #   agentEvents:
 #     userMax: 40
 #     userWindowInMinutes: 1
+#   # Runs started through /api/agents/v1/chat/completions and /api/agents/v1/responses.
+#   # Over a limit the caller gets HTTP 429 with Retry-After and nothing starts. Uses Redis when enabled.
+#   agentRuns:
+#     userMax: 40              # runs one user may start per window, across all of their keys
+#     userWindowInMinutes: 1
+#     keyMax: 40               # runs one API key may start per window
+#     keyWindowInMinutes: 1
+#     concurrentMax: 10        # runs one user may have in flight at once, background runs included
+#     concurrentLeaseInSeconds: 300  # how long a crashed server can hold a slot (min 30)
 #   fileUploads:
 #     ipMax: 100
 #     ipWindowInMinutes: 60  # Rate limit window for file uploads per IP
@@ -764,6 +820,7 @@ registration:
 # SECURITY: Private destinations are blocked even when a domain rule matches.
 # To permit an internal target, add its exact host:port to allowedAddresses.
 # If allowedDomains is set, the target must also match a domain rule.
+# An action's OAuth authorization and token URLs are checked the same way.
 # Supports wildcards: '*.example.com' and protocol/port restrictions: 'https://api.example.com:8443'
 actions:
   # Decoded response bytes accepted from an Action (defaults to 8 MiB, maximum 64 MiB).
@@ -947,20 +1004,18 @@ endpoints:
   # hour); 0 resolves them on every read (a fetched list may still come from the two-minute
   # model-list cache). Only librechat.yaml sets it.
   # catalogModelsTtlMs: 120000
-  # assistants:
-  #   disableBuilder: false # Disable Assistants Builder Interface by setting to `true`
-  #   pollIntervalMs: 3000  # Polling interval for checking assistant updates
-  #   timeoutMs: 180000  # Timeout for assistant operations
-  #   # Should only be one or the other, either `supportedIds` or `excludedIds`
-  #   supportedIds: ["asst_supportedAssistantId1", "asst_supportedAssistantId2"]
-  #   # excludedIds: ["asst_excludedAssistantId"]
-  #   # Only show assistants that the user created or that were created externally (e.g. in Assistants playground).
-  #   # privateAssistants: false # Does not work with `supportedIds` or `excludedIds`
-  #   # (optional) Models that support retrieval, will default to latest known OpenAI models that support the feature
-  #   retrievalModels: ["gpt-4-turbo-preview"]
-  #   # (optional) Assistant Capabilities available to all users. Omit the ones you wish to exclude. Defaults to list below.
-  #   capabilities: ["code_interpreter", "retrieval", "actions", "tools", "image_vision"]
   # agents:
+  #   # Limits across all client function tool parameter schemas in one Responses request.
+  #   # Deployment-only. maxValues is capped at 100000 and maxDepth at 96.
+  #   responsesToolSchemaLimits:
+  #     maxValues: 50000
+  #     maxDepth: 64
+  #   # Discord is off by default. Enabling Discord channels enables /link, /status and /ask.
+  #   # A bound agent can answer /ask only for a user linked to that channel with agent access.
+  #   channels:
+  #     enabled: false
+  #     discord:
+  #       enabled: false
   #   # Optional primary-model execution for remote SDK agents. Budgets are per process.
   #   # Restart to change budgets; workers must support builderModel: 1.
   #   # Initial protected-chat admission also requires modelAdmission: 1 on workers.
@@ -1114,8 +1169,34 @@ endpoints:
   #   # Both require WEB_SEARCH.USE, seeded by interface.webSearch. See UPGRADING.md.
   #   capabilities: ["deferred_tools", "execute_code", "file_search", "web_search", "artifacts", "subagents", "actions", "context", "skills", "memory", "ask_user_question", "tools", "ocr"]
   #   # The following capabilities are opt-in and must be added explicitly:
-  #   # "programmatic_tools", "stateful_code_sessions", "run_in_background", "tool_intents", "subagent_graphs"
+  #   # "programmatic_tools", "stateful_code_sessions", "run_in_background", "tool_intents", "subagent_graphs", "agent_builder"
   #   # "stateful_code_sessions" is highly experimental and may change substantially.
+  #   # (optional) Settings for the Agent Builder tools ("agent_builder" capability).
+  #   builder:
+  #     # Page sizes for list_agents. Both accept 1-100; defaultLimit must not be greater than
+  #     # maxLimit. An omitted defaultLimit is 20, or maxLimit when that is smaller.
+  #     list: { defaultLimit: 20, maxLimit: 50 }
+  #     # Write tools. With no write operation listed, the builder is read-only. An operation
+  #     # that is not listed is not offered, and its tool schema holds only the listed fields.
+  #     # "fields" is required and may name only name, description, instructions, provider,
+  #     # model and tools; create needs provider and model. Writes run as the user, with the
+  #     # same checks as a save in the agent panel; created agents are private to the user.
+  #     # update changes agents the user can edit; listing "tools" lets it add and remove
+  #     # tools. It cannot change linked instructions, attach the builder to an agent, or
+  #     # remove it from the agent that runs it.
+  #     # create and update refuse a provider or model that the agent panel does not offer
+  #     # the user.
+  #     # Each write asks the user for approval, whether the tool came from the agent or a
+  #     # skill. Where no approval card can be shown (scheduled runs, the Agents API) or
+  #     # toolApproval turns approval off, write tools are not offered. To skip the question,
+  #     # name the tool in toolApproval.allow, for example
+  #     # allow: ["create_agent", "update_agent"]. allow also offers the tool in scheduled
+  #     # runs, the Agents API and with approval turned off, so those runs can write agents
+  #     # with no person present. Grant runs stay read-only.
+  #     create:
+  #       fields: ["name", "description", "instructions", "provider", "model", "tools"]
+  #     update:
+  #       fields: ["description", "instructions", "tools"]
   #   # (optional) Limit the workspace scopes users may select. Omit to allow all three.
   #   statefulCodeSessions:
   #     # Let new chats choose an attached machine from their agent's explicit machine allowlist.
@@ -1174,6 +1255,8 @@ endpoints:
   #           limits:
   #             # Maximum Bash execution budget the model may request per call.
   #             # Omit to preserve the historical 30-second limit. Hard cap: 300000.
+  #             # Background calls default to this ceiling. Under a total budget below,
+  #             # the effective ceiling leaves minCommandAdmissionMs + 10s inside it.
   #             maxCommandTimeoutMs: 120000
   #             # Foreground Bash default when timeoutMs is omitted. Omit to keep 30000.
   #             # Clamped to the effective admin, worker, and verified HTTP ceilings.
@@ -1193,16 +1276,23 @@ endpoints:
   #             # and a non-mutating timed canary verifies the live CDN, load balancer,
   #             # ingress, and caller can all outlast this value. The Nginx example
   #             # (120s) cannot establish the live limit. Omission keeps 30s admission.
-  #             # With 125s total, a read can queue <=90s, a default command <=85s,
-  #             # a 90s command <=25s. With the default 10s admission reserve,
-  #             # commands >105s cannot fit; the 120s command ceiling above requires
-  #             # a VERIFIED total budget of at least 140s to be usable.
+  #             # With 125s total, a read can queue <=90s, a default command <=85s.
+  #             # The default admission reserve here is 31.25s (see below), so
+  #             # commands >83.75s cannot fit; the 120s command ceiling above requires
+  #             # a VERIFIED total budget of at least 173.4s (140s with a 10s reserve).
   #             # maxRequestTimeoutMs: 125000
+  #             # Optional overall deadline per call across retries and attempts; also
+  #             # bounds durable requests. A command queues only for what this leaves
+  #             # after its timeout and 10s grace, so with 240s here a 210s ceiling
+  #             # is lowered to 170s to keep a 60s admission window.
+  #             # maxRunTimeoutMs: 240000
   #             # Optional command admission allowance before local dispatch overhead.
-  #             # Omission reserves 10s; valid range: 1000–300000 ms. The HTTP budget
-  #             # must exceed this allowance plus 10s settlement/delivery grace;
-  #             # with the 10s default, a budget of 20s or less is rejected.
-  #             # Smaller allowances give a busy worker less time to accept the call.
+  #             # Omission reserves a quarter of the total budget, between 10s and 60s;
+  #             # valid range: 1000–300000 ms. The budget must exceed this allowance
+  #             # plus 10s settlement/delivery grace; with no explicit allowance, a
+  #             # budget of 20s or less is rejected. Set 10000 to keep the former fixed
+  #             # reserve. Smaller allowances give a busy worker less time to accept
+  #             # the call.
   #             # minCommandAdmissionMs: 10000
   #           permissions:
   #             fileWrite:
@@ -1252,6 +1342,11 @@ endpoints:
   #   # read from this file only. Setup: see the Event Subscriptions page in the LibreChat documentation.
   #   # Turn it on only once every replica runs a version that knows event subscriptions. Users
   #   # also need the interface.agentEvents permission above.
+  #   # Before relying on the per-user subscription cap, build the partial unique
+  #   # { user: 1, tenantId: 1, slot: 1 } index on agenteventsubscriptions with filter
+  #   # { slot: { $exists: true } }. Drain every pre-#19602 subscription writer, including
+  #   # in-flight creates. Existing slotless rows count and need no backfill, but the index
+  #   # cannot stop older writers from inserting new slotless rows during a rolling upgrade.
   #   events:
   #     enabled: true # default false
   #     # The GitHub App registered for this deployment: one app, one webhook secret, one webhook
@@ -1459,6 +1554,30 @@ endpoints:
   #     - 'gpt-4o'
   #     - name: 'gpt-3.5-turbo'
   #       vision: false
+  #   # (optional) Prompt caching on first-party OpenAI. The same four options are
+  #   # available under `azureOpenAI` and, as a global default, under `endpoints.all`.
+  #   # A gateway or `custom` OpenAI-compatible endpoint ignores them: it shares the
+  #   # request shape but not the caching contract.
+  #   #
+  #   # Send a deterministic `prompt_cache_key` derived from everything that decides
+  #   # what the model reads before the conversation, the stable instruction prefix,
+  #   # the bound tool schemas, the delegation and handoff tools an agent generates,
+  #   # the output schema and the API mode. Changing an agent's instructions or tools
+  #   # yields a new key, so nothing needs invalidating, and models before GPT-5.6 get
+  #   # a stable key to route cache lookups on. What varies per conversation stays out,
+  #   # so a new chat reuses the prefix the last one wrote.
+  #   # Disabled unless set to true.
+  #   # promptCacheKey: true
+  #   # What that key partitions by. `user` (the default) gives every user their own
+  #   # cache accounting, matching the per-user split the `user` field already
+  #   # produces. `shared` drops the user from the key so everyone running the same
+  #   # agent reuses one cached prefix, one cache write instead of one per user ,
+  #   # at the cost of shared accounting, and of letting a user learn from a cache
+  #   # hit that someone else already sent a prompt they can guess.
+  #   # promptCacheScope: user
+  #   # `prompt_cache_retention`. Omit for the provider's own in-memory lifetime;
+  #   # `24h` opts into extended retention and is billed for it.
+  #   # promptCacheRetention: 24h
   # google:
   #   # (optional) List the Gemini chat models your server GOOGLE_KEY can access,
   #   # so new releases appear without a config change. GOOGLE_MODELS still wins.
@@ -1475,7 +1594,7 @@ endpoints:
   # anthropic:
   #   # (optional) Override the adaptive stream-smoothing cadence in milliseconds.
   #   # Agents SDK-backed providers smooth at 25ms by default; set 0 to disable
-  #   # smoothing. (Legacy Assistants/Ollama paths sleep this long per chunk instead.)
+  #   # smoothing. (The legacy Ollama path sleeps this long per chunk instead.)
   #   streamRate: 20
   #   # (optional) Title model for conversation titles
   #   titleModel: claude-3.5-haiku  # Use the visible model name (key from models config)
@@ -1684,6 +1803,15 @@ endpoints:
       # The label displayed for the AI model in messages.
       modelDisplayLabel: 'Mistral' # Default is "AI" when not set.
 
+      # Display labels for this endpoint's models, keyed by model id. Presentational
+      # only: the id is still what is selected, stored and sent to the provider, and
+      # a model with no entry here renders its id. An entry for a model this endpoint
+      # does not serve is simply never shown, so one map can cover several
+      # deployments that each serve a subset.
+      # modelLabels:
+      #   mistral-tiny: 'Mistral Tiny'
+      #   mistral-small: 'Mistral Small'
+
       # Add additional parameters to the request. Default params will be overwritten.
       # addParams:
       # safe_prompt: true # This field is specific to Mistral AI: https://docs.mistral.ai/api/
@@ -1787,8 +1915,8 @@ endpoints:
 #     - name: "coding-assistant"
 #       label: "Coding Assistant"
 #       description: "Specialized for coding tasks"
-#       group: "my-assistants"  # Custom string - doesn't match any endpoint, so creates its own group
-#       groupIcon: "https://example.com/icons/assistants.png"  # Icon URL for the group
+#       group: "my-specialists"  # Custom string - doesn't match any endpoint, so creates its own group
+#       groupIcon: "https://example.com/icons/specialists.png"  # Icon URL for the group
 #       preset:
 #         endpoint: "openAI"
 #         model: "gpt-4o"
@@ -1798,7 +1926,7 @@ endpoints:
 #     - name: "writing-assistant"
 #       label: "Writing Assistant"
 #       description: "Specialized for creative writing"
-#       group: "my-assistants"  # Same custom group name - both specs appear in same section
+#       group: "my-specialists"  # Same custom group name - both specs appear in same section
 #       # No need to set groupIcon again - the first spec's icon is used
 #       preset:
 #         endpoint: "anthropic"
@@ -1823,6 +1951,23 @@ endpoints:
 #       preset:
 #         endpoint: "openAI"
 #         model: "gpt-4o-mini"
+#
+#     # Example 6: Multilingual label and description
+#     # label and description accept either a plain string (as above) or a
+#     # language-keyed object. The UI picks the key matching the user's language
+#     # setting, falling back to 'en', then to the first available value.
+#     - name: "multilingual-assistant"
+#       label:
+#         en: "Smart Assistant"
+#         de: "Intelligenter Assistent"
+#         fr: "Assistant intelligent"
+#       description:
+#         en: "Best for complex reasoning tasks"
+#         de: "Ideal für komplexe Denkaufgaben"
+#         fr: "Idéal pour les tâches complexes"
+#       preset:
+#         endpoint: "openAI"
+#         model: "gpt-4o"
 
 # Automatic conversation summarization (optional)
 # summarization:
@@ -1832,6 +1977,9 @@ endpoints:
 #   retainRecent:
 #     turns: 2 # Keep the newest complete user/assistant turns outside the summary
 #     tokens: 2000 # Also preserve up to this many recent tokens
+#   compaction:
+#     threshold: 0.85 # Compact before a model call once the prompt fills this share of the context budget; false turns it off
+#     overflowRecovery: true # Treat a generic provider rejection of a near-full prompt as an overflow: compact and retry once
 
 # My Files trash retention, in days (default: 30, range: 1-3650).
 # An earlier staging or file retention deadline takes precedence. At the deadline
@@ -1869,6 +2017,11 @@ endpoints:
 #     maxStartupMs: 10000
 #     maxIdleWorkers: 1
 #     idleWorkerMs: 30000
+#   # Operator-only limits for counting PDF pages before forwarding to Anthropic.
+#   # Linux checks child RSS and Node limits its V8 heap to half this memory limit.
+#   pdfPageCount:
+#     timeoutMs: 3000       # 250–10000
+#     maxMemoryMiB: 256     # 128–384
 #   # Store best-effort text for inferred tool-routed message attachments. On each turn,
 #   # deliver it only if no available tool can read the type. Off by default; also configurable
 #   # under endpoints.default or a provider/custom endpoint name. Explicit destinations stand.
@@ -1880,13 +2033,6 @@ endpoints:
 #   endpoints:
 #     agents:
 #       fileLimit: 10
-#     assistants:
-#       fileLimit: 5
-#       fileSizeLimit: 10  # Maximum size for an individual file in MB
-#       totalSizeLimit: 50  # Maximum total size for all files in a single request in MB
-#       supportedMimeTypes:
-#         - "image/.*"
-#         - "application/pdf"
 #     openAI:
 #       disabled: true  # Disables file uploading to the OpenAI endpoint
 #     default:
@@ -1907,9 +2053,6 @@ endpoints:
 #     maxWidth: 1900  # Maximum width for resized images (default: 1900)
 #     maxHeight: 1900  # Maximum height for resized images (default: 1900)
 #     quality: 0.92  # JPEG quality for compression (0.0-1.0, default: 0.92)
-# # See the Custom Configuration Guide for more information on Assistants Config:
-# # https://www.librechat.ai/docs/configuration/librechat_yaml/object_structure/assistants_endpoint
-
 # Web Search Configuration (optional)
 # Keys and URLs are usually `${ENV_VAR}` references. A literal value, or a key saved
 # through the admin config API (encrypted at rest), is used as a system credential.

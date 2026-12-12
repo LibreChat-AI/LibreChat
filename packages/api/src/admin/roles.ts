@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { PrincipalType, SystemRoles, partialWithoutDefaults } from 'librechat-data-provider';
 import {
   logger,
   RoleConflictError,
@@ -9,6 +8,16 @@ import {
   isValidObjectIdString,
   BASE_CONFIG_PRINCIPAL_ID,
 } from '@librechat/data-schemas';
+import {
+  SystemRoles,
+  PrincipalType,
+  PermissionTypes,
+  SHARE_SCOPE_TYPES,
+  getSharingConflicts,
+  resolveSharingUpdate,
+  partialWithoutDefaults,
+  getSharingPreconditions,
+} from 'librechat-data-provider';
 import type {
   IRole,
   SystemCapability,
@@ -23,7 +32,8 @@ import type {
   RoleRenameJournal,
   ConfigMoveOptions,
 } from '@librechat/data-schemas';
-import type { FilterQuery, Types } from 'mongoose';
+import type { SharingConflict } from 'librechat-data-provider';
+import type { QueryFilter, Types } from 'mongoose';
 import type { Response } from 'express';
 import type { z } from 'zod';
 import type { CapabilityUser } from '~/middleware/capabilities';
@@ -174,7 +184,7 @@ export interface AdminRolesDeps {
   deleteRoleByName: RoleMethods['deleteRoleByName'];
   getRoleForDeletion?: RoleMethods['getRoleForDeletion'];
   findUser: (
-    criteria: FilterQuery<IUser>,
+    criteria: QueryFilter<IUser>,
     fields?: string | string[] | null,
   ) => Promise<IUser | null>;
   /** `expectedState` makes the write conditional: it resolves to null when the user no longer matches. */
@@ -847,6 +857,10 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
         return res.status(404).json({ error: 'Role not found' });
       }
 
+      if (isRename && !(await canChangeMembership(req, [trimmedName]))) {
+        return res.status(403).json({ error: 'Cannot grant a capability you do not possess' });
+      }
+
       if (isRename) {
         const [duplicate, targetProfile] = await Promise.all([
           getRoleByName(trimmedName),
@@ -952,10 +966,43 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
         return res.status(404).json({ error: 'Role not found' });
       }
 
-      await updateAccessPermissions(name, permissions, existing);
-      const updated = await getRoleByName(name);
+      const before = sharingView(existing);
+      const resolved = resolveSharingUpdate(before, permissions);
+      if (!resolved.ok) {
+        return res.status(409).json({ error: resolved.error.message, ...resolved.error });
+      }
+
+      await updateAccessPermissions(name, resolved.value, existing);
+      let updated = await getRoleByName(name);
       if (!updated) {
         return res.status(404).json({ error: 'Role not found' });
+      }
+      /**
+       * This write replaces the permissions it read, so a concurrent sharing change can leave a
+       * scope on without its lookup. Put the lookup back on (a scope never silently does nothing)
+       * and report the race instead of the save.
+       */
+      const known = new Set(getSharingConflicts(before).map(conflictKey));
+      const raced = getSharingConflicts(sharingView(updated)).filter(
+        (conflict) => !known.has(conflictKey(conflict)),
+      );
+      if (raced.length > 0) {
+        const lookups = Object.fromEntries(raced.map(({ lookup }) => [lookup, true]));
+        await updateAccessPermissions(name, { [PermissionTypes.PEOPLE_PICKER]: lookups }, updated);
+        updated = (await getRoleByName(name)) ?? updated;
+        const changes = diffRolePermissions(existing.permissions, updated.permissions);
+        if (changes.length > 0) {
+          await emitAudit(req, {
+            action: 'role.permissions_updated',
+            severity: 'warning',
+            target: roleTarget(name),
+            metadata: { changes: changes.join(', '), changeCount: changes.length },
+          });
+        }
+        return res.status(409).json({
+          error: 'The role changed while saving; reload it and try again',
+          code: 'ROLE_PERMISSIONS_CHANGED',
+        });
       }
       const changes = diffRolePermissions(existing.permissions, updated.permissions);
       if (changes.length > 0) {
@@ -1558,6 +1605,25 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
   };
 }
 
+const conflictKey = ({ permissionType, scope, lookup }: SharingConflict) =>
+  `${permissionType}:${scope}:${lookup}`;
+
+/**
+ * The permissions a sharing check reads: each type from `permissions`, or from the legacy top
+ * level where an old role still stores it there.
+ */
+function sharingView(role: IRole): Record<string, Record<string, boolean>> {
+  const legacy = role as unknown as Record<string, Record<string, boolean> | undefined>;
+  const view = { ...(role.permissions ?? {}) } as Record<string, Record<string, boolean>>;
+  for (const type of [...SHARE_SCOPE_TYPES, PermissionTypes.PEOPLE_PICKER]) {
+    const stored = view[type] ?? legacy[type];
+    if (stored) {
+      view[type] = stored;
+    }
+  }
+  return view;
+}
+
 /** The boolean flags of a permission object; `undefined` when there are none. */
 function booleanFlags(
   permissions: Record<string, boolean | undefined> | undefined,
@@ -1578,7 +1644,11 @@ export interface RolePermissionsUpdateDeps {
     name: string,
     permissionType: string,
     flags: Record<string, boolean>,
-    options?: { id?: string; seed?: Record<string, boolean> },
+    options?: {
+      id?: string;
+      seed?: Record<string, boolean>;
+      expected?: Record<string, boolean | null>;
+    },
   ) => Promise<IRole | null>;
   recordAuditEntry?: RecordAuditEntry;
   /** When true, a failed audit write surfaces as a 5xx after the update has
@@ -1588,7 +1658,7 @@ export interface RolePermissionsUpdateDeps {
 
 export interface RolePermissionsUpdateConfig {
   /** Zod object schema for one permission type; parsed as a partial update without its defaults. */
-  schema: z.ZodObject<Record<string, z.ZodType<boolean, boolean | undefined>>>;
+  schema: z.ZodObject<Record<string, z.ZodType<boolean | undefined, boolean | undefined>>>;
   permissionType: string;
   errorMessage: string;
 }
@@ -1632,22 +1702,83 @@ export function createRolePermissionsUpdateHandler(
         config.permissionType
       ] as Record<string, boolean | undefined> | undefined;
       const currentPermissions = permissions[config.permissionType] || legacyPermissions || {};
-      const nextPermissions = { ...currentPermissions, ...parsedUpdates };
+      const flags = booleanFlags(parsedUpdates) ?? {};
+      const view = { ...sharingView(role), [config.permissionType]: currentPermissions };
+      const resolved = resolveSharingUpdate(view, { [config.permissionType]: flags });
+      if (!resolved.ok) {
+        return res.status(409).send({ ...resolved.error });
+      }
+      /** A scope turned on brings its people picker lookups, written first so no scope is ever on without them. */
+      const lookups =
+        config.permissionType === PermissionTypes.PEOPLE_PICKER
+          ? undefined
+          : resolved.value[PermissionTypes.PEOPLE_PICKER];
+      const currentLookups = view[PermissionTypes.PEOPLE_PICKER] ?? {};
+      if (lookups) {
+        /** A picker still stored at the legacy top level moves under `permissions` with its flags. */
+        const lookupSeed = permissions[PermissionTypes.PEOPLE_PICKER]
+          ? undefined
+          : booleanFlags(currentLookups);
+        const withLookups = await setRolePermissions(
+          roleName,
+          PermissionTypes.PEOPLE_PICKER,
+          lookups,
+          {
+            ...roleIdentity(role),
+            ...(lookupSeed ? { seed: lookupSeed } : {}),
+          },
+        );
+        if (!withLookups) {
+          return res.status(404).send({ message: 'Role not found' });
+        }
+      }
       /** A type still stored only at the legacy top level seeds `permissions` with its flags. */
       const seed = permissions[config.permissionType] ? undefined : booleanFlags(legacyPermissions);
-      const updatedRole = await setRolePermissions(
-        roleName,
-        config.permissionType,
-        booleanFlags(parsedUpdates) ?? {},
-        { ...roleIdentity(role), ...(seed ? { seed } : {}) },
-      );
+      const written = resolved.value[config.permissionType] ?? flags;
+      const expected = getSharingPreconditions(view, resolved.value);
+      const guarded = Object.keys(expected).length > 0;
+      const updatedRole = await setRolePermissions(roleName, config.permissionType, written, {
+        ...roleIdentity(role),
+        ...(seed ? { seed } : {}),
+        ...(guarded ? { expected } : {}),
+      });
       if (!updatedRole) {
+        /** The lookups already landed; record them even though the scope write did not. */
+        const lookupChanges = lookups
+          ? diffRolePermissions(
+              { [PermissionTypes.PEOPLE_PICKER]: currentLookups },
+              { [PermissionTypes.PEOPLE_PICKER]: { ...currentLookups, ...lookups } },
+            )
+          : [];
+        if (lookupChanges.length > 0) {
+          await emitAudit(req, {
+            action: 'role.permissions_updated',
+            severity: 'warning',
+            target: roleTarget(roleName),
+            metadata: { changes: lookupChanges.join(', '), changeCount: lookupChanges.length },
+          });
+        }
+        /** A guarded write that matched nothing lost a race with another sharing change. */
+        if (guarded && (await getRoleByName(roleName))) {
+          return res.status(409).send({
+            code: 'ROLE_PERMISSIONS_CHANGED',
+            message: 'The role changed while saving; reload it and try again',
+          });
+        }
         return res.status(404).send({ message: 'Role not found' });
       }
 
       const changes = diffRolePermissions(
-        { [config.permissionType]: currentPermissions },
-        { [config.permissionType]: nextPermissions },
+        {
+          [config.permissionType]: currentPermissions,
+          ...(lookups ? { [PermissionTypes.PEOPLE_PICKER]: currentLookups } : {}),
+        },
+        {
+          [config.permissionType]: { ...currentPermissions, ...written },
+          ...(lookups
+            ? { [PermissionTypes.PEOPLE_PICKER]: { ...currentLookups, ...lookups } }
+            : {}),
+        },
       );
       if (changes.length > 0) {
         await emitAudit(req, {

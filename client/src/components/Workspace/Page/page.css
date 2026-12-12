@@ -83,8 +83,23 @@
   flex-direction: column;
 }
 
+/* A control that rides on a heading belongs to the column nearest the pane beside the form:
+   `data-page-split='single'` on the first column's heading while the form is one column,
+   `data-page-split='split'` on the second column's once it is two. */
+[data-page-columns] [data-page-split='split'] {
+  display: none;
+}
+
 /* Two columns once the form itself is wide enough for both. */
 @container page-build (min-width: 68.5rem) {
+  [data-page-columns] [data-page-split='single'] {
+    display: none;
+  }
+
+  [data-page-columns] [data-page-split='split'] {
+    display: inline-flex;
+  }
+
   [data-page-columns] {
     /* The form takes the larger share and the settings the rest, both growing with the
        page instead of sitting at fixed widths in the middle of it. */
@@ -125,9 +140,16 @@
 
 /* Phone: every control in the editor and its bar is a 44px target. The primitives size for
    a pointer and have no touch size of their own, so the page asks for the minimum here
-   and leaves their appearance alone. */
+   and leaves their appearance alone. A file chip's remove control keeps its small mark and
+   reaches the target size with an invisible area of its own. */
 @media (max-width: 47.99rem) {
-  [data-page] :is(button, [role='radio'], [role='combobox'], input:not([type='file'])),
+  [data-page]
+    :is(
+      button:not([data-remove-file]),
+      [role='radio'],
+      [role='combobox'],
+      input:not([type='file'])
+    ),
   [data-workspace]:has([data-page]) [data-workspace-bar] button,
   [data-workspace]:has([data-page]) [data-workspace-bar] a {
     min-width: 2.75rem;

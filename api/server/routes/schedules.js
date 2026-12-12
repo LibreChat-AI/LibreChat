@@ -5,7 +5,13 @@ const {
   SCHEDULE_FILE_HOLD,
   generateCheckAccess,
   createSchedulesHandlers,
+  createFixedPauseHandler,
+  createFixedStopHandlers,
+  createFixedStreamHandler,
+  GenerationJobManager,
+  rejectClusteredScheduleWrites,
 } = require('@librechat/api');
+const { protectChatReplayTelemetry } = require('@librechat/api/telemetry');
 const { requireJwtAuth, configMiddleware, messageIpLimiter } = require('~/server/middleware');
 const {
   getLimits,
@@ -14,12 +20,13 @@ const {
   isUserDeleting,
 } = require('~/server/services/Schedules');
 const { resolveAgentFireAccess } = require('~/server/services/Schedules/access');
+const canAccessFixedPause = require('~/server/services/Schedules/pause');
 const methods = require('~/models');
 
 const { getRoleByName } = methods;
 
 const router = express.Router();
-router.use(requireJwtAuth);
+router.use(requireJwtAuth, rejectClusteredScheduleWrites);
 router.use(configMiddleware);
 
 const checkSchedulesAccess = generateCheckAccess({
@@ -106,6 +113,40 @@ router.delete('/:id/mcp-consent', checkSchedulesCreate, consentHost.handlers.rev
 
 router.get('/', checkSchedulesAccess, handlers.listSchedules);
 router.get('/runs', checkSchedulesAccess, handlers.listRunHistory);
+router.get(
+  '/runs/:runId/pause',
+  checkSchedulesAccess,
+  createFixedPauseHandler({
+    getKey: () => process.env.CREDS_KEY,
+    canAccess: canAccessFixedPause,
+    registry: methods,
+    jobs: GenerationJobManager,
+  }),
+);
+router.get(
+  '/runs/:runId/stream',
+  checkSchedulesAccess,
+  protectChatReplayTelemetry,
+  createFixedStreamHandler({
+    getKey: () => process.env.CREDS_KEY,
+    registry: methods,
+    jobs: GenerationJobManager,
+    canAccess: canAccessFixedPause,
+    reattach: { find: methods.findFixedScheduleOccurrence, canAccess: canAccessFixedPause },
+    loadKeepalive: require('~/server/middleware').loadStreamKeepaliveMs,
+    getProtocol: require('~/server/controllers/agents/protocol')
+      .negotiateExistingGenerationProtocol,
+  }),
+);
+const fixedStop = createFixedStopHandlers({
+  getKey: () => process.env.CREDS_KEY,
+  canAccess: canAccessFixedPause,
+  registry: methods,
+  jobs: GenerationJobManager,
+  stop: require('~/server/services/Agents/stop'),
+});
+router.get('/runs/:runId/stop', checkSchedulesAccess, fixedStop.issue);
+router.post('/runs/:runId/stop', checkSchedulesAccess, fixedStop.stop);
 router.get('/:id', checkSchedulesAccess, handlers.getSchedule);
 router.post('/', checkSchedulesCreate, handlers.createSchedule);
 router.patch('/:id', checkSchedulesCreate, handlers.updateSchedule);

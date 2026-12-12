@@ -2,7 +2,9 @@
  * @jest-environment jsdom
  */
 import React from 'react';
+import userEvent from '@testing-library/user-event';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { OGDialog, OGDialogContent, OGDialogTitle } from '@librechat/client';
 import { initEnglish } from '../../../__fixtures__/i18n';
 import DialogImage from '../DialogImage';
 
@@ -384,5 +386,47 @@ describe('DialogImage scroll lock, pan/zoom, details, and error fallback', () =>
       'src',
       '/missing.png',
     );
+  });
+
+  it('routes Escape through the dialog coordinator when a lower OGDialog holds the top DismissableLayer', async () => {
+    const outerClose = jest.fn();
+    const lightboxClose = jest.fn();
+    render(
+      <>
+        <style>{'.z-\\[250\\] { z-index: 250; }'}</style>
+        <DialogImage
+          isOpen
+          onOpenChange={lightboxClose}
+          src="/zoom.png"
+          title="Zoomable render"
+          downloadImage={jest.fn()}
+        />
+        <OGDialog open onOpenChange={outerClose}>
+          <OGDialogContent>
+            <OGDialogTitle>Background dialog</OGDialogTitle>
+            <button type="button">Background button</button>
+          </OGDialogContent>
+        </OGDialog>
+      </>,
+    );
+
+    // Zoom in first: Escape must reset zoom without closing either dialog.
+    const img = document.querySelector('img[alt="Zoomable render"]') as HTMLImageElement;
+    expect(img).not.toBeNull();
+    const panLayer = img.parentElement as HTMLDivElement;
+    const container = panLayer.parentElement as HTMLDivElement;
+    fireEvent.doubleClick(container);
+    expect(panLayer.style.transform).toContain('scale(2)');
+
+    await userEvent.keyboard('{Escape}');
+    expect(lightboxClose).not.toHaveBeenCalled();
+    expect(outerClose).not.toHaveBeenCalled();
+    expect(panLayer.style.transform).toContain('scale(1)');
+
+    // At 1x zoom: Escape closes only DialogImage, leaving the lower OGDialog open.
+    await userEvent.keyboard('{Escape}');
+    expect(lightboxClose).toHaveBeenCalledTimes(1);
+    expect(lightboxClose).toHaveBeenCalledWith(false);
+    expect(outerClose).not.toHaveBeenCalled();
   });
 });

@@ -64,6 +64,7 @@ beforeEach(async () => {
   app.post('/ui/:agentId/channels', handlers.create);
   app.patch('/ui/:agentId/channels/:channelId', handlers.update);
   app.delete('/ui/:agentId/channels/:channelId', handlers.remove);
+  app.get('/ui/:agentId/channels/:channelId/manifest', handlers.manifest);
   app.get('/service/slack/:tenantId/:channelId', handlers.bundle);
   app.put('/service/:channelId/threads/:externalThreadKey', handlers.putThread);
   app.get('/service/:channelId/threads/:externalThreadKey', handlers.getThread);
@@ -84,6 +85,13 @@ function activation(channelId: string) {
       slack: { botToken: 'xoxb-local-test', appId: 'ATEST' },
     });
 }
+
+it('rejects a Discord service credential on the Slack bundle route', async () => {
+  const response = await request(app)
+    .get('/service/slack/acme/channel')
+    .set('Authorization', 'Bearer ' + 'd'.repeat(40));
+  expect(response.status).toBe(401);
+});
 
 it('requires an adequately sized service secret and compares the complete bearer', () => {
   expect(acceptsChannelServiceToken(`Bearer ${serviceToken}`, serviceToken)).toBe(true);
@@ -114,6 +122,30 @@ it('persists encrypted credentials and returns them only through the authenticat
   expect(bundle.body.credentials.botToken).toBe('xoxb-local-test');
   expect(bundle.body.credentials).not.toHaveProperty('sharedApiKey');
   expect(bundle.headers['cache-control']).toBe('no-store');
+});
+
+it('keeps unsupported providers out of Slack service and setup endpoints', async () => {
+  const id = await createChannel();
+  await activation(id).expect(200);
+  await mongoose.models.AgentChannel.collection.updateOne(
+    { channelId: id },
+    { $set: { type: 'discord' } },
+  );
+  await request(app)
+    .get(`/service/slack/${tenantId}/${id}`)
+    .set('Authorization', `Bearer ${serviceToken}`)
+    .expect(404, { error: 'channel_not_found' });
+  await request(app)
+    .get(`/service/${id}/threads/CTEST:123.456`)
+    .set('Authorization', `Bearer ${serviceToken}`)
+    .set('x-tenant-id', tenantId)
+    .expect(404, { error: 'channel_not_found' });
+  await request(app)
+    .get(`/ui/agent-test/channels/${id}/manifest`)
+    .expect(404, { error: 'channel_not_found' });
+  await activation(id).expect(404, { error: 'channel_not_found' });
+  await request(app).delete(`/ui/agent-test/channels/${id}`).expect(204);
+  expect(await tenantStorage.run({ tenantId }, () => db.getAgentChannel(id))).toBeNull();
 });
 
 it('rejects creator changes and unsupported credential modes before activation', async () => {

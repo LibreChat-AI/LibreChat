@@ -365,11 +365,3 @@ export type StreamContentData = TMessageContentParts & {
   /** The current text content was already served but edited to replace elements therein */
   edited?: boolean;
 };
-
-export type TContentData = StreamContentData & {
-  messageId: string;
-  conversationId: string;
-  userMessageId: string;
-  thread_id: string;
-  stream?: boolean;
-};

@@ -1,5 +1,8 @@
 /** Supplied by authenticated channel ingress, never by browser identity fields. */
-export interface ChannelExternalIdentity {
+export interface SlackChannelExternalIdentity {
+  provider?: never;
+  applicationId?: never;
+  guildId?: never;
   tenantId: string;
   channelId: string;
   channelRevision: string;
@@ -7,6 +10,24 @@ export interface ChannelExternalIdentity {
   externalUserId: string;
   agentId: string;
 }
+
+export interface DiscordChannelExternalIdentity {
+  provider: 'discord';
+  tenantId: string;
+  channelId: string;
+  channelRevision: string;
+  agentId: string;
+  applicationId: string;
+  guildId: string;
+  externalUserId: string;
+  teamId?: never;
+}
+
+export type ProviderChannelExternalIdentity =
+  | SlackChannelExternalIdentity
+  | DiscordChannelExternalIdentity;
+
+export type ChannelExternalIdentity = SlackChannelExternalIdentity;
 
 export interface ChannelLink {
   identity: ChannelExternalIdentity;
@@ -27,6 +48,42 @@ export interface ChannelLinkView {
   accountLabel?: string;
 }
 
+/** Browser-only projection. Discord actor, tenant and agent identifiers stay on the server. */
+export interface DiscordConsentPreview {
+  provider: 'discord';
+  state: 'pending' | 'accepted' | 'active';
+  revision: string;
+  expiresAtMs: number;
+  accountLabel: string;
+  /** Where the link applies. Shown only to a user who may use the bound agent. */
+  scopeType: 'guild' | 'channel' | 'dm';
+  workspaceName?: string;
+  channelName?: string;
+  /** Discord username of the member who ran `/link`. */
+  actorHandle?: string;
+  /** How the Discord account is proven after the browser accepts. */
+  authMode: 'oauth' | 'modal_pin';
+  /** Present on an accepted ticket: the proof step this browser must take next. */
+  nextStep?: 'oauth_redirect' | 'modal_pin';
+  redirectUrl?: string;
+  /** Modal mode: the one-time code to enter in Discord, shown only to the accepting user. */
+  pin?: string;
+}
+export type ChannelConsentView = ChannelLinkView | DiscordConsentPreview;
+
+export interface DiscordPersonalLink {
+  provider: 'discord';
+  linkId: string;
+  revision: string;
+  state: 'accepted' | 'active' | 'unavailable' | 'revoked' | 'expired';
+  destination?: { guild: string; channel: string };
+}
+
+export type PersonalChannelLink = ChannelLinkView | DiscordPersonalLink;
+export type ChannelLinkRevocation =
+  | ChannelLinkView
+  | Pick<DiscordPersonalLink, 'provider' | 'linkId' | 'state'>;
+
 export interface ChannelLinkTicket {
   linkId: string;
   /** Digest of the random ticket, used only to bind a signed Slack reply. */
@@ -43,6 +100,7 @@ export type ChannelIdentityError =
   | 'already_linked'
   | 'confirmation_required'
   | 'revoked'
+  | 'reauthenticate'
   | 'unavailable';
 
 export type ChannelIdentityResult<T> =
@@ -56,8 +114,8 @@ export interface ChannelLinkAcceptance {
 
 /** Browser adapter supplied by the authenticated route host. */
 export interface ChannelIdentityClient {
-  preview(ticket: string): Promise<ChannelIdentityResult<ChannelLinkView>>;
-  accept(input: ChannelLinkAcceptance): Promise<ChannelIdentityResult<ChannelLinkView>>;
-  list(): Promise<ChannelLinkView[]>;
-  revoke(linkId: string, revision: string): Promise<ChannelIdentityResult<ChannelLinkView>>;
+  preview(ticket: string): Promise<ChannelIdentityResult<ChannelConsentView>>;
+  accept(input: ChannelLinkAcceptance): Promise<ChannelIdentityResult<ChannelConsentView>>;
+  list(): Promise<PersonalChannelLink[]>;
+  revoke(linkId: string, revision: string): Promise<ChannelIdentityResult<ChannelLinkRevocation>>;
 }

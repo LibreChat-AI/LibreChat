@@ -4,6 +4,7 @@ import {
   matchModelName,
   getModelMaxTokens,
   getReportedContext,
+  getModelTokenValue,
   findMatchingPattern,
   processReportedContexts,
 } from './tokens';
@@ -227,6 +228,58 @@ describe('GPT point releases', () => {
   });
 });
 
+describe('GPT vendor variants', () => {
+  it.each([
+    ['gpt-daybreak-blue-6-sol', 'gpt-6-sol'],
+    ['gpt-daybreak-blue-6-luna', 'gpt-6-luna'],
+    ['gpt-daybreak-blue-5.6-sol', 'gpt-5.6'],
+    ['gpt-daybreak-blue-6.2-sol', 'gpt-6-sol'],
+    ['gpt-daybreak-blue-6.1-terra', 'gpt-6.1-terra'],
+  ])('resolve %s through its base release to %s', (model, key) => {
+    expect(matchModelName(model, EModelEndpoint.custom)).toBe(key);
+    expect(getModelMaxTokens(model, EModelEndpoint.custom)).toBe(1050000);
+    expect(getModelMaxTokens(model, EModelEndpoint.agents)).toBe(1050000);
+  });
+
+  it('resolve vendor-prefixed and snapshot ids', () => {
+    for (const model of [
+      'openai/gpt-daybreak-blue-6-sol',
+      'daybreak/gpt-daybreak-blue-6-sol',
+      'gpt-daybreak-blue-6-sol-2026-11-01',
+    ]) {
+      expect(getModelMaxTokens(model, EModelEndpoint.custom)).toBe(1050000);
+    }
+    expect(getModelMaxTokens('us.openai.gpt-daybreak-blue-6-sol', EModelEndpoint.bedrock)).toBe(
+      950000,
+    );
+  });
+
+  it('prefer an explicit entry for the variant over its base release', () => {
+    expect(findMatchingPattern('gpt-daybreak-blue-6-sol', { 'gpt-6-sol': 1 })).toBe('gpt-6-sol');
+    expect(
+      findMatchingPattern('gpt-daybreak-blue-6-sol', {
+        'gpt-6-sol': 1,
+        'gpt-daybreak-blue-6-sol': 2,
+      }),
+    ).toBe('gpt-daybreak-blue-6-sol');
+    const override: EndpointTokenConfig = {
+      'gpt-daybreak-blue-6-sol': { context: 64000, prompt: 1, completion: 1 },
+    };
+    expect(getModelMaxTokens('gpt-daybreak-blue-6-sol', EModelEndpoint.custom, override)).toBe(
+      64000,
+    );
+  });
+
+  it('use the base release from an endpoint token config and leave unknown ids on its default', () => {
+    const config: Record<string, number> = { system_default: 8000, 'gpt-6-sol': 900000 };
+    expect(getModelTokenValue('gpt-daybreak-blue-6-sol', config)).toBe(900000);
+    for (const model of ['daybreak-blue-6-sol', 'gpt-daybreak-blue-7-sol', 'chatgpt-blue-6-sol']) {
+      expect(getModelTokenValue(model, config)).toBe(8000);
+    }
+    expect(getModelMaxTokens('gpt-daybreak-blue-7-sol', EModelEndpoint.custom)).toBeUndefined();
+  });
+});
+
 describe('GPT-6 Astra', () => {
   it('resolves 1.05M context', () => {
     expect(getModelMaxTokens('gpt-6-astra', EModelEndpoint.openAI)).toBe(1050000);
@@ -312,6 +365,7 @@ describe('newer windows for existing families', () => {
     ['grok-4.6', 500000],
     ['x-ai/grok-4-5', 500000],
     ['deepseek-v3.2', 163840],
+    ['deepseek-flash', 1048576],
     ['deepseek-v4-flash', 1048576],
     ['glm-4.7', 204800],
     ['z-ai/glm-5.2', 1048576],
@@ -357,6 +411,12 @@ describe('vendor-prefixed model ids', () => {
   it('leaves dot-separated bedrock ids alone', () => {
     expect(getModelMaxTokens('moonshot.kimi-k2-thinking', EModelEndpoint.bedrock)).toBe(262144);
     expect(getModelMaxTokens('us.anthropic.claude-3-5-sonnet-20241022-v2:0')).toBe(200000);
+  });
+});
+
+describe('Grok 4.20 context window', () => {
+  it('resolves dated grok-4.20 models to the 1M window instead of Grok 4', () => {
+    expect(getModelMaxTokens('grok-4.20-0309-non-reasoning', EModelEndpoint.custom)).toBe(1000000);
   });
 });
 

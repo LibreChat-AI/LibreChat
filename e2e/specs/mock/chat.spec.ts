@@ -88,7 +88,7 @@ async function uploadProviderFile(page: Page, fixture: UploadFixture) {
 }
 
 test.describe('core chat loop', () => {
-  test('streams a response, saves the conversation, and persists across reload', async ({
+  test('streams a response, keeps the composer focused, saves the conversation, and persists across reload', async ({
     page,
   }) => {
     test.setTimeout(60000);
@@ -107,6 +107,7 @@ test.describe('core chat loop', () => {
     await expect(userMessageTurn.locator('.user-turn')).toBeVisible();
     await expect(userMessageTurn.locator('.agent-turn')).toHaveCount(0);
     await expect(mockReply(page)).toBeVisible();
+    await expect(page.getByRole('textbox', { name: 'Message input' })).toBeFocused();
 
     await expect(page).toHaveURL(/\/c\/[0-9a-fA-F-]{36}$/);
     const conversationUrl = page.url();

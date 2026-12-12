@@ -68,9 +68,9 @@ async function expectModelContinuation(page: Page, label: string, steerText: str
   await expect(messagesView(page).getByText(`[steers-seen=1] ${steerText}`)).toBeVisible({
     timeout: 30000,
   });
-  await expect(
-    messagesView(page).getByText(`${SLOW_REPLY_CONTINUATION_TEXT} ${label}`),
-  ).toBeVisible({ timeout: 30000 });
+  const continuation = messagesView(page).getByText(`${SLOW_REPLY_CONTINUATION_TEXT} ${label}`);
+  await expect(continuation).toHaveCount(1, { timeout: 30000 });
+  await expect(continuation).toBeVisible();
 }
 
 /**
@@ -266,7 +266,8 @@ test.describe('escalating waiting messages to an interrupt', () => {
   test('the Interrupt default makes plain Enter preempt', async ({ page }) => {
     test.setTimeout(45000);
     const label = uniqueLabel('toggle');
-    const queueText = `Queued while toggling ${label}`;
+    const followUp = `queued-${label}`;
+    const queueText = replyPrompt(followUp);
     const steerText = `Enter now interrupts ${label}`;
 
     await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
@@ -307,6 +308,10 @@ test.describe('escalating waiting messages to an interrupt', () => {
       timeout: 90000,
     });
     await expect(messagesView(page).getByText(SLOW_REPLY_LAST_CHUNK)).toHaveCount(0);
+    // The queued reply can briefly show the previous response during handoff.
+    await expect(messagesView(page).getByText(replyText(followUp), { exact: true })).toBeVisible({
+      timeout: 15000,
+    });
     await expectModelContinuation(page, label, steerText);
   });
 

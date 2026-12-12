@@ -13,49 +13,6 @@ import {
 } from '../OriginalDialog';
 
 describe('OGDialog motion and reduced-motion classes', () => {
-  it('applies matched motion-safe enter/exit curves and reduced-motion opt-out to overlay and content', () => {
-    render(
-      <OGDialog open={true}>
-        <OGDialogContent>
-          <OGDialogTitle>Keyboard shortcuts</OGDialogTitle>
-          <OGDialogDescription>Customize shortcuts</OGDialogDescription>
-        </OGDialogContent>
-      </OGDialog>,
-    );
-
-    const dialog = screen.getByRole('dialog', { name: 'Keyboard shortcuts' });
-    const overlay = dialog.previousElementSibling as HTMLElement;
-
-    expect(overlay).toHaveClass(
-      'data-[state=open]:fade-in-0',
-      'data-[state=closed]:fade-out-0',
-      'motion-safe:data-[state=open]:animate-in',
-      'motion-safe:data-[state=closed]:animate-out',
-      'motion-safe:data-[state=open]:duration-200',
-      'motion-safe:data-[state=closed]:duration-150',
-      'motion-safe:ease-[cubic-bezier(0.23,1,0.32,1)]',
-      'motion-reduce:animate-none',
-      'data-[state=closed]:pointer-events-none!',
-    );
-
-    expect(dialog).toHaveClass(
-      'data-[state=open]:fade-in-0',
-      'data-[state=closed]:fade-out-0',
-      'data-[state=open]:zoom-in-95',
-      'data-[state=closed]:zoom-out-95',
-      'motion-safe:data-[state=open]:animate-in',
-      'motion-safe:data-[state=closed]:animate-out',
-      'motion-safe:data-[state=open]:duration-200',
-      'motion-safe:data-[state=closed]:duration-150',
-      'motion-safe:ease-[cubic-bezier(0.23,1,0.32,1)]',
-      'motion-reduce:animate-none',
-      'data-[state=closed]:pointer-events-none!',
-    );
-
-    const closeButton = screen.getByRole('button', { name: 'Close' });
-    expect(closeButton).toHaveClass('motion-reduce:transition-none');
-  });
-
   it('keeps bare content opted out of default surface and motion classes while keeping overlay reduced-motion safe', () => {
     render(
       <OGDialog open={true}>

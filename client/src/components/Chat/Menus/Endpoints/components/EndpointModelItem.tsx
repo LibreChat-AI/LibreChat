@@ -2,8 +2,8 @@ import React, { useMemo } from 'react';
 import { Pin, PinOff } from 'lucide';
 import { VisuallyHidden } from '@ariakit/react';
 import { CheckCircle2, EarthIcon } from 'lucide-react';
+import { isAgentsEndpoint } from 'librechat-data-provider';
 import { MorphIcon, useImageLoad } from '@librechat/client';
-import { isAgentsEndpoint, isAssistantsEndpoint } from 'librechat-data-provider';
 import type { Endpoint } from '~/common';
 import { resolveProviderIcon, resolveFallbackProvider } from '~/hooks/Endpoint/useProviderIcon';
 import { createEndpointIcon } from '~/hooks/Endpoint/useEndpoints';
@@ -11,6 +11,7 @@ import { useModelSelectorContext } from '../ModelSelectorContext';
 import OverflowTooltip from '~/components/ui/OverflowTooltip';
 import { CustomMenuItem as MenuItem } from '../CustomMenu';
 import useActiveItem from '../useActiveItem';
+import { getModelName } from '../utils';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
@@ -52,20 +53,8 @@ function EndpointModelItemComponent({
 
   const { ref: itemRef, isActive } = useActiveItem<HTMLDivElement>();
 
-  let modelName = modelId;
   const avatarUrl = endpoint?.modelIcons?.[modelId ?? ''] || null;
-
-  // Use custom names if available
-  if (endpoint && modelId && isAgentsEndpoint(endpoint.value) && endpoint.agentNames?.[modelId]) {
-    modelName = endpoint.agentNames[modelId];
-  } else if (
-    endpoint &&
-    modelId &&
-    isAssistantsEndpoint(endpoint.value) &&
-    endpoint.assistantNames?.[modelId]
-  ) {
-    modelName = endpoint.assistantNames[modelId];
-  }
+  const modelName = getModelName(endpoint, modelId) ?? modelId;
 
   const handleFavoriteClick = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -75,15 +64,14 @@ function EndpointModelItemComponent({
     onToggleFavorite(modelId);
   };
 
-  const isAgentOrAssistant =
-    isAgentsEndpoint(endpoint.value) || isAssistantsEndpoint(endpoint.value);
+  const isAgent = isAgentsEndpoint(endpoint.value);
 
   const avatarImage = useImageLoad(avatarUrl);
 
   /** A gateway lists models from many makers, so each row shows its own maker's mark. */
   const modelIcon = useMemo(
     () =>
-      isAgentOrAssistant || !modelId
+      isAgent || !modelId
         ? null
         : createEndpointIcon(
             endpoint.value,
@@ -91,7 +79,7 @@ function EndpointModelItemComponent({
             modelId,
             resolveFallbackProvider({ endpoint: endpoint.value, endpointsConfig }),
           ),
-    [isAgentOrAssistant, endpoint.value, endpointsConfig, modelId],
+    [isAgent, endpoint.value, endpointsConfig, modelId],
   );
 
   const renderAvatar = () => {
@@ -113,13 +101,13 @@ function EndpointModelItemComponent({
       );
     }
     /** Decorative: the row is named by the model, and the mark would prefix that name. */
-    const content = isAgentOrAssistant ? endpoint.icon : modelIcon;
+    const content = isAgent ? endpoint.icon : modelIcon;
     if (!content) {
       return null;
     }
     return (
       <div
-        aria-hidden={isAgentOrAssistant ? undefined : true}
+        aria-hidden={isAgent ? undefined : true}
         className="flex h-5 w-5 shrink-0 items-center justify-center overflow-hidden rounded-full"
       >
         {content}
@@ -146,7 +134,7 @@ function EndpointModelItemComponent({
             {renderAvatar()}
             <span
               data-overflow-target=""
-              dir={isAgentOrAssistant ? 'auto' : 'ltr'}
+              dir={isAgent ? 'auto' : 'ltr'}
               className="min-w-0 truncate"
             >
               {modelName}

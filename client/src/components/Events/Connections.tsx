@@ -86,6 +86,7 @@ function offers(data: AdminConnections): Offer[] {
 export default function Connections({
   access,
   webhooks,
+  initialProvider,
   go = (url: string) => window.location.assign(url),
 }: {
   access: EventSetupAccess;
@@ -94,6 +95,8 @@ export default function Connections({
    * by their own form, which opens as that provider's details. Absent, they are not listed here.
    */
   webhooks?: ReactNode;
+  /** Optional provider to open directly when navigating from a provider-specific connect action. */
+  initialProvider?: ConnectionProvider;
   /** Leaves for a provider's page. The same tab is used, so the callback returns to it. */
   go?: (url: string) => void;
 }) {
@@ -105,7 +108,7 @@ export default function Connections({
   const tokens = useEventTokenMutations();
   const [blocked, setBlocked] = useState(false);
   /** The provider whose details are open; none shows the list of providers. */
-  const [open, setOpen] = useState<ConnectionProvider | null>(null);
+  const [open, setOpen] = useState<ConnectionProvider | null>(initialProvider ?? null);
   // Webhook sources are connections too; they are listed and made in their own section.
   const found = (list.data?.connections ?? []).filter((connection) =>
     (providers as readonly string[]).includes(connection.provider),
@@ -310,7 +313,9 @@ export default function Connections({
     };
   };
   /** The provider whose details show: the one opened, or the only one there is to list. */
-  const shown = open ?? (listed.length === 1 ? listed[0] : null);
+  const shown =
+    (open != null && listed.includes(open) ? open : null) ??
+    (listed.length === 1 ? listed[0] : null);
   const countOf = (provider: ConnectionProvider) =>
     all.filter((connection) => connection.provider === provider).length;
   const usedBy = (provider: ConnectionProvider): number | undefined => {

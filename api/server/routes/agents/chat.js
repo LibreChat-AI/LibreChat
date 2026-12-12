@@ -2,16 +2,19 @@ const express = require('express');
 const { logger } = require('@librechat/data-schemas');
 const {
   createMessageFilterPii,
+  rejectSessionBudgetModeration,
   getPreinspectedPrivateText,
   reportLocatorTraversalFailure,
   generateCheckAccess,
   skipAgentCheck,
   createChatResumeContext,
+  createFixedApprovalResolver,
   GenerationJobManager,
   getSafeErrorMetadata,
   validateChatMessageIds,
   admitAssistantRequest,
   createOpenIDTokenRefresh,
+  createKeyRunResume,
 } = require('@librechat/api');
 const { PermissionTypes, Permissions, PermissionBits } = require('librechat-data-provider');
 const {
@@ -27,7 +30,12 @@ const guardSubagentThreadTurn = require('~/server/middleware/validate/subagentTh
 const AgentController = require('~/server/controllers/agents/request');
 const ResumeController = require('~/server/controllers/agents/resume');
 const addTitle = require('~/server/services/Endpoints/agents/title');
-const { getFiles, getRoleByName, getAgentWithVersionCount } = require('~/models');
+const {
+  getFiles,
+  getRoleByName,
+  getAgentWithVersionCount,
+  getFixedScheduleJob,
+} = require('~/models');
 
 const router = express.Router();
 
@@ -43,6 +51,12 @@ const checkAgentResourceAccess = canAccessAgentFromBody({
 
 const restoreResumeContext = createChatResumeContext({
   jobs: GenerationJobManager,
+  resolveFixed: createFixedApprovalResolver({
+    getKey: () => process.env.CREDS_KEY,
+    registry: { getFixedScheduleJob },
+    canAccess: require('~/server/services/Schedules/pause'),
+    jobs: GenerationJobManager,
+  }),
   onError: (error) =>
     logger.warn('[agents/chat] Failed to restore resume context', getSafeErrorMetadata(error)),
 });
@@ -59,6 +73,7 @@ router.use(
     getFiles,
   }),
 );
+router.use(rejectSessionBudgetModeration(process.env));
 router.use(moderateText);
 router.use(checkAgentAccess);
 router.use(checkAgentResourceAccess);
@@ -89,7 +104,7 @@ const resumeController = async (req, res, next) => {
  * @access Private
  * @returns {void}
  */
-router.post('/resume', resumeController);
+router.post('/resume', createKeyRunResume(GenerationJobManager), resumeController);
 
 /**
  * @route POST / (regular endpoint)
@@ -99,6 +114,7 @@ router.post('/resume', resumeController);
  * @param {express.Response} res - The response object, used to send back a response.
  * @returns {void}
  */
+router.post('/fixed/dispatch', controller);
 router.post('/', controller);
 
 /**

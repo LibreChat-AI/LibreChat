@@ -17,6 +17,9 @@ const mockCreateAgentTriggerIngressHandlers = jest.fn((dependencies) => {
 });
 
 jest.mock('@librechat/api', () => ({
+  keyRunContext: jest.requireActual('@librechat/api').keyRunContext,
+  admitChatCompletionOutputProtection:
+    jest.requireActual('@librechat/api').admitChatCompletionOutputProtection,
   createAgentEventBindingHandlers: () => ({
     register: mockRegisterBinding,
     resolve: mockResolveBinding,
@@ -48,7 +51,13 @@ jest.mock('~/server/middleware', () => {
     checkBan: (req, res, next) =>
       req.user.id === 'user-1' && req.get('x-test-ban') ? res.sendStatus(403) : next(),
     agentEventUserLimiter: (_req, _res, next) => next(),
-    configMiddleware: (_req, _res, next) => next(),
+    agentRunLimiters: [],
+    agentRunConcurrency: { admit: (_req, _res, next) => next(), run: (handler) => handler },
+    configMiddleware: (req, _res, next) => {
+      const policy = req.get('x-test-output-policy');
+      if (policy) req.config = { config: { outputProtection: { version: 1, [policy]: {} } } };
+      next();
+    },
     requireTermsAcceptance: (_req, _res, next) => next(),
   };
   const strictRequests = new WeakSet();
@@ -69,7 +78,10 @@ jest.mock('../middleware', () => ({
     next();
   },
   checkRemoteAgentsFeature: (_req, _res, next) => next(),
-  checkAgentPermission: (_req, _res, next) => next(),
+  checkAgentPermission: jest.requireActual('@librechat/api').createCheckRemoteAgentAccess({
+    getAgent: require('~/models').getAgent,
+    getEffectivePermissions: jest.fn(),
+  }),
   checkAgentTriggerPermission: (_req, _res, next) => next(),
 }));
 
@@ -85,6 +97,33 @@ describe('Remote Agents event routes', () => {
     mockGetEvent.mockClear();
     mockRegisterBinding.mockClear();
     mockResolveBinding.mockClear();
+  });
+
+  it.each([
+    ['assistantText', 'assistant_output_unsupported'],
+    ['toolText', 'tool_output_unsupported'],
+  ])('rejects required %s before mounted agent lookup', async (policy, code) => {
+    const response = await request(app)
+      .post('/api/agents/v1/chat/completions')
+      .set('x-test-output-policy', policy)
+      .send({ model: 'missing-agent', messages: [{ role: 'user', content: 'Hello' }] });
+    expect(response.status).toBe(400);
+    expect(response.body.error.code).toBe(code);
+    expect(require('~/models').getAgent).not.toHaveBeenCalled();
+    expect(
+      require('~/server/controllers/agents/openai').OpenAIChatCompletionController,
+    ).not.toHaveBeenCalled();
+  });
+
+  it('retains agent lookup when output protection is off', async () => {
+    const { getAgent } = require('~/models');
+    getAgent.mockClear();
+    const response = await request(app)
+      .post('/api/agents/v1/chat/completions')
+      .send({ model: 'missing-agent', messages: [{ role: 'user', content: 'Hello' }] });
+    expect(response.status).toBe(404);
+    expect(response.body.error.code).toBe('model_not_found');
+    expect(getAgent).toHaveBeenCalledTimes(1);
   });
 
   it('blocks banned principals before event admission', async () => {

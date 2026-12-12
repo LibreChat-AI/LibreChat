@@ -1,12 +1,14 @@
 import { createServer } from 'node:http';
-import { Registry, collectDefaultMetrics, Counter } from 'prom-client';
+import { Registry, collectDefaultMetrics, Counter, Histogram } from 'prom-client';
 import type { Server } from 'node:http';
 import type { SocketConnection } from './socket';
-import { loadBootstrap, resolveGatewayConfig } from './config';
+import { DiscordTokenConfigError, loadBootstrap, resolveGatewayConfig } from './config';
 import { ChannelWorker, recoveryEvent } from './worker';
 import { runSharedWorkers } from './shared/worker';
+import { DiscordGatewayApp } from './discord/app';
 import { WorkspaceClient } from './shared/client';
 import { SharedGatewayApp } from './shared/app';
+import { slack as provider } from './providers';
 import { ServiceError } from './transport';
 import { connectSocket } from './socket';
 import { ChannelClient } from './client';
@@ -17,7 +19,7 @@ import { logger } from './types';
 async function main(): Promise<void> {
   const bootstrap = loadBootstrap(process.env);
   const controller = new AbortController();
-  let app: GatewayApp | SharedGatewayApp | undefined;
+  let app: GatewayApp | SharedGatewayApp | DiscordGatewayApp | undefined;
   let server: Server | undefined;
   let connection: SocketConnection | undefined;
   let worker: Promise<void> | undefined;
@@ -38,13 +40,54 @@ async function main(): Promise<void> {
   process.once('SIGINT', shutdown);
   try {
     const config = bootstrap.config;
-    let application: GatewayApp | SharedGatewayApp;
+    let application: GatewayApp | SharedGatewayApp | DiscordGatewayApp;
     let startWorker: () => Promise<void>;
     let startSocket: (() => Promise<SocketConnection>) | undefined;
-    if (bootstrap.mode === 'shared') {
+    const registry = new Registry();
+    collectDefaultMetrics({ register: registry, prefix: 'channel_gateway_' });
+    const httpRequests = new Counter({
+      name: 'channel_gateway_http_requests_total',
+      help: 'Gateway HTTP requests by bounded outcome',
+      labelNames: ['status'],
+      registers: [registry],
+    });
+    if (bootstrap.mode === 'discord') {
+      const interactions = new Counter({
+        name: 'channel_gateway_discord_interactions_total',
+        help: 'Relayed Discord interactions by the status returned to Discord',
+        labelNames: ['status'],
+        registers: [registry],
+      });
+      const relay = new Histogram({
+        name: 'channel_gateway_discord_relay_seconds',
+        help: 'Time to relay a Discord interaction to LibreChat and receive its acknowledgement',
+        buckets: [0.025, 0.05, 0.1, 0.15, 0.25, 0.5, 1, 1.5, 2, 3],
+        registers: [registry],
+      });
+      const gateway = await DiscordGatewayApp.start(
+        bootstrap.config,
+        logger,
+        controller.signal,
+        fetch,
+        {
+          relayed: (status, seconds) => {
+            interactions.labels(String(status)).inc();
+            relay.observe(seconds);
+          },
+        },
+      );
+      application = gateway;
+      startWorker = gateway.run;
+    } else if (bootstrap.mode === 'shared') {
       const client = new WorkspaceClient(bootstrap.config);
       const settings = await client.bootstrap(controller.signal);
-      application = new SharedGatewayApp(bootstrap.config, client, settings, logger);
+      application = new SharedGatewayApp(
+        bootstrap.config,
+        client,
+        settings,
+        logger,
+        provider.channels,
+      );
       startWorker = () => runSharedWorkers(bootstrap.config, client, logger, controller.signal);
     } else {
       const client = new ChannelClient(bootstrap.config);
@@ -58,14 +101,6 @@ async function main(): Promise<void> {
           connectSocket(runtime, boundApp, bundle.channel.slack.appId, logger, controller.signal);
       startWorker = () => new ChannelWorker(runtime, client, slack, logger).run(controller.signal);
     }
-    const registry = new Registry();
-    collectDefaultMetrics({ register: registry, prefix: 'channel_gateway_' });
-    const httpRequests = new Counter({
-      name: 'channel_gateway_http_requests_total',
-      help: 'Gateway HTTP requests by bounded outcome',
-      labelNames: ['status'],
-      registers: [registry],
-    });
     app = application;
     const listener = createServer((request, response) => {
       response.on('finish', () => httpRequests.labels(String(response.statusCode)).inc());
@@ -120,6 +155,7 @@ async function main(): Promise<void> {
 }
 
 void main().catch((error: unknown) => {
+  if (error instanceof DiscordTokenConfigError) logger.error(error.message);
   if (error instanceof ServiceError) logger.error(recoveryEvent(error));
   logger.error('channel_gateway_startup_failed');
   process.exitCode = 1;

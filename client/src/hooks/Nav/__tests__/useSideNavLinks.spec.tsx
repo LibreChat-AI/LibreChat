@@ -50,14 +50,14 @@ beforeEach(() => {
 });
 
 describe('useSideNavLinks', () => {
-  it('opens Automations in place of the retired Schedules panel', () => {
+  it('mounts the Automations side panel in place of the retired Schedules panel', () => {
     const all = links();
     expect(all.some((link) => link.id === 'schedules')).toBe(false);
     const automations = all.find((link) => link.id === 'automations');
     expect(automations?.title).toBe('com_ui_automations');
-    expect(automations?.Component).toBeUndefined();
-    automations?.onClick?.();
-    expect(mockNavigate).toHaveBeenCalledWith('/automations');
+    expect(automations?.Component).toBeDefined();
+    expect(automations?.navigates).toBeUndefined();
+    expect(automations?.onClick).toBeUndefined();
   });
 
   it('offers Automations for events alone where the deployment runs them', () => {

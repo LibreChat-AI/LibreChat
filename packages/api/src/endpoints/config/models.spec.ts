@@ -664,7 +664,6 @@ describe('createLoadConfigModels – Azure and Vertex models a profile merges', 
     instanceName: 'east',
     version: '2024-10-21',
     deploymentName: 'gpt-4o',
-    assistants: true,
     models: { 'gpt-4o': true },
   };
   const load = (config: AppConfig) =>
@@ -675,7 +674,7 @@ describe('createLoadConfigModels – Azure and Vertex models a profile merges', 
     })({ user: { id: 'user-1' }, config } as unknown as ServerRequest);
 
   it("serves librechat.yaml's Azure models with those a profile's group adds, with re-derivation on", async () => {
-    const yaml = { endpoints: { azureOpenAI: { assistants: true, groups: [east] } } };
+    const yaml = { endpoints: { azureOpenAI: { groups: [east] } } };
     const base = await AppService({ config: structuredClone(yaml) });
     const merge = (rederiveEndpoints: boolean) =>
       mergeOverrideLayers(
@@ -702,9 +701,7 @@ describe('createLoadConfigModels – Azure and Vertex models a profile merges', 
     const models = await load(merge(true));
     const inert = await load(merge(false));
     expect(models[EModelEndpoint.azureOpenAI]).toEqual(['gpt-4o', 'gpt-4o-mini']);
-    expect(models[EModelEndpoint.azureAssistants]).toEqual(['gpt-4o', 'gpt-4o-mini']);
     expect(inert[EModelEndpoint.azureOpenAI]).toEqual(['gpt-4o']);
-    expect(inert[EModelEndpoint.azureAssistants]).toEqual(['gpt-4o']);
   });
 
   it('serves the Vertex AI models a profile writes, with re-derivation on', async () => {
@@ -832,13 +829,11 @@ describe('createLoadConfigModels – scoped discovery', () => {
       google: { models: ['gemini'] },
       azureOpenAI: {
         modelNames: ['deployment'],
-        assistants: true,
-        assistantModels: ['assistant-deployment'],
       },
     });
     await expect(load(req, 'openAI')).resolves.toEqual({ openAI: ['configured'] });
-    await expect(load(req, 'azureAssistants')).resolves.toEqual({
-      azureAssistants: ['assistant-deployment'],
+    await expect(load(req, 'azureOpenAI')).resolves.toEqual({
+      azureOpenAI: ['deployment'],
     });
     expect(fetchModels).not.toHaveBeenCalled();
     expect(getUserKeyValues).not.toHaveBeenCalled();

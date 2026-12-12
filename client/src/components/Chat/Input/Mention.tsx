@@ -7,7 +7,6 @@ import useSelectMention, { mentionEndpoint } from '~/hooks/Input/useSelectMentio
 import { useComposerPreferences } from '~/Providers/ComposerPreferencesContext';
 import { useGetConversation, useLocalize, TranslationKeys } from '~/hooks';
 import { getConvoSwitchLogic, switchesInPlace } from '~/utils';
-import { useAssistantsMapContext } from '~/Providers';
 import useMentions from '~/hooks/Input/useMentions';
 
 type MentionProps = {
@@ -17,7 +16,6 @@ type MentionProps = {
   textAreaRef: React.MutableRefObject<HTMLTextAreaElement | null>;
   commandChar?: string;
   placeholder?: TranslationKeys;
-  includeAssistants?: boolean;
   /**
    * Offers only the choices that change the pane's conversation in place, for a pane that
    * cannot start another one: a conversation open beside the chat.
@@ -32,29 +30,18 @@ function MentionContent({
   textAreaRef,
   commandChar = '@',
   placeholder = 'com_ui_mention',
-  includeAssistants = true,
   inPlace = false,
 }: MentionProps) {
   const localize = useLocalize();
   const getConversation = useGetConversation(index);
   /** The reader's preference as the chat view handed it down, for the list and the pick alike. */
   const { modularChat } = useComposerPreferences();
-  const assistantsMap = useAssistantsMapContext();
   const setShowPopover = useSetRecoilState(popoverAtom);
-  const {
-    options,
-    presets,
-    isLoading,
-    modelSpecs,
-    agentsList,
-    modelsConfig,
-    endpointsConfig,
-    assistantListMap,
-  } = useMentions({ assistantMap: assistantsMap || {}, includeAssistants });
+  const { options, presets, isLoading, modelSpecs, agentsList, modelsConfig, endpointsConfig } =
+    useMentions();
   const { onSelectMention } = useSelectMention({
     presets,
     modelSpecs,
-    assistantsMap,
     modularChat,
     endpointsConfig,
     getConversation,
@@ -87,8 +74,8 @@ function MentionContent({
       options={offered}
       isLoading={isLoading}
       agentsList={agentsList}
-      assistantListMap={assistantListMap}
       modelsConfig={modelsConfig}
+      endpointsConfig={endpointsConfig}
       onSelectMention={(option) => onSelectMention?.(option)}
       onClose={() => setShowPopover(false)}
     />

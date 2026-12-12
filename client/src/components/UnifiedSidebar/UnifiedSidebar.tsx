@@ -33,6 +33,7 @@ import { useLocalize } from '~/hooks';
 import Sidebar from './Sidebar';
 import { cn } from '~/utils';
 import './navigation.css';
+import { INSIGHTS_PATH, isPagePath } from '~/components/Workspace/paths';
 
 function getInitialWidth(): number {
   const saved = localStorage.getItem('side:width');
@@ -109,7 +110,7 @@ function UnifiedSidebar({
   }, [configSettled, allowLayoutTransition]);
 
   const links = useUnifiedSidebarLinks();
-  const isInsightsRoute = location.pathname.startsWith('/insights');
+  const isInsightsRoute = isPagePath(location.pathname, INSIGHTS_PATH);
   const isWorkspacePath = isWorkspaceRoute(location.pathname);
   const workspaceActiveId =
     presentation === 'workspace' ? workspacePanel(location.pathname) : undefined;
@@ -219,6 +220,8 @@ function UnifiedSidebar({
       }
 
       document.body.style.userSelect = 'none';
+      /** A drag follows the pointer; the width tween is for toggles and keyboard steps. */
+      aside.style.transition = 'none';
       const initialWidth = sidebarWidth;
       const maxWidth = (window.innerWidth * 0.4) / remScale;
       /** The scaled minimum can exceed the viewport cap, so it yields to the cap. */
@@ -286,6 +289,7 @@ function UnifiedSidebar({
           pendingClientX = null;
         }
         document.body.style.userSelect = '';
+        aside.style.transition = '';
         resizeCleanupRef.current = null;
         if (commit) {
           localStorage.setItem('side:width', String(Math.round(draftWidth)));
@@ -367,7 +371,11 @@ function UnifiedSidebar({
        * the account menu stays mounted and merely `hidden` — so matching those
        * too would suppress Escape for the drawer permanently.
        */
-      if (document.querySelector('[role="menu"]:not([hidden])') != null) {
+      if (
+        document.querySelector(
+          '[role="menu"]:not([hidden]), [role="listbox"]:not([hidden]), [role="combobox"][aria-expanded="true"]',
+        ) != null
+      ) {
         return;
       }
       handleCollapse();

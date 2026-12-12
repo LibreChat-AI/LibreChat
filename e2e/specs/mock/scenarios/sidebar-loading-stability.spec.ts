@@ -20,7 +20,6 @@ const TRACKED_RAIL_IDS = [
   'nav-panel-skills',
   'nav-panel-automations',
   'nav-panel-prompts',
-  'nav-panel-memories',
   'nav-panel-bookmarks',
   'nav-panel-parameters',
   'nav-panel-mcp-builder',
@@ -40,6 +39,23 @@ async function installDisplacementObserver(page: Page) {
     (window as unknown as Record<string, unknown>).__sidebarRectHistory = history;
     (window as unknown as Record<string, unknown>).__convoRowShifts = rowShifts;
 
+    /** A rail panel slides in from the inline start when it mounts (`PanelTransition`), and
+     *  the search field and the chat list inside it can mount while it plays. That slide is designed motion with its own
+     *  coverage in `panel-dialog-motion.spec.ts`, not displacement, so its running translation is
+     *  taken back out and only where layout puts an element is recorded. */
+    const enterOffset = (el: Element): { x: number; y: number } => {
+      const panel = el.closest('[data-panel-transition]');
+      if (!panel || panel.getAnimations().length === 0) {
+        return { x: 0, y: 0 };
+      }
+      const transform = getComputedStyle(panel).transform;
+      if (transform === 'none') {
+        return { x: 0, y: 0 };
+      }
+      const matrix = new DOMMatrixReadOnly(transform);
+      return { x: matrix.m41, y: matrix.m42 };
+    };
+
     const sample = () => {
       for (const id of ids) {
         const el = document.querySelector(`[data-testid="${id}"]`);
@@ -50,9 +66,10 @@ async function installDisplacementObserver(page: Page) {
         if (rect.width === 0 && rect.height === 0) {
           continue;
         }
+        const offset = enterOffset(el);
         const next = {
-          x: Math.round(rect.x),
-          y: Math.round(rect.y),
+          x: Math.round(rect.x - offset.x),
+          y: Math.round(rect.y - offset.y),
           w: Math.round(rect.width),
           h: Math.round(rect.height),
         };
@@ -163,11 +180,37 @@ function buildSyntheticConvos(count: number) {
   });
 }
 
+async function isolateSharedSidebarState(page: Page) {
+  await page.route('**/api/agents/chat/active', async (route) => {
+    await route.fulfill({ json: { activeJobIds: [] } });
+  });
+  await page.route('**/api/user/settings/pinned-order', async (route) => {
+    await route.fulfill({ json: [] });
+  });
+  await page.route('**/api/banner', async (route) => {
+    await route.fulfill({ status: 200, body: '' });
+  });
+}
+
 test('desktop rail actions and footer stay anchored across staggered capability hydration @scenario:sidebar-rail-loading-stability', async ({
   page,
 }) => {
   test.setTimeout(60_000);
   await installDisplacementObserver(page);
+  await isolateSharedSidebarState(page);
+
+  await page.route('**/api/user/settings/favorites', async (route) => {
+    await route.fulfill({ json: [] });
+  });
+  await page.route('**/api/search/enable', async (route) => {
+    await route.fulfill({ json: true });
+  });
+  await page.route('**/api/projects*', async (route) => {
+    await route.fulfill({ json: { projects: [], nextCursor: null } });
+  });
+  await page.route('**/api/convos*', async (route) => {
+    await route.fulfill({ json: { conversations: [], nextCursor: null } });
+  });
 
   await page.route('**/api/config', async (route) => {
     const response = await route.fetch();
@@ -226,7 +269,7 @@ test('desktop rail actions and footer stay anchored across staggered capability 
 
   await page.route('**/api/insights/access', async (route) => {
     await delay(260);
-    await route.fulfill({ json: { access: true } });
+    await route.fulfill({ json: { access: true, scopes: ['agents'] } });
   });
 
   await page.goto('/c/new');
@@ -270,6 +313,7 @@ test('zero-pin accounts, desktop search, and empty/error states settle without d
 }) => {
   test.setTimeout(60_000);
   await installDisplacementObserver(page);
+  await isolateSharedSidebarState(page);
 
   let searchEnabled = true;
   let failConvos = false;
@@ -347,6 +391,7 @@ test('virtualized conversation rows keep accurate heights, focus, and RTL chevro
 }) => {
   test.setTimeout(60_000);
   await installDisplacementObserver(page);
+  await isolateSharedSidebarState(page);
 
   const convos = buildSyntheticConvos(24);
   await page.route('**/api/user/settings/favorites', async (route) => {

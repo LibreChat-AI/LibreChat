@@ -18,7 +18,10 @@ const db = require('~/models');
 
 const producer = createAgentTriggerProducerBinding();
 const dependencies = {
-  storage: createResponseStorage(mongoose, { getMCPAppMessageBudget: db.getMCPAppMessageBudget }),
+  storage: createResponseStorage(mongoose, {
+    ...db.fixedScheduleWrites,
+    getMCPAppMessageBudget: db.getMCPAppMessageBudget,
+  }),
   jobs: GenerationJobManager,
   getDeploymentConfig: getAppConfig,
   publicBaseURL: process.env.DOMAIN_CLIENT,
@@ -26,6 +29,13 @@ const dependencies = {
   getKey: db.getAgentApiKeyById,
   authorizeBinding: (...args) =>
     require('./ChannelAuthority').authorizeChannelResponseKeySource(...args),
+  // Required on first use: the limiters read `rateLimits` once librechat.yaml has loaded.
+  runs: {
+    transfer: (...args) =>
+      require('~/server/middleware/limiters/messageLimiters').agentRunConcurrency.transfer(...args),
+    release: (...args) =>
+      require('~/server/middleware/limiters/messageLimiters').agentRunConcurrency.release(...args),
+  },
   getRole: db.getRoleByName,
   getConfig: (user) =>
     getAppConfig({

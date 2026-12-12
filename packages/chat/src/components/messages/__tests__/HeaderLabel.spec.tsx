@@ -2,7 +2,11 @@
  * @jest-environment jsdom
  */
 import { render, screen } from '@testing-library/react';
-import HeaderLabel, { getHeaderHoverLabel, getHeaderModelName } from '../HeaderLabel';
+import HeaderLabel, {
+  getHeaderHoverLabel,
+  getHeaderModelName,
+  resolveHeaderHoverLabel,
+} from '../HeaderLabel';
 import { initEnglish } from '../../../__fixtures__/i18n';
 
 beforeAll(initEnglish);
@@ -16,7 +20,7 @@ describe('getHeaderModelName', () => {
     expect(getHeaderModelName('agent_abc')).toBeUndefined();
   });
 
-  /* An Assistants-endpoint message keys the assistant map by `assistant.id`, so
+  /* Older messages use the stored document id, so
      its `model` field holds an `asst_` id rather than a model name. */
   it('prefers a real model over an assistant document id', () => {
     expect(getHeaderModelName(undefined, 'gpt-4o', 'asst_abc')).toBe('gpt-4o');
@@ -38,6 +42,41 @@ describe('getHeaderHoverLabel', () => {
   it('withholds the model when the sender is a configured label', () => {
     expect(getHeaderHoverLabel(true, 'z-ai/glm-5.3-flash')).toBeUndefined();
     expect(getHeaderHoverLabel(true, 'agent_abc', 'z-ai/glm-5.3-flash')).toBeUndefined();
+  });
+});
+
+describe('resolveHeaderHoverLabel', () => {
+  const endpointsConfig = {
+    Gateway: {
+      order: 0,
+      modelLabels: { 'claude-opus-4-8': 'Opus 4.8', blank: '   ' },
+    },
+    agents: {
+      order: 1,
+      modelLabels: { 'claude-opus-4-8': 'Hidden Agent Model' },
+    },
+  };
+
+  it('substitutes a configured model label for a custom endpoint', () => {
+    expect(resolveHeaderHoverLabel(endpointsConfig, 'Gateway', false, 'claude-opus-4-8')).toBe(
+      'Opus 4.8',
+    );
+  });
+
+  it('falls back to the raw model id when no label or a blank label is set', () => {
+    expect(resolveHeaderHoverLabel(endpointsConfig, 'Gateway', false, 'claude-sonnet-4-6')).toBe(
+      'claude-sonnet-4-6',
+    );
+    expect(resolveHeaderHoverLabel(endpointsConfig, 'Gateway', false, 'blank')).toBe('blank');
+  });
+
+  it('withholds the hover label when the sender is configured or endpoint is agents', () => {
+    expect(
+      resolveHeaderHoverLabel(endpointsConfig, 'Gateway', true, 'claude-opus-4-8'),
+    ).toBeUndefined();
+    expect(resolveHeaderHoverLabel(endpointsConfig, 'agents', false, 'claude-opus-4-8')).toBe(
+      'claude-opus-4-8',
+    );
   });
 });
 

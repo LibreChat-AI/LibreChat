@@ -9,7 +9,7 @@ import {
   OGDialogTrigger,
   OGDialogContent,
 } from '@librechat/client';
-import { useGetEndpointsQuery } from '~/data-provider';
+import { useGetEndpointsQuery, useGetStartupConfig } from '~/data-provider';
 import useProviderKeys from './useProviderKeys';
 import ProviderKeyRow from './ProviderKeyRow';
 import { useLocalize } from '~/hooks';
@@ -19,6 +19,7 @@ export default function ProviderKeys() {
   const [open, setOpen] = useState(false);
   const contentRef = useRef<HTMLDivElement>(null);
   const { data: endpointsConfig } = useGetEndpointsQuery();
+  const { data: startup } = useGetStartupConfig();
   const endpoints = useProviderKeys();
 
   const handleOpenAutoFocus = (event: Event) => {
@@ -28,7 +29,7 @@ export default function ProviderKeys() {
 
   return (
     <div className="flex items-center justify-between">
-      <Label id="provider-api-keys-label">
+      <Label variant="row" id="provider-api-keys-label">
         {localize('com_ui_settings_label_provider_api_keys')}
       </Label>
       <OGDialog open={open} onOpenChange={setOpen}>
@@ -51,17 +52,18 @@ export default function ProviderKeys() {
               <InfoHoverCard text={localize('com_ui_provider_api_keys_description')} />
             </div>
           </OGDialogHeader>
-          {endpointsConfig && (
-            <div className="divide-border-light divide-y">
-              {endpoints.map((endpoint) => (
-                <ProviderKeyRow
-                  key={endpoint}
-                  endpoint={endpoint}
-                  endpointsConfig={endpointsConfig}
-                />
-              ))}
-            </div>
-          )}
+          <div>
+            {endpoints.map((endpoint) => (
+              <ProviderKeyRow
+                key={endpoint}
+                endpoint={endpoint}
+                endpointsConfig={endpointsConfig}
+              />
+            ))}
+            {startup?.archiveFileKeys?.map((archive) => (
+              <ProviderKeyRow key={archive.name} endpoint={archive.name} archive={archive} />
+            ))}
+          </div>
         </OGDialogContent>
       </OGDialog>
     </div>

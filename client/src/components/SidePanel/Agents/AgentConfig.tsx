@@ -1,5 +1,6 @@
 import { SlidersHorizontal } from 'lucide-react';
 import { Button, Input, Label } from '@librechat/client';
+import { getEndpointField } from 'librechat-data-provider';
 import { Controller, useWatch, useFormContext } from 'react-hook-form';
 import type { ReactNode } from 'react';
 import type { InstructionsPromptStatus } from './Instructions';
@@ -10,13 +11,13 @@ import { useWorkspace } from '~/components/Workspace/presentation';
 import { FieldLabel } from '~/components/Workspace/Page/Field';
 import AgentCategorySelector from './AgentCategorySelector';
 import { useLocalize, useAgentCapabilities } from '~/hooks';
+import { validateEmail, getModelLabel, cn } from '~/utils';
 import AdvancedPanel from './Advanced/AdvancedPanel';
 import { useAgentFileEntries } from './Tools/hooks';
 import { useAgentPanelContext } from '~/Providers';
 import { useProviderIcon } from '~/hooks/Endpoint';
 import VersionPanel from './Version/VersionPanel';
 import ToolsSection from './Tools/ToolsSection';
-import { validateEmail, cn } from '~/utils';
 import Instructions from './Instructions';
 import FileContext from './FileContext';
 import AgentAvatar from './AgentAvatar';
@@ -32,6 +33,7 @@ export default function AgentConfig({
   onRetryInstructionsPrompt,
   channels,
   providers = NO_PROVIDERS,
+  profileAction,
   capabilitiesAction,
   events,
 }: {
@@ -41,8 +43,11 @@ export default function AgentConfig({
   providers?: StringOption[];
   /** The Channels section, placed with the other parts that shape how people reach the agent. */
   channels?: ReactNode;
-  /** Sits at the end of the Capabilities heading, the top of the column beside the history
+  /** Sits at the end of the Profile heading, the top right of the form beside the history
    *  pane, such as the control that puts that pane away. */
+  profileAction?: ReactNode;
+  /** Sits at the end of the Capabilities heading, where the two-column form puts that
+   *  column beside the history pane. */
   capabilitiesAction?: ReactNode;
   /** The viewer's event subscriptions on the agent: what outside events start a run of it. */
   events?: ReactNode;
@@ -64,6 +69,12 @@ export default function AgentConfig({
   const { contextFiles } = useAgentFileEntries();
 
   const providerValue = typeof provider === 'string' ? provider : provider?.value;
+  const modelLabels = getEndpointField(
+    endpointsConfig,
+    typeof providerValue === 'string' ? providerValue : undefined,
+    'modelLabels',
+  );
+  const modelDisplayName = model ? (getModelLabel(modelLabels, model) ?? model) : undefined;
   const { provider: providerId, imageURL } = useProviderIcon({
     endpoint: providerValue as string,
     endpointsConfig,
@@ -74,6 +85,7 @@ export default function AgentConfig({
       id="provider"
       type="button"
       onClick={() => setActivePanel(Panel.model)}
+      title={modelDisplayName}
       className={cn(
         'border-border-control bg-surface-secondary text-text-primary hover:bg-surface-tertiary focus-visible:ring-ring-primary relative flex h-9 w-full min-w-0 items-center overflow-hidden rounded-lg border text-sm font-medium transition-colors focus:outline-hidden focus-visible:ring-2',
         model != null && model ? 'px-1' : 'px-3',
@@ -90,9 +102,7 @@ export default function AgentConfig({
             />
           </div>
         )}
-        <span className="truncate">
-          {model != null && model ? model : localize('com_ui_select_model')}
-        </span>
+        <span className="truncate">{modelDisplayName || localize('com_ui_select_model')}</span>
       </div>
     </button>
   );
@@ -337,7 +347,7 @@ export default function AgentConfig({
     return (
       <div data-page-columns="">
         <div data-page-main="">
-          <Section title={localize('com_agents_section_profile')}>
+          <Section title={localize('com_agents_section_profile')} action={profileAction}>
             {/* The avatar spans both rows, so the description sits under the name instead of
               starting a third row of its own. */}
             <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 sm:grid-cols-[auto_minmax(0,1fr)_12.5rem]">

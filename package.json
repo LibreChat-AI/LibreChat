@@ -38,6 +38,7 @@
     "ban-user": "node config/ban-user.js",
     "delete-user": "node config/delete-user.js",
     "recover-skill-upload": "npm run recover-skill-upload --workspace api --",
+    "recover-file-embeddings": "npm run recover-file-embeddings --workspace api --",
     "reset-meili-sync": "node config/reset-meili-sync.js",
     "create-error-convo": "node config/create-error-convo.js",
     "update-banner": "node config/update-banner.js",
@@ -153,6 +154,10 @@
     "migrate:search-tokens:dry-run": "node config/migrate-search-tokens.js --dry-run",
     "migrate:agent-favorite-counts": "node config/migrate-agent-favorite-counts.js",
     "migrate:agent-favorite-counts:dry-run": "node config/migrate-agent-favorite-counts.js --dry-run",
+    "migrate:agent-mcp-grants": "node config/migrate-agent-mcp-grants.js",
+    "migrate:agent-mcp-grants:dry-run": "node config/migrate-agent-mcp-grants.js --dry-run",
+    "migrate:azure-blob-urls": "node config/migrate-azure-blob-urls.js",
+    "migrate:azure-blob-urls:dry-run": "node config/migrate-azure-blob-urls.js --dry-run",
     "flush-cache": "node config/flush-cache.js",
     "migrate:agent-permissions:dry-run": "node config/migrate-agent-permissions.js --dry-run",
     "migrate:agent-permissions": "node config/migrate-agent-permissions.js",
@@ -276,7 +281,7 @@
     "hono": "^4.13.18",
     "@hono/node-server": "^2.1.8",
     "monaco-editor": {
-      "dompurify": "3.4.17"
+      "dompurify": "3.5.1"
     },
     "test-exclude": {
       ".": "^8.0.0",

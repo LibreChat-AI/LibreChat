@@ -121,11 +121,13 @@ export function useRailReadiness({
   isInsightsRoute,
   hasAgentsLink = true,
   hasParametersLink = true,
+  hasMcpLink = true,
 }: {
   workspace: boolean;
   isInsightsRoute: boolean;
   hasAgentsLink?: boolean;
   hasParametersLink?: boolean;
+  hasMcpLink?: boolean;
 }): RailReadiness {
   const queryClient = useQueryClient();
   const auth = useContext(AuthContext);
@@ -237,7 +239,9 @@ export function useRailReadiness({
     const needsMcpDiscovery =
       mcpPermissions?.[Permissions.USE] === true && mcpPermissions?.[Permissions.CREATE] !== true;
     if (needsMcpDiscovery && !isInsightsRoute && !mcpReleasedRef.current.released) {
-      const mcpQuery = queryClient.getQueryCache().find([QueryKeys.mcpServers], { exact: true });
+      const mcpQuery = queryClient
+        .getQueryCache()
+        .find<Record<string, unknown>>([QueryKeys.mcpServers], { exact: true });
       /** Keep Insights held across both catalog warmup (query created while disabled)
        *  and the initial fetch so deferred discovery never renders Insights and retracts it. */
       const mcpDiscoveryPending =
@@ -246,7 +250,16 @@ export function useRailReadiness({
         mcpQuery.state.dataUpdatedAt === 0 &&
         mcpQuery.state.errorUpdatedAt === 0 &&
         mcpQuery.state.fetchFailureCount === 0;
-      if (mcpDiscoveryPending) {
+      const mcpServers = mcpQuery?.state.data;
+      const mcpReadyInCache = Boolean(
+        mcpQuery != null &&
+          mcpQuery.getObserversCount() > 0 &&
+          mcpQuery.state.status === 'success' &&
+          mcpServers != null &&
+          typeof mcpServers === 'object' &&
+          Object.keys(mcpServers).length > 0,
+      );
+      if (mcpDiscoveryPending || (mcpReadyInCache && !hasMcpLink)) {
         mcpReady = false;
       }
     }

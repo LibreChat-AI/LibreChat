@@ -1120,7 +1120,7 @@ describe('getOpenAILLMConfig', () => {
       expect(result.llmConfig).toHaveProperty('useResponsesApi', true);
       expect(result.llmConfig.modelKwargs).toEqual({
         max_output_tokens: 2048,
-        text: { verbosity: Verbosity.low },
+        text: { format: { type: 'text' }, verbosity: Verbosity.low },
       });
     });
 
@@ -1747,6 +1747,7 @@ describe('getOpenAILLMConfig', () => {
 
       expect(result.llmConfig).not.toHaveProperty('verbosity');
       expect(result.llmConfig.modelKwargs).toHaveProperty('text', {
+        format: { type: 'text' },
         verbosity: 'xhigh',
       });
     });
@@ -2101,7 +2102,10 @@ describe('getOpenAILLMConfig', () => {
         },
       });
 
-      expect(result.llmConfig.modelKwargs).toHaveProperty('text', { verbosity: Verbosity.low });
+      expect(result.llmConfig.modelKwargs).toHaveProperty('text', {
+        format: { type: 'text' },
+        verbosity: Verbosity.low,
+      });
       expect(result.llmConfig.modelKwargs).not.toHaveProperty('verbosity');
     });
   });
@@ -2154,6 +2158,297 @@ describe('applyDefaultParams', () => {
       maxTokens: 4096,
       topP: 0.9,
     });
+  });
+});
+
+describe('Responses text format', () => {
+  it('should stamp a plain-text format when useResponsesApi is true and no text is set', () => {
+    const result = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+        useResponsesApi: true,
+      },
+    });
+
+    expect(result.llmConfig.modelKwargs).toHaveProperty('text', { format: { type: 'text' } });
+  });
+
+  it('should keep verbosity when stamping the text format', () => {
+    const result = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+        verbosity: Verbosity.low,
+        useResponsesApi: true,
+      },
+    });
+
+    expect(result.llmConfig.modelKwargs).toHaveProperty('text', {
+      format: { type: 'text' },
+      verbosity: Verbosity.low,
+    });
+  });
+
+  it('should not stamp a text format when response_format is set', () => {
+    const result = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+      },
+      addParams: {
+        response_format: { type: 'json_object' },
+        useResponsesApi: true,
+      },
+    });
+
+    expect(result.llmConfig.modelKwargs?.text).toBeUndefined();
+  });
+
+  it('should not stamp a text format when useResponsesApi is false', () => {
+    const result = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-4o',
+        useResponsesApi: false,
+      },
+    });
+
+    expect(result.llmConfig.modelKwargs?.text).toBeUndefined();
+  });
+
+  it('should preserve a valid configured text format in modelKwargs for the wire', () => {
+    const result = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+      },
+      addParams: {
+        text: { format: { type: 'json_schema', name: 'answer', schema: { type: 'object' } } },
+        useResponsesApi: true,
+      },
+    });
+
+    const expected = {
+      format: { type: 'json_schema', name: 'answer', schema: { type: 'object' } },
+    };
+    expect(result.llmConfig).toMatchObject({ text: expected });
+    expect(result.llmConfig.modelKwargs).toHaveProperty('text', expected);
+  });
+
+  it('should merge a configured valid text format with verbosity instead of letting modelKwargs clobber it', () => {
+    const result = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+        verbosity: Verbosity.low,
+        useResponsesApi: true,
+      },
+      addParams: {
+        text: { format: { type: 'json_object' } },
+      },
+    });
+
+    expect(result.llmConfig.modelKwargs).toHaveProperty('text', {
+      format: { type: 'json_object' },
+      verbosity: Verbosity.low,
+    });
+  });
+
+  it('should merge a configured valid text format over a malformed modelKwargs.text', () => {
+    const result = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+        useResponsesApi: true,
+        text: { format: { type: 'json_object' } },
+      } as Partial<t.OpenAIParameters>,
+      inferenceParameters: { text: { format: {} } },
+    });
+
+    expect(result.llmConfig.modelKwargs).toHaveProperty('text', {
+      format: { type: 'json_object' },
+    });
+  });
+
+  it('should not stamp a text format when response_format is set in modelKwargs', () => {
+    const fromInference = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+        useResponsesApi: true,
+      },
+      inferenceParameters: {
+        response_format: { type: 'json_object' },
+      },
+    });
+
+    expect(fromInference.llmConfig.modelKwargs?.text).toBeUndefined();
+
+    const fromAddParams = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+        useResponsesApi: true,
+      },
+      addParams: {
+        modelKwargs: { response_format: { type: 'json_object' } },
+      },
+    });
+
+    expect(fromAddParams.llmConfig.modelKwargs?.text).toBeUndefined();
+  });
+
+  it('should remove a malformed modelKwargs.text when response_format is set', () => {
+    const result = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+      },
+      inferenceParameters: {
+        text: { format: {} },
+      },
+      addParams: {
+        response_format: { type: 'json_object' },
+        useResponsesApi: true,
+      },
+    });
+
+    expect(result.llmConfig.modelKwargs?.text).toBeUndefined();
+  });
+
+  it('should derive text.format from response_format when verbosity creates modelKwargs.text', () => {
+    const result = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+        verbosity: Verbosity.low,
+      },
+      addParams: {
+        response_format: {
+          type: 'json_schema',
+          json_schema: {
+            name: 'answer',
+            schema: { type: 'object' },
+            strict: true,
+          },
+        },
+        useResponsesApi: true,
+      },
+    });
+
+    expect(result.llmConfig.modelKwargs).toHaveProperty('text', {
+      verbosity: Verbosity.low,
+      format: {
+        type: 'json_schema',
+        name: 'answer',
+        schema: { type: 'object' },
+        strict: true,
+      },
+    });
+  });
+
+  it('should stamp a text format over an empty text value configured on llmConfig', () => {
+    const result = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+      },
+      addParams: {
+        text: {},
+        useResponsesApi: true,
+      },
+    });
+
+    expect(result.llmConfig.modelKwargs).toHaveProperty('text', { format: { type: 'text' } });
+  });
+
+  it('should merge a configured text value without a format when stamping', () => {
+    const result = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+      },
+      addParams: {
+        text: { verbosity: Verbosity.low },
+        useResponsesApi: true,
+      },
+    });
+
+    expect(result.llmConfig).toMatchObject({ text: { verbosity: Verbosity.low } });
+    expect(result.llmConfig.modelKwargs).toHaveProperty('text', {
+      format: { type: 'text' },
+      verbosity: Verbosity.low,
+    });
+  });
+
+  it('should not stamp a text format when dropParams contains text', () => {
+    const result = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+        useResponsesApi: true,
+      },
+      dropParams: ['text'],
+    });
+
+    expect(result.llmConfig.modelKwargs?.text).toBeUndefined();
+  });
+
+  it('should stamp a text format over a malformed format without a type', () => {
+    const missingType = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+        useResponsesApi: true,
+      },
+      inferenceParameters: { text: { format: {} } },
+    });
+
+    expect(missingType.llmConfig.modelKwargs).toHaveProperty('text', { format: { type: 'text' } });
+
+    const blankType = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+        useResponsesApi: true,
+      },
+      inferenceParameters: { text: { format: { type: '   ' } } },
+    });
+
+    expect(blankType.llmConfig.modelKwargs).toHaveProperty('text', { format: { type: 'text' } });
   });
 });
 
@@ -2213,5 +2508,140 @@ describe('clearSamplingControls', () => {
     expect(effective.modelKwargs).toEqual({ max_completion_tokens: 100 });
     expect(effective).toMatchObject({ reasoning: { effort: 'high' } });
     expect(inherited.modelKwargs).toEqual({ top_logprobs: 2, max_completion_tokens: 100 });
+  });
+});
+
+describe('getOpenAILLMConfig prompt cache levers', () => {
+  const build = (overrides: Partial<Parameters<typeof getOpenAILLMConfig>[0]> = {}) =>
+    getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: { model: 'gpt-5.6' },
+      ...overrides,
+    }).llmConfig as Record<string, unknown>;
+
+  it('sends the configured retention to first-party OpenAI but not to a gateway', () => {
+    expect(build({ promptCacheRetention: '24h' }).promptCacheRetention).toBe('24h');
+    expect(
+      build({ promptCacheRetention: '24h', baseURL: 'https://gateway.example.com/v1' })
+        .promptCacheRetention,
+    ).toBeUndefined();
+  });
+
+  it('keeps a hand-set prompt_cache_key from being overwritten by the serializer', () => {
+    const config = build({ addParams: { prompt_cache_key: 'pinned' } });
+    expect(config.promptCacheKey).toBe('pinned');
+    expect(config.modelKwargs).not.toHaveProperty('prompt_cache_key');
+  });
+
+  it('lets an administrator drop retention in either spelling, and an author not set it', () => {
+    expect(
+      build({ promptCacheRetention: '24h', dropParams: ['prompt_cache_retention'] })
+        .promptCacheRetention,
+    ).toBeUndefined();
+    expect(
+      build({
+        modelOptions: { model: 'gpt-5.6', promptCacheRetention: '24h' } as never,
+      }).promptCacheRetention,
+    ).toBeUndefined();
+  });
+
+  it('does not promote a raw cache control past a whole-modelKwargs drop', () => {
+    const config = build({
+      addParams: { prompt_cache_retention: '24h', prompt_cache_key: 'pinned' },
+      dropParams: ['modelKwargs'],
+    });
+    expect(config.promptCacheRetention).toBeUndefined();
+    expect(config.promptCacheKey).toBeUndefined();
+  });
+});
+
+describe('getOpenAILLMConfig prompt cache key policy', () => {
+  const build = (overrides: Partial<Parameters<typeof getOpenAILLMConfig>[0]> = {}) =>
+    getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      promptCacheKeyEnabled: true,
+      modelOptions: { model: 'gpt-5.6' },
+      ...overrides,
+    }).llmConfig as Record<string, unknown>;
+
+  it('allows a synthesized key on first-party OpenAI only', () => {
+    expect(build().promptCacheKeyEnabled).toBe(true);
+    expect(build({ baseURL: 'https://gateway.example.com/v1' }).promptCacheKeyEnabled).toBe(
+      undefined,
+    );
+  });
+
+  it.each([
+    ['the endpoint does not enable the key', { promptCacheKeyEnabled: undefined }],
+    ['an administrator pinned a key', { addParams: { prompt_cache_key: 'pinned' } }],
+    ['an administrator dropped the key', { dropParams: ['prompt_cache_key'] }],
+  ])('leaves the key alone when %s', (_label, overrides) => {
+    expect(build(overrides).promptCacheKeyEnabled).toBeUndefined();
+  });
+
+  it('does not let an agent author widen the scope to every user', () => {
+    const config = build({
+      promptCacheScope: 'user',
+      modelOptions: { model: 'gpt-5.6', promptCacheScope: 'shared' } as never,
+    });
+    expect(config.promptCacheScope).toBe('user');
+  });
+});
+
+describe('getOpenAILLMConfig prompt cache key on xAI', () => {
+  const build = (overrides: Partial<Parameters<typeof getOpenAILLMConfig>[0]> = {}) =>
+    getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: 'xai',
+      baseURL: 'https://api.x.ai/v1',
+      promptCacheKeyEnabled: true,
+      promptCacheScope: 'user',
+      modelOptions: { model: 'grok-4.20-0309-non-reasoning' },
+      ...overrides,
+    }).llmConfig as Record<string, unknown>;
+
+  it('marks the key for synthesis on api.x.ai when the endpoint opts in', () => {
+    const config = build();
+    expect(config.promptCacheKeyEnabled).toBe(true);
+    expect(config.promptCacheScope).toBe('user');
+  });
+
+  it('leaves the default configuration untouched', () => {
+    expect(build({ promptCacheKeyEnabled: undefined }).promptCacheKeyEnabled).toBeUndefined();
+  });
+
+  it.each([
+    ['a gateway in front of xAI', { baseURL: 'https://gateway.example.com/v1' }],
+    ['OpenRouter', { baseURL: 'https://openrouter.ai/api/v1', useOpenRouter: true }],
+    ['a lookalike host', { baseURL: 'https://api.x.ai.evil.example/v1' }],
+  ])('never marks the key for %s', (_label, overrides) => {
+    const config = build(overrides as Partial<Parameters<typeof getOpenAILLMConfig>[0]>);
+    expect(config.promptCacheKeyEnabled).toBeUndefined();
+    expect(config.promptCacheKey).toBeUndefined();
+  });
+
+  it('moves an administrator-pinned key onto the constructor field on api.x.ai only', () => {
+    const addParams = { prompt_cache_key: 'pinned' };
+    expect(build({ addParams }).promptCacheKey).toBe('pinned');
+    expect(build({ addParams, baseURL: 'https://gateway.example.com/v1' }).promptCacheKey).toBe(
+      undefined,
+    );
+  });
+
+  it.each(['prompt_cache_key', 'promptCacheKey'])('honors a %s drop over a pinned key', (drop) => {
+    const config = build({
+      addParams: { prompt_cache_key: 'pinned' },
+      dropParams: [drop],
+      promptCacheRetention: '24h',
+    });
+    expect(config.promptCacheKey).toBeUndefined();
+    expect(config.promptCacheKeyEnabled).toBeUndefined();
+    expect(config).not.toHaveProperty('modelKwargs.prompt_cache_key');
+    expect(config.promptCacheRetention).toBeUndefined();
   });
 });

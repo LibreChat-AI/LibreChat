@@ -1,10 +1,9 @@
 import { useMemo } from 'react';
 import { useLocalize } from '@librechat/client';
-import { isEphemeralAgentId } from 'librechat-data-provider';
+import { isEphemeralAgentId, isRetiredEndpoint } from 'librechat-data-provider';
 import type {
   AgentDisplay,
   TMessage,
-  Assistant,
   TAttachment,
   TConversation,
   SearchResultData,
@@ -20,8 +19,8 @@ import { useMessagesHost } from '../../react/messages/host';
 import { AuthorContext } from '../../react/messages/author';
 import { renderMessageIcon } from '../icons/MessageIcon';
 import { renderContentParts } from '../contentRenderer';
+import { resolveHeaderHoverLabel } from './HeaderLabel';
 import { useMessagePartsHost } from '../../react/host';
-import { getHeaderHoverLabel } from './HeaderLabel';
 import { renderMessageBody } from './MessageBody';
 import MessageFooter from './MessageFooter';
 import { renderWakeup } from './Wakeup';
@@ -44,7 +43,6 @@ export type ContentRowProps = {
   label: string;
   iconData: MessageIconData;
   agent?: AgentDisplay;
-  assistant?: Assistant;
   /** Whether the sender's name comes from configuration rather than the model. */
   hasConfiguredSender: boolean;
   /** Drops the avatar and name from a turn by the agent the header's model selector shows. */
@@ -83,6 +81,7 @@ export type ContentRowProps = {
 /** A row drawn outside the chat's context cannot resubmit; its text body is read-only. */
 const noAsk: TAskFunction = () => undefined;
 const noSiblings = (): void => undefined;
+const noEndpointsConfig = () => undefined;
 
 /** A subagent's wake-up row, named and drawn as the subagent; only such a row reads the agents. */
 function SubagentWakeupRow(
@@ -102,24 +101,21 @@ function isSelectedAuthor({
   agent,
   index,
   message,
-  assistant,
   conversation,
   selectedSender,
   hasParallelContent,
 }: Pick<
   ContentRowProps,
-  | 'agent'
-  | 'index'
-  | 'message'
-  | 'assistant'
-  | 'conversation'
-  | 'selectedSender'
-  | 'hasParallelContent'
+  'agent' | 'index' | 'message' | 'conversation' | 'selectedSender' | 'hasParallelContent'
 >): boolean {
   if (message.isCreatedByUser === true || conversation == null) {
     return false;
   }
-  if (conversation.subagentThread != null) {
+  if (
+    conversation.subagentThread != null ||
+    isRetiredEndpoint(conversation.endpoint) ||
+    isRetiredEndpoint(conversation.endpointType)
+  ) {
     return false;
   }
   if (agent != null) {
@@ -127,10 +123,7 @@ function isSelectedAuthor({
   }
   /** A spec or endpoint turn runs as an ephemeral agent, whose id the server saves on the
    *  conversation; only a saved agent is another author. */
-  if (
-    assistant != null ||
-    (conversation.agent_id != null && !isEphemeralAgentId(conversation.agent_id))
-  ) {
+  if (conversation.agent_id != null && !isEphemeralAgentId(conversation.agent_id)) {
     return false;
   }
   return (
@@ -154,7 +147,6 @@ export default function ContentRow({
   label,
   iconData,
   agent,
-  assistant,
   hasConfiguredSender,
   hideSelectedAuthor = false,
   selectedSender,
@@ -183,7 +175,9 @@ export default function ContentRow({
     renderMessageBody: renderBody = renderMessageBody,
     renderMessageIcon: renderIcon,
     renderWakeup: renderWakeupCard = renderWakeup,
+    useEndpointsConfig = noEndpointsConfig,
   } = useMessagesHost();
+  const endpointsConfig = useEndpointsConfig() ?? undefined;
   const textOnly = body == null && message.content == null;
   /** Only a row with no content parts can be a wake-up, so a parts row parses nothing. */
   const wakeup = useMemo(
@@ -199,7 +193,6 @@ export default function ContentRow({
       agent,
       index,
       message,
-      assistant,
       conversation,
       selectedSender,
       hasParallelContent,
@@ -207,10 +200,10 @@ export default function ContentRow({
 
   const author = useMemo(
     () => ({
-      icon: (renderIcon ?? renderMessageIcon)({ iconData, assistant, agent }),
+      icon: (renderIcon ?? renderMessageIcon)({ iconData, agent }),
       label,
     }),
-    [renderIcon, iconData, assistant, agent, label],
+    [renderIcon, iconData, agent, label],
   );
 
   const subagentTask = wakeup?.kind === 'subagent' ? wakeup.tasks[0] : undefined;
@@ -221,10 +214,11 @@ export default function ContentRow({
     id: message.messageId,
     icon: author.icon,
     label: author.label,
-    hoverLabel: getHeaderHoverLabel(
+    hoverLabel: resolveHeaderHoverLabel(
+      endpointsConfig,
+      message.endpoint ?? conversation?.endpoint,
       hasConfiguredSender,
       agent?.model,
-      assistant?.model,
       message.model,
       conversation?.model,
     ),
@@ -311,7 +305,7 @@ export default function ContentRow({
                   messageId: message.messageId,
                   manualSkills: message.manualSkills,
                   foldLiveActivity: !autoExpandTools,
-                  conversationId: conversation?.conversationId ?? null,
+                  conversationId: conversation?.conversationId ?? message.conversationId ?? null,
                   content: message.content,
                 }))}
         </ErrorSourceProvider>

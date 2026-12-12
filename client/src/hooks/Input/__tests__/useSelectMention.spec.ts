@@ -34,6 +34,17 @@ describe('mentionEndpoint', () => {
   it('reads an endpoint and one of its models from the option itself', () => {
     expect(from('endpoint', EModelEndpoint.openAI)).toBe(EModelEndpoint.openAI);
     expect(from('model', 'Mistral')).toBe('Mistral');
+    expect(
+      mentionEndpoint(
+        {
+          type: 'model',
+          value: 'claude-opus-4-8',
+          label: 'Opus 4.8',
+          endpoint: 'Gateway',
+        } as MentionOption,
+        { presets, modelSpecs },
+      ),
+    ).toBe('Gateway');
   });
 
   it('reads a preset and a model spec from what they are set to', () => {
@@ -46,9 +57,8 @@ describe('mentionEndpoint', () => {
     expect(from('modelSpec', 'gone')).toBeUndefined();
   });
 
-  it('reads an agent and an assistant from the endpoint the option is listed under', () => {
+  it('reads an agent from the endpoint the option is listed under', () => {
     expect(from(EModelEndpoint.agents, 'agent_1')).toBe(EModelEndpoint.agents);
-    expect(from(EModelEndpoint.assistants, 'asst_1')).toBe(EModelEndpoint.assistants);
   });
 });
 
@@ -157,6 +167,38 @@ describe('useSelectMention', () => {
       2,
       expect.objectContaining({
         preset: expect.objectContaining({ spec: null }),
+      }),
+    );
+  });
+
+  it('selects a labelled model mention using its endpoint and raw model id', () => {
+    const newConversation = jest.fn();
+    const { result } = renderHook(() =>
+      useSelectMention({
+        modelSpecs: [],
+        endpointsConfig: {
+          ...endpointsConfig,
+          Gateway: { order: 2, modelLabels: { 'claude-opus-4-8': 'Opus 4.8' } },
+        } as TEndpointsConfig,
+        newConversation,
+        getConversation: () =>
+          ({ conversationId: 'new', endpoint: 'Gateway' as EModelEndpoint }) as TConversation,
+      }),
+    );
+
+    result.current.onSelectMention?.({
+      type: 'model',
+      value: 'claude-opus-4-8',
+      label: 'Opus 4.8',
+      endpoint: 'Gateway',
+    } as MentionOption);
+
+    expect(newConversation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        template: expect.objectContaining({
+          endpoint: 'Gateway',
+          model: 'claude-opus-4-8',
+        }),
       }),
     );
   });

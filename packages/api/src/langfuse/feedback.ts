@@ -1,9 +1,15 @@
-import { logger } from '@librechat/data-schemas';
-import type { AppConfig } from '@librechat/data-schemas';
-import { getScoreDestinations, type LangfuseScoreDestination } from './destinations';
+import { feedbackSchema, isRetiredEndpoint } from 'librechat-data-provider';
+import { getTenantId, logger, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
+import type { AppConfig, IMessage } from '@librechat/data-schemas';
+import type { AppConfigUserLike, GetAppConfigOptions } from '~/app/service';
+import type { LangfuseScoreDestination } from './destinations';
 import { isLangfuseMetricsOnlyPrivacy, isLangfuseTraceAllowed } from './policy';
+import { allowsProtectedTrace } from '~/protection/telemetry';
+import { resolveStrictAppConfig } from '~/app/service';
+import { getSafeErrorMetadata } from '~/utils/errors';
+import { getScoreDestinations } from './destinations';
 import { mergeHeaders } from '~/utils/headers';
-import { redirectPolicyFor } from './utils';
+import { traceIdForMessage } from './trace';
 
 export type LangfuseFeedback = {
   rating?: 'thumbsUp' | 'thumbsDown';
@@ -72,43 +78,30 @@ function cleanMetadata(
   );
 }
 
-async function deleteScore(
+async function dispatchScore(
   destination: LangfuseScoreDestination,
   scoreId: string,
-  signal?: AbortSignal,
-): Promise<void> {
-  const res = await fetch(
-    `${destination.baseUrl}/api/public/scores/${encodeURIComponent(scoreId)}`,
-    {
-      method: 'DELETE',
-      signal,
-      headers: mergeHeaders(destination.headers, { Authorization: destination.authorization }),
-      ...redirectPolicyFor(destination.headers),
-    },
-  );
-  if (!res.ok && res.status !== 404) {
-    throw new Error(`score delete ${res.status}: ${await res.text()}`);
-  }
-}
-
-async function createScore(
-  destination: LangfuseScoreDestination,
-  payload: LangfuseScorePayload,
-  signal?: AbortSignal,
-): Promise<void> {
-  const res = await fetch(`${destination.baseUrl}/api/public/scores`, {
-    method: 'POST',
+  method: 'POST' | 'DELETE',
+  body: string | undefined,
+  signal: AbortSignal | undefined,
+): Promise<number | undefined> {
+  const url = `${destination.baseUrl}/api/public/scores`;
+  const response = await fetch(method === 'POST' ? url : `${url}/${encodeURIComponent(scoreId)}`, {
+    method,
     signal,
     headers: mergeHeaders(destination.headers, {
       Authorization: destination.authorization,
-      'Content-Type': 'application/json',
+      ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
     }),
-    body: JSON.stringify(payload),
-    ...redirectPolicyFor(destination.headers),
+    body,
+    redirect: 'error',
   });
-  if (!res.ok) {
-    throw new Error(`score create ${res.status}: ${await res.text()}`);
+  // The body is not part of the score contract. Release it without reading or logging it.
+  void response.body?.cancel().catch(() => {});
+  if (response.ok || (method === 'DELETE' && response.status === 404)) {
+    return;
   }
+  return response.status;
 }
 
 /** Metadata keys carrying user-written or personal values, dropped under
@@ -161,6 +154,17 @@ function buildScorePayload({
   };
 }
 
+function allowsFeedbackScore(
+  appConfig: AppConfig | undefined,
+  isTemporary: boolean | null | undefined,
+  traceId: string,
+): boolean {
+  return (
+    isLangfuseTraceAllowed(appConfig, isTemporary) &&
+    (appConfig?.filters?.feedback?.pii == null || allowsProtectedTrace(undefined, traceId))
+  );
+}
+
 export async function sendFeedbackScore({
   traceId,
   scoreId: requestedScoreId,
@@ -178,7 +182,11 @@ export async function sendFeedbackScore({
 }: SendFeedbackScoreParams): Promise<void> {
   assertActive?.();
   signal?.throwIfAborted();
-  if (!traceId || !isLangfuseTraceAllowed(appConfig, isTemporary)) {
+  if (
+    !traceId ||
+    destinationIds?.length === 0 ||
+    !allowsFeedbackScore(appConfig, isTemporary, traceId)
+  ) {
     return;
   }
 
@@ -205,21 +213,17 @@ export async function sendFeedbackScore({
       })
     : undefined;
 
+  const operation = payload ? 'create' : 'delete';
+  const method = payload ? 'POST' : 'DELETE';
+  const body = payload ? JSON.stringify(payload) : undefined;
   const results = await Promise.allSettled(
-    destinations.map((destination) =>
-      payload
-        ? createScore(destination, payload, signal)
-        : deleteScore(destination, scoreId, signal),
-    ),
+    destinations.map((destination) => dispatchScore(destination, scoreId, method, body, signal)),
   );
   const failures: string[] = [];
 
   results.forEach((result, index) => {
     const destination = destinations[index];
-    if (!destination) {
-      return;
-    }
-    if (result.status === 'fulfilled') {
+    if (result.status === 'fulfilled' && result.value === undefined) {
       logger.debug(
         `[langfuse] ${destination.name} feedback score ${
           payload ? 'sent' : 'deleted'
@@ -228,20 +232,118 @@ export async function sendFeedbackScore({
       return;
     }
 
-    logger.error(
-      `[langfuse] ${destination.name} feedback score ${
-        payload ? 'send' : 'delete'
-      } failed for trace ${traceId}:`,
-      result.reason,
-    );
-    failures.push(
-      `langfuse ${destination.name} score ${payload ? 'create' : 'delete'} failed: ${
-        result.reason instanceof Error ? result.reason.message : String(result.reason)
-      }`,
-    );
+    const status = result.status === 'fulfilled' ? `HTTP ${result.value}` : 'request failed';
+    const failure = `${destination.name} feedback score ${operation} failed: ${status}`;
+    logger.error(`[langfuse] ${failure}`);
+    failures.push(`langfuse ${failure}`);
   });
 
   if (failures.length > 0) {
     throw new Error(failures.join('; '));
+  }
+}
+
+type BrowserFeedbackMessage = Pick<
+  IMessage,
+  | 'messageId'
+  | 'parentMessageId'
+  | 'conversationId'
+  | 'endpoint'
+  | 'sender'
+  | 'isCreatedByUser'
+  | 'isUserSubmitted'
+  | 'isTemporary'
+  | 'expiredAt'
+  | 'tokenCount'
+  | 'langfuseSampled'
+  | 'langfuseRunId'
+  | 'langfuseDestinationIds'
+  | 'langfuseCentralTraceExportEnabled'
+> & { feedback?: LangfuseFeedback | IMessage['feedback'] | null };
+
+/** Best-effort export of saved feedback; neither policy denial nor sink failure changes the local write. */
+export async function exportBrowserFeedback(
+  req: { user?: AppConfigUserLike | null; config?: AppConfig },
+  message: BrowserFeedbackMessage,
+  read: (options: GetAppConfigOptions) => Promise<AppConfig | undefined>,
+  retentionDeadline?: Date,
+): Promise<void> {
+  const user = req.user;
+  const {
+    langfuseSampled: sampled,
+    langfuseDestinationIds: destinationIds,
+    langfuseCentralTraceExportEnabled: centralTraceExportEnabled,
+    isTemporary,
+    expiredAt,
+  } = message;
+  // Legacy rows without a routing record cannot borrow today's route.
+  if (
+    !user?.id ||
+    !req.config ||
+    message.isCreatedByUser !== false ||
+    message.isUserSubmitted === true ||
+    isRetiredEndpoint(message.endpoint) ||
+    sampled !== true ||
+    !destinationIds?.length ||
+    typeof centralTraceExportEnabled !== 'boolean'
+  ) {
+    return;
+  }
+  const expired = () => {
+    const now = Date.now();
+    return (
+      (expiredAt != null && !(expiredAt.getTime() > now)) ||
+      (retentionDeadline != null && !(retentionDeadline.getTime() > now))
+    );
+  };
+  try {
+    if (expired()) return;
+    const tenantId = getTenantId();
+    if (
+      tenantId === SYSTEM_TENANT_ID ||
+      (user.tenantId != null && user.tenantId !== tenantId) ||
+      (process.env.TENANT_ISOLATION_STRICT === 'true' && !tenantId)
+    ) {
+      return;
+    }
+    const feedback = message.feedback == null ? null : feedbackSchema.safeParse(message.feedback);
+    if (feedback?.success === false) return;
+    const traceId = traceIdForMessage(message.langfuseRunId ?? message.messageId);
+    const temporary = isTemporary || retentionDeadline != null;
+    if (!allowsFeedbackScore(req.config, temporary, traceId)) return;
+    // The ordinary config middleware can fall back; only a strict read can permit export.
+    const appConfig = await resolveStrictAppConfig(
+      (options) => read({ ...options, skipRuntimeAugmentation: true }),
+      user,
+    );
+    if (appConfig == null || appConfig.interfaceConfig?.feedback === false || expired()) {
+      return;
+    }
+    await sendFeedbackScore({
+      traceId,
+      sampled,
+      destinationIds,
+      centralTraceExportEnabled,
+      isTemporary: temporary,
+      appConfig,
+      assertActive: () => {
+        if (expired()) throw new Error('Feedback source expired');
+      },
+      feedback: feedback?.data,
+      metadata: {
+        messageId: message.messageId,
+        parentMessageId: message.parentMessageId,
+        conversationId: message.conversationId,
+        sessionId: message.conversationId,
+        userId: user.id,
+        tenantId,
+        endpoint: message.endpoint,
+        sender: message.sender,
+        isCreatedByUser: message.isCreatedByUser,
+        tokenCount: message.tokenCount,
+      },
+    });
+  } catch (error) {
+    logger.warn('[langfuse] Browser feedback export failed', getSafeErrorMetadata(error));
   }
 }

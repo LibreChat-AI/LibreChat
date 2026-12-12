@@ -97,7 +97,7 @@ function mount(onLeave = jest.fn()) {
   render(
     <MemoryRouter>
       <PromptsHostContext.Provider value={{ alwaysMakeProd: mockAlwaysMakeProd }}>
-        <PromptPage promptId="g1" onLeave={onLeave} />
+        <PromptPage promptId="g1" onLeave={onLeave} onOpen={jest.fn()} />
       </PromptsHostContext.Provider>
     </MemoryRouter>,
   );

@@ -49,6 +49,7 @@ let mockAgentConfigStatus: InstructionsPromptStatus | undefined;
 let mockAgentSelectAgentQueryData: Agent | undefined;
 let mockUserRole = 'USER';
 let mockHasPermission = true;
+let mockPermissionsLoading = false;
 let mockPermissionBits: number | undefined;
 let mockRolePermissions: Record<string, boolean> = {};
 let mockChannelsProps: unknown;
@@ -139,6 +140,7 @@ jest.mock('librechat-data-provider/react-query', () => ({
 }));
 
 jest.mock('~/utils', () => ({
+  cn: jest.requireActual('~/utils/cn').default,
   createProviderOption: jest.fn((provider: string) => ({ value: provider, label: provider })),
   getAvailableAgentSelection: jest.requireActual('~/utils/agentModelSelection')
     .getAvailableAgentSelection,
@@ -173,7 +175,7 @@ jest.mock('~/hooks/useResourcePermissions', () => ({
     hasPermission: jest.fn((required: number) =>
       mockPermissionBits == null ? mockHasPermission : (mockPermissionBits & required) === required,
     ),
-    isLoading: false,
+    isLoading: mockPermissionsLoading,
   }),
 }));
 
@@ -290,6 +292,10 @@ jest.mock('./Version/VersionPanel', () => ({
 jest.mock('./Page/Back', () => ({
   __esModule: true,
   default: () => <div data-testid="agent-back" />,
+}));
+jest.mock('./Page/Leaving', () => ({
+  __esModule: true,
+  default: () => null,
 }));
 
 // Mock react-hook-form to capture form submission
@@ -526,6 +532,7 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
         );
         if (visible)
           expect(mockChannelsProps).toEqual({
+            discord: false,
             agentId: 'agent-123',
             userId: 'user-123',
             tenantId: undefined,
@@ -646,13 +653,11 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
         endpointsConfig: {
           openAI: {},
           anthropic: {},
-          assistants: {},
-          azureAssistants: {},
           agents: {},
           blocked: {},
         },
         agentsConfig: {
-          allowedProviders: ['openAI', 'anthropic', 'assistants', 'azureAssistants', 'agents'],
+          allowedProviders: ['openAI', 'anthropic', 'agents'],
         },
       };
       render(<AgentPanel />, { wrapper: createWrapper() });
@@ -875,7 +880,7 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
 
       await waitFor(() => {
         expect(mockShowToast).toHaveBeenCalledWith({
-          message: 'com_assistants_update_success_name',
+          message: 'com_agents_update_success_name',
           status: undefined,
         });
       });
@@ -912,7 +917,7 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
 
       await waitFor(() => {
         expect(mockShowToast).toHaveBeenCalledWith({
-          message: 'com_assistants_update_success_name',
+          message: 'com_agents_update_success_name',
           status: undefined,
         });
       });
@@ -972,7 +977,7 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
 
       await waitFor(() => {
         expect(mockShowToast).toHaveBeenCalledWith({
-          message: 'com_assistants_update_success_name',
+          message: 'com_agents_update_success_name',
           status: undefined,
         });
       });
@@ -993,7 +998,7 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
 
       await waitFor(() => {
         expect(mockShowToast).toHaveBeenCalledWith({
-          message: 'com_assistants_update_success_name',
+          message: 'com_agents_update_success_name',
           status: undefined,
         });
       });
@@ -1014,7 +1019,7 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
 
       await waitFor(() => {
         expect(mockShowToast).toHaveBeenCalledWith({
-          message: 'com_assistants_update_success_name',
+          message: 'com_agents_update_success_name',
           status: undefined,
         });
       });
@@ -1893,6 +1898,7 @@ describe('AgentPanel - full page', () => {
     mockFooterProps = null;
     mockFormDefaults = {};
     mockHasPermission = true;
+    mockPermissionsLoading = false;
     mockPermissionBits = undefined;
     mockRolePermissions = {};
     mockUserRole = 'USER';
@@ -2076,6 +2082,36 @@ describe('AgentPanel - full page', () => {
     start();
     expect(mockSelectAgent).toHaveBeenCalledWith('agent-123');
   });
+
+  /* Issue 19037: until the permissions request answers, no grant reads as no access, and the
+     panel drew "not available" for an agent its owner could edit. */
+  it.each([
+    ['sidebar', createWrapper, 'com_agents_not_available', () => screen.queryByText('Loading...')],
+    [
+      'page',
+      createPageWrapper,
+      'com_agents_editor_view_only',
+      () => document.querySelector('[data-page-columns]'),
+    ],
+  ] as const)(
+    'holds the %s skeleton, not the denial, until the permissions request answers',
+    (_layout, wrapper, denial, skeleton) => {
+      mockHasPermission = false;
+      mockPermissionsLoading = true;
+      const { rerender } = render(<AgentPanel />, { wrapper: wrapper() });
+
+      expect(screen.queryAllByText(denial)).toHaveLength(0);
+      expect(screen.queryByTestId('agent-automations')).not.toBeInTheDocument();
+      expect(skeleton()).toBeInTheDocument();
+
+      mockPermissionsLoading = false;
+      rerender(<AgentPanel />);
+
+      expect(screen.queryAllByText(denial).length).toBeGreaterThan(0);
+      expect(screen.getByTestId('agent-automations')).toBeInTheDocument();
+      expect(skeleton()).not.toBeInTheDocument();
+    },
+  );
 
   it('opens the model step over the form instead of replacing it', () => {
     mockAgentPanelContext.activePanel = 'model';

@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
 import type { APIRequestContext } from '@playwright/test';
 import {
   ACCOUNT,
@@ -122,28 +123,36 @@ test.describe('connecting an account for agent events from the app', () => {
     const agentPath = new URL(page.url());
     const path = '/automations?tab=connections';
     await page.goto(path);
-    const panel = page.getByRole('tabpanel', { name: 'Connections' });
-    const github = panel.getByRole('button', { name: /^GitHub / });
+    await expect(page).toHaveURL(new URL('/workspace/automations/activity', baseURL).href);
+    const dialog = page.getByRole('dialog', { name: 'Connections' });
+    await expect(dialog).toBeVisible();
+    const dialogA11y = await new AxeBuilder({ page })
+      .include('[role="dialog"]')
+      .withTags(['wcag2a', 'wcag2aa'])
+      .analyze();
+    expect(dialogA11y.violations).toEqual([]);
+
+    const github = dialog.getByRole('button', { name: /^GitHub / });
     await expect(github).toHaveAccessibleName(/Not connected/);
     await github.click();
-    await expect(panel.getByText('Nothing is connected yet.')).toBeVisible();
-    await expect(panel.getByText('No delivery has failed for good.')).toBeVisible();
+    await expect(dialog.getByText('Nothing is connected yet.')).toBeVisible();
+    await expect(dialog.getByText('No delivery has failed for good.')).toBeVisible();
     /** Operators still register the provider-facing Callback URL. */
-    await panel.getByText('Setup details for administrators').click();
-    await expect(panel.getByText(`${baseURL}/events/connect/github`)).toBeVisible();
+    await dialog.getByText('Setup details for administrators').click();
+    await expect(dialog.getByText(`${baseURL}/events/connect/github`)).toBeVisible();
 
-    await panel.getByRole('button', { name: 'Connect GitHub' }).click();
+    await dialog.getByRole('button', { name: 'Connect GitHub' }).click();
     const confirmation = `${ACCOUNT} is connected. Its events can now start agent runs.`;
     await expect(page.getByText(confirmation, { exact: true }).first()).toBeVisible({
       timeout: 30_000,
     });
-    await expect(page).toHaveURL(new URL(path, baseURL).href);
-    await expect(page.getByRole('tab', { name: 'Connections', selected: true })).toBeVisible();
+    await expect(page).toHaveURL(new URL('/workspace/automations/activity', baseURL).href);
+    await expect(dialog).toBeVisible();
     expect(left).toHaveLength(1);
     expect(left[0]).toMatch(/\/installations\/new$/);
     await github.click();
-    await expect(panel.getByTestId('event-connection')).toContainText(ACCOUNT);
-    await expect(panel.getByTestId('event-connection')).toContainText('Active');
+    await expect(dialog.getByTestId('event-connection')).toContainText(ACCOUNT);
+    await expect(dialog.getByTestId('event-connection')).toContainText('Active');
     const bound = await connections(request, token);
     expect(bound.connections.map((entry) => entry.installation)).toEqual([String(INSTALLATION)]);
     expect(binds).toBe(1);
@@ -151,9 +160,18 @@ test.describe('connecting an account for agent events from the app', () => {
       await page.evaluate(() => window.sessionStorage.getItem('events_connect_pending')),
     ).toBeNull();
 
+    // Closing the Connections dialog reveals the Settings > Account > Connected accounts row.
+    await dialog.getByRole('button', { name: 'Close' }).first().click();
+    await expect(dialog).toBeHidden();
+    const settingsRow = page.getByTestId('settings-event-connections');
+    await expect(settingsRow).toBeVisible();
+    await expect(settingsRow).toContainText('1 connection active');
+
     await page.reload();
+    await page.goto(path);
+    await expect(dialog).toBeVisible();
     await github.click();
-    await expect(panel.getByTestId('event-connection')).toContainText(ACCOUNT);
+    await expect(dialog.getByTestId('event-connection')).toContainText(ACCOUNT);
     await expect(page.getByText(confirmation, { exact: true })).toHaveCount(0);
     expect(binds).toBe(1);
 
@@ -167,16 +185,18 @@ test.describe('connecting an account for agent events from the app', () => {
 
     /** Removing asks first, and says what would stop. */
     await again.getByRole('button', { name: 'Manage connections' }).click();
-    const dialog = page.getByRole('dialog', { name: 'Connections' });
-    await expect(dialog.getByTestId('event-connection')).toContainText(ACCOUNT);
-    await dialog.getByRole('button', { name: `Connection options: ${ACCOUNT}` }).click();
+    const removeDialog = page.getByRole('dialog', { name: 'Connections' });
+    await expect(removeDialog).toBeVisible();
+    await removeDialog.getByRole('button', { name: /^GitHub / }).click();
+    await expect(removeDialog.getByTestId('event-connection')).toContainText(ACCOUNT);
+    await removeDialog.getByRole('button', { name: `Connection options: ${ACCOUNT}` }).click();
     await page.getByRole('menuitem', { name: 'Remove' }).click();
     const ask = page.getByRole('dialog', { name: 'Remove connection' });
     await expect(ask.getByTestId('connection-usage')).toHaveText(
       'Event subscriptions that stop: 0. Watched pull requests that stop: 0.',
     );
     await ask.getByRole('button', { name: 'Remove' }).click();
-    await expect(dialog.getByText('Nothing is connected yet.')).toBeVisible();
+    await expect(removeDialog.getByText('Nothing is connected yet.')).toBeVisible();
     expect((await connections(request, token)).connections).toEqual([]);
   });
 });

@@ -2,12 +2,7 @@ import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useIsFetching } from '@tanstack/react-query';
 import { Skeleton, TooltipAnchor } from '@librechat/client';
-import {
-  Constants,
-  QueryKeys,
-  isAgentsEndpoint,
-  isAssistantsEndpoint,
-} from 'librechat-data-provider';
+import { Constants, QueryKeys, isAgentsEndpoint } from 'librechat-data-provider';
 import type { ModelSelectorProps } from '~/common';
 import {
   renderModelSpecs,
@@ -22,6 +17,7 @@ import { useShortcutAriaKey, useShortcutHint } from '~/hooks/useKeyboardShortcut
 import { useGetEndpointsQuery, useGetStartupConfig } from '~/data-provider';
 import { getSelectedIcon, getDisplayValue } from './utils';
 import { activateCatalog } from '~/hooks/useCatalogWarmup';
+import { useLocale } from '~/Providers/LocaleContext';
 import { CustomMenu as Menu } from './CustomMenu';
 import { isModelSelectorShown } from './shown';
 import DialogManager from './DialogManager';
@@ -32,7 +28,6 @@ function activateSelectorCatalogs(open: boolean) {
   if (!open) return;
   activateCatalog('models');
   activateCatalog('agents');
-  activateCatalog('assistants');
 }
 
 /** How the selector presents itself as a field of a form, where the chat header's own
@@ -57,6 +52,7 @@ export function ModelSelectorContent({
   resolving?: boolean;
 } = {}) {
   const localize = useLocalize();
+  const lang = useLocale();
   const modelSelectorHint = useShortcutHint('openModelSelector', localize('com_ui_select_model'));
   const modelSelectorAriaKey = useShortcutAriaKey('openModelSelector');
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -98,12 +94,13 @@ export function ModelSelectorContent({
     () =>
       getDisplayValue({
         localize,
+        lang,
         agentsMap,
         modelSpecs,
         selectedValues,
         mappedEndpoints,
       }),
-    [localize, agentsMap, modelSpecs, selectedValues, mappedEndpoints],
+    [localize, lang, agentsMap, modelSpecs, selectedValues, mappedEndpoints],
   );
 
   const showSkeleton = !field && resolving;
@@ -178,11 +175,11 @@ export function ModelSelectorContent({
   return (
     <div
       style={showSkeleton && cachedWidth != null ? { width: `${cachedWidth}px` } : undefined}
-      className={
-        field
-          ? 'relative flex w-full min-w-0 flex-col gap-2'
-          : 'relative flex max-w-[60vw] min-w-0 flex-col gap-2 sm:max-w-xs sm:min-w-[8.5rem]'
-      }
+      className={cn(
+        'relative flex min-w-0 flex-col gap-2',
+        field ? 'w-full' : 'max-w-[60vw] sm:max-w-xs',
+        showSkeleton && cachedWidth == null && 'sm:min-w-[8.5rem]',
+      )}
     >
       <Menu
         className="justify-start"
@@ -236,7 +233,6 @@ function ChatModelSelectorContent({ startupConfig }: ModelSelectorProps) {
     model: chatModel,
     spec: chatSpec,
     agent_id: chatAgentId,
-    assistant_id: chatAssistantId,
   } = useModelSelectorChatContext();
   const { selectedValues, mappedEndpoints, modelSpecs, agentsMap } = useModelSelectorContext();
   const rolesFetching = useIsFetching({ queryKey: [QueryKeys.roles] }) > 0;
@@ -253,15 +249,13 @@ function ChatModelSelectorContent({ startupConfig }: ModelSelectorProps) {
     let resolvedChatModel = chatModel || '';
     if (isAgentsEndpoint(chatEndpoint) && chatAgentId) {
       resolvedChatModel = chatAgentId;
-    } else if (isAssistantsEndpoint(chatEndpoint) && chatAssistantId) {
-      resolvedChatModel = chatAssistantId;
     }
     return {
       endpoint: chatEndpoint || '',
       model: resolvedChatModel,
       modelSpec: chatSpec || '',
     };
-  }, [chatEndpoint, chatModel, chatSpec, chatAgentId, chatAssistantId]);
+  }, [chatEndpoint, chatModel, chatSpec, chatAgentId]);
 
   const resolving = isModelSelectorResolving({
     selectedValues,

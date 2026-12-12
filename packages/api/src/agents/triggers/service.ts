@@ -1,4 +1,7 @@
-import { AGENT_BACKGROUND_COMPLETION_RECEIPT_BATCHING_DEFAULT } from 'librechat-data-provider';
+import {
+  AGENT_BACKGROUND_COMPLETION_RECEIPT_BATCHING_DEFAULT,
+  AGENT_COMPLETION_SETTLE_MS_DEFAULT,
+} from 'librechat-data-provider';
 import {
   AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_RECEIPT_V2,
   AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_BATCH_V3,
@@ -7,6 +10,13 @@ import {
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3,
+  AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V4,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_RUN_BUDGET_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_MESSAGE_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_START_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2,
+  AGENT_TRIGGER_WORKER_CAPABILITY_FIXED_SCHEDULE_V1,
   logger,
   runAsSystem,
 } from '@librechat/data-schemas';
@@ -31,11 +41,12 @@ import type { AgentTriggerEnqueueOptions, PreparedAgentTriggerDelivery } from '.
 import type { AgentTriggerEnvelope } from './envelope';
 import type { BoundAddress } from '../../app/origin';
 import { AgentTriggerDeliveryDeferredError, createAgentTriggerDeliveryEngine } from './engine';
+import { generateAgentTriggerToken, generateFixedScheduleToken } from '../../crypto/jwt';
 import { BACKGROUND_TOOL_COMPLETION_SOURCE } from '../backgroundCompletionWakeup';
 import { isShutdownInProgress, registerShutdownTask } from '../../app/shutdown';
 import { createIdleRecoveryLoop, resolveIdleCeilingMs } from '../recovery';
 import { SUBAGENT_COMPLETION_SOURCE } from '../subagentCompletionWakeup';
-import { generateAgentTriggerToken } from '../../crypto/jwt';
+import { withDetachedTelemetry } from '~/protection/detached';
 import { AGENT_QUEUED_TURN_SOURCE } from '../queuedTurns';
 import { prepareAgentTriggerDelivery } from './delivery';
 import { selfOriginFromAddress } from '../../app/origin';
@@ -57,6 +68,7 @@ const DEFAULT_PURGE_RECOVERY_LIMIT = 25;
 
 export interface AgentTriggerServiceOptions {
   completionResultBatchSize?: number;
+  completionSettleMs?: number;
   completionReceiptBatching?: boolean;
   address?: BoundAddress | string | null;
   deadLetterRetentionDays?: number;
@@ -87,6 +99,8 @@ export interface AgentTriggerSourceDispatcher {
 export interface AgentTriggerServiceDeps {
   /** Protocol-owned execution handlers reuse this queue without going through chat ingress. */
   sourceDispatchers?: ReadonlyMap<string, AgentTriggerSourceDispatcher>;
+  /** Records an accepted manual subscription delivery before execution. */
+  recordManualActivity?: (envelope: AgentTriggerEnvelope) => Promise<void>;
   /** Source-owned live authority recheck immediately before queued dispatch. */
   authorizeSource?: (envelope: AgentTriggerEnvelope) => Promise<void>;
   fetch?: AgentTriggerExecutionHostDeps['fetch'];
@@ -300,6 +314,7 @@ export interface AgentTriggerService {
   getBackgroundCompletionReceiptBatching: () => boolean;
   /** Longest a waiting completion delivery re-checks readiness. */
   getCompletionWaitMaxIntervalMs: () => number;
+  getCompletionSettleMs: () => number;
   /** Best effort: moves waiting completion deliveries forward after what they wait on changed. */
   expediteCompletionWakeups: (input: AgentTriggerCompletionExpedite) => void;
   releaseBackgroundToolResultClaims: AgentTriggerDeliveryMethods['releaseAgentBackgroundToolResultClaims'];
@@ -340,12 +355,18 @@ function createDeliveryStore(
         ...input,
         workerCapabilities: [
           ...sourceCapabilities,
+          AGENT_TRIGGER_WORKER_CAPABILITY_FIXED_SCHEDULE_V1,
+          AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1,
           AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_RECEIPT_V2,
           AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_BATCH_V3,
           AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_V1,
           AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V1,
           AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
           AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3,
+          AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V4,
+          AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_RUN_BUDGET_V1,
+          AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_MESSAGE_V1,
+          AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_START_V1,
           ...(supportsDetachedActionCompletion()
             ? [AGENT_TRIGGER_WORKER_CAPABILITY_DETACHED_ACTION_V1]
             : []),
@@ -425,6 +446,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
   let boundOrigin: string | undefined;
   let backgroundCompletionResultBatchSize = 8;
   let backgroundCompletionReceiptBatching = AGENT_BACKGROUND_COMPLETION_RECEIPT_BATCHING_DEFAULT;
+  let completionSettleMs = AGENT_COMPLETION_SETTLE_MS_DEFAULT;
   let completionWaitMaxIntervalMs = WAITING_RETRY_CAP_MS;
   let deliveryEngine: AgentTriggerDeliveryEngine | undefined;
   let initializePromise: Promise<void> | undefined;
@@ -446,7 +468,10 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
     },
     mintToken:
       deps.mintToken ??
-      ((principal) => generateAgentTriggerToken(principal.userId, AGENT_TRIGGER_TOKEN_TTL)),
+      ((principal, _envelope, digest) =>
+        digest == null
+          ? generateAgentTriggerToken(principal.userId, AGENT_TRIGGER_TOKEN_TTL)
+          : generateFixedScheduleToken(principal, digest, AGENT_TRIGGER_TOKEN_TTL)),
     skipForBalance: deps.skipForBalance,
     ...(deps.fetch != null && { fetch: deps.fetch }),
     ...(deps.getTimezone != null && { getTimezone: deps.getTimezone }),
@@ -491,14 +516,25 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
     options?: {
       signal?: AbortSignal;
       attempt?: number;
+      requeued?: boolean;
       maxAttempts?: number;
       deliveryClaimToken?: string;
+      completionSettleUntil?: Date;
       requiredWorkerCapability?: string;
     },
   ): Promise<AgentTriggerExecutionResult> => {
     const parsed = parseAgentTriggerEnvelope(envelope);
     await requireActivePrincipal(parsed.principal.userId);
     await deps.authorizeSource?.(parsed);
+    if (
+      options?.requiredWorkerCapability === AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2
+    ) {
+      if (!deps.recordManualActivity) {
+        throw new AgentTriggerServiceUnavailableError('Manual activity recording is unavailable');
+      }
+      options.signal?.throwIfAborted();
+      await deps.recordManualActivity(parsed);
+    }
     const source = deps.sourceDispatchers?.get(parsed.event.source.type);
     if (source) return source.dispatch(parsed, options);
     return host.dispatch(parsed, options);
@@ -527,7 +563,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
     }
   };
 
-  const recoverPurges = (): Promise<boolean> => {
+  const recoverPurges = withDetachedTelemetry((): Promise<boolean> => {
     if (deps.methods == null || stopping) {
       return Promise.resolve(false);
     }
@@ -657,7 +693,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
       });
     purgeRecoveryPromise = current;
     return current;
-  };
+  }, 'trigger');
 
   const startPurgeRecovery = (): void => {
     void purgeRecoveryLoop?.start();
@@ -668,34 +704,37 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
    * claim pass always runs: a matching delivery may already be due here without
    * having moved. Best effort: a missed expedite only means the delivery
    * re-checks at its backoff instead of immediately. */
-  const expediteCompletions = (
-    input: AgentTriggerCompletionExpedite,
-    sourceIds: readonly string[] = 'user' in input && input.taskIds != null
-      ? [SUBAGENT_COMPLETION_SOURCE]
-      : COMPLETION_WAKEUP_SOURCES,
-  ): void => {
-    const expedite = deps.methods?.expediteAgentTriggerDeliveries;
-    if (expedite == null || !deliveryReady || stopping) {
-      return;
-    }
-    void runAsSystem(() =>
-      expedite({
-        ...('user' in input
-          ? {
-              user: input.user,
-              conversationId: input.conversationId,
-              ...(input.taskIds != null && { taskIds: input.taskIds }),
-            }
-          : { deliveryKeys: input.deliveryKeys }),
-        sourceIds,
-        now: new Date(),
-      }),
-    )
-      .then(() => deliveryEngine?.wake())
-      .catch((error) =>
-        logger.warn('[agent-triggers] failed to expedite waiting completion deliveries:', error),
-      );
-  };
+  const expediteCompletions = withDetachedTelemetry(
+    (
+      input: AgentTriggerCompletionExpedite,
+      sourceIds: readonly string[] = 'user' in input && input.taskIds != null
+        ? [SUBAGENT_COMPLETION_SOURCE]
+        : COMPLETION_WAKEUP_SOURCES,
+    ): void => {
+      const expedite = deps.methods?.expediteAgentTriggerDeliveries;
+      if (expedite == null || !deliveryReady || stopping) {
+        return;
+      }
+      void runAsSystem(() =>
+        expedite({
+          ...('user' in input
+            ? {
+                user: input.user,
+                conversationId: input.conversationId,
+                ...(input.taskIds != null && { taskIds: input.taskIds }),
+              }
+            : { deliveryKeys: input.deliveryKeys }),
+          sourceIds,
+          now: new Date(),
+        }),
+      )
+        .then(() => deliveryEngine?.wake())
+        .catch((error) =>
+          logger.warn('[agent-triggers] failed to expedite waiting completion deliveries:', error),
+        );
+    },
+    'trigger',
+  );
 
   let unsubscribeGenerationSettled: (() => void) | undefined;
 
@@ -723,6 +762,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
       backgroundCompletionResultBatchSize = options.completionResultBatchSize ?? 8;
       backgroundCompletionReceiptBatching =
         options.completionReceiptBatching ?? AGENT_BACKGROUND_COMPLETION_RECEIPT_BATCHING_DEFAULT;
+      completionSettleMs = options.completionSettleMs ?? AGENT_COMPLETION_SETTLE_MS_DEFAULT;
       completionWaitMaxIntervalMs =
         options.idlePolling?.completionWaitMaxIntervalMs ?? WAITING_RETRY_CAP_MS;
       boundOrigin = selfOriginFromAddress(options.address) ?? boundOrigin;
@@ -752,8 +792,9 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
             ceilingMs: options.idleCeilingMs,
           }),
           scan: recoverPurges,
-          onError: (error) =>
-            logger.error('[agent-triggers] durable delivery maintenance failed:', error),
+          onError: withDetachedTelemetry((error: unknown) => {
+            logger.error('[agent-triggers] durable delivery maintenance failed:', error);
+          }, 'trigger'),
         });
         await methods.ensureAgentTriggerDeliveryIndexes();
         if (stopping || isShutdownInProgress()) {
@@ -769,9 +810,14 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
               methods,
               supportsDetachedActionCompletion,
               () => purgeRecoveryLoop?.wake(),
-              [...(deps.sourceDispatchers?.values() ?? [])].flatMap((source) => [
-                source.workerCapability,
-              ]),
+              [
+                ...[...(deps.sourceDispatchers?.values() ?? [])].map(
+                  (source) => source.workerCapability,
+                ),
+                ...(deps.recordManualActivity
+                  ? [AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2]
+                  : []),
+              ],
             ),
             dispatch: dispatchForActivePrincipal,
             ...(deps.settleSourceBeforeDeadLetter != null && {
@@ -949,6 +995,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
       }),
     getBackgroundCompletionResultBatchSize: () => backgroundCompletionResultBatchSize,
     getBackgroundCompletionReceiptBatching: () => backgroundCompletionReceiptBatching,
+    getCompletionSettleMs: () => completionSettleMs,
     getCompletionWaitMaxIntervalMs: () => completionWaitMaxIntervalMs,
     expediteCompletionWakeups: (input) => expediteCompletions(input),
     releaseBackgroundToolResultClaims: (input) =>

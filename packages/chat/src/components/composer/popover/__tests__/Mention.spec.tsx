@@ -62,7 +62,6 @@ const renderMention = (props: Partial<MentionPopoverProps> = {}, host?: Composer
       placeholder={PLACEHOLDER}
       options={options}
       isLoading={false}
-      assistantListMap={{}}
       onClose={onClose}
       onSelectMention={onSelectMention}
       {...props}
@@ -172,8 +171,35 @@ describe('MentionPopover through the plain list', () => {
     fireEvent.keyDown(input(), { key: 'Enter' });
     expect(onSelectMention).toHaveBeenCalledWith({
       type: 'model',
-      value: 'openAI',
+      value: 'gpt-a',
       label: 'gpt-a',
+      endpoint: 'openAI',
+    });
+  });
+
+  it('displays configured model labels while searching and selecting by model id', () => {
+    const { onSelectMention } = renderMention({
+      options: [option({ type: 'endpoint', label: 'Gateway', value: 'Gateway' })],
+      modelsConfig: { Gateway: ['claude-opus-4-8', 'claude-haiku-4-5'] },
+      endpointsConfig: {
+        Gateway: { order: 0, modelLabels: { 'claude-opus-4-8': ' Opus 4.8 ' } },
+      },
+    });
+
+    fireEvent.click(screen.getByText('Gateway'));
+    expect(screen.getAllByRole('option').map((el) => el.textContent)).toEqual([
+      'Opus 4.8',
+      'claude-haiku-4-5',
+    ]);
+
+    fireEvent.change(input(), { target: { value: 'claude-opus-4-8' } });
+    fireEvent.click(screen.getByText('Opus 4.8'));
+
+    expect(onSelectMention).toHaveBeenCalledWith({
+      type: 'model',
+      value: 'claude-opus-4-8',
+      label: 'Opus 4.8',
+      endpoint: 'Gateway',
     });
   });
 

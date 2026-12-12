@@ -3,7 +3,9 @@
  */
 import React from 'react';
 import '@testing-library/jest-dom';
+import userEvent from '@testing-library/user-event';
 import { render, screen, fireEvent } from '@testing-library/react';
+import { OGDialog, OGDialogContent, OGDialogTitle } from '@librechat/client';
 import { initEnglish } from '../../../../__fixtures__/i18n';
 import ImagePreview from '../ImagePreview';
 
@@ -143,5 +145,39 @@ describe('ImagePreview scroll lock, accessibility, and error fallback', () => {
       </div>,
     );
     expect(screen.queryByTestId('image-preview-error')).not.toBeInTheDocument();
+  });
+
+  test('closes on Escape when a lower OGDialog still holds the top DismissableLayer', async () => {
+    const outerClose = jest.fn();
+    const tree = (showOuter: boolean) => (
+      <>
+        <style>{'.z-\\[250\\] { z-index: 250; }'}</style>
+        <ImagePreview url="/nested.png" alt="Nested sample" />
+        {showOuter && (
+          <OGDialog open onOpenChange={outerClose}>
+            <OGDialogContent>
+              <OGDialogTitle>File library</OGDialogTitle>
+              <button type="button">Library control</button>
+            </OGDialogContent>
+          </OGDialog>
+        )}
+      </>
+    );
+
+    const { rerender } = render(tree(false));
+    fireEvent.click(screen.getByRole('button', { name: 'View Nested sample in full size' }));
+    expect(screen.getByRole('dialog', { name: 'Nested sample' })).toBeInTheDocument();
+
+    // Mounting OGDialog after ImagePreview leaves OGDialog as Radix's highest DismissableLayer
+    // (same state as the commit-to-effect window before a newly opened ImagePreview takes over)
+    // while ImagePreview remains visually frontmost at z-index 250.
+    rerender(tree(true));
+    expect(screen.getByRole('dialog', { name: 'File library' })).toBeInTheDocument();
+
+    await userEvent.keyboard('{Escape}');
+
+    expect(screen.queryByRole('dialog', { name: 'Nested sample' })).not.toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: 'File library' })).toBeInTheDocument();
+    expect(outerClose).not.toHaveBeenCalled();
   });
 });

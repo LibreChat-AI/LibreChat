@@ -64,7 +64,6 @@ export type TEndpointOption = Pick<
   | 'verbosity'
   | 'instructions'
   | 'additional_instructions'
-  | 'append_current_datetime'
   | 'tools'
   | 'stop'
   | 'region'
@@ -77,8 +76,7 @@ export type TEndpointOption = Pick<
   | 'thinkingLevel'
   | 'effort'
   | 'thinkingDisplay'
-  // Assistant/Agent fields
-  | 'assistant_id'
+  // Agent fields
   | 'agent_id'
   // UI/Display fields
   | 'iconURL'
@@ -99,8 +97,6 @@ export type TEndpointOption = Pick<
   // Fields specific to endpoint options that don't exist on TConversation
   modelDisplayLabel?: string;
   key?: string | null;
-  /** @deprecated Assistants API */
-  thread_id?: string;
   // Conversation identifiers for multi-response streams
   overrideConvoId?: string;
   overrideUserMessageId?: string;
@@ -145,6 +141,7 @@ export type TEphemeralAgent = {
 
 export type TPayload = Partial<TMessage> &
   Partial<TEndpointOption> & {
+    isEdited?: boolean;
     isContinued: boolean;
     isRegenerate?: boolean;
     /** Manual context compaction: summarize the branch up to `parentMessageId`
@@ -462,7 +459,6 @@ export type TAssignConversationToProjectResponse = {
 
 export type TDeleteConversationRequest = {
   conversationId?: string;
-  thread_id?: string;
   endpoint?: string;
   source?: string;
 };
@@ -594,6 +590,16 @@ export type TFileExclusionRequest = {
   excluded: boolean;
 };
 
+/** The code approval mode the owner picks for a saved conversation, run in progress included. */
+export type TCodeApprovalModeRequest = {
+  mode: CodeApprovalMode;
+};
+
+export type TCodeApprovalModeResponse = {
+  conversationId: string;
+  codeApprovalMode: CodeApprovalMode;
+};
+
 export type TForkConvoResponse = {
   conversation: TConversation;
   messages: TMessage[];
@@ -711,6 +717,7 @@ export type TConfig = {
   providerId?: ProviderId;
   version?: string;
   modelDisplayLabel?: string;
+  modelLabels?: Record<string, string>;
   userProvide?: boolean | null;
   userProvideURL?: boolean | null;
   userProvideAccessKeyId?: boolean;
@@ -1130,7 +1137,7 @@ export type TRefreshTokenResponse = {
 };
 
 export type TCheckUserKeyResponse = {
-  expiresAt: string;
+  expiresAt: string | null;
 };
 
 export type TRequestPasswordResetResponse = {

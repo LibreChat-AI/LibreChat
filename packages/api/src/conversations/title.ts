@@ -1,4 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
+import { withGenerationWrites } from '@librechat/data-schemas';
 import type { ConversationMethods } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { ConversationWriteContext } from './save';
@@ -28,17 +29,19 @@ export async function publishConversationTitle(
   },
   { ctx, conversationId, title, onTitleGenerated }: TitlePublication,
 ): Promise<void> {
-  const saved = await saveConvo(
-    ctx,
-    { conversationId, title },
-    {
-      context: 'publishConversationTitle',
-      titleSource: 'generated',
-      noUpsert: true,
-      preserveUpdatedAt: true,
-      appendMessageIds: [],
-      omitMessages: true,
-    },
+  const saved = await withGenerationWrites(() =>
+    saveConvo(
+      ctx,
+      { conversationId, title },
+      {
+        context: 'publishConversationTitle',
+        titleSource: 'generated',
+        noUpsert: true,
+        preserveUpdatedAt: true,
+        appendMessageIds: [],
+        omitMessages: true,
+      },
+    ),
   );
   if (saved != null && 'message' in saved) {
     throw new Error('Conversation title persistence failed');

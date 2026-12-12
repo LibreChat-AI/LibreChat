@@ -9,10 +9,10 @@ import type { MarkToolApprovalAllowAlwaysOptions } from '../hitl/allow';
 import type { AgentExecutionEnrollment } from '../remote/lifecycle';
 import type { ResponseTerminalCompletion } from './foreground';
 import type { ResponsesRunEnvelope } from '../envelope';
+import type { Response, ResponseError } from './types';
 import type { ResponseAggregator } from './service';
 import type { ReachableAgent } from '../traversal';
 import type { ServerRequest } from '~/types/http';
-import type { Response } from './types';
 import type { createRun } from '../run';
 import {
   createResponseCompletion,
@@ -38,6 +38,7 @@ import { combineResponseSegments, seedResponseAggregator } from './segments';
 import { checkpointOwnerNamespacePrefix } from '~/stream/checkpoints';
 import { getRunDiscoveredTools, getRunMCPToolAliases } from '../run';
 import { markNativeCodeToolApprovalRequests } from '../hitl/byom';
+import { resolveAgentBuilderAllowAlwaysPolicy } from '../builder';
 import { assertCodeExecutionApprovalBinding } from '../execution';
 import { storedToolContinuationReference } from './continuation';
 import { getBackgroundResponseWorkerAdmission } from './worker';
@@ -49,6 +50,7 @@ import { cleanupResponseCheckpoint } from './checkpoint';
 import { createResponseRetirement } from './retirement';
 import { collectReachableAgents } from '../traversal';
 import { pauseResponseForReview } from './pause';
+import { AgentRunBalanceError } from '../errors';
 import { generateResponseId } from './service';
 import { responseTenantId } from './scope';
 
@@ -152,6 +154,17 @@ export interface ResponseExecutionRuntime {
     conversationId: string;
     parentMessageId: string;
   }>;
+}
+
+/** The error a failed background response reports; a refusal for balance keeps its OpenAI code. */
+function backgroundFailure(error: unknown): ResponseError {
+  if (error instanceof AgentRunBalanceError)
+    return { type: error.type, code: error.code, message: error.message };
+  return {
+    type: 'server_error',
+    code: 'execution_failed',
+    message: 'The Agent could not complete this request.',
+  };
 }
 
 /** Adapt only trusted background-worker requests; normal Responses keeps its synchronous lifecycle. */
@@ -409,13 +422,7 @@ export function createResponseExecutionRuntime(
             status: cancelled ? 'cancelled' : 'failed',
             completed_at: Math.floor(Date.now() / 1000),
             required_action: undefined,
-            error: cancelled
-              ? null
-              : {
-                  type: 'server_error',
-                  code: 'execution_failed',
-                  message: 'The Agent could not complete this request.',
-                },
+            error: cancelled ? null : backgroundFailure(error),
           };
           let final = result;
           if (cancelled)
@@ -624,7 +631,7 @@ export function createResponseExecutionRuntime(
         const persisted = await recordToolApprovalAllows({
           userId: record.userId,
           conversationId: record.conversationId,
-          policy: request.config?.endpoints?.agents?.toolApproval,
+          policy: resolveAgentBuilderAllowAlwaysPolicy(request.config?.endpoints?.agents),
           pendingAction: action,
           resolutions: decision.decisions,
           agents: reviewedAgents,
@@ -687,7 +694,7 @@ export function createResponseExecutionRuntime(
                 ? markToolApprovalAllowAlways(
                     markNativeCodeToolApprovalRequests(interrupt.payload, agents),
                     {
-                      policy: config?.toolApproval,
+                      policy: resolveAgentBuilderAllowAlwaysPolicy(config),
                       agents,
                       aliases,
                       storedTools: resolveRunToolApprovalAllows(

@@ -10,10 +10,12 @@ import {
   Permissions,
   EModelEndpoint,
   PermissionTypes,
+  isValidMemoryKey,
   AgentCapabilities,
   hasActivePiiPatterns,
   stripAgentIdSuffix,
   omitsSamplingParameters,
+  MEMORY_KEY_ERROR_MESSAGE,
 } from 'librechat-data-provider';
 import type {
   OpenAIClientOptions,
@@ -44,6 +46,7 @@ import { contentFilterModelBoundBlockResponse } from '~/middleware/contentFilter
 import { extractMemoryContent } from '~/protection/adapters/submissions';
 import { assertModelBoundContent } from '~/middleware/modelBoundContent';
 import { GenerationJobManager } from '~/stream/GenerationJobManager';
+import { isTemporaryTurn } from '~/conversations/retention';
 import { buildLangfuseConfig } from '~/langfuse/config';
 import { inspectContent } from '~/protection/runtime';
 import { checkAccess } from '~/middleware/access';
@@ -299,18 +302,29 @@ export const createMemoryTool = ({
             return [JSON.stringify(contentFilterModelBoundBlockResponse(finding)), undefined];
           }
 
-          if (validKeys && validKeys.length > 0 && !validKeys.includes(key)) {
-            logger.warn('Memory Agent rejected an invalid memory key', {
-              keyLength: key.length,
-              allowedKeyCount: validKeys.length,
+          const trimmedKey = key.trim();
+          if (validKeys && validKeys.length > 0) {
+            if (!validKeys.includes(trimmedKey)) {
+              logger.warn('Memory Agent rejected an invalid memory key', {
+                keyLength: trimmedKey.length,
+                allowedKeyCount: validKeys.length,
+              });
+              return [
+                `Invalid key "${trimmedKey}". Must be one of: ${validKeys.join(', ')}`,
+                undefined,
+              ];
+            }
+          } else if (!isValidMemoryKey(trimmedKey)) {
+            logger.warn('Memory Agent rejected an invalid memory key format', {
+              keyLength: trimmedKey.length,
             });
-            return [`Invalid key "${key}". Must be one of: ${validKeys.join(', ')}`, undefined];
+            return [`Invalid key "${trimmedKey}". ${MEMORY_KEY_ERROR_MESSAGE}`, undefined];
           }
 
           const tokenCount = await countTokens(value);
           /** Total excluding this key's prior persisted or in-instance value,
            *  so a rewrite is measured as a replacement rather than an addition. */
-          const baseTotalTokens = currentTotalTokens - (currentTokensByKey.get(key) ?? 0);
+          const baseTotalTokens = currentTotalTokens - (currentTokensByKey.get(trimmedKey) ?? 0);
           const remainingTokens = tokenLimit ? tokenLimit - baseTotalTokens : Infinity;
 
           if (tokenLimit && remainingTokens <= 0) {
@@ -355,7 +369,7 @@ export const createMemoryTool = ({
 
           const artifact: MemoryArtifactRecord = {
             [Tools.memory]: {
-              key,
+              key: trimmedKey,
               value,
               tokenCount,
               type: 'update',
@@ -363,21 +377,23 @@ export const createMemoryTool = ({
             },
           };
 
-          const result = await setMemory({ userId, key, value, tokenCount, agentId });
+          const result = await setMemory({ userId, key: trimmedKey, value, tokenCount, agentId });
           if (result.ok) {
             if (tokenLimit) {
               currentTotalTokens = newTotalTokens;
-              currentTokensByKey.set(key, tokenCount);
+              currentTokensByKey.set(trimmedKey, tokenCount);
             }
             onWrite?.();
-            logger.debug(`Memory set for key "${key}" (${tokenCount} tokens) for user "${userId}"`);
-            return [`Memory set for key "${key}" (${tokenCount} tokens)`, artifact];
+            logger.debug(
+              `Memory set for key "${trimmedKey}" (${tokenCount} tokens) for user "${userId}"`,
+            );
+            return [`Memory set for key "${trimmedKey}" (${tokenCount} tokens)`, artifact];
           }
-          logger.warn(`Failed to set memory for key "${key}" for user "${userId}"`);
-          return [`Failed to set memory for key "${key}"`, undefined];
+          logger.warn(`Failed to set memory for key "${trimmedKey}" for user "${userId}"`);
+          return [`Failed to set memory for key "${trimmedKey}"`, undefined];
         } catch (error) {
           logger.error('Memory Agent failed to set memory', getSafeErrorMetadata(error));
-          return [`Error setting memory for key "${key}"`, undefined];
+          return [`Error setting memory for key "${key.trim()}"`, undefined];
         }
       };
 
@@ -397,7 +413,7 @@ export const createMemoryTool = ({
           .describe(
             validKeys && validKeys.length > 0
               ? `The key of the memory value. Must be one of: ${validKeys.join(', ')}`
-              : 'The key identifier for this memory',
+              : 'The key identifier for this memory. Must only contain lowercase letters, numbers, and underscores.',
           ),
         value: z
           .string()
@@ -504,7 +520,7 @@ export function getMemoryToolDefinitions(validKeys?: string[]): LCTool[] {
             type: 'string',
             description: hasValidKeys
               ? `The key of the memory value. Must be one of: ${validKeys!.join(', ')}`
-              : 'The key identifier for this memory',
+              : 'The key identifier for this memory. Must only contain lowercase letters, numbers, and underscores.',
           },
           value: {
             type: 'string',
@@ -713,6 +729,10 @@ export async function isMemoryToolAllowed({
   writePermissions?: Permissions[];
   getRoleByName: GetRoleByName;
 }): Promise<boolean> {
+  /** Temporary turns never change stored memories, whichever agent asks. */
+  if (isTemporaryTurn(req)) {
+    return false;
+  }
   const agentsCapabilities = req?.config?.endpoints?.[EModelEndpoint.agents]?.capabilities;
   if (
     !Array.isArray(agentsCapabilities) ||
@@ -1228,6 +1248,8 @@ export async function createMemoryProcessor({
   traceContext?: LangfuseTraceContext;
 }): Promise<
   | [undefined, undefined]
+  /** A temporary turn reads the memory context but gets no processor, so it writes nothing. */
+  | [string, undefined]
   | [
       string,
       (
@@ -1254,7 +1276,7 @@ export async function createMemoryProcessor({
       logger.error('[memory] Error loading automatic memory context', getSafeErrorMetadata(error));
       return undefined;
     }),
-    hasActivePiiPatterns(filters?.memories?.pii)
+    isTemporary !== true && hasActivePiiPatterns(filters?.memories?.pii)
       ? memoryMethods.getUserMemories({ userId, agentId })
       : Promise.resolve(undefined),
   ]);
@@ -1264,6 +1286,9 @@ export async function createMemoryProcessor({
     return [undefined, undefined];
   }
   const { withKeys, withoutKeys, totalTokens, tokenCountsByKey } = formatted;
+  if (isTemporary === true) {
+    return [withoutKeys, undefined];
+  }
 
   return [
     withoutKeys,

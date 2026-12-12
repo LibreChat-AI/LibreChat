@@ -73,6 +73,18 @@ const steerSourceSchema = new Schema(
   { _id: false },
 );
 
+const ephemeralRunSchema = new Schema(
+  {
+    endpoint: { type: String, required: true, maxlength: 256 },
+    endpointType: { type: String, maxlength: 256 },
+    spec: { type: String, maxlength: 256 },
+    settings: { type: Schema.Types.Mixed },
+    ephemeralAgent: { type: Schema.Types.Mixed },
+    tools: { type: [{ type: String, maxlength: 256 }], default: undefined },
+  },
+  { _id: false },
+);
+
 const queuedTurnSchema: Schema<IAgentQueuedTurnDocument> = new Schema(
   {
     user: {
@@ -109,6 +121,17 @@ const queuedTurnSchema: Schema<IAgentQueuedTurnDocument> = new Schema(
     manualSkills: { type: [String], default: undefined },
     codeApprovalMode: { type: String, enum: [...CODE_APPROVAL_MODES] },
     reasoningOverride: { type: reasoningOverrideSchema },
+    sessionTarget: {
+      type: new Schema(
+        {
+          document: { type: String, required: true },
+          revision: { type: String, default: null },
+          ceiling: { type: Number, min: 1, max: Number.MAX_SAFE_INTEGER },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
     expectedPredecessorCreatedAt: { type: Number, min: 0 },
     attempts: { type: Number, required: true, default: 0, min: 0 },
     availableAt: { type: Date, required: true },
@@ -121,6 +144,7 @@ const queuedTurnSchema: Schema<IAgentQueuedTurnDocument> = new Schema(
     },
     scheduledAt: { type: Date },
     steerSource: { type: steerSourceSchema },
+    ephemeralRun: { type: ephemeralRunSchema },
     claimId: { type: String, maxlength: 128 },
     claimBy: { type: String, maxlength: 256 },
     claimUntil: { type: Date },

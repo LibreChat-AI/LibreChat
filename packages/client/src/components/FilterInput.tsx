@@ -107,7 +107,7 @@ const FilterInput: React.ForwardRefExoticComponent<
           autoComplete="off"
           spellCheck={false}
           className={cn(
-            'border-border-control text-text-primary ring-offset-surface-primary placeholder:text-text-secondary flex h-9 w-full rounded-lg border bg-transparent py-2 ps-9 pe-9 text-sm focus-visible:outline-hidden disabled:cursor-not-allowed disabled:opacity-50',
+            'border-border-control text-text-primary ring-offset-surface-primary placeholder:text-text-secondary h-theme-button-sm flex w-full rounded-lg border bg-transparent py-2 ps-9 pe-9 text-sm transition-[border-color,box-shadow,background-color] duration-150 ease-(--resize-ease) focus-visible:outline-hidden disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none',
             disabledFillClasses,
             className,
           )}
@@ -128,7 +128,9 @@ const FilterInput: React.ForwardRefExoticComponent<
             type="button"
             variant="quiet"
             size="icon-xs"
-            className="absolute inset-e-1.5"
+            /* Inset as far from the end as from the top and bottom, with the field's radius
+               less that inset, so its hover tile nests inside the field's corner. */
+            className="absolute inset-e-1 rounded-sm"
             aria-label={localize('com_ui_clear_search')}
             onClick={clear}
           >

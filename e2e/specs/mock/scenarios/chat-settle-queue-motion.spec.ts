@@ -13,6 +13,7 @@ import {
   MOCK_ENDPOINTS,
   MOCK_REPLY_TEXT,
   NEW_CHAT_PATH,
+  keepQueueLocal,
   messagesView,
   replyPrompt,
   replyText,
@@ -167,6 +168,7 @@ test.describe('steering queue and attachment settle motion', () => {
     await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
     await establishConversation(page, `${label}-setup`);
     await startSlowRun(page, label);
+    await keepQueueLocal(page);
 
     await typeDuringRun(page, firstText);
     await messageInput(page).press('Enter');
@@ -214,6 +216,8 @@ test.describe('steering queue and attachment settle motion', () => {
 
     // Keyboard reorder preserves grip focus, live announcement, and triggers no replay/projection.
     const firstGrip = queuedRows(page).first().getByTestId('queued-message-grip');
+    /** Enabled once every row it would pass is local, after the enqueue is refused. */
+    await expect(firstGrip).toHaveAttribute('aria-disabled', 'false');
     await firstGrip.press('ArrowDown');
     await expect(queuedRows(page).first()).toContainText(secondText);
 

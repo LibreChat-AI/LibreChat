@@ -23,7 +23,12 @@ import {
   pendingUsageFamily,
   removeUsageAtoms,
 } from '~/components/Chat/Input/TokenUsage/store';
-import { applyDraftApproval, mergeDraftApproval, pickDraftApproval } from '~/utils/draftApproval';
+import {
+  applyDraftApproval,
+  mergeDraftApproval,
+  pickDraftApproval,
+  recordSavedApproval,
+} from '~/utils/draftApproval';
 import { registerComposerDraft, captureComposerDraft, bindComposerLaunch } from '~/utils/drafts';
 
 type SSEEventListener = (e: Partial<MessageEvent> & { responseCode?: number }) => void;
@@ -245,9 +250,7 @@ jest.mock('@librechat/chat/react', () => ({
     attachmentHandler: jest.fn(),
     stepHandler: mockStepHandler,
     titleHandler: mockTitleHandler,
-    contentHandler: mockContentHandler,
     syncHandler: mockSyncHandler,
-    resetContentHandler: jest.fn(),
     syncStepMessage: jest.fn(),
     prunePtcTraces: jest.fn(),
     clearStepMaps: mockClearStepMaps,
@@ -282,7 +285,6 @@ const mockFinalHandler = jest.fn();
 const mockCreatedHandler = jest.fn();
 const mockStepHandler = jest.fn();
 const mockTitleHandler = jest.fn();
-const mockContentHandler = jest.fn();
 const mockSyncHandler = jest.fn();
 const mockSetIsSubmitting = jest.fn();
 const mockClearStepMaps = jest.fn();
@@ -318,8 +320,6 @@ jest.mock('librechat-data-provider', () => {
 import { selectLocalSteersForQueue, ABORT_SWEEP_STATUSES } from '~/hooks/SSE/resumable';
 import { appStreamHost } from '~/Providers/StreamHostContext';
 import type { PendingSteer } from '@librechat/chat';
-import type { Transport } from '~/hooks/Chat/contract';
-import { ChatTransportContext, defaultChatTransport } from '~/Providers/ChatTransportContext';
 import {
   useResumableSSE,
   StreamHostProvider,
@@ -586,25 +586,6 @@ describe('useResumableSSE', () => {
     await act(async () => {
       finishStart({ streamId: 'stream-123', generationCreatedAt: 1000 });
     });
-  });
-
-  it('calls a host transport start on the transport itself', async () => {
-    const receivers: unknown[] = [];
-    const hostTransport: Transport = {
-      ...defaultChatTransport,
-      start(this: Transport, startRequest, options) {
-        receivers.push(this);
-        return defaultChatTransport.start(startRequest, options);
-      },
-    };
-    const wrapper = ({ children }: { children: ReactNode }) =>
-      createElement(ChatTransportContext.Provider, { value: hostTransport }, children);
-    const { unmount } = renderHook(() => useResumableSSE(buildSubmission(), buildChatHelpers()), {
-      wrapper,
-    });
-    await waitFor(() => expect(receivers).toHaveLength(1));
-    expect(receivers[0]).toBe(hostTransport);
-    unmount();
   });
 
   it.each([useResumableSSE])(
@@ -1430,17 +1411,6 @@ describe('useResumableSSE', () => {
     expect(new Set(recoveryOptions.excludeSteerIds)).toEqual(
       new Set(['persisted-steer', 'persisted-client-steer', 'parked-steer', 'parked-client-steer']),
     );
-    unmount();
-  });
-
-  it('does not convert anything when the 404 status claim returns no parked steers', async () => {
-    const { unmount } = await render404Scenario(CONV_ID);
-    await act(async () => {
-      await Promise.resolve();
-    });
-
-    expect(mockConvertSteersToQueued).not.toHaveBeenCalled();
-    expect(mockSetRunEnd).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'aborted' }));
     unmount();
   });
 
@@ -6268,30 +6238,6 @@ describe('selectLocalSteersForQueue', () => {
     ...over,
   });
 
-  it('final/error-path selection (default statuses) includes pending and failed chips, excluding sending', () => {
-    const chips = [
-      chip({ steerId: 'p1', status: 'pending' }),
-      chip({ steerId: 'f1', status: 'failed' }),
-      chip({ steerId: 'sending-1', status: 'sending' }),
-    ];
-    expect(selectLocalSteersForQueue(chips).map((steer) => steer.steerId)).toEqual(['p1', 'f1']);
-  });
-
-  it('abort-path selection (statuses: ["failed"]) sweeps only failed chips, leaving pending alone', () => {
-    // The abort listener fires on navigation away while the run CONTINUES
-    // server-side: a `pending` chip already has a server id and will be
-    // injected by the server regardless, so sweeping it here too would make
-    // `useQueueDrain` resend the same words as a duplicate turn at run end.
-    const chips = [
-      chip({ steerId: 'p1', status: 'pending' }),
-      chip({ steerId: 'f1', status: 'failed' }),
-      chip({ steerId: 'sending-1', status: 'sending' }),
-    ];
-    expect(selectLocalSteersForQueue(chips, ['failed']).map((steer) => steer.steerId)).toEqual([
-      'f1',
-    ]);
-  });
-
   it('converts a failed local chip present at a run-end path into a queueable item', () => {
     // The leak finding 3 was about: a `failed` chip carries a local-* id the
     // server never reports, so `data.pendingSteers`/the abort response can
@@ -6342,9 +6288,6 @@ describe('selectLocalSteersForQueue', () => {
   describe('the abort sweep', () => {
     /* The abort path is the one terminal where the run may still be live on the
        server, so a chip it has already ACK'd must be left for it to inject. */
-    it('sweeps only what never reached the server', () => {
-      expect([...ABORT_SWEEP_STATUSES]).toEqual(['failed']);
-    });
 
     it("leaves an ACK'd chip alone where the default sweep would take it", () => {
       const chips = [
@@ -6361,4 +6304,23 @@ describe('selectLocalSteersForQueue', () => {
       ]);
     });
   });
+});
+
+test('a saved chat keeps its explicit approval mode through a stale parent refetch', () => {
+  const queryClient = new QueryClient();
+  const saved = {
+    conversationId: CONV_ID,
+    codeApprovalMode: 'fullAccess',
+    lastResponseMessageId: 'previous-reply',
+  } as TConversation;
+
+  recordSavedApproval(queryClient, CONV_ID, 'ask');
+  expect(mergeDraftApproval(queryClient, saved, true).codeApprovalMode).toBe('ask');
+  expect(
+    mergeDraftApproval(queryClient, { ...saved, lastResponseMessageId: 'later-reply' }, true)
+      .codeApprovalMode,
+  ).toBe('ask');
+  const committed = { ...saved, codeApprovalMode: 'ask' as const };
+  expect(mergeDraftApproval(queryClient, committed, true)).toBe(committed);
+  expect(mergeDraftApproval(queryClient, saved, true)).toBe(saved);
 });

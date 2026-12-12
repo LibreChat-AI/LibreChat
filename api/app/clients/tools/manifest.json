@@ -74,7 +74,6 @@
     "name": "GitHub Compare",
     "pluginKey": "github_compare",
     "description": "Compare frozen commit ancestry in a public GitHub repository without a workspace.",
-    "agentsOnly": true,
     "authConfig": []
   },
   {
@@ -85,10 +84,21 @@
     "authConfig": []
   },
   {
+    "name": "Start Session",
+    "pluginKey": "start_session",
+    "description": "Start a chat with a saved agent after your one-time approval.",
+    "authConfig": []
+  },
+  {
+    "name": "Send Message",
+    "pluginKey": "send_message",
+    "description": "Send text to another of your agent chats after your one-time approval.",
+    "authConfig": []
+  },
+  {
     "name": "Ask User",
     "pluginKey": "ask_user_question",
     "description": "Let the agent pause mid-run to ask you a clarifying question and wait for your answer.",
-    "agentsOnly": true,
     "authConfig": []
   },
   {

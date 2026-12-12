@@ -1,7 +1,6 @@
 const { logger, getTenantId } = require('@librechat/data-schemas');
 const { tool: toolFn, DynamicStructuredTool } = require('@librechat/agents/langchain/tools');
 const {
-  sleep,
   createToolSearch,
   createBashExecutionTool,
   Constants: AgentConstants,
@@ -36,12 +35,8 @@ const {
   createMCPOAuthDeferral,
   createMCPInitializationOAuthPrompts,
   shouldAwaitOAuthSignIn,
-  inspectContentWithTraversal,
-  ContentFilterError,
   assertModelBoundContent,
   reportLocatorTraversalFailure,
-  extractToolArgumentContent,
-  contentFilterModelBoundBlockResponse,
   getSafeErrorMetadata,
   isContentFilterError,
   isFileAuthoringToolDefinition,
@@ -76,16 +71,13 @@ const {
   resolveCallerCapabilityProjectionSnapshot,
   CREATE_FILE_TOOL_NAME,
   EDIT_FILE_TOOL_NAME,
-  getTransactionsConfig,
   checkToolRolePermission,
   resolveToolRolePermissions,
-  splitAssistantMCPToolResult,
-  appendAssistantMCPAppArtifact,
   resolveMCPClientCapabilityProfile,
   getOutboundTimeoutMs,
-  getToolErrorText,
   setMissingCodeFilesContext,
-  getAssistantRun,
+  resolveAgentBuilderTools,
+  AGENT_BUILDER_CAPABILITY_GATES,
 } = require('@librechat/api');
 const {
   Time,
@@ -93,17 +85,14 @@ const {
   Constants,
   CacheKeys,
   ErrorTypes,
-  ContentTypes,
   imageGenTools,
   AuthTypeEnum,
   EModelEndpoint,
   EToolResources,
   isActionTool,
   actionDelimiter,
-  ImageVisionTool,
   PermissionTypes,
   hasActivePiiFields,
-  hasActivePiiPatterns,
   openapiToFunction,
   AgentCapabilities,
   isEphemeralAgentId,
@@ -120,12 +109,7 @@ const {
   loadActionSets,
   domainParser,
 } = require('./ActionService');
-const {
-  getAppConfig,
-  getEndpointsConfig,
-  getMCPServerTools,
-  getCachedTools,
-} = require('~/server/services/Config');
+const { getAppConfig, getEndpointsConfig, getMCPServerTools } = require('~/server/services/Config');
 const { processFileURL, uploadImageBuffer } = require('~/server/services/Files/process');
 const { primeFiles: primeSearchFiles } = require('~/app/clients/tools/util/fileSearch');
 const { primeFiles: primeCodeFiles } = require('~/server/services/Files/Code/process');
@@ -141,7 +125,6 @@ const {
 } = require('~/server/services/MCP');
 const { createOpenIDSessionTokenProvider } = require('~/server/services/OpenIDSessionRefresh');
 const { getMCPRequestContext } = require('~/server/services/MCPRequestContext');
-const { recordUsage } = require('~/server/services/Threads');
 const { loadTools } = require('~/app/clients/tools/util');
 const {
   findPluginAuthsByKeys,
@@ -155,7 +138,6 @@ const { getLogStores } = require('~/cache');
 
 const domainSeparatorRegex = new RegExp(actionDomainSeparator, 'g');
 const encryptedActionMetadataFields = ['api_key', 'oauth_client_id', 'oauth_client_secret'];
-const requiredActionContentFields = ['name', 'arguments', 'output'];
 
 const getActiveToolResources = (toolResources, tools) => {
   if (toolResources == null) {
@@ -182,6 +164,7 @@ const toolCapabilityGates = {
   [Tools.file_search]: AgentCapabilities.file_search,
   [Tools.execute_code]: AgentCapabilities.execute_code,
   [Tools.web_search]: AgentCapabilities.web_search,
+  ...AGENT_BUILDER_CAPABILITY_GATES,
 };
 
 /**
@@ -357,420 +340,6 @@ async function resolveAgentCapabilities(req, appConfig, agentId) {
 }
 
 /**
- * Processes the required actions by calling the appropriate tools and returning the outputs.
- * @param {OpenAIClient} client - OpenAI or StreamRunManager Client.
- * @param {RequiredAction} requiredActions - The current required action.
- * @returns {Promise<ToolOutput>} The outputs of the tools.
- */
-const processVisionRequest = async (client, currentAction) => {
-  if (!client.visionPromise) {
-    return {
-      tool_call_id: currentAction.toolCallId,
-      output: 'No image details found.',
-    };
-  }
-
-  /** @type {ChatCompletion | undefined} */
-  const completion = await client.visionPromise;
-  if (completion && completion.usage) {
-    /** Not awaited, so the run's drain has to wait for it. */
-    getAssistantRun(client.req).track(
-      recordUsage({
-        user: client.req.user.id,
-        model: client.req.body.model,
-        conversationId: (client.responseMessage ?? client.finalMessage).conversationId,
-        ...completion.usage,
-        transactions: getTransactionsConfig(client.req.config),
-      }),
-    );
-  }
-  const output = completion?.choices?.[0]?.message?.content ?? 'No image details found.';
-  return {
-    tool_call_id: currentAction.toolCallId,
-    output,
-  };
-};
-
-const getRequiredActionContentInspection = (client, input) => {
-  const filters = client.req.config?.filters;
-  const pii = filters?.toolArguments?.pii;
-  if (!hasActivePiiPatterns(pii)) {
-    return { finding: null, traversalError: null };
-  }
-  const candidateFields = requiredActionContentFields.filter((field) =>
-    Object.prototype.hasOwnProperty.call(input, field),
-  );
-  if (!hasActivePiiFields(pii, candidateFields)) {
-    return { finding: null, traversalError: null };
-  }
-  const selectedInput = {};
-  for (const field of candidateFields) {
-    if (hasActivePiiFields(pii, [field])) {
-      selectedInput[field] = input[field];
-    }
-  }
-  return inspectContentWithTraversal(() => extractToolArgumentContent(selectedInput), { filters });
-};
-
-const getRequiredActionOutputDecision = (client, currentAction, output) => {
-  const { finding, traversalError } = getRequiredActionContentInspection(client, {
-    name: currentAction.tool,
-    output,
-  });
-  if (finding == null && traversalError == null) {
-    return { output, accepted: true };
-  }
-  const blockResponse =
-    finding == null ? traversalError.body : contentFilterModelBoundBlockResponse(finding);
-  logger.warn('[required actions] Blocked tool output', {
-    toolCallId: currentAction.toolCallId,
-    source: blockResponse.source,
-    field: blockResponse.field,
-  });
-  return { output: JSON.stringify(blockResponse), accepted: false };
-};
-
-const getSafeRequiredActionOutput = (client, currentAction, output) =>
-  getRequiredActionOutputDecision(client, currentAction, output).output;
-
-/**
- * Processes return required actions from run.
- * @param {OpenAIClient | StreamRunManager} client - OpenAI (legacy) or StreamRunManager Client.
- * @param {RequiredAction[]} requiredActions - The required actions to submit outputs for.
- * @returns {Promise<ToolOutputs>} The outputs of the tools.
- */
-async function processRequiredActions(client, requiredActions) {
-  for (const currentAction of requiredActions) {
-    const { finding, traversalError } = getRequiredActionContentInspection(client, {
-      name: currentAction.tool,
-      arguments: currentAction.toolInput,
-    });
-    if (traversalError != null) {
-      throw traversalError;
-    }
-    if (finding != null) {
-      throw new ContentFilterError(finding);
-    }
-  }
-
-  logger.debug(
-    `[required actions] user: ${client.req.user.id} | thread_id: ${requiredActions[0].thread_id} | run_id: ${requiredActions[0].run_id} | count: ${requiredActions.length}`,
-  );
-  const appConfig = client.req.config;
-  const toolDefinitions = (await getCachedTools()) ?? {};
-  const seenToolkits = new Set();
-  const tools = requiredActions
-    .map((action) => {
-      const toolName = action.tool;
-      const toolDef = toolDefinitions[toolName];
-      if (toolDef && !manifestToolMap[toolName]) {
-        for (const toolkit of toolkits) {
-          if (seenToolkits.has(toolkit.pluginKey)) {
-            return;
-          } else if (toolName.startsWith(`${toolkit.pluginKey}_`)) {
-            seenToolkits.add(toolkit.pluginKey);
-            return toolkit.pluginKey;
-          }
-        }
-      }
-      return toolName;
-    })
-    .filter((toolName) => !!toolName);
-
-  const { loadedTools } = await loadTools({
-    user: client.req.user.id,
-    model: client.req.body.model ?? 'gpt-4o-mini',
-    tools,
-    endpoint: client.req.body.endpoint,
-    options: {
-      processFileURL,
-      req: client.req,
-      res: client.res,
-      uploadImageBuffer,
-      openAIApiKey: client.apiKey,
-      returnMetadata: true,
-    },
-    webSearch: appConfig.webSearch,
-    fileStrategy: appConfig.fileStrategy,
-    imageOutputType: appConfig.imageOutputType,
-  });
-
-  const ToolMap = loadedTools.reduce((map, tool) => {
-    map[tool.name] = tool;
-    return map;
-  }, {});
-
-  const promises = [];
-  /** A later action that fails to start must not strand the tools already running. */
-  const assistantRun = getAssistantRun(client.req);
-
-  let actionSetsData = null;
-  let isActionTool = false;
-  const ActionToolMap = {};
-  const ActionBuildersMap = {};
-
-  for (let i = 0; i < requiredActions.length; i++) {
-    const currentAction = requiredActions[i];
-    if (currentAction.tool === ImageVisionTool.function.name) {
-      promises.push(
-        processVisionRequest(client, currentAction).then((result) => ({
-          ...result,
-          output: getSafeRequiredActionOutput(client, currentAction, result.output),
-        })),
-      );
-      continue;
-    }
-    let tool = ToolMap[currentAction.tool] ?? ActionToolMap[currentAction.tool];
-
-    const handleToolOutput = async (rawOutput) => {
-      const { output: toolOutput, uiResources } = splitAssistantMCPToolResult(
-        rawOutput,
-        tool?.mcp === true,
-      );
-      const { output, accepted } = getRequiredActionOutputDecision(
-        client,
-        currentAction,
-        toolOutput,
-      );
-      requiredActions[i].output = output;
-
-      /** @type {FunctionToolCall & PartMetadata} */
-      const toolCall = {
-        function: {
-          name: currentAction.tool,
-          arguments: JSON.stringify(currentAction.toolInput),
-          output,
-        },
-        id: currentAction.toolCallId,
-        type: 'function',
-        progress: 1,
-        action: isActionTool,
-      };
-
-      const toolCallIndex = client.mappedOrder.get(toolCall.id);
-
-      if (imageGenTools.has(currentAction.tool)) {
-        const imageOutput = output;
-        toolCall.function.output = `${currentAction.tool} displayed an image. All generated images are already plainly visible, so don't repeat the descriptions in detail. Do not list download links as they are available in the UI already. The user may download the images by clicking on them, but do not mention anything about downloading to the user.`;
-
-        // Streams the "Finished" state of the tool call in the UI
-        client.addContentData({
-          [ContentTypes.TOOL_CALL]: toolCall,
-          index: toolCallIndex,
-          type: ContentTypes.TOOL_CALL,
-        });
-
-        await sleep(500);
-
-        /** @type {ImageFile} */
-        const imageDetails = {
-          ...imageOutput,
-          ...currentAction.toolInput,
-        };
-
-        const image_file = {
-          [ContentTypes.IMAGE_FILE]: imageDetails,
-          type: ContentTypes.IMAGE_FILE,
-          // Replace the tool call output with Image file
-          index: toolCallIndex,
-        };
-
-        client.addContentData(image_file);
-
-        // Update the stored tool call
-        client.seenToolCalls && client.seenToolCalls.set(toolCall.id, toolCall);
-
-        return {
-          tool_call_id: currentAction.toolCallId,
-          output: toolCall.function.output,
-        };
-      }
-
-      client.seenToolCalls && client.seenToolCalls.set(toolCall.id, toolCall);
-      client.addContentData({
-        [ContentTypes.TOOL_CALL]: toolCall,
-        index: toolCallIndex,
-        type: ContentTypes.TOOL_CALL,
-        // TODO: to append tool properties to stream, pass metadata rest to addContentData
-        // result: tool.result,
-      });
-      if (accepted && uiResources) {
-        appendAssistantMCPAppArtifact({
-          host: client,
-          toolCallId: currentAction.toolCallId,
-          uiResources,
-        });
-      }
-
-      return {
-        tool_call_id: currentAction.toolCallId,
-        output,
-      };
-    };
-
-    if (!tool) {
-      // throw new Error(`Tool ${currentAction.tool} not found.`);
-
-      if (!actionSetsData) {
-        /** @type {Action[]} */
-        const storedActions =
-          (await loadActionSets({
-            assistantId: client.req.body.assistant_id,
-          })) ?? [];
-        const actionSets = await prepareStoredActionsForUse({
-          actions: storedActions,
-          filters: client.req.config?.filters,
-          decrypt: true,
-        });
-
-        // See registerActionTools for the key-shape rationale.
-        const toolToAction = new Map();
-
-        const domainResults = await resolveActionDomains(actionSets, {
-          allowedDomains: appConfig?.actions?.allowedDomains,
-          allowedAddresses: appConfig?.actions?.allowedAddresses,
-          domainParser,
-          isActionDomainAllowed,
-        });
-
-        for (let actionIndex = 0; actionIndex < actionSets.length; actionIndex++) {
-          const action = actionSets[actionIndex];
-          const storedAction = storedActions[actionIndex];
-          const { domain, isDomainAllowed } = domainResults[actionIndex];
-          const normalizedDomain = domain.replace(domainSeparatorRegex, '_');
-          const legacyDomain = legacyDomainEncode(action.metadata.domain);
-          const legacyNormalized = legacyDomain.replace(domainSeparatorRegex, '_');
-
-          if (!isDomainAllowed) {
-            continue;
-          }
-
-          // Validate and parse OpenAPI spec
-          const validationResult = validateAndParseOpenAPISpec(action.metadata.raw_spec);
-          if (!validationResult.spec || !validationResult.serverUrl) {
-            throw new Error(
-              `Invalid spec: user: ${client.req.user.id} | thread_id: ${requiredActions[0].thread_id} | run_id: ${requiredActions[0].run_id}`,
-            );
-          }
-
-          // SECURITY: Validate the domain from the spec matches the stored domain
-          // This is defense-in-depth to prevent any stored malicious actions
-          const domainValidation = validateActionDomain(
-            action.metadata.domain,
-            validationResult.serverUrl,
-          );
-          if (!domainValidation.isValid) {
-            logger.error(`Domain mismatch in stored action: ${domainValidation.message}`, {
-              userId: client.req.user.id,
-              action_id: action.action_id,
-            });
-            continue; // Skip this action rather than failing the entire request
-          }
-
-          // Process the OpenAPI spec
-          const { requestBuilders, functionSignatures } = openapiToFunction(validationResult.spec);
-
-          // Store encrypted values for OAuth flow
-          const encrypted = {
-            oauth_client_id: storedAction.metadata.oauth_client_id,
-            oauth_client_secret: storedAction.metadata.oauth_client_secret,
-          };
-
-          registerActionTools({
-            toolToAction,
-            functionSignatures,
-            normalizedDomain,
-            legacyNormalized,
-            makeEntry: (sig) => ({
-              action,
-              requestBuilder: requestBuilders[sig.name],
-              encrypted,
-            }),
-          });
-
-          // Store builders for reuse
-          ActionBuildersMap[action.metadata.domain] = requestBuilders;
-        }
-
-        actionSetsData = toolToAction;
-      }
-
-      const entry = actionSetsData.get(normalizeActionToolName(currentAction.tool));
-      if (!entry) {
-        continue;
-      }
-
-      const { action, requestBuilder, encrypted } = entry;
-
-      // We've already decrypted the metadata, so we can pass it directly
-      const _allowedAddresses = appConfig?.actions?.allowedAddresses;
-      tool = await createActionTool({
-        userId: client.req.user.id,
-        res: client.res,
-        action,
-        requestBuilder,
-        // Note: intentionally not passing zodSchema, name, and description for assistants API
-        encrypted, // Pass the encrypted values for OAuth flow
-        useSSRFProtection: true,
-        allowedAddresses: _allowedAddresses,
-        maxResponseBytes: appConfig?.actions?.maxResponseBytes,
-        timeoutMs: getOutboundTimeoutMs(appConfig, 'actionsMs'),
-      });
-      if (!tool) {
-        logger.warn(
-          `Invalid action: user: ${client.req.user.id} | thread_id: ${requiredActions[0].thread_id} | run_id: ${requiredActions[0].run_id} | toolName: ${currentAction.tool}`,
-        );
-        throw new Error(`{"type":"${ErrorTypes.INVALID_ACTION}"}`);
-      }
-      isActionTool = !!tool;
-      ActionToolMap[currentAction.tool] = tool;
-    }
-
-    if (currentAction.tool === 'calculator') {
-      currentAction.toolInput = currentAction.toolInput.input;
-    }
-
-    const handleToolError = (error) => {
-      logger.error('[required actions] Tool execution failed', {
-        toolCallId: currentAction.toolCallId,
-        errorName: error?.name,
-        errorCode: error?.code,
-      });
-      if (error instanceof ContentFilterError) {
-        return {
-          tool_call_id: currentAction.toolCallId,
-          output: JSON.stringify(contentFilterModelBoundBlockResponse(error.body)),
-        };
-      }
-      const output = getSafeRequiredActionOutput(
-        client,
-        currentAction,
-        `Error processing tool ${currentAction.tool}: ${getToolErrorText(error)}`,
-      );
-      return {
-        tool_call_id: currentAction.toolCallId,
-        output,
-      };
-    };
-
-    try {
-      const promise = tool
-        ._call(currentAction.toolInput)
-        .then(handleToolOutput)
-        .catch(handleToolError);
-      promises.push(assistantRun.track(promise));
-    } catch (error) {
-      const toolOutputError = handleToolError(error);
-      promises.push(Promise.resolve(toolOutputError));
-    }
-  }
-
-  return {
-    tool_outputs: await Promise.all(promises),
-  };
-}
-
-/**
  * Processes the runtime tool calls and returns the tool classes.
  * @param {Object} params - Run params containing user and request information.
  * @param {ServerRequest} params.req - The request object.
@@ -938,7 +507,7 @@ async function loadToolDefinitionsWrapper({
   const mcpPermissionContext = createMCPPermissionContext(req);
   const canUseMCP = hasMCPTools ? await mcpPermissionContext.canUseServers(req.user) : true;
 
-  const filteredTools = agent.tools?.filter((tool) => {
+  const isDefinitionToolAllowed = (tool) => {
     if (tool === Tools.file_search) {
       return checkCapability(AgentCapabilities.file_search) && canUseTool(tool);
     }
@@ -964,6 +533,12 @@ async function loadToolDefinitionsWrapper({
       return false;
     }
     return true;
+  };
+  const { tools: filteredTools, agentBuilderEnabled } = resolveAgentBuilderTools({
+    tools: agent.tools,
+    checkCapability,
+    canUseTool,
+    filter: isDefinitionToolAllowed,
   });
 
   if (!filteredTools || filteredTools.length === 0) {
@@ -1620,6 +1195,7 @@ async function loadToolDefinitionsWrapper({
     toolDefinitions,
     hasDeferredTools,
     deferredToolsEnabled,
+    agentBuilderEnabled,
     mcpToolAliases,
     actionsEnabled,
     primedCodeFiles,
@@ -1737,7 +1313,7 @@ async function loadAgentTools({
   const canUseTool = await resolveAgentToolPermissions(req, agent.tools, enabledCapabilities);
 
   let includesWebSearch = false;
-  const _agentTools = agent.tools?.filter((tool) => {
+  const isAgentToolAllowed = (tool) => {
     if (tool === Tools.file_search) {
       return checkCapability(AgentCapabilities.file_search) && canUseTool(tool);
     } else if (tool === Tools.execute_code) {
@@ -1757,6 +1333,12 @@ async function loadAgentTools({
       return false;
     }
     return true;
+  };
+  const { tools: _agentTools } = resolveAgentBuilderTools({
+    tools: agent.tools,
+    checkCapability,
+    canUseTool,
+    filter: isAgentToolAllowed,
   });
 
   if (!_agentTools || _agentTools.length === 0) {
@@ -2075,6 +1657,7 @@ async function loadAgentTools({
       unattended,
       useSSRFProtection: true,
       allowedAddresses: _allowedAddresses,
+      allowedDomains: appConfig?.actions?.allowedDomains,
       maxResponseBytes: appConfig?.actions?.maxResponseBytes,
       timeoutMs: getOutboundTimeoutMs(appConfig, 'actionsMs'),
     });
@@ -2696,6 +2279,7 @@ async function loadActionToolsForExecution({
       description: functionSignature.description,
       useSSRFProtection: true,
       allowedAddresses,
+      allowedDomains,
       maxResponseBytes: appConfig?.actions?.maxResponseBytes,
       timeoutMs: getOutboundTimeoutMs(appConfig, 'actionsMs'),
     });
@@ -2717,7 +2301,6 @@ module.exports = {
   getToolkitKey,
   loadAgentTools,
   loadToolsForExecution,
-  processRequiredActions,
   resolveAgentCapabilities,
   isFatalAgentInitializationError,
   /** Re-exported for controllers that already depend on (and mock) this

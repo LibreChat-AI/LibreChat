@@ -8,6 +8,7 @@ import {
 } from 'librechat-data-provider';
 import type { PartMetadata, TAttachment } from 'librechat-data-provider';
 import type { CSSProperties, ReactNode } from 'react';
+import type { ToolInfo } from '../partTypes';
 import {
   LoneGroupContext,
   SoleToolContext,
@@ -58,6 +59,8 @@ export type ToolCallProps = {
   toolDispatchedAt?: PartMetadata['toolDispatchedAt'];
   toolPreparationDurationMs?: PartMetadata['toolPreparationDurationMs'];
   toolExecutionDurationMs?: PartMetadata['toolExecutionDurationMs'];
+  /** Draws the expanded body in place of the parameters and output. */
+  info?: ToolInfo;
 };
 
 export default function ToolCall({
@@ -80,6 +83,7 @@ export default function ToolCall({
   toolDispatchedAt,
   toolPreparationDurationMs,
   toolExecutionDurationMs,
+  info: Info,
 }: ToolCallProps): ReactNode {
   const {
     localize,
@@ -396,8 +400,8 @@ export default function ToolCall({
   let inProgressText =
     intent ??
     (displayFunctionName
-      ? localize('com_assistants_running_var', { 0: displayFunctionName })
-      : localize('com_assistants_running_action'));
+      ? localize('com_ui_running_var', { 0: displayFunctionName })
+      : localize('com_ui_running_action'));
   if (toolDispatchedAt != null) {
     inProgressText = localize('com_ui_tool_calling', { 0: subject });
   } else if (preparing) {
@@ -405,7 +409,7 @@ export default function ToolCall({
       preparationText ??
       (displayFunctionName
         ? localize('com_ui_tool_preparing', { 0: displayFunctionName })
-        : localize('com_assistants_preparing_action'));
+        : localize('com_ui_preparing_action'));
   }
 
   const getFinishedText = () => {
@@ -433,12 +437,12 @@ export default function ToolCall({
       return intent;
     }
     if (isMCPToolCall === true) {
-      return localize('com_assistants_completed_function', { 0: displayFunctionName });
+      return localize('com_ui_completed_function', { 0: displayFunctionName });
     }
     if (domain != null && domain && domain.length !== Constants.ENCODED_DOMAIN_LENGTH) {
-      return localize('com_assistants_completed_action', { 0: domain });
+      return localize('com_ui_completed_action', { 0: domain });
     }
-    return localize('com_assistants_completed_function', { 0: displayFunctionName });
+    return localize('com_ui_completed_function', { 0: displayFunctionName });
   };
 
   if (!isLast && (!function_name || function_name.length === 0) && !output) {
@@ -461,8 +465,8 @@ export default function ToolCall({
               return inProgressText;
             }
             return displayFunctionName
-              ? localize('com_assistants_running_var', { 0: displayFunctionName })
-              : localize('com_assistants_running_action');
+              ? localize('com_ui_running_var', { 0: displayFunctionName })
+              : localize('com_ui_running_action');
           }
           return getFinishedText();
         })()}
@@ -519,7 +523,11 @@ export default function ToolCall({
         <div className="min-h-0 overflow-hidden" ref={expandRef}>
           {hasInfo && shouldRenderBody && (
             <div className={INFO_PANEL_CLASS}>
-              <ToolCallInfo input={args ?? ''} output={output} />
+              {Info ? (
+                <Info name={name} args={args ?? ''} output={output} />
+              ) : (
+                <ToolCallInfo input={args ?? ''} output={output} />
+              )}
             </div>
           )}
         </div>

@@ -1,14 +1,12 @@
 import { v4 } from 'uuid';
 import {
   Constants,
-  ContentTypes,
   EModelEndpoint,
   getEndpointField,
   getDefaultParamsEndpoint,
   isAgentsEndpoint,
   parseCompactConvo,
   replaceSpecialVars,
-  isAssistantsEndpoint,
 } from 'librechat-data-provider';
 import type {
   TUser,
@@ -35,20 +33,18 @@ import { partitionComposerFiles } from '../files';
 /**
  * Prompt prefix as sent in the request payload. With `stableContext` the Agents route
  * receives the template and resolves it against the conversation start, so the text is
- * the same on every turn; otherwise, and on the Assistants routes, the browser resolves it.
+ * the same on every turn; otherwise the browser resolves it.
  */
 export function resolvePayloadPromptPrefix({
   promptPrefix,
-  endpoint,
   user,
   stableContext,
 }: {
   promptPrefix: string;
-  endpoint?: string | null;
   user?: TUser | null;
   stableContext?: boolean;
 }): string {
-  if (stableContext === true && !isAssistantsEndpoint(endpoint)) {
+  if (stableContext === true) {
     return promptPrefix;
   }
   return replaceSpecialVars({ text: promptPrefix, user });
@@ -107,7 +103,7 @@ export type BuiltTurn = {
   /** Set when the send starts from the new-chat route, which the caller navigates to. */
   newChatPath?: string;
   fileEffects?: TurnFileEffects;
-  /** Whether the host should mark the chat as submitting now (Assistants flip it from the stream). */
+  /** Whether the host should mark the chat as submitting now. */
   startsSubmitting: boolean;
 };
 
@@ -173,7 +169,6 @@ export function buildTurn({
   if (conversation?.promptPrefix) {
     conversation.promptPrefix = resolvePayloadPromptPrefix({
       promptPrefix: conversation.promptPrefix,
-      endpoint,
       user,
       stableContext: endpointsConfig?.[EModelEndpoint.agents]?.stableContext,
     });
@@ -222,11 +217,6 @@ export function buildTurn({
       })
     : null;
 
-  let thread_id = targetParentMessage?.thread_id ?? latestMessage?.thread_id;
-  if (thread_id == null) {
-    thread_id = currentMessages.find((message) => message.thread_id)?.thread_id;
-  }
-
   const iconURL = conversation?.iconURL;
 
   /** This becomes part of the `endpointOption` */
@@ -243,9 +233,11 @@ export function buildTurn({
       endpoint,
       endpointType,
       overrideConvoId,
+      /** Every endpoint the agents route serves keeps the user message id the
+       *  client anchors its queue on. */
       overrideUserMessageId:
         overrideUserMessageId ??
-        (endpoint === EModelEndpoint.agents && !regenerateShaped && !isContinued
+        (endpoint != null && !regenerateShaped && !isContinued
           ? `${intermediateId}${Constants.COMMON_DIVIDER}0`
           : undefined),
     },
@@ -254,7 +246,6 @@ export function buildTurn({
   ) as TEndpointOption;
   if (endpoint !== EModelEndpoint.agents) {
     endpointOption.key = userKey;
-    endpointOption.thread_id = thread_id;
     endpointOption.modelDisplayLabel = modelDisplayLabel;
   } else {
     endpointOption.key = new Date(Date.now() + 60 * 60 * 1000).toISOString();
@@ -271,7 +262,6 @@ export function buildTurn({
     /** A compaction's "user message" is the leaf itself, so an error lands under it. */
     messageId:
       (isContinued || compact) && messageId != null && messageId ? messageId : intermediateId,
-    thread_id,
     error: false,
     /**
      * UI-only metadata. Survives reload because the backend persists the
@@ -363,7 +353,6 @@ export function buildTurn({
     endpoint: endpoint ?? '',
     parentMessageId: regenerateShaped ? messageId : intermediateId,
     messageId: initialResponseId,
-    thread_id,
     conversationId,
     unfinished: false,
     isCreatedByUser: false,
@@ -383,18 +372,7 @@ export function buildTurn({
     manualSkills: manualSkills.length > 0 ? manualSkills : undefined,
   };
 
-  if (isAssistantsEndpoint(endpoint)) {
-    initialResponse.model = conversation?.assistant_id ?? '';
-    initialResponse.text = '';
-    initialResponse.content = [
-      {
-        type: ContentTypes.TEXT,
-        [ContentTypes.TEXT]: {
-          value: '',
-        },
-      },
-    ];
-  } else if (endpoint != null) {
+  if (endpoint != null) {
     initialResponse.model = isAgentsEndpoint(endpoint)
       ? (conversation?.agent_id ?? '')
       : (conversation?.model ?? '');
@@ -481,6 +459,6 @@ export function buildTurn({
     isEditOrContinue,
     newChatPath,
     fileEffects,
-    startsSubmitting: endpoint != null && !isAssistantsEndpoint(endpoint),
+    startsSubmitting: endpoint != null,
   };
 }

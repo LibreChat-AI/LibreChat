@@ -221,7 +221,7 @@ describe('File library DataTable', () => {
     const user = userEvent.setup();
     renderTable({ data: makeFiles(4), total: 4, hasNextPage: false });
     const actions0 = screen.getByRole('button', {
-      name: 'com_files_action_for:{"action":"com_assistants_actions","name":"Document 000.txt"}',
+      name: 'com_files_action_for:{"action":"com_files_actions","name":"Document 000.txt"}',
     });
     const checkbox1 = screen.getByRole('checkbox', {
       name: 'com_files_select_named:{"0":"Document 001.txt"}',
@@ -308,7 +308,7 @@ describe('File library DataTable', () => {
     expect(screen.queryAllByRole('menuitem', { hidden: true })).toHaveLength(0);
 
     const actionsTrigger = screen.getByRole('button', {
-      name: 'com_files_action_for:{"action":"com_assistants_actions","name":"تقرير_المشروع_النهائي.pdf"}',
+      name: 'com_files_action_for:{"action":"com_files_actions","name":"تقرير_المشروع_النهائي.pdf"}',
     });
     await user.click(actionsTrigger);
     expect(await screen.findByRole('menuitem', { name: 'com_ui_details' })).toBeVisible();
@@ -355,7 +355,7 @@ describe('File library DataTable', () => {
       expect(getDownload).not.toHaveBeenCalled();
 
       const actionsTrigger = screen.getByRole('button', {
-        name: 'com_files_action_for:{"action":"com_assistants_actions","name":"Document 000.txt"}',
+        name: 'com_files_action_for:{"action":"com_files_actions","name":"Document 000.txt"}',
       });
       await user.click(actionsTrigger);
       const downloadItem = await screen.findByRole('menuitem', { name: 'com_ui_download' });
@@ -368,5 +368,84 @@ describe('File library DataTable', () => {
       window.URL.createObjectURL = originalCreateObjectURL;
       window.URL.revokeObjectURL = originalRevokeObjectURL;
     }
+  });
+
+  it('keeps the row menu trigger active while open and left-aligns all row menu items', async () => {
+    const user = userEvent.setup();
+    renderTable({ data: makeFiles(2), total: 2, hasNextPage: false });
+    const actionsTrigger = screen.getByRole('button', {
+      name: 'com_files_action_for:{"action":"com_files_actions","name":"Document 000.txt"}',
+    });
+    expect(actionsTrigger).toHaveAttribute('aria-expanded', 'false');
+    expect(actionsTrigger).toHaveClass('aria-expanded:bg-surface-hover-alt');
+
+    await user.click(actionsTrigger);
+    expect(actionsTrigger).toHaveAttribute('aria-expanded', 'true');
+
+    const details = await screen.findByRole('menuitem', { name: 'com_ui_details' });
+    const download = screen.getByRole('menuitem', { name: 'com_ui_download' });
+    const remove = screen.getByRole('menuitem', { name: 'com_ui_delete' });
+
+    for (const item of [details, download, remove]) {
+      expect(item).toHaveClass('justify-start', 'text-start', 'font-normal');
+      expect(item).not.toHaveClass('justify-center');
+    }
+    expect(details.tagName).toBe('BUTTON');
+    expect(remove.tagName).toBe('BUTTON');
+  });
+
+  it('centers the empty state inside the Files table container without row hover styling', () => {
+    const { rerenderWith } = renderTable({ data: [], total: 0, hasNextPage: false });
+    const list = document.getElementById('my-files-list');
+    expect(list).toHaveClass('flex', 'flex-col');
+    const table = screen.getByRole('table');
+    expect(table).toHaveClass('h-full');
+    const emptyText = screen.getByText('com_files_empty_library');
+    expect(table).toContainElement(emptyText);
+
+    const emptyRow = emptyText.closest('tr');
+    expect(emptyRow).not.toBeNull();
+    expect(emptyRow).not.toHaveClass('hover:bg-surface-hover');
+    expect(emptyRow?.className ?? '').not.toMatch(/\bhover:/);
+
+    rerenderWith({ data: [], total: 0, hasNextPage: false, search: 'missing' });
+    const filteredEmptyRow = screen.getByText('com_files_no_results').closest('tr');
+    expect(filteredEmptyRow).not.toBeNull();
+    expect(filteredEmptyRow).not.toHaveClass('hover:bg-surface-hover');
+    expect(filteredEmptyRow?.className ?? '').not.toMatch(/\bhover:/);
+  });
+
+  it('aligns toolbar input, Filters, and Sort controls on the same border token, radius, and height', () => {
+    const { rerenderWith } = renderTable({ data: [], total: 0, hasNextPage: false });
+    const filterInput = screen.getByRole('textbox', { name: 'com_files_filter' });
+    const filtersButton = screen.getByRole('button', { name: 'com_files_filters' });
+    const sortButton = screen.getByRole('button', { name: 'com_ui_sort' });
+
+    for (const control of [filterInput, filtersButton, sortButton]) {
+      expect(control).toHaveClass(
+        'border',
+        'border-border-control',
+        'rounded-lg',
+        'h-theme-button-sm',
+      );
+      expect(control).not.toHaveClass('border-border-light');
+    }
+
+    expect(filtersButton).toBeDisabled();
+    expect(filtersButton).toHaveClass('disabled:opacity-100', 'disabled:text-text-primary/50');
+    expect(filtersButton).toHaveAttribute('aria-pressed', 'false');
+    expect(sortButton).not.toHaveAttribute('aria-pressed');
+
+    rerenderWith({ data: makeFiles(2), total: 2, source: FileSources.local });
+    const activeFilters = screen.getByRole('button', {
+      name: 'com_ui_filters_active:{"count":1}',
+    });
+    expect(activeFilters).toHaveAttribute('aria-pressed', 'true');
+    expect(activeFilters).toHaveClass(
+      'border',
+      'border-border-control',
+      'rounded-lg',
+      'h-theme-button-sm',
+    );
   });
 });

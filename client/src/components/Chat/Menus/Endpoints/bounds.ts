@@ -3,7 +3,7 @@ import type { TAgentsMap, TModelSpec } from 'librechat-data-provider';
 import type { Endpoint, SelectedValues } from '~/common';
 
 export const TRIGGER_WIDTH_KEY = 'modelSelectorTriggerWidth';
-export const MIN_TRIGGER_WIDTH = 128;
+export const MIN_TRIGGER_WIDTH = 56;
 export const MAX_TRIGGER_WIDTH = 320;
 
 export function clampTriggerWidth(width: number): number | null {

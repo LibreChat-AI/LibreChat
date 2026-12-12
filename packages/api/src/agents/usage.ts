@@ -1,5 +1,6 @@
-import { logger } from '@librechat/data-schemas';
+import { logger, getKeyId, tenantStorage } from '@librechat/data-schemas';
 import {
+  Providers,
   ContentTypes,
   normalizeEndpointName,
   inputTokensIncludesCache,
@@ -24,6 +25,7 @@ import type {
   TokenUsage,
   PricingFns,
 } from './transactions';
+import type { CollectedMetadataEntry } from './activityLabels/host';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { EndpointTokenConfig } from '~/types/tokens';
 import {
@@ -38,6 +40,7 @@ import {
   prepareTokenSpend,
 } from './transactions';
 import { collectDetachedSubagentUsage } from './subagentTaskContext';
+import { mapCollectedMetadataToUsage } from './activityLabels/host';
 import Tokenizer, { type EncodingName } from '~/utils/tokenizer';
 import { getProviderConfig } from '~/endpoints/config/providers';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -83,6 +86,11 @@ interface RawProviderUsage {
   input_tokens_details?: {
     cache_write_tokens_details?: { ttl_12h_tokens?: unknown } | null;
   } | null;
+  /** OpenAI Chat Completions and compatible endpoints */
+  prompt_tokens_details?: { cache_write_tokens?: unknown; cached_tokens?: unknown } | null;
+  total_tokens?: unknown;
+  /** DeepSeek, and hosts that relay only its own count of prompt tokens served from the cache */
+  prompt_cache_hit_tokens?: unknown;
   /** Bedrock Converse */
   cacheDetails?: ReadonlyArray<{ ttl?: string; inputTokens?: unknown } | null> | null;
 }
@@ -120,6 +128,15 @@ function getOneHourCacheWrites(usage?: RawProviderUsage | null): number {
  * of `usage_metadata`. OpenAI Responses keeps its 12-hour share in
  * `input_tokens_details.cache_write_tokens_details.ttl_12h_tokens`. These shares
  * are subsets of aggregate writes, not additional tokens.
+ *
+ * Chat Completions streams normalized by `@langchain/openai` before 1.5.9 lose
+ * `prompt_tokens_details.cache_write_tokens` the same way, so when the SDK
+ * reported no writes the aggregate is read back from the raw usage. DeepSeek hosts
+ * that send only `prompt_cache_hit_tokens` lose their reads the same way, and
+ * the miss share is what remains of `input_tokens`. xAI streams raw usage on its
+ * finish chunk, which the SDK merges into `usage_metadata` a second time: reads are
+ * recovered from `prompt_tokens_details.cached_tokens` when absent, and the doubled
+ * `total_tokens` is reset to the provider's own total.
  */
 export function getModelEndUsage(output?: ModelEndOutput | null): UsageMetadata | undefined {
   const usage = output?.usage_metadata;
@@ -132,18 +149,70 @@ export function getModelEndUsage(output?: ModelEndOutput | null): UsageMetadata 
   const twelveHour = Number(
     metadata?.usage?.input_tokens_details?.cache_write_tokens_details?.ttl_12h_tokens,
   );
-  if (!(oneHour > 0) && !(twelveHour > 0)) {
+  const reported = getCacheCreationTokens(usage);
+  const raw = Number(metadata?.usage?.prompt_tokens_details?.cache_write_tokens);
+  const recovered = reported === 0 && raw > 0 ? raw : 0;
+  const hits = metadata?.usage?.prompt_cache_hit_tokens;
+  const cached = metadata?.usage?.prompt_tokens_details?.cached_tokens;
+  const rawReads = isCount(hits) ? hits : cached;
+  const reads =
+    usage.input_token_details?.cache_read == null && isCount(rawReads)
+      ? Number(rawReads)
+      : undefined;
+  const rawTotal = metadata?.usage?.total_tokens;
+  const sum = (Number(usage.input_tokens) || 0) + (Number(usage.output_tokens) || 0);
+  const doubled = isCount(rawTotal) && rawTotal === sum && Number(usage.total_tokens) > sum;
+  if (!(oneHour > 0) && !(twelveHour > 0) && recovered === 0 && reads === undefined && !doubled) {
     return usage;
   }
-  const writes = getCacheCreationTokens(usage);
+  const writes = reported + recovered;
   return {
     ...usage,
+    ...(doubled && { total_tokens: sum }),
     input_token_details: {
       ...usage.input_token_details,
+      ...(reads !== undefined && { cache_read: reads }),
+      ...(recovered > 0 && { cache_creation: recovered }),
       ...(oneHour > 0 && { cache_creation_1h: Math.min(oneHour, writes) }),
       ...(twelveHour > 0 && { cache_creation_12h: Math.min(twelveHour, writes) }),
     },
   };
+}
+
+interface CollectorMessage extends ModelEndOutput {
+  response_metadata?: ModelEndOutput['response_metadata'] & CollectedMetadataEntry;
+}
+
+interface CollectorOutput {
+  generations?: ReadonlyArray<
+    ReadonlyArray<{ message?: CollectorMessage } | undefined> | undefined
+  >;
+}
+
+/**
+ * Collects the usage of each model call a side run makes (title generation), normalized
+ * like a response's model-end usage so cache counts are kept. A provider that reports no
+ * `usage_metadata` falls back to its raw response metadata. `provider` is stamped on every
+ * entry because splitting cache from input tokens depends on it.
+ */
+export function createUsageCollector(provider?: string): {
+  collected: UsageMetadata[];
+  handleLLMEnd: (output: CollectorOutput) => void;
+} {
+  const collected: UsageMetadata[] = [];
+  const handleLLMEnd = (output: CollectorOutput): void => {
+    const generations = output.generations ?? [];
+    const message = generations[generations.length - 1]?.[0]?.message;
+    const usage =
+      getModelEndUsage(message) ??
+      (message?.response_metadata != null
+        ? mapCollectedMetadataToUsage([message.response_metadata])[0]
+        : undefined);
+    if (usage != null) {
+      collected.push(provider != null ? { ...usage, provider } : usage);
+    }
+  };
+  return { collected, handleLLMEnd };
 }
 
 /**
@@ -192,6 +261,11 @@ function resolveCompletionTokens(usage: UsageMetadata): number {
   return output;
 }
 
+/** Gemini leaves `cachedContentTokenCount` out on a miss, so its usage reports zero reads by omission. */
+const OMITS_CACHE_MISS: ReadonlySet<string> = new Set([Providers.GOOGLE, Providers.VERTEXAI]);
+
+const isCount = (value: unknown): boolean => typeof value === 'number' && Number.isFinite(value);
+
 interface SplitUsage {
   /** Non-cached input portion — what gets billed at the standard input rate */
   inputOnly: number;
@@ -201,6 +275,8 @@ interface SplitUsage {
   /** Subset of `cacheCreation` written to the 12-hour cache */
   cacheCreation12h: number;
   cacheRead: number;
+  /** The provider reported cache counts, zero included; an absent field is unknown, not a miss */
+  cacheReported: boolean;
   /** Total prompt tokens including cached portion */
   totalInput: number;
   /** Output tokens for billing (includes reasoning when omitted from `output_tokens`) */
@@ -232,6 +308,19 @@ function splitUsage(usage: UsageMetadata): SplitUsage {
     Number(usage.input_token_details?.cache_read) || Number(usage.cache_read_input_tokens) || 0;
   const rawInput = Number(usage.input_tokens) || 0;
   const completion = resolveCompletionTokens(usage);
+  const details = usage.input_token_details;
+  const cacheReported =
+    cacheCreation > 0 ||
+    cacheRead > 0 ||
+    OMITS_CACHE_MISS.has(usage.provider ?? '') ||
+    [
+      details?.cache_read,
+      details?.cache_creation,
+      details?.cache_write_tokens,
+      usage.cache_read_input_tokens,
+      usage.cache_creation_input_tokens,
+      usage.cache_write_tokens,
+    ].some(isCount);
   if (inputTokensIncludesCache(usage.provider)) {
     return {
       inputOnly: Math.max(0, rawInput - cacheCreation - cacheRead),
@@ -239,6 +328,7 @@ function splitUsage(usage: UsageMetadata): SplitUsage {
       cacheCreation1h,
       cacheCreation12h,
       cacheRead,
+      cacheReported,
       totalInput: rawInput,
       completion,
     };
@@ -249,6 +339,7 @@ function splitUsage(usage: UsageMetadata): SplitUsage {
     cacheCreation1h,
     cacheCreation12h,
     cacheRead,
+    cacheReported,
     totalInput: rawInput + cacheCreation + cacheRead,
     completion,
   };
@@ -326,8 +417,15 @@ export function computeUsageCostUSD(
   pricing: PricingFns,
   endpointTokenConfig?: EndpointTokenConfig,
 ): number {
-  const { inputOnly, cacheCreation, cacheCreation1h, cacheCreation12h, cacheRead, completion } =
-    splitUsage(usage);
+  const {
+    inputOnly,
+    cacheCreation,
+    cacheCreation1h,
+    cacheCreation12h,
+    cacheRead,
+    cacheReported,
+    completion,
+  } = splitUsage(usage);
   /** user/context/conversationId only populate the transaction doc, which is
    *  discarded here — only `tokenValue` (credits) is summed */
   const txData: TxMetadata = {
@@ -337,27 +435,22 @@ export function computeUsageCostUSD(
     model: usage.model,
     endpointTokenConfig,
   };
-  const entries =
-    cacheCreation > 0 || cacheRead > 0
-      ? prepareStructuredTokenSpend(
-          txData,
-          {
-            promptTokens: {
-              input: inputOnly,
-              write: cacheCreation,
-              ...(cacheCreation1h > 0 && { write1h: cacheCreation1h }),
-              ...(cacheCreation12h > 0 && { write12h: cacheCreation12h }),
-              read: cacheRead,
-            },
-            completionTokens: completion,
+  const entries = cacheReported
+    ? prepareStructuredTokenSpend(
+        txData,
+        {
+          promptTokens: {
+            input: inputOnly,
+            write: cacheCreation,
+            ...(cacheCreation1h > 0 && { write1h: cacheCreation1h }),
+            ...(cacheCreation12h > 0 && { write12h: cacheCreation12h }),
+            read: cacheRead,
           },
-          pricing,
-        )
-      : prepareTokenSpend(
-          txData,
-          { promptTokens: inputOnly, completionTokens: completion },
-          pricing,
-        );
+          completionTokens: completion,
+        },
+        pricing,
+      )
+    : prepareTokenSpend(txData, { promptTokens: inputOnly, completionTokens: completion }, pricing);
   const credits = entries.reduce((sum, entry) => sum + Math.abs(entry.tokenValue), 0);
   return credits / 1e6;
 }
@@ -1298,8 +1391,15 @@ export async function recordCollectedUsage(
         continue;
       }
 
-      const { inputOnly, cacheCreation, cacheCreation1h, cacheCreation12h, cacheRead, completion } =
-        splitUsage(usage);
+      const {
+        inputOnly,
+        cacheCreation,
+        cacheCreation1h,
+        cacheCreation12h,
+        cacheRead,
+        cacheReported,
+        completion,
+      } = splitUsage(usage);
 
       if (options?.excludeFromOutputTotal !== true) {
         total_output_tokens += completion;
@@ -1322,35 +1422,34 @@ export async function recordCollectedUsage(
       };
 
       if (useBulk) {
-        const entries =
-          cacheCreation > 0 || cacheRead > 0
-            ? prepareStructuredTokenSpend(
-                txMetadata,
-                {
-                  promptTokens: {
-                    input: inputOnly,
-                    write: cacheCreation,
-                    ...(cacheCreation1h > 0 && { write1h: cacheCreation1h }),
-                    ...(cacheCreation12h > 0 && { write12h: cacheCreation12h }),
-                    read: cacheRead,
-                  },
-                  completionTokens: completion,
+        const entries = cacheReported
+          ? prepareStructuredTokenSpend(
+              txMetadata,
+              {
+                promptTokens: {
+                  input: inputOnly,
+                  write: cacheCreation,
+                  ...(cacheCreation1h > 0 && { write1h: cacheCreation1h }),
+                  ...(cacheCreation12h > 0 && { write12h: cacheCreation12h }),
+                  read: cacheRead,
                 },
-                pricing,
-              )
-            : prepareTokenSpend(
-                txMetadata,
-                {
-                  promptTokens: inputOnly,
-                  completionTokens: completion,
-                },
-                pricing,
-              );
+                completionTokens: completion,
+              },
+              pricing,
+            )
+          : prepareTokenSpend(
+              txMetadata,
+              {
+                promptTokens: inputOnly,
+                completionTokens: completion,
+              },
+              pricing,
+            );
         docs.push(...entries);
         continue;
       }
 
-      if (cacheCreation > 0 || cacheRead > 0) {
+      if (cacheReported) {
         deps
           .spendStructuredTokens(txMetadata, {
             promptTokens: {
@@ -1427,28 +1526,37 @@ export function createDetachedSubagentUsageRecorder(
         ? undefined
         : new Map(params.endpointTokenConfigByAgentId),
   };
+  /** The API key the run acts for. A detached child bills after the run's request ended, from
+   * a context that carries only its owner, so its spend is attributed to the key here. */
+  const keyId = getKeyId();
+  const attributed = <T>(write: () => Promise<T>): Promise<T> =>
+    keyId == null || getKeyId() === keyId
+      ? write()
+      : tenantStorage.run({ ...tenantStorage.getStore(), keyId }, write);
   return async (usage) => {
     try {
       if (deps.isPrincipalActive != null && !(await deps.isPrincipalActive(billing.user))) {
         return;
       }
-      await recordCollectedUsage(deps, {
-        user: billing.user,
-        conversationId: billing.conversationId,
-        collectedUsage: [usage],
-        model: billing.model,
-        context: 'subagent',
-        messageId: billing.messageId,
-        balance: billing.balance,
-        transactions: billing.transactions,
-        endpointTokenConfig: billing.endpointTokenConfig,
-        resolveEndpointTokenConfig: (entry) =>
-          resolveAgentTokenConfig({
-            agentId: entry.agentId,
-            byAgentId: billing.endpointTokenConfigByAgentId,
-            fallback: billing.endpointTokenConfig,
-          }),
-      });
+      await attributed(() =>
+        recordCollectedUsage(deps, {
+          user: billing.user,
+          conversationId: billing.conversationId,
+          collectedUsage: [usage],
+          model: billing.model,
+          context: 'subagent',
+          messageId: billing.messageId,
+          balance: billing.balance,
+          transactions: billing.transactions,
+          endpointTokenConfig: billing.endpointTokenConfig,
+          resolveEndpointTokenConfig: (entry) =>
+            resolveAgentTokenConfig({
+              agentId: entry.agentId,
+              byAgentId: billing.endpointTokenConfigByAgentId,
+              fallback: billing.endpointTokenConfig,
+            }),
+        }),
+      );
     } catch (error) {
       logger.error('[agents/usage] Failed to record detached subagent usage', error);
     }

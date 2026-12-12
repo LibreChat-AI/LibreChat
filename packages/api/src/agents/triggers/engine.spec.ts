@@ -1,4 +1,6 @@
+import { isTracingSuppressed } from '@opentelemetry/core';
 import { context, ROOT_CONTEXT } from '@opentelemetry/api';
+import { getProtectedTelemetryScope } from '@librechat/data-schemas';
 import type {
   AgentTriggerDeliveryFailure,
   AgentTriggerDeliveryRecord,
@@ -9,6 +11,7 @@ import { AgentTriggerDeliveryDeferredError, createAgentTriggerDeliveryEngine } f
 import { createAgentTriggerEnvelope } from './envelope';
 import { AgentTriggerDispatchError } from './dispatch';
 import { AgentTriggerExecutionError } from './host';
+import { settlingCompletion } from './settle';
 
 jest.mock('@librechat/data-schemas', () => {
   const actual = jest.requireActual('@librechat/data-schemas');
@@ -62,6 +65,50 @@ function storeWith(overrides: Partial<AgentTriggerDeliveryStore> = {}): AgentTri
 }
 
 describe('createAgentTriggerDeliveryEngine', () => {
+  it('keeps detached retries and recovered attempts inside the worker telemetry scope', async () => {
+    const scopes: boolean[] = [];
+    const observe = () => scopes.push(getProtectedTelemetryScope() != null);
+    const store = storeWith({
+      retry: jest.fn(async () => {
+        observe();
+        return true;
+      }),
+      complete: jest.fn(async () => {
+        observe();
+        return true;
+      }),
+    });
+    const dispatch = jest.fn(async () => {
+      await Promise.resolve();
+      observe();
+      return successResult();
+    });
+    dispatch.mockImplementationOnce(async () => {
+      observe();
+      throw new AgentTriggerExecutionError('fixture failure', {
+        mode: 'fire',
+        certainty: 'definite',
+        retryable: true,
+        code: 'RATE_LIMITED',
+        status: 429,
+      });
+    });
+    const engine = createAgentTriggerDeliveryEngine(
+      { store, dispatch, now: () => START },
+      { concurrency: 1 },
+    );
+    await engine.runTick();
+    const recovered = createAgentTriggerDeliveryEngine(
+      { store, dispatch, now: () => START },
+      { concurrency: 1 },
+    );
+    await recovered.runTick();
+    expect(store.retry).toHaveBeenCalledTimes(1);
+    expect(store.complete).toHaveBeenCalledTimes(1);
+    expect(scopes).toEqual([true, true, true, true]);
+    expect(getProtectedTelemetryScope()).toBeUndefined();
+  });
+
   it('claims, dispatches, and completes with the per-claim fence', async () => {
     const store = storeWith();
     const dispatch = jest.fn(async () => successResult());
@@ -124,6 +171,26 @@ describe('createAgentTriggerDeliveryEngine', () => {
       expect.objectContaining({
         availableAt: new Date(START.getTime() + expectedDelayMs),
       }),
+    );
+    expect(store.retry).not.toHaveBeenCalled();
+  });
+
+  it('schedules a completion settle at its exact deadline, below the polling floor', async () => {
+    const store = storeWith();
+    const deadline = new Date(START.getTime() + 75);
+    const engine = createAgentTriggerDeliveryEngine(
+      {
+        store,
+        now: () => START,
+        dispatch: async () => {
+          throw settlingCompletion(deadline);
+        },
+      },
+      { concurrency: 1 },
+    );
+    await engine.runTick();
+    expect(store.defer).toHaveBeenCalledWith(
+      expect.objectContaining({ availableAt: deadline, completionSettleUntil: deadline }),
     );
     expect(store.retry).not.toHaveBeenCalled();
   });
@@ -214,9 +281,15 @@ describe('createAgentTriggerDeliveryEngine', () => {
     }
   });
 
-  it('runs each claim pass under the root trace context', async () => {
+  it('runs each claim pass under the protected log scope and a suppressed trace context', async () => {
     const withContext = jest.spyOn(context, 'with');
-    const store = storeWith({ claimNext: jest.fn(async () => null) });
+    const scopes: boolean[] = [];
+    const store = storeWith({
+      claimNext: jest.fn(async () => {
+        scopes.push(getProtectedTelemetryScope() != null);
+        return null;
+      }),
+    });
     const engine = createAgentTriggerDeliveryEngine(
       { store, dispatch: jest.fn(async () => successResult()), now: () => START },
       { concurrency: 1 },
@@ -224,8 +297,9 @@ describe('createAgentTriggerDeliveryEngine', () => {
 
     try {
       await engine.runTick();
-      expect(withContext).toHaveBeenCalledWith(ROOT_CONTEXT, expect.any(Function));
-      expect(store.claimNext).toHaveBeenCalled();
+      expect(scopes).toEqual([true]);
+      expect(withContext.mock.calls.some(([scope]) => isTracingSuppressed(scope))).toBe(true);
+      expect(getProtectedTelemetryScope()).toBeUndefined();
     } finally {
       withContext.mockRestore();
     }

@@ -264,7 +264,8 @@ describe('withRequestCodeInputs', () => {
 /**
  * Every server path that resolves an agent's code route must apply the conversation's
  * "No workspace" decision. The route primitives may only be called from the shared rule
- * and from callers that consume flags the rule already resolved.
+ * and from the scoped callers listed below. Schedule admission probes workspace availability
+ * without choosing an agent route.
  */
 describe('agent code route invariant', () => {
   const repoRoot = path.resolve(__dirname, '../../../..');
@@ -298,6 +299,16 @@ describe('agent code route invariant', () => {
     expect(sources.some(({ file }) => file === 'packages/api/src/code/agent.ts')).toBe(true);
   });
 
+  it('keeps the experimental restore resolver off live ingress', () => {
+    const definition = sources.find(
+      ({ file }) => file === 'packages/api/src/code/restoreBinding.ts',
+    );
+    expect(definition?.text).toContain('export async function resolveRestoreBindingRun(');
+    expect(callers('resolveRestoreBindingRun')).toEqual([
+      'packages/api/src/code/restoreBinding.ts',
+    ]);
+  });
+
   it('resolves base code routes only through the shared rule', () => {
     expect(callers('resolveCodeExecutionContext').sort()).toEqual([
       /** Fallbacks over flags `initializeAgent` already resolved; they never pass a machine. */
@@ -305,6 +316,10 @@ describe('agent code route invariant', () => {
       'packages/api/src/agents/execution.ts',
       'packages/api/src/agents/prewarm.ts',
       'packages/api/src/code/agent.ts',
+      /** Schedule admission checks sealed roots against the live registry and returns no route. */
+      'packages/api/src/code/capabilities.ts',
+      /** Unwired resolver consuming the canonical, owner-scoped attached decision. */
+      'packages/api/src/code/restoreBinding.ts',
       /** Per-call subagent targets: gated on the rule's flags and the conversation's mode. */
       'packages/api/src/code/targets.ts',
     ]);
@@ -314,6 +329,7 @@ describe('agent code route invariant', () => {
   it('binds workspaces only to routes the shared rule resolved', () => {
     const routePrimitives = [
       'packages/api/src/code/capabilities.ts',
+      'packages/api/src/code/restoreBinding.ts',
       'packages/api/src/code/targets.ts',
     ];
     const outsideRule = sources.filter(

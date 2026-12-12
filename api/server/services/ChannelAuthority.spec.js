@@ -3,8 +3,13 @@ const mockIdentityStorage = { readChannelIdentity: jest.fn(), saveChannelIdentit
 const mockResponseStorage = {};
 const mockGetChannelMetadata = jest.fn();
 const mockGetConfig = jest.fn();
+/** `beforeEach` resets the module registry, which would load these packages whole again for every
+ * test. Neither holds state a test reads, so one copy of each serves every load. */
+const mockActualSchemas = jest.requireActual('@librechat/data-schemas');
+const mockActualApi = jest.requireActual('@librechat/api');
+jest.mock('@librechat/api', () => mockActualApi);
 jest.mock('@librechat/data-schemas', () => ({
-  ...jest.requireActual('@librechat/data-schemas'),
+  ...mockActualSchemas,
   createChannelIdentityStorage: () => mockIdentityStorage,
   createChannelRunStorage: () => mockRunStorage,
   createResponseStorage: () => mockResponseStorage,
@@ -68,6 +73,7 @@ it('refuses an unsafe origin at actual ticket issuance before persisting a ticke
     agentId: 'agent',
     revision: 'v1',
     status: 'active',
+    type: 'slack',
     slack: { teamId: 'T1' },
   });
   await expect(
@@ -92,6 +98,7 @@ it('issues a ticket to the installed link page using the trusted deployment orig
     agentId: 'agent',
     revision: 'v1',
     status: 'active',
+    type: 'slack',
     slack: { teamId: 'T1' },
   });
   mockIdentityStorage.saveChannelIdentity.mockResolvedValue(true);

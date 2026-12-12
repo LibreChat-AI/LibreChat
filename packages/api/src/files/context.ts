@@ -7,7 +7,7 @@ import { processTextWithTokenLimit } from '~/utils/text';
 
 /**
  * Stand-in text for a user turn that carries attachments but no typed message.
- * Anthropic and the Assistants API both reject empty user content, and files
+ * Some providers reject empty user content, and files
  * that reach the model out-of-band (RAG, code environment) leave nothing else
  * in the turn, so the payload needs this minimal note. The stored message keeps
  * its empty text so the UI still renders the attachment on its own.

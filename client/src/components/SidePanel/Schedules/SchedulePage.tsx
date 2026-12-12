@@ -28,6 +28,8 @@ import '~/components/Workspace/Page/page.css';
 interface SchedulePageProps {
   /** The stored schedule, or `undefined` for one that is not stored yet. */
   schedule?: TSchedule;
+  /** Optional preset agent id when creating from an agent context. */
+  agentId?: string;
   /** Whether the sidebar's consent surface is on for this deployment. */
   consentEnabled: boolean;
   /** Returns to the list. */
@@ -38,7 +40,12 @@ interface SchedulePageProps {
  *  the same page without Save. The form follows the schedule it was opened with, so a poll
  *  refreshing the list never rewrites what is being typed; a save starts it afresh from
  *  what the server stored. */
-export default function SchedulePage({ schedule, consentEnabled, onLeave }: SchedulePageProps) {
+export default function SchedulePage({
+  schedule,
+  agentId,
+  consentEnabled,
+  onLeave,
+}: SchedulePageProps) {
   const [saved, setSaved] = useState<{ schedule?: TSchedule; round: number }>({
     schedule,
     round: 0,
@@ -49,6 +56,7 @@ export default function SchedulePage({ schedule, consentEnabled, onLeave }: Sche
         key={saved.round}
         base={saved.schedule}
         live={schedule}
+        agentId={agentId}
         consentEnabled={consentEnabled}
         onLeave={onLeave}
         onSaved={(next) => setSaved((prev) => ({ schedule: next, round: prev.round + 1 }))}
@@ -60,12 +68,14 @@ export default function SchedulePage({ schedule, consentEnabled, onLeave }: Sche
 function ScheduleEditor({
   base,
   live,
+  agentId,
   consentEnabled,
   onLeave,
   onSaved,
 }: {
   base?: TSchedule;
   live?: TSchedule;
+  agentId?: string;
   consentEnabled: boolean;
   onLeave: () => void;
   onSaved: (schedule: TSchedule) => void;
@@ -75,6 +85,7 @@ function ScheduleEditor({
   const guard = useAtomValue(leaveGuardAtom);
   const formRef = useRef<HTMLFormElement>(null);
   const afterSave = useRef<(() => void) | null>(null);
+  const cancelLeave = useRef<(() => void) | null>(null);
   const canWrite = useHasAccess({
     permissionType: PermissionTypes.SCHEDULES,
     permission: Permissions.CREATE,
@@ -84,7 +95,9 @@ function ScheduleEditor({
 
   const f = useScheduleForm({
     schedule: base,
+    agentId,
     onDone: (done) => {
+      cancelLeave.current = null;
       if (isNew) {
         /* A save asked for by a move away goes there; a plain Create returns to the list.
            The fields were locked while it was created, so nothing typed since is lost. */
@@ -105,6 +118,8 @@ function ScheduleEditor({
        failed, a later ordinary save must not leave the page. */
     onFailed: () => {
       afterSave.current = null;
+      cancelLeave.current?.();
+      cancelLeave.current = null;
     },
   });
   const {
@@ -129,7 +144,9 @@ function ScheduleEditor({
     [view.agentsMap],
   );
 
-  useSaveShortcut(formRef, !readOnly, f.isLoading);
+  const busy = f.isLoading || actions.toggling;
+
+  useSaveShortcut(formRef, !readOnly, busy);
 
   let state: SaveState = 'saved';
   if (readOnly) {
@@ -148,7 +165,7 @@ function ScheduleEditor({
   const saveLabel = localize(isNew ? 'com_ui_create' : 'com_ui_save');
   /** An authorization chosen alone is something to save, though no field of the form moved. */
   const pending = isDirty || (f.authorization.enabled && f.authorization.unsaved);
-  const saveDisabled = !f.canSubmit || (!isNew && !pending);
+  const saveDisabled = !f.canSubmit || actions.toggling || (!isNew && !pending);
   const heading = localize(isNew ? 'com_ui_schedule_new' : 'com_ui_schedule_edit');
   const canInspectConsent = !isNew && (consentEnabled || base?.hasMCPConsent === true);
 
@@ -161,8 +178,9 @@ function ScheduleEditor({
         unsaved={pending && !readOnly}
         description={localize('com_ui_schedule_leave_desc')}
         onLeave={onLeave}
-        onSaveAndLeave={(leave) => {
+        onSaveAndLeave={(leave, cancel) => {
           afterSave.current = leave;
+          cancelLeave.current = cancel ?? null;
           formRef.current?.requestSubmit();
         }}
       />
@@ -176,6 +194,7 @@ function ScheduleEditor({
             canWrite={canWrite}
             canInspectConsent={canInspectConsent}
             dirty={isDirty && !readOnly}
+            busy={busy}
             actions={actions}
             onDiscard={() => reset()}
             onDeleted={onLeave}
@@ -224,6 +243,17 @@ function ScheduleEditor({
              own bubble would cover that message. */
           noValidate={true}
           onSubmit={(event) => {
+            if (f.isLoading) {
+              event.preventDefault();
+              return;
+            }
+            if (actions.toggling) {
+              event.preventDefault();
+              afterSave.current = null;
+              cancelLeave.current?.();
+              cancelLeave.current = null;
+              return;
+            }
             void f.submit(event);
           }}
           aria-label={heading}
@@ -244,6 +274,7 @@ function ScheduleEditor({
                   <Overview
                     schedule={current}
                     canWrite={canWrite}
+                    saving={f.isLoading}
                     nextRun={view.nextRun}
                     rowState={view.rowState}
                     agentNames={agentNames}

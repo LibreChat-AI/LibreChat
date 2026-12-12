@@ -147,6 +147,17 @@ describe('POST /images - Agent Upload Permission Check (Integration)', () => {
     return app;
   };
 
+  it('rejects retired image uploads before processing and cleans up the staged file', async () => {
+    const app = createAppWithUser(otherUserId);
+    const response = await request(app).post('/images').send({ endpoint: 'azureAssistants' });
+
+    expect(response.status).toBe(410);
+    expect(response.body).toEqual({ message: 'This upload endpoint has been retired' });
+    expect(processAgentFileUpload).not.toHaveBeenCalled();
+    expect(processImageFile).not.toHaveBeenCalled();
+    expect(fs.promises.unlink).toHaveBeenCalledWith('/tmp/t.png');
+  });
+
   it('inspects the canonical sanitized image filename used by upload processing', async () => {
     await createAgent({
       id: agentCustomId,

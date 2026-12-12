@@ -1,1 +1,1 @@
-export { default } from './InsightsView';
+export { default } from './Insights';

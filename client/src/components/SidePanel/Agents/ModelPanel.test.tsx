@@ -22,7 +22,9 @@ const mockStartupConfig = jest.fn<Partial<TStartupConfig>, []>(() => ({}));
 
 jest.mock('@librechat/client', () => ({
   Label: ({ children }: React.PropsWithChildren) => <span>{children}</span>,
-  InfoHoverCard: () => null,
+  InfoHoverCard: ({ text, content }: { text?: string; content?: React.ReactNode }) => (
+    <div>{content ?? text}</div>
+  ),
   Alert: ({ children, role = 'alert' }: React.HTMLAttributes<HTMLDivElement>) => (
     <div role={role}>{children}</div>
   ),
@@ -128,6 +130,7 @@ jest.mock('~/hooks', () => ({
 
 jest.mock('~/utils', () => ({
   cn: (...classes: Array<string | false | undefined>) => classes.filter(Boolean).join(' '),
+  getModelLabel: jest.requireActual('~/utils/endpoints').getModelLabel,
 }));
 
 function TestForm({
@@ -279,6 +282,27 @@ describe('ModelPanel', () => {
       <TestForm defaultProvider="removed-provider" models={{}} modelsReady={true} />,
     );
     expect(queryByRole('status')).toBeNull();
+  });
+
+  it('displays a configured model label in the workspace header while keeping the model id', () => {
+    mockEndpoints.mockReturnValue({
+      custom: { order: 0, modelLabels: { 'custom-model': ' Custom Model ' } },
+    });
+    const formRef: React.MutableRefObject<UseFormReturn<AgentForm> | null> = { current: null };
+    const { getByTestId } = render(
+      <WorkspaceContext.Provider value={true}>
+        <TestForm
+          defaultProvider="custom"
+          defaultModel="custom-model"
+          formRef={formRef}
+          models={{ custom: ['custom-model'] }}
+          modelsReady={true}
+        />
+      </WorkspaceContext.Provider>,
+    );
+
+    expect(getByTestId('parameters-model')).toHaveTextContent('Custom Model');
+    expect(formRef.current?.getValues('model')).toBe('custom-model');
   });
 
   it('declares the agent text-only from the switch below the model', () => {

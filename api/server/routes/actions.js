@@ -108,6 +108,7 @@ router.get('/:action_id/oauth/callback', async (req, res) => {
         redirect_uri: flowState.metadata.redirect_uri,
         token_exchange_method: flowState.metadata.token_exchange_method,
         allowedAddresses: flowState.metadata.allowedAddresses,
+        allowedDomains: flowState.metadata.allowedDomains,
         timeout: flowState.metadata.timeout,
         /** Encrypted values */
         encrypted_oauth_client_id: flowState.metadata.encrypted_oauth_client_id,

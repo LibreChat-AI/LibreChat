@@ -239,10 +239,12 @@ export async function isResponseScopeClosed(
   conversationId: string,
 ): Promise<boolean> {
   return (
-    (await createResponseScopeModel(mongoose).exists({
-      _id: { $in: responseScopeKeys(owner, conversationId) },
-      $or: [{ closed: true }, { expiredAt: { $lte: new Date() } }],
-    })) != null
+    (await createResponseScopeModel(mongoose)
+      .exists({
+        _id: { $in: responseScopeKeys(owner, conversationId) },
+        $or: [{ closed: true }, { expiredAt: { $lte: new Date() } }],
+      })
+      .read('primary')) != null
   );
 }
 

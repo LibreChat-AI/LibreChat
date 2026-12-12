@@ -1,5 +1,7 @@
 import mongoose from 'mongoose';
+import { createModels, createMethods } from '..';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import type { ResourceLockMethods, ResourceLockAcquireData, ResourceLockReleaseData } from '..';
 import type { LeaseHarness } from '~/contracts/lease';
 import { createResourceLockModel } from '~/models/resourceLock';
 import { describeLeaseConformance } from '~/contracts/lease';
@@ -101,6 +103,24 @@ describe('resource lease Mongo adapter', () => {
     expect(expiry).toBeLessThanOrEqual(+(await clock()).localTime + lock.ttlMs);
   });
 
+  it('retains resource-lease methods and parameter types through the public factory', async () => {
+    const instance = new mongoose.Mongoose();
+    instance.set('autoIndex', false);
+    instance.set('autoCreate', false);
+    try {
+      await instance.connect(server.getUri());
+      createModels(instance);
+      const methods: ResourceLockMethods = createMethods(instance);
+      const lock: ResourceLockAcquireData = { key: 'compatibility', ownerId: 'a', ttlMs: 30_000 };
+      const release: ResourceLockReleaseData = { key: lock.key, ownerId: lock.ownerId };
+      expect(await methods.acquireResourceLock(lock)).toBe(true);
+      expect(await methods.renewResourceLock(lock)).toBe(true);
+      expect(await methods.releaseResourceLock(release)).toBe(true);
+    } finally {
+      await instance.disconnect();
+    }
+  });
+
   it('enforces unique keys and retains TTL cleanup configuration', async () => {
     const record = { key: 'unique', ownerId: 'a', expiresAt: new Date('2100-01-01') };
     await models[0].create(record);
@@ -168,7 +188,8 @@ describe('resource lease Mongo adapter', () => {
         build.mockResolvedValueOnce(undefined);
         jest.spyOn(models[0].collection, 'insertOne').mockRejectedValueOnce(failure);
       }
-      const methods = createResourceLockMethods(instances[0]);
+      // Keep the database clock off fake timers; this test only measures the readiness timer.
+      const methods = createResourceLockMethods(instances[0], readTime);
       await expect(
         methods.acquireResourceLock({ key: 'cleanup', ownerId: 'a', ttlMs: 30_000 }),
       ).rejects.toBe(failure);

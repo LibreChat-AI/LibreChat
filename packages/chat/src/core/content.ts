@@ -9,9 +9,10 @@ import type {
   Agents,
   TMessage,
   TConversation,
+  TEditedContent,
+  LocalizedString,
   TEndpointsConfig,
   StoredContentPart,
-  TEditedContent,
 } from 'librechat-data-provider';
 
 /**
@@ -54,7 +55,7 @@ export const createDualMessageContent = (
   primaryConvo: TConversation,
   addedConvo: TConversation,
   endpointsConfig?: TEndpointsConfig,
-  modelSpecs?: { name: string; label?: string }[],
+  modelSpecs?: { name: string; label?: LocalizedString }[],
 ): StoredContentPart[] => {
   // For real agents (agent_id starts with "agent_"), use agent_id directly
   // Otherwise create ephemeral ID from endpoint/model
@@ -273,7 +274,7 @@ export const preserveStreamedContentIdentity = (
       return finalContent;
     }
     /** A settled message can be re-delivered by a LATER final event (e.g. an
-     *  Assistants run resyncing prior turns): both sides arrive compact, but
+     *  a replay of prior turns): both sides arrive compact, but
      *  the current parts already carry stamps from their own settle. Carrying
      *  them forward keeps their keys stable forever, instead of silently
      *  reverting the identity this stamp exists to preserve. */

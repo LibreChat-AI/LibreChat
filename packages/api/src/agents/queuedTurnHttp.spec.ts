@@ -571,6 +571,93 @@ describe('Agent queued-turn HTTP admission receipts', () => {
   });
 });
 
+describe('queued turns in a model-only chat', () => {
+  const ephemeralRun = {
+    endpoint: 'openAI',
+    settings: { model: 'gpt-5' },
+    ephemeralAgent: { web_search: true },
+    tools: ['web_search'],
+  };
+  const RUN_CREATED_AT = 1_000;
+  const setup = (job: unknown, endpoint = 'openAI', endpointType?: string) => {
+    const saved = { ...turn('queued'), agentId: 'ephemeral', ephemeralRun };
+    const getConvo = jest.fn(async () => ({ endpoint, endpointType }));
+    const enqueueAgentQueuedTurn = jest.fn(async () => ({ turn: saved, replayed: false }));
+    const methods = {
+      getConvo,
+      getAgentQueuedTurnByClientRequestId: jest.fn(async () => null),
+      enqueueAgentQueuedTurn,
+      listActiveAgentQueuedTurns: jest.fn(async () => [saved]),
+      listAgentQueuedTurnReceipts: jest.fn(async () => [saved]),
+    } as unknown as AgentQueuedTurnMethods & { getConvo: typeof getConvo };
+    const deps = {
+      methods,
+      lifecycle: { schedule: jest.fn(), cancel: jest.fn() },
+      getGenerationJob: jest.fn(async () => job as never),
+    } satisfies AgentQueuedTurnHttpDeps;
+    return { deps, enqueueAgentQueuedTurn };
+  };
+  const body = { ...requestBody(), expectedPredecessorCreatedAt: RUN_CREATED_AT };
+
+  it("queues behind the user's own run with that run's settings frozen on the row", async () => {
+    const { deps, enqueueAgentQueuedTurn } = setup({
+      createdAt: RUN_CREATED_AT,
+      metadata: { userId: USER_ID, ephemeralRun },
+    });
+
+    await expect(handleAgentQueuedTurnEnqueue({ id: USER_ID }, body, deps)).resolves.toMatchObject({
+      status: 202,
+    });
+    expect(enqueueAgentQueuedTurn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentId: 'ephemeral',
+        ephemeralRun,
+        deliveryReservation: expect.objectContaining({ deliveryKey: expect.any(String) }),
+      }),
+    );
+  });
+
+  it.each([
+    ['no run is active', null],
+    [
+      'the active run is a newer one',
+      { createdAt: RUN_CREATED_AT + 1, metadata: { userId: USER_ID, ephemeralRun } },
+    ],
+    [
+      "the run is another user's",
+      { createdAt: RUN_CREATED_AT, metadata: { userId: 'someone-else', ephemeralRun } },
+    ],
+    ['the run recorded no settings', { createdAt: RUN_CREATED_AT, metadata: { userId: USER_ID } }],
+  ])('leaves the turn to the local queue when %s', async (_case, job) => {
+    const { deps, enqueueAgentQueuedTurn } = setup(job);
+
+    await expect(handleAgentQueuedTurnEnqueue({ id: USER_ID }, body, deps)).resolves.toEqual({
+      status: 501,
+      body: { code: 'QUEUED_TURNS_UNSUPPORTED' },
+    });
+    expect(enqueueAgentQueuedTurn).not.toHaveBeenCalled();
+  });
+
+  it('lists the turns of a model-only chat but not of a retired conversation', async () => {
+    await expect(
+      handleAgentQueuedTurnList({ id: USER_ID }, 'conversation-1', setup(null).deps),
+    ).resolves.toMatchObject({
+      status: 200,
+      body: { queuedTurns: [{ queuedTurnId: 'queued-turn-1' }] },
+    });
+    await expect(
+      handleAgentQueuedTurnList({ id: USER_ID }, 'conversation-1', setup(null, 'assistants').deps),
+    ).resolves.toMatchObject({ status: 501 });
+    await expect(
+      handleAgentQueuedTurnList(
+        { id: USER_ID },
+        'conversation-1',
+        setup(null, 'openAI', 'azureAssistants').deps,
+      ),
+    ).resolves.toMatchObject({ status: 501 });
+  });
+});
+
 describe('queued-turn enqueue adapters', () => {
   const getConvo = jest.fn();
   const getDependencies = jest.fn(() => ({

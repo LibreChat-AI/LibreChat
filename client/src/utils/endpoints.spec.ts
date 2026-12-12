@@ -5,11 +5,25 @@ import {
   getAvailableEndpoints,
   getConvoSwitchLogic,
   getEndpointsFilter,
+  getModelLabel,
   getSpecAgentAvatarURL,
   mapEndpoints,
   normalizeModelSpecs,
   switchesInPlace,
 } from './endpoints';
+
+describe('getModelLabel', () => {
+  it('trims labels and treats whitespace-only labels as absent', () => {
+    const labels = { labelled: ' Friendly Model ', blank: '   ' };
+
+    expect(getModelLabel(labels, 'labelled')).toBe('Friendly Model');
+    expect(getModelLabel(labels, 'blank')).toBeUndefined();
+  });
+
+  it('does not read inherited object properties as labels', () => {
+    expect(getModelLabel({ labelled: 'Friendly Model' }, 'constructor')).toBeUndefined();
+  });
+});
 
 const mockEndpointsConfig: TEndpointsConfig = {
   [EModelEndpoint.openAI]: { type: undefined, iconURL: 'openAI_icon.png', order: 0 },
@@ -119,6 +133,14 @@ describe('normalizeModelSpecs', () => {
     expect(result[0]).toBe(valid);
     expect(result[1]).not.toBe(invalid);
   });
+
+  it('preserves localized label records untouched so client and server sender identity stay aligned', () => {
+    const localized = spec({ name: 'multi', label: { en: 'Smart', de: 'Schlau' } });
+    const emptyRecord = spec({ name: 'empty-obj', label: {} });
+    const emptyVals = spec({ name: 'empty-vals', label: { en: '' } });
+    const specs = [localized, emptyRecord, emptyVals];
+    expect(normalizeModelSpecs(specs)).toBe(specs);
+  });
 });
 
 describe('getSpecAgentAvatarURL', () => {
@@ -178,12 +200,6 @@ describe('switchesInPlace', () => {
   it('changes only within the same endpoint when modular chat is off', () => {
     expect(decide(open(EModelEndpoint.openAI), EModelEndpoint.openAI, false)).toBe(true);
     expect(decide(open(EModelEndpoint.openAI), EModelEndpoint.google, false)).toBe(false);
-  });
-
-  it('starts another conversation for an assistant, unless it is the same assistants endpoint', () => {
-    expect(decide(open(EModelEndpoint.openAI), EModelEndpoint.assistants)).toBe(false);
-    expect(decide(open(EModelEndpoint.assistants), EModelEndpoint.openAI)).toBe(false);
-    expect(decide(open(EModelEndpoint.assistants), EModelEndpoint.assistants)).toBe(true);
   });
 
   it('has nothing to change before a conversation is saved', () => {

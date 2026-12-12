@@ -18,7 +18,6 @@ const { createAgent, createFile } = require('~/models');
 jest.mock('~/server/services/Files/process', () => ({
   processDeleteRequest: jest.fn().mockResolvedValue({ deletedFileIds: [], failedFileIds: [] }),
   filterFile: jest.fn(),
-  processFileUpload: jest.fn(),
   processAgentFileUpload: jest.fn().mockImplementation(async ({ res }) => {
     // processAgentFileUpload sends response directly via res.json()
     return res.status(200).json({
@@ -30,10 +29,6 @@ jest.mock('~/server/services/Files/process', () => ({
 
 jest.mock('~/server/services/Files/strategies', () => ({
   getStrategyFunctions: jest.fn(() => ({})),
-}));
-
-jest.mock('~/server/controllers/assistants/helpers', () => ({
-  getOpenAIClient: jest.fn(),
 }));
 
 jest.mock('~/server/services/Tools/credentials', () => ({
@@ -264,6 +259,44 @@ describe('File Routes - Agent Files Endpoint', () => {
       expect(response.body.map((f) => f.file_id)).toContain(fileId3);
     });
 
+    it('should serve an agent stored without an author to users with EDIT permission only', async () => {
+      /** The schema requires `author`, so a record without one only comes from outside it. */
+      const { insertedId } = await Agent.collection.insertOne({
+        id: agentId,
+        name: 'No Author Agent',
+        provider: 'openai',
+        model: 'gpt-4',
+        tool_resources: { file_search: { file_ids: [fileId1, fileId2] } },
+      });
+
+      const { grantPermission } = require('~/server/services/PermissionService');
+      await grantPermission({
+        principalType: PrincipalType.USER,
+        principalId: otherUserId,
+        resourceType: ResourceType.AGENT,
+        resourceId: insertedId,
+        accessRoleId: AccessRoleIds.AGENT_EDITOR,
+        grantedBy: authorId,
+      });
+
+      const editorResponse = await request(app).get(`/files/agent/${agentId}`);
+
+      expect(editorResponse.status).toBe(200);
+      expect(editorResponse.body.map((f) => f.file_id).sort()).toEqual([fileId1, fileId2].sort());
+
+      const bystanderApp = express();
+      bystanderApp.use((req, res, next) => {
+        req.user = { id: authorId.toString() };
+        next();
+      });
+      bystanderApp.use('/files', router);
+
+      const bystanderResponse = await request(bystanderApp).get(`/files/agent/${agentId}`);
+
+      expect(bystanderResponse.status).toBe(200);
+      expect(bystanderResponse.body).toEqual([]);
+    });
+
     it('should return 400 when agent_id is not provided', async () => {
       const response = await request(app).get('/files/agent/');
 
@@ -432,6 +465,22 @@ describe('File Routes - Agent Files Endpoint', () => {
       testApp.use('/files', router);
       return testApp;
     };
+
+    it.each([{ endpoint: 'assistants' }, { endpoint: 'openAI', assistant_id: 'saved' }])(
+      'rejects retired upload metadata before processing and cleans up the staged file (%j)',
+      async (metadata) => {
+        const app = createAppWithUser(otherUserId);
+        const response = await request(app)
+          .post('/files')
+          .set('Accept', 'text/event-stream')
+          .send(metadata);
+
+        expect(response.status).toBe(410);
+        expect(response.body).toEqual({ message: 'This upload endpoint has been retired' });
+        expect(processAgentFileUpload).not.toHaveBeenCalled();
+        expect(fs.unlink).toHaveBeenCalledWith('/tmp/test.txt');
+      },
+    );
 
     it.each([
       [false, 'application/json'],

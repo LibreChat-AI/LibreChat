@@ -1,9 +1,11 @@
 import express from 'express';
 import request from 'supertest';
+import type { ServerRequest } from '~/types';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import { createChatResumeContext } from './context';
+import { readResumeJob } from '~/schedules/resume';
 
 let jobs: GenerationJobManagerClass;
 beforeEach(() => {
@@ -23,7 +25,10 @@ function fixture() {
   app.use(express.json());
   app.use(createChatResumeContext({ jobs, onError: (error) => errors.push(error) }));
   app.post(['/resume', '/'], (req, res) => {
-    res.json(req.body);
+    res.json({
+      ...req.body,
+      approvalSelection: (req as ServerRequest).requestedResumeCodeApprovalMode,
+    });
   });
   return { app, errors };
 }
@@ -59,19 +64,30 @@ it('restores a chat context without changing request or action identity', async 
       streamId: 'conversation',
       createdAt: Date.now(),
       payload: { type: 'ask_user_question', question: { question: 'Choose' } },
-      resumeContext: { endpoint: 'agents', model_parameters: { temperature: 0.3 } },
+      resumeContext: {
+        endpoint: 'agents',
+        codeApprovalMode: 'ask',
+        model_parameters: { temperature: 0.3, resumeCodeApprovalMode: 'acceptEdits' },
+      },
     },
   });
   const { app } = fixture();
   const result = await request(app)
     .post('/resume')
-    .send({ conversationId: 'conversation', actionId: 'action', temperature: 1 })
+    .send({
+      conversationId: 'conversation',
+      actionId: 'action',
+      temperature: 1,
+      resumeCodeApprovalMode: 'fullAccess',
+    })
     .expect(200);
   expect(result.body).toEqual({
     conversationId: 'conversation',
     actionId: 'action',
     endpoint: 'agents',
     temperature: 0.3,
+    codeApprovalMode: 'ask',
+    approvalSelection: 'fullAccess',
   });
 });
 
@@ -92,4 +108,23 @@ it('stops before reconstruction on an operational read failure without leaking d
     .expect(503, { error: 'resume_context_unavailable' });
   expect(JSON.stringify(result.body)).not.toContain('private');
   expect(errors).toHaveLength(1);
+});
+
+it('reads the paused job once for the whole resume request', async () => {
+  await jobs.createJob('chat-convo', 'user-1', 'chat-convo');
+  const read = jest.spyOn(jobs, 'getJob');
+  let later: unknown;
+  const app = express();
+  app.use(express.json());
+  app.use(createChatResumeContext({ jobs, onError: () => undefined }));
+  app.post('/resume', async (req, res) => {
+    // A later step of the same request, such as the key a resumed run acts for.
+    later = await readResumeJob(req, 'chat-convo', jobs);
+    res.json({ ok: true });
+  });
+
+  await request(app).post('/resume').send({ conversationId: 'chat-convo' }).expect(200);
+
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(later).toMatchObject({ streamId: 'chat-convo' });
 });

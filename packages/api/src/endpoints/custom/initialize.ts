@@ -162,6 +162,9 @@ function buildCustomOptions(
     titleMessageRole: endpointConfig.titleMessageRole,
     streamRate: endpointConfig.streamRate,
     endpointTokenConfig,
+    /** Honored only for api.x.ai: `getOpenAILLMConfig` ignores them on every other host. */
+    promptCacheKeyEnabled: endpointConfig.promptCacheKey,
+    promptCacheScope: endpointConfig.promptCacheScope,
   };
 
   if (forwardHeaders) {
@@ -172,6 +175,8 @@ function buildCustomOptions(
   if (allConfig?.streamRate != null) {
     customOptions.streamRate = allConfig.streamRate;
   }
+  customOptions.promptCacheKeyEnabled ??= allConfig?.promptCacheKey;
+  customOptions.promptCacheScope ??= allConfig?.promptCacheScope;
 
   return customOptions;
 }

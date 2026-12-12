@@ -7,6 +7,7 @@ import { FieldLabel } from '~/components/Workspace/Page/Field';
 import { Section } from '~/components/Workspace/Page/Section';
 import { VariableEditor } from '~/components/Variables';
 import Placeholders from './Placeholders';
+import Destination from './Destination';
 import { useLocalize } from '~/hooks';
 
 /** What the schedule is, who runs it, where its chats land and what it asks. Each message
@@ -79,8 +80,15 @@ export default function Fields({ f, dialog = false }: { f: ScheduleForm; dialog?
                   }
                   selectPlaceholder={localize('com_ui_select_agent')}
                   searchPlaceholder={localize('com_agents_search_name')}
-                  setValue={field.onChange}
+                  setValue={(agentId) => {
+                    if (agentId !== field.value) {
+                      f.workspaces.changeAgent();
+                      f.target.reset();
+                    }
+                    field.onChange(agentId);
+                  }}
                   onBlur={field.onBlur}
+                  disabled={f.target.fixed}
                   items={agents.items}
                   ariaLabel={localize('com_ui_agent')}
                   ariaInvalid={errors.agent_id != null}
@@ -138,7 +146,11 @@ export default function Fields({ f, dialog = false }: { f: ScheduleForm; dialog?
                       projects.required ? 'com_ui_select_project' : 'com_ui_schedule_project_none',
                     )}
                     searchPlaceholder={localize('com_ui_search_projects')}
-                    setValue={field.onChange}
+                    setValue={(projectId) => {
+                      if (projectId !== field.value) f.target.reset();
+                      field.onChange(projectId);
+                    }}
+                    disabled={f.target.fixed}
                     onBlur={field.onBlur}
                     items={projects.items}
                     SelectIcon={
@@ -175,6 +187,7 @@ export default function Fields({ f, dialog = false }: { f: ScheduleForm; dialog?
             )}
           </div>
         </div>
+        <Destination f={f} portal={portal} />
       </div>
       <div data-page-field={dialog ? undefined : ''} className="flex min-h-0 flex-1 flex-col">
         <Controller

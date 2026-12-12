@@ -1,0 +1,457 @@
+import { Types } from 'mongoose';
+import {
+  EModelEndpoint,
+  PermissionBits,
+  PermissionTypes,
+  Permissions,
+  ResourceType,
+  isEphemeralAgentId,
+  sessionReadBudgetsSchema,
+  SESSION_READ_EXCERPT_MAX,
+  SESSION_READ_PARTS_MAX,
+} from 'librechat-data-provider';
+import type { TSessionReadBudgets } from 'librechat-data-provider';
+import type { Model } from 'mongoose';
+import type { IAgent, IConversation, IMessage, IRole } from '~/types';
+import type { createUserGroupMethods } from './userGroup';
+import type { ITransaction } from '~/schema/transaction';
+import type { createAclEntryMethods } from './aclEntry';
+import { getTenantId, getUserId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
+
+export interface SessionReaderScope {
+  userId: string;
+  tenantId: string;
+  role: string;
+  idOnTheSource: string | null;
+}
+
+export interface SessionReadPosition {
+  id: string;
+  createdAt?: string;
+}
+
+type Page<T> = { rows: T[]; next: SessionReadPosition | null };
+type Session = {
+  conversationId: string;
+  agentId: string;
+  title: string;
+  createdAt?: Date;
+  updatedAt?: Date;
+};
+type Agent = { id: string; name: string };
+type Event = {
+  messageId: string;
+  createdAt: Date;
+  role: 'user' | 'assistant';
+  text: string;
+  truncated: boolean;
+  /** Server-only inspection context when the configured excerpt cuts earlier. */
+  redactionText?: string;
+};
+interface UsageRow {
+  tokenType: 'prompt' | 'completion';
+  rawAmount?: number;
+  tokenValue?: number;
+}
+
+export interface SessionReadMethods {
+  canReadAgentSessions(scope: SessionReaderScope): Promise<boolean>;
+  listReadableSessions(
+    scope: SessionReaderScope,
+    limit: number,
+    after?: SessionReadPosition,
+  ): Promise<Page<Session>>;
+  getReadableSession(scope: SessionReaderScope, conversationId: string): Promise<Session | null>;
+  listReadableAgents(
+    scope: SessionReaderScope,
+    limit: number,
+    after?: SessionReadPosition,
+  ): Promise<Page<Agent>>;
+  listReadableSessionEvents(
+    scope: SessionReaderScope,
+    conversationId: string,
+    limit: number,
+    after?: SessionReadPosition,
+  ): Promise<Page<Event> | null>;
+  readSessionUsage(
+    scope: SessionReaderScope,
+    conversationId: string,
+  ): Promise<{ rows: UsageRow[]; capped: boolean } | null>;
+}
+
+const MAX_PAGE = 20;
+const defaults = sessionReadBudgetsSchema.parse({});
+
+export interface SessionReadStorage {
+  createSessionReader(budgets?: TSessionReadBudgets): SessionReadMethods;
+}
+
+type Row = { _id: Types.ObjectId };
+type SessionRow = Row &
+  Pick<
+    IConversation,
+    | 'conversationId'
+    | 'title'
+    | 'agent_id'
+    | 'createdAt'
+    | 'updatedAt'
+    | 'messageHistoryRevision'
+    | 'playgroundSequence'
+  >;
+const sessionFields =
+  'conversationId agent_id title createdAt updatedAt messageHistoryRevision +playgroundSequence';
+const metadata = ({
+  conversationId,
+  agent_id,
+  title,
+  createdAt,
+  updatedAt,
+}: SessionRow): Session => ({
+  conversationId,
+  agentId: agent_id!,
+  title: clip(title ?? '', 200),
+  createdAt,
+  updatedAt,
+});
+
+function clip(text: string, limit: number) {
+  const prefix = text.slice(0, limit);
+  return /[\uD800-\uDBFF]$/.test(prefix) ? prefix.slice(0, -1) : prefix;
+}
+
+function size(limit: number) {
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_PAGE)
+    throw new Error('Invalid session read limit');
+  return limit;
+}
+
+/** Advance over the bounded candidate page, even if no row in it is visible. */
+function page<T extends Row>(rows: T[], limit: number, position: (row: T) => SessionReadPosition) {
+  const next = rows.length > limit ? position(rows[limit - 1]) : null;
+  if (next) rows.pop();
+  return next;
+}
+
+const string = (path: string) => ({ $cond: [{ $eq: [{ $type: path }, 'string'] }, path, ''] });
+const prefix = (expr: object, limit: number) => ({ $substrCP: [expr, 0, limit] });
+const absent = (field: string) => ({ $eq: [{ $type: `$${field}` }, 'missing'] });
+
+export function createSessionReadMethods(
+  mongoose: typeof import('mongoose'),
+  deps: Pick<ReturnType<typeof createUserGroupMethods>, 'getUserPrincipals'> &
+    Pick<ReturnType<typeof createAclEntryMethods>, 'findAccessibleResources'>,
+): SessionReadStorage['createSessionReader'] {
+  return (budgets) =>
+    reader(mongoose, deps, budgets ? sessionReadBudgetsSchema.parse(budgets) : defaults);
+}
+
+function reader(
+  mongoose: typeof import('mongoose'),
+  deps: Parameters<typeof createSessionReadMethods>[1],
+  { timeoutMs, ledgerRows, excerptChars, excerptParts }: TSessionReadBudgets,
+): SessionReadMethods {
+  const shorter = excerptChars < SESSION_READ_EXCERPT_MAX || excerptParts < SESSION_READ_PARTS_MAX;
+  function scopeFor(scope: SessionReaderScope) {
+    if (
+      !scope.tenantId ||
+      scope.tenantId === SYSTEM_TENANT_ID ||
+      getTenantId() !== scope.tenantId ||
+      getUserId() !== scope.userId ||
+      !/^[a-f\d]{24}$/i.test(scope.userId)
+    ) {
+      throw new Error('Invalid session read scope');
+    }
+    return { user: scope.userId, tenantId: scope.tenantId };
+  }
+
+  function eligible() {
+    const now = new Date();
+    return {
+      endpoint: EModelEndpoint.agents,
+      agent_id: /^agent_/,
+      conversationId: /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i,
+      isArchived: { $ne: true },
+      isTemporary: false,
+      subagentThread: { $exists: false },
+      agentEventBinding: { $exists: false },
+      playgroundPublication: { $exists: false },
+      messageDeletionInProgress: { $exists: false },
+      $nor: [{ expiredAt: { $lte: now } }, { retentionDeadline: { $lte: now } }],
+    };
+  }
+
+  async function allowed(scope: SessionReaderScope, ids: Types.ObjectId[]) {
+    if (!ids.length) return new Set<string>();
+    const principals = await deps.getUserPrincipals(scope);
+    const grants = await deps.findAccessibleResources(
+      principals,
+      ResourceType.AGENT,
+      PermissionBits.VIEW,
+      ids,
+      true,
+    );
+    return new Set(grants.map(String));
+  }
+
+  async function visibleIds(scope: SessionReaderScope, ids: string[]) {
+    if (!ids.length) return new Set<string>();
+    const Agent = mongoose.models.Agent as Model<IAgent>;
+    const rows = await Agent.find({ tenantId: scope.tenantId, id: { $in: ids } })
+      .select('id')
+      .read('primary')
+      .maxTimeMS(timeoutMs)
+      .lean<Array<Row & { id: string }>>();
+    const grants = await allowed(
+      scope,
+      rows.map(({ _id }) => _id),
+    );
+    return new Set(rows.filter(({ _id }) => grants.has(String(_id))).map(({ id }) => id));
+  }
+
+  async function find(scope: SessionReaderScope, conversationId: string) {
+    const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    return Conversation.findOne({ ...scopeFor(scope), ...eligible(), conversationId })
+      .select(sessionFields)
+      .read('primary')
+      .maxTimeMS(timeoutMs)
+      .lean<SessionRow>();
+  }
+
+  async function authorized(scope: SessionReaderScope, conversationId: string) {
+    const row = await find(scope, conversationId);
+    if (!row?.agent_id || !(await visibleIds(scope, [row.agent_id])).has(row.agent_id)) return null;
+    return row;
+  }
+
+  async function current(scope: SessionReaderScope, row: SessionRow) {
+    const fresh = await find(scope, row.conversationId);
+    return (
+      fresh != null &&
+      String(fresh._id) === String(row._id) &&
+      fresh.agent_id === row.agent_id &&
+      fresh.messageHistoryRevision === row.messageHistoryRevision &&
+      fresh.playgroundSequence === row.playgroundSequence
+    );
+  }
+
+  return {
+    async canReadAgentSessions(scope) {
+      scopeFor(scope);
+      const Role = mongoose.models.Role as Model<IRole>;
+      const role = await Role.findOne({ tenantId: scope.tenantId, name: scope.role })
+        .select('permissions.AGENTS')
+        .read('primary')
+        .maxTimeMS(timeoutMs)
+        .lean();
+      return role?.permissions?.[PermissionTypes.AGENTS]?.[Permissions.USE] === true;
+    },
+    async listReadableSessions(scope, limit, after) {
+      size(limit);
+      const Conversation = mongoose.models.Conversation as Model<IConversation>;
+      const candidates = await Conversation.find({
+        ...scopeFor(scope),
+        endpoint: EModelEndpoint.agents,
+        ...(after && { _id: { $lt: new Types.ObjectId(after.id) } }),
+      })
+        .select('_id')
+        .sort({ _id: -1 })
+        .limit(limit + 1)
+        .read('primary')
+        .maxTimeMS(timeoutMs)
+        .lean<Row[]>();
+      const next = page(candidates, limit, ({ _id }) => ({ id: String(_id) }));
+      if (!candidates.length) return { rows: [], next };
+      const rows = await Conversation.find({
+        ...scopeFor(scope),
+        ...eligible(),
+        _id: { $in: candidates.map(({ _id }) => _id) },
+      })
+        .select(sessionFields)
+        .sort({ _id: -1 })
+        .limit(limit)
+        .read('primary')
+        .maxTimeMS(timeoutMs)
+        .lean<SessionRow[]>();
+      const visible = await visibleIds(scope, [...new Set(rows.map(({ agent_id }) => agent_id!))]);
+      return { rows: rows.filter(({ agent_id }) => visible.has(agent_id!)).map(metadata), next };
+    },
+    async getReadableSession(scope, conversationId) {
+      const row = await authorized(scope, conversationId);
+      return row && metadata(row);
+    },
+    async listReadableAgents(scope, limit, after) {
+      size(limit);
+      scopeFor(scope);
+      const Agent = mongoose.models.Agent as Model<IAgent>;
+      const rows = await Agent.find({
+        tenantId: scope.tenantId,
+        ...(after && { _id: { $lt: new Types.ObjectId(after.id) } }),
+      })
+        .select('id name')
+        .sort({ _id: -1 })
+        .limit(limit + 1)
+        .read('primary')
+        .maxTimeMS(timeoutMs)
+        .lean<Array<Row & Agent>>();
+      const next = page(rows, limit, ({ _id }) => ({ id: String(_id) }));
+      const grants = await allowed(
+        scope,
+        rows.map(({ _id }) => _id),
+      );
+      return {
+        rows: rows
+          .filter(({ _id, id }) => grants.has(String(_id)) && !isEphemeralAgentId(id))
+          .map(({ id, name }) => ({ id, name: clip(name ?? '', 200) })),
+        next,
+      };
+    },
+    async listReadableSessionEvents(scope, conversationId, limit, after) {
+      size(limit);
+      const row = await authorized(scope, conversationId);
+      if (!row) return null;
+      const Message = mongoose.models.Message as Model<IMessage>;
+      const date = after?.createdAt ? new Date(after.createdAt) : undefined;
+      const parts = { $cond: [{ $isArray: '$content' }, '$content', []] };
+      const excerpt = (chars: number, count: number) => ({
+        $cond: [
+          { $gt: [{ $size: parts }, 0] },
+          {
+            $reduce: {
+              input: { $slice: [parts, count] },
+              initialValue: '',
+              in: {
+                $cond: [
+                  { $eq: ['$$this.type', 'text'] },
+                  { $concat: ['$$value', prefix(string('$$this.text'), chars)] },
+                  '$$value',
+                ],
+              },
+            },
+          },
+          prefix(string('$text'), chars),
+        ],
+      });
+      const publicText = {
+        $and: [absent('privateText'), absent('privateTextTokens'), absent('privacyRevision')],
+      };
+      const rows = await Message.aggregate<ArrayRow>([
+        {
+          $match: {
+            ...scopeFor(scope),
+            conversationId,
+            createdAt: { $type: 'date' },
+            ...(date && {
+              $or: [
+                { createdAt: { $lt: date } },
+                { createdAt: date, _id: { $lt: new Types.ObjectId(after!.id) } },
+              ],
+            }),
+          },
+        },
+        { $sort: { createdAt: -1, _id: -1 } },
+        { $limit: limit + 1 },
+        {
+          $project: {
+            createdAt: 1,
+            event: {
+              $cond: [
+                {
+                  $and: [
+                    { $eq: ['$isTemporary', false] },
+                    { $eq: ['$unfinished', false] },
+                    { $ne: ['$error', true] },
+                    { $gt: [{ $ifNull: ['$expiredAt', new Date(8640000000000000)] }, new Date()] },
+                    absent('snapshotOwner'),
+                    absent('checkpointReservation'),
+                    absent('playgroundEdge'),
+                    absent('playgroundTurn'),
+                    absent('subagentTask'),
+                    absent('trigger'),
+                    { $eq: [{ $type: '$isCreatedByUser' }, 'bool'] },
+                    { $eq: [{ $type: '$messageId' }, 'string'] },
+                    { $lte: [{ $strLenCP: string('$messageId') }, 256] },
+                  ],
+                },
+                {
+                  messageId: '$messageId',
+                  createdAt: '$createdAt',
+                  role: { $cond: ['$isCreatedByUser', 'user', 'assistant'] },
+                  excerpt: { $cond: [publicText, excerpt(excerptChars + 1, excerptParts), ''] },
+                  moreParts: { $gt: [{ $size: parts }, excerptParts] },
+                  // A smaller display cap must not hide a credential marker from the scrubber.
+                  ...(shorter && {
+                    redactionText: {
+                      $cond: [
+                        publicText,
+                        prefix(
+                          excerpt(SESSION_READ_EXCERPT_MAX, SESSION_READ_PARTS_MAX),
+                          SESSION_READ_EXCERPT_MAX,
+                        ),
+                        '',
+                      ],
+                    },
+                  }),
+                },
+                null,
+              ],
+            },
+          },
+        },
+        {
+          $project: {
+            createdAt: 1,
+            event: {
+              $cond: [
+                '$event',
+                {
+                  messageId: '$event.messageId',
+                  createdAt: '$event.createdAt',
+                  role: '$event.role',
+                  text: prefix(string('$event.excerpt'), excerptChars),
+                  ...(shorter && { redactionText: '$event.redactionText' }),
+                  truncated: {
+                    $or: [
+                      '$event.moreParts',
+                      { $gt: [{ $strLenCP: string('$event.excerpt') }, excerptChars] },
+                    ],
+                  },
+                },
+                null,
+              ],
+            },
+          },
+        },
+      ])
+        .read('primary')
+        .option({ maxTimeMS: timeoutMs });
+      if (!(await current(scope, row))) return null;
+      const next = page(rows, limit, ({ _id, createdAt }) => ({
+        id: String(_id),
+        createdAt: createdAt.toISOString(),
+      }));
+      return { rows: rows.flatMap(({ event }) => (event ? [event] : [])), next };
+    },
+    async readSessionUsage(scope, conversationId) {
+      const row = await authorized(scope, conversationId);
+      if (!row) return null;
+      const Transaction = mongoose.models.Transaction as Model<ITransaction>;
+      const rows = await Transaction.find({
+        ...scopeFor(scope),
+        conversationId,
+        tokenType: { $in: ['prompt', 'completion'] },
+      })
+        .select('-_id tokenType rawAmount tokenValue')
+        .sort({ _id: -1 })
+        .limit(ledgerRows + 1)
+        .read('primary')
+        .maxTimeMS(timeoutMs)
+        .lean<UsageRow[]>();
+      if (!(await current(scope, row))) return null;
+      const capped = rows.length > ledgerRows;
+      if (capped) rows.pop();
+      return { rows, capped };
+    },
+  };
+}
+
+type ArrayRow = Row & { createdAt: Date; event: Event | null };

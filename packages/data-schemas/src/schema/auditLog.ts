@@ -110,14 +110,14 @@ const APPEND_ONLY_MESSAGE = 'AuditLog is append-only — updates and deletes are
 /** Block every query-level update path. */
 auditLogSchema.pre(
   ['updateOne', 'updateMany', 'findOneAndUpdate', 'findOneAndReplace', 'replaceOne'],
-  function (next) {
-    next(new Error(APPEND_ONLY_MESSAGE));
+  function () {
+    throw new Error(APPEND_ONLY_MESSAGE);
   },
 );
 
 /** Block every query-level delete path. */
-auditLogSchema.pre(['deleteOne', 'deleteMany', 'findOneAndDelete'], function (next) {
-  next(new Error(APPEND_ONLY_MESSAGE));
+auditLogSchema.pre(['deleteOne', 'deleteMany', 'findOneAndDelete'], function () {
+  throw new Error(APPEND_ONLY_MESSAGE);
 });
 
 /**
@@ -127,20 +127,18 @@ auditLogSchema.pre(['deleteOne', 'deleteMany', 'findOneAndDelete'], function (ne
  * doc could invoke either on the instance and bypass the query-level hooks.
  * The explicit `{ document: true, query: false }` registrations close both.
  */
-auditLogSchema.pre('deleteOne', { document: true, query: false }, function (next) {
-  next(new Error(APPEND_ONLY_MESSAGE));
+auditLogSchema.pre('deleteOne', { document: true, query: false }, function () {
+  throw new Error(APPEND_ONLY_MESSAGE);
 });
-auditLogSchema.pre('updateOne', { document: true, query: false }, function (next) {
-  next(new Error(APPEND_ONLY_MESSAGE));
+auditLogSchema.pre('updateOne', { document: true, query: false }, function () {
+  throw new Error(APPEND_ONLY_MESSAGE);
 });
 
 /** Document-level `save` is allowed for new docs only; a second save mutates. */
-auditLogSchema.pre('save', function (next) {
+auditLogSchema.pre('save', function () {
   if (!this.isNew) {
-    next(new Error(APPEND_ONLY_MESSAGE));
-    return;
+    throw new Error(APPEND_ONLY_MESSAGE);
   }
-  next();
 });
 
 /**
@@ -151,8 +149,8 @@ auditLogSchema.pre('save', function (next) {
  * bulkWrite path. The privileged retention purge uses `Model.collection` and is
  * unaffected by this hook.
  */
-auditLogSchema.pre('bulkWrite', function (next) {
-  next(new Error(APPEND_ONLY_MESSAGE));
+auditLogSchema.pre('bulkWrite', function () {
+  throw new Error(APPEND_ONLY_MESSAGE);
 });
 
 /**
@@ -161,8 +159,8 @@ auditLogSchema.pre('bulkWrite', function (next) {
  * and poison the chain. Entries are only ever written one-at-a-time via
  * `recordAuditEntry` (`Model.create`), so block bulk inserts outright.
  */
-auditLogSchema.pre('insertMany', function (next) {
-  next(new Error(APPEND_ONLY_MESSAGE));
+auditLogSchema.pre('insertMany', function () {
+  throw new Error(APPEND_ONLY_MESSAGE);
 });
 
 /**

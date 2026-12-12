@@ -41,6 +41,92 @@ function buildMessages(conversationId: string, count = 24) {
   return messages;
 }
 
+/** The drawer as the page paints it. */
+type DrawerFrame = { x: number; width: number; translate: string; transition: string };
+
+type DrawerProbe = {
+  /** Where the drawer was when the finger landed, read before the swipe hook handles the touch. */
+  startX: number | null;
+  frame: () => DrawerFrame;
+  nextFrame: () => Promise<DrawerFrame>;
+  closeAtSlideStart: () => Promise<DrawerFrame>;
+};
+
+declare global {
+  interface Window {
+    __drawerProbe?: DrawerProbe;
+  }
+}
+
+/**
+ * Reads the drawer through events the browser raises, so no step waits on a timer the 300ms slide
+ * can outrun: `transitionstart` says the slide began, and a painted frame follows each drag move.
+ * A driver that is late between the close and the touch cannot move the point either one reads.
+ */
+const installDrawerProbe = () => {
+  const drawer = () => {
+    const element = document.getElementById('mobile-drawer');
+    if (element == null) {
+      throw new Error('The mobile drawer is not mounted');
+    }
+    return element;
+  };
+  const probe: DrawerProbe = {
+    startX: null,
+    frame: () => {
+      const { x, width } = drawer().getBoundingClientRect();
+      return {
+        x,
+        width,
+        translate: getComputedStyle(drawer()).translate,
+        transition: drawer().style.transition,
+      };
+    },
+    nextFrame: () => new Promise((resolve) => requestAnimationFrame(() => resolve(probe.frame()))),
+    closeAtSlideStart: () =>
+      new Promise((resolve) => {
+        probe.startX = null;
+        const from = probe.frame().x;
+        /** `transitionstart` can fire on the frame before the drawer first moves. */
+        const track = () => {
+          const frame = probe.frame();
+          if (frame.x === from) {
+            requestAnimationFrame(track);
+            return;
+          }
+          resolve(frame);
+        };
+        const onStart = (event: TransitionEvent) => {
+          if (event.target !== drawer() || event.propertyName !== 'transform') {
+            return;
+          }
+          drawer().removeEventListener('transitionstart', onStart);
+          track();
+        };
+        drawer().addEventListener('transitionstart', onStart);
+        drawer().querySelector<HTMLElement>('[data-testid="close-sidebar-button"]')?.click();
+      }),
+  };
+  document.addEventListener(
+    'touchstart',
+    () => {
+      probe.startX = drawer().getBoundingClientRect().x;
+    },
+    { capture: true },
+  );
+  window.__drawerProbe = probe;
+};
+
+/** Nothing animates the drawer and the swipe hook has handed its inline transform back. */
+const drawerAtRest = ({ open, dir }: { open: boolean; dir: 'ltr' | 'rtl' }) => {
+  const drawer = document.getElementById('mobile-drawer');
+  if (drawer == null || drawer.style.transform !== '' || drawer.getAnimations().length > 0) {
+    return false;
+  }
+  const { x, width } = drawer.getBoundingClientRect();
+  return Math.round(x) === (open ? 0 : width * (dir === 'ltr' ? -1 : 1));
+};
+
 test.describe('desktop sidebar and conversation row motion stability', () => {
   test.use({
     viewport: { width: 1440, height: 900 },
@@ -49,7 +135,7 @@ test.describe('desktop sidebar and conversation row motion stability', () => {
     serviceWorkers: 'block',
   });
 
-  test('desktop sidebar toggle snaps shell width without width transitions and imperative drag persists width @scenario:desktop-sidebar-toggle-drag-stability', async ({
+  test('desktop sidebar toggle tweens shell width, keyboard toggle stays instant, and imperative drag persists width @scenario:desktop-sidebar-toggle-drag-stability', async ({
     page,
   }) => {
     const convoId = randomUUID();
@@ -68,45 +154,90 @@ test.describe('desktop sidebar and conversation row motion stability', () => {
       await expect(page.locator('.message-render').first()).toBeVisible({ timeout: 30_000 });
       await openSidebar(page);
 
-      // Click toggle must never run CSS width/min-width/max-width transitions on <aside>
+      // Wait for startup config hydration to enable desktop shell width transitions
+      const shell = page.locator('aside[data-sidebar-shell]');
+      await expect(shell).not.toHaveAttribute('data-sidebar-transition', 'none');
+
+      const shellSelector =
+        '[data-sidebar-shell], [data-sidebar-panel-fade], [data-sidebar-labels], [data-sidebar-navigation-label]';
+
+      const startTransitionCapture = async (selector: string) => {
+        await page.evaluate((sel) => {
+          const win = window as unknown as {
+            __capturedTransitions?: string[];
+            __capturedTransitionsCleanup?: () => void;
+          };
+          win.__capturedTransitionsCleanup?.();
+          const started: string[] = [];
+          const onRun = (event: TransitionEvent) => {
+            if (event.target instanceof Element && event.target.matches(sel)) {
+              started.push(event.propertyName);
+            }
+          };
+          document.addEventListener('transitionrun', onRun, true);
+          win.__capturedTransitions = started;
+          win.__capturedTransitionsCleanup = () => {
+            document.removeEventListener('transitionrun', onRun, true);
+          };
+        }, selector);
+      };
+
+      const finishTransitionCapture = async (selector: string) =>
+        page.evaluate(async (sel) => {
+          const win = window as unknown as {
+            __capturedTransitions?: string[];
+            __capturedTransitionsCleanup?: () => void;
+          };
+          await new Promise<void>((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+          );
+          const active = document
+            .getAnimations()
+            .filter((a) => {
+              const target = a.effect && 'target' in a.effect ? a.effect.target : null;
+              return target instanceof Element && target.matches(sel);
+            })
+            .map((a) => (a as CSSTransition).transitionProperty ?? a.constructor.name);
+          const recorded = [...(win.__capturedTransitions ?? []), ...active];
+          win.__capturedTransitionsCleanup?.();
+          delete win.__capturedTransitions;
+          delete win.__capturedTransitionsCleanup;
+          return recorded;
+        }, selector);
+
+      // A click toggle tweens the <aside> width on the drawer's timing. Observe `transitionrun`
+      // inside the page before clicking so driver/trace latency cannot outlive the 300ms tween.
+      await startTransitionCapture('[data-sidebar-shell]');
       await page.locator('aside [data-testid="close-sidebar-button"]').click();
-      await page.waitForTimeout(30);
-      const clickCloseWidthAnims = await page.evaluate(() =>
-        document
-          .getAnimations()
-          .filter((a) => {
-            const prop = (a as CSSTransition).transitionProperty ?? '';
-            return prop === 'width' || prop === 'min-width' || prop === 'max-width';
-          })
-          .map((a) => (a as CSSTransition).transitionProperty),
+      await expect(page.locator('aside [data-testid="open-sidebar-button"]')).toBeVisible();
+      const clickCloseWidthAnims = (await finishTransitionCapture('[data-sidebar-shell]')).filter(
+        (prop) => prop === 'width' || prop === 'min-width' || prop === 'max-width',
       );
-      expect(clickCloseWidthAnims).toEqual([]);
+      expect(clickCloseWidthAnims).toContain('width');
 
       await page.locator('aside [data-testid="open-sidebar-button"]').click();
       await expect(page.locator('aside [data-testid="close-sidebar-button"]')).toBeVisible();
+      // Let click-open transitions settle so the keyboard-toggle check starts from rest.
+      await page.evaluate(async (sel) => {
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        );
+        const active = document.getAnimations().filter((a) => {
+          const target = a.effect && 'target' in a.effect ? a.effect.target : null;
+          return target instanceof Element && target.matches(sel);
+        });
+        await Promise.allSettled(active.map((a) => a.finished));
+      }, shellSelector);
 
       // Keyboard toggle (Ctrl+Shift+S) suppresses desktop panel fade and moves focus out of collapsed nav
       const firstRowLink = page.locator('[data-conversation-link]').first();
       await firstRowLink.focus();
       await expect(firstRowLink).toBeFocused();
+      await startTransitionCapture(shellSelector);
       await page.keyboard.press('Control+Shift+S');
-      await page.waitForTimeout(20);
-      const kbdShellAnims = await page.evaluate(() =>
-        document
-          .getAnimations()
-          .filter((a) => {
-            const target = a.effect && 'target' in a.effect ? a.effect.target : null;
-            return (
-              target instanceof Element &&
-              target.matches(
-                '[data-sidebar-shell], [data-sidebar-panel-fade], [data-sidebar-labels], [data-sidebar-navigation-label]',
-              )
-            );
-          })
-          .map((a) => (a as CSSTransition).transitionProperty ?? a.constructor.name),
-      );
-      expect(kbdShellAnims).toEqual([]);
       await expect(page.locator('aside [data-testid="open-sidebar-button"]')).toBeFocused();
+      const kbdShellAnims = await finishTransitionCapture(shellSelector);
+      expect(kbdShellAnims).toEqual([]);
 
       // Reopen via keyboard and verify imperative pointer drag-resize + persistence + keyboard resize
       await page.keyboard.press('Control+Shift+S');
@@ -122,6 +253,11 @@ test.describe('desktop sidebar and conversation row motion stability', () => {
       for (let step = 1; step <= 10; step++) {
         await page.mouse.move(startX + step * 10, y);
       }
+      // A drag follows the pointer, so the width tween is off while it runs
+      await expect(page.locator('aside[data-sidebar-shell]')).toHaveCSS(
+        'transition-duration',
+        '0s',
+      );
       await page.mouse.up();
       await expect
         .poll(async () => Number(await page.evaluate(() => localStorage.getItem('side:width'))))
@@ -291,6 +427,7 @@ test.describe('mobile drawer interruption and transform-only motion', () => {
       });
       await page.goto(`/c/${convoId}`, { timeout: 20_000 });
       await expect(page.locator('.message-render').first()).toBeVisible({ timeout: 30_000 });
+      await page.evaluate(installDrawerProbe);
 
       const cdp = await context.newCDPSession(page);
       try {
@@ -298,73 +435,56 @@ test.describe('mobile drawer interruption and transform-only motion', () => {
           await page.evaluate((d) => document.documentElement.setAttribute('dir', d), dir);
           await page.getByTestId('header-open-sidebar-button').click();
           await expect(page.locator('#mobile-drawer')).not.toHaveAttribute('inert');
-          await page.waitForTimeout(420);
+          await page.waitForFunction(drawerAtRest, { open: true, dir });
 
-          // Start closing and verify transform-only transition with no standalone CSS translate double-offset
-          await page.evaluate(() => {
-            const btn = document.querySelector<HTMLElement>(
-              '#mobile-drawer [data-testid="close-sidebar-button"]',
-            );
-            btn?.click();
-          });
-          await page.waitForTimeout(45);
-          const midState = await page.evaluate(() => {
-            const drawer = document.getElementById('mobile-drawer');
-            return {
-              x: drawer?.getBoundingClientRect().x ?? null,
-              width: drawer?.getBoundingClientRect().width ?? 390,
-              translate: drawer ? getComputedStyle(drawer).translate : '',
-              transition: drawer ? drawer.style.transition : '',
-            };
-          });
-          expect(midState.translate).toBe('none');
-          expect(midState.transition).toContain('transform');
-          expect(midState.transition).not.toContain('width');
-          expect(midState.x).not.toBeNull();
+          // Close and read the drawer as the browser starts the slide: transform-only, no
+          // standalone CSS translate double-offset, and already on its way between the edges
+          const slide = await page.evaluate(() => window.__drawerProbe!.closeAtSlideStart());
+          expect(slide.translate).toBe('none');
+          expect(slide.transition).toContain('transform');
+          expect(slide.transition).not.toContain('width');
           if (dir === 'ltr') {
-            expect(midState.x!).toBeGreaterThan(-midState.width);
-            expect(midState.x!).toBeLessThan(0);
+            expect(slide.x).toBeGreaterThan(-slide.width);
+            expect(slide.x).toBeLessThan(0);
           } else {
-            expect(midState.x!).toBeGreaterThan(0);
-            expect(midState.x!).toBeLessThan(midState.width);
+            expect(slide.x).toBeGreaterThan(0);
+            expect(slide.x).toBeLessThan(slide.width);
           }
 
-          // Catch mid-slide via real CDP touch and drag back toward open
+          // Catch it with a real CDP touch and drag back toward open, one painted frame per move
+          const steps = 8;
+          const stride = 28;
           const startX = dir === 'ltr' ? 80 : 310;
-          const stepDelta = dir === 'ltr' ? 28 : -28;
+          const stepDelta = dir === 'ltr' ? stride : -stride;
           await cdp.send('Input.dispatchTouchEvent', {
             type: 'touchStart',
             touchPoints: [{ x: startX, y: 400, id: 1 }],
           });
-          await page.waitForTimeout(16);
-          for (let step = 1; step <= 8; step++) {
+          const drag: DrawerFrame[] = [];
+          for (let step = 1; step <= steps; step++) {
             await cdp.send('Input.dispatchTouchEvent', {
               type: 'touchMove',
               touchPoints: [{ x: startX + step * stepDelta, y: 400, id: 1 }],
             });
-            await page.waitForTimeout(16);
+            drag.push(await page.evaluate(() => window.__drawerProbe!.nextFrame()));
           }
-          const duringCatch = await page.evaluate(() => {
-            const drawer = document.getElementById('mobile-drawer');
-            return {
-              transition: drawer ? drawer.style.transition : '',
-              x: drawer ? drawer.getBoundingClientRect().x : null,
-            };
+          // The drawer owns no transition while a finger drags it, and follows that finger from
+          // wherever it was caught, with no jump
+          expect(drag.map((frame) => frame.transition)).toEqual(Array(steps).fill('none'));
+          const caughtAt = await page.evaluate(() => window.__drawerProbe!.startX);
+          expect(caughtAt).not.toBeNull();
+          drag.forEach((frame, index) => {
+            const travel = (index + 1) * stride;
+            const from = caughtAt ?? Number.NaN;
+            const expected =
+              dir === 'ltr' ? Math.min(0, from + travel) : Math.max(0, from - travel);
+            expect(Math.abs(frame.x - expected)).toBeLessThanOrEqual(1);
           });
-          expect(duringCatch.transition).toBe('none');
           await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-          await page.waitForTimeout(420);
 
           // Drawer settled back open (x === 0, not inert)
-          const settledOpen = await page.evaluate(() => {
-            const drawer = document.getElementById('mobile-drawer');
-            return {
-              x: drawer ? Math.round(drawer.getBoundingClientRect().x) : null,
-              inert: drawer ? drawer.hasAttribute('inert') : true,
-            };
-          });
-          expect(settledOpen.x).toBe(0);
-          expect(settledOpen.inert).toBe(false);
+          await expect(page.locator('#mobile-drawer')).not.toHaveAttribute('inert');
+          await page.waitForFunction(drawerAtRest, { open: true, dir });
 
           // Close cleanly before next direction
           await page.locator('#mobile-drawer [data-testid="close-sidebar-button"]').click();

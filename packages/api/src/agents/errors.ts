@@ -23,6 +23,19 @@ export class AgentModelPolicyError extends Error {
   }
 }
 
+/** An API run refused before it started because its owner's balance cannot cover the prompt. */
+export class AgentRunBalanceError extends Error {
+  readonly status = 429;
+  /** OpenAI's name for the same condition, which OpenAI clients already handle. */
+  readonly code = 'insufficient_quota';
+  readonly type = 'insufficient_quota';
+
+  constructor() {
+    super('Insufficient token balance for this request.');
+    this.name = 'AgentRunBalanceError';
+  }
+}
+
 /**
  * The selected agent no longer exists. Thrown where a run first needs it, for requesters whose
  * capability skips the chat route's agent check, so the turn names the same code that check's 404
@@ -307,7 +320,7 @@ export function getStackFrames(error: unknown): string[] {
  * typed payloads the LibreChat client localizes.
  */
 export function getUserFacingProviderError(error: unknown, protectionEnabled: boolean): string {
-  if (error instanceof AgentModelPolicyError) {
+  if (error instanceof AgentModelPolicyError || error instanceof AgentRunBalanceError) {
     return error.message;
   }
   if (protectionEnabled) {
@@ -408,9 +421,12 @@ export function isStepLimitError(error: unknown): boolean {
 export function getAgentErrorMetadata(
   error: unknown,
   protectionEnabled = false,
-): { status?: number; code?: string; retryable?: boolean } | undefined {
+): { status?: number; code?: string; type?: string; retryable?: boolean } | undefined {
   if (error instanceof AgentModelPolicyError) {
     return { status: 403, code: 'model_not_allowed' };
+  }
+  if (error instanceof AgentRunBalanceError) {
+    return { status: error.status, code: error.code, type: error.type };
   }
   if (error instanceof OboTokenResolutionError) {
     return {
@@ -468,6 +484,14 @@ export function isApprovedAgentConflictError(error: unknown): error is { message
     APPROVED_AGENT_CONFLICT_ERRORS.has(name) &&
     readErrorField(error, 'statusCode') === 409 &&
     typeof readErrorField(error, 'message') === 'string'
+  );
+}
+
+/** Whether an agent write was refused because the agent changed after the caller read it. */
+export function isAgentRevisionConflict(error: unknown): boolean {
+  return (
+    readErrorField(error, 'name') === 'AgentRevisionConflictError' &&
+    readErrorField(error, 'statusCode') === 409
   );
 }
 

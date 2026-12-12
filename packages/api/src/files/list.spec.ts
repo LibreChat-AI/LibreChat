@@ -208,6 +208,30 @@ describe('sendFileList', () => {
     expect(deps.getFiles).not.toHaveBeenCalled();
   });
 
+  it.each(['', '?paged=true'])(
+    'strips only Azure file URLs on list %p without changing storage',
+    async (query) => {
+      const azure = {
+        ...staleFile,
+        source: FileSources.azure_blob,
+        filepath: 'https://example.blob.core.windows.net/files/a.png?sv=secret#frag',
+      };
+      const other = { ...staleFile, file_id: 'f2', source: FileSources.s3 };
+      const files = [azure, other];
+      const { app } = createApp({
+        getFiles: jest.fn().mockResolvedValue(files),
+        listFilesPage: jest.fn().mockResolvedValue({ files, nextCursor: null, total: 2 }),
+      });
+      const res = await request(app).get(`/files${query}`).expect(200);
+      const output = query ? res.body.files : res.body;
+      expect(output).toEqual([
+        { ...azure, filepath: 'https://example.blob.core.windows.net/files/a.png' },
+        other,
+      ]);
+      expect(azure.filepath).toContain('sv=secret');
+    },
+  );
+
   it('keeps unpaged GET /files backward compatible by returning a plain array', async () => {
     const { app, deps } = createApp();
     const res = await request(app).get('/files?limit=10').expect(200);

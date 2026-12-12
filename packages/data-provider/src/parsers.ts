@@ -11,13 +11,12 @@ import {
   googleSchema,
   EModelEndpoint,
   isAgentsEndpoint,
-  isAssistantsEndpoint,
+  isRetiredEndpoint,
   Providers,
   anthropicSchema,
-  assistantSchema,
   compactAgentsSchema,
   compactGoogleSchema,
-  compactAssistantSchema,
+  resolveLocalizedString,
 } from './schemas';
 import { bedrockInputSchema } from './bedrock';
 import { ContentTypes } from './types/runs';
@@ -31,7 +30,6 @@ type EndpointSchema =
   | typeof openRouterSchema
   | typeof googleSchema
   | typeof anthropicSchema
-  | typeof assistantSchema
   | typeof compactAgentsSchema
   | typeof bedrockInputSchema;
 
@@ -45,8 +43,6 @@ const endpointSchemas: Record<EndpointSchemaLookupKey, EndpointSchema> = {
   [Providers.OPENROUTER]: openRouterSchema,
   [EModelEndpoint.google]: googleSchema,
   [EModelEndpoint.anthropic]: anthropicSchema,
-  [EModelEndpoint.assistants]: assistantSchema,
-  [EModelEndpoint.azureAssistants]: assistantSchema,
   [EModelEndpoint.agents]: compactAgentsSchema,
   [EModelEndpoint.bedrock]: bedrockInputSchema,
 };
@@ -74,8 +70,6 @@ export function getEnabledEndpoints() {
   const defaultEndpoints: string[] = [
     EModelEndpoint.openAI,
     EModelEndpoint.agents,
-    EModelEndpoint.assistants,
-    EModelEndpoint.azureAssistants,
     EModelEndpoint.azureOpenAI,
     EModelEndpoint.google,
     EModelEndpoint.anthropic,
@@ -87,8 +81,8 @@ export function getEnabledEndpoints() {
   if (endpointsEnv) {
     enabledEndpoints = endpointsEnv
       .split(',')
-      .filter((endpoint) => endpoint.trim())
-      .map((endpoint) => endpoint.trim());
+      .map((endpoint) => endpoint.trim())
+      .filter((endpoint) => endpoint !== '' && !isRetiredEndpoint(endpoint));
   }
   return enabledEndpoints;
 }
@@ -103,6 +97,9 @@ export function orderEndpointsConfig(endpointsConfig: t.TEndpointsConfig) {
   const defaultCustomIndex = enabledEndpoints.indexOf(EModelEndpoint.custom);
   return endpointKeys.reduce(
     (accumulatedConfig: Record<string, t.TConfig | null | undefined>, currentEndpointKey) => {
+      if (isRetiredEndpoint(currentEndpointKey)) {
+        return accumulatedConfig;
+      }
       const isCustom = !(currentEndpointKey in EModelEndpoint);
       const isEnabled = enabledEndpoints.includes(currentEndpointKey);
       if (!isEnabled && !isCustom) {
@@ -309,7 +306,6 @@ export const getResponseSender = (endpointOption: Partial<t.TEndpointOption>): s
 
 type CompactEndpointSchema =
   | typeof openAISchema
-  | typeof compactAssistantSchema
   | typeof compactAgentsSchema
   | typeof compactGoogleSchema
   | typeof openRouterSchema
@@ -321,8 +317,6 @@ const compactEndpointSchemas: Record<EndpointSchemaLookupKey, CompactEndpointSch
   [EModelEndpoint.azureOpenAI]: openAISchema,
   [EModelEndpoint.custom]: openAISchema,
   [Providers.OPENROUTER]: openRouterSchema,
-  [EModelEndpoint.assistants]: compactAssistantSchema,
-  [EModelEndpoint.azureAssistants]: compactAssistantSchema,
   [EModelEndpoint.agents]: compactAgentsSchema,
   [EModelEndpoint.google]: compactGoogleSchema,
   [EModelEndpoint.bedrock]: bedrockInputSchema,
@@ -636,12 +630,20 @@ export function getEphemeralSender({
   modelLabel,
   specLabel,
   modelDisplayLabel,
+  lang,
 }: {
   modelLabel?: string | null;
-  specLabel?: string | null;
+  specLabel?: s.LocalizedStringInput | null;
   modelDisplayLabel?: string | null;
+  lang?: s.LocalizedLocaleInput;
 }): string {
-  return modelLabel ?? specLabel ?? modelDisplayLabel ?? '';
+  let resolvedSpecLabel: string | undefined;
+  if (typeof specLabel === 'string') {
+    resolvedSpecLabel = specLabel;
+  } else if (specLabel != null) {
+    resolvedSpecLabel = resolveLocalizedString(specLabel, lang) || undefined;
+  }
+  return modelLabel ?? resolvedSpecLabel ?? modelDisplayLabel ?? '';
 }
 
 /** Built-in endpoints; anything else in `endpoint` is a custom endpoint's own name. */
@@ -682,10 +684,8 @@ export const isConfiguredSender = ({
   if (isCreatedByUser === true) {
     return false;
   }
-  /** Agents and assistants are named by whoever authored them: the header shows that
-   *  name whether or not the response stored a sender, and `getResponseSender` has no
-   *  branch to derive one. */
-  if (isAgentsEndpoint(endpoint) || isAssistantsEndpoint(endpoint)) {
+  /** Agent and retired endpoint replies use the authored sender, not a model label. */
+  if (isAgentsEndpoint(endpoint) || isRetiredEndpoint(endpoint)) {
     return true;
   }
   if (sender == null || sender === '') {

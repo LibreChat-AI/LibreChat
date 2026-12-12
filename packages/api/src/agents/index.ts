@@ -1,6 +1,8 @@
 export * from './access';
 export * from './avatars';
+export * from './authorizeTools';
 export * from './attachments';
+export * from './attachable';
 export * from './chain';
 export * from './callerCapabilities';
 export * from './client';
@@ -21,11 +23,13 @@ export * from './conversation';
 export * from './creates';
 export * from './deletion';
 export * from './discovery';
+export * from './duplicateMCP';
 export * from './edges';
 export * from './errors';
 export * from './eventRetention';
 export * from './envelope';
 export * from './authority';
+export * from './keyRuns';
 export * from './events/subject';
 export {
   canPersistEventFireError,
@@ -46,6 +50,7 @@ export type {
   ConnectionSharingDeps,
 } from './events/sharing';
 export * from './events/handlers';
+export { createManualActivity, createManualCapSettlement } from './events/manual';
 export * from './events/setup';
 export * from './events/sources';
 export * from './events/tokens';
@@ -61,18 +66,23 @@ export * from './execution';
 export * from './files';
 export * from './handlers';
 export * from './guard';
+export * from './grants';
 export * from './harvest';
 export * from './backgroundCompletion';
+export * from './balance';
 export * from './backgroundClaims';
 export * from './backgroundCompletionWakeup';
+export * from './completionBranch';
 export * from './initialize';
 export * from './instructions';
 export * from './legacy';
+export * from './limits';
 export * from './listing';
 export * from './listingAvatars';
 export * from './lazySubagents';
 export * from './lazyHistory';
 export * from './memory';
+export * from './builder';
 export * from './management';
 export * from './failures';
 export * from './marketplace';
@@ -99,6 +109,7 @@ export * from './responses';
 export * from './skills';
 export * from './specs';
 export * from './toggles';
+export * from './ephemeral';
 export * from './phases';
 export * from './stepBudget';
 export * from './startup';
@@ -155,3 +166,12 @@ export * from './turn';
 
 export { createSdkFileHost, createChatSdkFileSession } from './remoteSdk/attachments';
 export type { SdkFileHost, SdkFileSession } from './remoteSdk/attachments';
+
+export * from './sessions/tools';
+export * from './sessions/contract';
+export * from './sessions/send';
+
+export * from './sessions/start';
+
+export * from './sessions/budget';
+export * from './sessions/spend';

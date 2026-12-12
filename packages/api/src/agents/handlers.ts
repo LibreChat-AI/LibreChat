@@ -25,7 +25,6 @@ import type {
   ToolExecuteBatchRequest,
   SubagentTaskConfig,
   SubagentExecutionContext,
-  CallerCapabilityProjectionSnapshot,
   StreamEventData,
   ToolEndCallback as SdkToolEndCallback,
 } from '@librechat/agents';
@@ -46,6 +45,7 @@ import type {
   WorkspaceReadResult,
   WorkspaceSearchResult,
   WorkspaceWriteResult,
+  ToolErrorKind,
 } from '~/code/workspace';
 import type {
   BackgroundToolDeadClaimRecovery,
@@ -57,6 +57,7 @@ import type { SkillFileRecord, PrimeSkillFilesResult } from './skillFiles';
 import type { RunGrantExecution } from '~/agents/authority/execution';
 import type { InterruptibleToolBatchRequest } from './steering/tools';
 import type { ToolExecutionIdentity } from '~/telemetry/tools';
+import type { ToolBatchLoader } from '~/protection/calculator';
 import type { RunContext } from '~/agents/authority/trigger';
 import type { ArtifactDeliveryFailure } from '~/files/code';
 import type { BackgroundToolResultState } from './harvest';
@@ -88,6 +89,19 @@ import {
   RUN_IN_BACKGROUND_ARG,
 } from './background';
 import {
+  CREATE_FILE_TOOL_NAME,
+  EDIT_FILE_TOOL_NAME,
+  HOST_FILE_AUTHORING_ARTIFACT_KEY,
+  workspaceFileOperation,
+  LIST_WORKSPACE_FILES_TOOL_NAME,
+  MODEL_ONLY_ARTIFACT_KEY,
+  SEARCH_WORKSPACE_TOOL_NAME,
+  isCodeFileToolName,
+  isCodeSessionToolName,
+  isFileResourceToolName,
+  unknownFileToolArguments,
+} from './tools';
+import {
   contentFilterUninspectableResponse,
   extractFileContent,
   extractSkillContent,
@@ -100,20 +114,9 @@ import {
   isContentTraversalProtected,
 } from '~/protection';
 import {
-  CREATE_FILE_TOOL_NAME,
-  EDIT_FILE_TOOL_NAME,
-  HOST_FILE_AUTHORING_ARTIFACT_KEY,
-  workspaceFileOperation,
-  LIST_WORKSPACE_FILES_TOOL_NAME,
-  MODEL_ONLY_ARTIFACT_KEY,
-  SEARCH_WORKSPACE_TOOL_NAME,
-  isCodeFileToolName,
-  isCodeSessionToolName,
-  isFileResourceToolName,
-} from './tools';
-import {
   resolveAttachedWorkspaceReadFileLines,
   WorkspaceToolHttpError,
+  workspaceErrorKind,
   resolveAttachedWorkspaceAdmissionOptions,
   WORKSPACE_EDIT_MAX_COUNT,
   WORKSPACE_WRITE_MAX_BYTES,
@@ -154,22 +157,27 @@ import {
   INTENT_ARG,
 } from './intent';
 import { editConflictExcerptText, formatEditConflict, parseEditConflict } from '~/code/edits';
+import { runWithDetachedTelemetry, withDetachedTelemetry } from '~/protection/detached';
 import { buildSkillPrimeMessage, isSkillFilePath, SKILL_FILE_PREFIX } from './skills';
 import { CODE_FILE_CONTEXT_ROOTS, getCodeFileLocation } from '~/files/code/priming';
 import { resolveCallerCapabilityProjectionSnapshot } from './callerCapabilities';
 import { SteerToolInterrupt, interruptedToolResult } from './steering/tools';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from './invocation';
+import { bindCalculatorLoader } from '~/protection/calculator';
 import { mergeCodeFilesIntoContext } from './codeFilesSession';
 import { toolValidationFeedback } from './validationFeedback';
 import { explainWorkspacePathRejection } from '~/code/paths';
 import { captureTrigger } from '~/agents/authority/trigger';
+import { unknownArgumentsMessage } from '~/code/arguments';
 import { createSkillContentDigest } from './compatibility';
 import { isMissingSandboxPathError } from '~/files/code';
 import { observeToolExecution } from '~/telemetry/tools';
 import { applyHostTextEdits } from './files/processing';
 import { deleteSkillWithRetry } from '~/skills/cleanup';
+import { checkBackgroundTask } from './backgroundWait';
 import { resolveDownloadPath } from '~/storage/path';
 import { parseFrontmatter } from '../skills/import';
+import { getShutdownSignal } from '~/app/shutdown';
 import { HostEditError } from './files/matching';
 import { AuthoredSkillState } from './authored';
 import { cleanCodeToolOutput } from './cleanup';
@@ -316,22 +324,7 @@ export interface ToolExecuteOptions {
   /** Run id owned by `runSignal`; detached child runs carry a different id. */
   foregroundRunId?: string;
   /** Loads tools by name, using agentId to look up agent-specific context */
-  loadTools: (
-    toolNames: string[],
-    agentId?: string,
-    /** Immutable run configuration available before deferred tools connect. */
-    configurable?: Record<string, unknown>,
-    /** SDK-owned live caller capability projection for this agent context. */
-    callerCapabilityProjection?: CallerCapabilityProjectionSnapshot,
-    /** Effective cancellation signal for this tool-execute batch. */
-    signal?: AbortSignal,
-    /** SDK-authored lineage; never derive child identity from saved agent IDs. */
-    executionContext?: SubagentExecutionContext,
-  ) => Promise<{
-    loadedTools: StructuredToolInterface[];
-    /** Additional configurable properties to merge (e.g., userMCPAuthMap) */
-    configurable?: Record<string, unknown>;
-  }>;
+  loadTools: ToolBatchLoader;
   /** Trusted detached-subagent task scope for polling and parent controls. */
   subagentTasks?: SubagentTaskConfig;
   /** Shared-file grants and tool contexts scoped to the executing run instance. */
@@ -933,6 +926,26 @@ function getThrownValueMessage(error: unknown): string {
   }
 
   return stringifyThrownValue(error);
+}
+
+/**
+ * The result of a failed tool call. An environment failure is marked so the SDK does not tell the
+ * model to fix a call that was fine; older SDKs ignore the mark.
+ */
+function toolFailureResult(
+  tc: ToolCallRequest,
+  errorMessage: string,
+  error: unknown,
+): ToolExecuteResult {
+  const result: ToolExecuteResult & { errorKind?: ToolErrorKind } = {
+    toolCallId: tc.id,
+    status: 'error',
+    content: '',
+    errorMessage,
+  };
+  const kind = workspaceErrorKind(error);
+  if (kind != null) result.errorKind = kind;
+  return result;
 }
 
 function getSafeToolError(
@@ -3731,6 +3744,9 @@ async function writeSkillMd({
   if (editDenied) {
     return editDenied;
   }
+  if (skill.source != null && skill.source !== 'inline') {
+    return errorResult(tc, 'Externally managed skills are read-only.');
+  }
   if (!options.updateSkill) {
     return errorResult(tc, 'Skill updating is not configured.');
   }
@@ -4012,7 +4028,11 @@ async function handleAttachedWorkspaceCreateFileCall({
     });
   } catch (error) {
     if (error instanceof WorkspaceToolHttpError) {
-      if (error.upstreamStatus === 409 && !overwrite) {
+      if (
+        error.upstreamStatus === 409 &&
+        (error.upstreamCode == null || error.upstreamCode === 'FILE_EXISTS') &&
+        !overwrite
+      ) {
         error.message += '. File already exists. Pass overwrite: true to replace.';
       }
       throw explainWorkspacePathRejection(error, 'write', `workspace/${path.filePath}`);
@@ -4057,19 +4077,14 @@ class AttachedEditRejectionError extends WorkspaceToolHttpError {
 }
 
 /**
- * Any other 409, such as a quarantined workspace, is not a text mismatch the model can fix by
- * re-reading. Only its validated code is kept, in host words.
+ * Other conflicts are not text mismatches. Only the validated code is kept, in host words.
  */
 function attachedEditRejection(
   filePath: string,
   error: WorkspaceToolHttpError,
   code: string,
 ): AttachedEditRejectionError {
-  const guidance =
-    code === 'WORKSPACE_QUARANTINED'
-      ? ' The workspace is quarantined after an earlier operation did not finish; it must be reset on its machine before edits can apply, so retrying will not help.'
-      : '';
-  const message = `The edit to "workspace/${filePath}" was rejected by the code environment (${code}), so nothing was written.${guidance}`;
+  const message = `The edit to "workspace/${filePath}" was rejected by the code environment (${code}), so nothing was written.`;
   return new AttachedEditRejectionError(error.reason, message, message, code);
 }
 
@@ -4239,6 +4254,7 @@ async function handleAttachedWorkspaceEditFileCall({
         throw explainWorkspacePathRejection(error, 'edit', `workspace/${path.filePath}`);
       }
       const code = error.upstreamCode;
+      if (code === 'WORKSPACE_QUARANTINED') throw error;
       throw code == null || code === 'EDIT_CONFLICT'
         ? attachedEditConflict(
             tc,
@@ -7025,7 +7041,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     backgroundAbortSource = 'shutdown';
                     backgroundAbortController.abort(new DOMException(reason, 'AbortError'));
                   },
-                  flush: async (reason) => {
+                  flush: withDetachedTelemetry(async (reason: string) => {
                     await stopProducerHeartbeat();
                     if (durableReceiptWrite != null) {
                       await durableReceiptWrite;
@@ -7073,7 +7089,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     if (completionPreregistered) {
                       throw new Error(`Background task ${task.id} has no durable shutdown result`);
                     }
-                  },
+                  }, 'tool'),
                 });
                 if (
                   detachedReservation?.status === 'reserved' &&
@@ -7127,11 +7143,13 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                   if (runSignal?.reason instanceof SteerToolInterrupt) {
                     return reportResult(interruptedToolResult(tc.id));
                   }
-                  onResultAdmissionStart?.(tc.id);
-                  const pollContent = await observeToolExecution(
+                  /** A `wait_s` hold is admitted only once it ends, so a steer can
+                   *  interrupt it; an aborted wait claims nothing. */
+                  const check = await observeToolExecution(
                     toolTelemetryIdentity(tc, 'foreground'),
                     () =>
-                      runCheckBackgroundTask({
+                      checkBackgroundTask({
+                        registry: backgroundTaskRegistry,
                         userId: backgroundUserId,
                         conversationId: backgroundConversationId,
                         args: tc.args,
@@ -7144,9 +7162,21 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                         recoverDeadBackgroundToolClaim: backgroundToolCompletion?.recoverDeadClaim,
                         pendingCompletions: backgroundToolCompletion?.pending,
                         ordinaryToolCancellation,
+                        maxWaitMs: req?.config?.endpoints?.agents?.backgroundTasks?.maxWaitMs,
+                        signal: runSignal,
+                        shutdownSignal: getShutdownSignal(),
+                        admit: () => onResultAdmissionStart?.(tc.id),
                       }),
                     { signal: runSignal },
                   );
+                  if (check.aborted) {
+                    return reportResult(
+                      runSignal?.reason instanceof SteerToolInterrupt
+                        ? interruptedToolResult(tc.id)
+                        : errorResult(tc, 'This operation was aborted'),
+                    );
+                  }
+                  const pollContent = check.content;
                   const taskSnapshot = getBackgroundTaskSnapshot({
                     userId: backgroundUserId,
                     conversationId: backgroundConversationId,
@@ -7378,6 +7408,13 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                 }
 
                 if (
+                  /** Only the root run detaches. A subagent's batch (the SDK sets
+                   *  `executionContext` on child batches only) inherits the agent's
+                   *  background set, but no message row holds its tool calls as parts,
+                   *  and inside a background task its run id is the synthetic
+                   *  `<parent>:subagent-task:<id>`: the result could never anchor and
+                   *  the child never polls. The call runs in the foreground instead. */
+                  executionContext == null &&
                   // A run under a grant goes to the background only where its completion
                   // turn can resolve that grant again: a schedule's can.
                   !(
@@ -7400,7 +7437,9 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     return reportResult(interruptedToolResult(tc.id));
                   }
                   onResultAdmissionStart?.(tc.id);
-                  return reportResult(await dispatchBackgroundToolCall(tc));
+                  return reportResult(
+                    await runWithDetachedTelemetry(() => dispatchBackgroundToolCall(tc), 'tool'),
+                  );
                 }
 
                 const execute = async (
@@ -7429,6 +7468,10 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     const filtered = filteredToolArgumentsResult(tc, req, tc.args);
                     if (filtered != null) {
                       return filtered;
+                    }
+                    const unknown = unknownFileToolArguments(tc.name, tc.args);
+                    if (unknown.length > 0) {
+                      return errorResult(tc, unknownArgumentsMessage(tc.name, unknown));
                     }
                     let fileConfigurable = mergedConfigurable;
                     const args = tc.args as { workspace?: unknown; path?: unknown };
@@ -7561,12 +7604,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       } else {
                         logger.error(`[ON_TOOL_EXECUTE] Tool ${tc.name} error`, context);
                       }
-                      return {
-                        toolCallId: tc.id,
-                        status: 'error' as const,
-                        content: '',
-                        errorMessage: message,
-                      };
+                      return toolFailureResult(tc, message, toolError);
                     }
 
                     if (runSignal?.reason instanceof SteerToolInterrupt) {
@@ -8000,12 +8038,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       toolCallArgsShape: getValueShape(tc.args),
                       toolInputSchemaKind: getToolInputSchemaKind(tool),
                     });
-                    return {
-                      toolCallId: tc.id,
-                      status: 'error' as const,
-                      content: '',
-                      errorMessage: message,
-                    };
+                    return toolFailureResult(tc, message, toolError);
                   }
                 };
 
@@ -8058,5 +8091,10 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
     },
   };
   authoredSkills.bind(handler);
+  bindCalculatorLoader(handler, loadTools, (call, req, content) =>
+    content === undefined
+      ? filteredToolArgumentsResult(call, req, call.args) != null
+      : filteredToolOutputResult(call, req, { content }) != null,
+  );
   return handler;
 }
