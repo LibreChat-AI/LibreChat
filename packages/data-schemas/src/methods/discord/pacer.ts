@@ -25,13 +25,20 @@ export interface DiscordPaceState {
 export interface DiscordPaceStore {
   now(): Promise<number>;
   read(key: string): Promise<DiscordPaceState | null>;
-  observeBucket(key: string, bucket: string, observedAt: number, ttl: number): Promise<void>;
+  observeBucket(
+    key: string,
+    bucket: string,
+    observedAt: number,
+    ttl: number,
+    now?: number,
+  ): Promise<void>;
   readMany(keys: string[]): Promise<(DiscordPaceState | undefined)[]>;
   write(
     key: string,
     version: string | undefined,
     next: DiscordPaceState,
     ttl: number,
+    now?: number,
   ): Promise<boolean>;
 }
 interface Document {
@@ -48,7 +55,8 @@ export function createDiscordPaceStore(db: typeof import('mongoose')): DiscordPa
   const model: Model<Document> =
     db.models.DiscordPacer ?? db.model<Document>('DiscordPacer', schema);
   const ready = createChannelIndexGate(() => [model]);
-  const expiresAt = async (ttl: number) => new Date(+(await readServerTime(db)) + ttl);
+  const expiresAt = async (ttl: number, now?: number) =>
+    new Date((now ?? +(await readServerTime(db))) + ttl);
   // Upsert by the unique id alone so concurrent first writers cannot collide on a conditional filter.
   const initialize = (key: string, state: DiscordPaceState, expires: Date) =>
     model.updateOne({ _id: key }, { $setOnInsert: { state, expires } }, { upsert: true });
@@ -69,10 +77,10 @@ export function createDiscordPaceStore(db: typeof import('mongoose')): DiscordPa
       const byId = new Map(rows.map((row) => [row._id, row.state]));
       return keys.map((key) => byId.get(key));
     },
-    async observeBucket(key, bucket, observedAt, ttl) {
+    async observeBucket(key, bucket, observedAt, ttl, now) {
       await ready();
       const state = { version: randomUUID(), bucket, observedAt };
-      const expires = await expiresAt(ttl);
+      const expires = await expiresAt(ttl, now);
       const filter = {
         _id: key,
         $or: [
@@ -85,13 +93,30 @@ export function createDiscordPaceStore(db: typeof import('mongoose')): DiscordPa
       // An existing mapping normally takes one update. A racing insert must still honor observation order.
       const update = { $set: { state }, $max: { expires } };
       if ((await model.updateOne(filter, update)).matchedCount) return;
-      if (!(await initialize(key, state, expires)).upsertedCount) {
-        await model.updateOne(filter, update);
-      }
+      const previous = await model
+        .findOneAndUpdate(
+          { _id: key },
+          { $setOnInsert: { state, expires } },
+          {
+            upsert: true,
+            returnDocument: 'before',
+            projection: { 'state.observedAt': 1, 'state.bucket': 1 },
+          },
+        )
+        .lean();
+      if (!previous) return;
+      const at = previous.state?.observedAt;
+      if (
+        at != null &&
+        (at > observedAt || (at === observedAt && (previous.state?.bucket ?? '') > bucket))
+      )
+        return;
+      // The row was inserted between our first update and initialization.
+      await model.updateOne(filter, update);
     },
-    async write(key, version, next, ttl) {
+    async write(key, version, next, ttl, now) {
       await ready();
-      const expires = await expiresAt(ttl);
+      const expires = await expiresAt(ttl, now);
       if (!version && (await initialize(key, next, expires)).upsertedCount) return true;
       const result = await model.updateOne(
         { _id: key, 'state.version': version ?? { $exists: false } },
