@@ -85,7 +85,15 @@ test('manages Discord links: pages, disconnects one inline by keyboard, and the 
     await page.keyboard.press('Enter');
     await expect(dialog.getByRole('listitem')).toHaveCount(7);
     await expect(dialog.getByRole('button', { name: 'Load more' })).toHaveCount(0);
-    await expect(dialog.getByPlaceholder('Filter connections')).toBeVisible();
+    await dialog.getByRole('button', { name: 'Filter connections' }).click();
+    const search = dialog.getByPlaceholder('Filter connections');
+    await expect(search).toBeFocused();
+    await search.fill('no matching channel');
+    await expect(dialog.getByRole('button', { name: /^Disconnect all active links/ })).toHaveCount(
+      0,
+    );
+    await dialog.getByRole('button', { name: 'Clear', exact: true }).click();
+    await expect(search).toBeFocused();
     await expect(dialog.getByText('Discord channel', { exact: true })).toBeVisible();
     await expect(dialog.getByText('#support', { exact: true })).toBeVisible();
     await axe(page, DIALOG);
