@@ -14,6 +14,7 @@ const {
   resolveConfigSecret,
   getValidatedLanguageCode,
   prepareOpenAISTTRequest,
+  addConfiguredHeaders,
   applySSRFSafeAgentIfDirect,
   contentFilterBlockResponse,
   contentFilterUninspectableResponse,
@@ -248,6 +249,7 @@ class STTService {
    * @param {Buffer} requestData.audioBuffer - The audio data to be transcribed.
    * @param {Object} requestData.audioFile - The audio file object containing originalname, mimetype, and size.
    * @param {string} requestData.language - The language code for the transcription.
+   * @param {IUser} [requestData.user] - The requesting user, for resolving config header placeholders.
    * @param {string[]} [allowedAddresses] - Section-level SSRF exemption list of host:port pairs.
    * @param {import('axios').AxiosRequestConfig} [requestOptions] - Timeout and abort options for the request.
    * @returns {Promise<string>} A promise that resolves to the transcribed text.
@@ -256,7 +258,7 @@ class STTService {
   async sttRequest(
     provider,
     sttSchema,
-    { audioBuffer, audioFile, language },
+    { audioBuffer, audioFile, language, user },
     allowedAddresses,
     requestOptions,
   ) {
@@ -278,7 +280,10 @@ class STTService {
       language,
     );
 
-    const options = { headers, ...requestOptions };
+    const options = {
+      headers: addConfiguredHeaders(headers, sttSchema.headers, user),
+      ...requestOptions,
+    };
 
     applyAxiosProxyConfig(options, url);
     applySSRFSafeAgentIfDirect(options, url, allowedAddresses);
@@ -344,7 +349,7 @@ class STTService {
         text = await this.sttRequest(
           provider,
           sttSchema,
-          { audioBuffer, audioFile, language },
+          { audioBuffer, audioFile, language, user: req.user },
           allowedAddresses,
           configuredRequestBudget(req.config, 'speechMs'),
         );
