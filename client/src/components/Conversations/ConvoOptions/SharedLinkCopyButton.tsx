@@ -13,6 +13,7 @@ export default function SharedLinkCopyButton({
   describedBy,
   copyLabel,
   copiedMessage,
+  align = 'end',
 }: {
   sharedLink: string;
   id?: string;
@@ -20,6 +21,8 @@ export default function SharedLinkCopyButton({
   describedBy?: string;
   copyLabel?: string;
   copiedMessage?: string;
+  /** `end` keeps a long link's end in view; `start` suits values read from their start. */
+  align?: 'start' | 'end';
 }) {
   const localize = useLocalize();
   const { announcePolite } = useLiveAnnouncer();
@@ -50,7 +53,8 @@ export default function SharedLinkCopyButton({
         aria-labelledby={labelledBy}
         aria-describedby={describedBy}
         onFocus={(event) => event.currentTarget.select()}
-        className="bg-surface-secondary text-text-primary h-11 rounded-xl pr-12 text-end text-sm"
+        data-align={align === 'start' ? 'start' : undefined}
+        className="bg-surface-secondary text-text-primary h-11 rounded-xl pr-12 text-end text-sm data-[align=start]:text-start"
         data-testid="shared-link-url"
       />
       <CopyButton
