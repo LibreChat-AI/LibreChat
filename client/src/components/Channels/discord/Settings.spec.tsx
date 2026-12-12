@@ -431,6 +431,10 @@ it('keeps Discord cleanup reachable when disabled and the first applications pag
 });
 
 it('shows the setup checklist only until a server is connected', async () => {
+  jest.mocked(dataService.getDiscordApplications).mockResolvedValue({
+    applications: [app, { ...app, applicationId: '999', name: 'Docs' }],
+    setup: { oauthCallbackUrl: 'https://chat.test/oauth' },
+  });
   jest.spyOn(dataService, 'getDiscordCommands').mockResolvedValue({ state: 'registered' });
   const lookup = jest.mocked(dataService.getDiscordGuilds).mockResolvedValue({ guilds: [] });
   const client = await page();
@@ -438,6 +442,11 @@ it('shows the setup checklist only until a server is connected', async () => {
   expect(screen.getByRole('link', { name: 'com_ui_discord_install' })).toHaveAttribute(
     'href',
     '/channels/discord/install?applicationId=123',
+  );
+  // The checklist connects the first app; a second registered app keeps its own way in.
+  expect(screen.getByRole('link', { name: 'com_ui_discord_connect_server' })).toHaveAttribute(
+    'href',
+    '/channels/discord/install?applicationId=999',
   );
   lookup.mockResolvedValue({
     guilds: [

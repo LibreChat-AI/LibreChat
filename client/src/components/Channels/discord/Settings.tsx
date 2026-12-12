@@ -484,6 +484,11 @@ function Management({
             {applications.map((app) => {
               const own = servers.filter((guild) => guild.applicationId === app.applicationId);
               const invalid = app.healthStatus === 'token_invalid';
+              /** During setup the checklist connects the first registered app; any other one keeps its own action. */
+              const connectable =
+                enabled &&
+                !invalid &&
+                (!setup || (registered.includes(app) && app !== registered[0]));
               const name = app.name || app.applicationId;
               const [line, tone] = status(app);
               return (
@@ -519,7 +524,7 @@ function Management({
                       {localize('com_ui_discord_token_invalid_disabled')}
                     </Alert>
                   )}
-                  {(own.length > 0 || (enabled && !invalid && !setup)) && (
+                  {(own.length > 0 || connectable) && (
                     // Servers belong to their app, so they sit one step in from its name.
                     <div className="flex flex-col gap-2.5 ps-4">
                       {own.length > 0 && (
@@ -541,7 +546,7 @@ function Management({
                           />
                         ))}
                       </ul>
-                      {enabled && !invalid && !setup && (
+                      {connectable && (
                         <Install applicationId={app.applicationId} disabled={registering} quiet />
                       )}
                     </div>
