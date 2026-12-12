@@ -7,8 +7,43 @@ import type { DiscordGatewayConfig } from '../config';
 import type { Logger } from '../types';
 import { WebhookHTTPServer } from '../http';
 import { boundedBody } from '../transport';
+import { DiscordEdgeKeys } from './keys';
 
 const route = /^\/discord\/([1-9]\d{0,19})\/interactions$/;
+const label = z.string().min(1).max(80);
+const linkButton = z.strictObject({
+  type: z.literal(2),
+  style: z.literal(5),
+  label,
+  url: z
+    .string()
+    .max(512)
+    .url()
+    .refine((value) => {
+      const url = new URL(value);
+      return (
+        !url.username &&
+        !url.password &&
+        !url.search &&
+        (url.protocol === 'https:' ||
+          (url.protocol === 'http:' &&
+            ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))) &&
+        url.pathname.endsWith('/channels/link') &&
+        /^#discord\.[A-Za-z0-9_-]{43}$/.test(url.hash)
+      );
+    }),
+});
+const pinButton = z.strictObject({
+  type: z.literal(2),
+  style: z.literal(1),
+  label,
+  custom_id: z.string().regex(/^lc1:pin:[0-9a-z]{1,9}:[A-Za-z0-9_-]{43}$/),
+});
+const buttons = z.union([
+  z.tuple([linkButton]),
+  z.tuple([pinButton]),
+  z.tuple([linkButton, pinButton]),
+]);
 const ack = z.union([
   z.strictObject({ type: z.literal(1) }),
   z.strictObject({
@@ -16,6 +51,7 @@ const ack = z.union([
     data: z.strictObject({
       content: z.string().min(1).max(2000),
       flags: z.literal(64),
+      components: z.tuple([z.strictObject({ type: z.literal(1), components: buttons })]).optional(),
       allowed_mentions: z.strictObject({ parse: z.tuple([]) }),
     }),
   }),
@@ -77,6 +113,21 @@ export class DiscordGatewayApp {
     const policy = discordChannelConfigSchema.shape.ingress.parse(
       JSON.parse((await boundedBody(setup, 4096)).toString()),
     );
+    const keys = config.DISCORD_EDGE_VERIFY_KEY
+      ? new DiscordEdgeKeys(config.DISCORD_EDGE_VERIFY_KEY, async () => {
+          const result = await request(base + '/keys', {
+            headers,
+            redirect: 'error',
+            signal: AbortSignal.any([signal, AbortSignal.timeout(config.API_CALL_TIMEOUT_MS)]),
+          });
+          if (!result.ok) {
+            await result.body?.cancel();
+            throw new Error('Discord key sync unavailable');
+          }
+          return JSON.parse((await boundedBody(result, 600 * 1024)).toString());
+        })
+      : undefined;
+    if (keys) await keys.sync().catch(() => log.warn('discord_edge_keys_unavailable'));
     const app: DiscordGatewayApp = new DiscordGatewayApp(
       new WebhookHTTPServer({
         log,
@@ -113,7 +164,7 @@ export class DiscordGatewayApp {
             }
           };
           // Refusals before the relay are traced and counted like relayed answers.
-          const refuse = (status: 400 | 401, error: string) => {
+          const refuse = (status: 400 | 401 | 413, error: string) => {
             relayed(status);
             return { status, body: { error } };
           };
@@ -130,9 +181,17 @@ export class DiscordGatewayApp {
           )
             return refuse(400, 'invalid_payload');
           try {
+            if (keys && id) {
+              const action = await keys.inspect(id, bytes, signed.timestamp, signed.signature);
+              if (action === 'ping') {
+                relayed(200);
+                return { status: 200, body: { type: 1 } };
+              }
+              if (action !== 'relay') return refuse(action, 'interaction_refused');
+            }
             const response = await request(base + '/' + id + '/interaction', {
               method: 'POST',
-              headers: traced,
+              headers: keys?.ready ? { ...traced, 'X-Discord-Direct': '1' } : traced,
               redirect: 'error',
               signal: AbortSignal.any([signal, deadline]),
               body: JSON.stringify({

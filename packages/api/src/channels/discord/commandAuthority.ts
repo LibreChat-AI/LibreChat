@@ -1,6 +1,7 @@
 import { getTenantId } from '@librechat/data-schemas';
 import type {
   createDiscordApplicationLookup,
+  DiscordApplicationAuthority,
   createDiscordAdmissionLookup,
   createDiscordBindingStorage,
   createDiscordConsentStorage,
@@ -12,10 +13,13 @@ export function createDiscordCommandAuthority(deps: {
   security: ReturnType<typeof createDiscordApplicationLookup>;
   admission: ReturnType<typeof createDiscordAdmissionLookup>;
   bindings: Pick<ReturnType<typeof createDiscordBindingStorage>, 'read'>;
-}): (event: AdmittedInteraction) => Promise<DiscordConsentAuthority | null> {
-  return async (event) => {
+}): (
+  event: AdmittedInteraction,
+  verified?: DiscordApplicationAuthority,
+) => Promise<DiscordConsentAuthority | null> {
+  return async (event, verified) => {
     if (!event.bindingRevision || !event.registrationGeneration) return null;
-    const application = await deps.security(event.applicationId);
+    const application = verified ?? (await deps.security(event.applicationId));
     if (
       !application ||
       application.revision !== event.applicationRevision ||
@@ -28,6 +32,7 @@ export function createDiscordCommandAuthority(deps: {
       event.command === 'confirm'
         ? undefined
         : { name: event.command, id: event.commandId, version: manifestVersion },
+      true,
     );
     if (
       !current ||
@@ -37,18 +42,22 @@ export function createDiscordCommandAuthority(deps: {
       current.bindingRevision !== event.bindingRevision
     )
       return null;
-    const grant = await deps.bindings.read(
-      {
-        applicationId: event.applicationId,
-        guildId: event.guildId,
-        installationId: current.installationId,
-        externalChannelId: event.channelId,
-      },
-      current.bindingRevision,
-    );
-    if (!grant) return null;
+    const agentId =
+      current.agentId ??
+      (
+        await deps.bindings.read(
+          {
+            applicationId: event.applicationId,
+            guildId: event.guildId,
+            installationId: current.installationId,
+            externalChannelId: event.channelId,
+          },
+          current.bindingRevision,
+        )
+      )?.agentId;
+    if (!agentId) return null;
     return {
-      agentId: grant.agentId,
+      agentId,
       destination: {
         applicationId: event.applicationId,
         guildId: event.guildId,

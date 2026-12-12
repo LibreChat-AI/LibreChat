@@ -54,6 +54,24 @@ describe.each(['standalone', 'replica set'])('Discord destination consent on %s'
     await server?.stop();
   });
 
+  it('preserves the newest ticket across concurrent deliveries and replays its saved revision', () =>
+    scoped(async () => {
+      for (const order of [
+        ['62', '63'],
+        ['63', '62'],
+      ]) {
+        const scope = destination();
+        expect(await storage.issue(scope, worker('61'), ticket())).toBeTruthy();
+        await Promise.all(order.map((id) => storage.issue(scope, worker(id), ticket())));
+        const newest = await storage.actor(scope);
+        expect(newest?.issuedBy).toBe('63');
+        expect(await storage.issue(scope, worker('62'), ticket())).toBeNull();
+        expect((await storage.issue(scope, worker('63'), ticket()))?.revision).toBe(
+          newest?.revision,
+        );
+      }
+    }));
+
   it('requires a separate actor-bound confirmation and converges on event replay', () =>
     scoped(async () => {
       const scope = destination();

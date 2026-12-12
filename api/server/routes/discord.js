@@ -11,6 +11,7 @@ const control = require('~/server/services/DiscordControl');
 const router = express.Router();
 router.post('/control/work', control.work);
 router.get('/control/bootstrap', control.bootstrap);
+router.get('/control/keys', control.manifest);
 router.post('/control/:applicationId/ack/:eventId', control.flushed);
 router.post('/control/:applicationId/interaction', control.interaction);
 router.get(

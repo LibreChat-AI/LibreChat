@@ -4,6 +4,7 @@ import { channelSnowflakeSchema } from 'librechat-data-provider';
 import type { ConsentRecord } from '~/models/discord/consent';
 import { consentCleared as cleared, createConsentModel } from '~/models/discord/consent';
 import { createApplicationModel } from '~/models/discord/application';
+import { createDiscordInboxModel } from '~/models/discord/inbox';
 import { createChannelIndexGate } from '../channelIndexes';
 import { finishDiscordConfirmation } from './confirmation';
 import { active, tenant } from './authority';
@@ -47,6 +48,12 @@ type PersonalConsent = Pick<
   | 'bindingRevision'
   | 'actorHandle'
 >;
+export interface DiscordDirectAdmission {
+  eventId: string;
+  fingerprint: string;
+  remainingMs: () => number;
+  authority: string;
+}
 interface Worker {
   eventId: string;
   leaseUntil: Date;
@@ -195,9 +202,9 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
       ]);
       return row && row.expiresAt > now && (await current(row)) ? row : null;
     },
-    async issue(
+    issue: async function issue(
       value: DiscordConsentDestination,
-      fence: Worker,
+      fence: Worker | DiscordDirectAdmission,
       input: {
         ticketHash: string;
         linkId: string;
@@ -210,7 +217,30 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
     ): Promise<ConsentRecord | null> {
       const current = locate(value);
       const { bindingRevision, registrationGeneration, ...key } = current;
-      const worker = parseWorker(fence);
+      const eventId = channelSnowflakeSchema.parse(fence.eventId);
+      let deadline: Date;
+      if ('fingerprint' in fence) {
+        const now = await readServerTime(db);
+        const remaining = z.number().finite().parse(fence.remainingMs());
+        if (remaining <= 0) return null;
+        deadline = new Date(+now + remaining);
+        const admitted = await createDiscordInboxModel(db)
+          .exists({
+            ...scope(),
+            applicationId: value.applicationId,
+            eventId,
+            fingerprint: digest.parse(fence.fingerprint),
+            direct: true,
+            state: 'direct',
+            directAuthority: digest.parse(fence.authority),
+            expiresAt: { $gt: now },
+            $or: [{ leaseUntil: { $exists: false } }, { leaseUntil: { $gt: now } }],
+          })
+          .read('primary');
+        if (!admitted) return null;
+      } else {
+        deadline = z.date().parse(fence.leaseUntil);
+      }
       const ticketHash = digest.parse(input.ticketHash);
       const linkId = z.uuid().parse(input.linkId);
       const expiresAt = z.date().parse(input.expiresAt);
@@ -228,7 +258,7 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
               state: 'empty',
               ticketHash,
               revision: randomUUID(),
-              issuedBy: worker.eventId,
+              issuedBy: eventId,
               expiresAt,
             },
           },
@@ -241,12 +271,8 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
         model.findOne(key).read('primary').lean(),
         readServerTime(db),
       ]);
-      if (!row || BigInt(row.issuedBy) > BigInt(worker.eventId)) return null;
-      if (
-        row.issuedBy === worker.eventId &&
-        !(row.expiresAt > readNow && worker.leaseUntil > readNow)
-      )
-        return null;
+      if (!row || BigInt(row.issuedBy) > BigInt(eventId)) return null;
+      if (row.issuedBy === eventId && !(row.expiresAt > readNow && deadline > readNow)) return null;
       const [applicationOwner, installationOwner, publishNow] = await Promise.all([
         active(db, value.applicationOwner, tenant()),
         value.applicationOwner === value.installationOwner
@@ -262,14 +288,14 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
           );
         return null;
       }
-      if (row.issuedBy === worker.eventId && row.state !== 'empty')
+      if (row.issuedBy === eventId && row.state !== 'empty')
         return row.bindingRevision === bindingRevision &&
           row.registrationGeneration === registrationGeneration &&
           row.state !== 'revoked'
           ? row
           : null;
-      if (!(worker.leaseUntil > publishNow && expiresAt > publishNow)) return null;
-      return model
+      if (!(deadline > publishNow && expiresAt > publishNow)) return null;
+      const published = await model
         .findOneAndUpdate(
           {
             ...key,
@@ -288,7 +314,7 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
               bindingRevision,
               registrationGeneration,
               ticketHash,
-              issuedBy: worker.eventId,
+              issuedBy: eventId,
               expiresAt,
               revision: randomUUID(),
               ...(actorHandle && { actorHandle }),
@@ -306,6 +332,20 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
           { returnDocument: 'after', writeConcern: majority },
         )
         .lean();
+      const settledAt = await readServerTime(db);
+      if (deadline <= settledAt || expiresAt <= settledAt) return null;
+      if (published) return published;
+      const winner = await model.findOne(key).read('primary').readConcern('majority').lean();
+      if (!winner) return null;
+      if (winner.revision !== row.revision && BigInt(winner.issuedBy) < BigInt(eventId))
+        return issue(value, fence, input);
+      return winner.issuedBy === eventId &&
+        winner.bindingRevision === bindingRevision &&
+        winner.registrationGeneration === registrationGeneration &&
+        winner.state === 'pending' &&
+        winner.expiresAt > settledAt
+        ? winner
+        : null;
     },
     async accept(
       input: {
