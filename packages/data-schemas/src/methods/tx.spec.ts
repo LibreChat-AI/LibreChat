@@ -7,6 +7,7 @@ import {
   premiumTokenValues,
   premiumCacheTokenValues,
   ONE_HOUR_CACHE_WRITE_FACTOR,
+  getEndpointTokenConfigEntry,
   defaultRate,
 } from './tx';
 import { matchModelName, findMatchingPattern } from './test-helpers';
@@ -3783,5 +3784,36 @@ describe('Claude Mythos 5.2 pricing', () => {
     expect(tokenValues['claude-mythos-5']).toEqual({ prompt: 10, completion: 50 });
     expect(tokenValues['claude-mythos-5-1']).toEqual({ prompt: 10, completion: 50 });
     expect(cacheTokenValues['claude-mythos-5-1']).toEqual({ write: 12.5, read: 0.25 });
+  });
+});
+
+describe('context-only endpoint token config entries', () => {
+  const model = 'claude-3-5-sonnet-20240620';
+  const valueKey = 'claude-3-5-sonnet';
+  const reported = { [model]: { context: 200000 } };
+
+  it('counts an entry without rates as unlisted', () => {
+    expect(getEndpointTokenConfigEntry(reported, model)).toBeUndefined();
+    const wildcard = { prompt: tokenValues[valueKey].prompt, completion: 0 };
+    expect(getEndpointTokenConfigEntry({ ...reported, '*': wildcard }, model)).toBe(wildcard);
+  });
+
+  it('bills a model with a reported context at its table rates', () => {
+    for (const tokenType of ['prompt', 'completion'] as const) {
+      expect(getMultiplier({ model, tokenType, endpointTokenConfig: reported })).toBe(
+        tokenValues[valueKey][tokenType],
+      );
+    }
+    expect(getCacheMultiplier({ model, cacheType: 'read', endpointTokenConfig: reported })).toBe(
+      cacheTokenValues[valueKey].read,
+    );
+  });
+
+  it('still uses an entry that carries rates', () => {
+    const priced = { [model]: { prompt: tokenValues[valueKey].completion, completion: 0 } };
+    expect(getMultiplier({ model, tokenType: 'prompt', endpointTokenConfig: priced })).toBe(
+      tokenValues[valueKey].completion,
+    );
+    expect(getMultiplier({ model, tokenType: 'completion', endpointTokenConfig: priced })).toBe(0);
   });
 });

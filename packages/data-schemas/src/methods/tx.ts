@@ -587,7 +587,9 @@ export const ONE_HOUR_CACHE_WRITE_FACTOR = 2;
 
 /**
  * Resolves a model's override entry from `endpointTokenConfig`, falling back
- * to the wildcard (`'*'`) entry when the model is not explicitly listed.
+ * to the wildcard (`'*'`) entry when the model is not explicitly listed. An
+ * entry that holds only a `context` window (read from a provider's model
+ * list) prices nothing, so it counts as unlisted.
  */
 export function getEndpointTokenConfigEntry<T extends Record<string, number>>(
   endpointTokenConfig?: Record<string, T>,
@@ -598,7 +600,7 @@ export function getEndpointTokenConfigEntry<T extends Record<string, number>>(
   }
   if (Object.prototype.hasOwnProperty.call(endpointTokenConfig, model)) {
     const exact = endpointTokenConfig[model];
-    if (exact != null) {
+    if (exact != null && Object.keys(exact).some((key) => key !== 'context')) {
       return exact;
     }
   }

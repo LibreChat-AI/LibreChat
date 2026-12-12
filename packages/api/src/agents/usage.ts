@@ -2,7 +2,6 @@ import { logger, getKeyId, tenantStorage } from '@librechat/data-schemas';
 import {
   Providers,
   ContentTypes,
-  FetchTokenConfig,
   normalizeEndpointName,
   inputTokensIncludesCache,
   reconcileContextUsageFromEvent,
@@ -30,6 +29,7 @@ import type { CollectedMetadataEntry } from './activityLabels/host';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { EndpointTokenConfig } from '~/types/tokens';
 import {
+  usesFetchedTokenConfig,
   getTokenConfigKey,
   toBillingTokenConfig,
   toFreeTokenConfig,
@@ -974,7 +974,7 @@ export async function resolveSummarizationEndpointTokenConfig({
   if (
     customEndpointConfig.tokenConfig == null &&
     tokenConfigStore != null &&
-    FetchTokenConfig[endpointName.toLowerCase() as keyof typeof FetchTokenConfig]
+    usesFetchedTokenConfig(endpointName, customEndpointConfig)
   ) {
     const normalizedName = normalizeEndpointName(endpointName);
     const tokenKey = getTokenConfigKey(

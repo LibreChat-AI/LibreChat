@@ -3189,6 +3189,29 @@ describe('resolveAgentTokenConfig', () => {
       }),
     ).toEqual(cachedPricing);
   });
+
+  it('reads cached reported contexts only for a summarization endpoint that opts in', async () => {
+    const reported = { 'Qwen4-35B-A3B-Q5_K_S': { context: 262144 } };
+    const store = new Map<string, unknown>([['llama.cpp', reported]]);
+    const tokenConfigStore = { get: async (key: string) => store.get(key) };
+    const resolve = (models: Record<string, unknown>) =>
+      resolveSummarizationEndpointTokenConfig({
+        appConfig: {
+          summarization: { provider: 'llama.cpp', model: 'Qwen4-35B-A3B-Q5_K_S' },
+          endpoints: {
+            custom: [{ name: 'llama.cpp', apiKey: 'sk', baseURL: 'http://llama:8080/v1', models }],
+          },
+        } as unknown as Parameters<typeof resolveSummarizationEndpointTokenConfig>[0]['appConfig'],
+        userId: 'user-1',
+        tokenConfigStore,
+      });
+
+    const optedIn = await resolve({ default: ['m'], fetch: true, fetchTokenConfig: true });
+    const plain = await resolve({ default: ['m'], fetch: true });
+
+    expect(optedIn?.endpointTokenConfig).toEqual(reported);
+    expect(plain?.endpointTokenConfig).toBeUndefined();
+  });
 });
 
 describe('createDetachedSubagentUsageRecorder', () => {
