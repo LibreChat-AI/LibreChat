@@ -14,6 +14,7 @@ export interface InstallRow {
   targetType: ResourceType;
   targetId: string;
   state: InstallState;
+  attempts?: number;
   error?: { code: string };
 }
 
@@ -79,4 +80,38 @@ export interface InstallDb {
   }) => Promise<InstallRow | null>;
   deleteInstall: (id: string) => Promise<boolean>;
   recountListingInstalls: (listingId: string) => Promise<number>;
+}
+
+/** A row the repair sweep claims: it also carries the tenant. */
+export interface RepairRow extends InstallRow {
+  tenantId?: string;
+}
+
+/** The database methods the install repair sweep adds to `InstallDb`, with plain string ids. */
+export interface RepairDb {
+  getListingVersion: (listingId: string, versionId: string) => Promise<InstallableVersion | null>;
+  claimStaleInstall: (params: { before: Date; maxAttempts: number }) => Promise<RepairRow | null>;
+  releaseInstallAttempt: (id: string) => Promise<void>;
+  touchInstall: (id: string) => Promise<void>;
+  listExhaustedInstalls: (params: {
+    before: Date;
+    maxAttempts: number;
+    limit: number;
+  }) => Promise<RepairRow[]>;
+}
+
+/** The database methods the copy takedown steps call, with plain string ids. */
+export interface TakedownDb {
+  listInstallsAfter: (params: {
+    listingId: string;
+    after?: string;
+    limit: number;
+  }) => Promise<InstallRow[]>;
+  disableListingCopies: (params: {
+    listingId: string;
+    targetType: ResourceType;
+    after?: string;
+    limit: number;
+  }) => Promise<{ last: string; ids: string[] } | null>;
+  setInstallsDisabled: (ids: string[]) => Promise<void>;
 }

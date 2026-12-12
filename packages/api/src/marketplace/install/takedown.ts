@@ -1,13 +1,8 @@
 import { logger } from '@librechat/data-schemas';
 import { ResourceType, getMarketplaceConfig } from 'librechat-data-provider';
-import type { AllMethods } from '@librechat/data-schemas';
 import type { TakedownStepHandler } from '../moderation/jobs';
+import type { TakedownDb } from './db';
 import { getSafeErrorMetadata } from '~/utils/errors';
-
-type Methods = Pick<
-  AllMethods,
-  'listInstallsAfter' | 'disableListingCopies' | 'setInstallsDisabled'
->;
 
 /** The resource types whose copies carry a `marketplace.disabled` flag the runtime reads. */
 const FLAGGED: ResourceType[] = [ResourceType.PROMPTGROUP, ResourceType.SKILL];
@@ -22,7 +17,7 @@ const leaseLost = () => Object.assign(new Error('Takedown lease lost'), { code: 
  * Each walks by `_id`, `batchSize` rows at a time, and saves its cursor per batch, so a retry resumes instead of starting over.
  */
 export function createCopyTakedownSteps(
-  db: Methods,
+  db: TakedownDb,
   batchSize: number = getMarketplaceConfig().takedown.batchSize,
   /** Called for each prompt copy just flagged disabled, so caches of its content can be cleared. */
   onPromptDisabled?: (groupId: string) => Promise<unknown>,

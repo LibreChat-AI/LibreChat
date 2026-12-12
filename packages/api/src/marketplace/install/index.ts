@@ -13,4 +13,11 @@ export type { MarketplaceInstallersDeps } from './installers';
 export type { InstallRepair, InstallRepairDeps } from './repair';
 export type { MarketplaceInstallRouterDeps } from './router';
 export type { InstallService, InstallServiceDeps, InstallCaller, InstallResult } from './service';
-export type { InstallDb, InstallRow, InstallPrincipal } from './db';
+export type {
+  InstallDb,
+  InstallRow,
+  InstallPrincipal,
+  RepairDb,
+  RepairRow,
+  TakedownDb,
+} from './db';
