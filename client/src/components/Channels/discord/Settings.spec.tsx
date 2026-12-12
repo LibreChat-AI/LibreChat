@@ -345,6 +345,9 @@ it('keeps stored servers and disconnect accessible while gating setup actions wh
   ).not.toBeInTheDocument();
   expect(screen.queryByLabelText('com_ui_discord_oauth_callback')).not.toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: 'com_ui_discord_disconnect' }));
+  expect(screen.getByRole('button', { name: 'com_ui_cancel' })).toHaveAccessibleDescription(
+    'com_ui_discord_disconnect_confirm',
+  );
   const buttons = screen.getAllByRole('button', { name: 'com_ui_discord_disconnect' });
   await user.click(buttons[buttons.length - 1]);
   await waitFor(() => expect(disconnect).toHaveBeenCalledWith('inst-1', 'rev-1'));
