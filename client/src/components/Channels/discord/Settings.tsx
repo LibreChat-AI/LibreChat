@@ -268,7 +268,8 @@ function Management({
 
   const editing = enabled && form !== null && !staleForm;
   const removing = view.kind === 'server' ? view.guild : null;
-  const appView = view.kind === 'app' && !!managed && !editing;
+  /** Like the forms, the app view holds setup actions, so a disabled config falls back to the inventory. */
+  const appView = enabled && view.kind === 'app' && !!managed && !editing;
   const sub = editing || appView || !!removing;
   let title = localize('com_ui_discord_name');
   let content: ReactNode;
@@ -314,7 +315,7 @@ function Management({
         />
       </div>
     );
-  } else if (view.kind === 'app' && managed) {
+  } else if (appView && managed) {
     const invalid = managed.healthStatus === 'token_invalid';
     const rotate = () =>
       open({ kind: 'form', app: managed }, 'discord-edit-' + managed.applicationId);

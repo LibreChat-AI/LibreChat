@@ -317,6 +317,26 @@ it('displays and copies the OAuth redirect URL with setup instructions before in
   expect(copiedTexts).toEqual(['https://chat.test/api/channels/discord/oauth/callback']);
 });
 
+it('leaves the app view when Discord is disabled while it is open', async () => {
+  jest.spyOn(dataService, 'getDiscordCommands').mockResolvedValue({ state: 'registered' });
+  const client = await page();
+  await openApp();
+  expect(
+    await screen.findByRole('button', { name: 'com_ui_discord_check_commands' }),
+  ).toBeVisible();
+  mockDiscordEnabled = false;
+  // A changed inventory re-renders the dialog with the new config.
+  jest.mocked(dataService.getDiscordApplications).mockResolvedValue({
+    applications: [{ ...app, revision: 'new' }],
+    setup: { oauthCallbackUrl: 'https://chat.test/oauth' },
+  });
+  await client.invalidateQueries({ queryKey: [QueryKeys.discordApplications] });
+  await waitFor(() =>
+    expect(screen.queryByRole('button', { name: 'com_ui_discord_check_commands' })).toBeNull(),
+  );
+  expect(screen.getByRole('dialog', { name: 'com_ui_discord_name' })).toBeVisible();
+});
+
 it('keeps stored servers and disconnect accessible while gating setup actions when Discord is disabled', async () => {
   mockDiscordEnabled = false;
   jest.mocked(dataService.getDiscordApplications).mockResolvedValue({
