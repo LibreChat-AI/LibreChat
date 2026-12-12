@@ -258,7 +258,14 @@ export default function ChannelLinkRoute() {
       } catch {
         /* An in-memory ticket remains usable without exporting it to a URL. */
       }
-      if (next.expiresAtMs !== pending.expiresAtMs)
+      const expired = result.ok
+        ? result.value.state === 'expired' || result.value.expiresAtMs <= Date.now()
+        : result.error.code === 'expired';
+      if (expired && pending.ticket.startsWith('discord.')) {
+        setLink((current) =>
+          current.pending?.ticket === pending.ticket ? { expiredDiscord: true } : current,
+        );
+      } else if (next.expiresAtMs !== pending.expiresAtMs)
         setLink((current) =>
           current.pending?.ticket === pending.ticket ? { ...current, pending: next } : current,
         );
