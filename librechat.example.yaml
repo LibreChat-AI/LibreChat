@@ -1173,8 +1173,9 @@ endpoints:
   #   # "stateful_code_sessions" is highly experimental and may change substantially.
   #   # (optional) Settings for the Agent Builder tools ("agent_builder" capability).
   #   builder:
-  #     # Page sizes for list_agents. Both accept 1-100; defaultLimit must not be greater than
-  #     # maxLimit. An omitted defaultLimit is 20, or maxLimit when that is smaller.
+  #     # Page sizes for list_agents and list_models. Both accept 1-100; defaultLimit must not be
+  #     # greater than maxLimit. An omitted defaultLimit is 20, or maxLimit when that is smaller.
+  #     # list_models lists the providers and models the agent panel offers, for create_agent.
   #     list: { defaultLimit: 20, maxLimit: 50 }
   #     # Write tools. With no write operation listed, the builder is read-only. An operation
   #     # that is not listed is not offered, and its tool schema holds only the listed fields.

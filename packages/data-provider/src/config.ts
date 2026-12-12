@@ -2140,9 +2140,9 @@ export const MAX_IDLE_POLLING_INTERVAL_MS = 60 * 60_000;
 
 export const DEFAULT_WORKSPACE_RESTORE_RECEIPT_CAPACITY = 32;
 
-/** Default `list_agents` page size. */
+/** Default `list_agents` and `list_models` page size. */
 export const AGENT_BUILDER_LIST_DEFAULT_LIMIT = 20;
-/** Default largest `list_agents` page size the model may request. */
+/** Default largest `list_agents` and `list_models` page size the model may request. */
 export const AGENT_BUILDER_LIST_MAX_LIMIT = 50;
 /** Highest page size `endpoints.agents.builder.list` accepts. */
 export const AGENT_BUILDER_LIST_LIMIT_CEILING = 100;

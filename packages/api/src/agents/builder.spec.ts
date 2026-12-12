@@ -32,11 +32,13 @@ import {
   getBuilderAgent,
   listBuilderAgents,
   getAgentProviders,
+  listBuilderModels,
   createBuilderAgent,
   updateBuilderAgent,
   GET_AGENT_TOOL_NAME,
   createAgentModelLookup,
   LIST_AGENTS_TOOL_NAME,
+  LIST_MODELS_TOOL_NAME,
   buildAgentBuilderTool,
   createAgentBuilderTool,
   resolveAgentBuilderTools,
@@ -52,6 +54,7 @@ import {
   resolveAgentBuilderAllowAlwaysPolicy,
   getAgentBuilderWriteApproval,
   AGENT_BUILDER_WRITE_TOOL_NAMES,
+  getAgentBuilderToolDefinitions,
 } from './builder';
 import { markToolApprovalAllowAlways, recordToolApprovalAllows } from './hitl/allow';
 import { buildToolApprovalPayload } from './hitl/__fixtures__/approval';
@@ -72,6 +75,7 @@ type AgentRecord = IAgent & { _id: Types.ObjectId };
 
 /** What the agent panel offers in these tests: `gpt-4o` on `openAI`. */
 const offeredModels = async (provider: string) => (provider === 'openAI' ? ['gpt-4o'] : null);
+const offeredProviders = async () => ['openAI'];
 /** The loaders `createAgentModelLookup` reads, offering the same set as `offeredModels`. */
 const modelLookupDeps = {
   getEndpointsConfig: async (): Promise<TEndpointsConfig> => ({
@@ -105,6 +109,7 @@ beforeAll(async () => {
     getListAgentsByAccess: (params) => methods.getListAgentsByAccess(params),
     createAgent: () => Promise.reject(new Error('createAgent is bound per user')),
     getAgentModels: offeredModels,
+    getAgentProviders: offeredProviders,
     updateAgent: () => Promise.reject(new Error('updateAgent is bound per user')),
     filterTools: (tools) => filterAttachableTools(tools, createAgentDeps()),
   };
@@ -253,6 +258,8 @@ function updateAs(
 
 const countAgents = () => mongoose.models.Agent.countDocuments();
 
+const READ_TOOL_NAMES = [LIST_AGENTS_TOOL_NAME, GET_AGENT_TOOL_NAME, LIST_MODELS_TOOL_NAME];
+
 /** Request-taking write deps for `buildAgentBuilderTool`; each test replaces what it runs. */
 function requestDeps(overrides: Partial<AgentBuilderRequestWriteDeps> = {}) {
   const {
@@ -260,6 +267,7 @@ function requestDeps(overrides: Partial<AgentBuilderRequestWriteDeps> = {}) {
     updateAgent: _update,
     filterTools: _filter,
     getAgentModels: _models,
+    getAgentProviders: _providers,
     ...reads
   } = deps;
   return {
@@ -996,7 +1004,10 @@ describe('create_agent model check', () => {
   it('saves only agents that then pass the run-time model check', async () => {
     await methods.seedDefaultRoles();
     const user = await createUser();
-    const getAgentModels = createAgentModelLookup({ config: {} } as ServerRequest, modelLookupDeps);
+    const { getAgentModels } = createAgentModelLookup(
+      { config: {} } as ServerRequest,
+      modelLookupDeps,
+    );
     const create = (model: string) =>
       createBuilderAgent({ ...input, model }, CREATE_FIELDS, {
         getAgentModels,
@@ -1054,11 +1065,11 @@ describe('createAgentModelLookup', () => {
       async (_req: ServerRequest, endpoint: string): Promise<TModelsConfig> =>
         endpoint === 'openAI' ? { openAI: ['gpt-4o'] } : { ollama: ['llama3'] },
     );
-    const getAgentModels = createAgentModelLookup({ config } as ServerRequest, {
+    const catalog = createAgentModelLookup({ config } as ServerRequest, {
       getEndpointsConfig,
       getEndpointModels,
     });
-    return { getAgentModels, getEndpointsConfig, getEndpointModels };
+    return { ...catalog, getEndpointsConfig, getEndpointModels };
   }
 
   it('loads only the requested endpoint and reads its catalog entry', async () => {
@@ -1510,6 +1521,200 @@ describe('updateBuilderAgent', () => {
   });
 });
 
+describe('list_models', () => {
+  const endpoints = {
+    openAI: { order: 0 },
+    assistants: { order: 1 },
+    azureAssistants: { order: 2 },
+    agents: { order: 3 },
+    Ollama: { order: 4 },
+  } as TEndpointsConfig;
+  const models: Record<string, string[]> = {
+    openAI: ['gpt-4o', 'gpt-4o-mini', 'o3', 'gpt-4.1', 'o4-mini'],
+    ollama: ['llama3'],
+  };
+  const limits = { defaultLimit: 2, maxLimit: 3 };
+
+  function catalog(config?: Partial<AppConfig>) {
+    const getEndpointsConfig = jest.fn(async () => endpoints);
+    const getEndpointModels = jest.fn(
+      async (_req: ServerRequest, endpoint: string): Promise<TModelsConfig> => {
+        const key = endpoint === 'Ollama' ? 'ollama' : endpoint;
+        return { [key]: models[key] ?? [] };
+      },
+    );
+    const lookup = createAgentModelLookup({ config } as ServerRequest, {
+      getEndpointsConfig,
+      getEndpointModels,
+    });
+    return { lookup, getEndpointsConfig, getEndpointModels };
+  }
+
+  it('lists the panel providers without assistants and agents, and loads no models', async () => {
+    const { lookup, getEndpointModels } = catalog();
+
+    await expect(listBuilderModels({}, lookup, limits)).resolves.toEqual({
+      ok: true,
+      value: { providers: ['openAI', 'Ollama'] },
+    });
+    expect(getEndpointModels).not.toHaveBeenCalled();
+  });
+
+  it('lists only allowedProviders when it is set', async () => {
+    const config = { endpoints: { agents: { allowedProviders: ['Ollama', 'agents'] } } } as never;
+    const { lookup } = catalog(config);
+
+    await expect(listBuilderModels({}, lookup, limits)).resolves.toEqual({
+      ok: true,
+      value: { providers: ['Ollama'] },
+    });
+  });
+
+  it('loads only the requested endpoint and shares one endpoints load', async () => {
+    const { lookup, getEndpointsConfig, getEndpointModels } = catalog();
+
+    await listBuilderModels({}, lookup, limits);
+    const result = await listBuilderModels({ provider: 'Ollama' }, lookup, limits);
+
+    expect(result).toEqual({ ok: true, value: { provider: 'Ollama', models: ['llama3'] } });
+    expect(getEndpointModels.mock.calls.map(([, endpoint]) => endpoint)).toEqual(['Ollama']);
+    expect(getEndpointsConfig).toHaveBeenCalledTimes(1);
+  });
+
+  it('pages with next_cursor until the last page', async () => {
+    const { lookup } = catalog();
+    const pages: string[][] = [];
+    let cursor: string | undefined;
+    do {
+      const result = await listBuilderModels({ provider: 'openAI', cursor }, lookup, limits);
+      if (!result.ok || !('models' in result.value)) {
+        throw new Error('expected a model page');
+      }
+      pages.push(result.value.models);
+      cursor = result.value.next_cursor;
+    } while (cursor);
+
+    expect(pages).toEqual([['gpt-4o', 'gpt-4o-mini'], ['o3', 'gpt-4.1'], ['o4-mini']]);
+  });
+
+  it('caps limit at maxLimit and matches search case-insensitively', async () => {
+    const { lookup } = catalog();
+
+    await expect(
+      listBuilderModels({ provider: 'openAI', limit: 10 }, lookup, limits),
+    ).resolves.toMatchObject({ ok: true, value: { models: ['gpt-4o', 'gpt-4o-mini', 'o3'] } });
+    await expect(
+      listBuilderModels({ provider: 'openAI', search: ' MINI ' }, lookup, limits),
+    ).resolves.toEqual({
+      ok: true,
+      value: { provider: 'openAI', models: ['gpt-4o-mini', 'o4-mini'] },
+    });
+  });
+
+  it('refuses an unreadable cursor instead of restarting from page one', async () => {
+    const { lookup, getEndpointModels } = catalog();
+
+    for (const cursor of ['not-a-cursor', Buffer.from('0').toString('base64url'), '']) {
+      await expect(
+        listBuilderModels({ provider: 'openAI', cursor }, lookup, limits),
+      ).resolves.toEqual({ ok: false, error: { code: 'invalid_cursor' } });
+    }
+    expect(getEndpointModels).not.toHaveBeenCalled();
+  });
+
+  it('refuses a provider agents may not use without loading its models', async () => {
+    const config = { endpoints: { agents: { allowedProviders: ['Ollama'] } } } as never;
+    const { lookup, getEndpointModels } = catalog(config);
+
+    for (const provider of ['openAI', 'assistants', 'agents', 'notAnEndpoint']) {
+      await expect(listBuilderModels({ provider }, lookup, limits)).resolves.toEqual({
+        ok: false,
+        error: { code: 'model_not_available', details: { fields: ['provider'] } },
+      });
+    }
+    expect(getEndpointModels).not.toHaveBeenCalled();
+  });
+
+  it('maps a failed loader to unavailable without the error text', async () => {
+    const user = await createUser();
+    const cases: Array<[Partial<AgentBuilderDeps<AgentBuilderUser>>, Record<string, string>]> = [
+      [{ getAgentProviders: () => Promise.reject(new Error('config down at 10.0.0.4')) }, {}],
+      [
+        { getAgentModels: () => Promise.reject(new Error('models down at 10.0.0.4')) },
+        { provider: 'openAI' },
+      ],
+    ];
+    for (const [failing, input] of cases) {
+      const tool = createAgentBuilderTool({
+        toolName: LIST_MODELS_TOOL_NAME,
+        user,
+        deps: { ...deps, ...failing },
+      });
+
+      const output = String(await tool?.invoke(input));
+
+      expect(JSON.parse(output)).toEqual({ error: { code: 'unavailable' } });
+      expect(output).not.toContain('10.0.0.4');
+    }
+  });
+
+  it('is a read tool offered without any write operation', () => {
+    expect(AGENT_BUILDER_READ_TOOL_NAMES.has(LIST_MODELS_TOOL_NAME)).toBe(true);
+    expect(getAgentBuilderToolDefinitions().map((def) => def.name)).toContain(
+      LIST_MODELS_TOOL_NAME,
+    );
+  });
+
+  it('gives create_agent a pair that saves and passes the run-time model check', async () => {
+    await methods.seedDefaultRoles();
+    const user = await createUser();
+    const req = {
+      user: { ...user, _id: user.id } as unknown as IUser,
+      config: {
+        endpoints: { agents: { builder: { create: { fields: CREATE_FIELDS } } } },
+      } as unknown as AppConfig,
+    } as ServerRequest;
+    const toolRegistry: LCToolRegistry = new Map();
+    registerAgentBuilderTools({ toolRegistry, writes: { create: CREATE_FIELDS } });
+    const build = (toolName: string) =>
+      buildAgentBuilderTool({
+        toolName,
+        req,
+        toolRegistry,
+        capabilityEnabled: async () => true,
+        getRoleByName: async () =>
+          ({ permissions: { AGENTS: { USE: true, CREATE: true } } }) as never,
+        deps: requestDeps({
+          createAgent: (request, input) =>
+            createAs({ id: user.id, role: user.role }, request.config)(input),
+        }),
+      });
+    const listModels = await build(LIST_MODELS_TOOL_NAME);
+    const create = await build(CREATE_AGENT_TOOL_NAME);
+
+    const { providers } = JSON.parse(String(await listModels?.invoke({})));
+    const { models: offered } = JSON.parse(
+      String(await listModels?.invoke({ provider: providers[0] })),
+    );
+    const created = JSON.parse(
+      String(await create?.invoke({ name: 'Helper', provider: providers[0], model: offered[0] })),
+    );
+
+    expect([providers, offered]).toEqual([['openAI'], ['gpt-4o']]);
+    const saved = await methods.getAgent({ id: created.id });
+    const logViolation = jest.fn();
+    const validation = await validateAgentModel({
+      req: {} as never,
+      res: {} as never,
+      agent: saved as never,
+      getEndpointModels: () => modelLookupDeps.getEndpointModels(),
+      logViolation,
+    });
+    expect(validation).toEqual({ isValid: true });
+    expect(logViolation).not.toHaveBeenCalled();
+  });
+});
+
 describe('resolveAgentBuilderWrites', () => {
   const role = (create: boolean) => async () =>
     ({ permissions: { AGENTS: { USE: true, CREATE: create } } }) as never;
@@ -1804,10 +2009,7 @@ describe('builder write approval', () => {
 
     for (const agent of [root, child, member]) {
       expect(agent.toolRegistry.has(CREATE_AGENT_TOOL_NAME)).toBe(false);
-      expect(agent.toolDefinitions.map((def) => def.name)).toEqual([
-        LIST_AGENTS_TOOL_NAME,
-        GET_AGENT_TOOL_NAME,
-      ]);
+      expect(agent.toolDefinitions.map((def) => def.name)).toEqual(READ_TOOL_NAMES);
     }
   });
 
@@ -1842,11 +2044,7 @@ describe('registerAgentBuilderTools', () => {
       writes: { create: ['name', 'provider', 'model'] },
     });
 
-    expect(result.toolNames).toEqual([
-      LIST_AGENTS_TOOL_NAME,
-      GET_AGENT_TOOL_NAME,
-      CREATE_AGENT_TOOL_NAME,
-    ]);
+    expect(result.toolNames).toEqual([...READ_TOOL_NAMES, CREATE_AGENT_TOOL_NAME]);
     const create = toolRegistry.get(CREATE_AGENT_TOOL_NAME);
     expect(create?.allowed_callers).toEqual(['direct']);
     expect(create?.parameters).toMatchObject({
@@ -1869,11 +2067,7 @@ describe('registerAgentBuilderTools', () => {
       writes: { update: ['description', 'tools', 'name'] },
     });
 
-    expect(result.toolNames).toEqual([
-      LIST_AGENTS_TOOL_NAME,
-      GET_AGENT_TOOL_NAME,
-      UPDATE_AGENT_TOOL_NAME,
-    ]);
+    expect(result.toolNames).toEqual([...READ_TOOL_NAMES, UPDATE_AGENT_TOOL_NAME]);
     const update = toolRegistry.get(UPDATE_AGENT_TOOL_NAME);
     expect(update?.allowed_callers).toEqual(['direct']);
     expect(update?.parameters).toMatchObject({
@@ -1900,7 +2094,7 @@ describe('registerAgentBuilderTools', () => {
     const toolRegistry: LCToolRegistry = new Map();
     const result = registerAgentBuilderTools({ toolRegistry, toolDefinitions: [] });
 
-    expect(result.toolNames).toEqual([LIST_AGENTS_TOOL_NAME, GET_AGENT_TOOL_NAME]);
+    expect(result.toolNames).toEqual(READ_TOOL_NAMES);
     expect(result.toolDefinitions.map((def) => def.name)).toEqual(result.toolNames);
     for (const def of result.toolDefinitions) {
       expect(def.allowed_callers).toEqual(['direct']);
@@ -1916,14 +2110,11 @@ describe('registerAgentBuilderTools', () => {
       existing,
     ]);
     /** Marker-keyed tool_options must not resolve onto the other tool. */
-    expect(result.toolNames).toEqual([GET_AGENT_TOOL_NAME]);
+    expect(result.toolNames).toEqual([GET_AGENT_TOOL_NAME, LIST_MODELS_TOOL_NAME]);
   });
 
-  it('allows both read tools, and only them, under a scheduled-run grant', () => {
-    expect([...AGENT_BUILDER_READ_TOOL_NAMES]).toEqual([
-      LIST_AGENTS_TOOL_NAME,
-      GET_AGENT_TOOL_NAME,
-    ]);
+  it('allows the read tools, and only them, under a scheduled-run grant', () => {
+    expect([...AGENT_BUILDER_READ_TOOL_NAMES]).toEqual(READ_TOOL_NAMES);
   });
 });
 
