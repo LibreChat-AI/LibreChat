@@ -1,4 +1,3 @@
-import { accountButton } from './ui-scale.helpers';
 import { expect, test } from '../fixtures';
 
 test.use({ serviceWorkers: 'block' });
@@ -78,11 +77,12 @@ test('configures the first Discord app, registers commands, rotates credentials 
     }
     return route.fulfill({ json: { guilds: name ? [guild] : [] } });
   });
-  await page.goto('/c/new');
-  await (await accountButton(page)).click();
-  await page.getByRole('menuitem', { name: 'Settings' }).click();
+  await page.setViewportSize({ width: 1100, height: 640 });
+  await page.goto('/settings/connections');
   const settings = page.getByRole('dialog', { name: /Settings/ });
-  await settings.getByRole('tab', { name: 'Account' }).click();
+  await expect(page).toHaveURL(/\/c\/new$/);
+  await expect(settings.getByRole('tab', { name: 'Account', selected: true })).toBeVisible();
+  await expect(settings.getByRole('heading', { name: 'Connected accounts' })).toBeInViewport();
   await expect(settings.getByLabel('OAuth redirect URL', { exact: true })).toHaveValue(
     'https://chat.test/api/channels/discord/oauth/callback',
   );
