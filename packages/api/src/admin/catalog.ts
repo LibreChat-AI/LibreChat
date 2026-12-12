@@ -50,6 +50,7 @@ import {
 } from '~/app/allowlist';
 import { resolveServedCustomEndpoints } from '~/endpoints/custom/config';
 import { getConfigPartition, getActivePartition } from './partition';
+import { excludeModels } from '~/endpoints/config/models';
 import { listAvailableTools } from '~/tools/available';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { resolveConfigSecret } from './secrets';
@@ -231,8 +232,8 @@ function withoutModelLists(config: AppConfig): AppConfig {
 }
 
 /**
- * `config` with the configured list left out of each custom endpoint that fetches its models with
- * the server's key, so the loader reports what the fetch returns rather than the fallback.
+ * Read raw discovery for server-key endpoints. Selection must distinguish an empty catalog
+ * from one that becomes empty after exclusions.
  */
 function withoutFetchFallbacks(config: AppConfig): AppConfig {
   const custom = getCustomEndpoints(config);
@@ -247,7 +248,7 @@ function withoutFetchFallbacks(config: AppConfig): AppConfig {
         if (!fetchesWithServerKey(endpoint)) {
           return endpoint;
         }
-        const { default: _fallback, ...models } = endpoint.models ?? {};
+        const { default: _fallback, exclude: _exclude, ...models } = endpoint.models ?? {};
         return { ...endpoint, models: { ...models, fetch: true } };
       }),
     } as AppConfig['endpoints'],
@@ -420,12 +421,15 @@ export function createAdminConfigCatalogHandlers(deps: AdminConfigCatalogDeps): 
       }
       const list = namesOf(endpoint.models?.default);
       if (!fetchesWithServerKey(endpoint)) {
-        models[name] = { served: loaded ?? list ?? [], ...(list && { configured: list }) };
+        models[name] = {
+          served: loaded ?? excludeModels(list ?? [], endpoint.models),
+          ...(list && { configured: list }),
+        };
         continue;
       }
       const fetched = loaded ?? [];
       models[name] = {
-        served: fetched.length > 0 ? fetched : (list ?? []),
+        served: excludeModels(fetched.length > 0 ? fetched : (list ?? []), endpoint.models),
         ...(list && { configured: list }),
         defaults: fetched,
       };

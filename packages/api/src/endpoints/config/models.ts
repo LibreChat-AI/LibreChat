@@ -78,6 +78,27 @@ function headersFingerprint(headers: Record<string, string> | undefined): string
   return crypto.createHash('sha256').update(JSON.stringify(ordered)).digest('hex').slice(0, 16);
 }
 
+export function excludeModels(list: string[], models?: TEndpoint['models']): string[] {
+  if (!models?.fetch || !models.exclude?.length) {
+    return list;
+  }
+
+  const ids = new Set<string>();
+  const prefixes: string[] = [];
+  for (const rule of models.exclude) {
+    if (rule.endsWith('*')) {
+      prefixes.push(rule.slice(0, -1));
+    } else {
+      ids.add(rule);
+    }
+  }
+  return list.filter((id) => !ids.has(id) && !prefixes.some((prefix) => id.startsWith(prefix)));
+}
+
+function defaultModelNames(models?: TEndpoint['models']): string[] {
+  return (models?.default ?? []).map((model) => (typeof model === 'string' ? model : model.name));
+}
+
 interface ResolvedEndpoint {
   name: string;
   endpoint: ServedCustomEndpoint;
@@ -320,9 +341,7 @@ export function createLoadConfigModels(deps: LoadConfigModelsDeps) {
         throw new Error('Model discovery credentials unavailable');
       }
       if (Array.isArray(models?.default)) {
-        modelsConfig[name] = models.default.map((model) =>
-          typeof model === 'string' ? model : model.name,
-        );
+        modelsConfig[name] = excludeModels(defaultModelNames(models), models);
       }
     }
 
@@ -348,11 +367,10 @@ export function createLoadConfigModels(deps: LoadConfigModelsDeps) {
       }
 
       for (const name of associatedNames) {
-        const endpoint = endpointsMap[name];
-        const defaults = (endpoint.models?.default ?? []).map((m) =>
-          typeof m === 'string' ? m : m.name,
-        );
-        modelsConfig[name] = options?.strictDiscovery || modelData?.length ? modelData : defaults;
+        const { models } = endpointsMap[name];
+        const list =
+          options?.strictDiscovery || modelData?.length ? modelData : defaultModelNames(models);
+        modelsConfig[name] = excludeModels(list, models);
       }
 
       /** A shared fetch caches token config under one endpoint's tokenKey;
