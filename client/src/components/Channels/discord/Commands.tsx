@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import type { DiscordApplicationSummary } from 'librechat-data-provider';
 import { useLocalize } from '~/hooks';
+import Loading from '../Loading';
 
 export default function Commands({
   app,
@@ -15,10 +16,12 @@ export default function Commands({
   const localize = useLocalize();
   const client = useQueryClient();
   const key = [QueryKeys.discordCommands, principal, app.applicationId, app.revision];
+  /** Discord answers nothing for a rejected token, so the check waits for new credentials. */
+  const rejected = app.healthStatus === 'token_invalid';
   const status = useQuery(
     key,
     () => dataService.getDiscordCommands(app.applicationId, app.revision),
-    { retry: false, cacheTime: 0 },
+    { retry: false, cacheTime: 0, enabled: !rejected },
   );
   const register = useMutation({
     mutationKey: [MutationKeys.discordRegister, principal, app.applicationId],
@@ -32,17 +35,19 @@ export default function Commands({
     },
   });
   const result = status.data;
+  if (rejected)
+    return (
+      <p className="text-text-secondary text-sm text-pretty">
+        {localize('com_ui_discord_commands_after_token')}
+      </p>
+    );
   return (
     <section
       id={'discord-commands-' + app.applicationId}
       className="flex flex-col items-start gap-2"
       aria-label={localize('com_ui_discord_commands')}
     >
-      {status.isLoading && (
-        <p role="status" className="text-text-secondary text-sm">
-          {localize('com_ui_loading')}
-        </p>
-      )}
+      {status.isLoading && <Loading />}
       {(status.isError || register.isError) && (
         <Alert variant="error">{localize('com_ui_discord_commands_error')}</Alert>
       )}
