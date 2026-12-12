@@ -109,14 +109,15 @@ test('configures the first Discord app, registers commands, rotates credentials 
   await expect(page.getByRole('tooltip')).toHaveText('Command /ask needs attention');
   await directory.getByRole('button', { name: 'Manage Support' }).click();
   const app = page.getByRole('dialog', { name: 'Support', exact: true });
-  await expect(app.getByRole('status').filter({ hasText: 'Developer Portal' })).toContainText(
-    '/ask',
-  );
+  // The commands state is the dot's name, shown in its tooltip as on the bot rows.
+  await expect(
+    app.getByRole('img', { name: /^Remove or rename \/ask in the Discord/ }),
+  ).toBeVisible();
   await expect(app.getByRole('button', { name: 'Register commands' })).toHaveCount(0);
   conflict = false;
   await app.getByRole('button', { name: 'Refresh', exact: true }).click();
   await app.getByRole('button', { name: 'Register commands' }).click();
-  await expect(app.getByText('Commands are registered.')).toBeVisible();
+  await expect(app.getByRole('img', { name: 'Commands are registered.' })).toBeVisible();
   if (process.env.E2E_CHANNEL_VISUAL_PREFIX)
     await page.screenshot({ path: process.env.E2E_CHANNEL_VISUAL_PREFIX + '-settings.png' });
   await app.getByRole('button', { name: 'Manage credentials' }).click();
@@ -124,7 +125,7 @@ test('configures the first Discord app, registers commands, rotates credentials 
   await expect(credentials.getByLabel('Bot token')).toBeEmpty();
   await credentials.getByLabel('Bot token').fill('rotated-fixture');
   await credentials.getByRole('button', { name: 'Save', exact: true }).click();
-  // The bot view's X steps back to the list.
+  // The bot dialog's X closes it back to the list under it.
   await app.getByRole('button', { name: 'Close' }).click();
   await expect(bot.getByRole('img', { name: 'Ready · Slash commands active' })).toBeVisible();
   // On a phone the confirmation keeps its desktop footer: one row, spaced, never stacked bars.

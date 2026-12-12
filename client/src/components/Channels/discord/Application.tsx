@@ -21,6 +21,7 @@ export default function Application({
   verified,
   callback,
   principal,
+  onDirty,
   onSaved,
   onConflict,
 }: {
@@ -30,13 +31,20 @@ export default function Application({
   /** The OAuth redirect URL field, which leads the Add form. */
   callback?: ReactNode;
   principal: string;
+  /** Whether anything differs from the stored app, so the dialog's Save waits for a change. */
+  onDirty: (dirty: boolean) => void;
   onSaved: () => Promise<void>;
   onConflict: () => Promise<void>;
 }) {
   const localize = useLocalize();
   const id = useId();
   const input = useRef<ConfigureDiscordApplication>();
-  const { register, handleSubmit, setFocus } = useForm<Fields>({
+  const {
+    register,
+    handleSubmit,
+    setFocus,
+    formState: { isDirty },
+  } = useForm<Fields>({
     defaultValues: {
       applicationId: app?.applicationId ?? '',
       name: app?.name ?? '',
@@ -44,11 +52,14 @@ export default function Application({
       clientSecret: '',
     },
   });
+  /** The field the dialog focuses first: the ID to add, else the rejected token, else the name. */
+  let initial: keyof Fields = 'name';
+  if (!app) initial = 'applicationId';
+  else if (app.healthStatus === 'token_invalid') initial = 'botToken';
   useEffect(() => {
-    if (!verified) return;
-    if (!app) setFocus('applicationId');
-    else setFocus(app.healthStatus === 'token_invalid' ? 'botToken' : 'name');
-  }, [app, setFocus, verified]);
+    if (verified) setFocus(initial);
+  }, [initial, setFocus, verified]);
+  useEffect(() => onDirty(isDirty), [isDirty, onDirty]);
   const save = useMutation({
     mutationKey: [MutationKeys.discordConfigure, principal],
     mutationFn: async () => {
@@ -104,6 +115,7 @@ export default function Application({
           <Input
             id={id + '-app'}
             {...register('applicationId')}
+            data-autofocus
             required
             inputMode="numeric"
             pattern="[0-9]{1,20}"
@@ -115,7 +127,12 @@ export default function Application({
           {localize('com_ui_name')}{' '}
           <span className="text-text-secondary font-normal">{localize('com_ui_optional')}</span>
         </Label>
-        <Input id={id + '-name'} {...register('name')} maxLength={100} />
+        <Input
+          id={id + '-name'}
+          {...register('name')}
+          data-autofocus={initial === 'name' || undefined}
+          maxLength={100}
+        />
       </div>
       <div className="flex flex-col gap-1.5">
         <div className="flex items-center gap-1.5">
@@ -127,6 +144,10 @@ export default function Application({
         <SecretInput
           id={id + '-token'}
           {...register('botToken')}
+          data-autofocus={initial === 'botToken' || undefined}
+          // A stored app always holds both credentials (the API refuses to save one without them).
+          saved={app != null}
+          savedLabel={localize('com_ui_discord_credential_saved')}
           autoComplete="new-password"
           maxLength={512}
           required={!app}
@@ -142,6 +163,8 @@ export default function Application({
         <SecretInput
           id={id + '-secret'}
           {...register('clientSecret')}
+          saved={app != null}
+          savedLabel={localize('com_ui_discord_credential_saved')}
           autoComplete="new-password"
           maxLength={512}
           required={!app}

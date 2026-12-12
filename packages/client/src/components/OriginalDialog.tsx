@@ -412,6 +412,13 @@ type DialogContentProps = React.ComponentPropsWithoutRef<typeof DialogPrimitive.
   /** Keep the portal mounted while closed so the caller can animate the exit itself. */
   forceMount?: true;
   focusOutline?: FocusOutline;
+  /**
+   * Opened on top of another dialog, which passes `covered` meanwhile: this scrim takes over from
+   * that one at once instead of fading in over it, so the page is never dimmed twice.
+   */
+  stacked?: boolean;
+  /** Another dialog is `stacked` on this one and dims it, so this scrim clears. */
+  covered?: boolean;
 };
 
 /** Positioning and appearance a `bare` content opts out of. */
@@ -432,6 +439,8 @@ const DialogContent: React.ForwardRefExoticComponent<
     bare?: boolean;
     forceMount?: true;
     focusOutline?: FocusOutline;
+    stacked?: boolean;
+    covered?: boolean;
   } & React.RefAttributes<HTMLDivElement>
 > = React.forwardRef<React.ElementRef<typeof DialogPrimitive.Content>, DialogContentProps>(
   (
@@ -442,6 +451,8 @@ const DialogContent: React.ForwardRefExoticComponent<
       bare = false,
       forceMount,
       focusOutline,
+      stacked = false,
+      covered = false,
       children,
       style,
       onEscapeKeyDown: propsOnEscapeKeyDown,
@@ -467,7 +478,10 @@ const DialogContent: React.ForwardRefExoticComponent<
 
     return (
       <DialogPortal forceMount={forceMount}>
-        <DialogOverlay ref={overlayRef} className={overlayClassName} />
+        <DialogOverlay
+          ref={overlayRef}
+          className={cn(stacked && 'animate-none!', covered && 'bg-transparent', overlayClassName)}
+        />
         <DialogPrimitive.Content
           ref={composedRef}
           style={{ ...style, zIndex: contentZIndex }}

@@ -37,9 +37,30 @@ export function initials(name: string): string {
     .toUpperCase();
 }
 
+/** The Slack connection dot. It names the state on hover and focus, as the usage ring does
+ *  (`UsageRing`), and is focusable so keyboard users reach the same words. */
+export function Dot({ tone, label, className }: { tone: Tone; label: string; className?: string }) {
+  return (
+    <TooltipAnchor
+      description={label}
+      render={
+        <span
+          role="img"
+          tabIndex={0}
+          aria-label={label}
+          className={cn(
+            'ring-surface-dialog size-3 shrink-0 rounded-full ring-2',
+            DOT[tone],
+            className,
+          )}
+        />
+      }
+    />
+  );
+}
+
 /** A Discord server or app image, with its initials when there is none, on the rounded square
- *  of an MCP server card (`MCPServerCard`). The Slack connection dot sits at its bottom end and
- *  names the state on hover and focus, as the usage ring does (`UsageRing`). */
+ *  of an MCP server card (`MCPServerCard`), with its `Dot` at the bottom end. */
 export default function Icon({
   src,
   name,
@@ -75,21 +96,7 @@ export default function Icon({
   return (
     <span className="relative shrink-0">
       {image}
-      <TooltipAnchor
-        description={status.label}
-        render={
-          /* Focusable so keyboard users reach the same words; the label is the status. */
-          <span
-            role="img"
-            tabIndex={0}
-            aria-label={status.label}
-            className={cn(
-              'ring-surface-dialog absolute -end-0.5 -bottom-0.5 size-3 rounded-full ring-2',
-              DOT[status.tone],
-            )}
-          />
-        }
-      />
+      <Dot {...status} className="absolute -end-0.5 -bottom-0.5" />
     </span>
   );
 }

@@ -63,6 +63,9 @@ type DialogTemplateProps = {
   className?: string;
   size?: 'default' | 'roomy';
   overlayClassName?: string;
+  /** Opened on top of another dialog, or under one; see `OGDialogContent`. */
+  stacked?: boolean;
+  covered?: boolean;
   headerClassName?: string;
   mainClassName?: string;
   footerClassName?: string;
@@ -94,6 +97,8 @@ const OGDialogTemplate: ForwardRefExoticComponent<
     footerClassName,
     showCloseButton = false,
     overlayClassName,
+    stacked,
+    covered,
     showCancelButton = true,
     cancelDisabled = false,
     onOpenAutoFocus,
@@ -132,6 +137,8 @@ const OGDialogTemplate: ForwardRefExoticComponent<
   return (
     <OGDialogContent
       overlayClassName={overlayClassName}
+      stacked={stacked}
+      covered={covered}
       showCloseButton={showCloseButton}
       onOpenAutoFocus={onOpenAutoFocus}
       onCloseAutoFocus={onCloseAutoFocus}

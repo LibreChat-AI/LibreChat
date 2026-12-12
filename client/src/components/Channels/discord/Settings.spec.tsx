@@ -86,24 +86,36 @@ beforeEach(() => {
 });
 afterEach(() => jest.restoreAllMocks());
 
-it('keeps admin views in one dialog, steps back with X, and returns focus to Manage on close', async () => {
+it('stacks each dialog on the one that opened it and returns focus as each closes', async () => {
   await page(false);
   const manage = await screen.findByRole('button', { name: 'com_ui_discord_manage_apps' });
-  expect(screen.queryByRole('button', { name: 'com_ui_discord_add_app' })).not.toBeInTheDocument();
   await userEvent.click(manage);
-  const dialog = screen.getByRole('dialog');
+  const list = screen.getByRole('dialog', { name: 'com_ui_discord_name' });
+  const row = await within(list).findByRole('button', {
+    name: 'com_ui_discord_manage_named Support',
+  });
+  await userEvent.click(row);
+  const bot = await screen.findByRole('dialog', { name: 'Support' });
+  expect(list).toBeInTheDocument();
   await userEvent.click(
-    await within(dialog).findByRole('button', { name: 'com_ui_discord_add_app' }),
+    within(bot).getByRole('button', { name: 'com_ui_discord_manage_credentials' }),
   );
-  expect(screen.getAllByRole('dialog', { hidden: true })).toEqual([dialog]);
-  expect(within(dialog).getByLabelText('com_ui_discord_app_id')).toBeVisible();
-  // A view's X steps back to the view that opened it; only the main view's X closes.
-  await userEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
-  // Focus returns to the control that opened the form, not to the Manage button behind the dialog.
+  await screen.findByRole('dialog', { name: 'com_ui_discord_named_credentials Support' });
+  // Escape closes only the dialog in front, and focus returns to the control that opened it.
+  await userEvent.keyboard('{Escape}');
   await waitFor(() =>
-    expect(within(dialog).getByRole('button', { name: 'com_ui_discord_add_app' })).toHaveFocus(),
+    expect(
+      within(bot).getByRole('button', { name: 'com_ui_discord_manage_credentials' }),
+    ).toHaveFocus(),
   );
-  expect(await screen.findByRole('button', { name: 'com_ui_discord_add_app' })).toBeVisible();
+  await userEvent.click(within(bot).getByRole('button', { name: 'Close' }));
+  await waitFor(() => expect(row).toHaveFocus());
+  await userEvent.click(within(list).getByRole('button', { name: 'com_ui_discord_add_app' }));
+  await screen.findByRole('dialog', { name: 'com_ui_discord_add_app' });
+  await userEvent.click(screen.getByRole('button', { name: 'com_ui_cancel' }));
+  await waitFor(() =>
+    expect(within(list).getByRole('button', { name: 'com_ui_discord_add_app' })).toHaveFocus(),
+  );
   await userEvent.keyboard('{Escape}');
   await waitFor(() => expect(manage).toHaveFocus());
 });
@@ -235,9 +247,10 @@ it('closes the visible inventory error with Escape after an edit lookup fails', 
   jest.mocked(dataService.getDiscordApplications).mockRejectedValueOnce(new Error('unavailable'));
   await client.invalidateQueries({ queryKey: [QueryKeys.discordApplications] });
   await screen.findByRole('button', { name: 'com_ui_retry' });
+  // The error shows in the dialog in front, so Escape closes that one, not a hidden one behind it.
   await userEvent.keyboard('{Escape}');
   await waitFor(() =>
-    expect(screen.getByRole('button', { name: 'com_ui_discord_manage_apps' })).toHaveFocus(),
+    expect(screen.getByRole('button', { name: 'com_ui_discord_manage_credentials' })).toHaveFocus(),
   );
 });
 
@@ -592,4 +605,46 @@ it("loads a bot's later servers from its own view", async () => {
   await openApp();
   await userEvent.click(await screen.findByRole('button', { name: 'com_ui_load_more' }));
   expect(await screen.findByRole('listitem', { name: 'Design' })).toBeVisible();
+});
+
+it('disables Refresh while its check runs', async () => {
+  let finish!: () => void;
+  jest
+    .spyOn(dataService, 'getDiscordCommands')
+    .mockResolvedValueOnce({ state: 'registered' })
+    .mockResolvedValueOnce({ state: 'registered' })
+    .mockImplementationOnce(
+      () => new Promise((resolve) => (finish = () => resolve({ state: 'registered' }))),
+    );
+  await page();
+  await openApp();
+  const refresh = await screen.findByRole('button', { name: 'com_ui_refresh' });
+  await waitFor(() => expect(refresh).toBeEnabled());
+  await userEvent.click(refresh);
+  await waitFor(() => expect(refresh).toBeDisabled());
+  expect(refresh).toHaveAttribute('aria-busy', 'true');
+  finish();
+  await waitFor(() => expect(refresh).toBeEnabled());
+});
+
+it('shows saved credentials as set without sending them until one is replaced', async () => {
+  const save = jest.spyOn(dataService, 'configureDiscordApplication').mockResolvedValue(app);
+  await page();
+  const user = userEvent.setup();
+  await rotate();
+  const token = screen.getByLabelText('com_ui_discord_bot_token');
+  expect(token).toHaveValue('');
+  expect(token).toHaveAccessibleDescription('com_ui_discord_credential_saved');
+  const [reveal] = screen.getAllByRole('button', { name: 'Show secret' });
+  expect(reveal).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'com_ui_save' })).toBeDisabled();
+  await user.type(token, 'new-token');
+  expect(token).toHaveValue('new-token');
+  expect(token).not.toHaveAccessibleDescription('com_ui_discord_credential_saved');
+  expect(reveal).toBeEnabled();
+  await user.click(screen.getByRole('button', { name: 'com_ui_save' }));
+  await waitFor(() => expect(save).toHaveBeenCalled());
+  expect(save.mock.calls[0][0]).toEqual(
+    expect.objectContaining({ botToken: 'new-token', clientSecret: undefined }),
+  );
 });

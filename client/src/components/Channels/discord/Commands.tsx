@@ -1,11 +1,13 @@
 import axios from 'axios';
-import { RefreshCw } from 'lucide-react';
 import { Alert, Button } from '@librechat/client';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import type { DiscordApplicationSummary } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
+import type { Tone } from './Icon';
 import { useLocalize } from '~/hooks';
+import Refresh from './Refresh';
+import { Dot } from './Icon';
 
 export default function Commands({
   app,
@@ -36,10 +38,12 @@ export default function Commands({
     },
   });
   const result = status.data;
-  let line: string | null = null;
+  let line = localize('com_ui_discord_app_unchecked');
+  let tone: Tone = 'neutral';
   if (rejected) line = localize('com_ui_discord_commands_after_token');
   else if (status.isLoading) line = localize('com_ui_loading');
-  else if (!status.isError && result)
+  else if (!status.isError && result) {
+    tone = result.state === 'registered' ? 'success' : 'warning';
     line =
       result.state === 'conflict'
         ? localize(
@@ -57,6 +61,7 @@ export default function Commands({
               } as const
             )[result.state],
           );
+  }
   const failed = status.isError || register.isError;
   const needed =
     status.isSuccess &&
@@ -80,7 +85,7 @@ export default function Commands({
         )}
       </Button>
     );
-  else if (!rejected && !status.isLoading)
+  else if (!rejected)
     action = (
       <Button
         type="button"
@@ -88,12 +93,13 @@ export default function Commands({
         variant="outline"
         className="shrink-0"
         disabled={status.isFetching || register.isLoading}
+        aria-busy={status.isFetching}
         onClick={() => {
           register.reset();
           void status.refetch();
         }}
       >
-        <RefreshCw className="size-4" aria-hidden="true" />
+        <Refresh spinning={status.isFetching} />
         {localize(failed ? 'com_ui_retry' : 'com_ui_refresh')}
       </Button>
     );
@@ -104,18 +110,18 @@ export default function Commands({
       aria-labelledby={'discord-commands-heading-' + app.applicationId}
     >
       <div className="flex items-center gap-3">
-        <div className="min-w-0 flex-1">
+        {/* The state lives in the dot's tooltip, as on the bot rows; the live region announces it. */}
+        <div className="flex min-w-0 flex-1 items-center gap-2">
           <h3
             id={'discord-commands-heading-' + app.applicationId}
             className="text-text-primary text-sm font-medium"
           >
             {localize('com_ui_discord_commands')}
           </h3>
-          {line && (
-            <p role="status" className="text-text-secondary mt-0.5 text-xs text-pretty">
-              {line}
-            </p>
-          )}
+          <Dot tone={tone} label={line} />
+          <span role="status" className="sr-only">
+            {line}
+          </span>
         </div>
         {action}
       </div>
