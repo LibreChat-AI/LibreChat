@@ -8,12 +8,26 @@ import { readServerTime } from './clock';
 export interface DiscordPaceState {
   version: string;
   permit?: string;
+  writer?: { permit: string; until: number };
+  readers?: {
+    permit: string;
+    until: number;
+    threshold?: number;
+    instance?: string;
+    concurrency?: number;
+    bucket: string;
+    route: string;
+    hint?: string;
+    resource?: string;
+  }[];
   leasedUntil?: number;
   pausedUntil?: number;
   bucket?: string;
   remaining?: number;
   failures?: number;
   healthPending?: boolean;
+  healthObservedAt?: number;
+  healthPausedUntil?: number;
   healthKnown?: boolean;
   healthTarget?: string;
   observedAt?: number;

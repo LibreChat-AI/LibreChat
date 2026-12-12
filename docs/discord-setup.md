@@ -80,6 +80,10 @@ endpoints:
 
 A ceiling of `0` turns that limit off. The counters use Redis when `USE_REDIS` is set; if Redis is unavailable, requests are let through rather than refused.
 
+### Limit concurrent bot reads
+
+Set `endpoints.agents.channels.discord.pacer.readConcurrency` to an integer from 1 to 3. The default allows up to three requests to distinct Discord buckets. The remaining consecutive 401 allowance can further reduce that number. Set it to 1 to serialize operations while keeping the existing breaker threshold. A waiting write drains active readers before new reads begin. Half-open credential probes run alone. Reads that have not learned their Discord bucket wait for other reads on the same major resource.
+
 ## Logs and metrics
 
 LibreChat writes one `info` line per Discord decision. Lines carry only the fields below: no prompts, tokens, message content, user, server or channel IDs. `correlationId` is the Discord interaction ID and joins all three events; `traceId` joins the API line to the gateway line.
