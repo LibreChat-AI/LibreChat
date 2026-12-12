@@ -45,6 +45,7 @@ const listingSchema: Schema<IListingDocument> = new Schema<IListingDocument>(
     visibilityRev: { type: Number, default: 0 },
     latestVersionId: { type: Schema.Types.ObjectId, ref: 'ListingVersion' },
     latestVersion: { type: Number, min: 1 },
+    landingFence: { type: [Schema.Types.ObjectId], default: undefined },
     card: { type: cardSchema, required: true },
     stats: {
       installs: { type: Number, default: 0, min: 0 },
