@@ -100,6 +100,35 @@ export type ResumedOutcome = Omit<
   Partial<Pick<Settle, 'status'>>;
 
 /**
+ * Tells the subject a paused triggered run acts for that the owner's answer resumed it, once
+ * the resume is accepted and before its turn runs. Never throws.
+ */
+export function createResumeMarker(
+  adapters: ReadonlyArray<Pick<SubjectAdapter, 'claims' | 'resumed'>>,
+): (
+  req: Parameters<typeof restoreExecutionContext>[0] & SubjectInput['req'],
+  job: ResumedJob,
+  conversationId?: string,
+) => Promise<void> {
+  return async (req, job, conversationId) => {
+    try {
+      const executionContext = restoreExecutionContext(req, job.metadata);
+      if (!executionContext) return;
+      const input: SubjectInput = { req, executionContext };
+      const adapter = adapters.find((candidate) => candidate.resumed && candidate.claims(input));
+      await adapter?.resumed?.({
+        executionContext,
+        request: req,
+        jobCreatedAt: job.createdAt,
+        ...(conversationId != null && { conversationId }),
+      });
+    } catch (failure) {
+      logger.error('[agents] a resumed run could not be marked', getSafeErrorMetadata(failure));
+    }
+  };
+}
+
+/**
  * Hands how a resumed turn of a triggered run ended to the subject the run acts for. The run
  * is found again from the saved job the resume continues: the trigger the job kept names its
  * subject and delivery, and the job's own creation time names its generation, so any replica

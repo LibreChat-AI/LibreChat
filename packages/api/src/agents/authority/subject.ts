@@ -115,4 +115,9 @@ export interface SubjectAdapter<
    * reports one by one. A turn that completed says how it ended through `settle`.
    */
   close?(run: Omit<Settle, 'status' | 'error'>): Promise<boolean>;
+  /**
+   * Records that the owner's answer resumed a paused run, before the resumed turn runs. For
+   * a subject that reports where a run stands while it runs. Never throws.
+   */
+  resumed?(run: Omit<Settle, 'status' | 'error'>): Promise<void>;
 }

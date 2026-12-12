@@ -333,6 +333,41 @@ describe('agent trigger event ingress', () => {
     expect(response.body).not.toHaveProperty('orderingKey');
   });
 
+  it('reports the queue status a caller reads, and how the run went', async () => {
+    const startedAt = new Date('2026-08-17T12:00:01.000Z');
+    const endedAt = new Date('2026-08-17T12:00:09.000Z');
+    const read = async (overrides: Partial<AgentTriggerStoredRecord>) =>
+      (
+        await request(
+          createApp(dependencies({ getDeliveryStatus: jest.fn(async () => delivery(overrides)) })),
+        ).get(`/api/agents/v1/events/${DELIVERY_KEY}`)
+      ).body;
+
+    await expect(read({ status: 'capability_leased' })).resolves.toMatchObject({
+      status: 'leased',
+    });
+    await expect(read({ status: 'capability_dead' })).resolves.toMatchObject({ status: 'dead' });
+    const ended = await read({
+      status: 'succeeded',
+      run: {
+        status: 'failed',
+        reason: 'insufficient_quota',
+        conversationId: 'conversation-1',
+        generationCreatedAt: 1_787_000_000_000,
+        startedAt,
+        endedAt,
+        checkedAt: endedAt,
+      },
+    });
+    expect(ended.run).toEqual({
+      status: 'failed',
+      reason: 'insufficient_quota',
+      startedAt: startedAt.toISOString(),
+      endedAt: endedAt.toISOString(),
+    });
+    await expect(read({ status: 'pending' })).resolves.not.toHaveProperty('run');
+  });
+
   it('uses an API-key, owner, and tenant-scoped status projection and hides missing deliveries', async () => {
     const deps = dependencies({ getDeliveryStatus: jest.fn(async () => null) });
     const response = await request(createApp(deps)).get(`/api/agents/v1/events/${DELIVERY_KEY}`);

@@ -54,6 +54,26 @@ const handlingSchema = new Schema(
   { _id: false },
 );
 
+const runSchema = new Schema(
+  {
+    status: {
+      type: String,
+      enum: ['running', 'paused', 'succeeded', 'failed', 'cancelled'],
+      required: true,
+    },
+    reason: { type: String, maxlength: 64 },
+    conversationId: { type: String, required: true, maxlength: 256 },
+    generationCreatedAt: { type: Number, min: 0 },
+    startedAt: { type: Date, required: true },
+    endedAt: { type: Date },
+    /** When the sweep last found the run still open; moves it behind the others. */
+    checkedAt: { type: Date },
+    /** Times the run was resumed; fences a late pause report from an earlier turn. */
+    turn: { type: Number, min: 0 },
+  },
+  { _id: false },
+);
+
 const actorReceiptSchema = new Schema(
   {
     bindingId: { type: String, required: true, maxlength: 256 },
@@ -221,6 +241,7 @@ const triggerDeliverySchema: Schema<IAgentTriggerDeliveryDocument> = new Schema(
     batchMembersSettledAt: { type: Date },
     awaitTerminalHandling: { type: Boolean },
     handling: { type: handlingSchema },
+    run: { type: runSchema },
     actorReceipt: { type: actorReceiptSchema, select: false },
     actorDetachedAction: { type: actorDetachedActionSchema, select: false },
     actorDetachedActionHistory: {
@@ -275,6 +296,12 @@ triggerDeliverySchema.index({
   laneSequence: 1,
 });
 triggerDeliverySchema.index({ batchRootId: 1 }, { sparse: true });
+/** The sweep's open runs, least recently looked at first. Partial on deliveries that started
+ *  a run, so the rest never write to it. */
+triggerDeliverySchema.index(
+  { 'run.status': 1, updatedAt: 1 },
+  { partialFilterExpression: { 'run.status': { $exists: true } } },
+);
 /** Batch-receipt recovery: roots whose members are not yet settled, oldest settlement first.
  *  Partial on batch roots, so ordinary deliveries never write to it and the idle pass reads
  *  only unsettled roots instead of every succeeded or dead delivery. */

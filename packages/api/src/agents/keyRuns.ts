@@ -10,6 +10,7 @@ import type { TAgentsEndpoint } from 'librechat-data-provider';
 import type { NextFunction } from 'express';
 import type { Settle, SettleStatus, SubjectAdapter } from './authority/subject';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
+import type { DeliveryRuns } from './events/outcome';
 import type { JobSource } from './events/subject';
 import {
   getSourceKey,
@@ -50,6 +51,9 @@ interface KeyRun {
 
 /** Each request that is a key's run, from the route that admitted it. */
 const runs = new WeakMap<object, KeyRun>();
+
+/** The turn of its event run each resumed request is, as its resume recorded it. */
+const turns = new WeakMap<object, number>();
 
 /**
  * The API key whose run a request is: the key it authenticated with, an integration's key
@@ -139,6 +143,8 @@ export interface KeyRunRecorderDeps {
   endAgentKeyRun: (run: AgentKeyRunIdentity, end: AgentKeyRunEnd, expiresAt: Date) => Promise<void>;
   /** Where a resumed turn that reports no outcome left its generation. */
   jobs?: JobSource;
+  /** Where the delivery that started an event run reports how the run went. */
+  deliveries?: Pick<DeliveryRuns, 'record' | 'resume'>;
 }
 
 export interface KeyRunRecorder {
@@ -148,7 +154,7 @@ export interface KeyRunRecorder {
     run: { runId: string; agentId?: string; entry: AgentKeyRunEntry; background: boolean },
   ): KeyRunRecord | undefined;
   /** Records how a turn of a key's event run ended, for the first-turn and resume settlers. */
-  readonly subject: Pick<SubjectAdapter, 'claims' | 'settle' | 'close'>;
+  readonly subject: Pick<SubjectAdapter, 'claims' | 'settle' | 'close' | 'resumed'>;
 }
 
 function reasonOf(error: unknown): string {
@@ -212,28 +218,48 @@ export function createKeyRunRecorder(deps: KeyRunRecorderDeps): KeyRunRecorder {
     }
   };
 
-  async function settle({ request, executionContext, status, error }: Settle): Promise<boolean> {
+  async function settle({
+    request,
+    executionContext,
+    status,
+    error,
+    conversationId,
+    jobCreatedAt,
+  }: Settle): Promise<boolean> {
     const run = request ? runs.get(request) : undefined;
     const source = executionContext?.source;
     const ended = SETTLED[status];
-    if (!run || source?.type !== 'trigger' || !source.delivery || !ended) return true;
+    if (source?.type !== 'trigger' || !source.delivery || !ended) return true;
     const reason =
       ended.reason ?? (ended.state === 'failed' ? reasonOf({ code: error }) : undefined);
-    await end(
-      run,
-      {
-        // The trigger queue's key for the delivery, which a retry and a resume keep. Two
-        // deliveries of one event, to two agents or from two keys, have their own.
-        runId: source.delivery.key ?? source.delivery.event.id,
-        keyId: run.keyId,
-        user: run.user,
-        ...(executionContext?.agentId ? { agentId: executionContext.agentId } : {}),
-        entry: 'events',
-        background: false,
-        startedAt: run.startedAt,
-      },
-      { state: ended.state, ...(reason ? { reason } : {}), endedAt: new Date() },
-    );
+    // The trigger queue's key for the delivery, which a retry and a resume keep. Two
+    // deliveries of one event, to two agents or from two keys, have their own.
+    const key = source.delivery.key;
+    await Promise.all([
+      key != null &&
+        deps.deliveries?.record({
+          deliveryKey: key,
+          status: ended.state,
+          ...(reason ? { reason } : {}),
+          ...(conversationId ? { conversationId } : {}),
+          ...(jobCreatedAt != null && { generationCreatedAt: jobCreatedAt }),
+          turn: (request && turns.get(request)) ?? 0,
+        }),
+      run != null &&
+        end(
+          run,
+          {
+            runId: key ?? source.delivery.event.id,
+            keyId: run.keyId,
+            user: run.user,
+            ...(executionContext?.agentId ? { agentId: executionContext.agentId } : {}),
+            entry: 'events',
+            background: false,
+            startedAt: run.startedAt,
+          },
+          { state: ended.state, ...(reason ? { reason } : {}), endedAt: new Date() },
+        ),
+    ]);
     return true;
   }
 
@@ -271,8 +297,8 @@ export function createKeyRunRecorder(deps: KeyRunRecorderDeps): KeyRunRecorder {
       // and a run's record is not a reason to stop the run.
       settle,
       async close(run) {
-        const { request, conversationId, jobCreatedAt } = run;
-        if (!request || !runs.get(request) || !conversationId || jobCreatedAt == null) return true;
+        const { conversationId, jobCreatedAt } = run;
+        if (!conversationId || jobCreatedAt == null) return true;
         try {
           const job = await deps.jobs?.getJobStore()?.getJob(conversationId);
           // Gone, or another generation's: nothing here knows how it went. Still running, it
@@ -287,6 +313,14 @@ export function createKeyRunRecorder(deps: KeyRunRecorderDeps): KeyRunRecorder {
           );
           return true;
         }
+      },
+      async resumed(run) {
+        const { executionContext } = run;
+        const source = executionContext?.source;
+        const key = source?.type === 'trigger' ? source.delivery?.key : undefined;
+        if (key == null || deps.deliveries == null) return;
+        const turn = await deps.deliveries.resume(key);
+        if (turn != null && run.request != null) turns.set(run.request, turn);
       },
     },
   };
