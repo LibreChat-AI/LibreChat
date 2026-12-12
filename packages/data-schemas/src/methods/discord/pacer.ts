@@ -25,6 +25,12 @@ export interface DiscordPaceState {
 export interface DiscordPaceStore {
   now(): Promise<number>;
   read(key: string): Promise<DiscordPaceState | null>;
+  increment(
+    key: string,
+    field: 'invalid401' | 'invalid403' | 'invalid429',
+    now: number,
+    ttl: number,
+  ): Promise<void>;
   observeBucket(
     key: string,
     bucket: string,
@@ -62,6 +68,18 @@ export function createDiscordPaceStore(db: typeof import('mongoose')): DiscordPa
     model.updateOne({ _id: key }, { $setOnInsert: { state, expires } }, { upsert: true });
   return {
     now: async () => +(await readServerTime(db)),
+    async increment(key, field, now, ttl) {
+      await ready();
+      await model.updateOne(
+        { _id: key },
+        {
+          $inc: { ['state.' + field]: 1 },
+          $set: { 'state.version': randomUUID() },
+          $max: { expires: new Date(now + ttl) },
+        },
+        { upsert: true },
+      );
+    },
     async read(key) {
       await ready();
       const row = await model.findById(key).read('primary').readConcern('majority').lean();

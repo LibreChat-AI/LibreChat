@@ -1,4 +1,3 @@
-import { z } from 'zod';
 import { createHash, randomUUID } from 'node:crypto';
 import { getTenantId } from '@librechat/data-schemas';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -20,48 +19,13 @@ import { withKeyLock } from '~/utils/keylock';
 type Policy = DiscordChannelConfig['pacer'];
 const retention = 24 * 60 * 60_000;
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
-const state = z.strictObject({
-  version: z.uuid(),
-  permit: z.uuid().optional(),
-  leasedUntil: z.number().optional(),
-  pausedUntil: z.number().optional(),
-  bucket: z.string().optional(),
-  remaining: z.number().optional(),
-  failures: z.number().optional(),
-  healthPending: z.boolean().optional(),
-  healthKnown: z.boolean().optional(),
-  healthTarget: z.string().optional(),
-  observedAt: z.number().optional(),
-  openings: z.number().optional(),
-  invalid401: z.number().optional(),
-  invalid403: z.number().optional(),
-  invalid429: z.number().optional(),
-});
-const cas = `
-local value = redis.call('GET', KEYS[1])
-if value then
-  if cjson.decode(value).version ~= ARGV[1] then return 0 end
-elseif ARGV[1] ~= '' then return 0 end
-redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3])
-return 1
+const increment = `
+local raw = redis.call('GET', KEYS[1])
+local state = raw and cjson.decode(raw) or {}
+state[ARGV[1]] = (state[ARGV[1]] or 0) + 1
+state.version = ARGV[2]
+return redis.call('SET', KEYS[1], cjson.encode(state), 'PX', ARGV[3])
 `;
-type CounterStore = Pick<DiscordPaceStore, 'read' | 'write'>;
-function rateStore(redis: RedisScriptClient | null, mongo: CounterStore): CounterStore {
-  if (!redis) return mongo;
-  const key = (id: string) => 'discord:pacer:' + id;
-  return {
-    async read(id) {
-      const row = await evalScript(redis, "return redis.call('GET', KEYS[1])", 1, key(id));
-      return row == null || row === false ? null : state.parse(JSON.parse(String(row)));
-    },
-    async write(id, version, next, ttl) {
-      return (
-        (await evalScript(redis, cas, 1, key(id), version ?? '', JSON.stringify(next), ttl)) === 1
-      );
-    },
-  };
-}
-
 function route(url: string, init: RequestInit) {
   const path = new URL(url);
   const method = (init.method ?? 'GET').toUpperCase();
@@ -105,7 +69,7 @@ function cooldown(until: number, now: number, scope: 'user' | 'shared' | 'global
 }
 
 async function change(
-  store: CounterStore,
+  store: Pick<DiscordPaceStore, 'read' | 'write'>,
   key: string,
   now: number,
   alter: (row: DiscordPaceState) => DiscordPaceState | null,
@@ -158,7 +122,12 @@ export function createDiscordPacer(deps: {
   warn?: (event: string) => void;
 }) {
   const rates = deps.mongo;
-  const metrics = rateStore(deps.redis, deps.mongo);
+  const redis = deps.redis;
+  const metrics: DiscordPaceStore['increment'] = redis
+    ? async (id, field, _now, ttl) => {
+        await evalScript(redis, increment, 1, 'discord:pacer:' + id, field, randomUUID(), ttl);
+      }
+    : (id, field, now, ttl) => deps.mongo.increment(id, field, now, ttl);
   const instance = randomUUID();
   let policyTimeout = discordChannelConfigSchema.shape.pacer.parse({}).timeoutMs;
   let policyObservedAt = -1;
@@ -464,13 +433,9 @@ export function createDiscordPacer(deps: {
             status as 401 | 403 | 429
           ];
           const id = 'invalid/' + (target ?? scope.credential) + '/' + Math.floor(now / 600_000);
-          void change(
-            metrics,
-            id,
-            now,
-            (row) => ({ ...row, [name]: (row[name] ?? 0) + 1 }),
-            1_200_000,
-          ).catch(() => deps.warn?.('discord_pacer_accounting_unavailable'));
+          void metrics(id, name, now, 1_200_000).catch(() =>
+            deps.warn?.('discord_pacer_accounting_unavailable'),
+          );
         }
         return response;
       } catch (error) {
