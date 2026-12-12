@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
 import { Alert, Button, OGDialog, Spinner, OGDialogClose } from '@librechat/client';
 import { AccessRoleIds, ResourceType, ListingErrorCodes } from 'librechat-data-provider';
 import { useUpdateResourcePermissionsMutation } from 'librechat-data-provider/react-query';
@@ -17,6 +16,7 @@ import {
   readFailure,
 } from '~/data-provider/Marketplace/publish';
 import { DetailsStep, ReviewStep, VisibilityStep, CapabilityList } from './Steps';
+import GuardedLink from '~/components/Workspace/Page/GuardedLink';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
 import { PUBLISH_SOURCE, usePublishAccess } from './access';
 import { marketplaceErrorKey, isTransient } from './errors';
@@ -328,9 +328,9 @@ function Wizard({
         )}
         {live && result?.slug && (
           <Button asChild variant="outline" className="self-start">
-            <Link to={listingPath(result.slug)} onClick={onClose}>
+            <GuardedLink to={listingPath(result.slug)} onClick={onClose}>
               {localize('com_marketplace_view_listing')}
-            </Link>
+            </GuardedLink>
           </Button>
         )}
         {approved && visibility === 'shared' && result && (

@@ -44,7 +44,7 @@ function Reports({ id }: { id: string }) {
       </div>
     );
   }
-  if (query.isError && !query.data) {
+  if (query.isError && !query.data?.length) {
     return (
       <Alert variant="error">
         <div className="flex w-full flex-wrap items-center justify-between gap-2">
@@ -184,7 +184,7 @@ export default function Reported() {
       </div>
     );
   }
-  if (query.isError && !query.data) {
+  if (query.isError && (!query.data || items.length === 0)) {
     return (
       <PageError
         message="com_marketplace_reported_error"

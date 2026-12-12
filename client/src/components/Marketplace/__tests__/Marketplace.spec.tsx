@@ -4,7 +4,7 @@ import { RecoilRoot } from 'recoil';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryKeys, dataService } from 'librechat-data-provider';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { TListingSummary } from 'librechat-data-provider';
 import { invalidate } from '~/data-provider/Marketplace/mutations';
@@ -156,6 +156,31 @@ describe('Marketplace browse', () => {
     await userEvent.click(screen.getByRole('button', { name: en.com_ui_retry }));
     expect(await screen.findByText('Listing p2')).toBeInTheDocument();
     expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: 'c2' }));
+  });
+
+  it('offers Retry when a refetch fails over an empty list', async () => {
+    mockService.listListings
+      .mockResolvedValueOnce({ items: [], nextCursor: null, truncated: false })
+      .mockRejectedValueOnce(new Error('boom'))
+      .mockResolvedValueOnce({
+        items: [listing('p1', 'skill')],
+        nextCursor: null,
+        truncated: false,
+      });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <Marketplace />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await screen.findByText(en.com_marketplace_empty);
+
+    await act(() => client.invalidateQueries());
+    await userEvent.click(await screen.findByRole('button', { name: en.com_ui_retry }));
+
+    expect(await screen.findByText('Listing p1')).toBeInTheDocument();
   });
 
   it('offers one audience at a time and drops the sort Mine ignores', async () => {
