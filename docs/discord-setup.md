@@ -82,7 +82,7 @@ A ceiling of `0` turns that limit off. The counters use Redis when `USE_REDIS` i
 
 ### Limit concurrent bot reads
 
-Set `endpoints.agents.channels.discord.pacer.readConcurrency` to an integer from 1 to 3. The default allows up to three requests to distinct Discord buckets. The remaining consecutive 401 allowance can further reduce that number. Set it to 1 to serialize operations while keeping the existing breaker threshold. A waiting write drains active readers before new reads begin. Half-open credential probes run alone.
+Set `endpoints.agents.channels.discord.pacer.readConcurrency` to an integer from 1 to 3. The default allows up to three requests to distinct Discord buckets. The remaining consecutive 401 allowance can further reduce that number. Set it to 1 to serialize operations while keeping the existing breaker threshold. A waiting write drains active readers before new reads begin. Half-open credential probes run alone. Reads that have not learned their Discord bucket wait for other reads on the same major resource.
 
 ## Logs and metrics
 
