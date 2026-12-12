@@ -196,7 +196,12 @@ export default function Manage({
       <OGDialogContent
         className="w-11/12 max-w-lg"
         data-testid="channel-provider-links-manage"
-        showCloseButton={false}
+        showCloseButton={!busy}
+        onOpenAutoFocus={(event) => {
+          // The title, not the close button or the first row's Disconnect, takes focus on open.
+          event.preventDefault();
+          headingRef.current?.focus();
+        }}
         onCloseAutoFocus={(event) => {
           event.preventDefault();
           triggerRef.current?.focus();
@@ -213,7 +218,7 @@ export default function Manage({
           }
         }}
       >
-        <OGDialogHeader className="flex-row items-center gap-3 text-start">
+        <OGDialogHeader className="flex-row items-center gap-3 pe-10 text-start">
           <ProviderIcon provider={provider} />
           <OGDialogTitle ref={headingRef} tabIndex={-1}>
             {title}
@@ -353,16 +358,19 @@ export default function Manage({
           )}
         </div>
         {error != null && <Alert variant="error">{localize(failureLabel(error))}</Alert>}
-        <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
+        <div className="flex flex-wrap items-center justify-end gap-2 pt-2 empty:hidden">
           {bulk ? (
             <div
               role="group"
               aria-label={bulkLabel}
-              className="me-auto flex flex-wrap items-center gap-2"
+              className="flex flex-wrap items-center justify-end gap-2"
             >
               <span className="text-text-primary text-sm" aria-hidden="true">
                 {bulkLabel}
               </span>
+              <Button variant="outline" size="sm" disabled={busy} onClick={() => setBulk(false)}>
+                {localize('com_ui_cancel')}
+              </Button>
               <Button
                 ref={bulkConfirmRef}
                 variant="destructive"
@@ -379,10 +387,7 @@ export default function Manage({
                   })
                 }
               >
-                {localize('com_ui_confirm')}
-              </Button>
-              <Button variant="outline" size="sm" disabled={busy} onClick={() => setBulk(false)}>
-                {localize('com_ui_cancel')}
+                {localize('com_ui_channel_link_revoke')}
               </Button>
             </div>
           ) : (
@@ -394,8 +399,7 @@ export default function Manage({
             (summary.activeCount > 1 || !items.some((link) => link.state === 'active')) && (
               <Button
                 ref={bulkRef}
-                variant="outline"
-                className="me-auto"
+                variant="destructive-soft"
                 disabled={stale}
                 onClick={() => {
                   revoke.reset();
@@ -408,9 +412,6 @@ export default function Manage({
               </Button>
             )
           )}
-          <Button variant="outline" disabled={busy} onClick={() => close(false)}>
-            {localize('com_ui_close')}
-          </Button>
         </div>
       </OGDialogContent>
     </OGDialog>

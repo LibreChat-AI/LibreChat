@@ -35,15 +35,19 @@ export default function Commands({
   return (
     <section
       id={'discord-commands-' + app.applicationId}
-      className="space-y-2"
+      className="flex flex-col items-start gap-2"
       aria-label={localize('com_ui_discord_commands')}
     >
-      {status.isLoading && <p role="status">{localize('com_ui_loading')}</p>}
+      {status.isLoading && (
+        <p role="status" className="text-text-secondary text-sm">
+          {localize('com_ui_loading')}
+        </p>
+      )}
       {(status.isError || register.isError) && (
         <Alert variant="error">{localize('com_ui_discord_commands_error')}</Alert>
       )}
       {!status.isError && result && (
-        <p role="status">
+        <p role="status" className="text-text-secondary text-sm text-pretty">
           {result.state === 'conflict'
             ? localize(
                 result.action === 'delete_replacement_and_register'
@@ -67,6 +71,7 @@ export default function Commands({
       (result?.state === 'pending' || result?.state === 'missing') ? (
         <Button
           type="button"
+          size="sm"
           variant="submit"
           disabled={register.isLoading || status.isFetching}
           onClick={() => register.mutate()}
@@ -81,6 +86,7 @@ export default function Commands({
         !status.isLoading && (
           <Button
             type="button"
+            size="sm"
             variant="outline"
             disabled={status.isFetching || register.isLoading}
             onClick={() => {

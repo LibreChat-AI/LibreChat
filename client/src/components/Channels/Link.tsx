@@ -11,7 +11,6 @@ import {
   UserRound,
   ShieldCheck,
   ChevronDown,
-  TriangleAlert,
   ExternalLink,
 } from 'lucide-react';
 import type {
@@ -24,6 +23,7 @@ import type { TranslationKeys } from '~/hooks';
 import { discordAuthorizeURL, withBasePath } from '~/utils/redirect';
 import Logo from '~/components/Brand/Logo';
 import { useLocalize } from '~/hooks';
+import { cn } from '~/utils';
 
 export const linkErrorKeys: Record<ChannelIdentityError, TranslationKeys> = {
   invalid_ticket: 'com_ui_channel_link_invalid',
@@ -287,20 +287,34 @@ function OwnedLink({
                 aria-label={localize('com_ui_channel_link_steps')}
               >
                 <li
-                  className="flex items-center gap-2"
+                  className="aria-[current=step]:text-text-primary flex items-center gap-2"
                   aria-current={!nextStep ? 'step' : undefined}
                 >
-                  <span className="bg-surface-tertiary text-text-primary flex size-6 items-center justify-center rounded-full">
+                  <span
+                    className={cn(
+                      'flex size-6 shrink-0 items-center justify-center rounded-full',
+                      nextStep
+                        ? 'bg-surface-tertiary text-text-primary'
+                        : 'bg-button-primary text-text-inverted',
+                    )}
+                  >
                     {nextStep ? <Check className="size-3.5" aria-hidden="true" /> : '1'}
                   </span>
                   {localize('com_ui_channel_link_step_account')}
                 </li>
                 <li
-                  className="flex flex-1 items-center gap-2"
+                  className="aria-[current=step]:text-text-primary flex flex-1 items-center gap-2"
                   aria-current={accepted ? 'step' : undefined}
                 >
                   <span className="bg-border-light me-1 h-px flex-1" aria-hidden="true" />
-                  <span className="bg-surface-tertiary text-text-primary flex size-6 items-center justify-center rounded-full">
+                  <span
+                    className={cn(
+                      'flex size-6 shrink-0 items-center justify-center rounded-full',
+                      accepted
+                        ? 'bg-button-primary text-text-inverted'
+                        : 'bg-surface-tertiary text-text-primary',
+                    )}
+                  >
                     {active ? <Check className="size-3.5" aria-hidden="true" /> : '2'}
                   </span>
                   {localize(step)}
@@ -309,7 +323,7 @@ function OwnedLink({
             )}
 
             <header className="space-y-3">
-              <h1 id={`${id}-title`} className="text-2xl font-semibold tracking-tight">
+              <h1 id={`${id}-title`} className="text-2xl font-semibold tracking-tight text-balance">
                 {localize(display.title)}
               </h1>
               <p
@@ -322,12 +336,12 @@ function OwnedLink({
 
             {modal && !nextStep && !unusable && (
               <div className="space-y-3">
-                <div className="border-border-light bg-surface-primary flex gap-3 rounded-xl border px-4 py-3.5">
+                <div className="flex gap-3">
                   <AtSign className="text-text-secondary mt-1 size-4 shrink-0" aria-hidden="true" />
-                  <p className="text-base leading-6 font-medium break-words">
+                  <p className="text-base leading-6 font-medium text-pretty [overflow-wrap:anywhere]">
                     {proof.actorHandle
                       ? localize('com_ui_discord_pin_request', {
-                          0: proof.actorHandle,
+                          0: proof.actorHandle.replace(/^@/, ''),
                           1: destination,
                           2: proof.accountLabel,
                         })
@@ -338,62 +352,58 @@ function OwnedLink({
                   </p>
                 </div>
                 {data?.state === 'pending' && (
-                  <div className="border-status-warning-border bg-status-warning-subtle flex gap-2.5 rounded-lg border p-3">
-                    <TriangleAlert
-                      className="text-text-warning mt-0.5 size-4 shrink-0"
-                      aria-hidden="true"
-                    />
-                    <p className="text-text-warning min-w-0 text-sm font-medium">
-                      {localize('com_ui_discord_pin_caution')}
-                    </p>
-                  </div>
+                  <Alert variant="warning">{localize('com_ui_discord_pin_caution')}</Alert>
                 )}
               </div>
             )}
 
             {!unusable && (!discord || data?.accountLabel) && !modal && (
-              <div className="border-border-light bg-surface-primary divide-border-light divide-y rounded-xl border">
-                <div className="flex items-center gap-3 px-4 py-3.5">
+              <div className="divide-border-light border-border-light divide-y border-y">
+                <div className="flex items-center gap-3 py-3">
                   <UserRound className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
                   <div className="min-w-0">
                     <p className="text-text-secondary text-xs">
                       {localize('com_ui_channel_link_account')}
                     </p>
-                    <p className="mt-0.5 text-sm font-medium break-words">
+                    <p className="mt-0.5 text-sm font-medium [overflow-wrap:anywhere]">
                       {discord ? data?.accountLabel : accountLabel}
                     </p>
                   </div>
                 </div>
                 {proof && (
-                  <div className="flex items-center gap-3 px-4 py-3.5">
+                  <div className="flex items-center gap-3 py-3">
                     <Hash className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
                     <div className="min-w-0">
                       <p className="text-text-secondary text-xs">
                         {localize('com_ui_discord_link_where')}
                       </p>
-                      <p className="mt-0.5 text-sm font-medium break-words">{destination}</p>
+                      <p className="mt-0.5 text-sm font-medium [overflow-wrap:anywhere]">
+                        {destination}
+                      </p>
                     </div>
                   </div>
                 )}
                 {proof?.actorHandle && (
-                  <div className="flex items-center gap-3 px-4 py-3.5">
+                  <div className="flex items-center gap-3 py-3">
                     <AtSign className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
                     <div className="min-w-0">
                       <p className="text-text-secondary text-xs">
                         {localize('com_ui_discord_link_handle')}
                       </p>
-                      <p className="mt-0.5 text-sm font-medium break-words">{proof.actorHandle}</p>
+                      <p className="mt-0.5 text-sm font-medium [overflow-wrap:anywhere]">
+                        {'@' + proof.actorHandle.replace(/^@/, '')}
+                      </p>
                     </div>
                   </div>
                 )}
                 {!unusable && slack && (
-                  <div className="flex items-center gap-3 px-4 py-3.5">
+                  <div className="flex items-center gap-3 py-3">
                     <Bot className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
                     <div className="min-w-0">
                       <p className="text-text-secondary text-xs">
                         {localize('com_ui_channel_link_agent')}
                       </p>
-                      <p className="mt-0.5 text-sm font-medium break-words">
+                      <p className="mt-0.5 text-sm font-medium [overflow-wrap:anywhere]">
                         {agentLabel || localize('com_ui_channel_link_agent_fallback')}
                       </p>
                     </div>
@@ -415,9 +425,9 @@ function OwnedLink({
               <section
                 role="status"
                 aria-labelledby={`${id}-code`}
-                className="border-border-light bg-surface-primary space-y-3 rounded-xl border p-4 text-center"
+                className="border-border-light space-y-3 border-y py-5 text-center"
               >
-                <h2 id={`${id}-code`} className="text-text-secondary text-xs font-medium">
+                <h2 id={`${id}-code`} className="sr-only">
                   {localize('com_ui_discord_pin_code')}
                 </h2>
                 <p

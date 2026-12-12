@@ -141,11 +141,11 @@ test('disconnects every active Discord link after an explicit confirmation @scen
     await dialog.getByRole('button', { name: 'Disconnect all active links (3)' }).click();
     const group = dialog.getByRole('group', { name: 'Disconnect all 3 Discord connections?' });
     await expect(group).toBeVisible();
-    await expect(group.getByRole('button', { name: 'Confirm' })).toBeFocused();
+    await expect(group.getByRole('button', { name: 'Disconnect', exact: true })).toBeFocused();
     expect(calls.revokeAll).toEqual([]);
     await axe(page, DIALOG);
     await shot(page, testInfo, `disconnect-all-confirm-${name}`);
-    await group.getByRole('button', { name: 'Confirm' }).click();
+    await group.getByRole('button', { name: 'Disconnect', exact: true }).click();
     await expect(dialog.getByRole('heading', { name: 'Discord connections' })).toBeFocused();
     expect(calls.revokeAll).toEqual([{ provider: 'discord', expectedActiveCount: 3 }]);
     await expect(

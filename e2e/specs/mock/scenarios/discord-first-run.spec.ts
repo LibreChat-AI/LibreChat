@@ -3,7 +3,7 @@ import { expect, test } from '../fixtures';
 
 test.use({ serviceWorkers: 'block' });
 
-test('configures an empty registry, retries a cancelled install and verifies the server after reload', async ({
+test('configures an empty registry, retries a cancelled install and verifies the server after reload @scenario:discord-install-and-result-pages', async ({
   page,
   baseURL,
 }) => {

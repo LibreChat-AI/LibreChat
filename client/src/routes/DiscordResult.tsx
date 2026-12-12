@@ -11,6 +11,8 @@ import SetupPage from '~/components/Channels/discord/SetupPage';
 import { AuthContextProvider } from '~/hooks/AuthContext';
 import { useAuthContext, useLocalize } from '~/hooks';
 import { installDestination } from '~/utils/redirect';
+import Loading from '~/components/Channels/Loading';
+import { ErrorCard } from '~/components/ui';
 
 function Result() {
   const localize = useLocalize();
@@ -54,41 +56,76 @@ function Result() {
   const afterLogin = new URLSearchParams(retry ? search : undefined);
   if (connected) afterLogin.set('result', 'connected');
   else if (failure && Object.hasOwn(failureMessages, failure)) afterLogin.set('error', failure);
+  const retryable =
+    !connected &&
+    retry &&
+    (message === 'com_ui_discord_install_incomplete' || failure === 'discord_invalid_state');
   return (
-    <SetupPage title={localize('com_ui_discord_install')}>
-      {!isAuthReady && <p role="status">{localize('com_ui_loading')}</p>}
-      {isAuthReady && !isAuthenticated && (
-        <Link
-          className="underline"
-          to={buildLoginRedirectUrl(
-            '/channels/discord/result',
-            afterLogin.size ? '?' + afterLogin.toString() : '',
-            '',
-          )}
-        >
-          {localize('com_auth_login')}
-        </Link>
-      )}
+    <SetupPage
+      title={localize('com_ui_discord_install')}
+      actions={
+        isAuthReady && isAuthenticated ? (
+          <>
+            <Button asChild variant="outline">
+              {retryable ? (
+                <Link to="/settings/connections">{localize('com_ui_discord_manage_settings')}</Link>
+              ) : (
+                <Link to="/c/new">{localize('com_ui_discord_return_chat')}</Link>
+              )}
+            </Button>
+            <Button asChild>
+              {retryable ? (
+                <Link to={'/channels/discord/install?' + search.toString()}>
+                  {localize('com_ui_retry')}
+                </Link>
+              ) : (
+                <Link to="/settings/connections">{localize('com_ui_discord_manage_settings')}</Link>
+              )}
+            </Button>
+          </>
+        ) : (
+          <>
+            <Button asChild variant="outline">
+              <Link to="/c/new">{localize('com_ui_discord_return_chat')}</Link>
+            </Button>
+            {isAuthReady && (
+              <Button asChild>
+                <Link
+                  to={buildLoginRedirectUrl(
+                    '/channels/discord/result',
+                    afterLogin.size ? '?' + afterLogin.toString() : '',
+                    '',
+                  )}
+                >
+                  {localize('com_auth_login')}
+                </Link>
+              </Button>
+            )}
+          </>
+        )
+      }
+    >
+      {!isAuthReady && <Loading />}
       {isAuthReady && isAuthenticated && (
         <>
           {!connected && <Alert variant="error">{localize(message)}</Alert>}
-          {connected && guilds.isLoading && (
-            <p role="status">{localize('com_ui_discord_checking_servers')}</p>
-          )}
+          {connected && guilds.isLoading && <Loading label="com_ui_discord_checking_servers" />}
           {connected && guilds.isError && (
-            <Alert variant="error">
-              {localize('com_ui_discord_guild_error')}{' '}
-              <Button type="button" variant="link" onClick={() => void guilds.refetch()}>
-                {localize('com_ui_retry')}
-              </Button>
-            </Alert>
+            <ErrorCard
+              message={localize('com_ui_discord_guild_error')}
+              action={{ label: localize('com_ui_retry'), onClick: () => void guilds.refetch() }}
+            />
           )}
           {connected && guilds.isSuccess && guild && (
-            <p role="status">{localize('com_ui_discord_install_verified', { 0: guild.name })}</p>
+            <Alert variant="success" role="status">
+              {localize('com_ui_discord_install_verified', { 0: guild.name })}
+            </Alert>
           )}
           {connected && guilds.isSuccess && !guild && guilds.hasNextPage && (
             <Button
               type="button"
+              variant="outline"
+              className="self-start"
               disabled={guilds.isFetchingNextPage}
               onClick={() => void guilds.fetchNextPage()}
             >
@@ -98,22 +135,8 @@ function Result() {
           {connected && guilds.isSuccess && !guild && !guilds.hasNextPage && (
             <Alert variant="error">{localize('com_ui_discord_install_gone')}</Alert>
           )}
-          <Button asChild variant="outline">
-            <Link to="/settings/connections">{localize('com_ui_discord_manage_settings')}</Link>
-          </Button>
-          {!connected &&
-            retry &&
-            (message === 'com_ui_discord_install_incomplete' ||
-              failure === 'discord_invalid_state') && (
-              <Link className="underline" to={'/channels/discord/install?' + search.toString()}>
-                {localize('com_ui_retry')}
-              </Link>
-            )}
         </>
       )}
-      <Link className="underline" to="/c/new">
-        {localize('com_ui_discord_return_chat')}
-      </Link>
     </SetupPage>
   );
 }
