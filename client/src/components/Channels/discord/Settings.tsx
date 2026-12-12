@@ -675,10 +675,16 @@ function Management({
                   action={{ label: localize('com_ui_retry'), onClick: () => void query.refetch() }}
                 />
               )}
-              {/* AutoHeight bleeds past its box for focus rings; clipping the inline bleed keeps
-                  the scrolling main from scrolling sideways or drawing a horizontal scrollbar.
-                  Without a footer, the main's bottom padding and the bleed would stack on the dialog's. */}
-              <div className={cn('overflow-x-clip', !(actions || appView) && '-mb-3')}>
+              {/* AutoHeight bleeds 4px past its box for focus rings. Inside the scrolling main that
+                  bleed must not overflow: the inline bleed is clipped, and the block bleed becomes
+                  this wrapper's padding, pulled into the main's own padding by the negative margins.
+                  Without a footer, only the ring room stays below the list, so the bottom matches the top. */}
+              <div
+                className={cn(
+                  '-mt-1 flow-root overflow-x-clip py-1',
+                  actions || appView ? '-mb-1' : '-mb-2',
+                )}
+              >
                 <AutoHeight>
                   <PanelTransition
                     id={view.kind === 'app' ? 'app' + view.id : view.kind}
