@@ -21,8 +21,8 @@ import type { CreateAgentResult } from '~/agents/creates';
 import type { PublishDeps } from '../publish';
 import type { ServerRequest } from '~/types';
 import type { ListingMCP } from '../mcp';
+import { buildActionOAuthTokenDeleteQueries, deleteActionAndCredentials } from '~/actions/update';
 import { checkActions, actionPolicyOf, mcpServerOf } from '../kinds/agent';
-import { buildActionOAuthTokenDeleteQueries } from '~/actions/update';
 import { getSpecServerTarget } from '~/actions/credentials';
 import { checkActionContent } from '~/agents/actionContent';
 import { filterAttachableTools } from '~/agents/attachable';
@@ -82,6 +82,17 @@ const rescoped = (stored: StoredTarget = {}, incoming: AgentActionPayload): bool
   (stored.auth?.scope || undefined) !== (incoming.auth.scope || undefined);
 
 /** A stored action of the copy; the credential fields are read only for their presence. */
+/** Deletes an action with the OAuth tokens it holds. */
+const dropAction = (deps: AgentInstallDeps, actionId: string, agentId: string) =>
+  deleteActionAndCredentials(actionId, agentId, {
+    deleteAction: deps.deleteAction,
+    deleteTokens: deps.deleteTokens,
+    getActions: async (query, sensitive) =>
+      (await deps.getActions(query, sensitive)).flatMap(({ action_id }) =>
+        action_id ? [{ action_id }] : [],
+      ),
+  });
+
 interface StoredAction {
   action_id?: string;
   metadata?: {
@@ -506,7 +517,7 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
     for (const { action_id } of dropped) {
       if (action_id) {
         assertHeld(context);
-        await deps.deleteAction({ actionId: action_id, agentId: copy.id });
+        await dropAction(deps, action_id, copy.id);
       }
     }
     return {
@@ -620,7 +631,7 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
       for (const action of stored) {
         if (action.action_id && !referenced.has(action.action_id)) {
           assertHeld(context);
-          await deps.deleteAction({ actionId: action.action_id, agentId: copy.id });
+          await dropAction(deps, action.action_id, copy.id);
         } else {
           kept.push(action);
         }

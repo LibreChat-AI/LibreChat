@@ -233,6 +233,12 @@ export function payloadHosts(
   return hosts;
 }
 
+/** Whether an OAuth host sits off the server's registrable domain, or has none (an IP). */
+export function offDomain(server: string, host: string): boolean {
+  const home = getDomain(server);
+  return !home || getDomain(host) !== home;
+}
+
 /**
  * Network and OAuth hosts, and whether the installer needs credentials. A new host is a
  * widening, so a version that points elsewhere goes back to review; an OAuth host outside the
@@ -245,9 +251,8 @@ export function mcpServerCapabilities(payload: MCPServerPayload): ListingCapabil
   }
   /** An OAuth endpoint off the server's registrable domain, or with no registrable domain (an IP), needs a moderator. */
   const [server, ...endpoints] = payloadHosts(payload);
-  const home = server && getDomain(server.host);
   for (const { host } of endpoints) {
-    if (!home || getDomain(host) !== home) {
+    if (!server || offDomain(server.host, host)) {
       capabilities.add(`oauthMismatch:${host}`);
     }
   }
