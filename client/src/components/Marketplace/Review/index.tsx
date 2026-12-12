@@ -43,7 +43,7 @@ function Queue() {
       </div>
     );
   }
-  if (query.isError && !query.data) {
+  if (query.isError && (!query.data || items.length === 0)) {
     return (
       <PageError
         message="com_marketplace_review_error"

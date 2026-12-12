@@ -128,7 +128,7 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
      the close animation so the content does not change while it fades. */
   if (open !== wasOpen) {
     setWasOpen(open);
-    if (open && !waiting) {
+    if (open && (!waiting || intent === 'uninstall')) {
       setStarted(null);
       setSlow(false);
       setSeen(false);

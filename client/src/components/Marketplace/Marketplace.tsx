@@ -138,7 +138,7 @@ export default function Marketplace() {
   };
 
   let results: React.ReactNode;
-  if (list.isError && !list.data) {
+  if (list.isError && (!list.data || items.length === 0)) {
     results = (
       <PageError
         message="com_marketplace_error_load"
