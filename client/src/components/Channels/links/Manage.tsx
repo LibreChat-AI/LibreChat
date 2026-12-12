@@ -223,6 +223,7 @@ export default function Manage({
           {(items.length > FILTER_THRESHOLD || filterOpen) && (
             <Button
               variant="outline"
+              disabled={busy}
               aria-expanded={filterOpen}
               onClick={() => {
                 setFilterOpen(!filterOpen);
@@ -236,6 +237,7 @@ export default function Manage({
           {filterOpen && (
             <FilterInput
               ref={filterRef}
+              disabled={busy}
               inputId={`${id}-filter`}
               surface="dialog"
               label={localize('com_ui_channel_links_filter')}

@@ -238,11 +238,17 @@ it('shows the refreshed inspection after a rejected assignment and keeps the dra
     assignedToThisAgent: false,
     occupied: true,
     revision: 'new-revision',
+    inspection: {
+      canAssign: true,
+      applicationRevision: 'app-rev',
+      installationRevision: guild.revision,
+    },
   });
   await user.click(action);
   expect(await screen.findByText('com_ui_discord_changed')).toBeVisible();
   expect(screen.getByRole('status')).toHaveTextContent('com_ui_discord_occupied');
 
+  expect(screen.getByRole('button', { name: 'com_ui_discord_replace_assignment' })).toBeEnabled();
   jest.spyOn(dataService, 'getDiscordGuilds').mockRejectedValueOnce(new Error('unavailable'));
   await act(async () => {
     await client.invalidateQueries([QueryKeys.discordGuilds]);
