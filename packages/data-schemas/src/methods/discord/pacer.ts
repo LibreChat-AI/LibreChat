@@ -39,18 +39,6 @@ interface Document {
   state?: DiscordPaceState;
   expires: Date;
 }
-function replace(next: DiscordPaceState, ttl: number) {
-  return {
-    $mergeObjects: [
-      '$$ROOT',
-      {
-        state: { $literal: next },
-        expires: { $max: ['$expires', { $add: ['$$NOW', ttl] }] },
-      },
-    ],
-  };
-}
-
 export function createDiscordPaceStore(db: typeof import('mongoose')): DiscordPaceStore {
   const schema = new Schema<Document>(
     { _id: String, state: Schema.Types.Mixed, expires: Date },
@@ -60,6 +48,10 @@ export function createDiscordPaceStore(db: typeof import('mongoose')): DiscordPa
   const model: Model<Document> =
     db.models.DiscordPacer ?? db.model<Document>('DiscordPacer', schema);
   const ready = createChannelIndexGate(() => [model]);
+  const expiresAt = async (ttl: number) => new Date(+(await readServerTime(db)) + ttl);
+  // Upsert by the unique id alone so concurrent first writers cannot collide on a conditional filter.
+  const initialize = (key: string, state: DiscordPaceState, expires: Date) =>
+    model.updateOne({ _id: key }, { $setOnInsert: { state, expires } }, { upsert: true });
   return {
     now: async () => +(await readServerTime(db)),
     async read(key) {
@@ -79,48 +71,33 @@ export function createDiscordPaceStore(db: typeof import('mongoose')): DiscordPa
     },
     async observeBucket(key, bucket, observedAt, ttl) {
       await ready();
-      const next = replace({ version: randomUUID(), bucket, observedAt }, ttl);
-      // One id-only update orders confirmations across credentials without a client retry loop.
-      await model.updateOne(
-        { _id: key },
-        [
-          {
-            $replaceWith: {
-              $cond: [
-                {
-                  // Equal server milliseconds across credentials use a stable bucket tie-breaker.
-                  $lte: [
-                    [{ $ifNull: ['$state.observedAt', -1] }, { $ifNull: ['$state.bucket', ''] }],
-                    [observedAt, { $literal: bucket }],
-                  ],
-                },
-                next,
-                '$$ROOT',
-              ],
-            },
-          },
+      const state = { version: randomUUID(), bucket, observedAt };
+      const expires = await expiresAt(ttl);
+      const filter = {
+        _id: key,
+        $or: [
+          { 'state.observedAt': { $exists: false } },
+          { 'state.observedAt': { $lt: observedAt } },
+          { 'state.observedAt': observedAt, 'state.bucket': { $exists: false } },
+          { 'state.observedAt': observedAt, 'state.bucket': { $lte: bucket } },
         ],
-        { upsert: true, updatePipeline: true },
-      );
+      };
+      // An existing mapping normally takes one update. A racing insert must still honor observation order.
+      const update = { $set: { state }, $max: { expires } };
+      if ((await model.updateOne(filter, update)).matchedCount) return;
+      if (!(await initialize(key, state, expires)).upsertedCount) {
+        await model.updateOne(filter, update);
+      }
     },
     async write(key, version, next, ttl) {
       await ready();
-      const updated = replace(next, ttl);
-      // An unversioned contender matches by id, so losing initialization is a no-op.
+      const expires = await expiresAt(ttl);
+      if (!version && (await initialize(key, next, expires)).upsertedCount) return true;
       const result = await model.updateOne(
-        version ? { _id: key, 'state.version': version } : { _id: key },
-        [
-          {
-            $replaceWith: version
-              ? updated
-              : {
-                  $cond: [{ $eq: [{ $type: '$state.version' }, 'missing'] }, updated, '$$ROOT'],
-                },
-          },
-        ],
-        { upsert: !version, updatePipeline: true },
+        { _id: key, 'state.version': version ?? { $exists: false } },
+        { $set: { state: next }, $max: { expires } },
       );
-      return result.modifiedCount === 1 || result.upsertedCount === 1;
+      return result.matchedCount === 1;
     },
   };
 }
