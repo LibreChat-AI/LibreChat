@@ -2,7 +2,9 @@ import mongoose from 'mongoose';
 import { FEEDBACK_TAGS } from 'librechat-data-provider';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import type { TFeedbackTagKey } from 'librechat-data-provider';
+import type { PipelineStage } from 'mongoose';
 import type { AgentDeps } from './agent';
+import type { IAgent } from '../types';
 import { createInsightsMethods as createIndexedInsightsMethods } from './insights';
 import { backfillInsightsAttribution } from '../migrations/insightsAgentIds';
 import { createInsightsExclusionModel } from '../models/insightsExclusion';
@@ -10,6 +12,8 @@ import { createTransactionModel } from '../models/transaction';
 import { createSkillFileModel } from '../models/skillFile';
 import { createConversationModel } from '../models/convo';
 import { createMessageModel } from '../models/message';
+import { createActionModel } from '../models/action';
+import { createTokenModel } from '../models/token';
 import { createSkillModel } from '../models/skill';
 import { createAgentModel } from '../models/agent';
 import { createFileModel } from '../models/file';
@@ -150,6 +154,8 @@ beforeAll(async () => {
     createSkillFileModel(mongoose),
     createSkillModel(mongoose),
     createFileModel(mongoose),
+    createActionModel(mongoose),
+    createTokenModel(mongoose),
   ];
   await Promise.all(models.map((model) => model.init()));
 });
@@ -377,6 +383,70 @@ describe('Insights methods', () => {
     expect(await activeVersions()).toEqual([2]);
     await agents.removeAgentResourceFiles({ agent_id: 'agent-a', files: [file] });
     expect(await activeVersions()).toEqual([3]);
+  });
+
+  it.each([
+    ['keeps the running version active after an agent it hands off to is deleted', true, [1]],
+    ['marks no version active when the agent lost an agent that still exists', false, []],
+  ])('%s', async (_, deleted, expected) => {
+    const agents = createAgents();
+    const author = new mongoose.Types.ObjectId();
+    const agent = { provider: 'openAI', model: 'model', author };
+    await agents.createAgent({ ...agent, id: 'helper', name: 'Helper' });
+    await agents.createAgent({
+      ...agent,
+      id: 'agent-a',
+      name: 'Root',
+      edges: [{ from: 'agent-a', to: 'helper', edgeType: 'handoff' }],
+      subagents: { enabled: true, agent_ids: ['helper'] },
+    });
+    expect(await activeVersions()).toEqual([1]);
+    if (deleted) {
+      await agents.deleteAgent({ id: 'helper' });
+    } else {
+      await mongoose.models.Agent.updateOne(
+        { id: 'agent-a' },
+        { $set: { edges: [], 'subagents.agent_ids': [] } },
+      );
+    }
+    expect(await activeVersions()).toEqual(expected);
+  });
+
+  it('keeps the running version active after a save its history counts as unchanged', async () => {
+    const agents = createAgents();
+    await agents.createAgent({
+      id: 'agent-a',
+      name: 'Root',
+      provider: 'openAI',
+      model: 'model',
+      conversation_starters: ['First', 'Second'],
+      author: new mongoose.Types.ObjectId(),
+    });
+    await agents.updateAgent({ id: 'agent-a' }, { name: 'Renamed' });
+    await agents.updateAgent(
+      { id: 'agent-a' },
+      { conversation_starters: ['Second', 'First'], hide_sequential_outputs: false },
+    );
+    const saved = await mongoose.models.Agent.findOne({ id: 'agent-a' }).lean<IAgent>();
+    expect(saved?.conversation_starters).toEqual(['Second', 'First']);
+    expect(saved?.versions).toHaveLength(2);
+    expect(await activeVersions()).toEqual([2]);
+  });
+
+  it('marks the restored version active when a later one only removed its avatar', async () => {
+    const agents = createAgents();
+    await agents.createAgent({
+      id: 'agent-a',
+      name: 'Root',
+      provider: 'openAI',
+      model: 'model',
+      avatar: { filepath: '/images/root.png', source: 'local' },
+      author: new mongoose.Types.ObjectId(),
+    });
+    await agents.updateAgent({ id: 'agent-a' }, { $unset: { avatar: 1 } });
+    expect(await activeVersions()).toEqual([2]);
+    await agents.revertAgentVersion({ id: 'agent-a' }, 0);
+    expect(await activeVersions()).toEqual([1]);
   });
 
   it('marks no version active when the running model differs from every saved one', async () => {
@@ -809,16 +879,23 @@ describe('Insights methods', () => {
       charged: true,
       streams: [1000],
       sizes: [1000, 1000, 500],
+      together: 3,
       expected: [
         ['', 833, 833, 0, 833],
         ['model-x', 834, 834, 0, 834],
         ['model-y', 833, 0, 833, 833],
       ],
     },
-    { charged: false, streams: [], sizes: [], expected: [['Agent A', 2500, 1667, 833, 2500]] },
+    {
+      charged: false,
+      streams: [],
+      sizes: [],
+      together: 0,
+      expected: [['Agent A', 2500, 1667, 833, 2500]],
+    },
   ])(
     'counts the replies of a busy agent by model, streaming them only when charged: $charged',
-    async ({ charged, streams, sizes, expected }) => {
+    async ({ charged, streams, sizes, together, expected }) => {
       const createdAt = new Date(Date.now() - 60_000);
       const user = new mongoose.Types.ObjectId();
       const total = 2500;
@@ -856,7 +933,28 @@ describe('Insights methods', () => {
           }),
         );
       }
-      const reads = jest.spyOn(mongoose.models.Transaction, 'aggregate');
+      const { Transaction } = mongoose.models;
+      const aggregate = Transaction.aggregate.bind(Transaction);
+      let running = 0;
+      let busiest = 0;
+      const reads = jest.spyOn(Transaction, 'aggregate').mockImplementation(((
+        pipeline: PipelineStage[],
+      ) => {
+        const query = aggregate(pipeline);
+        const stage = pipeline[0] as { $match?: { messageId?: unknown } };
+        if (stage.$match?.messageId == null) return query;
+        running += 1;
+        busiest = Math.max(busiest, running);
+        const exec = query.exec.bind(query);
+        query.exec = (async () => {
+          try {
+            return await exec();
+          } finally {
+            running -= 1;
+          }
+        }) as never;
+        return query;
+      }) as never);
       const listed = jest.spyOn(mongoose.models.Message, 'aggregate');
       const { models } = await createScopedInsightsMethods().getInsights({ details: false });
       const fetches = listed.mock.results.map(({ value }) => value.options.batchSize);
@@ -868,6 +966,7 @@ describe('Insights methods', () => {
       });
       reads.mockRestore();
       expect(batches).toEqual(sizes);
+      expect(busiest).toBe(together);
       const outcomes = models.map(({ model, replies: counted }) => [
         model,
         counted?.responses,

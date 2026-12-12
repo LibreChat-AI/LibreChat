@@ -5,6 +5,7 @@ import {
   INSIGHTS_MAX_RANGE_DAYS,
   INSIGHTS_SEARCH_MAX_LENGTH,
   INSIGHTS_SEARCH_MIN_LENGTH,
+  pruneSubagentReferences,
 } from 'librechat-data-provider';
 import type {
   InsightsScope,
@@ -30,8 +31,8 @@ import type { ITransaction } from '~/schema/transaction';
 import type { AgentDeps } from './agent';
 import { SUBAGENT_THREAD_ID_PATTERN } from '~/utils/subagentThreadId';
 import { clearExcludedRecords } from './insightsAttribution';
+import { pruneEdges, requiresSkillsDisable } from './agent';
 import { filterExistingSkillIds } from './skill';
-import { requiresSkillsDisable } from './agent';
 
 type Scoped = {
   tenantId?: string;
@@ -103,6 +104,9 @@ type VersionSettings = {
   skills?: string[];
   tool_resources?: Record<string, { file_ids?: string[] } | null>;
   capabilities?: unknown[];
+  edges?: IAgent['edges'];
+  agent_ids?: string[];
+  subagents?: IAgent['subagents'];
   updatedAt?: Date | string | null;
 };
 type RecentConversation = {
@@ -148,6 +152,7 @@ const defaultLimit = 8;
 const recoveryBatch = 1000;
 const maxLimit = 50;
 const replyBatch = 1000;
+const replyLookups = 4;
 const replyUsageWindowMs = dayMs;
 const maxRebuilds = 3;
 const replyUsageContexts = ['message', 'abort', 'incomplete', 'reasoning', null];
@@ -417,13 +422,12 @@ const modelName = (model: unknown): string => (typeof model === 'string' ? model
 const replyKey = ({ conversationId, user, messageId }: ReplyIdentity): string =>
   JSON.stringify([conversationId, user, messageId]);
 
-const unorderedSettings = ['capabilities', 'skills', 'tools'];
 const presentationSettings = ['avatar', 'category', 'support_contact'];
 
-const comparable = (field: string, value: unknown) => {
+const comparable = (value: unknown) => {
   const empty = (Array.isArray(value) || _.isPlainObject(value)) && _.isEmpty(value);
-  if (value == null || empty) return null;
-  return unorderedSettings.includes(field) ? _.sortBy(value as unknown[]) : value;
+  if (!value || empty) return null;
+  return Array.isArray(value) ? _.sortBy(value, (item) => JSON.stringify(item)) : value;
 };
 
 const matchesCurrentSettings = (
@@ -432,7 +436,7 @@ const matchesCurrentSettings = (
   current: VersionSettings,
 ) =>
   _.difference(settings, presentationSettings).every((field) =>
-    _.isEqual(comparable(field, version[field]), comparable(field, current[field])),
+    _.isEqual(comparable(version[field]), comparable(current[field])),
   );
 
 const unversioned = [
@@ -448,26 +452,55 @@ const unversioned = [
   'versions',
 ];
 
-const restoredDifferences = (version: VersionSettings, current: VersionSettings) =>
-  Object.keys(version).filter(
-    (field) => field !== 'updatedAt' && !_.isEqual(version[field], current[field]),
-  ).length;
+const restoredDifferences = (
+  settings: string[],
+  version: VersionSettings,
+  current: VersionSettings,
+) =>
+  settings.filter((field) => !_.isEqual(comparable(version[field]), comparable(current[field])))
+    .length;
 
 const linkedSkills = ({ skills }: VersionSettings): string[] => skills ?? [];
 
 const linkedFiles = ({ tool_resources }: VersionSettings): string[] =>
   _.compact(_.flatMap(_.values(tool_resources), 'file_ids'));
 
+const edgeEnds = (edges?: IAgent['edges']): unknown[] =>
+  (edges ?? []).flatMap(({ from, to }) => [from, to].flat());
+
+const linkedAgents = ({ edges, agent_ids, subagents }: VersionSettings): string[] =>
+  _.uniq(
+    [
+      ...edgeEnds(edges),
+      ...(agent_ids ?? []),
+      ...(subagents?.agent_ids ?? []),
+      ...(subagents?.graphs ?? []).flatMap((graph) => [
+        ...(graph.agent_ids ?? []),
+        graph.entry_agent_id,
+        graph.result_agent_id,
+        ...edgeEnds(graph.edges),
+      ]),
+    ].filter((id): id is string => typeof id === 'string' && id !== ''),
+  );
+
 function withoutDeleted(
   version: VersionSettings,
   skillIds: string[],
   fileIds: string[],
+  agentIds: string[],
 ): VersionSettings {
   const linked = linkedSkills(version);
   const skills = _.difference(linked, skillIds);
   const emptied = linked.length > 0 && skills.length === 0;
+  const removed = new Set(agentIds);
+  const { agent_ids, subagents } = version;
   return {
     ...version,
+    ...(linkedAgents(version).some((id) => removed.has(id)) && {
+      edges: pruneEdges(version.edges, removed),
+      ...(agent_ids != null && { agent_ids: agent_ids.filter((id) => !removed.has(id)) }),
+      ...(subagents != null && { subagents: pruneSubagentReferences(subagents, removed) }),
+    }),
     ...(linked.length > 0 && { skills }),
     ...(emptied && requiresSkillsDisable(version.skills_scope) && { skills_enabled: false }),
     ...(linkedFiles(version).length > 0 && {
@@ -490,14 +523,20 @@ async function withoutDeletedLinks(
     _.difference(_.uniq(versions.flatMap(linked)), linked(current));
   const skillIds = unlinked(linkedSkills);
   const fileIds = unlinked(linkedFiles);
+  const agentIds = unlinked(linkedAgents);
   const File = mongoose.models.File as Model<IMongoFile>;
-  const [keptSkills, keptFiles] = await Promise.all([
+  const Agent = mongoose.models.Agent as Model<IAgent>;
+  const [keptSkills, keptFiles, keptAgents] = await Promise.all([
     filterExistingSkillIds(mongoose, skillIds, isExternalSkillId),
     fileIds.length > 0 ? File.distinct('file_id', { file_id: { $in: fileIds } }) : [],
+    agentIds.length > 0 ? Agent.distinct('id', { id: { $in: agentIds } }) : [],
   ]);
   const deletedSkills = _.difference(skillIds, keptSkills);
   const deletedFiles = _.difference(fileIds, keptFiles);
-  return versions.map((version) => withoutDeleted(version, deletedSkills, deletedFiles));
+  const deletedAgents = _.difference(agentIds, keptAgents);
+  return versions.map((version) =>
+    withoutDeleted(version, deletedSkills, deletedFiles, deletedAgents),
+  );
 }
 
 async function getSavedVersions(
@@ -531,7 +570,10 @@ async function getSavedVersions(
   const candidates = _.rangeRight(versions.length).filter((index) =>
     matchesCurrentSettings(settings, versions[index], agent),
   );
-  const activeIndex = _.minBy(candidates, (index) => restoredDifferences(versions[index], agent));
+  const defaults: Record<string, unknown> = _.pick(new Agent().toObject(), settings);
+  const activeIndex = _.minBy(candidates, (index) =>
+    restoredDifferences(settings, { ...defaults, ...versions[index] }, agent),
+  );
   return versions.map((snapshot, index) => {
     const date = snapshot?.updatedAt == null ? null : new Date(snapshot.updatedAt);
     return {
@@ -849,14 +891,18 @@ export function createInsightsMethods(
       ])
         .option({ batchSize: replyBatch })
         .cursor();
+      let batches: Reply[][] = [];
       let batch: Reply[] = [];
       for await (const reply of cursor) {
         batch.push(reply);
         if (batch.length < replyBatch) continue;
-        await count(batch);
+        batches.push(batch);
         batch = [];
+        if (batches.length < replyLookups) continue;
+        await Promise.all(batches.map(count));
+        batches = [];
       }
-      await count(batch);
+      await Promise.all([...batches, batch].map(count));
       return counts;
     };
 
