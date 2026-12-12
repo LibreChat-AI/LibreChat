@@ -50,8 +50,7 @@ export default function Binding({
     guilds.data?.pages.flatMap((page) => page.guilds).filter((guild) => guild.state === 'active') ??
     [];
   const bindings = existing.data?.pages.flatMap((page) => page.bindings) ?? [];
-  const sole =
-    guilds.isSuccess && !guilds.hasNextPage && active.length === 1 ? active[0] : undefined;
+  const sole = !guilds.hasNextPage && active.length === 1 ? active[0] : undefined;
   const automatic = sole?.installationId ?? '';
   const [previous, setPrevious] = useState(automatic);
   if (automatic !== previous) {
@@ -102,6 +101,7 @@ export default function Binding({
     status.isSuccess &&
     !status.isFetching &&
     !write.isLoading &&
+    guilds.isSuccess &&
     !guilds.isFetching;
   const state = ready ? status.data : undefined;
   const inspection = state?.inspection;
@@ -283,7 +283,7 @@ export default function Binding({
         </>
       )}
       <p id={id + '-status'} role="status" className={message ? undefined : 'sr-only'}>
-        {!write.isError && message}
+        {message}
       </p>
       {write.isError && <Alert variant="error">{localize('com_ui_discord_changed')}</Alert>}
       {confirm && channel && (
