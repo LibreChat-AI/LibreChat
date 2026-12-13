@@ -1,7 +1,7 @@
 import '@testing-library/jest-dom';
 import { useState } from 'react';
 import userEvent from '@testing-library/user-event';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import { OGDialog, OGDialogContent, OGDialogTitle } from '../OriginalDialog';
 
 function Stack() {
@@ -20,6 +20,24 @@ function Stack() {
         </OGDialog>
       </OGDialogContent>
     </OGDialog>
+  );
+}
+
+/** Two sibling dialogs, the way a flow that replaces one dialog with another stacks them. */
+function Siblings({ lower }: { lower: boolean }) {
+  return (
+    <>
+      <OGDialog open={lower}>
+        <OGDialogContent>
+          <OGDialogTitle>First</OGDialogTitle>
+        </OGDialogContent>
+      </OGDialog>
+      <OGDialog open>
+        <OGDialogContent>
+          <OGDialogTitle>Second</OGDialogTitle>
+        </OGDialogContent>
+      </OGDialog>
+    </>
   );
 }
 
@@ -42,5 +60,17 @@ describe('stacked dialog scrim', () => {
     expect(screen.queryByRole('dialog', { name: 'New key' })).not.toBeInTheDocument();
     expect(screen.getByRole('dialog', { name: 'API keys' })).toBeInTheDocument();
     expect(darkening()).toEqual([lower]);
+  });
+
+  it('hands the scrim to the dialog left open when the one painting it closes first', async () => {
+    const { rerender } = render(<Siblings lower />);
+    expect(darkening()).toHaveLength(1);
+
+    rerender(<Siblings lower={false} />);
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'First' })).not.toBeInTheDocument(),
+    );
+    expect(screen.getByRole('dialog', { name: 'Second' })).toBeInTheDocument();
+    await waitFor(() => expect(darkening()).toHaveLength(1));
   });
 });

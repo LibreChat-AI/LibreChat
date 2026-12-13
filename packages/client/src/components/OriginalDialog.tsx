@@ -377,32 +377,82 @@ export const DIALOG_SCRIM_CLASS = 'bg-scrim';
  *  the Settings panel's, joins by carrying `data-scrim="shown"` itself. */
 const shownScrims = '[data-scrim="shown"]:not([data-state="closed"]):not([data-leave])';
 
+/** Clear overlays, oldest first, that take over the scrim if the one painting it closes first. */
+const waiting: Array<{ element: HTMLElement; take: () => void }> = [];
+
+const isOpen = (element: HTMLElement): boolean =>
+  element.isConnected && element.getAttribute('data-state') !== 'closed';
+
+/**
+ * Watches the overlay painting the scrim and, once it closes or leaves, hands the scrim to the
+ * oldest clear overlay still open, so a dialog left open never sits on an undimmed page.
+ * Returns the hand-over, for an overlay that leaves without closing.
+ */
+const holdScrim = (element: HTMLElement): (() => void) => {
+  let held = true;
+  const pass = (): void => {
+    if (!held) {
+      return;
+    }
+    held = false;
+    observer.disconnect();
+    const index = waiting.findIndex((entry) => isOpen(entry.element));
+    waiting.splice(0, index < 0 ? waiting.length : index + 1)[index]?.take();
+  };
+  const observer = new MutationObserver(() => {
+    if (element.getAttribute('data-state') === 'closed') {
+      pass();
+    }
+  });
+  observer.observe(element, { attributes: true, attributeFilter: ['data-state'] });
+  return pass;
+};
+
 /**
  * Keeps one dark layer on the page however many dialogs stack. An overlay that mounts open looks
- * for a scrim that is already shown, and if there is one it stays transparent, so a dialog over a
+ * for a scrim that is already shown, and if there is one it stays clear, so a dialog over a
  * dialog adds no darkening and the lower one keeps its color. It still blocks the pointer the way
- * it always has. The answer holds for the overlay's life, so the darkness never re-fades while
- * the stack changes. The document is the scope rather than the React tree because stacked
- * dialogs are often siblings, and a nested provider is no sign that the parent is open. A
- * force-mounted overlay that mounts closed never decides and keeps its scrim, as before.
+ * it always has. The answer holds while the stack changes, so the darkness never re-fades; only
+ * when the overlay painting the scrim closes first does the oldest clear one still open take it
+ * over. The document is the scope rather than the React tree because stacked dialogs are often
+ * siblings, and a nested provider is no sign that the parent is open. A force-mounted overlay
+ * that mounts closed never decides and keeps its scrim, as before.
  */
 export function useScrim<T extends HTMLElement>(
   ref: React.ForwardedRef<T>,
 ): { ref: (node: T | null) => void; 'data-scrim': string; nested: boolean } {
   const [scrim, setScrim] = React.useState<'pending' | 'shown' | 'nested'>('pending');
-  const decided = React.useRef(false);
+  const node = React.useRef<T | null>(null);
+  const release = React.useRef<(() => void) | null>(null);
 
   const composed = React.useCallback(
     (element: T | null) => {
-      if (element != null && !decided.current && element.getAttribute('data-state') !== 'closed') {
-        decided.current = true;
+      if (
+        element != null &&
+        node.current == null &&
+        element.getAttribute('data-state') !== 'closed'
+      ) {
         const below = Array.from(element.ownerDocument.querySelectorAll(shownScrims)).some(
           (other) => other !== element,
         );
-        const next = below ? 'nested' : 'shown';
         /** Set now, not on the next render, so a dialog opening in the same commit sees it. */
-        element.setAttribute('data-scrim', next);
-        setScrim(next);
+        element.setAttribute('data-scrim', below ? 'nested' : 'shown');
+        setScrim(below ? 'nested' : 'shown');
+        if (below) {
+          waiting.push({
+            element,
+            take: () => {
+              element.setAttribute('data-scrim', 'shown');
+              setScrim('shown');
+              release.current = holdScrim(element);
+            },
+          });
+        } else {
+          release.current = holdScrim(element);
+        }
+      }
+      if (element != null) {
+        node.current = element;
       }
       if (typeof ref === 'function') {
         ref(element);
@@ -411,6 +461,20 @@ export function useScrim<T extends HTMLElement>(
       }
     },
     [ref],
+  );
+
+  /** Strict Mode runs this cleanup with the overlay still on the page, so only a node that has
+   *  really left hands the scrim over. One kept for its exit animation is marked closed, which
+   *  the observer answers instead. */
+  React.useLayoutEffect(
+    () => () => {
+      queueMicrotask(() => {
+        if (node.current != null && !node.current.isConnected) {
+          release.current?.();
+        }
+      });
+    },
+    [],
   );
 
   return { ref: composed, 'data-scrim': scrim, nested: scrim === 'nested' };
