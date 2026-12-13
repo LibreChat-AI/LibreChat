@@ -1,0 +1,790 @@
+import { Types } from 'mongoose';
+import { logger, COUNTED_INSTALL_STATES } from '@librechat/data-schemas';
+import { ListingErrorCodes, PermissionBits, getMarketplaceConfig } from 'librechat-data-provider';
+import type {
+  ListingErrorCode,
+  TListingInstall,
+  TMarketplaceConfig,
+  TListingRequirement,
+} from 'librechat-data-provider';
+import type {
+  InstallContext,
+  InstallerRegistry,
+  DependencyResult,
+  MarketplaceInstaller,
+} from './types';
+import type { InstallDb, InstallRow, InstallPrincipal } from './db';
+import type { PermissionParams } from '../publish/service';
+import type { DistributedLock } from '~/cache/lock';
+import type { ListingReadDeps } from '../read';
+import type { ServerRequest } from '~/types';
+import { getSafeErrorMetadata } from '~/utils/errors';
+import { InstallPendingError } from './types';
+
+/** An install row with plain string ids. */
+export type Row = InstallRow;
+
+export interface InstallServiceDeps {
+  db: InstallDb;
+  installers: InstallerRegistry;
+  lock: DistributedLock;
+  /** Whether the user holds all of `requiredPermission` on a resource. */
+  checkPermission: (params: PermissionParams) => Promise<boolean>;
+  /** Whether the user's role holds the kind's `USE` and `CREATE`. */
+  canInstall: (req: ServerRequest, kind: string) => Promise<boolean>;
+}
+
+export interface InstallCaller {
+  req: ServerRequest;
+  user: { id: string; name?: string; tenantId?: string };
+  principals: () => Promise<InstallPrincipal[]>;
+  config: TMarketplaceConfig;
+}
+
+/** The caller's principals for the visibility of a listing, resolved when first needed. */
+export const principalsOf =
+  (
+    getUserPrincipals: ListingReadDeps['getUserPrincipals'],
+    user: { id: string; role?: string; idOnTheSource?: string | null },
+  ): InstallCaller['principals'] =>
+  async () =>
+    (
+      await getUserPrincipals({
+        userId: user.id,
+        role: user.role,
+        idOnTheSource: user.idOnTheSource,
+      })
+    ).map(({ principalType, principalId }) => ({
+      principalType,
+      principalId: principalId == null ? undefined : String(principalId),
+    }));
+
+export type InstallResult =
+  | { ok: true; value: TListingInstall }
+  | { ok: false; error: { code: ListingErrorCode } };
+
+/** Default for `marketplace.install.lockMs`. */
+export const INSTALL_LOCK_MS = 60_000;
+/** The lock one user's install of one listing runs under, shared by requests and the repair sweep. */
+export const installLockKey = (user: { id: string; tenantId?: string }, listingId: string) =>
+  `marketplace:install:${user.tenantId ?? ''}:${user.id}:${listingId.toLowerCase()}`;
+/**
+ * Runs `work` under the (user, listing) lock; a second run in flight gets `busy`. Installs and
+ * updates write files and can outlive the lock's expiry, so it is renewed while they run.
+ */
+export async function withInstallLock<T>(
+  lock: DistributedLock,
+  key: string,
+  work: (held: () => boolean) => Promise<T>,
+  busy: () => Promise<T>,
+  lockMs: number = INSTALL_LOCK_MS,
+): Promise<T> {
+  const token = await lock.acquire(key, lockMs);
+  if (!token) {
+    return busy();
+  }
+  /** Set once a renewal reports the lease gone: `work` stops writing, as the lock's new owner may be. */
+  let lost = false;
+  const heartbeat = setInterval(
+    () => {
+      lock
+        .extend(key, token, lockMs)
+        .then((extended) => {
+          lost ||= extended === false;
+        })
+        .catch((error) => {
+          /** A renewal that could not be confirmed fails closed: the lease may be gone. */
+          lost = true;
+          logger.warn('[marketplace] install lock renewal failed', getSafeErrorMetadata(error));
+        });
+    },
+    Math.floor(lockMs / 3),
+  );
+  heartbeat.unref?.();
+  try {
+    return await work(() => !lost);
+  } finally {
+    clearInterval(heartbeat);
+    await lock.release(key, token).catch(() => false);
+  }
+}
+const fail = (code: ListingErrorCode) => ({ ok: false, error: { code } }) as const;
+const counted = (state: string): boolean =>
+  (COUNTED_INSTALL_STATES as readonly string[]).includes(state);
+const KEPT_STATES = ['orphaned', 'disabled'];
+
+/** What the client sees of an install row. */
+export function toInstall(row: Row, version?: number, latest?: number): TListingInstall {
+  const installed = row.state !== 'failed' && row.state !== 'pending';
+  return {
+    installed,
+    state: row.state,
+    targetId: row.targetId,
+    ...(version !== undefined && { version }),
+    ...(row.error && { error: { code: row.error.code } }),
+    ...(latest !== undefined && { latestVersion: latest }),
+    updateAvailable:
+      installed &&
+      !KEPT_STATES.includes(row.state) &&
+      version !== undefined &&
+      latest !== undefined &&
+      latest > version,
+  };
+}
+
+/** The caller's side of an install context: the request, the user, the listing and its kind. */
+export type SettleContext = Omit<InstallContext, 'targetId' | 'version' | 'installDependency'> & {
+  kind: string;
+  /** The user's principals, for the visibility of a dependency; none means tenant-visible only. */
+  principals?: InstallCaller['principals'];
+};
+
+export interface InstallService {
+  /** `reviewed` is the version id the user saw; any other resolved version fails and changes nothing. */
+  install: (
+    caller: InstallCaller,
+    listingId: string,
+    key: string,
+    reviewed?: string,
+  ) => Promise<InstallResult>;
+  update: (caller: InstallCaller, listingId: string, reviewed?: string) => Promise<InstallResult>;
+  status: (caller: InstallCaller, listingId: string) => Promise<TListingInstall>;
+  uninstall: (
+    caller: InstallCaller,
+    listingId: string,
+    options: { deleteCopy: boolean },
+  ) => Promise<{ ok: true } | { ok: false; error: { code: ListingErrorCode } }>;
+  /** Runs one stored install row through the state machine; the repair sweep calls it. */
+  settle: (
+    context: SettleContext,
+    row: Row,
+    version: InstallContext['version'],
+    /** Whether the caller still holds the install lock; a lost lease stops the writes. */
+    held?: () => boolean,
+  ) => Promise<Row['state']>;
+}
+
+export function createInstallService(deps: InstallServiceDeps): InstallService {
+  const { db } = deps;
+
+  /**
+   * The state machine: make the copy under the row's pre-allocated id (the installer finishes
+   * whatever an earlier attempt left), then `active`. A coded failure marks the row `failed` and
+   * removes the copy when this attempt was the one that started it.
+   */
+  async function settle(
+    base: SettleContext,
+    row: Row,
+    version: InstallContext['version'],
+    held: () => boolean = () => true,
+  ): Promise<Row['state']> {
+    const installer = deps.installers.get(base.kind) as MarketplaceInstaller;
+    let targetId = row.targetId;
+    if (KEPT_STATES.includes(row.state)) {
+      return row.state;
+    }
+    const target = { targetId, userId: base.user.id, listingId: row.listingId.toString() };
+    const present = await installer.exists(target);
+    if (present && row.state !== 'pending') {
+      /** An earlier attempt may have stopped between the row turning active and the count moving. */
+      if (counted(row.state)) {
+        await db.recountListingInstalls(row.listingId);
+      }
+      return row.state;
+    }
+    let current = row.state;
+    if (!present && current !== 'pending') {
+      /**
+       * A deleted copy is rebuilt as a pending install, so a stop part way is retried or repaired
+       * whole. It gets a new copy id: a soft-deleted skill still holds the old one.
+       */
+      /** The existence lookup can outlast the lease: a successor's finished copy is not ours to replace. */
+      if (!held()) {
+        return current;
+      }
+      const fresh = new Types.ObjectId().toString();
+      const moved = await db.setInstallState({
+        id: row._id,
+        state: 'pending',
+        from: [current],
+        fromTargetId: row.targetId,
+        targetId: fresh,
+        attempts: 1,
+      });
+      /** A successor that already rebuilt or finished this row owns it now: report its state. */
+      if (!moved) {
+        return (await db.getInstall(row.userId, row.listingId))?.state ?? current;
+      }
+      if (counted(current)) {
+        await db.recountListingInstalls(row.listingId);
+      }
+      current = 'pending';
+      targetId = fresh;
+      /** Everything below, the failure cleanup included, works on the copy made under the new id. */
+      target.targetId = fresh;
+    }
+    const context: InstallContext = {
+      ...base,
+      targetId,
+      version,
+      installDependency: (listingId, minVersion) => dependency(base, row, listingId, minVersion),
+      held,
+    };
+    /**
+     * The lease is checked before and after the installer runs. Its writes land on this row's own
+     * target id, so a worker that loses the lease mid-create only repeats work the new owner redoes.
+     */
+    if (!held()) {
+      return current;
+    }
+    let created: Awaited<ReturnType<typeof installer.create>>;
+    try {
+      created = await installer.create(context);
+    } catch (error) {
+      /** Not an outcome: the row stays as it is and the repair sweep tries again. */
+      if (error instanceof InstallPendingError) {
+        return current;
+      }
+      throw error;
+    }
+    /** A worker whose lease lapsed stops here: the lock's new owner settles the row. */
+    if (!held()) {
+      return current;
+    }
+    /** A takedown that landed while the copy was being made must not leave a usable copy. */
+    const outcome =
+      created.ok && (await db.getListing(row.listingId, { primary: true }))?.state === 'removed'
+        ? ({ ok: false, code: ListingErrorCodes.REMOVED } as const)
+        : created;
+    const from = [current];
+    if (!outcome.ok) {
+      if (!present || current === 'pending') {
+        /** A copy that cannot be removed leaves the row `pending`, so the repair sweep retries the cleanup. */
+        const cleaned = await Promise.resolve()
+          .then(async () => {
+            /** A worker whose lease lapsed removes nothing: the copy may be a successor's now. */
+            if (!held()) {
+              return false;
+            }
+            /** A shared grant is revoked even when already gone: revoking also fences caches and connections. */
+            if (installer.sharedTarget || (await installer.exists(target))) {
+              /** The lease can lapse during the existence read, so it is checked again here. */
+              if (!held()) {
+                return false;
+              }
+              await installer.remove(target);
+            }
+            return true;
+          })
+          .catch((error) => {
+            logger.warn('[marketplace] install cleanup failed', getSafeErrorMetadata(error));
+            return false;
+          });
+        if (!cleaned) {
+          return current;
+        }
+      }
+      const prev = await db.setInstallState({
+        id: row._id,
+        state: 'failed',
+        from,
+        error: { code: outcome.code },
+      });
+      if (prev && counted(prev.state)) {
+        await db.recountListingInstalls(row.listingId);
+      }
+      return 'failed';
+    }
+    /** The row is settled only while this worker still holds the lease; its successor settles it otherwise. */
+    if (!held()) {
+      return current;
+    }
+    const state = outcome.needsAuth ? 'needs_auth' : 'active';
+    const prev = await db.setInstallState({
+      id: row._id,
+      state,
+      from,
+      versionId: version.id,
+    });
+    if (prev) {
+      await db.recountListingInstalls(row.listingId);
+    }
+    return state;
+  }
+
+  const locked = <T>(
+    key: string,
+    lockMs: number,
+    work: (held: () => boolean) => Promise<T>,
+    busy: () => Promise<T>,
+  ): Promise<T> => withInstallLock(deps.lock, key, work, busy, lockMs);
+
+  /** The id is lowercased so the two spellings of one listing id share a lock. */
+  const lockKey = (caller: InstallCaller, listingId: string) =>
+    installLockKey(caller.user, listingId);
+
+  /** Install rows say who made the copy, not what the user may still do to it: the ACL is read live. */
+  const can = (caller: InstallCaller, row: Row, requiredPermission: number) =>
+    deps.checkPermission({
+      userId: caller.user.id,
+      role: caller.req.user?.role,
+      resourceType: row.targetType,
+      resourceId: row.targetId,
+      requiredPermission,
+    });
+
+  const base = (caller: InstallCaller, listingId: string, kind: string): SettleContext => ({
+    req: caller.req,
+    user: caller.user,
+    principals: caller.principals,
+    listingId,
+    kind,
+  });
+
+  /** The install as the client sees it, with any fields its kind adds. */
+  async function describe(row: Row, version?: number, latest?: number): Promise<TListingInstall> {
+    const base = toInstall(row, version, latest);
+    const installer = deps.installers.forResource(row.targetType);
+    if (!base.installed || !installer) {
+      return base;
+    }
+    const target = {
+      targetId: row.targetId,
+      userId: row.userId,
+      listingId: row.listingId,
+    };
+    const extra = (await installer.describe?.(target)) ?? {};
+    /** The user's own credentials decide `needs_auth`, not what the install recorded. */
+    let state = base.state;
+    if (installer.needsAuth && (state === 'active' || state === 'needs_auth')) {
+      try {
+        const pending = await installer.needsAuth(target);
+        if (pending !== undefined) {
+          state = pending ? 'needs_auth' : 'active';
+        }
+      } catch (error) {
+        logger.warn('[marketplace] install auth state unavailable', getSafeErrorMetadata(error));
+      }
+    }
+    return { ...base, ...extra, state };
+  }
+
+  /**
+   * One dependency of a copy, installed for the same user through this service: an installed
+   * dependency at or above `minVersion` is left alone, an older one is updated, a missing one is
+   * installed under a key derived from the parent row, so a retry makes no second install. A
+   * dependency that is hidden, too old, itself an agent (no nesting) or that fails is
+   * `unavailable`, and the parent installs without it; one another request is still installing
+   * is `pending`, and the parent waits for it.
+   */
+  async function dependency(
+    parent: SettleContext,
+    row: Row,
+    listingId: string,
+    minVersion: number,
+  ): Promise<DependencyResult> {
+    const caller: InstallCaller = {
+      req: parent.req,
+      user: parent.user,
+      principals: parent.principals ?? (async () => []),
+      config: getMarketplaceConfig(parent.req.config?.config?.marketplace),
+    };
+    const [found, before] = await Promise.all([
+      db.getInstallableListing(listingId, {
+        userId: caller.user.id,
+        principals: caller.principals,
+      }),
+      db.getInstallStatus(caller.user.id, listingId),
+    ]);
+    let live = before.install?.state === 'active' || before.install?.state === 'needs_auth';
+    if (live && before.install) {
+      /** A row whose copy the user deleted is not installed: it falls through to install it again. */
+      const kind = found.ok ? found.value.listing.kind : (await db.getListing(listingId))?.kind;
+      const installer = kind ? deps.installers.get(kind) : undefined;
+      live =
+        !installer ||
+        (await installer.exists({
+          targetId: before.install.targetId,
+          userId: caller.user.id,
+          listingId,
+        }));
+    }
+    const old = live && (before.version ?? 0) < minVersion;
+    if (live && !old) {
+      return outcomeOf(toInstall(before.install as Row, before.version));
+    }
+    const usable =
+      found.ok && found.value.listing.kind !== 'agent' && found.value.version.version >= minVersion;
+    /** A skill or prompt below the version asked for holds the user's content: it updates only through the reviewed update. */
+    if (!usable || (old && found.value.listing.kind !== 'mcpServer')) {
+      return { state: 'unavailable' };
+    }
+    const result = old
+      ? await service.update(caller, listingId)
+      : await service.install(caller, listingId, `dep:${row._id.toString()}:${listingId}`);
+    if (!result.ok) {
+      /** A busy lock is temporary: the parent stays pending and the repair sweep retries it. */
+      return {
+        state: result.error.code === ListingErrorCodes.INSTALL_CONFLICT ? 'pending' : 'unavailable',
+      };
+    }
+    /** The returned install is what counts, not the row read before the call. */
+    if (result.value.version !== undefined && result.value.version < minVersion) {
+      return { state: 'unavailable' };
+    }
+    return { ...outcomeOf(result.value), ...(!live && { fresh: true }) };
+  }
+
+  const DEPENDENCY_STATES: Record<string, DependencyResult['state']> = {
+    active: 'ready',
+    needs_auth: 'needs_auth',
+    pending: 'pending',
+  };
+  const outcomeOf = (install: TListingInstall): DependencyResult => ({
+    state: DEPENDENCY_STATES[install.state ?? ''] ?? 'unavailable',
+    ...(install.targetId && { targetId: install.targetId }),
+  });
+
+  /** Where each dependency of a version stands for the caller, for the install dialog. */
+  async function requirements(
+    caller: InstallCaller,
+    requires: Array<{ listingId: { toString(): string }; minVersion: number }>,
+  ): Promise<TListingRequirement[]> {
+    const viewer = { userId: caller.user.id, principals: caller.principals };
+    return Promise.all(
+      requires.map(async ({ listingId, minVersion }) => {
+        const id = listingId.toString();
+        const [found, status] = await Promise.all([
+          db.getInstallableListing(id, viewer),
+          db.getInstallStatus(caller.user.id, id),
+        ]);
+        const seen = found.ok
+          ? { kind: found.value.listing.kind, name: found.value.listing.card.name }
+          : {};
+        let live = status.install?.state === 'active' || status.install?.state === 'needs_auth';
+        if (live && status.install) {
+          /** A row whose copy the user deleted is not installed. */
+          const kind = found.ok ? found.value.listing.kind : (await db.getListing(id))?.kind;
+          const installer = kind ? deps.installers.get(kind) : undefined;
+          live =
+            !installer ||
+            (await installer.exists({
+              targetId: status.install.targetId,
+              userId: caller.user.id,
+              listingId: id,
+            }));
+        }
+        let state: TListingRequirement['state'] = 'unavailable';
+        const behind = live && (status.version ?? 0) < minVersion;
+        if (live && !behind) {
+          state = 'installed';
+        } else if (
+          found.ok &&
+          !(behind && found.value.listing.kind !== 'mcpServer') &&
+          found.value.version.version >= minVersion &&
+          deps.installers.get(found.value.listing.kind) &&
+          caller.config.kinds.includes(found.value.listing.kind) &&
+          (await deps.canInstall(caller.req, found.value.listing.kind))
+        ) {
+          /** The same gates `install` applies, so the label matches what an install would allow. */
+          state = 'installable';
+        }
+        return { listingId: id, minVersion, state, ...seen };
+      }),
+    );
+  }
+
+  async function view(row: Row): Promise<TListingInstall> {
+    const status = await db.getInstallStatus(row.userId, row.listingId);
+    return describe(status.install ?? row, status.version, status.latest?.version);
+  }
+
+  const service: InstallService = {
+    settle,
+
+    async install(caller, listingId, key, reviewed) {
+      const found = await db.getInstallableListing(listingId, {
+        userId: caller.user.id,
+        principals: caller.principals,
+      });
+      if (!found.ok) {
+        return fail(ListingErrorCodes.NOT_FOUND);
+      }
+      const { listing, version } = found.value;
+      const installer = deps.installers.get(listing.kind);
+      if (!installer || !caller.config.kinds.includes(listing.kind)) {
+        return fail(ListingErrorCodes.KIND_DISABLED);
+      }
+      if (!(await deps.canInstall(caller.req, listing.kind))) {
+        return fail(ListingErrorCodes.FORBIDDEN);
+      }
+      if (reviewed !== undefined && reviewed !== version._id.toString()) {
+        return fail(ListingErrorCodes.VERSION_CHANGED);
+      }
+      const run = async (held: () => boolean): Promise<InstallResult> => {
+        /**
+         * The version was resolved before the lock: one approved meanwhile is read here, so it is
+         * neither missed (the user reviewed another) nor rolled back by rebuilding at the old one.
+         */
+        const latest = await db.getInstallableListing(
+          listingId,
+          { userId: caller.user.id, principals: caller.principals },
+          { primary: true },
+        );
+        if (!latest.ok) {
+          return fail(ListingErrorCodes.NOT_FOUND);
+        }
+        if (reviewed !== undefined && reviewed !== latest.value.version._id.toString()) {
+          return fail(ListingErrorCodes.VERSION_CHANGED);
+        }
+        /** The row is read or created under the lock, so no other install of it is mid-flight. */
+        const row = await db.beginInstall({
+          userId: caller.user.id,
+          listingId,
+          versionId: latest.value.version._id.toString(),
+          targetType: installer.resourceType,
+          idempotencyKey: key,
+        });
+        const settled = latest.value.version;
+        const files = (settled.files ?? []).map(({ path, sha256 }) => ({ path, sha256 }));
+        await settle(
+          base(caller, listingId, listing.kind),
+          row,
+          {
+            id: settled._id.toString(),
+            version: settled.version,
+            payload: settled.payload,
+            files,
+          },
+          held,
+        );
+        return { ok: true, value: await view(row) };
+      };
+      /** Another request holds the lock: report the row it is working on, `pending` if not yet made. */
+      const busy = async (): Promise<InstallResult> => {
+        const row = await db.getInstall(caller.user.id, listingId);
+        return {
+          ok: true,
+          value: row
+            ? await view(row)
+            : { installed: false, state: 'pending', updateAvailable: false },
+        };
+      };
+      return locked(lockKey(caller, listingId), caller.config.install.lockMs, run, busy);
+    },
+
+    async update(caller, listingId, reviewed) {
+      const found = await db.getInstallableListing(listingId, {
+        userId: caller.user.id,
+        principals: caller.principals,
+      });
+      if (!found.ok) {
+        return fail(ListingErrorCodes.NOT_FOUND);
+      }
+      const { listing, version: seen } = found.value;
+      const installer = deps.installers.get(listing.kind);
+      if (!installer || !caller.config.kinds.includes(listing.kind)) {
+        return fail(ListingErrorCodes.KIND_DISABLED);
+      }
+      if (!(await deps.canInstall(caller.req, listing.kind))) {
+        return fail(ListingErrorCodes.FORBIDDEN);
+      }
+      if (reviewed !== undefined && reviewed !== seen._id.toString()) {
+        return fail(ListingErrorCodes.VERSION_CHANGED);
+      }
+      const run = async (held: () => boolean): Promise<InstallResult> => {
+        /** Read again under the lock: a version approved since the check above is not the one the user saw. */
+        const latest = await db.getInstallableListing(
+          listingId,
+          { userId: caller.user.id, principals: caller.principals },
+          { primary: true },
+        );
+        if (!latest.ok) {
+          return fail(ListingErrorCodes.NOT_FOUND);
+        }
+        const { version } = latest.value;
+        if (reviewed !== undefined && reviewed !== version._id.toString()) {
+          return fail(ListingErrorCodes.VERSION_CHANGED);
+        }
+        const row = await db.getInstall(caller.user.id, listingId);
+        if (!row) {
+          return fail(ListingErrorCodes.NOT_FOUND);
+        }
+        if (row.state !== 'active' && row.state !== 'needs_auth') {
+          return fail(ListingErrorCodes.INVALID);
+        }
+        if (row.versionId === version._id.toString()) {
+          return { ok: true, value: await view(row) };
+        }
+        /** The version was resolved before the lock: a newer update that landed meanwhile is not rolled back. */
+        const current = (await db.getInstallStatus(row.userId, row.listingId)).version;
+        if (current !== undefined && current >= version.version) {
+          return { ok: true, value: await view(row) };
+        }
+        const target = row.targetId;
+        if (
+          !(await installer.exists({
+            targetId: target,
+            userId: caller.user.id,
+            listingId: row.listingId,
+          }))
+        ) {
+          return fail(ListingErrorCodes.NOT_FOUND);
+        }
+        /** Copies are the user's own: editing them needs EDIT now. A shared target has no copy. */
+        if (!installer.sharedTarget && !(await can(caller, row, PermissionBits.EDIT))) {
+          return fail(ListingErrorCodes.FORBIDDEN);
+        }
+        const files = (version.files ?? []).map(({ path, sha256 }) => ({ path, sha256 }));
+        if (!held()) {
+          return fail(ListingErrorCodes.INSTALL_CONFLICT);
+        }
+        const settleBase = base(caller, listingId, listing.kind);
+        const outcome = await installer
+          .update({
+            ...settleBase,
+            targetId: target,
+            installDependency: (id, min) => dependency(settleBase, row, id, min),
+            held,
+            version: {
+              id: version._id.toString(),
+              version: version.version,
+              payload: version.payload,
+              files,
+            },
+          })
+          .catch((error) => {
+            if (error instanceof InstallPendingError) {
+              return { ok: false, code: ListingErrorCodes.INSTALL_CONFLICT } as const;
+            }
+            throw error;
+          });
+        if (!outcome.ok) {
+          return fail(outcome.code as ListingErrorCode);
+        }
+        if (!held()) {
+          return fail(ListingErrorCodes.INSTALL_CONFLICT);
+        }
+        /**
+         * The version is recorded only once every write has landed, so an update that dies midway
+         * leaves the row on the old version and a retry applies the new one again. A takedown that
+         * landed meanwhile is the takedown's to finish: the row is not moved to the removed version.
+         */
+        if ((await db.getListing(listingId, { primary: true }))?.state === 'removed') {
+          return fail(ListingErrorCodes.REMOVED);
+        }
+        /** An update moves an active copy to `needs_auth` when it needs credentials, and back when it no longer does. */
+        let state = row.state;
+        if (row.state === 'active' && outcome.needsAuth) {
+          state = 'needs_auth';
+        } else if (row.state === 'needs_auth' && !outcome.needsAuth) {
+          state = 'active';
+        }
+        /** Recorded only while this worker holds the lease: a successor's update is not overwritten. */
+        if (!held()) {
+          return fail(ListingErrorCodes.INSTALL_CONFLICT);
+        }
+        const moved = await db.setInstallState({
+          id: row._id,
+          state,
+          from: [row.state],
+          versionId: version._id.toString(),
+        });
+        if (!moved) {
+          return fail(ListingErrorCodes.INSTALL_CONFLICT);
+        }
+        return { ok: true, value: await view(row) };
+      };
+      return locked(lockKey(caller, listingId), caller.config.install.lockMs, run, async () =>
+        fail(ListingErrorCodes.INSTALL_CONFLICT),
+      );
+    },
+
+    async status(caller, listingId) {
+      const [status, found] = await Promise.all([
+        db.getInstallStatus(caller.user.id, listingId),
+        db.getInstallableListing(listingId, {
+          userId: caller.user.id,
+          principals: caller.principals,
+        }),
+      ]);
+      const needs = found.ok ? (found.value.version.requires ?? []) : [];
+      const listed = needs.length > 0 ? { requirements: await requirements(caller, needs) } : {};
+      if (!status.install) {
+        return { installed: false, updateAvailable: false, ...listed };
+      }
+      const install = await describe(status.install, status.version, status.latest?.version);
+      const installer = deps.installers.forResource(status.install.targetType);
+      const target = { targetId: status.install.targetId, userId: caller.user.id, listingId };
+      /** A deleted copy is reported as not installed, so the client offers a reinstall; the row is left as is. */
+      if (install.installed && installer && !(await installer.exists(target))) {
+        return { ...install, installed: false, updateAvailable: false, ...listed };
+      }
+      return { ...install, ...listed };
+    },
+
+    async uninstall(caller, listingId, options) {
+      const run = async (held: () => boolean) => {
+        const row = await db.getInstall(caller.user.id, listingId);
+        if (!row) {
+          /** An earlier uninstall may have deleted the row and died before the recount: a retry corrects the count. */
+          await db.recountListingInstalls(listingId);
+          return fail(ListingErrorCodes.NOT_FOUND);
+        }
+        if (!held()) {
+          return fail(ListingErrorCodes.INSTALL_CONFLICT);
+        }
+        const installer = deps.installers.forResource(row.targetType);
+        const target = { targetId: row.targetId, userId: caller.user.id, listingId: row.listingId };
+        /**
+         * A shared target (an MCP grant) is always revoked. A copy is deleted only while the user
+         * can still delete it; otherwise the install is untracked and the copy stays. A pending
+         * row's copy with no grant yet is unfinished and always goes; one already granted needs
+         * DELETE like any other.
+         */
+        const pending = row.state === 'pending';
+        const removes =
+          installer?.sharedTarget === true ||
+          (pending && !(await can(caller, row, PermissionBits.VIEW))) ||
+          ((options.deleteCopy || pending) && (await can(caller, row, PermissionBits.DELETE)));
+        if (removes && installer) {
+          /** Deleting a copy needs the same role capability as the ordinary delete route. */
+          if (
+            options.deleteCopy &&
+            !installer.sharedTarget &&
+            !(await deps.canInstall(caller.req, installer.kind))
+          ) {
+            return fail(ListingErrorCodes.FORBIDDEN);
+          }
+          if (!held()) {
+            return fail(ListingErrorCodes.INSTALL_CONFLICT);
+          }
+          /** A grant is revoked even when it is already gone: revoking also fences caches and connections. */
+          if (installer.sharedTarget || (await installer.exists(target))) {
+            /** The lease can lapse during the existence read, so it is checked again here. */
+            if (!held()) {
+              return fail(ListingErrorCodes.INSTALL_CONFLICT);
+            }
+            await installer.remove(target);
+          }
+        }
+        /**
+         * The row goes before the recount, so a failed recount fails the request with the count
+         * stale; a retry finds no row, recounts anyway, and any install or uninstall of the
+         * listing recounts it too.
+         */
+        if (!held()) {
+          return fail(ListingErrorCodes.INSTALL_CONFLICT);
+        }
+        if (await db.deleteInstall(row._id)) {
+          await db.recountListingInstalls(row.listingId);
+        }
+        return { ok: true } as const;
+      };
+      return locked(lockKey(caller, listingId), caller.config.install.lockMs, run, async () =>
+        fail(ListingErrorCodes.INSTALL_CONFLICT),
+      );
+    },
+  };
+  return service;
+}

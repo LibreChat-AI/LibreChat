@@ -19,7 +19,9 @@ import type {
 } from '~/types';
 import { getTenantId, scopedCacheKey, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { isValidObjectIdString } from '~/utils/objectId';
+import { createListingMethods } from './listing';
 import { escapeRegExp } from '~/utils/string';
+import { untrackInstalls } from './installs';
 import logger from '~/config/winston';
 
 export interface PromptDeps {
@@ -147,7 +149,12 @@ export interface PromptMethods {
   }): Promise<{ prompt: IPromptRecord }>;
   getPrompts(filter: Record<string, unknown>): Promise<IPromptRecord[]>;
   getPrompt(filter: Record<string, unknown>): Promise<IPromptRecord | null>;
-  getPromptGroup(filter: Record<string, unknown>): Promise<Record<string, unknown> | null>;
+  getPromptGroup(
+    filter: Record<string, unknown>,
+    readPrimary?: boolean,
+  ): Promise<Record<string, unknown> | null>;
+  /** The ids among `ids` that are prompt groups, in one query. Ids that are not valid ids are absent. */
+  getExistingPromptGroupIds(ids: string[]): Promise<string[]>;
   getOwnedPromptGroupIds(author: string, readPrimary?: boolean): Promise<Types.ObjectId[]>;
   getPromptGroupAccessContext(params: { userId: string; role?: string }): Promise<{
     accessibleIds: Types.ObjectId[];
@@ -187,6 +194,14 @@ export function createPromptMethods(
 ): PromptMethods {
   const { getSoleOwnedResourceIds } = deps;
   const { ObjectId } = mongoose.Types;
+  const { detachListingSources } = createListingMethods(mongoose);
+
+  /** A listing keeps its versions when its source goes, but can no longer cut new ones. A failure propagates so the caller retries before the ACL retry keys go. */
+  async function detachPromptListings(ids: Array<string | Types.ObjectId>): Promise<void> {
+    await detachListingSources(ResourceType.PROMPTGROUP, ids);
+    /** Installed copies deleted here no longer count toward their listing. */
+    await untrackInstalls(mongoose, ResourceType.PROMPTGROUP, ids);
+  }
 
   /**
    * Batch-fetches production prompts for an array of prompt groups
@@ -357,12 +372,15 @@ export function createPromptMethods(
     const groupQuery: Record<string, unknown> = { groupId: new ObjectId(_id) };
 
     const response = await PromptGroup.deleteOne(query);
+    const deleted = (response?.deletedCount ?? 0) > 0;
 
-    if (!response || response.deletedCount === 0) {
-      throw new Error('Prompt group not found');
-    }
-
+    /**
+     * The cleanup runs for a group that is already gone too, so a retry after a failed detach or
+     * permission removal finishes it; the group itself goes first, so an install row it untracks
+     * is never dropped while the copy remains.
+     */
     await Prompt.deleteMany(groupQuery);
+    await detachPromptListings([_id]);
 
     try {
       await deps.removeAllPermissions({
@@ -375,6 +393,9 @@ export function createPromptMethods(
 
     await invalidatePromptGroupAccessContext();
 
+    if (!deleted) {
+      throw new Error('Prompt group not found');
+    }
     return { message: 'Prompt group deleted successfully' };
   }
 
@@ -403,6 +424,7 @@ export function createPromptMethods(
 
     const baseQuery: Record<string, unknown> = {
       _id: { $in: accessibleIds },
+      'marketplace.disabled': { $ne: true },
     };
     if (name) {
       baseQuery.name = new RegExp(escapeRegExp(name), 'i');
@@ -700,7 +722,7 @@ export function createPromptMethods(
   /**
    * Get a single prompt group by filter, with productionPrompt populated via $lookup.
    */
-  async function getPromptGroup(filter: Record<string, unknown>) {
+  async function getPromptGroup(filter: Record<string, unknown>, readPrimary = false) {
     const PromptGroup = mongoose.models.PromptGroup as Model<IPromptGroupDocument>;
     // Cast string _id to ObjectId for aggregation (findOne auto-casts, aggregate does not)
     const matchFilter = { ...filter };
@@ -710,7 +732,7 @@ export function createPromptMethods(
     const tenantId = getTenantId();
     const useTenantFilter = tenantId && tenantId !== SYSTEM_TENANT_ID;
 
-    const result = await PromptGroup.aggregate([
+    const pipeline = PromptGroup.aggregate([
       { $match: matchFilter },
       {
         $lookup: {
@@ -722,6 +744,8 @@ export function createPromptMethods(
       },
       { $unwind: { path: '$productionPrompt', preserveNullAndEmptyArrays: true } },
     ]);
+    /** A decision to promote or reuse a copy must not read a lagging secondary. */
+    const result = await (readPrimary ? pipeline.read('primary') : pipeline);
     const group = result[0] || null;
     if (
       group?.productionPrompt &&
@@ -734,6 +758,18 @@ export function createPromptMethods(
       group.author = group.author.toString();
     }
     return group;
+  }
+
+  async function getExistingPromptGroupIds(ids: string[], readPrimary = false): Promise<string[]> {
+    const valid = ids.filter(isValidObjectIdString);
+    if (valid.length === 0) {
+      return [];
+    }
+    const PromptGroup = mongoose.models.PromptGroup as Model<IPromptGroupDocument>;
+    const query = PromptGroup.find({ _id: { $in: valid } }, { _id: 1 });
+    /** A decision to delete or keep a copy must not read a lagging secondary. */
+    const found = await (readPrimary ? query.read('primary') : query).lean();
+    return found.map((group) => group._id.toString());
   }
 
   /**
@@ -984,16 +1020,20 @@ export function createPromptMethods(
 
     const query: Record<string, unknown> = { _id: promptId, groupId };
     const { deletedCount } = await Prompt.deleteOne(query);
-    if (deletedCount === 0) {
-      throw new Error('Failed to delete the prompt');
-    }
 
     const remainingPrompts = await Prompt.find({ groupId })
       .select('_id')
       .sort({ createdAt: 1 })
       .lean();
+    /** A retry after a failed last-revision cleanup finds the revision gone and the group empty, and finishes it. */
+    if (deletedCount === 0 && remainingPrompts.length > 0) {
+      throw new Error('Failed to delete the prompt');
+    }
 
     if (remainingPrompts.length === 0) {
+      /** The group goes before its listings let go, so an install row is never dropped while the copy remains. */
+      await PromptGroup.deleteOne({ _id: groupId });
+      await detachPromptListings([groupId]);
       try {
         await deps.removeAllPermissions({
           resourceType: ResourceType.PROMPTGROUP,
@@ -1002,8 +1042,6 @@ export function createPromptMethods(
       } catch (error) {
         logger.error('Error removing promptGroup permissions:', error);
       }
-
-      await PromptGroup.deleteOne({ _id: groupId });
 
       await invalidatePromptGroupAccessContext();
 
@@ -1073,6 +1111,7 @@ export function createPromptMethods(
       /** ACL entries are the retry discovery key for sole-owned groups, so they go last. */
       await Prompt.deleteMany({ groupId: { $in: allGroupIdsToDelete } });
       await PromptGroup.deleteMany({ _id: { $in: allGroupIdsToDelete } });
+      await detachPromptListings(allGroupIdsToDelete);
       await AclEntry.deleteMany({
         resourceType: ResourceType.PROMPTGROUP,
         resourceId: { $in: allGroupIdsToDelete },
@@ -1111,7 +1150,7 @@ export function createPromptMethods(
     const Prompt = mongoose.models.Prompt as Model<IPrompt>;
     const PromptGroup = mongoose.models.PromptGroup as Model<IPromptGroupDocument>;
 
-    const prompt = await Prompt.findById(promptId).lean();
+    const prompt = await Prompt.findById(promptId).read('primary').lean();
 
     if (!prompt) {
       throw new Error('Prompt not found');
@@ -1159,6 +1198,7 @@ export function createPromptMethods(
     getPrompts,
     getPrompt,
     getPromptGroup,
+    getExistingPromptGroupIds,
     getOwnedPromptGroupIds,
     getPromptGroupAccessContext,
     invalidatePromptGroupAccessContext,

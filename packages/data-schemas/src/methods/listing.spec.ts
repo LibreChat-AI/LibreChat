@@ -1,0 +1,309 @@
+import mongoose, { Types } from 'mongoose';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { PrincipalType, ResourceType } from 'librechat-data-provider';
+import {
+  createListingModel,
+  createListingBlobModel,
+  createListingVersionModel,
+} from '~/models/listing';
+import { createAclEntryModel } from '~/models/aclEntry';
+import { tenantStorage } from '~/config/tenantContext';
+import { createAclEntryMethods } from './aclEntry';
+import { createListingMethods } from './listing';
+
+jest.mock('~/config/winston', () => ({
+  error: jest.fn(),
+  warn: jest.fn(),
+  info: jest.fn(),
+  debug: jest.fn(),
+}));
+
+const OWNER = new Types.ObjectId();
+const GROUP = new Types.ObjectId();
+
+let server: MongoMemoryServer;
+let Listing: ReturnType<typeof createListingModel>;
+let acl: ReturnType<typeof createAclEntryMethods>;
+let listings: ReturnType<typeof createListingMethods>;
+
+const inTenant = <T>(tenantId: string, fn: () => Promise<T>): Promise<T> =>
+  tenantStorage.run({ tenantId }, fn);
+
+async function createListing(slug: string): Promise<Types.ObjectId> {
+  const doc = await Listing.create({
+    kind: 'prompt',
+    slug,
+    ownerId: OWNER,
+    state: 'published',
+    card: { name: 'Release notes writer', summary: '', category: '', tags: [] },
+  });
+  return doc._id;
+}
+
+const principalIds: Partial<Record<PrincipalType, Types.ObjectId>> = {
+  [PrincipalType.USER]: OWNER,
+  [PrincipalType.GROUP]: GROUP,
+};
+
+const grant = (id: Types.ObjectId, type: PrincipalType, expiredAt?: Date) =>
+  acl.grantPermission(
+    type,
+    principalIds[type] ?? null,
+    ResourceType.LISTING,
+    id,
+    1,
+    OWNER,
+    undefined,
+    undefined,
+    expiredAt,
+  );
+
+beforeAll(async () => {
+  server = await MongoMemoryServer.create();
+  await mongoose.connect(server.getUri());
+  createAclEntryModel(mongoose);
+  Listing = createListingModel(mongoose);
+  createListingVersionModel(mongoose);
+  createListingBlobModel(mongoose);
+  acl = createAclEntryMethods(mongoose);
+  listings = createListingMethods(mongoose);
+}, 60_000);
+
+afterAll(async () => {
+  await mongoose.disconnect();
+  await server.stop();
+});
+
+afterEach(async () => {
+  await mongoose.connection.dropDatabase();
+});
+
+describe('syncListingVisibility', () => {
+  it('derives private, shared and tenant visibility from the listing ACL rows', async () => {
+    await inTenant('t1', async () => {
+      const id = await createListing('release-notes');
+      await grant(id, PrincipalType.USER);
+      expect(await listings.syncListingVisibility(id)).toBe('private');
+
+      await grant(id, PrincipalType.GROUP);
+      expect(await listings.syncListingVisibility(id)).toBe('shared');
+
+      await grant(id, PrincipalType.PUBLIC);
+      expect(await listings.syncListingVisibility(id)).toBe('tenant');
+      expect((await Listing.findById(id).lean())?.visibility).toBe('tenant');
+
+      await acl.deleteAclEntries({
+        resourceType: ResourceType.LISTING,
+        resourceId: id,
+        principalType: PrincipalType.PUBLIC,
+      });
+      expect(await listings.syncListingVisibility(id)).toBe('shared');
+    });
+  });
+
+  it('a recompute that read rows from before a concurrent revoke never overwrites it', async () => {
+    await inTenant('t1', async () => {
+      const id = await createListing('race');
+      await grant(id, PrincipalType.PUBLIC);
+      const AclEntry = mongoose.models.AclEntry;
+      const find = AclEntry.find.bind(AclEntry);
+      const spy = jest.spyOn(AclEntry, 'find').mockImplementationOnce(((...args: unknown[]) => ({
+        read() {
+          return this;
+        },
+        lean: async () => {
+          const stale = await (
+            find as (...a: unknown[]) => { read: (p: string) => { lean: () => Promise<unknown> } }
+          )(...args)
+            .read('primary')
+            .lean();
+          spy.mockRestore();
+          await acl.deleteAclEntries({
+            resourceType: ResourceType.LISTING,
+            resourceId: id,
+            principalType: PrincipalType.PUBLIC,
+          });
+          await listings.syncListingVisibility(id);
+          return stale;
+        },
+      })) as unknown as typeof AclEntry.find);
+
+      expect(await listings.syncListingVisibility(id)).toBe('private');
+      expect((await Listing.findById(id).lean())?.visibility).toBe('private');
+    });
+  });
+
+  it('never counts an expiring PUBLIC row as visible to the whole tenant', async () => {
+    await inTenant('t1', async () => {
+      const id = await createListing('expiring');
+      await grant(id, PrincipalType.PUBLIC, new Date(Date.now() + 60_000));
+      expect(await listings.syncListingVisibility(id)).toBe('shared');
+    });
+  });
+
+  it("cannot read or update another tenant's listing", async () => {
+    const id = await inTenant('t1', () => createListing('tenant-a'));
+    await inTenant('t2', async () => {
+      expect(await listings.getListingById(id)).toBeNull();
+      expect(await listings.syncListingVisibility(id)).toBeNull();
+    });
+    expect((await inTenant('t1', () => listings.getListingById(id)))?.state).toBe('published');
+  });
+});
+
+describe('listing blobs', () => {
+  it('stores a text once per tenant and never serves it across tenants', async () => {
+    const sha256 = 'a'.repeat(64);
+    await inTenant('t1', async () => {
+      await listings.saveListingBlobs([{ sha256, content: 'first' }]);
+      await listings.saveListingBlobs([{ sha256, content: 'second' }]);
+      expect(await listings.getListingBlob(sha256)).toBe('first');
+    });
+    await inTenant('t2', async () => {
+      expect(await listings.getListingBlob(sha256)).toBeNull();
+    });
+    await inTenant('t1', async () => {
+      await listings.saveListingBlobs([{ sha256: 'b'.repeat(64), content: '' }]);
+      expect(await listings.getListingBlob('b'.repeat(64))).toBe('');
+    });
+  });
+
+  it('stores the new texts of a batch that repeats and overlaps existing ones', async () => {
+    const [x, y, z] = ['c', 'd', 'e'].map((char) => char.repeat(64));
+    await inTenant('t1', async () => {
+      await listings.saveListingBlobs([{ sha256: x, content: 'x' }]);
+      await listings.saveListingBlobs([
+        { sha256: y, content: 'y' },
+        { sha256: x, content: 'other' },
+        { sha256: y, content: 'again' },
+        { sha256: z, content: 'z' },
+      ]);
+      expect(await listings.getListingBlob(x)).toBe('x');
+      expect(await listings.getListingBlob(y)).toBe('y');
+      expect(await listings.getListingBlob(z)).toBe('z');
+    });
+  });
+});
+
+describe('approveListingVersion', () => {
+  it('never moves the latest version backwards when an older version is approved last', async () => {
+    await inTenant('t1', async () => {
+      const card = { name: 'Release notes writer', summary: '', category: '', tags: [] };
+      const created = await listings.createListing({
+        kind: 'prompt',
+        slug: 'release-notes',
+        ownerId: OWNER,
+        source: { type: ResourceType.PROMPTGROUP, id: new Types.ObjectId() },
+        card,
+      });
+      if (!created.ok) {
+        throw new Error('listing not created');
+      }
+      const listingId = created.listing._id;
+      const cut = (changelog: string) =>
+        listings.createListingVersion({
+          listingId,
+          kind: 'prompt',
+          payload: { changelog },
+          payloadHash: changelog,
+          requires: [],
+          capabilities: [],
+          changelog,
+          card: { ...card, summary: changelog },
+          scan: { blocked: false, warnings: [], scannerVersion: 1 },
+        });
+      const first = await cut('v1');
+      const second = await cut('v2');
+
+      expect((await listings.approveListingVersion({ listingId, versionId: second._id })).ok).toBe(
+        true,
+      );
+      await listings.approveListingVersion({ listingId, versionId: first._id });
+
+      const stored = await Listing.findById(listingId).lean();
+      expect(stored?.latestVersion).toBe(second.version);
+      expect(stored?.card.summary).toBe('v2');
+    });
+  });
+
+  it('finishes an approval whose listing never moved to the approved version', async () => {
+    await inTenant('t1', async () => {
+      const card = { name: 'Standup notes', summary: '', category: '', tags: [] };
+      const created = await listings.createListing({
+        kind: 'prompt',
+        slug: 'standup-notes',
+        ownerId: OWNER,
+        source: { type: ResourceType.PROMPTGROUP, id: new Types.ObjectId() },
+        card,
+      });
+      if (!created.ok) {
+        throw new Error('listing not created');
+      }
+      const listingId = created.listing._id;
+      const version = await listings.createListingVersion({
+        listingId,
+        kind: 'prompt',
+        payload: { name: 'standup' },
+        payloadHash: 'h',
+        requires: [],
+        capabilities: [],
+        card,
+        scan: { blocked: false, warnings: [], scannerVersion: 1 },
+      });
+      /** The request died after the version write. */
+      await mongoose.models.ListingVersion.updateOne(
+        { _id: version._id },
+        {
+          $set: {
+            'review.state': 'approved',
+            'review.at': new Date(Date.now() - 5 * 60_000),
+            'review.landing': true,
+          },
+        },
+      );
+
+      const retried = await listings.approveListingVersion({ listingId, versionId: version._id });
+      expect(retried.ok && retried.listing.latestVersion).toBe(version.version);
+      expect(retried.ok && retried.listing.state).toBe('published');
+    });
+  });
+});
+
+describe('setListingVersionTools', () => {
+  it('stores the tools of an MCP version only once it is approved', async () => {
+    await inTenant('t1', async () => {
+      const card = { name: 'Tracker', summary: '', category: '', tags: [] };
+      const created = await listings.createListing({
+        kind: 'mcpServer',
+        slug: 'tracker',
+        ownerId: OWNER,
+        source: { type: ResourceType.MCPSERVER, id: new Types.ObjectId() },
+        card,
+      });
+      if (!created.ok) {
+        throw new Error('listing not created');
+      }
+      const listingId = created.listing._id;
+      const version = await listings.createListingVersion({
+        listingId,
+        kind: 'mcpServer',
+        payload: { type: 'streamable-http', url: 'https://mcp.example.com/mcp', title: 'Tracker' },
+        payloadHash: 'h',
+        requires: [],
+        capabilities: [],
+        card,
+        scan: { blocked: false, warnings: [], scannerVersion: 1 },
+      });
+      const ListingVersion = mongoose.models.ListingVersion;
+      const tools = async () =>
+        (await ListingVersion.findById(version._id).lean<{ approvedTools?: string[] }>())
+          ?.approvedTools;
+
+      await listings.setListingVersionTools(version._id, ['search']);
+      expect(await tools()).toBeUndefined();
+      await listings.approveListingVersion({ listingId, versionId: version._id });
+      await listings.setListingVersionTools(version._id, ['search', 'create_issue']);
+      expect(await tools()).toEqual(['search', 'create_issue']);
+    });
+  });
+});

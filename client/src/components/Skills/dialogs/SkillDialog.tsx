@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { FormProvider } from 'react-hook-form';
-import { ResourceType } from 'librechat-data-provider';
 import { Alert, Button, Skeleton, Spinner, TrashIcon } from '@librechat/client';
+import { ResourceType, isUserEditableSkillSource } from 'librechat-data-provider';
 import type { TSkill } from 'librechat-data-provider';
 import EditorDialog, { EditorOpener, useEditorFocus } from '~/components/Workspace/Editor/Dialog';
 import useSkillForm, { SKILL_FORM_ID } from '~/components/Skills/page/form';
@@ -165,7 +165,7 @@ function SkillDialogForm({
                   key={openFile}
                   skillId={skill._id}
                   path={openFile}
-                  canEdit={permissions.canEdit && skill.source === 'inline'}
+                  canEdit={permissions.canEdit && isUserEditableSkillSource(skill.source)}
                   onBack={() => f.setFile(null)}
                 />
               ) : (

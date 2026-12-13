@@ -1,10 +1,10 @@
 import { useAtomValue } from 'jotai';
 import { LayoutGrid } from 'lucide-react';
-import { Link, useNavigate } from 'react-router-dom';
 import { Button, TooltipAnchor } from '@librechat/client';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { MARKETPLACE_PATH, isPagePath } from '~/components/Workspace/paths';
 import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
-import { MARKETPLACE_PATH } from '~/components/Workspace/paths';
 import { useLocalize, useShowMarketplace } from '~/hooks';
 import { cn } from '~/utils';
 
@@ -25,7 +25,7 @@ interface AgentMarketplaceButtonProps {
   layout?: 'icon' | 'row' | 'labels';
 }
 
-/** Agent Marketplace entry in the sidebar. Self-gated on marketplace
+/** Marketplace entry in the sidebar. Self-gated on marketplace
  *  permissions, so a deployment without access is left with no gap. */
 export default function AgentMarketplaceButton({
   side = 'right',
@@ -36,6 +36,9 @@ export default function AgentMarketplaceButton({
   const showAgentMarketplace = useShowMarketplace();
   const guard = useAtomValue(leaveGuardAtom);
   const navigate = useNavigate();
+  const { pathname } = useLocation();
+  /** Any marketplace page (browse, a listing, the review queue) is this destination. */
+  const current = isPagePath(pathname, MARKETPLACE_PATH);
 
   if (!showAgentMarketplace) {
     return null;
@@ -48,17 +51,53 @@ export default function AgentMarketplaceButton({
    *  version of this had no focus ring at all. `asChild` keeps it a router Link,
    *  so modifier- and middle-clicks still open the marketplace in a new tab, and
    *  those stay on the current page and so must not dismiss. */
-  const button = (
+  const label = localize('com_agents_marketplace');
+  const go = () => {
+    navigate(MARKETPLACE_PATH);
+    onNavigate?.();
+  };
+  const content = (
+    <>
+      <SidebarIcon icon={LayoutGrid} className="h-5 w-5 shrink-0" />
+      {layout === 'row' ? (
+        <span className="text-text-primary min-w-0 truncate text-sm font-medium">{label}</span>
+      ) : (
+        <span data-sidebar-navigation-label="" aria-hidden={layout === 'icon'}>
+          {label}
+        </span>
+      )}
+    </>
+  );
+  const shared = {
+    variant: 'nav',
+    size: layout === 'labels' ? 'nav-row' : layout,
+    className: cn('shrink-0', isRow ? 'w-full justify-start' : 'h-9 w-9'),
+  } as const;
+
+  /** On a marketplace page the entry is the current destination, marked the way the rail marks
+   *  its sections (`aria-pressed`), which a link cannot carry; it still leads back to browse. */
+  const button = current ? (
     <Button
-      asChild
-      variant="nav"
-      size={layout === 'labels' ? 'nav-row' : layout}
-      className={cn('shrink-0', isRow ? 'w-full justify-start' : 'h-9 w-9')}
+      {...shared}
+      type="button"
+      aria-pressed={true}
+      data-testid="nav-agents-marketplace-button"
+      aria-label={isRow ? undefined : label}
+      onClick={() => (guard ? guard(go) : go())}
     >
+      {content}
+    </Button>
+  ) : (
+    /** Composed through the shared button so the focus ring, hover fill and theme
+     *  timing come from the primitive rather than being restated: a hand-rolled
+     *  version of this had no focus ring at all. `asChild` keeps it a router Link,
+     *  so modifier- and middle-clicks still open the marketplace in a new tab, and
+     *  those stay on the current page and so must not dismiss. */
+    <Button asChild {...shared}>
       <Link
         to={MARKETPLACE_PATH}
         data-testid="nav-agents-marketplace-button"
-        aria-label={isRow ? undefined : localize('com_agents_marketplace')}
+        aria-label={isRow ? undefined : label}
         onClick={(event) => {
           if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey) {
             return;
@@ -66,25 +105,13 @@ export default function AgentMarketplaceButton({
           /* An editor with unsaved edits asks first; leaving it here would drop them. */
           if (guard) {
             event.preventDefault();
-            guard(() => {
-              navigate(MARKETPLACE_PATH);
-              onNavigate?.();
-            });
+            guard(go);
             return;
           }
           onNavigate?.();
         }}
       >
-        <SidebarIcon icon={LayoutGrid} className="h-5 w-5 shrink-0" />
-        {layout === 'row' ? (
-          <span className="text-text-primary min-w-0 truncate text-sm font-medium">
-            {localize('com_agents_marketplace')}
-          </span>
-        ) : (
-          <span data-sidebar-navigation-label="" aria-hidden={layout === 'icon'}>
-            {localize('com_agents_marketplace')}
-          </span>
-        )}
+        {content}
       </Link>
     </Button>
   );
@@ -94,11 +121,6 @@ export default function AgentMarketplaceButton({
   }
 
   return (
-    <TooltipAnchor
-      side={side}
-      description={localize('com_agents_marketplace')}
-      enabled={layout !== 'labels'}
-      render={button}
-    />
+    <TooltipAnchor side={side} description={label} enabled={layout !== 'labels'} render={button} />
   );
 }

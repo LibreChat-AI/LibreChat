@@ -1,0 +1,123 @@
+import { useEffect, useId, useState } from 'react';
+import { LISTING_REPORT_REASONS } from 'librechat-data-provider';
+import {
+  Alert,
+  Button,
+  Dropdown,
+  InfoHoverCard,
+  Label,
+  OGDialog,
+  Textarea,
+  useToastContext,
+} from '@librechat/client';
+import type { ListingReportReason } from 'librechat-data-provider';
+import { useReportListingMutation } from '~/data-provider';
+import { REASON_LABELS } from './meta';
+import { useLocalize } from '~/hooks';
+import Dialog from './Dialog';
+
+interface Props {
+  id: string;
+  /** The listing's name, for the title. */
+  name?: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}
+
+/** Reports a listing: one reason from the list and an optional note. */
+export default function ReportDialog({ id, name, open, onOpenChange }: Props) {
+  const localize = useLocalize();
+  const { showToast } = useToastContext();
+  const field = useId();
+  const [reason, setReason] = useState<ListingReportReason | ''>('');
+  const [note, setNote] = useState('');
+  const [wasOpen, setWasOpen] = useState(open);
+  const report = useReportListingMutation();
+  /* A new report starts blank; the dialog keeps its draft through a failed send and its close. */
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) {
+      setReason('');
+      setNote('');
+    }
+  }
+  const { reset } = report;
+  useEffect(() => {
+    if (open) {
+      reset();
+    }
+  }, [open, reset]);
+
+  const submit = () => {
+    if (reason === '') {
+      return;
+    }
+    report.mutate(
+      { id, reason, note: note.trim() || undefined },
+      {
+        onSuccess: () => {
+          showToast({ message: localize('com_marketplace_report_sent'), status: 'success' });
+          onOpenChange(false);
+        },
+      },
+    );
+  };
+
+  return (
+    <OGDialog open={open} onOpenChange={onOpenChange}>
+      <Dialog
+        width="confirm"
+        title={
+          name
+            ? localize('com_marketplace_report_title', { 0: name })
+            : localize('com_marketplace_report')
+        }
+        showCancelButton
+        main={
+          <div className="flex flex-col gap-4">
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center gap-1.5">
+                <Label id={`${field}-reason`} className="w-fit">
+                  {localize('com_marketplace_report_reason')}
+                </Label>
+                <InfoHoverCard icon="info" text={localize('com_marketplace_report_description')} />
+              </div>
+              <Dropdown
+                value={reason}
+                placeholder={localize('com_marketplace_report_choose')}
+                onChange={(value) => setReason(value as ListingReportReason)}
+                options={LISTING_REPORT_REASONS.map((value) => ({
+                  value,
+                  label: localize(REASON_LABELS[value]),
+                }))}
+                variant="field"
+                sameWidth
+                portal={false}
+                aria-labelledby={`${field}-reason`}
+              />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor={`${field}-note`} className="w-fit">
+                {localize('com_marketplace_report_note')}
+              </Label>
+              <Textarea
+                id={`${field}-note`}
+                value={note}
+                maxLength={2000}
+                onChange={(event) => setNote(event.target.value)}
+              />
+            </div>
+            {report.isError && (
+              <Alert variant="error">{localize('com_marketplace_error_generic')}</Alert>
+            )}
+          </div>
+        }
+        selection={
+          <Button disabled={reason === '' || report.isLoading} onClick={submit}>
+            {localize('com_marketplace_report_send')}
+          </Button>
+        }
+      />
+    </OGDialog>
+  );
+}

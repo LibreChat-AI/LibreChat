@@ -43,6 +43,8 @@ export enum ResourceType {
   SLACK_BOT = 'slackBot',
   /** An agent events connection: a provider install or webhook source agents subscribe through. */
   EVENT_CONNECTION = 'eventConnection',
+  /** A marketplace listing: who can find and install it. Never grants anything on its source. */
+  LISTING = 'listing',
 }
 
 /**
@@ -88,6 +90,9 @@ export enum AccessRoleIds {
   EVENT_CONNECTION_VIEWER = 'eventConnection_viewer',
   EVENT_CONNECTION_EDITOR = 'eventConnection_editor',
   EVENT_CONNECTION_OWNER = 'eventConnection_owner',
+  LISTING_VIEWER = 'listing_viewer',
+  LISTING_EDITOR = 'listing_editor',
+  LISTING_OWNER = 'listing_owner',
 }
 
 // ===== ZOD SCHEMAS =====

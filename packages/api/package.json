@@ -192,6 +192,7 @@
     "proxy-from-env": "^2.1.0",
     "re2js": "^2.9.1",
     "@librechat/code": "file:../../vendor/code",
+    "tldts": "^6.1.86",
     "ws": "^8.23.0"
   }
 }

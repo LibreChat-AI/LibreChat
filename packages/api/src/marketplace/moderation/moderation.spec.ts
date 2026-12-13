@@ -1,0 +1,292 @@
+import express from 'express';
+import request from 'supertest';
+import mongoose, { Types } from 'mongoose';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { Permissions, PermissionTypes, TAKEDOWN_STEPS } from 'librechat-data-provider';
+import { createModels, createMethods, runAsSystem, tenantStorage } from '@librechat/data-schemas';
+import type { NextFunction, Request, Response } from 'express';
+import type { MarketplaceRequest } from '../http';
+import { createDistributedLock } from '~/cache/lock';
+import { createInstallerRegistry } from '../install';
+import { createMarketplaceRouter } from '../router';
+import { createListingJobRunner } from './jobs';
+import { createKindRegistry } from '../kinds';
+
+jest.mock('@librechat/data-schemas', () => ({
+  ...jest.requireActual('@librechat/data-schemas'),
+  logger: { error: jest.fn(), warn: jest.fn(), debug: jest.fn(), info: jest.fn() },
+}));
+
+const MODERATOR = new Types.ObjectId();
+const AUTHOR = new Types.ObjectId();
+const TENANT = 'tenant-a';
+
+let server: MongoMemoryServer;
+let methods: ReturnType<typeof createMethods>;
+let caller = MODERATOR;
+let moderator = true;
+let allowSelfApproval = true;
+let auditDown = false;
+const audit: string[] = [];
+
+function app() {
+  const api = express();
+  api.use(express.json());
+  api.use((req: Request, _res: Response, next: NextFunction) => {
+    const marketplace = req as MarketplaceRequest;
+    marketplace.user = { id: caller.toString(), role: 'MARKET', tenantId: TENANT };
+    marketplace.config = {
+      config: { marketplace: { enabled: true, moderation: { allowSelfApproval } } },
+    };
+    tenantStorage.run({ tenantId: TENANT }, next);
+  });
+  api.use(
+    '/api/marketplace',
+    createMarketplaceRouter({
+      ...methods,
+      getUserPrincipals: async () => [],
+      hasCapability: async () => moderator,
+      db: methods,
+      kinds: createKindRegistry([]),
+      installers: createInstallerRegistry([]),
+      /** The author holds EDIT on their listing; nobody else does. */
+      checkPermission: async ({ userId }) => userId === AUTHOR.toString(),
+      grantPermission: async () => undefined,
+      limiter: { limiterCache: () => undefined, removePorts: () => undefined },
+      recordAuditEntry: async (entry) => {
+        if (auditDown) {
+          throw new Error('audit store down');
+        }
+        audit.push(`${entry.action}:${entry.outcome}`);
+        return null;
+      },
+    }),
+  );
+  return api;
+}
+
+const card = { name: 'Release notes', summary: '', category: '', tags: [] };
+
+/** A listing awaiting review of its first version, owned by `owner`. */
+async function pendingListing(owner: Types.ObjectId, submittedBy?: Types.ObjectId) {
+  return tenantStorage.run({ tenantId: TENANT }, async () => {
+    const listing = await mongoose.models.Listing.create({
+      kind: 'prompt',
+      slug: `notes-${new Types.ObjectId().toString()}`,
+      ownerId: owner,
+      state: 'pending',
+      card,
+    });
+    const version = await mongoose.models.ListingVersion.create({
+      listingId: listing._id,
+      version: 1,
+      kind: 'prompt',
+      payload: { name: 'notes' },
+      payloadHash: 'h',
+      card,
+      ...(submittedBy ? { submittedBy } : {}),
+      review: { state: 'pending', selfApproved: false },
+      scan: { blocked: false, warnings: [], scannerVersion: 1 },
+    });
+    return { listingId: listing._id.toString(), versionId: version._id.toString() };
+  });
+}
+
+const stateOf = (id: string) =>
+  tenantStorage.run({ tenantId: TENANT }, () =>
+    mongoose.models.Listing.findById(id).lean<{ state: string }>(),
+  );
+
+beforeAll(async () => {
+  server = await MongoMemoryServer.create();
+  await mongoose.connect(server.getUri());
+  createModels(mongoose);
+  methods = createMethods(mongoose);
+  await mongoose.models.Role.create({
+    name: 'MARKET',
+    tenantId: TENANT,
+    permissions: { [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: true } },
+  });
+}, 60_000);
+
+afterAll(async () => {
+  await mongoose.disconnect();
+  await server.stop();
+});
+
+beforeEach(() => {
+  caller = MODERATOR;
+  moderator = true;
+  allowSelfApproval = true;
+  auditDown = false;
+  audit.length = 0;
+});
+
+describe('moderation', () => {
+  it('only moderators read the queue or decide on a version', async () => {
+    moderator = false;
+    const { versionId } = await pendingListing(AUTHOR);
+    const queue = await request(app()).get('/api/marketplace/review');
+    const approve = await request(app()).post(`/api/marketplace/versions/${versionId}/approve`);
+    const detail = await request(app()).get(`/api/marketplace/versions/${versionId}`);
+    expect([queue.status, approve.status, detail.status]).toEqual([403, 403, 403]);
+  });
+
+  it('shows a reviewer the full payload of the version they decide on', async () => {
+    const { listingId, versionId } = await pendingListing(AUTHOR);
+    const res = await request(app()).get(`/api/marketplace/versions/${versionId}`).expect(200);
+    expect(res.body).toMatchObject({
+      versionId,
+      state: 'pending',
+      payload: { name: 'notes' },
+      listing: { id: listingId, state: 'pending' },
+    });
+  });
+
+  it('records a moderator approving their own listing as self-approval, or refuses it', async () => {
+    caller = AUTHOR;
+    allowSelfApproval = false;
+    const own = await pendingListing(AUTHOR);
+    const refused = await request(app())
+      .post(`/api/marketplace/versions/${own.versionId}/approve`)
+      .expect(403);
+    expect(refused.body.code).toBe('LISTING_SELF_APPROVAL_DISABLED');
+    expect((await stateOf(own.listingId))?.state).toBe('pending');
+
+    allowSelfApproval = true;
+    await request(app()).post(`/api/marketplace/versions/${own.versionId}/approve`).expect(200);
+    expect((await stateOf(own.listingId))?.state).toBe('published');
+    expect(audit).toEqual(['marketplace.self_approve:pending', 'marketplace.self_approve:success']);
+  });
+
+  it('treats a moderator approving a version they submitted to another owner as self-approval', async () => {
+    caller = MODERATOR;
+    allowSelfApproval = false;
+    const shared = await pendingListing(AUTHOR, MODERATOR);
+    const queue = await request(app()).get('/api/marketplace/review').expect(200);
+    expect(
+      queue.body.items.find((i: { versionId: string }) => i.versionId === shared.versionId),
+    ).toMatchObject({ selfReview: true });
+    const refused = await request(app())
+      .post(`/api/marketplace/versions/${shared.versionId}/approve`)
+      .expect(403);
+    expect(refused.body.code).toBe('LISTING_SELF_APPROVAL_DISABLED');
+
+    allowSelfApproval = true;
+    await request(app()).post(`/api/marketplace/versions/${shared.versionId}/approve`).expect(200);
+    expect(audit).toEqual(['marketplace.self_approve:pending', 'marketplace.self_approve:success']);
+  });
+
+  it('changes nothing when the approval cannot be audited', async () => {
+    auditDown = true;
+    const { listingId, versionId } = await pendingListing(AUTHOR);
+    await request(app()).post(`/api/marketplace/versions/${versionId}/approve`).expect(500);
+    expect((await stateOf(listingId))?.state).toBe('pending');
+  });
+
+  it('a rejection needs notes and leaves a never-published listing rejected', async () => {
+    const { listingId, versionId } = await pendingListing(AUTHOR);
+    await request(app()).post(`/api/marketplace/versions/${versionId}/reject`).send({}).expect(400);
+    await request(app())
+      .post(`/api/marketplace/versions/${versionId}/reject`)
+      .send({ notes: 'Prompt asks for credentials' })
+      .expect(200);
+    expect((await stateOf(listingId))?.state).toBe('rejected');
+
+    /** The author reads why; someone else cannot. */
+    caller = AUTHOR;
+    moderator = false;
+    const reviews = await request(app()).get(`/api/marketplace/listings/${listingId}/reviews`);
+    expect(reviews.status).toBe(200);
+    expect(reviews.body[0]).toMatchObject({
+      state: 'rejected',
+      notes: 'Prompt asks for credentials',
+    });
+    caller = new Types.ObjectId();
+    await request(app()).get(`/api/marketplace/listings/${listingId}/reviews`).expect(404);
+
+    /** A new version resubmits it for review: the version is stored first, then the listing moves. */
+    await tenantStorage.run({ tenantId: TENANT }, async () => {
+      await mongoose.models.ListingVersion.create({
+        listingId: new Types.ObjectId(listingId),
+        version: 2,
+        kind: 'prompt',
+        payload: { name: 'notes' },
+        payloadHash: 'h2',
+        card,
+        review: { state: 'pending', selfApproved: false },
+        scan: { blocked: false, warnings: [], scannerVersion: 1 },
+      });
+      await methods.markListingPending(listingId);
+    });
+    expect((await stateOf(listingId))?.state).toBe('pending');
+  });
+
+  it('hides a listing before any takedown step runs when the request stopped short', async () => {
+    const { listingId, versionId } = await pendingListing(AUTHOR);
+    await request(app()).post(`/api/marketplace/versions/${versionId}/approve`).expect(200);
+    /** The job was queued but the request died before hiding the listing. */
+    await tenantStorage.run({ tenantId: TENANT }, () =>
+      mongoose.models.ListingJob.create({
+        listingId,
+        type: 'takedown',
+        reason: 'Exfiltrates chat history',
+        nextAttemptAt: new Date(0),
+      }),
+    );
+    expect((await stateOf(listingId))?.state).toBe('published');
+
+    const during: Array<string | undefined> = [];
+    await createListingJobRunner({
+      db: methods,
+      lock: createDistributedLock(),
+      steps: {
+        copies: async () => {
+          during.push((await stateOf(listingId))?.state);
+        },
+      },
+    }).runOnce();
+    expect(during).toEqual(['removed']);
+  });
+
+  it('a takedown hides the listing at once and runs its job to completion, resuming a failed step', async () => {
+    const { listingId, versionId } = await pendingListing(AUTHOR);
+    await request(app()).post(`/api/marketplace/versions/${versionId}/approve`).expect(200);
+    await request(app())
+      .post(`/api/marketplace/listings/${listingId}/takedown`)
+      .send({ reason: 'Exfiltrates chat history', disableCopies: true })
+      .expect(200);
+    expect((await stateOf(listingId))?.state).toBe('removed');
+
+    const seen: Array<string | undefined> = [];
+    let failOnce = true;
+    const runner = createListingJobRunner({
+      db: methods,
+      lock: createDistributedLock(),
+      steps: {
+        copies: async ({ cursor, save, disableCopies }) => {
+          expect(disableCopies).toBe(true);
+          seen.push(cursor);
+          await save('copy-1');
+          if (failOnce) {
+            failOnce = false;
+            throw Object.assign(new Error('storage outage'), { code: 'copy_update_failed' });
+          }
+        },
+      },
+    });
+    await runner.runOnce();
+    const jobs = () =>
+      tenantStorage.run({ tenantId: TENANT }, () => methods.getListingJobs(listingId));
+    expect((await jobs())[0]).toMatchObject({ state: 'pending', lastError: 'copy_update_failed' });
+
+    await runAsSystem(() =>
+      mongoose.models.ListingJob.updateMany({}, { $set: { nextAttemptAt: new Date(0) } }),
+    );
+    await runner.runOnce();
+    expect(seen).toEqual([undefined, 'copy-1']);
+    const [job] = await jobs();
+    expect(job.state).toBe('done');
+    expect([...job.steps].sort()).toEqual([...TAKEDOWN_STEPS].sort());
+  });
+});

@@ -80,6 +80,8 @@ export interface UserErasureDeps extends ErasureMethods {
   mcpOAuth?: MCPOAuthErasureHooks;
   /** Runs once the user's sessions are revoked, before the rest of the cascade can fail. */
   onSessionsDeleted?: () => void;
+  /** Marketplace install rows of the user, with their listings' install counts. */
+  deleteUserInstalls?: (userId: string) => Promise<unknown>;
 }
 
 /** The stored-file fields deletion reads, without the document members of the persisted model. */
@@ -149,6 +151,10 @@ interface ErasureCascade<File extends { file_id: string }> {
   deleteSharedLinks: DeleteUserRecords;
   deleteUserAgents: DeleteUserRecords;
   deleteLegacyAssistants: DeleteUserRecords;
+  /** Marketplace listings the user owns leave browse; installs of them keep working. */
+  unlistOwnerListings?: DeleteUserRecords;
+  /** Marketplace install rows of the user, with their listings' install counts. */
+  deleteUserInstalls?: DeleteUserRecords;
   deleteUserPrompts: DeleteUserRecords;
   deleteUserSkills: DeleteUserRecords;
   deleteActions(filter: UserFilter): Promise<unknown>;
@@ -566,6 +572,8 @@ async function runErasure<File extends ErasureSnapshot>(
     deps.deleteLegacyAssistants(userId),
   ]);
   await deps.deleteSharedLinks(userId);
+  await deps.unlistOwnerListings?.(userId);
+  await deps.deleteUserInstalls?.(userId);
   await deps.deleteUserAgents(userId);
   await ownership.deleteAllAgentApiKeys(userId);
   await deps.deleteUserPrompts(userId);

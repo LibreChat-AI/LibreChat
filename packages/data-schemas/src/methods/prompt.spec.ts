@@ -787,6 +787,70 @@ describe('Prompt method failure contracts', () => {
     expect(await PromptGroup.findById(groupId)).toBeNull();
     expect(await AclEntry.countDocuments({ resourceId: new ObjectId(groupId) })).toBe(0);
   });
+
+  it('keeps the ACL retry keys when detaching a listing fails, so a retry detaches it', async () => {
+    const { groupId } = await createGroupWithPrompt('detach retry');
+    await grantPermission({
+      principalType: PrincipalType.USER,
+      principalId: testUsers.owner._id,
+      resourceType: ResourceType.PROMPTGROUP,
+      resourceId: groupId,
+      accessRoleId: AccessRoleIds.PROMPTGROUP_OWNER,
+      grantedBy: testUsers.owner._id,
+    });
+
+    jest.spyOn(mongoose.models.Listing, 'updateMany').mockRejectedValueOnce(dbError);
+    await expect(methods.deleteUserPrompts(String(testUsers.owner._id))).rejects.toBe(dbError);
+    expect(await AclEntry.countDocuments({ resourceId: new ObjectId(groupId) })).toBeGreaterThan(0);
+  });
+
+  it('drops the install row and recounts the listing when an installed copy is deleted', async () => {
+    const { groupId } = await createGroupWithPrompt('installed copy');
+    const listingId = new ObjectId();
+    await mongoose.models.Listing.collection.insertOne({ _id: listingId, stats: { installs: 1 } });
+    await mongoose.models.Install.create({
+      userId: testUsers.owner._id,
+      listingId,
+      versionId: new ObjectId(),
+      targetType: ResourceType.PROMPTGROUP,
+      targetId: new ObjectId(groupId),
+      state: 'active',
+      idempotencyKey: 'copy-key',
+    });
+
+    await methods.deletePromptGroup({ _id: groupId });
+
+    expect(await mongoose.models.Install.countDocuments({ listingId })).toBe(0);
+    const listing = await mongoose.models.Listing.findOne({ _id: listingId }).lean<{
+      stats: { installs: number };
+    }>();
+    expect(listing?.stats.installs).toBe(0);
+    await mongoose.models.Listing.collection.deleteMany({ _id: listingId });
+  });
+
+  it('untracks the install when the final revision of an installed copy is deleted', async () => {
+    const { groupId, promptId } = await createGroupWithPrompt('installed last revision');
+    const listingId = new ObjectId();
+    await mongoose.models.Listing.collection.insertOne({ _id: listingId, stats: { installs: 1 } });
+    await mongoose.models.Install.create({
+      userId: testUsers.owner._id,
+      listingId,
+      versionId: new ObjectId(),
+      targetType: ResourceType.PROMPTGROUP,
+      targetId: new ObjectId(groupId),
+      state: 'active',
+      idempotencyKey: 'copy-key-last',
+    });
+
+    await methods.deletePrompt({ promptId, groupId });
+
+    expect(await mongoose.models.Install.countDocuments({ listingId })).toBe(0);
+    const listing = await mongoose.models.Listing.findOne({ _id: listingId }).lean<{
+      stats: { installs: number };
+    }>();
+    expect(listing?.stats.installs).toBe(0);
+    await mongoose.models.Listing.collection.deleteMany({ _id: listingId });
+  });
 });
 
 describe('Prompt group list projections include `command`', () => {
