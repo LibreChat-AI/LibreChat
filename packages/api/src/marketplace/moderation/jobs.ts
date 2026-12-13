@@ -165,10 +165,23 @@ export function createListingJobRunner(deps: ListingJobRunnerDeps): ListingJobRu
             disableCopies: job.disableCopies === true,
             cursor: job.cursors?.[step],
             /** A lost lock or an unconfirmed lease reads as lost to the step, which then stops. */
-            save: async (cursor) =>
-              !lost &&
-              Date.now() <= confirmed &&
-              deps.db.saveListingJobCursor({ jobId: job.id, owner, step, cursor, leaseMs }),
+            save: async (cursor) => {
+              if (lost || Date.now() > confirmed) {
+                return false;
+              }
+              const kept = await deps.db.saveListingJobCursor({
+                jobId: job.id,
+                owner,
+                step,
+                cursor,
+                leaseMs,
+              });
+              /** A save the database refused means the job's lease went to another worker. */
+              if (!kept) {
+                lost = true;
+              }
+              return kept;
+            },
           });
         }
         /** A handler that stopped on a lost lease left work behind: the step is not marked done. */
