@@ -46,11 +46,11 @@ import {
   MAX_AGENT_EVENT_ACTOR_TOOL_NAME_LENGTH,
 } from '~/types/convo';
 import {
-  findUnconverted,
+  findExclusions,
   confirmExclusion,
+  releaseExclusions,
   excludeFromInsights,
   rememberInsightsRoot,
-  releaseUnconverted,
   isUnmigratedInsightsChat,
   syncInsightsAttribution,
 } from './insightsAttribution';
@@ -4901,7 +4901,7 @@ export function createConversationMethods(
           ...(tenantId != null && { tenantId }),
         });
         const marked = new Set(
-          await findUnconverted(
+          await findExclusions(
             mongoose,
             wave.filter(({ isTemporary }) => isTemporary !== true).map(chatOf),
           ),
@@ -4918,7 +4918,7 @@ export function createConversationMethods(
           const { conversationId } = conversation;
           const chat = chatOf(conversation);
           try {
-            await releaseUnconverted(mongoose, [chat]);
+            await releaseExclusions(mongoose, [chat]);
             const permanent = await Conversation.deleteMany({
               user,
               conversationId,

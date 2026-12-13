@@ -309,7 +309,7 @@ export async function syncInsightsAttribution(
 
 type ExcludedChat = { conversationId: string; user: string; tenantId?: string };
 export type ExcludedPair = Pick<ExcludedChat, 'conversationId' | 'user'>;
-type ExclusionMarker = ExcludedPair & Pick<InsightsExclusion, 'unfinished'>;
+type ExclusionMarker = ExcludedChat & Pick<InsightsExclusion, 'unfinished'>;
 
 const exclusionOf = ({ conversationId, user, tenantId }: ExcludedChat) => ({
   conversationId,
@@ -373,26 +373,42 @@ export async function includeInInsights(
   await Exclusion.deleteOne({ ...exclusionOf(chat), holders: { $lte: 0 } }, { session });
 }
 
-export async function releaseUnconverted(
+export async function releaseExclusions(
   mongoose: typeof import('mongoose'),
   chats: ExcludedChat[],
 ): Promise<void> {
   if (chats.length === 0) return;
-  await createInsightsExclusionModel(mongoose).deleteMany({
-    $or: chats.map(exclusionOf),
-    unfinished: true,
-  });
+  await createInsightsExclusionModel(mongoose).deleteMany({ $or: chats.map(exclusionOf) });
 }
 
-export async function findUnconverted(
+export async function findExclusions(
   mongoose: typeof import('mongoose'),
   chats: ExcludedChat[],
 ): Promise<string[]> {
   if (chats.length === 0) return [];
   const markers = await createInsightsExclusionModel(mongoose)
-    .find({ $or: chats.map(exclusionOf), unfinished: true }, { _id: 0, conversationId: 1 })
+    .find({ $or: chats.map(exclusionOf) }, { _id: 0, conversationId: 1 })
     .lean<ExcludedPair[]>();
   return markers.map(({ conversationId }) => conversationId);
+}
+
+async function confirmUnfinished(
+  mongoose: typeof import('mongoose'),
+  scope: QueryFilter<InsightsExclusion>,
+  markers: ExclusionMarker[],
+): Promise<Set<string>> {
+  const unfinished = markers.filter((marker) => marker.unfinished);
+  if (unfinished.length === 0) return new Set();
+  const Exclusion = createInsightsExclusionModel(mongoose);
+  const match = { ...scope, $or: unfinished.map(exclusionOf) };
+  await Exclusion.updateMany(match, { $unset: { unfinished: 1 } });
+  const kept = await Exclusion.find(match, {
+    _id: 0,
+    conversationId: 1,
+    user: 1,
+    tenantId: 1,
+  }).lean<ExcludedChat[]>();
+  return new Set(kept.map(insightsIdentityKey));
 }
 
 type WrittenRecord = InsightsRecordIdentity & { insightsAgentId?: unknown };
@@ -422,8 +438,8 @@ async function clearTemporaryRecords(
   await runAfterTransaction(session, async () => {
     try {
       const marked = await createInsightsExclusionModel(mongoose)
-        .find({ $or: [...chats.values()].map(exclusionOf) }, fields)
-        .lean<ExcludedChat[]>();
+        .find({ $or: [...chats.values()].map(exclusionOf) }, { ...fields, unfinished: 1 })
+        .lean<ExclusionMarker[]>();
       if (marked.length === 0) return;
       const live = await (mongoose.models.Conversation as Model<IConversation>)
         .find({ $or: marked.map(exclusionOf) }, { ...fields, isTemporary: 1 })
@@ -431,10 +447,12 @@ async function clearTemporaryRecords(
       const temporary = new Map(
         live.map((chat) => [insightsIdentityKey(chat), chat.isTemporary === true]),
       );
+      const excluded = marked.filter((chat) => temporary.get(insightsIdentityKey(chat)) !== false);
+      const held = await confirmUnfinished(mongoose, {}, excluded);
       const { hints } = getTurn();
-      for (const chat of marked) {
+      for (const chat of excluded) {
         const key = insightsIdentityKey(chat);
-        if (temporary.get(key) === false) continue;
+        if (chat.unfinished && !held.has(key)) continue;
         hints.set(key, '');
         await storeAttribution(mongoose, chat, '', {});
       }
@@ -479,7 +497,7 @@ export async function clearExcludedRecords(
   reported: Partial<Record<'Message' | 'Transaction', QueryFilter<IMessage>>>,
 ): Promise<ExcludedPair[]> {
   const Exclusion = createInsightsExclusionModel(mongoose);
-  const fields = { _id: 0, conversationId: 1, user: 1, unfinished: 1 };
+  const fields = { _id: 0, conversationId: 1, user: 1, tenantId: 1, unfinished: 1 };
   const marked = await Exclusion.find(tenant, fields)
     .limit(exclusionBatchSize + 1)
     .lean<ExclusionMarker[]>();
@@ -496,9 +514,8 @@ export async function clearExcludedRecords(
         isTemporary === true,
       ]),
     );
-    const excluded: ExcludedPair[] = [];
-    const unconfirmed: ExcludedPair[] = [];
-    markers.forEach(({ unfinished }, index) => {
+    const excluded: ExclusionMarker[] = [];
+    markers.forEach((marker, index) => {
       const pair = pairs[index];
       const key = JSON.stringify([pair.conversationId, pair.user]);
       const converted = temporary.get(key);
@@ -506,27 +523,12 @@ export async function clearExcludedRecords(
         pending.set(key, pair);
         return;
       }
-      excluded.push(pair);
-      if (unfinished) unconfirmed.push(pair);
+      excluded.push(marker);
     });
-    const released = new Set<string>();
-    if (unconfirmed.length > 0) {
-      await Exclusion.updateMany({ ...tenant, $or: unconfirmed }, { $unset: { unfinished: 1 } });
-      const kept = await Exclusion.find(
-        { ...tenant, $or: unconfirmed },
-        { _id: 0, conversationId: 1, user: 1 },
-      ).lean<ExcludedPair[]>();
-      const held = new Set(
-        kept.map(({ conversationId, user }) => JSON.stringify([conversationId, user])),
-      );
-      for (const { conversationId, user } of unconfirmed) {
-        const key = JSON.stringify([conversationId, user]);
-        if (!held.has(key)) released.add(key);
-      }
-    }
-    const cleared = excluded.filter(
-      ({ conversationId, user }) => !released.has(JSON.stringify([conversationId, user])),
-    );
+    const held = await confirmUnfinished(mongoose, tenant, excluded);
+    const cleared = excluded
+      .filter((marker) => !marker.unfinished || held.has(insightsIdentityKey(marker)))
+      .map(({ conversationId, user }) => ({ conversationId, user }));
     if (cleared.length === 0) return;
     const owned = cleared.filter(({ user }) => mongoose.isValidObjectId(user));
     const counted = { ...tenant, insightsAgentId: { $nin: ['', null] } };

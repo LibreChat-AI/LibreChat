@@ -1335,6 +1335,55 @@ describe('within a turn', () => {
     expect(await storedHints('Transaction')).toEqual(['agent-a']);
   });
 
+  it('keeps the spend of a chat deleted after a new charge read its unfinished exclusion', async () => {
+    await runTurn(async () => {
+      await reply('reply');
+      await bill('reply');
+    });
+    await excludeFromInsights(mongoose, { conversationId, user: userId });
+    const Exclusion = exclusions();
+    const find = Exclusion.find.bind(Exclusion);
+    let paused = false;
+    const reads = jest.spyOn(Exclusion, 'find').mockImplementation(((
+      ...args: Parameters<typeof find>
+    ) => {
+      const query = find(...args);
+      if (paused) return query;
+      paused = true;
+      const lean = query.lean.bind(query);
+      return Object.assign(query, {
+        lean: () =>
+          lean().then(async (markers) => {
+            await conversations.deleteConvos(userId, { conversationId });
+            return markers;
+          }),
+      });
+    }) as never);
+
+    await runTurn(() => bill('late'));
+    reads.mockRestore();
+
+    expect(paused).toBe(true);
+    expect(await mongoose.models.Conversation.countDocuments({ conversationId })).toBe(0);
+    expect(await storedHints('Transaction')).toEqual(['agent-a']);
+  });
+
+  it('keeps the spend of a chat that became permanent again once it is deleted', async () => {
+    await conversations.saveConvo({ userId, isTemporary: true }, { conversationId });
+    await conversations.saveConvo({ userId, isTemporary: false }, { conversationId });
+    await runTurn(async () => {
+      await reply('reply');
+      await bill('reply');
+    });
+    expect(await storedHints('Transaction')).toEqual(['agent-a']);
+    expect(await exclusions().countDocuments({ conversationId })).toBe(1);
+
+    await conversations.deleteConvos(userId, { conversationId });
+
+    expect((await report()).counted).toBe(true);
+    expect(await storedHints('Transaction')).toEqual(['agent-a']);
+  });
+
   it('keeps excluding a chat that became temporary while it was being deleted', async () => {
     await runTurn(async () => {
       await reply('reply');
