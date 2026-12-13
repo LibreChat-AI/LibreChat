@@ -109,6 +109,8 @@ export function createListingJobRunner(deps: ListingJobRunnerDeps): ListingJobRu
      */
     /** Set once a renewal finds the lock or the lease gone: another worker may own the job. */
     let lost = false;
+    /** Until when a renewal has confirmed both the lock and the lease; a hung renewal cannot extend it. */
+    let confirmed = Date.now() + leaseMs;
     const heartbeat = setInterval(
       () => {
         /** Once lost, the lock is left to expire so the job's new owner can take it. */
@@ -117,11 +119,15 @@ export function createListingJobRunner(deps: ListingJobRunnerDeps): ListingJobRu
           return;
         }
         /** Each renewal marks the lease lost as it settles, so a hung one cannot hide the other's failure. */
+        const started = Date.now();
+        let renewed = 0;
         const watch = (renewal: Promise<unknown>) =>
           renewal.then(
             (value) => {
               if (value === false) {
                 lost = true;
+              } else if (++renewed === 2) {
+                confirmed = Math.max(confirmed, started + leaseMs);
               }
             },
             (error: unknown) => {
@@ -148,7 +154,7 @@ export function createListingJobRunner(deps: ListingJobRunnerDeps): ListingJobRu
           continue;
         }
         /** A worker that lost its lease starts no further step; the job's new owner runs it. */
-        if (lost) {
+        if (lost || Date.now() > confirmed) {
           return;
         }
         const handler = deps.steps[step];
