@@ -29,6 +29,7 @@ jest.mock('librechat-data-provider', () => {
       getSkillStates: jest.fn(),
       updateSkillStates: jest.fn(),
       getStartupConfig: jest.fn(),
+      getAgentCategories: jest.fn(),
     },
   };
 });
@@ -90,7 +91,8 @@ const mockService = dataService as unknown as Record<
   | 'getListingReviews'
   | 'getSkillStates'
   | 'updateSkillStates'
-  | 'getStartupConfig',
+  | 'getStartupConfig'
+  | 'getAgentCategories',
   jest.Mock
 >;
 
@@ -113,6 +115,7 @@ describe('Marketplace browse', () => {
     mockService.getSkillStates.mockResolvedValue({ 'skill-1': false });
     mockService.updateSkillStates.mockResolvedValue({ 'skill-1': true });
     mockService.getStartupConfig.mockResolvedValue({});
+    mockService.getAgentCategories.mockResolvedValue([]);
   });
 
   it('asks for one kind when its chip is chosen and shows what comes back', async () => {
@@ -144,6 +147,27 @@ describe('Marketplace browse', () => {
 });
 
 describe('Marketplace promoted rail', () => {
+  it('offers the legacy agent categories by label and never the synthetic ones', async () => {
+    mockService.getAgentCategories.mockResolvedValue([
+      { value: 'promoted', label: 'com_agents_top_picks' },
+      { value: 'all', label: 'com_agents_all_category' },
+      { value: 'rd', label: 'R&D' },
+      { value: 'general', label: 'com_agents_category_general' },
+    ]);
+    mockService.listListings.mockResolvedValue({ items: [], nextCursor: null, truncated: false });
+    wrap(<Marketplace />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Agents' }));
+
+    await userEvent.click(await screen.findByRole('combobox', { name: en.com_ui_category }));
+
+    expect(await screen.findByRole('option', { name: 'R&D' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('option', { name: en.com_agents_category_general }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: en.com_agents_top_picks })).not.toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'all' })).not.toBeInTheDocument();
+  });
+
   it('does not repeat a promoted listing in the grid below the rail', async () => {
     mockService.getPromotedListings.mockResolvedValue({ items: [listing('hot', 'prompt')] });
     mockService.listListings.mockResolvedValue({

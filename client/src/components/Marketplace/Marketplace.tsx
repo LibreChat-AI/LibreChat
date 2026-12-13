@@ -5,6 +5,7 @@ import { Alert, Button, Dropdown, EmptyState, Skeleton } from '@librechat/client
 import { Users, UserRound, ClipboardCheck, ArrowDownWideNarrow } from 'lucide-react';
 import type { ListingKind, ListingSort, TListingSummary } from 'librechat-data-provider';
 import type React from 'react';
+import type { TranslationKeys } from '~/hooks';
 import {
   useGetStartupConfig,
   useGetAgentCategoriesQuery,
@@ -23,6 +24,8 @@ import { cn } from '~/utils';
 
 /** The "All categories" option; a real empty value would render as an empty label. */
 const ALL = '__all__';
+/** Synthetic entries of the legacy list: they are views, not categories a listing can carry. */
+const SYSTEM_CATEGORIES = new Set(['all', 'promoted']);
 const GRID = 'grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3';
 
 function Grid({ items }: { items: TListingSummary[] }) {
@@ -96,7 +99,9 @@ export default function Marketplace() {
   const categories = useMemo(() => {
     const next = new Set(seen);
     if (kind === 'agent') {
-      agentCategories.data?.forEach((item) => item.value && next.add(item.value));
+      agentCategories.data?.forEach(
+        (item) => item.value && !SYSTEM_CATEGORIES.has(item.value) && next.add(item.value),
+      );
     }
     /** Promoted listings are filtered out of `items`, so their categories are read from the rail. */
     [...items, ...rail].forEach((item) => item.card.category && next.add(item.card.category));
@@ -108,6 +113,20 @@ export default function Marketplace() {
   if (categories.length !== seen.length) {
     setSeen(categories);
   }
+  /** The legacy list carries a display label per category; `com_` labels are locale keys. */
+  const labels = useMemo(() => {
+    const map = new Map<string, string>();
+    agentCategories.data?.forEach((item) => {
+      if (!item.value || !item.label) {
+        return;
+      }
+      map.set(
+        item.value,
+        item.label.startsWith('com_') ? localize(item.label as TranslationKeys) : item.label,
+      );
+    });
+    return map;
+  }, [agentCategories.data, localize]);
 
   const update = (changes: Record<string, string | undefined>) => {
     const next = new URLSearchParams(params);
@@ -123,7 +142,7 @@ export default function Marketplace() {
   }));
   const categoryOptions = [
     { value: ALL, label: localize('com_marketplace_all_categories') },
-    ...categories.map((value) => ({ value, label: value })),
+    ...categories.map((value) => ({ value, label: labels.get(value) ?? value })),
   ];
 
   let results: React.ReactNode;
