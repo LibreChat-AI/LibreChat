@@ -507,6 +507,32 @@ describe('listing share policy', () => {
     expect(next).toHaveBeenCalled();
   });
 
+  it('lets an owner whose role lost PUBLISH revoke grants but not add them', async () => {
+    getRoleByName.mockResolvedValue(
+      createRole({ [PermissionTypes.MARKETPLACE]: { [Permissions.USE]: true } }),
+    );
+    const { checkShareAccess } = createSharePolicyMiddleware({
+      getRoleByName,
+      hasCapability,
+      getListing,
+    });
+    await checkShareAccess(
+      listingRequest({ updated: [], removed: [{ type: PrincipalType.USER }], public: false }),
+      createResponse(),
+      next,
+    );
+    expect(next).toHaveBeenCalledTimes(1);
+
+    const denied = createResponse();
+    await checkShareAccess(
+      listingRequest({ updated: [{ type: PrincipalType.USER }] }),
+      denied,
+      next,
+    );
+    expect(denied.status).toHaveBeenCalledWith(403);
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
   it("holds grants to the sharing scopes of the listing's kind", async () => {
     getListing.mockResolvedValue({ kind: 'skill', state: 'published' });
     const { checkShareAccess } = createSharePolicyMiddleware({

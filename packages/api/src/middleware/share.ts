@@ -339,6 +339,11 @@ export function createSharePolicyMiddleware({
         return next();
       }
 
+      /** Revoking a listing's grants needs no role permission: the route already required SHARE on it. */
+      if (context.resourceType === ResourceType.LISTING && !grantsAccess(req)) {
+        return next();
+      }
+
       const result = await getResourcePerms(req, res, context, context.share.permissionType);
       if (!result) {
         return;
