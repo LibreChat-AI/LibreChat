@@ -164,7 +164,10 @@ export function createListingJobRunner(deps: ListingJobRunnerDeps): ListingJobRu
             listingId,
             disableCopies: job.disableCopies === true,
             cursor: job.cursors?.[step],
-            save: (cursor) =>
+            /** A lost lock or an unconfirmed lease reads as lost to the step, which then stops. */
+            save: async (cursor) =>
+              !lost &&
+              Date.now() <= confirmed &&
               deps.db.saveListingJobCursor({ jobId: job.id, owner, step, cursor, leaseMs }),
           });
         }
