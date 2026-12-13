@@ -363,15 +363,16 @@ export function createPromptMethods(
     const query: Record<string, unknown> = { _id };
     const groupQuery: Record<string, unknown> = { groupId: new ObjectId(_id) };
 
-    /** Listings let go of the group first: a failed detach leaves the group, so a retry finishes. */
-    await detachPromptListings([_id]);
     const response = await PromptGroup.deleteOne(query);
+    const deleted = (response?.deletedCount ?? 0) > 0;
 
-    if (!response || response.deletedCount === 0) {
-      throw new Error('Prompt group not found');
-    }
-
+    /**
+     * The cleanup runs for a group that is already gone too, so a retry after a failed detach or
+     * permission removal finishes it; the group itself goes first, so an install row it untracks
+     * is never dropped while the copy remains.
+     */
     await Prompt.deleteMany(groupQuery);
+    await detachPromptListings([_id]);
 
     try {
       await deps.removeAllPermissions({
@@ -384,6 +385,9 @@ export function createPromptMethods(
 
     await invalidatePromptGroupAccessContext();
 
+    if (!deleted) {
+      throw new Error('Prompt group not found');
+    }
     return { message: 'Prompt group deleted successfully' };
   }
 
