@@ -368,23 +368,6 @@ describe('Insights methods', () => {
     expect(await activeVersions()).toEqual(expected);
   });
 
-  it('marks the version saved when a file is attached or unlinked', async () => {
-    await mongoose.models.File.collection.insertOne({ file_id: 'file-a' });
-    const file = { tool_resource: 'file_search', file_id: 'file-a' };
-    const agents = createAgents();
-    await agents.createAgent({
-      id: 'agent-a',
-      name: 'Root',
-      provider: 'openAI',
-      model: 'model',
-      author: new mongoose.Types.ObjectId(),
-    });
-    await agents.addAgentResourceFile({ agent_id: 'agent-a', ...file });
-    expect(await activeVersions()).toEqual([2]);
-    await agents.removeAgentResourceFiles({ agent_id: 'agent-a', files: [file] });
-    expect(await activeVersions()).toEqual([3]);
-  });
-
   it.each([
     ['keeps the running version active after an agent it hands off to is deleted', true, [1]],
     ['marks no version active when the agent lost an agent that still exists', false, []],

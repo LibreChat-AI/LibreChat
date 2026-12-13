@@ -1,6 +1,5 @@
 import type {
   GraphEdge,
-  AgentToolResources,
   AgentInstructionsPrompt,
   RestrictedAgentInstructionsPrompt,
 } from 'librechat-data-provider';
@@ -18,7 +17,6 @@ export type AgentState = {
   artifacts?: string | null;
   capabilities?: string[];
   tools?: string[];
-  tool_resources?: AgentToolResources;
   edges?: GraphEdge[];
 } | null;
 
@@ -45,7 +43,6 @@ export interface AgentWithVersions {
   artifacts?: string | null;
   capabilities?: string[];
   tools?: string[];
-  tool_resources?: AgentToolResources;
   edges?: GraphEdge[];
   versions?: Array<VersionRecord>;
 }
