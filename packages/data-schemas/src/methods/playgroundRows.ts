@@ -15,12 +15,7 @@ interface Rows {
   ): Promise<boolean>;
   pin(operation: string, turn: StagedTurn): Promise<boolean>;
   children(scope: Scope, operation: string): Promise<string[]>;
-  materialize(
-    scope: Scope,
-    operation: string,
-    turn: StagedTurn,
-    insightsAgentId?: string,
-  ): Promise<boolean>;
+  materialize(scope: Scope, operation: string, turn: StagedTurn): Promise<boolean>;
   abandon(scope: Scope, operation: string, turn: StagedTurn): Promise<void>;
 }
 
@@ -105,12 +100,7 @@ export function playgroundRows(Message: Model<IMessage>): Rows {
   async function children(scope: Scope, operation: string) {
     return Message.distinct('messageId', { ...scope, playgroundEdge: operation });
   }
-  async function materialize(
-    scope: Scope,
-    operation: string,
-    turn: StagedTurn,
-    insightsAgentId?: string,
-  ) {
+  async function materialize(scope: Scope, operation: string, turn: StagedTurn) {
     const insert = turn.action === 'insert';
     const user = turn.role === 'user';
     // Legacy correction requests carry no author. Preserve a named assistant on text-only edits.
@@ -147,7 +137,7 @@ export function playgroundRows(Message: Model<IMessage>): Rows {
             ...(turn.role === 'assistant' && { model: turn.model, iconURL: turn.iconURL }),
             expiredAt: turn.expiredAt ?? null,
             isTemporary: turn.isTemporary ?? false,
-            ...(insightsAgentId != null && { insightsAgentId }),
+            ...(turn.insightsAgentId != null && { insightsAgentId: turn.insightsAgentId }),
             playgroundOrigin: true,
           }),
         },

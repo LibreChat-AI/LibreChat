@@ -9,10 +9,12 @@ import type {
 } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
 import type { AppConfig, IConversation, IMessage } from '~/types';
+import { settleRecords, withInsightsAttribution } from './insightsAttribution';
 import { playgroundHistory, PlaygroundHistoryBusy } from './playgroundHistory';
 import { createChatExpirationDate } from '~/utils/tempChatRetention';
 import { activeExpirationFilter } from '~/utils/retention';
 import { FixedScheduleConflict } from './fixedSchedule';
+import { tenantStorage } from '~/config/tenantContext';
 
 class Refusal extends Error {
   constructor(readonly code?: PlaygroundFailure) {
@@ -70,7 +72,12 @@ export async function writePlayground(
     if (config?.retentionMode === RetentionMode.ALL) {
       deadlines.push(createChatExpirationDate(config, conversation.isTemporary === true));
     }
-    return await playgroundHistory(Conversation, Message, guardFixedSchedule).write(
+    const inserted =
+      change.action === 'insert'
+        ? [{ ...scope, tenantId: tenantStorage.getStore()?.tenantId }]
+        : [];
+    const [record] = await withInsightsAttribution(mongoose, inserted);
+    const result = await playgroundHistory(Conversation, Message, guardFixedSchedule).write(
       scope,
       {
         action: change.action,
@@ -85,12 +92,15 @@ export async function writePlayground(
         endpoint: conversation.endpoint ?? existing.endpoint ?? undefined,
         ...(change.role === 'assistant' && author),
         isTemporary: forced ? true : conversation.isTemporary,
+        ...(record?.insightsAgentId != null && { insightsAgentId: record.insightsAgentId }),
         expiredAt: deadlines.length
           ? new Date(Math.min(...deadlines.map((date) => date.getTime())))
           : null,
       },
       guard,
     );
+    if (record && 'messageId' in result) await settleRecords(mongoose, [record]);
+    return result;
   } catch (error) {
     if (error instanceof Refusal) return error.code ? { code: error.code } : null;
     if (error instanceof PlaygroundHistoryBusy || error instanceof FixedScheduleConflict)
