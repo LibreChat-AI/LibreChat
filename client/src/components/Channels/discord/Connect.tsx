@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from 'react';
 import axios from 'axios';
-import { Plus } from 'lucide-react';
+import { ExternalLink, Plus } from 'lucide-react';
 import { useMutation } from '@tanstack/react-query';
 import { dataService, MutationKeys, apiBaseUrl } from 'librechat-data-provider';
 import {
@@ -140,13 +140,9 @@ export default function Connect({
                 <SharedLinkCopyButton
                   sharedLink={connect.data}
                   id={id}
-                  describedBy={`${id}-hint`}
                   align="start"
                   copyLabel={localize('com_ui_discord_copy_invite')}
                 />
-                <p id={`${id}-hint`} className="text-text-secondary text-sm text-pretty">
-                  {localize('com_ui_discord_connect_hint')}
-                </p>
               </>
             )}
             {failure && <Alert variant="error">{failure}</Alert>}
@@ -160,6 +156,7 @@ export default function Connect({
                 <Button asChild variant="submit">
                   <a href={connect.data} target="_blank" rel="noopener noreferrer">
                     {localize('com_ui_discord_open_in_discord')}
+                    <ExternalLink className="size-4" aria-hidden="true" />
                   </a>
                 </Button>
               )}

@@ -114,7 +114,6 @@
   "com_ui_discord_commands_after_token": "Check slash commands after you update the bot token.",
   "com_ui_discord_servers_help": "The Discord servers this bot has been added to. To have an agent reply in one, its owner picks the server's channels in Agent Builder > Channels.",
   "com_ui_discord_connect_server": "Connect a server",
-  "com_ui_discord_connect_hint": "The server appears in the list once the bot is added.",
   "com_ui_discord_copy_invite": "Copy invite link",
   "com_ui_discord_invite_link": "Invite link",
   "com_ui_discord_open_in_discord": "Open in Discord",
