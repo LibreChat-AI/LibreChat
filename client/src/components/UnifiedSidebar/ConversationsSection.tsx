@@ -235,7 +235,7 @@ const ConversationsSection = memo(() => {
   return (
     <ProjectNamesProvider data={projectsData} isPending={!projectsLoaded && !projectsFailed}>
       <div
-        className="flex h-full min-h-0 flex-col overflow-hidden pt-2 pb-3"
+        className="flex h-full min-h-0 flex-col overflow-hidden pb-3"
         role="region"
         aria-label={localize('com_ui_chats')}
       >
@@ -258,7 +258,7 @@ const ConversationsSection = memo(() => {
               Chats heading, where the list they act on is labelled. On mobile the field
               itself lives in the drawer's bottom bar, within thumb reach. */}
             {!isSmallScreen && searchEnabledStatus === 'enabled' && (
-              <div className="flex items-center px-3">
+              <div className="flex items-center px-3 pt-2">
                 <SearchBar isSmallScreen={isSmallScreen} />
               </div>
             )}
@@ -269,7 +269,8 @@ const ConversationsSection = memo(() => {
                   'min-h-0 flex-1 scrollbar-gutter-stable overflow-x-hidden overflow-y-auto',
                   fadeInset,
                   /* Each section opens with its own `pt-3`, so the first header sits the same
-                     distance from the top as every other header; any inset here would stack on it. */
+                     distance from the top as every other header; any inset here would stack on it. The region
+                     adds none either, so that header lines up with the first icon of the rail. */
                   'pt-0',
                 )}
               >
