@@ -4,8 +4,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import type { DiscordApplicationSummary } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
-import { useLocalize } from '~/hooks';
 import Refresh, { useRefresh } from './Refresh';
+import { useLocalize } from '~/hooks';
 import Reveal from './Reveal';
 
 export default function Commands({
