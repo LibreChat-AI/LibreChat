@@ -175,9 +175,6 @@ const candidate = (name: string, n: number): string => {
   return `${name.slice(0, SKILL_NAME_MAX_LENGTH - suffix.length)}${suffix}`;
 };
 
-/** Bundled files a skill install reads from the listing at once. */
-const FILE_READS = 4;
-
 const codeOf = (error: unknown): unknown => (error as { code?: unknown } | null)?.code;
 
 /**
@@ -199,10 +196,13 @@ export function createSkillInstaller(deps: SkillInstallDeps): MarketplaceInstall
     /** Every file is read and held to the filters before the first is written, so a blocked one leaves the copy as it was. */
     const pending: Array<{ path: string; sha256: string; content: string }> = [];
     /** Reads run a few at a time; a file a resumed install already wrote is skipped. */
-    const loaded = await mapWithConcurrency(context.version.files, FILE_READS, async (file) =>
-      !replace && (await deps.getSkillFileByPath(context.targetId, file.path))
-        ? null
-        : { file, content: await deps.getListingBlob(file.sha256) },
+    const loaded = await mapWithConcurrency(
+      context.version.files,
+      getMarketplaceConfig(context.req.config?.config?.marketplace).skills.installReads,
+      async (file) =>
+        !replace && (await deps.getSkillFileByPath(context.targetId, file.path))
+          ? null
+          : { file, content: await deps.getListingBlob(file.sha256) },
     );
     for (const entry of loaded) {
       if (!entry) {
