@@ -15,7 +15,7 @@ import { NEW_CHAT_PATH } from '../helpers';
  * Switching a color is only safe with the contrast that came with it, so these
  * scenarios pin all three sides of the decision: the role reaches the scrim, the
  * themes whose overlay is black (dark and both high-contrast modes) render
- * exactly the rgba they rendered before, and the light theme — the one theme
+ * exactly the rgba they rendered before, and the light theme, the one theme
  * whose overlay is gray rather than black, still separates the dialog from its
  * surround by the 3:1 a non-text boundary needs. A dialog opened over another
  * one adds no scrim of its own, so the page is darkened once.
