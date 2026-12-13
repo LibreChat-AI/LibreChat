@@ -1,7 +1,5 @@
 import { useCallback, useId, useRef, useMemo, useState, useEffect } from 'react';
 import axios from 'axios';
-import { Plus } from 'lucide-react';
-import { Link } from 'react-router-dom';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import {
   useQueries,
@@ -32,12 +30,12 @@ import Icon, { appImage, serverImage } from './Icon';
 import { useDiscordApplications } from './queries';
 import ErrorCard from '~/components/ui/ErrorCard';
 import ProviderIcon from '../links/ProviderIcon';
+import Refresh, { useRefresh } from './Refresh';
 import Application from './Application';
 import Commands from './Commands';
 import Loading from '../Loading';
-import Refresh, { useRefresh } from './Refresh';
+import Connect from './Connect';
 import Reveal from './Reveal';
-import { cn } from '~/utils';
 
 type Registration = { data?: DiscordRegistrationStatus; isLoading: boolean; isError: boolean };
 
@@ -113,7 +111,7 @@ function Layer({
     >
       <OGDialogTemplate
         ref={ref}
-        className="max-w-xl"
+        className={confirm ? 'max-w-md' : 'max-w-xl'}
         title={title}
         showCloseButton={!busy && !confirm}
         showCancelButton={false}
@@ -230,6 +228,10 @@ function Management({
       cacheTime: 0,
     })),
   });
+  const reloadGuilds = useCallback(
+    () => void client.invalidateQueries([QueryKeys.discordGuilds, principal]),
+    [client, principal],
+  );
   const refresh = async () => {
     await Promise.all(
       [
@@ -356,6 +358,7 @@ function Management({
         enabled={enabled}
         disabled={registering}
         onDisconnect={() => removeServer(guild)}
+        onRefresh={reloadGuilds}
       />
     ));
 
@@ -570,7 +573,11 @@ function Management({
                 )}
               </div>
               {enabled && !invalid && (
-                <Install applicationId={managed.applicationId} disabled={registering} />
+                <Connect
+                  applicationId={managed.applicationId}
+                  disabled={registering}
+                  onRefresh={reloadGuilds}
+                />
               )}
             </div>
             {guildError(3)}
@@ -755,11 +762,13 @@ function Server({
   enabled,
   disabled,
   onDisconnect,
+  onRefresh,
 }: {
   guild: DiscordGuildSummary;
   enabled: boolean;
   disabled: boolean;
   onDisconnect: () => void;
+  onRefresh: () => void;
 }) {
   const localize = useLocalize();
   const active = guild.state === 'active';
@@ -790,63 +799,16 @@ function Server({
           {localize('com_ui_discord_disconnect')}
         </Button>
       ) : (
-        enabled && <Install applicationId={guild.applicationId} guild={guild} disabled={disabled} />
+        enabled && (
+          <Connect
+            applicationId={guild.applicationId}
+            guild={guild}
+            disabled={disabled}
+            onRefresh={onRefresh}
+          />
+        )
       )}
     </li>
-  );
-}
-
-/** Reconnect on a disconnected server, else "Connect a server" at the end of the Servers row,
- *  drawn as the Agent Builder's Add (`AddButton` in `Workspace/Page/Section`) but as a link. */
-function Install({
-  applicationId,
-  guild,
-  disabled,
-}: {
-  applicationId: string;
-  guild?: DiscordGuildSummary;
-  disabled: boolean;
-}) {
-  const localize = useLocalize();
-  const label = localize(
-    guild ? 'com_ui_slack_workspaces_reconnect' : 'com_ui_discord_connect_server',
-  );
-  const name = guild ? localize('com_ui_slack_reconnect_named', { 0: guild.name }) : undefined;
-  const variant = guild ? 'outline' : 'section-add';
-  const size = guild ? 'sm' : undefined;
-  const body = (
-    <>
-      {!guild && <Plus className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />}
-      {label}
-    </>
-  );
-  if (disabled) {
-    return (
-      <Button
-        type="button"
-        disabled
-        size={size}
-        variant={variant}
-        className="shrink-0"
-        aria-label={name}
-      >
-        {body}
-      </Button>
-    );
-  }
-  const params = new URLSearchParams({ applicationId });
-  if (guild) params.set('installationId', guild.installationId);
-  return (
-    <Button asChild size={size} variant={variant} className="shrink-0">
-      <Link
-        to={'/channels/discord/install?' + params}
-        aria-label={name}
-        // The prose rule `.dark li a` would otherwise paint the row's Reconnect as an inline link.
-        className={cn('no-underline', guild && 'text-text-primary!')}
-      >
-        {body}
-      </Link>
-    </Button>
   );
 }
 

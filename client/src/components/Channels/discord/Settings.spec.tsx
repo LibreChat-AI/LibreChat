@@ -17,9 +17,11 @@ jest.mock('librechat-data-provider', () => {
       registerDiscordCommands: jest.fn(),
       getDiscordApplications: jest.fn(),
       configureDiscordApplication: jest.fn(),
+      connectDiscordGuild: jest.fn(),
     },
   };
 });
+jest.mock('~/data-provider', () => ({ useGetStartupConfig: () => ({ data: {} }) }));
 jest.mock('~/hooks/AuthContext', () => ({
   useAuthContext: () => ({ user: { id: 'manager', tenantId: 'tenant' } }),
 }));
@@ -340,7 +342,7 @@ it('refreshes the application revision before retrying registration', async () =
   await user.keyboard('{Escape}');
   expect(screen.getByRole('dialog')).toBeVisible();
   expect(screen.getByRole('button', { name: 'com_ui_discord_manage_credentials' })).toBeDisabled();
-  expect(screen.queryByRole('link', { name: 'com_ui_discord_connect_server' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'com_ui_discord_connect_server' })).toBeDisabled();
   reject();
   await waitFor(() =>
     expect(dataService.getDiscordCommands).toHaveBeenCalledWith(app.applicationId, 'current'),
@@ -433,10 +435,10 @@ it('keeps stored servers and disconnect accessible while gating setup actions wh
   await openApp();
   expect(await screen.findByText('Engineering')).toBeInTheDocument();
   expect(
-    screen.queryByRole('link', { name: 'com_ui_discord_connect_server' }),
+    screen.queryByRole('button', { name: 'com_ui_discord_connect_server' }),
   ).not.toBeInTheDocument();
   expect(
-    screen.queryByRole('link', { name: 'com_ui_slack_reconnect_named' }),
+    screen.queryByRole('button', { name: 'com_ui_slack_reconnect_named' }),
   ).not.toBeInTheDocument();
   expect(screen.queryByLabelText('com_ui_discord_oauth_callback')).not.toBeInTheDocument();
   await user.click(
@@ -526,10 +528,20 @@ it("names a bot's missing step on its dot and connects servers from its view", a
   // The dot is the row's only status: its name, read on focus and shown in its tooltip.
   expect(await within(row).findByRole('img', { name: 'com_ui_discord_app_ready' })).toBeVisible();
   await openApp();
-  expect(screen.getByRole('link', { name: 'com_ui_discord_connect_server' })).toHaveAttribute(
-    'href',
-    '/channels/discord/install?applicationId=123',
-  );
+  const url = 'https://discord.com/oauth2/authorize?client_id=123';
+  jest
+    .mocked(dataService.connectDiscordGuild)
+    .mockResolvedValue({ url, flowId: 'flow', expiresInSeconds: 60 });
+  await userEvent.click(screen.getByRole('button', { name: 'com_ui_discord_connect_server' }));
+  const dialog = await screen.findByRole('dialog', { name: 'com_ui_discord_connect_server' });
+  expect(await within(dialog).findByLabelText('com_ui_discord_invite_link')).toHaveValue(url);
+  expect(
+    within(dialog).getByRole('link', { name: 'com_ui_discord_open_in_discord' }),
+  ).toHaveAttribute('href', url);
+  expect(dataService.connectDiscordGuild).toHaveBeenCalledWith({ applicationId: '123' });
+  await userEvent.keyboard('{Escape}');
+  expect(screen.queryByRole('dialog', { name: 'com_ui_discord_connect_server' })).toBeNull();
+  expect(screen.getByRole('dialog', { name: 'Support' })).toBeVisible();
 });
 
 it('disconnects a server only after its confirmation, without carrying a failure to the next', async () => {

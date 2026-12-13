@@ -62,6 +62,16 @@ test('configures the first Discord app, registers commands, rotates credentials 
         },
       });
     }
+    if (path.endsWith('/connect')) {
+      expect(req.postDataJSON()).toEqual({ applicationId: id, installationId });
+      return route.fulfill({
+        json: {
+          url: 'https://discord.com/oauth2/authorize?client_id=' + id,
+          flowId: 'flow',
+          expiresInSeconds: 600,
+        },
+      });
+    }
     const guild = {
       name: 'Engineering',
       guildId: '456',
@@ -149,8 +159,16 @@ test('configures the first Discord app, registers commands, rotates credentials 
   expect(row?.dy).toBe(0);
   expect(row?.gap).toBeGreaterThanOrEqual(8);
   await action.click();
-  await expect(app.getByRole('link', { name: 'Reconnect Engineering' })).toHaveAttribute(
-    'href',
-    '/channels/discord/install?applicationId=' + id + '&installationId=' + installationId,
+  await app.getByRole('button', { name: 'Reconnect Engineering' }).click();
+  const invite = page.getByRole('dialog', { name: 'Reconnect', exact: true });
+  await expect(invite.getByLabel('Invite link', { exact: true })).toHaveValue(
+    'https://discord.com/oauth2/authorize?client_id=' + id,
   );
+  await expect(invite.getByRole('link', { name: 'Open in Discord' })).toHaveAttribute(
+    'target',
+    '_blank',
+  );
+  await page.keyboard.press('Escape');
+  await expect(invite).toBeHidden();
+  await expect(app).toBeVisible();
 });

@@ -4,6 +4,7 @@ import { BrowserRouter } from 'react-router-dom';
 import { dataService } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { rememberInstall } from '~/utils/redirect';
 import DiscordInstall from '../DiscordInstall';
 
 jest.mock('~/data-provider', () => ({
@@ -25,8 +26,10 @@ jest.mock('librechat-data-provider', () => ({
   dataService: { connectDiscordGuild: jest.fn() },
 }));
 
-function open(query: string) {
-  window.history.replaceState(null, '', '/channels/discord/install?' + query);
+function open(query: string, pending = true) {
+  const path = '/channels/discord/install/resume?' + query;
+  window.history.replaceState(null, '', path);
+  if (pending) rememberInstall(path, { id: 'owner', tenantId: 'tenant' }, Date.now() + 60000);
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false } },
     logger: { log: jest.fn(), warn: jest.fn(), error: jest.fn() },
@@ -52,7 +55,6 @@ it('carries the same installation through sign-in after the server requests reau
     },
   });
   open(query);
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_discord_continue_setup' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_discord_install_reauth');
   fireEvent.click(screen.getByRole('button', { name: 'com_auth_session_check_sign_in_again' }));
   expect(window.location.pathname).toBe('/oauth/openid');
@@ -61,13 +63,10 @@ it('carries the same installation through sign-in after the server requests reau
   );
 });
 
-it('rejects invalid application identifiers before requesting an install', () => {
+it('rejects invalid application identifiers before requesting an install', async () => {
   jest.mocked(dataService.connectDiscordGuild).mockClear();
   open('applicationId=unknown');
-  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_discord_install_error');
-  expect(
-    screen.queryByRole('button', { name: 'com_ui_discord_continue_setup' }),
-  ).not.toBeInTheDocument();
+  await waitFor(() => expect(window.location.pathname).toBe('/c/new'));
   expect(dataService.connectDiscordGuild).not.toHaveBeenCalled();
 });
 
@@ -83,7 +82,6 @@ it('stays on the new page when a pending Discord installation finishes after nav
   const navigate = jest.spyOn(window.location, 'assign').mockImplementation(() => {});
   try {
     const { unmount, client } = open('applicationId=123456789012345678');
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_discord_continue_setup' }));
     await screen.findByRole('status');
     unmount();
     complete();
