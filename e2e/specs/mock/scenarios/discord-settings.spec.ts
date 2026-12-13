@@ -98,26 +98,27 @@ test('configures the first Discord app, registers commands, rotates credentials 
   await editor.getByLabel('Bot token').fill('fixture-token');
   await editor.getByLabel('Client secret', { exact: true }).fill('fixture-secret');
   await editor.getByRole('button', { name: 'Save', exact: true }).click();
-  // The bot row's dot names what needs attention, in its tooltip on focus as on hover.
+  // The bot row's dot names what needs attention and its fix, in its tooltip on focus as on hover.
   const bot = directory.getByRole('listitem', { name: 'Support' });
-  const dot = bot.getByRole('img', { name: 'Command /ask needs attention' });
+  const conflicted = /^Remove or rename \/ask in the Discord/;
+  const dot = bot.getByRole('img', { name: conflicted });
   // Keyboard focus, not a programmatic one: the tooltip answers focus-visible.
   await dot.focus();
   await page.keyboard.press('Shift+Tab');
   await page.keyboard.press('Tab');
   await expect(dot).toBeFocused();
-  await expect(page.getByRole('tooltip')).toHaveText('Command /ask needs attention');
+  await expect(page.getByRole('tooltip')).toHaveText(conflicted);
   await directory.getByRole('button', { name: 'Manage Support' }).click();
   const app = page.getByRole('dialog', { name: 'Support', exact: true });
-  // The commands state is the dot's name, shown in its tooltip as on the bot rows.
-  await expect(
-    app.getByRole('img', { name: /^Remove or rename \/ask in the Discord/ }),
-  ).toBeVisible();
+  // The bot dialog carries no commands dot: the state lives on the bot row only.
+  await expect(app.getByRole('img', { name: conflicted })).toHaveCount(0);
   await expect(app.getByRole('button', { name: 'Register commands' })).toHaveCount(0);
   conflict = false;
   await app.getByRole('button', { name: 'Refresh', exact: true }).click();
   await app.getByRole('button', { name: 'Register commands' }).click();
-  await expect(app.getByRole('img', { name: 'Commands are registered.' })).toBeVisible();
+  await expect(
+    app.getByRole('status').filter({ hasText: 'Commands are registered.' }),
+  ).toBeAttached();
   if (process.env.E2E_CHANNEL_VISUAL_PREFIX)
     await page.screenshot({ path: process.env.E2E_CHANNEL_VISUAL_PREFIX + '-settings.png' });
   await app.getByRole('button', { name: 'Manage credentials' }).click();

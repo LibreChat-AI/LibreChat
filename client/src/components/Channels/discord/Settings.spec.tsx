@@ -100,7 +100,14 @@ it('stacks each dialog on the one that opened it and returns focus as each close
   await userEvent.click(
     within(bot).getByRole('button', { name: 'com_ui_discord_manage_credentials' }),
   );
-  await screen.findByRole('dialog', { name: 'com_ui_discord_named_credentials Support' });
+  const front = await screen.findByRole('dialog', {
+    name: 'com_ui_discord_named_credentials Support',
+  });
+  // The dialogs underneath stay open and shrink back behind the one in front.
+  expect(bot).toHaveAttribute('data-state', 'open');
+  expect(bot).toHaveAttribute('data-covered');
+  expect(list).toHaveAttribute('data-covered');
+  expect(front).not.toHaveAttribute('data-covered');
   // Escape closes only the dialog in front, and focus returns to the control that opened it.
   await userEvent.keyboard('{Escape}');
   await waitFor(() =>
@@ -108,6 +115,7 @@ it('stacks each dialog on the one that opened it and returns focus as each close
       within(bot).getByRole('button', { name: 'com_ui_discord_manage_credentials' }),
     ).toHaveFocus(),
   );
+  expect(bot).not.toHaveAttribute('data-covered');
   await userEvent.click(within(bot).getByRole('button', { name: 'Close' }));
   await waitFor(() => expect(row).toHaveFocus());
   await userEvent.click(within(list).getByRole('button', { name: 'com_ui_discord_add_app' }));

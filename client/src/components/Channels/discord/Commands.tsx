@@ -4,10 +4,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import type { DiscordApplicationSummary } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
-import type { Tone } from './Icon';
 import { useLocalize } from '~/hooks';
 import Refresh from './Refresh';
-import { Dot } from './Icon';
 
 export default function Commands({
   app,
@@ -39,11 +37,9 @@ export default function Commands({
   });
   const result = status.data;
   let line = localize('com_ui_discord_app_unchecked');
-  let tone: Tone = 'neutral';
   if (rejected) line = localize('com_ui_discord_commands_after_token');
   else if (status.isLoading) line = localize('com_ui_loading');
   else if (!status.isError && result) {
-    tone = result.state === 'registered' ? 'success' : 'warning';
     line =
       result.state === 'conflict'
         ? localize(
@@ -110,7 +106,7 @@ export default function Commands({
       aria-labelledby={'discord-commands-heading-' + app.applicationId}
     >
       <div className="flex items-center gap-3">
-        {/* The state lives in the dot's tooltip, as on the bot rows; the live region announces it. */}
+        {/* The state shows on the bot's dot in the list; here it is only announced after a check. */}
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <h3
             id={'discord-commands-heading-' + app.applicationId}
@@ -118,7 +114,6 @@ export default function Commands({
           >
             {localize('com_ui_discord_commands')}
           </h3>
-          <Dot tone={tone} label={line} />
           <span role="status" className="sr-only">
             {line}
           </span>

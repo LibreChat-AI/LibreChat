@@ -303,11 +303,21 @@ function Management({
     if (!result || result.isLoading) return [localize('com_ui_loading'), 'neutral'];
     if (result.isError) return [localize('com_ui_discord_app_unchecked'), 'neutral'];
     const state = result.data;
+    // The bot dialog shows no slash command state, so a conflict carries its fix here.
     if (state?.state === 'conflict' && state.command)
       return [
-        localize('com_ui_discord_app_command_conflict', { 0: '/' + state.command }),
+        localize(
+          state.action === 'delete_replacement_and_register'
+            ? 'com_ui_discord_command_replaced'
+            : 'com_ui_discord_command_conflict',
+          { 0: '/' + state.command },
+        ),
         'warning',
       ];
+    if (state?.state === 'conflict')
+      return [localize('com_ui_discord_app_command_attention'), 'warning'];
+    if (state?.state === 'missing')
+      return [localize('com_ui_discord_app_command_missing'), 'warning'];
     if (state?.state !== 'registered')
       return [localize('com_ui_discord_app_commands_needed'), 'warning'];
     const live = servers.some(
