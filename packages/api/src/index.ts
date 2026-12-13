@@ -222,3 +222,10 @@ export * from './channels/artifactStorage';
 export * from './channels/cleanup';
 export * from './channels/summary';
 export * from './tracking/request';
+
+export { createDiscordQueue } from './channels/discord/queue';
+export {
+  checkDiscordWorkerStreams,
+  startDiscordApiWorker,
+  runDiscordWorker,
+} from './channels/discord/process';

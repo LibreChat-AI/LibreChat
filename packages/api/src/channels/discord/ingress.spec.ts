@@ -349,7 +349,8 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       expect(row?.state).toBe('queued');
       expect(row?.encryptedPayload).toMatch(/^v4:/);
       expect(row?.ackDeadline.getTime()).toBeGreaterThan(Date.now());
-      expect(row?.replyReadyAt).toEqual(row?.ackDeadline);
+      const fallback = discordChannelConfigSchema.parse({}).inbox.receiptFallbackMs;
+      expect(row?.ackDeadline.getTime() - row?.replyReadyAt.getTime()).toBe(3000 - fallback);
     } finally {
       release();
       fastDelay = 0;

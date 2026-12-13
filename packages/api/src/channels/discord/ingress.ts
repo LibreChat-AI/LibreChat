@@ -15,6 +15,7 @@ import type { AdmittedInteraction, DiscordConsentAuthority } from './commands';
 import type { DiscordMetricsSink } from './telemetry';
 import type { DiscordPrivateReply } from './webhook';
 import type { DiscordChannels } from './normalize';
+import type { createDiscordQueue } from './queue';
 import type { DiscordKeyring } from './keys';
 import { createDiscordComponents } from './component';
 import { createDiscordTelemetry } from './telemetry';
@@ -33,6 +34,7 @@ export function createDiscordIngressRuntime(deps: {
   admission: ReturnType<typeof createDiscordAdmissionLookup>;
   signingKey?: () => string | undefined;
   publicKeys?: (limit: number) => Promise<Array<{ id: string; key: string }>>;
+  queue?: Pick<ReturnType<typeof createDiscordQueue>, 'wake'>;
   rateStore?: DiscordBucketStore<'redis'>;
   inbox: (
     routing: readonly Buffer[],
@@ -97,10 +99,18 @@ export function createDiscordIngressRuntime(deps: {
     slackToken: deps.slackToken,
     security: deps.security,
     flushed: (app, event, security) =>
-      tenantStorage.run({ tenantId: security.tenantId }, () => deps.markFlushed(app, event)),
+      tenantStorage.run({ tenantId: security.tenantId }, async () => {
+        await deps.markFlushed(app, event);
+        deps.queue?.wake(app, event);
+      }),
     policy: async () => {
       const config = await deps.readSettings();
-      return config.enabled ? config.ingress : null;
+      return config.enabled
+        ? {
+            ...config.ingress,
+            workerPlane: Boolean(deps.queue && config.worker.placement !== 'legacy'),
+          }
+        : null;
     },
     submit: (event, security, bodyHash, publicCheckDeadline, direct) =>
       tenantStorage.run({ tenantId: security.tenantId }, async () => {
@@ -221,8 +231,11 @@ export function createDiscordIngressRuntime(deps: {
                   now,
                   true,
                 );
-                if (restored.ok)
-                  return restored.direct ? ('unavailable' as const) : ('duplicate' as const);
+                if (restored.ok) {
+                  if (restored.direct) return 'unavailable' as const;
+                  deps.queue?.wake(event.applicationId, event.eventId);
+                  return 'duplicate' as const;
+                }
                 if (restored.code === 'capacity') return 'capacity' as const;
                 return 'unavailable' as const;
               }
@@ -293,8 +306,11 @@ export function createDiscordIngressRuntime(deps: {
               directAuthority,
             );
             if (!queued) return 'unavailable';
-            return queued.state === 'direct' ? replay(queued.reply) : 'accepted';
+            if (queued.state === 'direct') return replay(queued.reply);
+            deps.queue?.wake(event.applicationId, event.eventId);
+            return 'accepted';
           }
+          deps.queue?.wake(event.applicationId, event.eventId);
           const state = result.duplicate ? 'duplicate' : 'accepted';
           return result.publicReply ? ({ state, publicReply: true } as const) : state;
         }

@@ -143,9 +143,12 @@ export function createDiscordInboxStorage(
       remainingMs: () => number,
       authority?: string,
     ): Promise<Settlement> {
+      const [policy, arrived] = await Promise.all([
+        readPolicy(),
+        readServerTime(db).then((now) => +now - Math.max(0, 3000 - remainingMs())),
+      ]);
+      const limits = discordChannelConfigSchema.shape.inbox.parse(policy);
       const key = { tenantId: tenant() ?? null, applicationId, eventId, fingerprint };
-      const now = await readServerTime(db);
-      const ack = new Date(+now + Math.max(0, remainingMs()));
       const row = await model.updateOne(
         // A redelivery supplies a fresh sealed payload even if the original execution lease ended.
         // Recovery and deferral race on the same state and only one can release or queue its permit.
@@ -154,14 +157,14 @@ export function createDiscordInboxStorage(
           directAuthority: authority ?? { $exists: false },
           direct: true,
           state: 'direct',
-          expiresAt: { $gt: now },
+          expiresAt: { $gt: await readServerTime(db) },
         },
         {
           $set: {
             state: 'queued',
             encryptedPayload: discordInboxCiphertext.parse(payload),
-            replyReadyAt: ack,
-            ackDeadline: ack,
+            replyReadyAt: new Date(arrived + limits.receiptFallbackMs),
+            ackDeadline: new Date(arrived + 3000),
           },
           $unset: { direct: '', leaseUntil: '' },
         },
@@ -227,7 +230,13 @@ export function createDiscordInboxStorage(
           .readConcern('majority')
           .read('primary')
           .lean();
-      const [initialRow, databaseNow] = await Promise.all([readOwn(), readServerTime(db)]);
+      const [initialRow, { databaseNow, arrived }] = await Promise.all([
+        readOwn(),
+        readServerTime(db).then((databaseNow) => ({
+          databaseNow,
+          arrived: +databaseNow + (time - Date.now()),
+        })),
+      ]);
       const evaluate = (
         row: {
           fingerprint?: string;
@@ -383,10 +392,15 @@ export function createDiscordInboxStorage(
             }
           : { encryptedPayload: parsed.encryptedPayload }),
         ...(parsed.awaitFlush
-          ? { replyReadyAt: new Date(time + 3000), ackDeadline: new Date(time + 3000) }
+          ? {
+              replyReadyAt: new Date(arrived + limits.receiptFallbackMs),
+              ackDeadline: new Date(arrived + 3000),
+            }
           : {}),
         ...(parsed.publicReply ? { publicReply: true } : {}),
-        ...(parsed.confirmation ? { ackReadyAt: new Date(time + 3000) } : {}),
+        ...(parsed.confirmation
+          ? { ackReadyAt: new Date(arrived + limits.receiptFallbackMs) }
+          : {}),
         expiresAt: parsed.expiresAt,
         purgeAt: new Date(time + limits.retentionMs),
       };

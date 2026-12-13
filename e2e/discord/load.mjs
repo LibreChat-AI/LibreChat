@@ -3,6 +3,7 @@ import { strict as assert } from 'node:assert';
 import { parseArgs } from 'node:util';
 import { createRequire } from 'node:module';
 import { performance } from 'node:perf_hooks';
+import { workers } from './workers.mjs';
 import { recoverLease } from './recovery.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -220,6 +221,7 @@ try {
         topology: values.replicaSet ? 'replica set' : 'standalone',
         quota: await quota(mongo.getUri('quota')),
         recovery: await recoverLease(mongo.getUri('crash'), values.redisSocket),
+        workers: await workers(values.redisSocket),
       },
       null,
       2,
