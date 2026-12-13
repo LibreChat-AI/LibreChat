@@ -736,8 +736,10 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
       /**
        * Marketplace servers answer for this user; a server the deployment configures has no
        * per-user answer here, so the recorded state stands unless something else is known.
+       * The same holds for an OAuth action: its client credentials say nothing about whether
+       * the user's token survived a scope change, and no token lookup is available here.
        */
-      let unknown = false;
+      let unknown = stored.some((action) => action.metadata?.auth?.type === 'oauth');
       for (const name of copy.mcpServerNames ?? []) {
         const server = await deps.findMCPServerByServerName(name);
         if (!server?.listingId) {

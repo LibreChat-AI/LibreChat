@@ -211,6 +211,18 @@ describe('agent kind', () => {
     });
   });
 
+  it('refuses an agent whose action specs together exceed the version size limit', async () => {
+    const loaded = await kindWith(agent, { actions: [action] }).load(
+      { req: reqWith(), limits: { ...LIMITS, maxVersionBytes: SPEC.length - 1 } },
+      'agent-id',
+    );
+
+    expect(loaded).toEqual({
+      ok: false,
+      error: { code: ListingErrorCodes.VERSION_TOO_LARGE, path: 'actions' },
+    });
+  });
+
   it('refuses an MCP server with no listing, naming the tool that needs it', async () => {
     const loaded = await load(kindWith(agent, { listed: false }));
 

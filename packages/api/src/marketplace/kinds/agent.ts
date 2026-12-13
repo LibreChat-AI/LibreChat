@@ -594,10 +594,13 @@ export function createAgentKind(deps: AgentKindDeps): MarketplaceKind {
       if (!projected.ok) {
         return projected;
       }
-      const refusal = await checkActions(
-        (projected.value.payload as AgentPayload).actions,
-        actionPolicyOf(req),
-      );
+      const { actions: specs } = projected.value.payload as AgentPayload;
+      /** The specs are embedded in one version document, which MongoDB caps at 16 MiB. */
+      const total = specs.reduce((sum, { raw_spec }) => sum + Buffer.byteLength(raw_spec), 0);
+      if (total > limits.maxVersionBytes) {
+        return fail(ListingErrorCodes.VERSION_TOO_LARGE, 'actions');
+      }
+      const refusal = await checkActions(specs, actionPolicyOf(req));
       return refusal ? { ok: false, error: refusal } : projected;
     },
     requires({ payload }) {
