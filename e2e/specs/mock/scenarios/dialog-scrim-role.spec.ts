@@ -16,9 +16,9 @@ import { NEW_CHAT_PATH } from '../helpers';
  * scenarios pin all three sides of the decision: the role reaches the scrim, the
  * themes whose overlay is black (dark and both high-contrast modes) render
  * exactly the rgba they rendered before, and the light theme — the one theme
- * whose overlay is gray rather than black — still separates the dialog from its
- * surround by the 3:1 a non-text boundary needs, alone and stacked on the
- * settings modal's own scrim.
+ * whose overlay is gray rather than black, still separates the dialog from its
+ * surround by the 3:1 a non-text boundary needs. A dialog opened over another
+ * one adds no scrim of its own, so the page is darkened once.
  */
 
 /** Radix marks the open content; the scrim is the sibling rendered before it. */
@@ -305,7 +305,7 @@ test.describe('OGDialog scrim', () => {
     }
   });
 
-  test('a dialog stacked on the settings scrim keeps its boundary @scenario:og-dialog-scrim-stacks-on-the-settings-scrim', async ({
+  test('a dialog opened over Settings adds no second scrim @scenario:og-dialog-over-settings-adds-no-scrim', async ({
     page,
   }) => {
     test.setTimeout(90000);
@@ -314,11 +314,18 @@ test.describe('OGDialog scrim', () => {
     await page.goto(chatIn('light'), { timeout: 10000 });
     await openDeleteAccountDialog(page);
 
-    /** The settings modal paints its own scrim; the frontmost is still the role. */
-    const reading = await readScrim(page);
-    expect(reading.color).toBe(LIGHT_SCRIM);
-    expect(await boundaryContrast(page, reading)).toBeGreaterThanOrEqual(BOUNDARY_CONTRAST);
+    /** The page is darkened once: the frontmost dialog's own overlay is clear, and the
+     *  settings modal's scrim is the only one painting. */
+    expect((await readScrim(page)).color).toBe('rgba(0, 0, 0, 0)');
+    const painted = await page.evaluate(() =>
+      Array.from(document.querySelectorAll<HTMLElement>('[data-scrim]'))
+        .filter((node) => node.getAttribute('data-state') !== 'closed')
+        .map((node) => getComputedStyle(node).backgroundColor)
+        .filter((color) => color !== 'rgba(0, 0, 0, 0)'),
+    );
+    expect(painted).toHaveLength(1);
 
     await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog', { name: 'Delete account - are you sure?' })).toBeHidden();
   });
 });
