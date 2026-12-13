@@ -1139,7 +1139,7 @@ export function createPromptMethods(
     const Prompt = mongoose.models.Prompt as Model<IPrompt>;
     const PromptGroup = mongoose.models.PromptGroup as Model<IPromptGroupDocument>;
 
-    const prompt = await Prompt.findById(promptId).lean();
+    const prompt = await Prompt.findById(promptId).read('primary').lean();
 
     if (!prompt) {
       throw new Error('Prompt not found');
