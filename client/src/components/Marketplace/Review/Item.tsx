@@ -209,6 +209,8 @@ export default memo(function Item({ item, now }: { item: TReviewQueueItem; now: 
   const localize = useLocalize();
   const { i18n } = useTranslation();
   const [open, setOpen] = useState(false);
+  /** Each opening gets a fresh panel, so a dismissed verdict and its notes do not come back. */
+  const [opening, setOpening] = useState(0);
   const openRef = useRef<HTMLButtonElement>(null);
   const { card, listing } = item;
   const kind = localize(KINDS[listing.kind].one);
@@ -268,14 +270,17 @@ export default memo(function Item({ item, now }: { item: TReviewQueueItem; now: 
             aria-label={localize('com_marketplace_review_item', { 0: card.name })}
             /* Covers the whole row, so the row is the target; still one tab stop. */
             className="after:absolute after:inset-0"
-            onClick={() => setOpen(true)}
+            onClick={() => {
+              setOpening((count) => count + 1);
+              setOpen(true);
+            }}
           >
             {localize('com_marketplace_review_open')}
           </Button>
         </TableCell>
       </TableRow>
       <OGDialog open={open} onOpenChange={setOpen} triggerRef={openRef}>
-        <Panel item={item} meta={meta} open={open} onClose={() => setOpen(false)} />
+        <Panel key={opening} item={item} meta={meta} open={open} onClose={() => setOpen(false)} />
       </OGDialog>
     </>
   );

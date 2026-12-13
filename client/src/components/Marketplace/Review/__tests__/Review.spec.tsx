@@ -106,6 +106,26 @@ describe('Review queue', () => {
     );
   });
 
+  it('starts over at the content when a dismissed review is opened again', async () => {
+    renderAt();
+    const row = await screen.findByRole('button', { name: 'com_marketplace_review_item' });
+    await userEvent.click(row);
+    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_reject' }));
+    await userEvent.type(await screen.findByRole('textbox'), 'Leaks a host');
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('button', { name: 'com_marketplace_reject_version' }),
+      ).not.toBeInTheDocument(),
+    );
+
+    await userEvent.click(row);
+    expect(await screen.findByRole('button', { name: 'com_ui_reject' })).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'com_marketplace_reject_version' }),
+    ).not.toBeInTheDocument();
+  });
+
   it('offers Approve only once the version it approves has loaded', async () => {
     getReviewVersion.mockRejectedValueOnce(new Error('unavailable'));
     renderAt();
