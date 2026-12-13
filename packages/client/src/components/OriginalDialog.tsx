@@ -385,8 +385,12 @@ const isClosed = (element: HTMLElement): boolean =>
 /** Clear overlays, oldest first, that take over the scrim if the one painting it closes first. */
 const waiting: Array<{ element: HTMLElement; take: () => void }> = [];
 
-/** Gives the scrim to the oldest clear overlay still open, dropping the closed ones before it. */
-const handOver = (): void => {
+/** Gives the scrim to the oldest clear overlay still open, dropping the closed ones before it,
+ *  unless a dialog that opened in the meantime already shows one. */
+const handOver = (page: Document): void => {
+  if (page.querySelector(shownScrims) != null) {
+    return;
+  }
   const index = waiting.findIndex(({ element }) => element.isConnected && !isClosed(element));
   waiting.splice(0, index < 0 ? waiting.length : index + 1)[index]?.take();
 };
@@ -430,7 +434,7 @@ const trackScrim = (element: HTMLElement, set: (scrim: Scrim) => void): (() => v
     }
     if (owner) {
       owner = false;
-      handOver();
+      handOver(element.ownerDocument);
     }
   };
 
