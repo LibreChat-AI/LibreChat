@@ -23,6 +23,7 @@ type MockEndpointConfig = {
   };
 };
 let mockEndpointsConfig: Record<string, MockEndpointConfig> | undefined = {};
+let mockAgentsMap: Record<string, { id: string; provider: string; model: string }> = {};
 let mockCapabilities: TReasoningCapabilityMap | undefined;
 let mockCapabilitiesLoading = false;
 
@@ -39,7 +40,7 @@ jest.mock('~/data-provider', () => ({
 }));
 
 jest.mock('~/Providers', () => ({
-  useAgentsMapContext: () => ({}),
+  useAgentsMapContext: () => mockAgentsMap,
 }));
 
 jest.mock('~/hooks', () => ({
@@ -48,6 +49,7 @@ jest.mock('~/hooks', () => ({
 
 beforeEach(() => {
   mockEndpointsConfig = {};
+  mockAgentsMap = {};
   mockCapabilities = undefined;
   mockCapabilitiesLoading = false;
 });
@@ -834,6 +836,53 @@ describe('useComposerReasoning', () => {
       endpoint: 'Mock Provider A',
       endpointType: 'custom',
       model: 'mock-model-a',
+    } as unknown as TConversation;
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <RecoilRoot>
+        <JotaiProvider store={reasoningStore}>{children}</JotaiProvider>
+      </RecoilRoot>
+    );
+
+    const rendered = renderHook(
+      () =>
+        useComposerReasoning({
+          conversation,
+          index: 0,
+          hasAddedConversation: false,
+          enabled: true,
+        }),
+      { wrapper },
+    );
+
+    expect(rendered.result.current?.setting).toMatchObject({
+      key: 'effort',
+      options: expect.arrayContaining(['low', 'high']),
+    });
+  });
+
+  it('exposes the reasoning control for a saved agent backed by a custom endpoint', () => {
+    mockEndpointsConfig = {
+      'Mock Provider A': {
+        type: 'custom',
+        customParams: {
+          defaultParamsEndpoint: 'anthropic',
+          paramDefinitions: [{ key: 'effort' } as SettingDefinition],
+        },
+      },
+    };
+    mockAgentsMap = {
+      'agent-custom-1': {
+        id: 'agent-custom-1',
+        provider: 'Mock Provider A',
+        model: 'mock-model-a',
+      },
+    };
+    const reasoningStore = createStore();
+    const conversation = {
+      conversationId: 'agent-custom-endpoint-conversation',
+      endpoint: 'agents',
+      endpointType: 'custom',
+      agent_id: 'agent-custom-1',
     } as unknown as TConversation;
     const wrapper = ({ children }: { children: ReactNode }) => (
       <RecoilRoot>
