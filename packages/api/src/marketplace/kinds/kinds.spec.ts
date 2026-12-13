@@ -135,6 +135,13 @@ describe('credential parameters', () => {
 });
 
 describe('content limits', () => {
+  it('warns about a random token that appears only in a file name, without echoing it', () => {
+    const name = 'q8Zr2LmX0vTy7KbN4wPe9HcJ3sFd6GuA1oRi5YxE';
+    const scan = scanListingContent({}, [{ path: `${name}.txt`, text: 'notes' }]);
+    expect(scan.blocked).toEqual([]);
+    expect(scan.warnings).toEqual([{ path: 'files[0]', rule: 'high-entropy' }]);
+  });
+
   it('blocks a credential that appears only in a file name', () => {
     const scan = scanListingContent({}, [{ path: `${SECRET}.txt`, text: 'notes' }]);
     expect(scan.blocked).toEqual([{ path: 'files[0]', rule: 'api-key' }]);

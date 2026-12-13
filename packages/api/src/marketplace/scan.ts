@@ -146,10 +146,12 @@ export function scanListingContent(payload: unknown, files: readonly ScanFile[])
     scan(path, text);
   }
   files.forEach((file, index) => {
-    const named = leaks(file.path);
-    const path = named ? `files[${index}]` : `files.${file.path}`;
-    /** A credential in the file name itself blocks too; the diagnostic path never echoes it. */
-    if (named) {
+    const hidden =
+      leaks(file.path) ||
+      [...file.path.matchAll(ENTROPY_CANDIDATE)].some((match) => looksRandom(match[0]));
+    const path = hidden ? `files[${index}]` : `files.${file.path}`;
+    /** A credential or random token in the file name is flagged too; the path never echoes it. */
+    if (hidden) {
       scan(path, file.path);
     }
     scan(path, file.text);
