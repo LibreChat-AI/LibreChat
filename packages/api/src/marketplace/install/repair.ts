@@ -69,8 +69,10 @@ export function createInstallRepair(deps: InstallRepairDeps): InstallRepair {
   let running = false;
 
   async function repair(row: Row, held: () => boolean): Promise<void> {
-    const listing = await deps.db.getListing(row.listingId);
-    const version = await deps.db.getListingVersion(row.listingId, row.versionId);
+    const [listing, version] = await Promise.all([
+      deps.db.getListing(row.listingId),
+      deps.db.getListingVersion(row.listingId, row.versionId),
+    ]);
     if (!listing || !version) {
       return;
     }
