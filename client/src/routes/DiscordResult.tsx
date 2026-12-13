@@ -56,10 +56,6 @@ function Result() {
   const afterLogin = new URLSearchParams(retry ? search : undefined);
   if (connected) afterLogin.set('result', 'connected');
   else if (failure && Object.hasOwn(failureMessages, failure)) afterLogin.set('error', failure);
-  const retryable =
-    !connected &&
-    retry &&
-    (message === 'com_ui_discord_install_incomplete' || failure === 'discord_invalid_state');
   return (
     <SetupPage
       title={localize('com_ui_discord_install')}
@@ -67,20 +63,10 @@ function Result() {
         isAuthReady && isAuthenticated ? (
           <>
             <Button asChild variant="outline">
-              {retryable ? (
-                <Link to="/settings/connections">{localize('com_ui_discord_manage_settings')}</Link>
-              ) : (
-                <Link to="/c/new">{localize('com_ui_discord_return_chat')}</Link>
-              )}
+              <Link to="/c/new">{localize('com_ui_discord_return_chat')}</Link>
             </Button>
             <Button asChild>
-              {retryable ? (
-                <Link to={'/channels/discord/install?' + search.toString()}>
-                  {localize('com_ui_retry')}
-                </Link>
-              ) : (
-                <Link to="/settings/connections">{localize('com_ui_discord_manage_settings')}</Link>
-              )}
+              <Link to="/settings/connections">{localize('com_ui_discord_manage_settings')}</Link>
             </Button>
           </>
         ) : (
