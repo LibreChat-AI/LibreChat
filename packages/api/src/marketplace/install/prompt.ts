@@ -14,7 +14,10 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 import { assertHeld } from './types';
 
 export interface PromptInstallDeps {
-  getPromptGroup: (filter: { _id: string }) => Promise<{
+  getPromptGroup: (
+    filter: { _id: string },
+    readPrimary?: boolean,
+  ) => Promise<{
     name?: string;
     command?: string;
     category?: string;
@@ -120,7 +123,7 @@ export function createPromptInstaller(deps: PromptInstallDeps): MarketplaceInsta
       const { name, command, category, prompt, type, numberOfGenerations } =
         version.payload as PromptPayload;
       const author = user.id;
-      const group = await deps.getPromptGroup({ _id: targetId });
+      const group = await deps.getPromptGroup({ _id: targetId }, true);
       if (group) {
         /** A copy an earlier attempt left may hold another version; make it this one. */
         await reconcile(group, context);
@@ -161,7 +164,7 @@ export function createPromptInstaller(deps: PromptInstallDeps): MarketplaceInsta
       if (blocked(context)) {
         return { ok: false, code: ListingErrorCodes.CONTENT_BLOCKED };
       }
-      const group = await deps.getPromptGroup({ _id: context.targetId });
+      const group = await deps.getPromptGroup({ _id: context.targetId }, true);
       if (!group) {
         return { ok: false, code: ListingErrorCodes.NOT_FOUND };
       }
