@@ -363,6 +363,8 @@ export function createPromptMethods(
     const query: Record<string, unknown> = { _id };
     const groupQuery: Record<string, unknown> = { groupId: new ObjectId(_id) };
 
+    /** Listings let go of the group first: a failed detach leaves the group, so a retry finishes. */
+    await detachPromptListings([_id]);
     const response = await PromptGroup.deleteOne(query);
 
     if (!response || response.deletedCount === 0) {
@@ -370,7 +372,6 @@ export function createPromptMethods(
     }
 
     await Prompt.deleteMany(groupQuery);
-    await detachPromptListings([_id]);
 
     try {
       await deps.removeAllPermissions({
