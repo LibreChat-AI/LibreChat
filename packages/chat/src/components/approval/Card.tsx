@@ -95,6 +95,8 @@ export type ApprovalCardProps = {
   localize: ApprovalReviewCopy;
   /** The call's place in a batch, shown before its title. Omitted for a single call. */
   index?: number;
+  /** A host-specific structured preview. Null or undefined retains the raw argument preview. */
+  previewContent?: ReactNode;
   /** The decision controls, or the notice that stands in for them. */
   children: ReactNode;
 };
@@ -111,6 +113,7 @@ export default function ApprovalCard({
   preview,
   localize,
   index,
+  previewContent,
   children,
 }: ApprovalCardProps): ReactElement {
   const { getDecision } = useApprovalContext();
@@ -147,14 +150,16 @@ export default function ApprovalCard({
         <p className="text-text-secondary px-3 pt-2 pb-1 text-xs font-medium">
           {localize(KIND_LABELS[preview.kind])}
         </p>
-        <pre
-          /* Commands, code and JSON read left to right in every locale; the empty-state sentence
-           * follows the page. */
-          dir={preview.body ? 'ltr' : undefined}
-          className="text-text-primary max-h-52 overflow-auto px-3 pt-0.5 pb-2.5 font-mono text-xs leading-5 break-words whitespace-pre-wrap"
-        >
-          {preview.body || localize('com_ui_no_arguments')}
-        </pre>
+        {previewContent ?? (
+          <pre
+            /* Commands, code and JSON read left to right in every locale; the empty-state sentence
+             * follows the page. */
+            dir={preview.body ? 'ltr' : undefined}
+            className="text-text-primary max-h-52 overflow-auto px-3 pt-0.5 pb-2.5 font-mono text-xs leading-5 break-words whitespace-pre-wrap"
+          >
+            {preview.body || localize('com_ui_no_arguments')}
+          </pre>
+        )}
         {preview.truncated && (
           <p className="text-text-secondary border-border-light border-t px-3 py-1.5 text-xs">
             {localize('com_ui_preview_truncated')}

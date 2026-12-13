@@ -10,6 +10,7 @@ import ApprovalProvider, {
   ResumeSubmitContext,
 } from '~/components/Chat/Messages/Content/ApprovalContext';
 import AskUserQuestion from '~/components/Chat/Messages/Content/AskUserQuestion';
+import AcquisitionPreview from '~/components/Chat/approval/Acquisition';
 import { useResponseReviewDecision } from '~/data-provider/Responses';
 import { useResponseInteraction } from './Controls';
 import useDeadline from './useDeadline';
@@ -216,6 +217,11 @@ function Requests({ action }: { action: NonNullable<ResponseReviewView['pendingA
             preview={previews[index]}
             localize={localize}
             index={batch ? index : undefined}
+            previewContent={
+              request.name === 'acquire_proxy' ? (
+                <AcquisitionPreview request={request} raw={previews[index].body} />
+              ) : undefined
+            }
           >
             <ToolApproval
               framed

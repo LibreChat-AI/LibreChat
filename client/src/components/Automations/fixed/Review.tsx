@@ -35,6 +35,7 @@ import type { FixedStreamState } from './stream';
 import { FixedPauseError, fixedPauseStatus, followFixedPause, followFixedRun } from './stream';
 import { useAuthContext, useClockFormat, useHasAccess, useLocalize } from '~/hooks';
 import { fixedSchedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
+import AcquisitionPreview from '~/components/Chat/approval/Acquisition';
 import { useGetStartupConfig } from '~/data-provider/Endpoints';
 import useDeadline from '~/components/Responses/useDeadline';
 import { getMessageTimestamp } from '~/utils';
@@ -415,6 +416,11 @@ function Controls({ pause }: { pause: TFixedSchedulePause }) {
             preview={preview}
             localize={localize}
             index={batch ? index : undefined}
+            previewContent={
+              request.name === 'acquire_proxy' ? (
+                <AcquisitionPreview request={request} raw={preview.body} />
+              ) : undefined
+            }
           >
             <ToolApproval
               framed

@@ -489,6 +489,7 @@ export type { ApprovalCardProps } from './components/approval/Card';
 export { PendingToolApprovalButton, PendingToolApprovalPanel } from './components/approval/Review';
 export type {
   ApprovalRequestRenderProps,
+  ApprovalPreviewRenderProps,
   ApprovalReviewCopy,
   PendingToolApprovalButtonProps,
   PendingToolApprovalPanelProps,

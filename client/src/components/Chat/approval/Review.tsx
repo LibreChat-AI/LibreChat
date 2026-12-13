@@ -5,9 +5,13 @@ import {
   PendingToolApprovalButton as PackageButton,
   PendingToolApprovalPanel as PackagePanel,
 } from '@librechat/chat/components';
-import type { ApprovalRequestRenderProps } from '@librechat/chat/components';
+import type {
+  ApprovalPreviewRenderProps,
+  ApprovalRequestRenderProps,
+} from '@librechat/chat/components';
 import type { RefObject } from 'react';
 import { useChatApprovalHost } from '~/components/Chat/Messages/Content/ApprovalContext';
+import AcquisitionPreview from './Acquisition';
 import { useLocalize } from '~/hooks';
 
 /**
@@ -29,6 +33,13 @@ export const PendingToolApprovalPanel = memo(function PendingToolApprovalPanel({
     (props: ApprovalRequestRenderProps) => <ToolApproval {...props} surface="composer" />,
     [],
   );
+  const renderPreview = useCallback(
+    (props: ApprovalPreviewRenderProps) =>
+      props.request.name === 'acquire_proxy' ? (
+        <AcquisitionPreview request={props.request} raw={props.preview.body} />
+      ) : undefined,
+    [],
+  );
   return (
     <ApprovalResumeHostProvider host={host}>
       <PackagePanel
@@ -36,6 +47,7 @@ export const PendingToolApprovalPanel = memo(function PendingToolApprovalPanel({
         triggerRef={triggerRef}
         localize={localize}
         renderRequest={renderRequest}
+        renderPreview={renderPreview}
       />
     </ApprovalResumeHostProvider>
   );
