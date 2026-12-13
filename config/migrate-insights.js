@@ -22,7 +22,7 @@ require('~/db/models');
 (async () => {
   let exitCode = 0;
   try {
-    const dryRun = process.argv.includes('--dry-run');
+    const dryRun = process.argv.includes('--dry-run') || process.env.npm_config_dry_run === 'true';
     const batchArg = process.argv.find((arg) => arg.startsWith('--batch-size='));
     const unknown = process.argv.slice(2).filter((arg) => arg !== '--dry-run' && arg !== batchArg);
     if (unknown.length > 0) {
