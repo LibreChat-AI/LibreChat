@@ -1,9 +1,10 @@
 import { useId } from 'react';
 import { QueryKeys } from 'librechat-data-provider';
 import { useIsFetching } from '@tanstack/react-query';
-import { Alert, Button, Switch, Label, InfoHoverCard } from '@librechat/client';
+import { Alert, Switch, Label, InfoHoverCard } from '@librechat/client';
 import useSkillActiveState from '~/hooks/Skills/useSkillActiveState';
 import { useAuthContext, useLocalize } from '~/hooks';
+import Retry from './Retry';
 
 /** The explicit last step of a skill install: off until the user chooses to turn it on. */
 export default function TurnOn({ skillId }: { skillId: string }) {
@@ -23,12 +24,10 @@ export default function TurnOn({ skillId }: { skillId: string }) {
       {isError && (
         <Alert variant="error">
           <span>{localize('com_marketplace_error_generic')}</span>
-          <Button variant="outline" size="sm" className="ms-3" onClick={() => refetch()}>
-            {localize('com_ui_retry')}
-          </Button>
+          <Retry className="ms-3" working={syncing} onClick={() => refetch()} />
         </Alert>
       )}
-      <div className="border-border-light flex items-center justify-between gap-3 rounded-lg border p-3">
+      <div className="flex items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-1.5">
           <Label id={id} className="w-fit">
             {localize('com_marketplace_use_in_chat')}

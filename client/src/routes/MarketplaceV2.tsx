@@ -1,4 +1,4 @@
-import { Alert, Button, Skeleton } from '@librechat/client';
+import { Alert, Skeleton } from '@librechat/client';
 import { Navigate, useLocation, useParams } from 'react-router-dom';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import MarketplaceV1, { MarketplaceHostProvider } from './Marketplace';
@@ -12,6 +12,7 @@ import Review from '~/components/Marketplace/Review';
 import Detail from '~/components/Marketplace/Detail';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { useHasAccess, useLocalize } from '~/hooks';
+import Retry from '~/components/Marketplace/Retry';
 
 /** v1 category pages that name no category filter of their own. */
 const UNFILTERED = new Set(['all', 'promoted']);
@@ -49,7 +50,7 @@ export default function MarketplaceRoute() {
   const { slug, category } = useParams();
   const location = useLocation();
   const localize = useLocalize();
-  const { data: config, isLoading, isError, refetch } = useGetStartupConfig();
+  const { data: config, isLoading, isError, isFetching, refetch } = useGetStartupConfig();
   const { user, roles } = useAuthContext();
   const roleLoaded = user?.role != null && roles?.[user.role] != null;
   const allowed = useHasAccess({
@@ -64,9 +65,7 @@ export default function MarketplaceRoute() {
         <div className="p-4">
           <Alert variant="error">
             <span>{localize('com_marketplace_error_load')}</span>
-            <Button variant="outline" size="sm" className="ms-3" onClick={() => refetch()}>
-              {localize('com_ui_retry')}
-            </Button>
+            <Retry className="ms-3" working={isFetching} onClick={() => refetch()} />
           </Alert>
         </div>
       </Shell>

@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
+import { v4 as uuid } from 'uuid';
 import { useQueryClient } from '@tanstack/react-query';
 import { QueryKeys, ListingErrorCodes } from 'librechat-data-provider';
 import {
@@ -26,6 +27,7 @@ import { useLocalize } from '~/hooks';
 import Connect from './Connect';
 import Dialog from './Dialog';
 import TurnOn from './TurnOn';
+import Retry from './Retry';
 
 const LABELS = {
   install: 'com_marketplace_install',
@@ -75,6 +77,8 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
   const copyId = useId();
   /** Counts attempts and reopenings: a result that finds it moved on belongs to a dialog since reset. */
   const attempt = useRef(0);
+  /** Sent with every try of one install, so a retry after a lost response makes no second copy. */
+  const key = useRef(uuid());
   const install = useInstallListingMutation();
   const update = useUpdateListingInstallMutation();
   const uninstall = useUninstallListingMutation();
@@ -137,6 +141,7 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
       setFailure(undefined);
       setRemoved(false);
       setDeleteCopy(false);
+      key.current = uuid();
     }
   }
 
@@ -173,7 +178,14 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
       const next =
         intent === 'update'
           ? await update.mutateAsync({ id: listing.id, kind: listing.kind, versionId })
-          : await install.mutateAsync({ id: listing.id, kind: listing.kind, versionId });
+          : await install.mutateAsync({
+              id: listing.id,
+              kind: listing.kind,
+              versionId,
+              idempotencyKey: key.current,
+            });
+      /* The server answered: the next click is a new install. */
+      key.current = uuid();
       if (stale()) {
         return;
       }
@@ -192,6 +204,11 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
         return;
       }
       const code = errorCode(error) ?? '';
+      /* A refusal is final; a timeout or a server error may have been accepted, so a retry keeps the key. */
+      const status = (error as { response?: { status?: number } }).response?.status;
+      if (status != null && status < 500) {
+        key.current = uuid();
+      }
       setFailure(code);
       /** The listing moved on while the dialog was open: reload it so the new version is shown. */
       if (code === ListingErrorCodes.VERSION_CHANGED) {
@@ -262,11 +279,6 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
       )}
       {intent === 'uninstall' ? (
         <>
-          <p className="text-text-secondary text-sm">
-            {localize(
-              copyKind ? 'com_marketplace_uninstall_copy' : 'com_marketplace_uninstall_mcp',
-            )}
-          </p>
           {copyKind && (
             <div className="flex items-center gap-2">
               <Checkbox
@@ -278,6 +290,7 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
               <Label id={`${copyId}-label`} htmlFor={copyId}>
                 {localize('com_marketplace_delete_copy')}
               </Label>
+              <InfoHoverCard icon="info" text={localize('com_marketplace_uninstall_copy')} />
             </div>
           )}
         </>
@@ -306,14 +319,11 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
                   <Alert variant="warning">
                     <div className="flex w-full flex-wrap items-center justify-between gap-2">
                       <span>{localize('com_marketplace_blocked')}</span>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={status.isFetching}
-                        onClick={() => void status.refetch()}
-                      >
-                        {localize('com_marketplace_check_status')}
-                      </Button>
+                      <Retry
+                        label="com_marketplace_check_status"
+                        working={status.isFetching}
+                        onClick={() => status.refetch()}
+                      />
                     </div>
                   </Alert>
                 )}
@@ -377,9 +387,13 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
     selection = <Button onClick={close}>{localize('com_ui_done')}</Button>;
   } else if (stalled) {
     selection = (
-      <Button disabled={status.isFetching} onClick={() => void status.refetch()}>
-        {localize('com_marketplace_check_status')}
-      </Button>
+      <Retry
+        variant="default"
+        size="default"
+        label="com_marketplace_check_status"
+        working={status.isFetching}
+        onClick={() => status.refetch()}
+      />
     );
   } else if (working) {
     selection = closer;

@@ -25,6 +25,7 @@ import { marketplaceErrorKey } from '../Publish/errors';
 import More from '~/components/Workspace/Page/More';
 import { useLocalize } from '~/hooks';
 import Dialog from '../Dialog';
+import Retry from '../Retry';
 
 function Takedown({
   id,
@@ -136,15 +137,7 @@ export function JobStatus({ id, enabled }: { id: string; enabled: boolean }) {
       <Alert variant="error">
         <div className="flex w-full flex-wrap items-center justify-between gap-2">
           <span>{localize('com_marketplace_error_job_status')}</span>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={jobs.isFetching}
-            onClick={() => jobs.refetch()}
-          >
-            {localize('com_ui_retry')}
-          </Button>
+          <Retry working={jobs.isFetching} onClick={() => jobs.refetch()} />
         </div>
       </Alert>
     );
@@ -160,20 +153,16 @@ export function JobStatus({ id, enabled }: { id: string; enabled: boolean }) {
       <div className="flex w-full flex-wrap items-center justify-between gap-2">
         <span>{localize(JOB_LABELS[job.state])}</span>
         {failed && (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={retry.isLoading}
+          <Retry
+            label="com_marketplace_takedown_retry"
+            working={retry.isLoading}
             onClick={() =>
               retry.mutate(undefined, {
                 onError: (error) =>
                   showToast({ status: 'error', message: localize(marketplaceErrorKey(error)) }),
               })
             }
-          >
-            {localize('com_marketplace_takedown_retry')}
-          </Button>
+          />
         )}
       </div>
     </Alert>

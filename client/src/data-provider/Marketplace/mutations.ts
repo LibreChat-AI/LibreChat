@@ -1,6 +1,6 @@
 import { v4 as uuid } from 'uuid';
-import { QueryKeys, dataService } from 'librechat-data-provider';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { QueryKeys, MutationKeys, dataService } from 'librechat-data-provider';
 import type { ListingKind, TListingInstall, TReportListingRequest } from 'librechat-data-provider';
 import type { QueryClient } from '@tanstack/react-query';
 
@@ -24,6 +24,15 @@ const COPIES: Record<ListingKind, QueryKeys[]> = {
     QueryKeys.promptGroupRevisions,
   ],
 };
+
+/** A grant changes the visibility the server computes for a listing, which the views and Promote read. */
+export function invalidateListings(queryClient: QueryClient) {
+  return Promise.all(
+    [QueryKeys.listings, QueryKeys.listing, QueryKeys.promotedListings].map((key) =>
+      queryClient.invalidateQueries([key]),
+    ),
+  );
+}
 
 /**
  * Everything an install, update or uninstall can change: the listing views and the copy it made.
@@ -54,7 +63,7 @@ export function invalidate(queryClient: QueryClient, id: string, kind?: ListingK
   );
 }
 
-/** A fresh key per click: a retry of the same request makes no second copy, a new click may. */
+/** A caller holds one key across retries of the same request, so a retry makes no second copy. */
 export const useInstallListingMutation = () => {
   const queryClient = useQueryClient();
   return useMutation(
@@ -70,10 +79,12 @@ export const useInstallListingMutation = () => {
       idempotencyKey?: string;
     }) => dataService.installListing(id, { idempotencyKey: idempotencyKey ?? uuid(), versionId }),
     {
-      onSuccess: (data: TListingInstall, { id, kind }) => {
+      mutationKey: [MutationKeys.installListing],
+      onSuccess: (data: TListingInstall, { id }) => {
         queryClient.setQueryData([QueryKeys.listingInstall, id], data);
-        return invalidate(queryClient, id, kind);
       },
+      /* A lost or refused response may still have changed the server: refetch either way. */
+      onSettled: (_data, _error, { id, kind }) => invalidate(queryClient, id, kind),
     },
   );
 };
@@ -83,7 +94,10 @@ export const useUninstallListingMutation = () => {
   return useMutation(
     ({ id, deleteCopy }: { id: string; kind?: ListingKind; deleteCopy?: boolean }) =>
       dataService.uninstallListing(id, { deleteCopy: deleteCopy === true }),
-    { onSuccess: (_data, { id, kind }) => invalidate(queryClient, id, kind) },
+    {
+      mutationKey: [MutationKeys.uninstallListing],
+      onSettled: (_data, _error, { id, kind }) => invalidate(queryClient, id, kind),
+    },
   );
 };
 
@@ -93,15 +107,18 @@ export const useUpdateListingInstallMutation = () => {
     ({ id, versionId }: { id: string; kind?: ListingKind; versionId?: string }) =>
       dataService.updateListingInstall(id, { versionId }),
     {
-      onSuccess: (data: TListingInstall, { id, kind }) => {
+      mutationKey: [MutationKeys.updateListingInstall],
+      onSuccess: (data: TListingInstall, { id }) => {
         queryClient.setQueryData([QueryKeys.listingInstall, id], data);
-        return invalidate(queryClient, id, kind);
       },
+      onSettled: (_data, _error, { id, kind }) => invalidate(queryClient, id, kind),
     },
   );
 };
 
 export const useReportListingMutation = () =>
-  useMutation(({ id, ...body }: { id: string } & TReportListingRequest) =>
-    dataService.reportListing(id, body),
+  useMutation(
+    ({ id, ...body }: { id: string } & TReportListingRequest) =>
+      dataService.reportListing(id, body),
+    { mutationKey: [MutationKeys.reportListing] },
   );

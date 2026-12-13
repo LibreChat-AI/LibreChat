@@ -29,6 +29,7 @@ import { MUTED, Title } from '../Listings';
 import ModerationActions from './Actions';
 import { useLocalize } from '~/hooks';
 import Dialog from '../Dialog';
+import Retry from '../Retry';
 
 function Reports({ id }: { id: string }) {
   const localize = useLocalize();
@@ -48,9 +49,7 @@ function Reports({ id }: { id: string }) {
     <Alert variant="error">
       <div className="flex w-full flex-wrap items-center justify-between gap-2">
         <span>{localize('com_marketplace_reports_error')}</span>
-        <Button type="button" size="sm" variant="outline" onClick={() => query.refetch()}>
-          {localize('com_ui_retry')}
-        </Button>
+        <Retry working={query.isFetching} onClick={() => query.refetch()} />
       </div>
     </Alert>
   );
@@ -59,15 +58,17 @@ function Reports({ id }: { id: string }) {
   }
   if (!query.data?.length) {
     return (
-      <p className="text-text-secondary text-sm">{localize('com_marketplace_reports_none')}</p>
+      <div role="status" className="flex items-center justify-center py-8">
+        <EmptyState icon={Flag} title={localize('com_marketplace_reports_none')} />
+      </div>
     );
   }
   return (
     <div className="flex flex-col gap-3">
       {error}
-      <ul className="divide-border-light flex flex-col divide-y">
+      <ul className="flex flex-col gap-4">
         {query.data.map((report, index) => (
-          <li key={`${report.reportedAt ?? ''}:${index}`} className="py-3 text-sm first:pt-0">
+          <li key={`${report.reportedAt ?? ''}:${index}`} className="text-sm">
             <p className="text-text-primary font-medium">
               {localize(REASON_LABELS[report.reason] ?? REASON_LABELS.other)}
               {report.reportedAt && (

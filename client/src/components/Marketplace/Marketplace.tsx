@@ -1,8 +1,8 @@
 import { useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { LISTING_KINDS, LISTING_SORTS } from 'librechat-data-provider';
-import { Radio, Button, Skeleton, EmptyState } from '@librechat/client';
 import { Search, Sparkles, LayoutGrid, ClipboardCheck } from 'lucide-react';
+import { Radio, Button, Skeleton, EmptyState, InfoHoverCard } from '@librechat/client';
 import type { ListingKind, ListingSort } from 'librechat-data-provider';
 import type React from 'react';
 import type { TranslationKeys } from '~/hooks';
@@ -163,11 +163,7 @@ export default function Marketplace() {
               }
             />
           ) : (
-            <EmptyState
-              icon={LayoutGrid}
-              title={localize('com_marketplace_empty')}
-              description={localize('com_marketplace_empty_all')}
-            />
+            <EmptyState icon={LayoutGrid} title={localize('com_marketplace_empty')} />
           )}
         </div>
       );
@@ -175,9 +171,6 @@ export default function Marketplace() {
     results = (
       <div className={cn(list.isFetching && !list.isFetchingNextPage && 'opacity-70')}>
         {items.length > 0 && <Listings items={items} mine={mine} origin={origin} />}
-        {truncated && (
-          <p className="text-text-tertiary mt-3 text-xs">{localize('com_marketplace_truncated')}</p>
-        )}
         {list.isError && (
           <PageError
             message="com_marketplace_error_load"
@@ -274,16 +267,22 @@ export default function Marketplace() {
             />
           </div>
           {!list.isLoading && !(list.isError && !list.data) && count > 0 && (
-            <p
-              /* The legacy agents list announces its own count under this id. */
-              id={legacy ? undefined : 'search-results-count'}
-              className="text-text-secondary text-sm"
-              role="status"
-            >
-              {localize(list.hasNextPage ? 'com_marketplace_count_more' : 'com_marketplace_count', {
-                count,
-              })}
-            </p>
+            <div className="flex items-center gap-1.5">
+              <p
+                /* The legacy agents list announces its own count under this id. */
+                id={legacy ? undefined : 'search-results-count'}
+                className="text-text-secondary text-sm"
+                role="status"
+              >
+                {localize(
+                  list.hasNextPage ? 'com_marketplace_count_more' : 'com_marketplace_count',
+                  { count },
+                )}
+              </p>
+              {truncated && (
+                <InfoHoverCard icon="info" text={localize('com_marketplace_truncated')} />
+              )}
+            </div>
           )}
           {results}
         </div>

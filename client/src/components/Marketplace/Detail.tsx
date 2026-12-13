@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { Flag, SearchX, ArrowLeft } from 'lucide-react';
 import { ListingErrorCodes } from 'librechat-data-provider';
 import { Link, useParams, useLocation } from 'react-router-dom';
@@ -21,6 +22,7 @@ import {
   useListingQuery,
   useListingInstallQuery,
   useListingReviewsQuery,
+  invalidateListings,
 } from '~/data-provider';
 import { useAuthContext, useLocalize, useResourcePermissions } from '~/hooks';
 import { MARKETPLACE_PATH } from '~/components/Workspace/paths';
@@ -37,6 +39,7 @@ import ReportDialog from './ReportDialog';
 import Capabilities from './Capabilities';
 import PageError from './PageError';
 import Connect from './Connect';
+import Retry from './Retry';
 
 /** Where a saved install record stands when it is not a working copy. */
 const INSTALL_STATES: Partial<Record<InstallState, TranslationKeys>> = {
@@ -80,9 +83,7 @@ function ReviewHistory({ id }: { id: string }) {
       <Section id="marketplace-reviews" title={localize('com_marketplace_review_history')}>
         <Alert variant="error">
           <span>{localize('com_marketplace_error_reviews')}</span>
-          <Button variant="outline" size="sm" className="ms-3" onClick={() => reviews.refetch()}>
-            {localize('com_ui_retry')}
-          </Button>
+          <Retry className="ms-3" working={reviews.isFetching} onClick={() => reviews.refetch()} />
         </Alert>
       </Section>
     );
@@ -114,6 +115,7 @@ function ReviewHistory({ id }: { id: string }) {
 function Body({ detail }: { detail: TListingDetail }) {
   const localize = useLocalize();
   const { user } = useAuthContext();
+  const queryClient = useQueryClient();
   const { listing, version, versions } = detail;
   /** The intent outlives the dialog's close, so its last view stays on screen while it leaves. */
   const [intent, setIntent] = useState<Intent>('install');
@@ -201,6 +203,7 @@ function Body({ detail }: { detail: TListingDetail }) {
                 resourceType={ResourceType.LISTING}
                 scopeType={scope}
                 canSharePublic={canShareEveryone}
+                onGrantAccess={() => void invalidateListings(queryClient)}
               />
             )}
             <TooltipAnchor
@@ -234,15 +237,7 @@ function Body({ detail }: { detail: TListingDetail }) {
       {status.isError && (
         <Alert variant="error">
           <span>{localize('com_marketplace_error_install_status')}</span>
-          <Button
-            variant="outline"
-            size="sm"
-            className="ms-3"
-            disabled={status.isFetching}
-            onClick={() => status.refetch()}
-          >
-            {localize('com_ui_retry')}
-          </Button>
+          <Retry className="ms-3" working={status.isFetching} onClick={() => status.refetch()} />
         </Alert>
       )}
       {connecting && (

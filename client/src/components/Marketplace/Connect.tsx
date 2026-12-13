@@ -1,13 +1,14 @@
 import { useEffect } from 'react';
 import { KeyRound } from 'lucide-react';
-import { Alert, Button } from '@librechat/client';
 import { QueryKeys } from 'librechat-data-provider';
 import { useQueryClient } from '@tanstack/react-query';
+import { Alert, Button, InfoHoverCard } from '@librechat/client';
 import ServerInitializationSection from '~/components/MCP/ServerInitializationSection';
 import { getMCPControlState } from '~/components/MCP/mcpServerUtils';
 import MCPConfigDialog from '~/components/MCP/MCPConfigDialog';
 import { useLocalize, useMCPServerManager } from '~/hooks';
 import { useMCPServersQuery } from '~/data-provider';
+import Retry from './Retry';
 
 /**
  * The Connect step for an installed MCP server that needs the user's own credentials: the same
@@ -27,7 +28,7 @@ export default function Connect({
 }) {
   const localize = useLocalize();
   const manager = useMCPServerManager({});
-  const { isError, refetch } = useMCPServersQuery();
+  const { isError, isFetching, refetch } = useMCPServersQuery();
   const { availableMCPServers } = manager;
   const configProps = manager.getConfigDialogProps();
   const queryClient = useQueryClient();
@@ -49,9 +50,7 @@ export default function Connect({
     return (
       <Alert variant="error">
         <span>{localize('com_marketplace_error_load')}</span>
-        <Button variant="outline" size="sm" className="ms-3" onClick={() => refetch()}>
-          {localize('com_ui_retry')}
-        </Button>
+        <Retry className="ms-3" working={isFetching} onClick={() => refetch()} />
       </Alert>
     );
   }
@@ -62,12 +61,16 @@ export default function Connect({
   }
   return (
     <div className="flex flex-col gap-2">
-      <p className="text-text-secondary text-sm">{localize('com_marketplace_connect_hint')}</p>
-      <ServerInitializationSection
-        serverName={server.serverName}
-        requiresOAuth={oauth || server.config.requiresOAuth === true}
-        hasCustomUserVars={credentials}
-      />
+      <div className="flex items-center gap-1.5">
+        <div className="min-w-0 flex-1">
+          <ServerInitializationSection
+            serverName={server.serverName}
+            requiresOAuth={oauth || server.config.requiresOAuth === true}
+            hasCustomUserVars={credentials}
+          />
+        </div>
+        <InfoHoverCard icon="info" text={localize('com_marketplace_connect_hint')} />
+      </div>
       {credentials && (
         <Button
           variant="outline"
