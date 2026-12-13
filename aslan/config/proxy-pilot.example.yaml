@@ -1,0 +1,50 @@
+# Merge these additions with the existing LibreChat and Aslan configuration.
+endpoints:
+  agents:
+    capabilities:
+      - deferred_tools
+      - execute_code
+      - file_search
+      - web_search
+      - artifacts
+      - subagents
+      - actions
+      - context
+      - skills
+      - memory
+      - ask_user_question
+      - tools
+      - ocr
+      - stateful_code_sessions
+    statefulCodeSessions:
+      allowedEnvironments: ['conversation']
+      allowEnvironmentSelection: false
+      environments:
+        - id: proxy-pilot
+          name: Proxy SDK pilot
+          type: attached
+          baseURL: 'http://host.docker.internal:9302/v1'
+          owner: deployment
+          default: true
+          pairing:
+            workerId: proxy-pilot
+            allowPrincipalWorkers: true
+            tokenEnv: CODE_BRIDGE_ADMIN_TOKEN
+          configSchema:
+            permissions:
+              fileWrite:
+                allowed: [allow]
+                default: allow
+              commandExecution:
+                allowed: [allow]
+                default: allow
+
+modelSpecs:
+  list:
+    - name: proxy-pilot
+      label: Resource Provisioner SDK
+      description: Discover and plan proxy resources with a read-only SDK and CLI
+      default: false
+      preset:
+        endpoint: agents
+        agent_id: '${PROXY_PILOT_AGENT_ID}'

@@ -1,0 +1,31 @@
+{
+  "name": "Resource Provisioner SDK",
+  "description": "Uses a read-only SDK and CLI to plan proxy resources before native approval",
+  "provider": "Aslan",
+  "model": "ergo",
+  "category": "provisioning",
+  "tools": [
+    "list_mission_plans",
+    "list_persona_cards",
+    "get_persona_card",
+    "execute_code",
+    "get_resource_providers",
+    "discover_resource_options",
+    "check_resource_availability",
+    "acquire_proxy",
+    "verify_proxy",
+    "get_provisioning_operation",
+    "reconcile_provisioning_operation",
+    "get_persona_resources"
+  ],
+  "recursion_limit": 24,
+  "stateful_code_sessions": true,
+  "stateful_code_environment": "conversation",
+  "code_environment_id": "proxy-pilot",
+  "conversation_starters": [],
+  "tool_options": {
+    "acquire_proxy": {
+      "approval_mode": "ask"
+    }
+  }
+}
