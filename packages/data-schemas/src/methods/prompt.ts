@@ -1018,6 +1018,12 @@ export function createPromptMethods(
     const PromptGroup = mongoose.models.PromptGroup as Model<IPromptGroupDocument>;
 
     const query: Record<string, unknown> = { _id: promptId, groupId };
+    /** The last revision takes the group with it, so its listings let go first: a failed detach
+     *  leaves the revision in place and a retry finishes the cleanup. */
+    const last = (await Prompt.exists({ groupId, _id: { $ne: promptId } })) == null;
+    if (last) {
+      await detachPromptListings([groupId]);
+    }
     const { deletedCount } = await Prompt.deleteOne(query);
     if (deletedCount === 0) {
       throw new Error('Failed to delete the prompt');
@@ -1029,7 +1035,10 @@ export function createPromptMethods(
       .lean();
 
     if (remainingPrompts.length === 0) {
-      await detachPromptListings([groupId]);
+      /** Another revision deleted alongside this one left the group empty after the check above. */
+      if (!last) {
+        await detachPromptListings([groupId]);
+      }
       try {
         await deps.removeAllPermissions({
           resourceType: ResourceType.PROMPTGROUP,
