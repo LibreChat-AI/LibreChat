@@ -133,6 +133,8 @@ export interface AgentInstallDeps {
   deleteAction: (query: { actionId: string; agentId: string }) => Promise<unknown>;
   /** Drops the cached OAuth tokens of an action, whoever holds them. */
   deleteTokens: (query: ActionOAuthTokenDeleteQuery) => Promise<unknown>;
+  /** A user's stored OAuth token for an action, by `<userId>:<actionId>` identifier. */
+  findToken: (query: { userId: string; type: string; identifier: string }) => Promise<unknown>;
   deleteActions: (query: { agentId: string }) => Promise<unknown>;
   /** Encodes an action domain the way agent tool names and action references carry it. */
   domainParser: (domain: string, inverse?: boolean) => Promise<string | undefined>;
@@ -733,13 +735,25 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
       if (missing) {
         return true;
       }
+      /** An OAuth action needs the user's sign-in until a token (or its refresh token) is stored. */
+      for (const action of stored) {
+        if (action.metadata?.auth?.type !== 'oauth' || !action.action_id) {
+          continue;
+        }
+        const identifier = `${userId}:${action.action_id}`;
+        const [token, refresh] = await Promise.all([
+          deps.findToken({ userId, type: 'oauth', identifier }),
+          deps.findToken({ userId, type: 'oauth_refresh', identifier: `${identifier}:refresh` }),
+        ]);
+        if (token == null && refresh == null) {
+          return true;
+        }
+      }
       /**
        * Marketplace servers answer for this user; a server the deployment configures has no
        * per-user answer here, so the recorded state stands unless something else is known.
-       * The same holds for an OAuth action: its client credentials say nothing about whether
-       * the user's token survived a scope change, and no token lookup is available here.
        */
-      let unknown = stored.some((action) => action.metadata?.auth?.type === 'oauth');
+      let unknown = false;
       for (const name of copy.mcpServerNames ?? []) {
         const server = await deps.findMCPServerByServerName(name);
         if (!server?.listingId) {
