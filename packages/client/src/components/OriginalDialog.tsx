@@ -472,7 +472,9 @@ export function useScrim<T extends HTMLElement>(
 
   const composed = React.useCallback(
     (element: T | null) => {
-      if (element != null && node.current == null) {
+      /** Presence replaces the node when a dialog that stays mounted closes and reopens. */
+      if (element != null && element !== node.current) {
+        teardown.current?.();
         node.current = element;
         teardown.current = trackScrim(element, setScrim);
       }
