@@ -3,7 +3,7 @@ import '@testing-library/jest-dom';
 import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
 import { dataService } from 'librechat-data-provider';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { TListingSummary } from 'librechat-data-provider';
 import en from '~/locales/en/translation.json';
@@ -89,5 +89,44 @@ describe('InstallDialog recovery', () => {
     await userEvent.click(check);
     await waitFor(() => expect(service.getListingInstall.mock.calls.length).toBeGreaterThan(reads));
     expect(service.installListing).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops the result of an install that finishes after the dialog was reopened to uninstall', async () => {
+    let finish: (value: unknown) => void = () => undefined;
+    service.installListing.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    service.getListingInstall.mockResolvedValue({ installed: true, updateAvailable: false });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const detail = {
+      listing,
+      version: { id: 'v2id', version: 2, payload: {}, capabilities: [], requires: [] },
+      versions: [{ version: 2 }],
+    };
+    const dialog = (intent: 'install' | 'uninstall', open: boolean) => (
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <InstallDialog
+            listing={listing}
+            detail={detail}
+            intent={intent}
+            open={open}
+            onOpenChange={jest.fn()}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    const view = render(dialog('install', true));
+    await userEvent.click(await screen.findByRole('button', { name: 'Install' }));
+
+    view.rerender(dialog('install', false));
+    view.rerender(dialog('uninstall', true));
+    await act(async () => {
+      finish({ installed: true, state: 'installed', updateAvailable: false });
+    });
+
+    expect(screen.queryByText(en.com_marketplace_done)).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: en.com_marketplace_uninstall_keep })).toBeEnabled(),
+    );
+    expect(screen.queryByText(en.com_marketplace_done)).not.toBeInTheDocument();
   });
 });

@@ -44,17 +44,18 @@ function Reports({ id }: { id: string }) {
       </div>
     );
   }
-  if (query.isError && !query.data?.length) {
-    return (
-      <Alert variant="error">
-        <div className="flex w-full flex-wrap items-center justify-between gap-2">
-          <span>{localize('com_marketplace_reports_error')}</span>
-          <Button type="button" size="sm" variant="outline" onClick={() => query.refetch()}>
-            {localize('com_ui_retry')}
-          </Button>
-        </div>
-      </Alert>
-    );
+  const error = query.isError && (
+    <Alert variant="error">
+      <div className="flex w-full flex-wrap items-center justify-between gap-2">
+        <span>{localize('com_marketplace_reports_error')}</span>
+        <Button type="button" size="sm" variant="outline" onClick={() => query.refetch()}>
+          {localize('com_ui_retry')}
+        </Button>
+      </div>
+    </Alert>
+  );
+  if (error && !query.data?.length) {
+    return error;
   }
   if (!query.data?.length) {
     return (
@@ -62,32 +63,35 @@ function Reports({ id }: { id: string }) {
     );
   }
   return (
-    <ul className="divide-border-light flex flex-col divide-y">
-      {query.data.map((report, index) => (
-        <li key={`${report.reportedAt ?? ''}:${index}`} className="py-3 text-sm first:pt-0">
-          <p className="text-text-primary font-medium">
-            {localize(REASON_LABELS[report.reason] ?? REASON_LABELS.other)}
-            {report.reportedAt && (
-              <span className="text-text-secondary ms-2 text-xs font-normal">
-                {new Date(report.reportedAt).toLocaleDateString(i18n.language)}
-              </span>
-            )}
-          </p>
-          {report.note && (
-            <p className="text-text-secondary mt-1 break-words whitespace-pre-wrap">
-              {report.note}
+    <div className="flex flex-col gap-3">
+      {error}
+      <ul className="divide-border-light flex flex-col divide-y">
+        {query.data.map((report, index) => (
+          <li key={`${report.reportedAt ?? ''}:${index}`} className="py-3 text-sm first:pt-0">
+            <p className="text-text-primary font-medium">
+              {localize(REASON_LABELS[report.reason] ?? REASON_LABELS.other)}
+              {report.reportedAt && (
+                <span className="text-text-secondary ms-2 text-xs font-normal">
+                  {new Date(report.reportedAt).toLocaleDateString(i18n.language)}
+                </span>
+              )}
             </p>
-          )}
-          {report.versionId && (
-            <div className="mt-2">
-              <Disclosure title={localize('com_marketplace_reported_version')}>
-                <ContentBody versionId={report.versionId} />
-              </Disclosure>
-            </div>
-          )}
-        </li>
-      ))}
-    </ul>
+            {report.note && (
+              <p className="text-text-secondary mt-1 break-words whitespace-pre-wrap">
+                {report.note}
+              </p>
+            )}
+            {report.versionId && (
+              <div className="mt-2">
+                <Disclosure title={localize('com_marketplace_reported_version')}>
+                  <ContentBody versionId={report.versionId} />
+                </Disclosure>
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 
