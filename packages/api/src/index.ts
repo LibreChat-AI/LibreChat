@@ -180,6 +180,7 @@ export * from './channels/service';
 export * from './channels/discord/client';
 export * from './channels/discord/runtime';
 export * from './channels/discord/limits';
+export { createDiscordPacer, createDiscordCredentialHealth } from './channels/discord/pacer';
 export { createDiscordRateStore } from './channels/discord/buckets';
 export * from './channels/discord/ingress';
 export * from './channels/discord/execution';
