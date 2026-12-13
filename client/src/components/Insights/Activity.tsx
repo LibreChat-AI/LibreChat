@@ -4,7 +4,7 @@ import type { TInsightsPoint, TInsightsResponse } from 'librechat-data-provider'
 import type { BarNote } from '@librechat/client';
 import type { ReactNode } from 'react';
 import type { TranslationKeys } from '~/hooks';
-import { bucketLabel, compact, currency, currencyDigits, exact, exactCurrency } from './format';
+import { bucketLabel, compact, exact, exactCurrency, preciseCurrency } from './format';
 import { parseValidDate } from './dates';
 import { useLocalize } from '~/hooks';
 import Card, { Quiet } from './Card';
@@ -106,8 +106,13 @@ function Timeline({
       ticks: data.timeline.map((point) => bucketLabel(point.date, short)),
     };
   }, [data.timeline, hourly, locale]);
+  const last = data.timeline.length - 1;
   const pick = (line: TInsightsPoint[]) =>
-    data.timeline.map((_, index) => line[index]?.[metric] ?? 0);
+    data.timeline.map((_, index) =>
+      line
+        .slice(index, index === last ? line.length : index + 1)
+        .reduce((total, point) => total + (point[metric] ?? 0), 0),
+    );
   const series = [
     {
       id: 'previous',
@@ -125,7 +130,7 @@ function Timeline({
   const largest = Math.max(0, ...series.flatMap((item) => item.values));
   const empty = largest === 0 && !notes.some((note) => note?.tag);
   const display = (value: number) =>
-    metric === 'cost' ? currency(value, locale, currencyDigits(value)) : exact(value, locale);
+    metric === 'cost' ? preciseCurrency(value, locale) : exact(value, locale);
   const options = measures.map((item) => ({ value: item.value, label: localize(item.label) }));
 
   return (

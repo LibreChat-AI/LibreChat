@@ -76,12 +76,14 @@ function Dashboard({
   locale,
   narrow,
   panel,
+  settled,
 }: {
   data: TInsightsResponse;
   params: TInsightsParams;
   locale: string;
   narrow: boolean;
   panel: boolean;
+  settled: boolean;
 }) {
   const localize = useLocalize();
   const { data: config } = useGetStartupConfig();
@@ -127,7 +129,7 @@ function Dashboard({
       {updated && data.scope === 'agents' && <ModelTable data={data} locale={locale} />}
       {updated && <Comments data={data} locale={locale} />}
       {details && <People data={data} locale={locale} dense={panel} />}
-      {details && !panel && (
+      {details && !panel && settled && (
         <Conversations key={JSON.stringify(params)} params={params} locale={locale} />
       )}
     </div>
@@ -298,7 +300,14 @@ export default function Insights() {
         )}
       >
         {refreshError}
-        <Dashboard data={data} params={params} locale={locale} narrow={narrow} panel={panel} />
+        <Dashboard
+          data={data}
+          params={params}
+          locale={locale}
+          narrow={narrow}
+          panel={panel}
+          settled={!insights.isPreviousData}
+        />
       </div>
     );
   };

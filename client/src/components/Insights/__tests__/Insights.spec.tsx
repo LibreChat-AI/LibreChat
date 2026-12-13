@@ -9,6 +9,7 @@ import type {
   TInsightsResponse,
   TInsightsSelectionResponse,
 } from 'librechat-data-provider';
+import { WorkspaceContext } from '~/components/Workspace/presentation';
 import Conversations from '../Conversations';
 import Insights from '../Insights';
 
@@ -275,6 +276,28 @@ describe('Insights side panel', () => {
     );
   });
 
+  it('lists the chats of a scope only once its own figures have loaded', () => {
+    mockInsightsQuery.mockImplementation(() => ({ ...loaded, isPreviousData: true }));
+    mockConversations.mockClear();
+    const page = () => (
+      <RecoilRoot>
+        <Provider>
+          <MemoryRouter>
+            <WorkspaceContext.Provider value={true}>
+              <Insights />
+            </WorkspaceContext.Provider>
+          </MemoryRouter>
+        </Provider>
+      </RecoilRoot>
+    );
+    const { rerender } = render(page());
+    expect(mockConversations).not.toHaveBeenCalled();
+
+    mockInsightsQuery.mockImplementation(() => loaded);
+    rerender(page());
+    expect(mockConversations).toHaveBeenCalled();
+  });
+
   it('keeps the scope picker when the scope picked fails to load', async () => {
     const user = userEvent.setup();
     const selection: TInsightsSelectionResponse = {
@@ -480,6 +503,33 @@ describe('Agent statistics', () => {
     expect(activity.getByText('$25')).toBeInTheDocument();
     expect(activity.getByText('$12.50')).toBeInTheDocument();
     expect(activity.getByText('$0')).toBeInTheDocument();
+  });
+
+  it('keeps the cents of a spend above ten dollars', async () => {
+    const user = userEvent.setup();
+    show({
+      summary: { ...insights.summary, totalCost: 10.49 },
+      timeline: [{ ...point('2026-12-08', 1), cost: 10.49 }],
+      previousTimeline: [],
+    });
+
+    const activity = card('com_insights_activity');
+    const group = activity.getByRole('radiogroup', { name: 'com_insights_metric_label' });
+    await user.click(within(group).getByRole('radio', { name: 'com_insights_cost' }));
+    expect(activity.getByRole('cell', { name: '$10.49' })).toBeInTheDocument();
+  });
+
+  it('keeps the activity of a previous period with more buckets than this one', () => {
+    show({
+      timeline: [point('2026-12-07', 1), point('2026-12-08', 1)],
+      previousTimeline: [point('2026-11-30', 0), point('2026-12-01', 0), point('2026-12-02', 4)],
+    });
+
+    const rows = card('com_insights_activity')
+      .getAllByRole('rowheader')
+      .map((header) => header.closest('tr') as HTMLElement);
+    expect(rows).toHaveLength(2);
+    expect(within(rows[1]).getAllByRole('cell')[0]).toHaveTextContent('4');
   });
 
   it('keeps the spend axis lines below a cent apart', async () => {

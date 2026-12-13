@@ -30,6 +30,14 @@ export function exactCurrency(value: number, locale: string) {
   }).format(value);
 }
 
+export function preciseCurrency(value: number, locale: string) {
+  return new Intl.NumberFormat(locale, {
+    style: 'currency',
+    currency: 'USD',
+    maximumFractionDigits: currencyDigits(value),
+  }).format(value);
+}
+
 export function currencyDigits(largest: number): number {
   if (largest <= 0) {
     return 2;
