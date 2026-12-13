@@ -494,6 +494,20 @@ export function useScrim<T extends HTMLElement>(
         node.current = element;
         teardown.current = trackScrim(element, setScrim);
       }
+      /** Strict Mode and a new `ref` detach a node that stays on the page, so only one that has
+       *  really left is let go. One kept for its exit animation is marked closed first, which
+       *  the observer answers. */
+      if (element == null && node.current != null) {
+        const left = node.current;
+        queueMicrotask(() => {
+          if (node.current !== left || left.isConnected) {
+            return;
+          }
+          teardown.current?.();
+          teardown.current = null;
+          node.current = null;
+        });
+      }
       if (typeof ref === 'function') {
         ref(element);
       } else if (ref) {
@@ -501,20 +515,6 @@ export function useScrim<T extends HTMLElement>(
       }
     },
     [ref],
-  );
-
-  /** Strict Mode runs this cleanup with the overlay still on the page, so only a node that has
-   *  really left is torn down. One kept for its exit animation is marked closed first, which the
-   *  observer answers. */
-  React.useLayoutEffect(
-    () => () => {
-      queueMicrotask(() => {
-        if (node.current != null && !node.current.isConnected) {
-          teardown.current?.();
-        }
-      });
-    },
-    [],
   );
 
   return { ref: composed, 'data-scrim': scrim, nested: scrim === 'nested' };
