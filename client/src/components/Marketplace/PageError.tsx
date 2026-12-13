@@ -1,7 +1,8 @@
 import { useRef } from 'react';
-import { Alert, Button, Spinner } from '@librechat/client';
+import { Alert } from '@librechat/client';
 import type { TranslationKeys } from '~/hooks';
 import { useLocalize } from '~/hooks';
+import Retry from './Retry';
 
 /** A failed load, under the rows already loaded when there are any; Retry asks again. */
 export default function PageError({
@@ -21,10 +22,7 @@ export default function PageError({
     <Alert variant="error" className="mt-3">
       <div className="flex w-full flex-wrap items-center justify-between gap-2">
         <span>{localize(message)}</span>
-        <Button type="button" size="sm" variant="outline" disabled={busy} onClick={onRetry}>
-          {busy && <Spinner className="size-4" />}
-          {localize(retry)}
-        </Button>
+        <Retry working={busy} label={retry} onClick={onRetry} />
       </div>
     </Alert>
   );

@@ -16,6 +16,7 @@ import {
 } from '~/data-provider/Marketplace/review';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
+import Retry from '../Retry';
 
 const FIELDS = {
   description: 'com_marketplace_field_description',
@@ -142,9 +143,7 @@ function File({ versionId, path }: { versionId: string; path: string }) {
       <Alert variant="error">
         <div className="flex w-full flex-wrap items-center justify-between gap-2">
           <span>{localize('com_marketplace_content_file_error')}</span>
-          <Button type="button" size="sm" variant="outline" onClick={() => file.refetch()}>
-            {localize('com_ui_retry')}
-          </Button>
+          <Retry working={file.isFetching} onClick={() => file.refetch()} />
         </div>
       </Alert>
     );
@@ -168,7 +167,7 @@ function Files({ versionId, files }: { versionId: string; files: TReviewVersion[
           <li key={file.path}>
             <Button
               type="button"
-              variant={file.path === path ? 'secondary' : 'ghost'}
+              variant={file.path === path ? 'outline' : 'ghost'}
               size="sm"
               className="w-full justify-between"
               aria-pressed={file.path === path}
@@ -289,15 +288,7 @@ export function ContentBody({
       <Alert variant="error">
         <div className="flex w-full flex-wrap items-center justify-between gap-2">
           <span>{localize('com_marketplace_content_error')}</span>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={query.isFetching}
-            onClick={() => query.refetch()}
-          >
-            {localize('com_ui_retry')}
-          </Button>
+          <Retry working={query.isFetching} onClick={() => query.refetch()} />
         </div>
       </Alert>
     );

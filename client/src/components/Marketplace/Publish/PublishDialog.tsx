@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Button, OGDialog, Spinner, OGDialogClose } from '@librechat/client';
+import { useQueryClient } from '@tanstack/react-query';
 import { AccessRoleIds, ResourceType, ListingErrorCodes } from 'librechat-data-provider';
 import { useUpdateResourcePermissionsMutation } from 'librechat-data-provider/react-query';
+import { Alert, Button, OGDialog, Spinner, OGDialogClose, InfoHoverCard } from '@librechat/client';
 import type {
   ListingKind,
   TPublishPreview,
@@ -17,6 +18,7 @@ import {
 } from '~/data-provider/Marketplace/publish';
 import { DetailsStep, ReviewStep, VisibilityStep, CapabilityList } from './Steps';
 import GuardedLink from '~/components/Workspace/Page/GuardedLink';
+import { invalidateListings } from '~/data-provider/Marketplace';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
 import { PUBLISH_SOURCE, usePublishAccess } from './access';
 import { marketplaceErrorKey, isTransient } from './errors';
@@ -25,6 +27,7 @@ import { FindingsList } from '../Review/Content';
 import { useLocalize } from '~/hooks';
 import { parseTags } from './model';
 import Dialog from '../Dialog';
+import Retry from '../Retry';
 
 type Step = 'details' | 'review' | 'visibility' | 'done';
 
@@ -76,6 +79,7 @@ function Wizard({
   const [shared, setShared] = useState<'applied' | 'failed'>();
   const [sharing, setSharing] = useState(false);
 
+  const queryClient = useQueryClient();
   const publish = usePublishListingMutation();
   const publishVersion = usePublishVersionMutation();
   const dryRun = usePreviewListingMutation();
@@ -202,6 +206,8 @@ function Wizard({
           setShared('applied');
         } catch {
           setShared('failed');
+        } finally {
+          void invalidateListings(queryClient);
         }
       },
       onError: (error: unknown) => {
@@ -261,6 +267,12 @@ function Wizard({
         ? 'com_marketplace_result_private'
         : 'com_marketplace_result_published';
   }
+  let hint: TranslationKeys | undefined;
+  if (shared === 'applied') {
+    hint = 'com_marketplace_shared_tenant';
+  } else if (!versionMode && visibility !== 'private' && !approved) {
+    hint = 'com_marketplace_share_after_approval';
+  }
   const live = result?.slug != null && result.listingState === 'published';
 
   let main;
@@ -286,16 +298,12 @@ function Wizard({
                   <FindingsList findings={previewFailure.findings} />
                 )}
                 {previewFailure.transient && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
+                  <Retry
                     className="self-start"
-                    disabled={dryRun.isLoading}
+                    label="com_marketplace_retry_preview"
+                    working={dryRun.isLoading}
                     onClick={() => review()}
-                  >
-                    {localize('com_marketplace_retry_preview')}
-                  </Button>
+                  />
                 )}
               </div>
             </Alert>
@@ -318,14 +326,12 @@ function Wizard({
     main = (
       <div className="flex flex-col gap-4">
         <Alert variant={approved ? 'success' : 'info'} role="status">
-          {localize(outcome)}
+          <div className="flex items-center gap-1.5">
+            <span>{localize(outcome)}</span>
+            {hint && <InfoHoverCard icon="info" text={localize(hint)} />}
+          </div>
         </Alert>
         <CapabilityList capabilities={result?.capabilities ?? []} />
-        {!versionMode && visibility !== 'private' && !approved && (
-          <p className="text-text-secondary text-sm">
-            {localize('com_marketplace_share_after_approval')}
-          </p>
-        )}
         {live && result?.slug && (
           <Button asChild variant="outline" className="self-start">
             <GuardedLink to={listingPath(result.slug)} onClick={onClose}>
@@ -347,11 +353,9 @@ function Wizard({
               resourceType={ResourceType.LISTING}
               scopeType={scope}
               canSharePublic={canShareEveryone}
+              onGrantAccess={() => void invalidateListings(queryClient)}
             />
           </>
-        )}
-        {shared === 'applied' && (
-          <p className="text-text-secondary text-sm">{localize('com_marketplace_shared_tenant')}</p>
         )}
         {shared === 'failed' && (
           <Alert variant="warning">{localize('com_marketplace_share_failed')}</Alert>

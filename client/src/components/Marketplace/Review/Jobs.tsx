@@ -40,11 +40,11 @@ export default function Jobs() {
         {localize('com_marketplace_jobs_title', { 0: String(items.length) })}
       </h2>
       {/* The name sits over its status on a phone and beside it once there is room. */}
-      <ul className="divide-border-light flex flex-col divide-y">
+      <ul className="flex flex-col gap-3">
         {items.map(({ id, listing }) => (
           <li
             key={id}
-            className="grid grid-cols-1 items-center gap-2 py-2 md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]"
+            className="grid grid-cols-1 items-center gap-2 md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]"
           >
             <Title kind={listing.kind} summary={localize(KINDS[listing.kind].one)}>
               <span className="text-text-primary text-sm font-medium break-words">

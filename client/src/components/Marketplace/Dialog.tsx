@@ -6,7 +6,6 @@ import {
   OGDialogFooter,
   OGDialogContent,
   OGDialogDescription,
-  Separator,
 } from '@librechat/client';
 import type { Ref, ReactNode, ComponentProps } from 'react';
 import { useLocalize } from '~/hooks';
@@ -113,8 +112,6 @@ export default function Dialog({
         <div ref={scrollRef} className="min-h-0 overflow-y-auto pe-1">
           {main}
         </div>
-        {/* Marks where the scrolling content ends and the actions begin. */}
-        <Separator />
         {footer}
       </OGDialogContent>
     );

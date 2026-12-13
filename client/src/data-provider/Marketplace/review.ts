@@ -104,6 +104,10 @@ export const useReviewDecisionMutation = (options?: Options<{ ok: true }, Review
         queryClient.invalidateQueries([QueryKeys.listingReviews]);
         queryClient.invalidateQueries([QueryKeys.mcpServers]);
         queryClient.invalidateQueries([QueryKeys.mcpTools]);
+        /* An approved version makes an update available; a decided one no longer reads as pending. */
+        queryClient.invalidateQueries([QueryKeys.listingInstall]);
+        queryClient.invalidateQueries([QueryKeys.reportedListings]);
+        queryClient.invalidateQueries([QueryKeys.reviewVersion, vars.versionId]);
         return options?.onSettled?.(data, error, vars, context);
       },
     },
@@ -150,6 +154,10 @@ export const useListingActionMutation = (options?: Options<{ ok: true }, Listing
         queryClient.invalidateQueries([QueryKeys.listingReviews]);
         queryClient.invalidateQueries([QueryKeys.listingJobs, vars.id]);
         queryClient.invalidateQueries([QueryKeys.incompleteListingJobs]);
+        /* These change what an install can do: its status and the copies it made. */
+        if (vars.action === 'takedown' || vars.action === 'unlist' || vars.action === 'relist') {
+          invalidate(queryClient, vars.id);
+        }
         return options?.onSuccess?.(data, vars, context);
       },
     },

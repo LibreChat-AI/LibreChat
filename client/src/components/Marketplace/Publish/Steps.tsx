@@ -6,7 +6,6 @@ import {
   Radio,
   Chip,
   Skeleton,
-  Separator,
   FieldMessage,
   labelVariants,
   Checkbox,
@@ -185,10 +184,12 @@ export function ReviewStep({
           </div>
         )}
       </section>
-      <Separator />
-      {versionMode && <Alert variant="info">{localize('com_marketplace_already_listed')}</Alert>}
       {versionMode && (
-        <Field id={`${id}-changelog`} label={localize('com_marketplace_changelog_optional')}>
+        <Field
+          id={`${id}-changelog`}
+          label={localize('com_marketplace_changelog_optional')}
+          info={localize('com_marketplace_already_listed')}
+        >
           <Textarea
             id={`${id}-changelog`}
             value={changelog}
@@ -305,7 +306,16 @@ export function VisibilityStep({
         <p id={labelId} className="text-text-primary text-sm font-medium">
           {localize('com_marketplace_visibility_label')}
         </p>
-        <InfoHoverCard icon="info" text={localize('com_marketplace_audience_timing')} />
+        <InfoHoverCard
+          icon="info"
+          label={localize('com_marketplace_visibility_label')}
+          content={
+            <div className="flex flex-col gap-2">
+              <p>{localize(DESCRIPTIONS[single ? 'private' : value])}</p>
+              <p>{localize('com_marketplace_audience_timing')}</p>
+            </div>
+          }
+        />
       </div>
       {single ? (
         <p className="text-text-primary text-sm">{options[0].label}</p>
@@ -318,9 +328,6 @@ export function VisibilityStep({
           wrap
         />
       )}
-      <p className="text-text-secondary text-sm">
-        {localize(DESCRIPTIONS[single ? 'private' : value])}
-      </p>
     </div>
   );
 }
