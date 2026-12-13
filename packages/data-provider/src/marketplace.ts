@@ -155,6 +155,8 @@ export const marketplaceConfigSchema = z
         maxVersionsPerDay: z.number().int().min(1).max(10_000).default(20),
         /** Publish requests one user may send per minute, across all listings. */
         maxPerMinute: z.number().int().min(1).max(1_000).default(10),
+        /** Tries at allocating the next version number against concurrent submissions of one listing. */
+        versionAttempts: z.number().int().min(1).max(50).default(5),
       })
       .strict()
       .prefault({}),
