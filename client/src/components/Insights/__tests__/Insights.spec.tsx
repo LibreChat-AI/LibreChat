@@ -349,6 +349,17 @@ describe('Insights side panel', () => {
     );
   });
 
+  it('shows usage recorded at no cost instead of calling the period empty', () => {
+    mockInsightsQuery.mockImplementation(() => ({
+      ...loaded,
+      data: { ...insights, summary: { ...quiet, totalCost: 0 }, previous: quiet, churnedUsers: [] },
+    }));
+    renderPanel();
+
+    expect(screen.queryByText('com_insights_empty_period_detail')).not.toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'com_insights_cost' })).toBeInTheDocument();
+  });
+
   it('counts the models past the ranking limit as Other rather than leaving them out', () => {
     mockInsightsQuery.mockImplementation(() => ({
       ...loaded,
@@ -530,6 +541,22 @@ describe('Agent statistics', () => {
       .map((header) => header.closest('tr') as HTMLElement);
     expect(rows).toHaveLength(2);
     expect(within(rows[1]).getAllByRole('cell')[0]).toHaveTextContent('4');
+  });
+
+  it('counts no person twice when it joins the extra buckets of a previous period', async () => {
+    const user = userEvent.setup();
+    show({
+      timeline: [point('2026-12-07', 1), point('2026-12-08', 1)],
+      previousTimeline: [point('2026-11-30', 1), point('2026-12-01', 1), point('2026-12-02', 1)],
+    });
+
+    const activity = card('com_insights_activity');
+    const group = activity.getByRole('radiogroup', { name: 'com_insights_metric_label' });
+    await user.click(within(group).getByRole('radio', { name: 'com_insights_people_short' }));
+    const rows = activity
+      .getAllByRole('rowheader')
+      .map((header) => header.closest('tr') as HTMLElement);
+    expect(within(rows[1]).getAllByRole('cell')[0]).toHaveTextContent('1');
   });
 
   it('keeps the spend axis lines below a cent apart', async () => {

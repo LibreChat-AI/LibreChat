@@ -272,7 +272,7 @@ export default function Insights() {
     /** Empty only when nothing happened in either window and nobody went quiet: a quiet
      *  period still has its comparison and the people who stopped. */
     const idle = (summary: TInsightsResponse['summary']) =>
-      summary.totalMessages === 0 && summary.totalConversations === 0 && !summary.totalCost;
+      summary.totalMessages === 0 && summary.totalConversations === 0 && summary.totalCost == null;
     if (
       idle(data.summary) &&
       idle(data.previous) &&

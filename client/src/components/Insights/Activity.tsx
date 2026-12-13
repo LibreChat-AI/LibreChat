@@ -107,11 +107,12 @@ function Timeline({
     };
   }, [data.timeline, hourly, locale]);
   const last = data.timeline.length - 1;
+  const join = metric === 'users' ? Math.max : (total: number, value: number) => total + value;
   const pick = (line: TInsightsPoint[]) =>
     data.timeline.map((_, index) =>
       line
         .slice(index, index === last ? line.length : index + 1)
-        .reduce((total, point) => total + (point[metric] ?? 0), 0),
+        .reduce((total, point) => join(total, point[metric] ?? 0), 0),
     );
   const series = [
     {

@@ -36,6 +36,21 @@ describe('BarChart', () => {
     expect(slider).toHaveAttribute('aria-valuenow', '0');
   });
 
+  it('widens the axis to fit its labels on one line', () => {
+    render(
+      <BarChart
+        categories={['Mon']}
+        series={[{ id: 'now', label: 'This period', values: [0.000001], tone: 'primary' }]}
+        label="Spend"
+        format={String}
+        axisFormat={(value) => `${value} US$`}
+      />,
+    );
+    const axis = screen.getByText('0 US$').parentElement;
+    expect(axis).toHaveClass('min-w-9', 'whitespace-nowrap');
+    expect(axis).not.toHaveClass('w-9');
+  });
+
   it('steps between columns with the up and down arrows as a slider does', () => {
     render(chart(['Mon', 'Tue', 'Wed']));
     const slider = screen.getByRole('slider', { name: 'Messages' });

@@ -146,7 +146,7 @@ export const BarChart: React.FC<BarChartProps> = ({
       <div className={cn('flex min-h-0 flex-1 gap-3', tagged && 'mt-5')}>
         <div
           aria-hidden="true"
-          className="text-text-secondary flex w-9 shrink-0 flex-col justify-between text-end text-xs tabular-nums"
+          className="text-text-secondary flex min-w-9 shrink-0 flex-col justify-between text-end text-xs whitespace-nowrap tabular-nums"
         >
           {steps.map((step, index) => (
             <span
