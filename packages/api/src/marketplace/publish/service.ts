@@ -89,7 +89,10 @@ export interface PublishMethods {
     capabilities: ListingCapability[];
     review?: { state: ListingReviewState };
   } | null>;
-  createListingVersion: (input: PublishVersionInput) => Promise<{ _id: Ref; version: number }>;
+  createListingVersion: (
+    input: PublishVersionInput,
+    attempts?: number,
+  ) => Promise<{ _id: Ref; version: number }>;
   approveListingVersion: (params: {
     listingId: string;
     versionId: string;
@@ -285,19 +288,22 @@ export function createPublishService(deps: PublishDeps): PublishService {
     }
     await db.saveListingBlobs(prepared.blobs);
     const { card } = prepared;
-    const version = await db.createListingVersion({
-      listingId,
-      kind: kind.kind,
-      submittedBy: context.user.id,
-      card,
-      payload: prepared.projection.payload,
-      ...(prepared.files.length > 0 ? { files: prepared.files } : {}),
-      payloadHash: prepared.hash,
-      requires: [],
-      capabilities: prepared.capabilities,
-      ...(input.changelog ? { changelog: input.changelog } : {}),
-      scan: prepared.scan,
-    });
+    const version = await db.createListingVersion(
+      {
+        listingId,
+        kind: kind.kind,
+        submittedBy: context.user.id,
+        card,
+        payload: prepared.projection.payload,
+        ...(prepared.files.length > 0 ? { files: prepared.files } : {}),
+        payloadHash: prepared.hash,
+        requires: [],
+        capabilities: prepared.capabilities,
+        ...(input.changelog ? { changelog: input.changelog } : {}),
+        scan: prepared.scan,
+      },
+      context.config.publish.versionAttempts,
+    );
     /** A takedown that landed while the version was stored: the version goes, nothing is queued. */
     if ((await db.getListing(listingId, { primary: true }))?.state === 'removed') {
       await db.discardListingVersion(version._id.toString());

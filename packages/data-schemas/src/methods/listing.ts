@@ -45,6 +45,9 @@ export function deriveListingVisibility(
 /** Default for `marketplace.visibilitySyncAttempts`: recomputes racing one listing before giving up. */
 export const VISIBILITY_SYNC_ATTEMPTS = 5;
 
+/** Default for `marketplace.publish.versionAttempts`: number allocations racing one listing before giving up. */
+export const VERSION_ATTEMPTS = 5;
+
 export type ListingId = string | Types.ObjectId;
 type Id = ListingId;
 type ListingRow = IListing & { _id: Types.ObjectId };
@@ -120,7 +123,10 @@ export interface ListingMethods {
     versionId: Id,
     options?: ReadOptions,
   ) => Promise<VersionRow | null>;
-  createListingVersion: (input: CreateListingVersionInput) => Promise<VersionRow>;
+  createListingVersion: (
+    input: CreateListingVersionInput,
+    attempts?: number,
+  ) => Promise<VersionRow>;
   approveListingVersion: (params: {
     listingId: Id;
     versionId: Id;
@@ -305,10 +311,13 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
   }
 
   /** Cuts the next pending version of a listing; the number is monotonic per listing. */
-  async function createListingVersion(input: CreateListingVersionInput): Promise<VersionRow> {
+  async function createListingVersion(
+    input: CreateListingVersionInput,
+    attempts: number = VERSION_ATTEMPTS,
+  ): Promise<VersionRow> {
     const ListingVersion = mongoose.models.ListingVersion as Model<IListingVersionDocument>;
     const listingId = new Types.ObjectId(input.listingId.toString());
-    for (let attempt = 0; attempt < 5; attempt++) {
+    for (let attempt = 0; attempt < Math.max(1, attempts); attempt++) {
       const last = await ListingVersion.findOne({ listingId })
         .read('primary')
         .sort({ version: -1 })
