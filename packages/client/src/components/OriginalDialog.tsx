@@ -373,6 +373,49 @@ DialogClose.displayName = DialogPrimitive.Close.displayName;
  */
 export const DIALOG_SCRIM_CLASS = 'bg-scrim';
 
+/** A scrim that is open and darkening the page. A backdrop outside these primitives, such as
+ *  the Settings panel's, joins by carrying `data-scrim="shown"` itself. */
+const shownScrims = '[data-scrim="shown"]:not([data-state="closed"]):not([data-leave])';
+
+/**
+ * Keeps one dark layer on the page however many dialogs stack. An overlay that mounts open looks
+ * for a scrim that is already shown, and if there is one it stays transparent, so a dialog over a
+ * dialog adds no darkening and the lower one keeps its color. It still blocks the pointer the way
+ * it always has. The answer holds for the overlay's life, so the darkness never re-fades while
+ * the stack changes. The document is the scope rather than the React tree because stacked
+ * dialogs are often siblings, and a nested provider is no sign that the parent is open. A
+ * force-mounted overlay that mounts closed never decides and keeps its scrim, as before.
+ */
+export function useScrim<T extends HTMLElement>(
+  ref: React.ForwardedRef<T>,
+): { ref: (node: T | null) => void; 'data-scrim': string; nested: boolean } {
+  const [scrim, setScrim] = React.useState<'pending' | 'shown' | 'nested'>('pending');
+  const decided = React.useRef(false);
+
+  const composed = React.useCallback(
+    (element: T | null) => {
+      if (element != null && !decided.current && element.getAttribute('data-state') !== 'closed') {
+        decided.current = true;
+        const below = Array.from(element.ownerDocument.querySelectorAll(shownScrims)).some(
+          (other) => other !== element,
+        );
+        const next = below ? 'nested' : 'shown';
+        /** Set now, not on the next render, so a dialog opening in the same commit sees it. */
+        element.setAttribute('data-scrim', next);
+        setScrim(next);
+      }
+      if (typeof ref === 'function') {
+        ref(element);
+      } else if (ref) {
+        ref.current = element;
+      }
+    },
+    [ref],
+  );
+
+  return { ref: composed, 'data-scrim': scrim, nested: scrim === 'nested' };
+}
+
 export const DialogOverlay: React.ForwardRefExoticComponent<
   Omit<DialogPrimitive.DialogOverlayProps & React.RefAttributes<HTMLDivElement>, 'ref'> &
     React.RefAttributes<HTMLDivElement>
@@ -382,16 +425,18 @@ export const DialogOverlay: React.ForwardRefExoticComponent<
 >(({ className, style, ...props }, ref) => {
   const depth = React.useContext(DialogDepthContext);
   const overlayZIndex = 130 + (depth - 1) * 60;
+  const { nested, ...scrim } = useScrim(ref);
 
   return (
     <DialogPrimitive.Overlay
-      ref={ref}
+      {...scrim}
       style={{ ...style, zIndex: overlayZIndex }}
       className={cn(
         'fixed inset-0',
         DIALOG_SCRIM_CLASS,
         'motion-safe:data-[state=closed]:fade-out-0 motion-safe:data-[state=open]:fade-in-0 motion-safe:data-[state=open]:animate-in motion-safe:data-[state=closed]:animate-out data-[state=closed]:pointer-events-none! motion-safe:ease-[cubic-bezier(0.23,1,0.32,1)] motion-safe:data-[state=closed]:duration-150 motion-safe:data-[state=open]:duration-200 motion-reduce:animate-none',
         className,
+        nested && 'bg-transparent',
       )}
       {...props}
     />

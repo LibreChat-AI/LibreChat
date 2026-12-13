@@ -169,6 +169,8 @@ export default function SettingsDialog({
               'fixed inset-0 data-[leave]:pointer-events-none motion-reduce:transition-none',
               DIALOG_SCRIM_CLASS,
             )}
+            /* Counts as the page's scrim, so a dialog opened over Settings adds no darkening. */
+            data-scrim="shown"
             aria-hidden="true"
           />
         </TransitionChild>
