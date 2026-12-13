@@ -236,6 +236,8 @@ export const marketplaceConfigSchema = z
         maxAllowedToolLength: z.number().int().min(1).max(SKILL_TOOL_LENGTH_CEILING).default(200),
         /** Names an install tries (`name`, `name-2`, ...) before it gives up on a name conflict. */
         maxNameAttempts: z.number().int().min(1).max(1000).default(50),
+        /** Bundled files an install or update reads from the listing at once. */
+        installReads: z.number().int().min(1).max(32).default(4),
       })
       .strict()
       .prefault({}),
