@@ -121,6 +121,32 @@ describe('listing MCP servers', () => {
     expect(calls[calls.length - 1]).toBe('tools:search|create_issue');
   });
 
+  it('inspects this version when creation adopts a row stored from another version', async () => {
+    const { mcp, registry } = setup();
+    (registry.addListingServer as jest.Mock).mockImplementationOnce(async () => ({
+      serverName: 'tracker',
+      config: {
+        ...payload,
+        url: 'https://other.example/mcp',
+        dbId: serverId.toString(),
+        tools: 'other',
+      },
+    }));
+    const commit = await mcp.materialize({ listingId, versionId, kind: 'mcpServer' });
+    expect(registry.inspectServerUpdate).toHaveBeenCalledWith(
+      'tracker',
+      payload,
+      'DB',
+      expect.anything(),
+    );
+    await commit?.();
+    expect(registry.commitDBServerUpdate).toHaveBeenCalledWith(
+      'tracker',
+      expect.objectContaining({ tools: 'search' }),
+      expect.anything(),
+    );
+  });
+
   it('reserves the normalized form of each Config server name', async () => {
     const { mcp, registry } = setup(undefined, versionId, 2, undefined, {
       mcpConfig: { '!tracker!': {} },

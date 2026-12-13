@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'util';
 import { logger } from '@librechat/data-schemas';
 import {
   Constants,
@@ -381,6 +382,17 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
         }
         const added = await registry.addListingServer(config, authorId, listingId, reserved);
         parsed = added.config;
+        /**
+         * Creation dedupes by listing, so the row may be another worker's, stored from a different
+         * version. Its config is then not this version's: inspect this payload against it, as an update does.
+         */
+        const stored = added.config as unknown as Record<string, unknown>;
+        const same = Object.entries(config).every(([key, value]) =>
+          isDeepStrictEqual(stored[key], value),
+        );
+        if (!same) {
+          parsed = await registry.inspectServerUpdate(added.serverName, config, 'DB', authorId);
+        }
         created = { serverName: added.serverName, id: added.config.dbId ?? '' };
         /** A lapsed worker leaves the server: creation dedupes by listing, so it may be a successor's. */
         if (!held()) {
