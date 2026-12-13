@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { JSX } from 'react/jsx-runtime';
 import * as AlertDialogPrimitive from '@radix-ui/react-alert-dialog';
-import { useScrim, useDialogDepth, useDialogEscape } from './OriginalDialog';
+import { useDialogDepth, useDialogEscape } from './OriginalDialog';
 import { usePortalContainer } from '../Providers/PortalContext';
 import { cn, disabledFillClasses } from '~/utils';
 import { useExitOnUnmount } from './exit';
@@ -31,18 +31,16 @@ const AlertDialogOverlay = React.forwardRef<
 >(({ className = '', style, ...props }, ref) => {
   const dialogDepth = useDialogDepth();
   const zIndex = dialogDepth > 0 ? 190 + (dialogDepth - 1) * 60 : 50;
-  const { nested, ...scrim } = useScrim(ref);
 
   return (
     <AlertDialogPrimitive.Overlay
       className={cn(
         'bg-scrim-alert motion-safe:data-[state=closed]:fade-out-0 motion-safe:data-[state=open]:fade-in-0 motion-safe:data-[state=open]:animate-in motion-safe:data-[state=closed]:animate-out fixed inset-0 z-50 data-[state=closed]:pointer-events-none! motion-safe:ease-[cubic-bezier(0.23,1,0.32,1)] motion-safe:data-[state=closed]:duration-150 motion-safe:data-[state=open]:duration-200 motion-reduce:animate-none',
         className,
-        nested && 'bg-transparent',
       )}
       style={{ ...style, zIndex }}
       {...props}
-      {...scrim}
+      ref={ref}
     />
   );
 });

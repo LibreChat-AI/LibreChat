@@ -373,153 +373,6 @@ DialogClose.displayName = DialogPrimitive.Close.displayName;
  */
 export const DIALOG_SCRIM_CLASS = 'bg-scrim';
 
-/** A scrim that is open and darkening the page. `data-leave` is a Headless UI backdrop on its
- *  way out, such as the Settings panel's, which takes part through `useScrim` as well. */
-const shownScrims = '[data-scrim="shown"]:not([data-state="closed"]):not([data-leave])';
-
-type Scrim = 'pending' | 'shown' | 'nested';
-
-const isClosed = (element: HTMLElement): boolean =>
-  element.getAttribute('data-state') === 'closed' || element.hasAttribute('data-leave');
-
-/** Clear overlays, oldest first, that take over the scrim if the one painting it closes first. */
-const waiting: Array<{ element: HTMLElement; take: () => void }> = [];
-
-/** Gives the scrim to the oldest clear overlay still open, dropping the closed ones before it,
- *  unless a dialog that opened in the meantime already shows one. Says whether one took it. */
-const handOver = (page: Document): boolean => {
-  if (page.querySelector(shownScrims) != null) {
-    return false;
-  }
-  const index = waiting.findIndex(({ element }) => element.isConnected && !isClosed(element));
-  const next = waiting.splice(0, index < 0 ? waiting.length : index + 1)[index];
-  next?.take();
-  return next != null;
-};
-
-/**
- * Follows one overlay through every open and close of its life. Each time it opens it paints the
- * scrim only if no other scrim is shown, and when the one painting closes first, the oldest clear
- * overlay still open takes the scrim over, so a dialog left open never sits on an undimmed page.
- * Returns the teardown.
- */
-const trackScrim = (element: HTMLElement, set: (scrim: Scrim) => void): (() => void) => {
-  let owner = false;
-  const entry = {
-    element,
-    take: () => {
-      owner = true;
-      element.setAttribute('data-scrim', 'shown');
-      set('shown');
-    },
-  };
-  const open = (): void => {
-    const below = Array.from(element.ownerDocument.querySelectorAll(shownScrims)).some(
-      (other) => other !== element,
-    );
-    if (!below) {
-      entry.take();
-      return;
-    }
-    owner = false;
-    /** Set now, not on the next render, so a dialog opening in the same commit sees it. */
-    element.setAttribute('data-scrim', 'nested');
-    set('nested');
-    if (!waiting.includes(entry)) {
-      waiting.push(entry);
-    }
-  };
-  const close = (): void => {
-    const index = waiting.indexOf(entry);
-    if (index >= 0) {
-      waiting.splice(index, 1);
-    }
-    if (owner) {
-      owner = false;
-      /** The scrim now lives on the dialog left open; fading this one out as well would darken
-       *  the page twice until its exit ends. */
-      if (handOver(element.ownerDocument)) {
-        set('nested');
-      }
-    }
-  };
-
-  let closed = isClosed(element);
-  if (!closed) {
-    open();
-  }
-  const observer = new MutationObserver(() => {
-    if (isClosed(element) === closed) {
-      return;
-    }
-    closed = !closed;
-    if (closed) {
-      close();
-    } else {
-      open();
-    }
-  });
-  observer.observe(element, { attributes: true, attributeFilter: ['data-state', 'data-leave'] });
-  return () => {
-    observer.disconnect();
-    close();
-  };
-};
-
-/**
- * Keeps one dark layer on the page however many dialogs stack. An overlay that opens while
- * another scrim is shown stays clear, so a dialog over a dialog adds no darkening and the lower
- * one keeps its color. It still blocks the pointer the way it always has, and the darkness never
- * re-fades while the stack changes. The document is the scope rather than the React tree because
- * stacked dialogs are often siblings, and a nested provider is no sign that the parent is open.
- */
-export function useScrim<T extends HTMLElement>(
-  ref: React.ForwardedRef<T>,
-): { ref: (node: T | null) => void; 'data-scrim': Scrim; nested: boolean } {
-  /** A first guess from the page, so an overlay opening over a shown scrim is clear from its
-   *  first paint; a theme's color transition would otherwise fade it out from dark. */
-  const [scrim, setScrim] = React.useState<Scrim>(() =>
-    typeof document !== 'undefined' && document.querySelector(shownScrims) != null
-      ? 'nested'
-      : 'pending',
-  );
-  const node = React.useRef<T | null>(null);
-  const teardown = React.useRef<(() => void) | null>(null);
-
-  const composed = React.useCallback(
-    (element: T | null) => {
-      /** Presence replaces the node when a dialog that stays mounted closes and reopens. */
-      if (element != null && element !== node.current) {
-        teardown.current?.();
-        node.current = element;
-        teardown.current = trackScrim(element, setScrim);
-      }
-      /** Strict Mode and a new `ref` detach a node that stays on the page, so only one that has
-       *  really left is let go. One kept for its exit animation is marked closed first, which
-       *  the observer answers. */
-      if (element == null && node.current != null) {
-        const left = node.current;
-        queueMicrotask(() => {
-          if (node.current !== left || left.isConnected) {
-            return;
-          }
-          teardown.current?.();
-          teardown.current = null;
-          node.current = null;
-        });
-      }
-      if (typeof ref === 'function') {
-        ref(element);
-      } else if (ref) {
-        ref.current = element;
-      }
-    },
-    [ref],
-  );
-
-  return { ref: composed, 'data-scrim': scrim, nested: scrim === 'nested' };
-}
-
 export const DialogOverlay: React.ForwardRefExoticComponent<
   Omit<DialogPrimitive.DialogOverlayProps & React.RefAttributes<HTMLDivElement>, 'ref'> &
     React.RefAttributes<HTMLDivElement>
@@ -529,18 +382,16 @@ export const DialogOverlay: React.ForwardRefExoticComponent<
 >(({ className, style, ...props }, ref) => {
   const depth = React.useContext(DialogDepthContext);
   const overlayZIndex = 130 + (depth - 1) * 60;
-  const { nested, ...scrim } = useScrim(ref);
 
   return (
     <DialogPrimitive.Overlay
-      {...scrim}
+      ref={ref}
       style={{ ...style, zIndex: overlayZIndex }}
       className={cn(
         'fixed inset-0',
         DIALOG_SCRIM_CLASS,
         'motion-safe:data-[state=closed]:fade-out-0 motion-safe:data-[state=open]:fade-in-0 motion-safe:data-[state=open]:animate-in motion-safe:data-[state=closed]:animate-out data-[state=closed]:pointer-events-none! motion-safe:ease-[cubic-bezier(0.23,1,0.32,1)] motion-safe:data-[state=closed]:duration-150 motion-safe:data-[state=open]:duration-200 motion-reduce:animate-none',
         className,
-        nested && 'bg-transparent',
       )}
       {...props}
     />

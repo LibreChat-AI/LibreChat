@@ -7,7 +7,6 @@ import {
   Button,
   DialogLayer,
   useMediaQuery,
-  useScrim,
   useRemScale,
   DIALOG_SCRIM_CLASS,
 } from '@librechat/client';
@@ -58,8 +57,6 @@ export default function SettingsDialog({
    *  layout at scales where the scaled sidebar leaves the content pane too narrow. */
   const remScale = useRemScale();
   const isSmallScreen = useMediaQuery(`(max-width: ${767 * remScale}px)`);
-  /** The page's one scrim, shared with the dialogs opened over Settings. */
-  const { nested: scrimNested, ...scrim } = useScrim<HTMLDivElement>(null);
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab ?? SettingsTabValues.GENERAL);
   const [query, setQuery] = useState('');
   const [mobileDetail, setMobileDetail] = useState(initialTab != null || !isSmallScreen);
@@ -168,11 +165,9 @@ export default function SettingsDialog({
           leaveTo="opacity-0"
         >
           <div
-            {...scrim}
             className={cn(
               'fixed inset-0 data-[leave]:pointer-events-none motion-reduce:transition-none',
               DIALOG_SCRIM_CLASS,
-              scrimNested && 'bg-transparent',
             )}
             aria-hidden="true"
           />
