@@ -373,20 +373,21 @@ DialogClose.displayName = DialogPrimitive.Close.displayName;
  */
 export const DIALOG_SCRIM_CLASS = 'bg-scrim';
 
-/** A scrim that is open and darkening the page. A backdrop outside these primitives, such as
- *  the Settings panel's, joins by carrying `data-scrim="shown"` itself. */
+/** A scrim that is open and darkening the page. `data-leave` is a Headless UI backdrop on its
+ *  way out, such as the Settings panel's, which takes part through `useScrim` as well. */
 const shownScrims = '[data-scrim="shown"]:not([data-state="closed"]):not([data-leave])';
 
 type Scrim = 'pending' | 'shown' | 'nested';
+
+const isClosed = (element: HTMLElement): boolean =>
+  element.getAttribute('data-state') === 'closed' || element.hasAttribute('data-leave');
 
 /** Clear overlays, oldest first, that take over the scrim if the one painting it closes first. */
 const waiting: Array<{ element: HTMLElement; take: () => void }> = [];
 
 /** Gives the scrim to the oldest clear overlay still open, dropping the closed ones before it. */
 const handOver = (): void => {
-  const index = waiting.findIndex(
-    ({ element }) => element.isConnected && element.getAttribute('data-state') !== 'closed',
-  );
+  const index = waiting.findIndex(({ element }) => element.isConnected && !isClosed(element));
   waiting.splice(0, index < 0 ? waiting.length : index + 1)[index]?.take();
 };
 
@@ -433,23 +434,22 @@ const trackScrim = (element: HTMLElement, set: (scrim: Scrim) => void): (() => v
     }
   };
 
-  let state = element.getAttribute('data-state');
-  if (state !== 'closed') {
+  let closed = isClosed(element);
+  if (!closed) {
     open();
   }
   const observer = new MutationObserver(() => {
-    const next = element.getAttribute('data-state');
-    if (next === state) {
+    if (isClosed(element) === closed) {
       return;
     }
-    state = next;
-    if (next === 'closed') {
+    closed = !closed;
+    if (closed) {
       close();
     } else {
       open();
     }
   });
-  observer.observe(element, { attributes: true, attributeFilter: ['data-state'] });
+  observer.observe(element, { attributes: true, attributeFilter: ['data-state', 'data-leave'] });
   return () => {
     observer.disconnect();
     close();
