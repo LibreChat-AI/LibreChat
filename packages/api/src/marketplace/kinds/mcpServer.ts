@@ -83,6 +83,7 @@ export interface ListingMCPSource {
       client_secret?: string;
     };
     headers?: Record<string, string>;
+    requestHeaders?: Record<string, string>;
     obo?: unknown;
     command?: unknown;
   };
@@ -127,6 +128,9 @@ export function projectMCPServer(source: ListingMCPSource): KindResult<Projectio
   }
   if (config.apiKey && config.apiKey.source !== 'user') {
     return fail(ListingErrorCodes.FIELD_UNSUPPORTED, 'apiKey.source');
+  }
+  if (Object.keys(config.requestHeaders ?? {}).length > 0) {
+    return fail(ListingErrorCodes.FIELD_UNSUPPORTED, 'requestHeaders');
   }
   for (const name of Object.keys(config.headers ?? {})) {
     if (!generatedHeader(name, config.apiKey)) {
