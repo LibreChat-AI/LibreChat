@@ -1026,9 +1026,12 @@ export function createSkillMethods(
   deps: SkillDeps,
 ): {
   createSkill: (data: CreateSkillInput) => Promise<CreateSkillResult>;
-  getSkillById: (id: string | Types.ObjectId) => Promise<(ISkill & { _id: Types.ObjectId }) | null>;
+  getSkillById: (
+    id: string | Types.ObjectId,
+    readPrimary?: boolean,
+  ) => Promise<(ISkill & { _id: Types.ObjectId }) | null>;
   /** The ids among `ids` of skills that are not being deleted, in one query. */
-  getExistingSkillIds: (ids: string[]) => Promise<string[]>;
+  getExistingSkillIds: (ids: string[], readPrimary?: boolean) => Promise<string[]>;
   getSkillByName: (
     name: string,
     accessibleIds: Types.ObjectId[],
@@ -1273,25 +1276,26 @@ export function createSkillMethods(
 
   async function getSkillById(
     id: string | Types.ObjectId,
+    readPrimary = false,
   ): Promise<(ISkill & { _id: Types.ObjectId }) | null> {
     if (typeof id === 'string' && !isValidObjectIdString(id)) {
       return null;
     }
     const Skill = mongoose.models.Skill as Model<ISkillDocument>;
-    const doc = await Skill.findOne({ _id: id, deletingAt: { $exists: false } }).lean();
+    const query = Skill.findOne({ _id: id, deletingAt: { $exists: false } });
+    /** A create, reuse or sync decision must not read a lagging secondary. */
+    const doc = await (readPrimary ? query.read('primary') : query).lean();
     return (doc as unknown as (ISkill & { _id: Types.ObjectId }) | null) ?? null;
   }
 
-  async function getExistingSkillIds(ids: string[]): Promise<string[]> {
+  async function getExistingSkillIds(ids: string[], readPrimary = false): Promise<string[]> {
     const valid = ids.filter(isValidObjectIdString);
     if (valid.length === 0) {
       return [];
     }
     const Skill = mongoose.models.Skill as Model<ISkillDocument>;
-    const found = await Skill.find(
-      { _id: { $in: valid }, deletingAt: { $exists: false } },
-      { _id: 1 },
-    ).lean();
+    const query = Skill.find({ _id: { $in: valid }, deletingAt: { $exists: false } }, { _id: 1 });
+    const found = await (readPrimary ? query.read('primary') : query).lean();
     return found.map((skill) => skill._id.toString());
   }
 

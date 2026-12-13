@@ -99,8 +99,9 @@ export interface SkillUpdateResult {
 export interface SkillInstallDeps {
   getSkillById: (
     id: string,
+    readPrimary?: boolean,
   ) => Promise<{ version: number; name: string; author?: { toString(): string } } | null>;
-  getExistingSkillIds: (ids: string[]) => Promise<string[]>;
+  getExistingSkillIds: (ids: string[], readPrimary?: boolean) => Promise<string[]>;
   /** The deployment skill ids, which have no Skill document. */
   getDeploymentSkillIds: () => Array<{ toString(): string }>;
   getAuthorSkillByName: (params: {
@@ -286,7 +287,7 @@ export function createSkillInstaller(deps: SkillInstallDeps): MarketplaceInstall
    */
   async function sync(context: InstallContext): Promise<InstallOutcome> {
     const { targetId, version } = context;
-    const current = await deps.getSkillById(targetId);
+    const current = await deps.getSkillById(targetId, true);
     if (!current) {
       return { ok: false, code: ListingErrorCodes.NOT_FOUND };
     }
@@ -325,7 +326,7 @@ export function createSkillInstaller(deps: SkillInstallDeps): MarketplaceInstall
       }
     }
     /** Each file write bumps the copy's version, so the compare-and-set reads it after them. */
-    const latest = await deps.getSkillById(targetId);
+    const latest = await deps.getSkillById(targetId, true);
     if (!latest) {
       return { ok: false, code: ListingErrorCodes.NOT_FOUND };
     }
@@ -372,14 +373,14 @@ export function createSkillInstaller(deps: SkillInstallDeps): MarketplaceInstall
     kind: 'skill',
     resourceType: ResourceType.SKILL,
     async exists(targetId) {
-      return (await deps.getSkillById(targetId)) != null;
+      return (await deps.getSkillById(targetId, true)) != null;
     },
     async create(context) {
       if (blocked(context)) {
         return { ok: false, code: ListingErrorCodes.CONTENT_BLOCKED };
       }
       const { user, targetId } = context;
-      const existing = await deps.getSkillById(targetId);
+      const existing = await deps.getSkillById(targetId, true);
       if (!existing) {
         const created = await createDoc(context);
         if (!created.ok) {
@@ -437,13 +438,13 @@ export function createSkillInstaller(deps: SkillInstallDeps): MarketplaceInstall
       if (blocked(context)) {
         return { ok: false, code: ListingErrorCodes.CONTENT_BLOCKED };
       }
-      if (!(await deps.getSkillById(context.targetId))) {
+      if (!(await deps.getSkillById(context.targetId, true))) {
         return { ok: false, code: ListingErrorCodes.NOT_FOUND };
       }
       return sync(context);
     },
     async remove(targetId) {
-      const author = (await deps.getSkillById(targetId))?.author?.toString();
+      const author = (await deps.getSkillById(targetId, true))?.author?.toString();
       /** The override goes after the delete, so a failed delete leaves the copy as the user had it. */
       await deps.deleteSkill(targetId);
       if (author) {
