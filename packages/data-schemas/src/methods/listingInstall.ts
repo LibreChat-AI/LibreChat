@@ -320,6 +320,7 @@ export function createListingInstallMethods(
     );
     const rows = await Install()
       .find({ userId }, { listingId: 1 })
+      .read('primary')
       .lean<Array<Pick<IInstall, '_id' | 'listingId'>>>();
     const listings = new Map<string, Types.ObjectId>();
     for (const row of rows) {
