@@ -115,6 +115,7 @@ export interface ModerationDb {
     reviewerId: string;
     notes: string;
     graceMs?: number;
+    settleAttempts?: number;
   }) => Promise<ModerationResult>;
   setListingListed: (id: string, listed: boolean) => Promise<ModerationResult>;
   setListingPromotion: (

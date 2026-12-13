@@ -13,6 +13,7 @@ import type {
   IListingDocument,
 } from '~/types';
 import { listingSearchTokens } from '~/utils/search';
+import logger from '~/config/winston';
 
 /** What the share policy needs to decide on a listing grant. */
 export type ListingShareView = Pick<IListing, '_id' | 'kind' | 'state' | 'ownerId'>;
@@ -100,6 +101,9 @@ function duplicateKey(error: unknown): { keys: string[] } | null {
 /** States an approved version moves to `published`; an unlisted listing stays unlisted. */
 /** The default of `moderation.landingGraceMs`: an approval still moving its listing after this long is interrupted. */
 export const LANDING_GRACE_MS = 60_000;
+
+/** Default for `marketplace.moderation.settleAttempts`: write-and-check rounds settling a listing's state. */
+export const SETTLE_ATTEMPTS = 5;
 const PUBLISHABLE_STATES: IListing['state'][] = ['draft', 'pending', 'rejected', 'published'];
 const UNLISTABLE_STATES: IListing['state'][] = ['draft', 'pending', 'rejected', 'published'];
 const SLUG_ATTEMPTS = 50;
@@ -138,7 +142,7 @@ export interface ListingMethods {
     /** How old an approval must be before it is resumed as interrupted (`moderation.landingGraceMs`). */
     graceMs?: number;
   }) => Promise<ApproveListingVersionResult>;
-  markListingPending: (id: Id) => Promise<void>;
+  markListingPending: (id: Id, attempts?: number) => Promise<void>;
   /** Deletes a version nobody decided on yet, for a publish that lost a race with a takedown. */
   discardListingVersion: (versionId: Id) => Promise<void>;
   countOwnerListings: (ownerId: Id) => Promise<number>;
@@ -548,7 +552,7 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
   }
 
   /** A listing whose first version, or resubmission after a rejection, awaits review shows as `pending`. */
-  async function markListingPending(id: Id): Promise<void> {
+  async function markListingPending(id: Id, attempts: number = SETTLE_ATTEMPTS): Promise<void> {
     const Listing = mongoose.models.Listing as Model<IListingDocument>;
     /** A rejected listing is resubmitted by publishing a new version. */
     await Listing.updateOne(
@@ -557,20 +561,26 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
     );
     /**
      * A moderator may reject the version between its store and the flip above, leaving a pending
-     * listing nobody can review. The primary shows whether a version still waits; if none does,
-     * the listing returns to `rejected`, as a rejection reconciles it.
+     * listing nobody can review. The listing is moved to what its versions say on the primary,
+     * then checked again, so a rejection or resubmission landing between a write and its check
+     * is corrected by the next round, as a rejection reconciles it.
      */
     const ListingVersion = mongoose.models.ListingVersion as Model<IListingVersionDocument>;
-    const waits = () =>
-      ListingVersion.exists({ listingId: id, 'review.state': 'pending' }).read('primary');
-    if (await waits()) {
-      return;
+    const waits = async () =>
+      (await ListingVersion.exists({ listingId: id, 'review.state': 'pending' }).read('primary')) !=
+      null;
+    for (let attempt = 0; attempt < Math.max(1, attempts); attempt++) {
+      const waiting = await waits();
+      await Listing.updateOne(
+        waiting ? { _id: id, state: 'rejected' } : { _id: id, state: 'pending' },
+        { $set: { state: waiting ? 'pending' : 'rejected' } },
+      );
+      if ((await waits()) === waiting) {
+        return;
+      }
     }
-    await Listing.updateOne({ _id: id, state: 'pending' }, { $set: { state: 'rejected' } });
-    /** A resubmission stored after the check above is seen here, so the revert cannot strand it. */
-    if (await waits()) {
-      await Listing.updateOne({ _id: id, state: 'rejected' }, { $set: { state: 'pending' } });
-    }
+    /** Out of rounds while decisions kept landing: the next decision on the listing settles it. */
+    logger.warn('[markListingPending] listing state did not settle', { listingId: String(id) });
   }
 
   /** Listings a user owns that count against the publish cap (everything but `removed`). */

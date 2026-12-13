@@ -6,12 +6,10 @@ import type {
   IListingReportDocument,
   IListingVersionDocument,
 } from '~/types/marketplace';
-import { LANDING_GRACE_MS } from './listing';
+import { LANDING_GRACE_MS, SETTLE_ATTEMPTS } from './listing';
+import logger from '~/config/winston';
 
 export type Id = string | Types.ObjectId;
-
-/** Write-and-check rounds a rejection makes to settle its listing against concurrent decisions. */
-const SETTLE_ATTEMPTS = 5;
 
 const toId = (id: Id): Types.ObjectId | null =>
   Types.ObjectId.isValid(id) ? new Types.ObjectId(id.toString()) : null;
@@ -131,6 +129,7 @@ export interface ListingModerationMethods {
     reviewerId: Id;
     notes: string;
     graceMs?: number;
+    settleAttempts?: number;
   }): Promise<ModerationResult>;
   setListingListed(id: Id, listed: boolean): Promise<ModerationResult>;
   setListingPromotion(
@@ -502,6 +501,8 @@ export function createListingModerationMethods(
     reviewerId: Id;
     notes: string;
     graceMs?: number;
+    /** Write-and-check rounds that settle the listing against concurrent decisions. */
+    settleAttempts?: number;
   }): Promise<ModerationResult> {
     const id = toId(params.versionId);
     if (!id) {
@@ -587,7 +588,11 @@ export function createListingModerationMethods(
      * when this call did not reject a version itself, so it never rejects a listing on its own.
      */
     const settle = async (reject: boolean) => {
-      for (let attempt = 0; attempt < SETTLE_ATTEMPTS; attempt++) {
+      for (
+        let attempt = 0;
+        attempt < Math.max(1, params.settleAttempts ?? SETTLE_ATTEMPTS);
+        attempt++
+      ) {
         const waiting = await waits();
         if (waiting) {
           await Listing().updateOne(
@@ -604,6 +609,10 @@ export function createListingModerationMethods(
           return;
         }
       }
+      /** Out of rounds while decisions kept landing: the next decision on the listing settles it. */
+      logger.warn('[rejectListingVersion] listing state did not settle', {
+        listingId: String(pending.listingId),
+      });
     };
     const version = await Version().findOneAndUpdate(
       seen,

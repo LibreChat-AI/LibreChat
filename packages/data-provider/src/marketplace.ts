@@ -146,6 +146,8 @@ export const marketplaceConfigSchema = z
         approveAttempts: z.number().int().min(1).max(20).default(3),
         /** Items per page of the review queue, the reported list and one listing's reports and reviews. */
         queuePageSize: z.number().int().min(1).max(100).default(25),
+        /** Write-and-check rounds that settle a listing's state against concurrent moderation decisions. */
+        settleAttempts: z.number().int().min(2).max(20).default(5),
       })
       .strict()
       .prefault({}),
