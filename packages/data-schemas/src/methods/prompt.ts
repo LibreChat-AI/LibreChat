@@ -1018,27 +1018,21 @@ export function createPromptMethods(
     const PromptGroup = mongoose.models.PromptGroup as Model<IPromptGroupDocument>;
 
     const query: Record<string, unknown> = { _id: promptId, groupId };
-    /** The last revision takes the group with it, so its listings let go first: a failed detach
-     *  leaves the revision in place and a retry finishes the cleanup. */
-    const last = (await Prompt.exists({ groupId, _id: { $ne: promptId } })) == null;
-    if (last) {
-      await detachPromptListings([groupId]);
-    }
     const { deletedCount } = await Prompt.deleteOne(query);
-    if (deletedCount === 0) {
-      throw new Error('Failed to delete the prompt');
-    }
 
     const remainingPrompts = await Prompt.find({ groupId })
       .select('_id')
       .sort({ createdAt: 1 })
       .lean();
+    /** A retry after a failed last-revision cleanup finds the revision gone and the group empty, and finishes it. */
+    if (deletedCount === 0 && remainingPrompts.length > 0) {
+      throw new Error('Failed to delete the prompt');
+    }
 
     if (remainingPrompts.length === 0) {
-      /** Another revision deleted alongside this one left the group empty after the check above. */
-      if (!last) {
-        await detachPromptListings([groupId]);
-      }
+      /** The group goes before its listings let go, so an install row is never dropped while the copy remains. */
+      await PromptGroup.deleteOne({ _id: groupId });
+      await detachPromptListings([groupId]);
       try {
         await deps.removeAllPermissions({
           resourceType: ResourceType.PROMPTGROUP,
@@ -1047,8 +1041,6 @@ export function createPromptMethods(
       } catch (error) {
         logger.error('Error removing promptGroup permissions:', error);
       }
-
-      await PromptGroup.deleteOne({ _id: groupId });
 
       await invalidatePromptGroupAccessContext();
 
