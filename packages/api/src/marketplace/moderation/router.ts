@@ -446,6 +446,7 @@ export function createMarketplaceModerationRouter(deps: MarketplaceModerationDep
             reviewerId: caller(req)?.id as string,
             notes: parsed.data.notes,
             graceMs: grace(req),
+            settleAttempts: moderation(req).settleAttempts,
           }),
       );
       return done ? res.json({ ok: true }) : undefined;

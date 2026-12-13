@@ -297,6 +297,54 @@ describe('review decisions', () => {
     });
   });
 
+  it('leaves a listing rejected when its only version is rejected just before the pending restore', async () => {
+    await inTenant('tenant-pending-restore', async () => {
+      const listing = await createPublished();
+      await mongoose.models.Listing.updateOne({ _id: listing._id }, { $set: { state: 'draft' } });
+      const version = await createVersion(listing._id, 1);
+      const Version = mongoose.models.ListingVersion;
+      const exists = Version.exists.bind(Version);
+      let calls = 0;
+      let inner = false;
+      /* The first check misses the version, the second sees it and a rejection lands right after. */
+      const spy = jest.spyOn(Version, 'exists').mockImplementation(((
+        filter: Record<string, unknown>,
+      ) => {
+        const query = exists(filter);
+        if (inner) {
+          return query;
+        }
+        calls += 1;
+        if (calls === 1) {
+          return { read: async () => null };
+        }
+        if (calls !== 2) {
+          return query;
+        }
+        return {
+          read: async (preference: string) => {
+            const seen = await query.read(preference);
+            inner = true;
+            await moderation.rejectListingVersion({
+              versionId: version._id,
+              reviewerId: new Types.ObjectId(),
+              notes: 'no',
+            });
+            inner = false;
+            return seen;
+          },
+        };
+      }) as never);
+      try {
+        await createListingMethods(mongoose).markListingPending(listing._id);
+      } finally {
+        spy.mockRestore();
+      }
+      const row = await mongoose.models.Listing.findById(listing._id).lean<{ state: string }>();
+      expect(row?.state).toBe('rejected');
+    });
+  });
+
   it('returns the listing to rejected when its version was rejected before the flip', async () => {
     await inTenant('tenant-pending-race', async () => {
       const listing = await createPublished();
