@@ -385,11 +385,13 @@ export function createListingInstallMethods(
     if (await write()) {
       return true;
     }
-    const user = await User.findById(userId, { skillStates: 1 }).lean<{
-      skillStates?: Record<string, boolean>;
-    }>();
+    /** Pruning deletes overrides, so both reads come from the primary: a lagging secondary could
+     *  miss a fresh copy and drop its explicit off state. */
+    const user = await User.findById(userId, { skillStates: 1 })
+      .read('primary')
+      .lean<{ skillStates?: Record<string, boolean> }>();
     const ids = Object.keys(user?.skillStates ?? {});
-    const live = new Set(await filterExistingSkillIds(mongoose, ids, keep));
+    const live = new Set(await filterExistingSkillIds(mongoose, ids, keep, true));
     const orphans = ids.filter((id) => !live.has(id.toLowerCase()));
     if (orphans.length === 0) {
       return false;

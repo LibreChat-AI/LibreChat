@@ -1002,6 +1002,7 @@ export async function filterExistingSkillIds(
   mongoose: typeof import('mongoose'),
   skillIds: string[],
   isExternalSkillId?: (id: string) => boolean,
+  readPrimary = false,
 ): Promise<string[]> {
   const candidates = [
     ...new Set(skillIds.filter(isValidObjectIdString).map((id) => id.toLowerCase())),
@@ -1010,13 +1011,17 @@ export async function filterExistingSkillIds(
     return [];
   }
   const Skill = mongoose.models.Skill as Model<ISkillDocument>;
-  const docs = await Skill.find(
+  const query = Skill.find(
     {
       _id: { $in: candidates.map((id) => new mongoose.Types.ObjectId(id)) },
       deletingAt: { $exists: false },
     },
     { _id: 1 },
-  ).lean<Array<{ _id: Types.ObjectId }>>();
+  );
+  if (readPrimary) {
+    query.read('primary');
+  }
+  const docs = await query.lean<Array<{ _id: Types.ObjectId }>>();
   const existing = new Set(docs.map((doc) => doc._id.toString()));
   return candidates.filter((id) => existing.has(id) || isExternalSkillId?.(id) === true);
 }
