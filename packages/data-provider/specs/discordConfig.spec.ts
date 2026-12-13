@@ -37,6 +37,7 @@ describe('Discord deployment policy', () => {
       },
       pacer: {
         invalidThreshold: 3,
+        readConcurrency: 3,
         probeDelayMs: 60000,
         maxProbeDelayMs: 3600000,
         timeoutMs: 30000,
