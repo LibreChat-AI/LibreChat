@@ -252,6 +252,10 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
             }
             /** A shared grant is revoked even when already gone: revoking also fences caches and connections. */
             if (installer.sharedTarget || (await installer.exists(target))) {
+              /** The lease can lapse during the existence read, so it is checked again here. */
+              if (!held()) {
+                return false;
+              }
               await installer.remove(target);
             }
             return true;
@@ -605,6 +609,10 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
           }
           /** A grant is revoked even when it is already gone: revoking also fences caches and connections. */
           if (installer.sharedTarget || (await installer.exists(target))) {
+            /** The lease can lapse during the existence read, so it is checked again here. */
+            if (!held()) {
+              return fail(ListingErrorCodes.INSTALL_CONFLICT);
+            }
             await installer.remove(target);
           }
         }
