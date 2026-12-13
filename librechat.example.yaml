@@ -1186,6 +1186,11 @@ endpoints:
   #   # Useful for large organizations where many department-specific skills may be available.
   #   skills:
   #     maxCatalogSkills: 20
+  #     # (optional) When a skill's bundled files reach the code environment. all (the default)
+  #     # copies every bundled file whenever a skill loads, and again on later turns. onRequest
+  #     # copies none when a skill loads: the agent copies the files its code needs with the
+  #     # copy_skill_files tool. read_file reads every bundled file either way.
+  #     codeEnvFiles: onRequest
   #   # (optional) Agent Capabilities available to all users. Omit the ones you wish to exclude. Defaults to list below.
   #   # web_search controls only LibreChat's external pipeline, not provider-native search.
   #   # Both require WEB_SEARCH.USE, seeded by interface.webSearch. See UPGRADING.md.

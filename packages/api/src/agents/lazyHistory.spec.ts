@@ -3,14 +3,20 @@ import { createLazyAgentHistoryResolver } from './lazyHistory';
 
 const userId = new Types.ObjectId().toString();
 
-function makeResolver(options: { skillId: Types.ObjectId; disabled?: boolean; active?: boolean }) {
-  const { skillId, disabled = false, active = true } = options;
+function makeResolver(options: {
+  skillId: Types.ObjectId;
+  disabled?: boolean;
+  active?: boolean;
+  skillFilesOnRequest?: boolean;
+}) {
+  const { skillId, disabled = false, active = true, skillFilesOnRequest } = options;
   return createLazyAgentHistoryResolver({
     accessibleSkillIds: [skillId],
     editableSkillIds: [],
     skillsCapabilityEnabled: true,
     ephemeralSkillsToggle: false,
     userId,
+    skillFilesOnRequest,
     skillStates: { [skillId.toString()]: active },
     listSkillsByAccess: async () => ({
       skills: [
@@ -66,6 +72,21 @@ describe('createLazyAgentHistoryResolver', () => {
     });
 
     expect(metadata.historicalToolNames).toEqual(expect.arrayContaining(['skill', 'read_file']));
+  });
+
+  it('keeps copy_skill_files only for code-capable agents when skill files are copied on request', async () => {
+    const names = async (skillFilesOnRequest: boolean, codeExecutionAvailable: boolean) =>
+      (
+        await makeResolver({ skillId: new Types.ObjectId(), skillFilesOnRequest }).resolve({
+          agent,
+          codeExecutionAvailable,
+          memoryAvailable: false,
+        })
+      ).historicalToolNames;
+
+    expect(await names(true, true)).toContain('copy_skill_files');
+    expect(await names(true, false)).not.toContain('copy_skill_files');
+    expect(await names(false, true)).not.toContain('copy_skill_files');
   });
 
   it('preserves the resolved skill-authoring capability for lazy admission', async () => {

@@ -35,6 +35,8 @@ import { WorkspaceToolHttpError } from '../code/workspace';
 import { createAttachedWorkspaceBashTool, stampCommandExecutor } from '../code/command';
 import { createCodeApiUploadRegistry } from '~/utils';
 import { MODEL_ONLY_ARTIFACT_KEY } from './tools';
+import { createCodeApiStoredNoneError } from '~/files/code/errors';
+import { AxiosError } from 'axios';
 
 function createMockTool(
   name: string,
@@ -3460,6 +3462,602 @@ describe('createToolExecuteHandler', () => {
       expect(codeResult.status).toBe('error');
       expect(codeTool.invoke).not.toHaveBeenCalled();
       expect(capturedConfigs).toHaveLength(0);
+    });
+  });
+
+  describe('skill files copied on request (endpoints.agents.skills.codeEnvFiles)', () => {
+    const COPY_TOOL = 'copy_skill_files';
+
+    function fileRecord(skillName: string, relativePath: string) {
+      return {
+        relativePath,
+        filename: relativePath.slice(relativePath.lastIndexOf('/') + 1),
+        filepath: `/storage/${skillName}/${relativePath}`,
+        source: 's3',
+        bytes: 16,
+      };
+    }
+
+    /** Accepts every file it is sent under one storage session, keeping each file's bytes. */
+    function acceptingUpload(received: Map<string, Buffer> = new Map()) {
+      return jest.fn(
+        async ({
+          files,
+        }: {
+          files: Array<{ filename: string; stream: AsyncIterable<Buffer> }>;
+        }) => {
+          for (const file of files) {
+            const chunks: Buffer[] = [];
+            for await (const chunk of file.stream) {
+              chunks.push(Buffer.from(chunk));
+            }
+            received.set(file.filename, Buffer.concat(chunks));
+          }
+          return {
+            storage_session_id: 'session-copied',
+            files: files.map((file, index) => ({
+              fileId: `file-${index}`,
+              filename: file.filename,
+            })),
+          };
+        },
+      );
+    }
+
+    function uploadedNames(upload: jest.Mock): string[] {
+      return upload.mock.calls.flatMap(([{ files }]) =>
+        files.map((file: { filename: string }) => file.filename),
+      );
+    }
+
+    function makeHandler(params: {
+      files: string[];
+      codeEnvFiles?: 'all' | 'onRequest';
+      batchUploadCodeEnvFiles?: jest.Mock;
+      getSkillByName?: jest.Mock;
+      bytes?: Record<string, Buffer>;
+      /** Storage paths whose download fails. */
+      unreadable?: string[];
+      tools?: unknown[];
+      codeEnvAvailable?: boolean;
+      /** The agent's active skills; by default its catalog holds the skill copied from. */
+      activeSkillNames?: string[];
+      skillAuthoringAvailable?: boolean;
+    }) {
+      const listSkillFiles = jest.fn(async () =>
+        params.files.map((path) => fileRecord('pdf', path)),
+      );
+      const getSkillByName =
+        params.getSkillByName ??
+        jest.fn(async (name: string) => ({
+          _id: `${name}-id` as unknown as never,
+          name,
+          body: 'Run python scripts/extract.py on the input.',
+          fileCount: params.files.length,
+          version: 3,
+        }));
+      const batchUploadCodeEnvFiles = params.batchUploadCodeEnvFiles ?? acceptingUpload();
+      const handler = createToolExecuteHandler({
+        loadTools: jest.fn(async () => ({
+          loadedTools: (params.tools ?? []) as never[],
+          configurable: {
+            accessibleSkillIds: skillsInScope(),
+            activeSkillNames: new Set(params.activeSkillNames ?? ['pdf']),
+            skillAuthoringAvailable: params.skillAuthoringAvailable === true,
+            codeEnvAvailable: params.codeEnvAvailable ?? true,
+            req: {
+              user: { id: 'user-1', tenantId: 'tenant-1' },
+              app: { locals: { codeApiUploadRegistry: createCodeApiUploadRegistry() } },
+              config: {
+                endpoints: { agents: { skills: { codeEnvFiles: params.codeEnvFiles } } },
+              },
+            },
+          },
+        })),
+        getSkillByName: getSkillByName as unknown as ToolExecuteOptions['getSkillByName'],
+        listSkillFiles: listSkillFiles as unknown as ToolExecuteOptions['listSkillFiles'],
+        getStrategyFunctions: jest.fn(() => ({
+          getDownloadStream: jest.fn(async (_req: unknown, filepath: string) => {
+            if (params.unreadable?.includes(filepath)) {
+              throw new Error('storage read failed');
+            }
+            return Readable.from(params.bytes?.[filepath] ?? Buffer.from('text'));
+          }),
+        })) as unknown as ToolExecuteOptions['getStrategyFunctions'],
+        batchUploadCodeEnvFiles:
+          batchUploadCodeEnvFiles as unknown as ToolExecuteOptions['batchUploadCodeEnvFiles'],
+      });
+      return { handler, listSkillFiles, getSkillByName, batchUploadCodeEnvFiles };
+    }
+
+    const loadSkill = { id: 'call_skill', name: Constants.SKILL_TOOL, args: { skillName: 'pdf' } };
+    const copy = (paths: unknown, skillName = 'pdf') => ({
+      id: 'call_copy',
+      name: COPY_TOOL,
+      args: { skillName, paths },
+    });
+    const references = Array.from({ length: 210 }, (_, i) => `references/kb/page-${i}.md`);
+
+    it('loads a skill without uploading its files, with no note, and names what it bundles', async () => {
+      const { handler, batchUploadCodeEnvFiles } = makeHandler({
+        files: [...references, 'scripts/extract.py', 'scripts/lib/util.py'],
+        codeEnvFiles: 'onRequest',
+      });
+
+      const [result] = await invokeHandler(handler, [loadSkill]);
+
+      expect(batchUploadCodeEnvFiles).not.toHaveBeenCalled();
+      expect(result.status).toBe('success');
+      expect(result.artifact).toBeUndefined();
+      expect(result.content).not.toContain('could not be loaded');
+      expect(result.content).toBe(
+        'Skill "pdf" loaded. Follow the instructions below.\n\n' +
+          'Bundled files, in skill storage until copy_skill_files copies them: ' +
+          'references/ (210 files), scripts/ (2: extract.py, lib/util.py)',
+      );
+      expect(result.injectedMessages?.[0].content).toContain(
+        "Skill base directory: /mnt/data/skills/pdf\nThis skill's bundled files stay in skill storage, where read_file reads them. Before bash or code uses one, copy it with copy_skill_files",
+      );
+    });
+
+    it('still uploads every bundled file when the skill loads with codeEnvFiles: all', async () => {
+      const { handler, batchUploadCodeEnvFiles } = makeHandler({
+        files: ['references/guide.md', 'scripts/extract.py'],
+        codeEnvFiles: 'all',
+      });
+
+      const [result] = await invokeHandler(handler, [loadSkill]);
+
+      expect(uploadedNames(batchUploadCodeEnvFiles)).toEqual([
+        'skills/pdf/SKILL.md',
+        'skills/pdf/references/guide.md',
+        'skills/pdf/scripts/extract.py',
+      ]);
+      expect(result.content).toBe('Skill "pdf" loaded. Follow the instructions below.');
+      expect(result.injectedMessages?.[0].content).toContain(
+        'When bundled files are available in the code environment',
+      );
+    });
+
+    it('copies a script and returns its path with the code-session artifact', async () => {
+      const { handler, batchUploadCodeEnvFiles } = makeHandler({
+        files: [...references, 'scripts/extract.py'],
+        codeEnvFiles: 'onRequest',
+      });
+
+      const [result] = await invokeHandler(handler, [copy(['scripts/extract.py'])]);
+
+      expect(uploadedNames(batchUploadCodeEnvFiles)).toEqual([
+        'skills/pdf/SKILL.md',
+        'skills/pdf/scripts/extract.py',
+      ]);
+      expect(result.status).toBe('success');
+      expect(result.content).toBe(
+        'Copied 1 file of skill "pdf" into the code environment:\n/mnt/data/skills/pdf/scripts/extract.py',
+      );
+      expect(result.artifact).toEqual({
+        session_id: 'session-copied',
+        files: [
+          {
+            id: 'file-1',
+            resource_id: 'pdf-id',
+            name: 'skills/pdf/scripts/extract.py',
+            storage_session_id: 'session-copied',
+            kind: 'skill',
+            version: 3,
+          },
+        ],
+      });
+    });
+
+    it('copies exactly the requested files, expanding folders at any depth', async () => {
+      const { handler, batchUploadCodeEnvFiles } = makeHandler({
+        files: [
+          'assets/fonts/inter.ttf',
+          'assets/logo.png',
+          'references/guide.md',
+          'scripts/extract.py',
+          'scripts/lib/util.py',
+          'scriptsx/other.py',
+        ],
+        codeEnvFiles: 'onRequest',
+      });
+
+      const [result] = await invokeHandler(handler, [copy(['assets/', 'scripts/lib'])]);
+
+      expect(uploadedNames(batchUploadCodeEnvFiles)).toEqual([
+        'skills/pdf/SKILL.md',
+        'skills/pdf/assets/fonts/inter.ttf',
+        'skills/pdf/assets/logo.png',
+        'skills/pdf/scripts/lib/util.py',
+      ]);
+      expect(result.content).toBe(
+        'Copied 3 files of skill "pdf" into the code environment:\n' +
+          '/mnt/data/skills/pdf/assets/fonts/inter.ttf\n' +
+          '/mnt/data/skills/pdf/assets/logo.png\n' +
+          '/mnt/data/skills/pdf/scripts/lib/util.py',
+      );
+    });
+
+    it('copies binary files byte for byte', async () => {
+      const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0xff]);
+      const received = new Map<string, Buffer>();
+      const { handler } = makeHandler({
+        files: ['assets/logo.png'],
+        codeEnvFiles: 'onRequest',
+        bytes: { '/storage/pdf/assets/logo.png': png },
+        batchUploadCodeEnvFiles: acceptingUpload(received),
+      });
+
+      const [result] = await invokeHandler(handler, [copy(['assets/logo.png'])]);
+
+      expect(result.status).toBe('success');
+      expect(received.get('skills/pdf/assets/logo.png')?.equals(png)).toBe(true);
+    });
+
+    it('reports the paths that name nothing and copies the rest', async () => {
+      const { handler, batchUploadCodeEnvFiles } = makeHandler({
+        files: ['scripts/extract.py'],
+        codeEnvFiles: 'onRequest',
+      });
+
+      const [result] = await invokeHandler(handler, [
+        copy(['scripts/extract.py', 'scripts/missing.py']),
+      ]);
+
+      expect(uploadedNames(batchUploadCodeEnvFiles)).toEqual([
+        'skills/pdf/SKILL.md',
+        'skills/pdf/scripts/extract.py',
+      ]);
+      expect(result.status).toBe('success');
+      expect(result.content).toContain('Not found in skill "pdf": "scripts/missing.py"');
+    });
+
+    it('fails without uploading when no path names a bundled file, even one outside the skill', async () => {
+      const { handler, batchUploadCodeEnvFiles } = makeHandler({
+        files: ['references/guide.md', 'scripts/extract.py'],
+        codeEnvFiles: 'onRequest',
+      });
+
+      const [result] = await invokeHandler(handler, [
+        copy(['../other-skill/secret.md', '/etc/passwd', 'scripts/missing.py']),
+      ]);
+
+      expect(batchUploadCodeEnvFiles).not.toHaveBeenCalled();
+      expect(result.status).toBe('error');
+      expect(result.errorMessage).toBe(
+        'Skill "pdf" has no bundled file or folder "../other-skill/secret.md", "/etc/passwd", "scripts/missing.py". ' +
+          'Bundled files: references/ (1 file), scripts/ (1: extract.py)',
+      );
+    });
+
+    it('fails for a skill the user cannot access', async () => {
+      const getSkillByName = jest.fn(async () => null);
+      const { handler, listSkillFiles, batchUploadCodeEnvFiles } = makeHandler({
+        files: ['scripts/extract.py'],
+        codeEnvFiles: 'onRequest',
+        getSkillByName,
+      });
+
+      const [result] = await invokeHandler(handler, [copy(['scripts/extract.py'], 'private')]);
+
+      expect(getSkillByName).toHaveBeenCalledWith(
+        'private',
+        expect.any(Array),
+        expect.objectContaining({ preferModelInvocable: true }),
+      );
+      expect(result.status).toBe('error');
+      expect(result.errorMessage).toBe('Skill "private" not found or not accessible');
+      expect(listSkillFiles).not.toHaveBeenCalled();
+      expect(batchUploadCodeEnvFiles).not.toHaveBeenCalled();
+    });
+
+    it('refuses malformed paths and agents without code execution', async () => {
+      const { handler, batchUploadCodeEnvFiles } = makeHandler({
+        files: ['scripts/extract.py'],
+        codeEnvFiles: 'onRequest',
+      });
+      const { handler: noCode } = makeHandler({
+        files: ['scripts/extract.py'],
+        codeEnvFiles: 'onRequest',
+        codeEnvAvailable: false,
+      });
+
+      const [empty] = await invokeHandler(handler, [copy([])]);
+      const [notStrings] = await invokeHandler(handler, [copy(['scripts/extract.py', 7])]);
+      const [withoutCode] = await invokeHandler(noCode, [copy(['scripts/extract.py'])]);
+
+      expect(empty.errorMessage).toBe('paths must list at least one file or folder of the skill');
+      expect(notStrings.errorMessage).toBe(
+        'paths must list at least one file or folder of the skill',
+      );
+      expect(withoutCode.errorMessage).toBe('Tool copy_skill_files not found');
+      expect(batchUploadCodeEnvFiles).not.toHaveBeenCalled();
+    });
+
+    it('is not available when skills copy every file, even when called by name', async () => {
+      for (const codeEnvFiles of ['all', undefined] as const) {
+        const { handler, listSkillFiles, batchUploadCodeEnvFiles } = makeHandler({
+          files: ['scripts/extract.py'],
+          codeEnvFiles,
+        });
+
+        const [result] = await invokeHandler(handler, [copy(['scripts/extract.py'])]);
+
+        expect(result.status).toBe('error');
+        expect(result.errorMessage).toBe('Tool copy_skill_files not found');
+        expect(listSkillFiles).not.toHaveBeenCalled();
+        expect(batchUploadCodeEnvFiles).not.toHaveBeenCalled();
+      }
+    });
+
+    it('answers as for an unknown tool where the run did not offer the copy', async () => {
+      const projection = (directToolNames: string[]) => ({
+        version: 1 as const,
+        directToolNames,
+        codeExecutionToolNames: [],
+        directOnlyToolNames: directToolNames,
+        codeExecutionOnlyToolNames: [],
+      });
+      const unknownTool = { id: 'call_unknown', name: 'no_such_tool', args: {} };
+      const {
+        handler: noCatalog,
+        listSkillFiles,
+        getSkillByName,
+      } = makeHandler({
+        files: ['scripts/extract.py'],
+        codeEnvFiles: 'onRequest',
+        activeSkillNames: [],
+      });
+      const { handler: offered, batchUploadCodeEnvFiles } = makeHandler({
+        files: ['scripts/extract.py'],
+        codeEnvFiles: 'onRequest',
+      });
+
+      const [withoutSkills, unknown] = await invokeHandler(noCatalog, [
+        copy(['scripts/extract.py']),
+        unknownTool,
+      ]);
+      const [takenAway] = await invokeHandler(
+        offered,
+        [copy(['scripts/extract.py'])],
+        projection(['bash_tool', 'read_file', Constants.SKILL_TOOL]),
+      );
+
+      expect(unknown).toEqual({
+        toolCallId: 'call_unknown',
+        status: 'error',
+        content: '',
+        errorMessage: 'Tool no_such_tool not found',
+      });
+      for (const result of [withoutSkills, takenAway]) {
+        expect(result).toEqual({
+          toolCallId: 'call_copy',
+          status: 'error',
+          content: '',
+          errorMessage: 'Tool copy_skill_files not found',
+        });
+      }
+      expect(getSkillByName).not.toHaveBeenCalled();
+      expect(listSkillFiles).not.toHaveBeenCalled();
+      expect(batchUploadCodeEnvFiles).not.toHaveBeenCalled();
+
+      const [kept] = await invokeHandler(
+        offered,
+        [copy(['scripts/extract.py'])],
+        projection(['bash_tool', 'read_file', Constants.SKILL_TOOL, COPY_TOOL]),
+      );
+      expect(kept.status).toBe('success');
+      expect(uploadedNames(batchUploadCodeEnvFiles)).toEqual([
+        'skills/pdf/SKILL.md',
+        'skills/pdf/scripts/extract.py',
+      ]);
+    });
+
+    it('offers the copy to a run that can author skills, with an empty catalog', async () => {
+      const { handler, batchUploadCodeEnvFiles } = makeHandler({
+        files: ['scripts/extract.py'],
+        codeEnvFiles: 'onRequest',
+        activeSkillNames: [],
+        skillAuthoringAvailable: true,
+      });
+
+      const [result] = await invokeHandler(handler, [copy(['scripts/extract.py'])]);
+
+      expect(result.status).toBe('success');
+      expect(uploadedNames(batchUploadCodeEnvFiles)).toEqual([
+        'skills/pdf/SKILL.md',
+        'skills/pdf/scripts/extract.py',
+      ]);
+    });
+
+    it('names each requested file it could not read from storage, and fails when none was copied', async () => {
+      const { handler, batchUploadCodeEnvFiles } = makeHandler({
+        files: ['scripts/extract.py', 'scripts/fill.py'],
+        codeEnvFiles: 'onRequest',
+        unreadable: ['/storage/pdf/scripts/fill.py'],
+      });
+      const { handler: unreadableOnly } = makeHandler({
+        files: ['scripts/fill.py'],
+        codeEnvFiles: 'onRequest',
+        unreadable: ['/storage/pdf/scripts/fill.py'],
+      });
+
+      const [partial] = await invokeHandler(handler, [copy(['scripts/'])]);
+      const [none] = await invokeHandler(unreadableOnly, [copy(['scripts/fill.py'])]);
+
+      expect(uploadedNames(batchUploadCodeEnvFiles)).toEqual([
+        'skills/pdf/SKILL.md',
+        'skills/pdf/scripts/extract.py',
+      ]);
+      expect(partial.status).toBe('success');
+      expect(partial.content).toBe(
+        'Copied 1 file of skill "pdf" into the code environment:\n' +
+          '/mnt/data/skills/pdf/scripts/extract.py\n' +
+          'Not copied, could not be read from skill storage: "scripts/fill.py"',
+      );
+      expect(none.status).toBe('error');
+      expect(none.errorMessage).toBe(
+        'No file of skill "pdf" was copied: "scripts/fill.py" could not be read from skill storage.',
+      );
+      expect(none.artifact).toBeUndefined();
+    });
+
+    it('refuses a copy that expands to more files than one upload takes', async () => {
+      const { handler, batchUploadCodeEnvFiles } = makeHandler({
+        files: Array.from({ length: 268 }, (_, i) => `references/page-${i}.md`),
+        codeEnvFiles: 'onRequest',
+      });
+
+      const [result] = await invokeHandler(handler, [copy(['references/'])]);
+
+      expect(batchUploadCodeEnvFiles).not.toHaveBeenCalled();
+      expect(result.status).toBe('error');
+      expect(result.errorMessage).toBe(
+        'The paths name 268 files of skill "pdf", and one copy takes at most 99. Copy the specific files code needs.',
+      );
+    });
+
+    it('says why an upload failed, and suggests a retry only when one can pass', async () => {
+      const httpError = (status?: number) =>
+        Object.assign(new Error('Request failed'), {
+          isAxiosError: true,
+          ...(status == null ? {} : { response: { status, headers: {} } }),
+        });
+      const copyWith = async (batchUploadCodeEnvFiles: jest.Mock) => {
+        const { handler } = makeHandler({
+          files: ['scripts/extract.py'],
+          codeEnvFiles: 'onRequest',
+          batchUploadCodeEnvFiles,
+        });
+        const [result] = await invokeHandler(handler, [copy(['scripts/extract.py'])]);
+        expect(result.status).toBe('error');
+        return result.errorMessage;
+      };
+      const failed = 'Copying files of skill "pdf" into the code environment failed:';
+
+      expect(await copyWith(jest.fn().mockRejectedValue(httpError(429)))).toBe(
+        `${failed} the code environment is rate-limiting uploads. Try again in a moment.`,
+      );
+      expect(await copyWith(jest.fn().mockRejectedValue(httpError(503)))).toBe(
+        `${failed} the code environment answered HTTP 503. Try again.`,
+      );
+      expect(await copyWith(jest.fn().mockRejectedValue(httpError()))).toBe(
+        `${failed} the code environment did not answer. Try again.`,
+      );
+      expect(await copyWith(jest.fn().mockRejectedValue(httpError(413)))).toBe(
+        `${failed} the code environment answered HTTP 413, the upload is too large. Copy fewer or smaller files.`,
+      );
+      expect(await copyWith(jest.fn().mockRejectedValue(httpError(400)))).toBe(
+        `${failed} the code environment answered HTTP 400. Retrying will not help; read the files with read_file instead.`,
+      );
+      expect(
+        await copyWith(jest.fn().mockResolvedValue({ storage_session_id: 'session-x', files: [] })),
+      ).toBe(`${failed} it stored 0 of the 1 files sent, so none were copied.`);
+      /* Failing before the request goes out, as a token that cannot be minted does. */
+      expect(
+        await copyWith(jest.fn().mockRejectedValue(new Error('Could not mint a Code API token'))),
+      ).toBe(`${failed} the upload could not be sent. Read the files with read_file instead.`);
+    });
+
+    it('says the code environment stored nothing, or the request was too large, when it was so', async () => {
+      const copyWith = async (error: Error) => {
+        const { handler } = makeHandler({
+          files: ['scripts/extract.py'],
+          codeEnvFiles: 'onRequest',
+          batchUploadCodeEnvFiles: jest.fn().mockRejectedValue(error),
+        });
+        const [result] = await invokeHandler(handler, [copy(['scripts/extract.py'])]);
+        expect(result.status).toBe('error');
+        return result.errorMessage;
+      };
+      const storedNone = 'Copy failed: the code environment answered but stored none of the files.';
+      const tooLarge = 'Copy failed: the request was too large. Copy fewer files in one call.';
+
+      expect(await copyWith(createCodeApiStoredNoneError('All files in batch upload failed'))).toBe(
+        storedNone,
+      );
+      expect(
+        await copyWith(
+          createCodeApiStoredNoneError('Unexpected batch upload response: {"message":"success"}'),
+        ),
+      ).toBe(storedNone);
+      expect(
+        await copyWith(
+          new AxiosError('Request body larger than maxBodyLength limit', 'ERR_BAD_REQUEST'),
+        ),
+      ).toBe(tooLarge);
+      expect(
+        await copyWith(
+          new AxiosError(
+            'Request body larger than maxBodyLength limit',
+            'ERR_FR_MAX_BODY_LENGTH_EXCEEDED',
+          ),
+        ),
+      ).toBe(tooLarge);
+    });
+
+    it('accepts the paths a model copies from tool output for the named skill', async () => {
+      const { handler, batchUploadCodeEnvFiles } = makeHandler({
+        files: [
+          'assets/logo.png',
+          'references/guide.md',
+          'scripts/extract.py',
+          'scripts/lib/util.py',
+        ],
+        codeEnvFiles: 'onRequest',
+      });
+
+      const [result] = await invokeHandler(handler, [
+        copy([
+          '/mnt/data/skills/pdf/scripts/extract.py',
+          'skills/pdf/assets/',
+          'pdf/scripts/lib',
+          '/mnt/data/skills/other/references/guide.md',
+        ]),
+      ]);
+
+      expect(uploadedNames(batchUploadCodeEnvFiles)).toEqual([
+        'skills/pdf/SKILL.md',
+        'skills/pdf/assets/logo.png',
+        'skills/pdf/scripts/extract.py',
+        'skills/pdf/scripts/lib/util.py',
+      ]);
+      expect(result.status).toBe('success');
+      expect(result.content).toContain(
+        'Not found in skill "pdf": "/mnt/data/skills/other/references/guide.md"',
+      );
+    });
+
+    it('hands the copied files to a code call in the same batch', async () => {
+      const capturedConfigs: Record<string, unknown>[] = [];
+      const { handler } = makeHandler({
+        files: ['scripts/extract.py'],
+        codeEnvFiles: 'onRequest',
+        tools: [createMockTool(Constants.EXECUTE_CODE, capturedConfigs)],
+      });
+
+      const results = await invokeHandler(handler, [
+        copy(['scripts/extract.py']),
+        {
+          id: 'call_code',
+          name: Constants.EXECUTE_CODE,
+          args: { lang: 'bash', code: 'python /mnt/data/skills/pdf/scripts/extract.py' },
+        },
+      ]);
+
+      expect(results.map((result) => result.status)).toEqual(['success', 'success']);
+      expect(capturedConfigs[0].session_id).toBe('session-copied');
+      expect(capturedConfigs[0]._injected_files).toEqual([
+        {
+          id: 'file-1',
+          resource_id: 'pdf-id',
+          name: 'skills/pdf/scripts/extract.py',
+          storage_session_id: 'session-copied',
+          kind: 'skill',
+          version: 3,
+        },
+      ]);
     });
   });
 
@@ -9313,6 +9911,34 @@ describe('createToolExecuteHandler', () => {
       });
     }
 
+    it('points a read of an uncopied skill file at skill storage when files are copied on request', async () => {
+      const read = async (codeEnvFiles: 'all' | 'onRequest', path: string) => {
+        const handler = makeReadFileHandler({
+          codeEnvAvailable: true,
+          req: {
+            user: { id: 'user-1' },
+            config: { endpoints: { agents: { skills: { codeEnvFiles } } } },
+          },
+          readSandboxFile: jest.fn(async () => {
+            throw new Error(`cat: '${path}': No such file or directory`);
+          }) as unknown as ToolExecuteOptions['readSandboxFile'],
+        });
+        const [result] = await invokeHandler(handler, [
+          { id: `call_read_${codeEnvFiles}`, name: Constants.READ_FILE, args: { path } },
+        ]);
+        expect(result.status).toBe('error');
+        return result.errorMessage;
+      };
+
+      expect(await read('onRequest', '/mnt/data/skills/pdf/references/guide.md')).toBe(
+        '"/mnt/data/skills/pdf/references/guide.md" is not in the code environment: skill files are there only once copy_skill_files copies them. Read it from skill storage with read_file "pdf/references/guide.md", or copy it with copy_skill_files if code needs it.',
+      );
+      expect(await read('all', '/mnt/data/skills/pdf/references/guide.md')).toContain(
+        'Try `bash_tool`',
+      );
+      expect(await read('onRequest', '/mnt/data/out/report.md')).toContain('Try `bash_tool`');
+    });
+
     it('routes explicit workspace paths to the selected attached worker', async () => {
       const readWorkspaceFile = jest.fn(async () => ({
         protocolVersion: 1 as const,
@@ -10586,6 +11212,69 @@ describe('createToolExecuteHandler', () => {
       expect(result.status).toBe('success');
       expect(result.content).toContain('/mnt/data/skills/brand-skill/references/guide.docx');
       expect(result.content).not.toContain('/mnt/data/brand-skill/references/guide.docx');
+    });
+
+    it('sends bash to a binary or oversized skill file only after copy_skill_files when files are copied on request', async () => {
+      const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+      const read = async (
+        codeEnvFiles: 'all' | 'onRequest',
+        relativePath: string,
+        file: { isBinary: boolean; mimeType: string; bytes: number },
+      ) => {
+        const handler = createToolExecuteHandler({
+          loadTools: jest.fn(async () => ({
+            loadedTools: [],
+            configurable: {
+              codeEnvAvailable: true,
+              accessibleSkillIds: skillsInScope(),
+              activeSkillNames: new Set(['brand-skill']),
+              req: {
+                user: { id: 'user-1' },
+                config: { endpoints: { agents: { skills: { codeEnvFiles } } } },
+              },
+            },
+          })),
+          getSkillByName: jest.fn(async () => ({
+            _id: '507f1f77bcf86cd799439099' as unknown as never,
+            name: 'brand-skill',
+            body: '# Brand skill',
+            fileCount: 2,
+            version: 1,
+          })),
+          getSkillFileByPath: jest.fn(async () => ({
+            ...file,
+            content: '',
+            filepath: `/storage/brand-skill/${relativePath}`,
+            source: 'local',
+            relativePath,
+          })),
+        });
+        const [result] = await invokeHandler(handler, [
+          {
+            id: `call_read_${codeEnvFiles}_${relativePath}`,
+            name: Constants.READ_FILE,
+            args: { path: `skills/brand-skill/${relativePath}` },
+          },
+        ]);
+        return result.content;
+      };
+      const binary = { isBinary: true, mimeType: DOCX, bytes: 4096 };
+      const page = { isBinary: false, mimeType: 'text/markdown', bytes: 300_000 };
+      const tooLarge =
+        'File "skills/brand-skill/references/kb/all.md" is too large to read directly (300000 bytes, limit: 262144).';
+
+      expect(await read('onRequest', 'references/guide.docx', binary)).toBe(
+        `Binary file (${DOCX}, 4096 bytes). Copy it with copy_skill_files, then use bash to process: /mnt/data/skills/brand-skill/references/guide.docx`,
+      );
+      expect(await read('onRequest', 'references/kb/all.md', page)).toBe(
+        `${tooLarge} Copy it with copy_skill_files, then use bash to read it at /mnt/data/skills/brand-skill/references/kb/all.md.`,
+      );
+      expect(await read('all', 'references/guide.docx', binary)).toBe(
+        `Binary file (${DOCX}, 4096 bytes). Use bash to process: /mnt/data/skills/brand-skill/references/guide.docx`,
+      );
+      expect(await read('all', 'references/kb/all.md', page)).toBe(
+        `${tooLarge} Invoke the skill first, then use bash to read it at /mnt/data/skills/brand-skill/references/kb/all.md.`,
+      );
     });
 
     it('blocks legacy skill image bytes under a files-only fail-close policy', async () => {

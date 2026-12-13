@@ -18,3 +18,25 @@ export function isMissingSandboxPathError(reason: string): boolean {
     message.includes('enoent')
   );
 }
+
+const CODE_API_STORED_NONE = 'CODE_API_STORED_NONE';
+
+/**
+ * The error an upload adapter throws when the Code API answered a request but its answer
+ * confirms none of the files as stored: it refused every file, or named no stored file. The
+ * code tells callers the request was delivered, so none reports it as one that never was.
+ */
+export function createCodeApiStoredNoneError(message: string): Error {
+  return Object.assign(new Error(message), {
+    name: 'CodeApiStoredNoneError',
+    code: CODE_API_STORED_NONE,
+  });
+}
+
+export function isCodeApiStoredNoneError(error: unknown): boolean {
+  return (
+    error != null &&
+    typeof error === 'object' &&
+    (error as { code?: unknown }).code === CODE_API_STORED_NONE
+  );
+}

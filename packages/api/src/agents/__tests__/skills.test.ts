@@ -1575,6 +1575,50 @@ describe('injectSkillCatalog', () => {
     expect(skillDefs[0].description).toContain('Skill names come from the catalog only');
     expect((preRegistry as unknown as Map<string, ToolDef>).get('skill')).toBe(skillDefs[0]);
   });
+
+  describe('skill files copied on request', () => {
+    type ToolRegistryArg = NonNullable<Parameters<typeof injectSkillCatalog>[0]['toolRegistry']>;
+
+    async function inject(overrides: Partial<Parameters<typeof injectSkillCatalog>[0]>) {
+      const toolRegistry = new Map() as unknown as ToolRegistryArg;
+      const result = await injectSkillCatalog(
+        baseParams({
+          listSkillsByAccess: buildPager([[makeSkill('pdf')]]),
+          toolRegistry,
+          ...overrides,
+        }),
+      );
+      const readFile = result.toolDefinitions?.find((d) => d.name === 'read_file');
+      return { result, toolRegistry, readFile };
+    }
+
+    it('registers copy_skill_files and says in read_file that files are copied on request', async () => {
+      const { result, toolRegistry, readFile } = await inject({
+        codeEnvAvailable: true,
+        skillFilesOnRequest: true,
+      });
+
+      const copy = result.toolDefinitions?.find((d) => d.name === 'copy_skill_files');
+      expect(result.toolNames).toEqual(['skill', 'read_file', 'copy_skill_files']);
+      expect(copy?.parameters).toMatchObject({ required: ['skillName', 'paths'] });
+      expect(toolRegistry.get('copy_skill_files')).toBe(copy);
+      expect(readFile?.description).toContain(
+        'Bundled skill files stay in skill storage and are not in the code environment until copy_skill_files copies them.',
+      );
+    });
+
+    it('registers neither without code execution, or when every file is copied', async () => {
+      for (const overrides of [
+        { codeEnvAvailable: false, skillFilesOnRequest: true },
+        { codeEnvAvailable: true },
+      ]) {
+        const { result, toolRegistry, readFile } = await inject(overrides);
+        expect(result.toolNames).not.toContain('copy_skill_files');
+        expect(toolRegistry.has('copy_skill_files')).toBe(false);
+        expect(readFile?.description).not.toContain('copy_skill_files');
+      }
+    });
+  });
 });
 
 describe('buildSkillPrimeMessage', () => {
@@ -1615,6 +1659,54 @@ describe('buildSkillPrimeMessage', () => {
       expect(expected).toContain('When bundled files are available');
       expect(expected).toContain(skill.body);
       expect(bodies.get(skill.name)).toBe(skill.body);
+    });
+
+    it('says bundled files stay in skill storage only for agents that copy them on request', () => {
+      const standard = formatSkillInstructions(skill, 'sandbox');
+      const onRequest = formatSkillInstructions(skill, 'sandbox', true);
+      expect(standard).toContain('When bundled files are available in the code environment');
+      expect(standard).not.toContain('copy_skill_files');
+      expect(onRequest).toBe(
+        'Skill base directory: /mnt/data/skills/docx\n' +
+          "This skill's bundled files stay in skill storage, where read_file reads them. Before bash or code uses one, copy it with copy_skill_files, which places it under this directory and returns its path. " +
+          "Resolve relative paths in this skill against this directory, not the shell's working directory. " +
+          'Use absolute paths when invoking bundled scripts (for example, "/mnt/data/skills/docx/scripts/example.py"). ' +
+          'Keep input and output paths explicit; do not change the working directory implicitly.\n\n' +
+          skill.body,
+      );
+      expect(buildSkillPrimeMessage(skill, 'sandbox', true).content).toBe(onRequest);
+      expect(formatSkillInstructions({ name: skill.name, body: onRequest })).toBe(onRequest);
+      expect(formatSkillInstructions({ name: skill.name, body: onRequest }, 'sandbox', false)).toBe(
+        standard,
+      );
+      expect(formatSkillInstructions({ name: skill.name, body: standard }, undefined, true)).toBe(
+        onRequest,
+      );
+
+      const managed = { environmentType: 'managed' as const };
+      const copyingAgent = {
+        codeEnvAvailable: true,
+        codeExecutionContext: managed,
+        skillFilesOnRequest: true,
+      };
+      const standardAgent = { codeEnvAvailable: true, codeExecutionContext: managed };
+      const primed = (agents: Array<typeof standardAgent>) => {
+        const messages = [new HumanMessage('Test')];
+        injectSkillPrimes({
+          initialMessages: messages,
+          indexTokenCountMap: undefined,
+          manualSkillPrimes: [skill],
+          agents,
+        });
+        return messages[0].content;
+      };
+      expect(primed([copyingAgent, standardAgent])).toBe(onRequest);
+      expect(primed([standardAgent])).toBe(standard);
+      const overlay = (body: string, agents?: Array<typeof standardAgent>) =>
+        buildAgentEventActorSkillMessages(new Map([[skill.name, body]]), agents)[0].content;
+      expect(overlay(standard, [copyingAgent])).toBe(onRequest);
+      expect(overlay(onRequest)).toBe(onRequest);
+      expect(overlay(onRequest, [standardAgent])).toBe(standard);
     });
 
     it('keeps each skill directory distinct for manual and always-apply primes', () => {

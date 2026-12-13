@@ -36,6 +36,7 @@ jest.mock('@librechat/api', () => {
   const https = require('https');
   return {
     ...jest.requireActual('../../../../../packages/api/src/files/code/delete'),
+    ...jest.requireActual('../../../../../packages/api/src/files/code/errors'),
     ...jest.requireActual('../../../../../packages/api/src/files/dispatch'),
     appendCodeEnvFile: jest.fn((form, stream, filename) => {
       form.append('file', stream, { filename });
@@ -81,6 +82,7 @@ const {
   codeServerHttpsAgent,
   getCodeApiAuthHeaders,
   getCodeExecutionBaseUrl,
+  isCodeApiStoredNoneError,
 } = require('@librechat/api');
 const {
   deleteCodeEnvFile,
@@ -720,6 +722,32 @@ describe('Code CRUD', () => {
       expect(callConfig.headers['X-CodeAPI-Expected-Profile']).toBe('stateful');
       expect(callConfig.headers['X-LibreChat-Code-Worker-ID']).toBe('personal-worker-1');
       expect(callConfig.signal).toBe(controller.signal);
+    });
+
+    it.each([
+      [
+        'refuses every file',
+        {
+          message: 'error',
+          storage_session_id: 'sess-1',
+          files: [{ status: 'error', filename: 'data.csv', error: 'refused' }],
+          succeeded: 0,
+          failed: 1,
+        },
+      ],
+      ['names no stored file', { message: 'success', files: [] }],
+    ])('marks an answer that %s as one that stored none of the files', async (_label, answer) => {
+      mockAxios.post.mockResolvedValue({ data: answer });
+
+      const error = await batchUploadCodeEnvFiles({
+        req: { user: { id: 'user-123' } },
+        files: [{ stream: Readable.from(['file-content']), filename: 'data.csv' }],
+        kind: 'user',
+        id: 'user-123',
+      }).catch((caught) => caught);
+
+      expect(error).toBeInstanceOf(Error);
+      expect(isCodeApiStoredNoneError(error)).toBe(true);
     });
   });
 });

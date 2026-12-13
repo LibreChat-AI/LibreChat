@@ -105,6 +105,7 @@ describe('isBackgroundEligibleToolName', () => {
     for (const name of [
       'read_file',
       'skill',
+      'copy_skill_files',
       'tool_search',
       'run_tools_with_code',
       'run_tools_with_bash',

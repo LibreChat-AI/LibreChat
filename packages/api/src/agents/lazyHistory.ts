@@ -13,7 +13,7 @@ import {
   resolveAlwaysApplySkills,
   resolveSkillCatalog,
 } from './skills';
-import { buildHistoricalToolNames } from './tools';
+import { buildHistoricalToolNames, isSkillFileCopyAvailable } from './tools';
 
 type LazyHistoryAgent = Pick<Agent, 'id' | 'skills' | 'skills_enabled' | 'tools' | 'tool_options'>;
 
@@ -33,6 +33,8 @@ export interface CreateLazyAgentHistoryResolverParams extends LazyAgentHistoryCa
   skillStates?: Record<string, boolean>;
   defaultActiveOnShare?: boolean;
   maxCatalogSkills?: number;
+  /** Skills copy bundled files on request (`endpoints.agents.skills.codeEnvFiles`). */
+  skillFilesOnRequest?: boolean;
   listSkillsByAccess?: TListSkillsByAccess;
   listAlwaysApplySkills?: ResolveAlwaysApplySkillsParams['listAlwaysApplySkills'];
   getAccessibleMcpServerNames?: (userId?: string, role?: string) => Promise<string[]>;
@@ -177,6 +179,12 @@ export function createLazyAgentHistoryResolver(
             skillsAvailable: catalog.visibleCount > 0,
             skillFileAccessAvailable: catalog.activeSkills.length > 0,
             skillAuthoringAvailable,
+            skillFileCopyAvailable: isSkillFileCopyAvailable({
+              skillFilesOnRequest: params.skillFilesOnRequest,
+              codeExecutionAvailable,
+              activeSkillsAvailable: catalog.activeSkills.length > 0,
+              skillAuthoringAvailable,
+            }),
             deferredToolsAvailable: params.deferredToolsAvailable,
             programmaticToolsAvailable: params.programmaticToolsAvailable,
             backgroundToolsAvailable: params.backgroundToolsAvailable,

@@ -85,6 +85,7 @@ import {
   resolveAlwaysApplySkills,
   selectSkillPrimesForTurn,
   unionPrimeAllowedTools,
+  copiesSkillFilesOnRequest,
   MAX_PRIMED_SKILLS_PER_TURN,
 } from './skills';
 import {
@@ -93,6 +94,7 @@ import {
   registerFileAuthoringTools,
   isFileAuthoringToolDefinition,
   workspaceFileOperation,
+  COPY_SKILL_FILES_TOOL_NAME,
 } from './tools';
 import {
   resolveAttachedWorkspaceCommandTimeoutMax,
@@ -917,6 +919,12 @@ export type InitializedAgent = Agent & {
    * (`packages/api/src/agents/added.ts`), so the check is uniform.
    */
   codeEnvAvailable: boolean;
+  /**
+   * True when this agent copies bundled skill files into its code environment
+   * only on request, through the registered `copy_skill_files` tool. Skill
+   * instructions shared with the agent say so (`formatSkillInstructions`).
+   */
+  skillFilesOnRequest?: boolean;
   /**
    * Whether stateful code sessions are active *for this agent*: the admin
    * `stateful_code_sessions` capability AND the agent's builder opt-in
@@ -2703,12 +2711,15 @@ export async function initializeAgent(
     recordCapabilityToolNames(AgentCapabilities.agent_builder, builderResult.toolNames);
   }
 
+  /** Skill files reach this agent's code environment only through `copy_skill_files`. */
+  const skillFilesOnRequest = effectiveCodeEnvAvailable && copiesSkillFilesOnRequest(appConfig);
   if (skillAuthoringAvailable) {
     const skillReadResult = registerCodeExecutionTools({
       toolRegistry,
       toolDefinitions,
       includeBash: false,
       includeSkillFileInstructions: true,
+      skillFilesOnRequest,
       enableToolOutputReferences: effectiveCodeEnvAvailable,
       workspaceTools: attachedWorkspaceTools,
       workspaceOperations: attachedWorkspaceOperations,
@@ -2944,6 +2955,8 @@ export async function initializeAgent(
    */
   let executableSkillIds = accessibleSkillIds;
   let activeSkillNames: Set<string> | undefined;
+  /** Set once `copy_skill_files` is registered; skill instructions then say so. */
+  let skillFileCopyRegistered = false;
   /**
    * Authoring runs go through catalog injection even with nothing accessible:
    * `injectSkillCatalog` owns the `skill` tool registration, and a model that
@@ -2960,6 +2973,7 @@ export async function initializeAgent(
       contextWindowTokens: Number(agentMaxContextTokens) || 200_000,
       listSkillsByAccess: db?.listSkillsByAccess,
       codeEnvAvailable: effectiveCodeEnvAvailable,
+      skillFilesOnRequest,
       statefulSessions: effectiveStatefulSessions,
       workspaceTools: attachedWorkspaceTools,
       workspaceOperations: attachedWorkspaceOperations,
@@ -2982,6 +2996,7 @@ export async function initializeAgent(
     skillCount = skillResult.skillCount;
     executableSkillIds = skillResult.activeSkillIds;
     activeSkillNames = skillResult.activeSkillNames;
+    skillFileCopyRegistered = skillResult.toolNames.includes(COPY_SKILL_FILES_TOOL_NAME);
     recordCapabilityToolNames(AgentCapabilities.skills, skillResult.toolNames);
   }
 
@@ -3233,6 +3248,7 @@ export async function initializeAgent(
     baseContextTokens,
     memoryToolsRegistered: inlineMemoryRegistered,
     codeEnvAvailable: effectiveCodeEnvAvailable,
+    ...(skillFileCopyRegistered ? { skillFilesOnRequest: true } : {}),
     statefulCodeSessions: effectiveStatefulSessions,
     statefulCodeEnvironment,
     codeSessionKey: trustedCodeExecutionContext.codeSessionKey,

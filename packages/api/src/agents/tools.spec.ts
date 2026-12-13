@@ -86,6 +86,7 @@ import {
   isFileAuthoringToolDefinition,
   isCodeSessionToolName,
   isSkillToolAvailable,
+  isSkillFileCopyAvailable,
   getSkillToolDefinition,
   buildAuthoringSkillToolDescription,
   buildAuthoringSkillToolParameters,
@@ -316,6 +317,20 @@ describe('buildRunToolSet', () => {
 });
 
 describe('buildHistoricalToolNames', () => {
+  it('predicts copy_skill_files only where the skill catalog registers it', () => {
+    const names = (skillFileCopyAvailable?: boolean) =>
+      buildHistoricalToolNames({
+        configuredToolNames: [],
+        codeExecutionAvailable: true,
+        skillsAvailable: true,
+        skillFileAccessAvailable: true,
+        skillFileCopyAvailable,
+      });
+    expect(names(true).has('copy_skill_files')).toBe(true);
+    expect(names(false).has('copy_skill_files')).toBe(false);
+    expect(names().has('copy_skill_files')).toBe(false);
+  });
+
   it('predicts tool_search for a wildcard deferral selection', () => {
     const names = buildHistoricalToolNames({
       configuredToolNames: ['web_search'],
@@ -565,6 +580,41 @@ describe('isSkillToolAvailable', () => {
   });
 });
 
+describe('isSkillFileCopyAvailable', () => {
+  it('offers the copy with files on request, code execution and a catalog that registers', () => {
+    const onRequestWithCode = { skillFilesOnRequest: true, codeExecutionAvailable: true };
+
+    expect(isSkillFileCopyAvailable({ ...onRequestWithCode, activeSkillsAvailable: true })).toBe(
+      true,
+    );
+    expect(isSkillFileCopyAvailable({ ...onRequestWithCode, skillAuthoringAvailable: true })).toBe(
+      true,
+    );
+    expect(isSkillFileCopyAvailable(onRequestWithCode)).toBe(false);
+    expect(
+      isSkillFileCopyAvailable({
+        ...onRequestWithCode,
+        activeSkillsAvailable: false,
+        skillAuthoringAvailable: false,
+      }),
+    ).toBe(false);
+    expect(
+      isSkillFileCopyAvailable({
+        skillFilesOnRequest: true,
+        codeExecutionAvailable: false,
+        activeSkillsAvailable: true,
+      }),
+    ).toBe(false);
+    expect(
+      isSkillFileCopyAvailable({
+        skillFilesOnRequest: false,
+        codeExecutionAvailable: true,
+        activeSkillsAvailable: true,
+      }),
+    ).toBe(false);
+  });
+});
+
 describe('getSkillToolDefinition', () => {
   function skillNameDescription(definition: LCTool): string {
     const parameters = definition.parameters as
@@ -765,6 +815,23 @@ describe('e2e skill assertion harness agreement', () => {
 });
 
 describe('registerCodeExecutionTools', () => {
+  it('tells a skill-aware read_file that bundled files are copied on request, and only that one', () => {
+    const readFile = (includeSkillFileInstructions: boolean, skillFilesOnRequest?: boolean) =>
+      registerCodeExecutionTools({
+        toolRegistry: undefined,
+        toolDefinitions: [],
+        includeBash: true,
+        includeSkillFileInstructions,
+        skillFilesOnRequest,
+      }).toolDefinitions.find((def) => def.name === 'read_file')?.description;
+    const onRequest =
+      'Bundled skill files stay in skill storage and are not in the code environment until copy_skill_files copies them. Read them here; copy only the ones bash or code must open.';
+
+    expect(readFile(true, true)).toBe(`${readFile(true)}\n\n${onRequest}`);
+    expect(readFile(true)).not.toContain('copy_skill_files');
+    expect(readFile(false, true)).toBe(readFile(false));
+  });
+
   it('advertises selected named actions to the model', () => {
     const result = registerCodeExecutionTools({
       toolRegistry: undefined,

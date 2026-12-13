@@ -545,6 +545,11 @@ describe('createRun code-tool eager/session wiring', () => {
     );
   });
 
+  it('declares copy_skill_files a code-session participant, so the SDK folds the files it copies', async () => {
+    const runConfig = await captureRunConfig();
+    expect(runConfig.codeSessionToolNames).toContain('copy_skill_files');
+  });
+
   it('reports why a subagent could not start instead of leaving the SDK to guess', async () => {
     const runConfig = await captureRunConfig();
     expect(runConfig.onSubagentResolutionFailure).toBe(reportSubagentResolutionFailure);

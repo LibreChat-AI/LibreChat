@@ -17,6 +17,7 @@ const {
   getCodeExecutionBaseUrl,
   createCodeExecutionRouteKey,
   codeExecutionHeaders,
+  createCodeApiStoredNoneError,
 } = require('@librechat/api');
 
 const axios = createAxiosInstance();
@@ -195,7 +196,8 @@ async function uploadCodeEnvFile({
  * @param {'default'|'stateful'} [params.executionProfile] - Trusted execution profile.
  * @param {string} [params.bridgeWorkerId] - Trusted worker selected for this execution.
  * @returns {Promise<{ storage_session_id: string; files: Array<{ fileId: string; filename: string }> }>}
- * @throws {Error} If the batch upload fails entirely.
+ * @throws {Error} If the batch upload fails entirely. An answer that confirms no stored file
+ *   throws the error `isCodeApiStoredNoneError` recognizes.
  */
 async function batchUploadCodeEnvFiles({
   req,
@@ -248,10 +250,12 @@ async function batchUploadCodeEnvFiles({
     !result.storage_session_id ||
     !Array.isArray(result.files)
   ) {
-    throw new Error(`Unexpected batch upload response: ${JSON.stringify(result).slice(0, 200)}`);
+    throw createCodeApiStoredNoneError(
+      `Unexpected batch upload response: ${JSON.stringify(result).slice(0, 200)}`,
+    );
   }
   if (result.message === 'error') {
-    throw new Error('All files in batch upload failed');
+    throw createCodeApiStoredNoneError('All files in batch upload failed');
   }
 
   if (result.failed > 0) {

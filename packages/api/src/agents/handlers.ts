@@ -33,9 +33,13 @@ import type {
   DeleteSkillResult,
   ValidationIssue,
 } from '@librechat/data-schemas';
+import type {
+  CodeEnvFile,
+  CodeSessionContext,
+  CallerCapabilityProjectionSnapshot,
+} from '@librechat/agents';
 import type { CodeEnvRef, CodeWorkspaceOperation, PtcToolCallEvent } from 'librechat-data-provider';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
-import type { CodeEnvFile, CodeSessionContext } from '@librechat/agents';
 import type {
   WorkspaceAdmissionOptions,
   WorkspaceEditResult,
@@ -53,7 +57,12 @@ import type {
   BackgroundToolWakeupRegistration,
   PendingBackgroundCompletionControls,
 } from './backgroundCompletion';
-import type { SkillFileRecord, PrimeSkillFilesResult } from './skillFiles';
+import type {
+  SkillFilePrime,
+  SkillFileRecord,
+  SkillFileUploadError,
+  PrimeSkillFilesResult,
+} from './skillFiles';
 import type { RunGrantExecution } from '~/agents/authority/execution';
 import type { InterruptibleToolBatchRequest } from './steering/tools';
 import type { ToolExecutionIdentity } from '~/telemetry/tools';
@@ -96,6 +105,10 @@ import {
   LIST_WORKSPACE_FILES_TOOL_NAME,
   MODEL_ONLY_ARTIFACT_KEY,
   SEARCH_WORKSPACE_TOOL_NAME,
+  COPY_SKILL_FILES_TOOL_NAME,
+  MAX_SKILL_FILE_COPY_PATHS,
+  MAX_SKILL_FILES_PER_COPY,
+  isSkillFileCopyAvailable,
   isCodeFileToolName,
   isCodeSessionToolName,
   isFileResourceToolName,
@@ -151,6 +164,18 @@ import {
   isContentFilterError,
 } from '~/middleware/contentFilter';
 import {
+  isSkillFilePath,
+  SKILL_FILE_PREFIX,
+  buildSkillPrimeMessage,
+  copiesSkillFilesOnRequest,
+} from './skills';
+import {
+  primeSkillFiles,
+  selectSkillFiles,
+  describeSkillFiles,
+  primeSkillFilesOutcome,
+} from './skillFiles';
+import {
   hasIntentArg,
   stripIntentArg,
   stripIntentLabelsFromToolDefinitions,
@@ -158,7 +183,6 @@ import {
 } from './intent';
 import { editConflictExcerptText, formatEditConflict, parseEditConflict } from '~/code/edits';
 import { runWithDetachedTelemetry, withDetachedTelemetry } from '~/protection/detached';
-import { buildSkillPrimeMessage, isSkillFilePath, SKILL_FILE_PREFIX } from './skills';
 import { CODE_FILE_CONTEXT_ROOTS, getCodeFileLocation } from '~/files/code/priming';
 import { resolveCallerCapabilityProjectionSnapshot } from './callerCapabilities';
 import { SteerToolInterrupt, interruptedToolResult } from './steering/tools';
@@ -181,7 +205,6 @@ import { getShutdownSignal } from '~/app/shutdown';
 import { HostEditError } from './files/matching';
 import { AuthoredSkillState } from './authored';
 import { cleanCodeToolOutput } from './cleanup';
-import { primeSkillFiles } from './skillFiles';
 import { instrumentPtcToolMap } from './ptc';
 import { markSandboxReady } from './prewarm';
 import { normalizeEditArgs } from './edits';
@@ -4697,6 +4720,37 @@ async function handleEditFileCall(
   return result;
 }
 
+/**
+ * When skills copy their files on request, a `/mnt/data/skills/<skill>/<path>` the sandbox does
+ * not have is a bundled file nobody copied, and bash cannot read it either. Point the model at
+ * the file in skill storage, and at `copy_skill_files` for code that needs it.
+ */
+function uncopiedSkillFileResult(
+  tc: ToolCallRequest,
+  filePath: string,
+  sandboxRead: ToolExecuteResult,
+  req?: ServerRequest,
+): ToolExecuteResult | undefined {
+  const mount = `/mnt/data/${SKILL_FILE_PREFIX}`;
+  if (
+    sandboxRead.status !== 'error' ||
+    !filePath.startsWith(mount) ||
+    !isMissingSandboxPathError(sandboxRead.errorMessage ?? '') ||
+    !copiesSkillFilesOnRequest(req?.config)
+  ) {
+    return undefined;
+  }
+  const skillPath = filePath.slice(mount.length);
+  const slash = skillPath.indexOf('/');
+  if (slash < 1 || slash === skillPath.length - 1) {
+    return undefined;
+  }
+  return errorResult(
+    tc,
+    `"${filePath}" is not in the code environment: skill files are there only once ${COPY_SKILL_FILES_TOOL_NAME} copies them. Read it from skill storage with read_file "${skillPath}", or copy it with ${COPY_SKILL_FILES_TOOL_NAME} if code needs it.`,
+  );
+}
+
 async function handleReadFileCall(
   tc: ToolCallRequest,
   mergedConfigurable: Record<string, unknown>,
@@ -4747,7 +4801,7 @@ async function handleReadFileCall(
    */
   if (args.path.startsWith('/mnt/data/')) {
     if (codeEnvAvailable) {
-      return handleSandboxFileFallback(
+      const sandboxRead = await handleSandboxFileFallback(
         tc,
         args.path,
         options,
@@ -4756,6 +4810,7 @@ async function handleReadFileCall(
         onSandboxReadSuccess,
         signal,
       );
+      return uncopiedSkillFileResult(tc, args.path, sandboxRead, req) ?? sandboxRead;
     }
     return {
       toolCallId: tc.id,
@@ -5034,8 +5089,19 @@ async function handleReadFileCall(
    * `/mnt/data/skills/{skillName}/{relativePath}` regardless of whether the
    * model addressed the file with or without the explicit prefix. Use this
    * canonical path in the bash-fallback hints below so they never echo a
-   * prefix-less `args.path` that points nowhere on disk. */
+   * prefix-less `args.path` that points nowhere on disk. When skills copy
+   * their files on request, a file is there only after `copy_skill_files`
+   * copies it, so the bash step says to copy it first. */
   const sandboxFilePath = `/mnt/data/${SKILL_FILE_PREFIX}${skillName}/${relativePath}`;
+  const copyOnRequest = codeEnvAvailable && copiesSkillFilesOnRequest(req?.config);
+  const bashStep = (step: string, afterInvoke = false): string => {
+    if (copyOnRequest) {
+      return `Copy it with ${COPY_SKILL_FILES_TOOL_NAME}, then ${step}`;
+    }
+    return afterInvoke
+      ? `Invoke the skill first, then ${step}`
+      : `${step.charAt(0).toUpperCase()}${step.slice(1)}`;
+  };
 
   if (!getSkillFileByPath) {
     return {
@@ -5071,7 +5137,7 @@ async function handleReadFileCall(
       return {
         toolCallId: tc.id,
         status: 'success',
-        content: `Binary file (${file.mimeType}, ${file.bytes} bytes). Use bash to process: ${sandboxFilePath}`,
+        content: `Binary file (${file.mimeType}, ${file.bytes} bytes). ${bashStep(`use bash to process: ${sandboxFilePath}`)}`,
       };
     }
   }
@@ -5102,14 +5168,14 @@ async function handleReadFileCall(
     return {
       toolCallId: tc.id,
       status: 'success',
-      content: `File "${args.path}" is too large to read directly (${file.bytes} bytes, limit: ${MAX_READABLE_BYTES}). Invoke the skill first, then use bash to read it at ${sandboxFilePath}.`,
+      content: `File "${args.path}" is too large to read directly (${file.bytes} bytes, limit: ${MAX_READABLE_BYTES}). ${bashStep(`use bash to read it at ${sandboxFilePath}.`, true)}`,
     };
   }
   if (isImage && file.bytes > MAX_BINARY_BYTES) {
     return {
       toolCallId: tc.id,
       status: 'success',
-      content: `File too large (${file.bytes} bytes, limit: ${MAX_BINARY_BYTES}). Use bash to process: ${sandboxFilePath}`,
+      content: `File too large (${file.bytes} bytes, limit: ${MAX_BINARY_BYTES}). ${bashStep(`use bash to process: ${sandboxFilePath}`)}`,
     };
   }
 
@@ -5153,7 +5219,7 @@ async function handleReadFileCall(
         return {
           toolCallId: tc.id,
           status: 'success',
-          content: `File "${args.path}" exceeded streaming limit (${streamLimit} bytes). Invoke the skill first, then use bash to read it at ${sandboxFilePath}.`,
+          content: `File "${args.path}" exceeded streaming limit (${streamLimit} bytes). ${bashStep(`use bash to read it at ${sandboxFilePath}.`, true)}`,
         };
       }
       chunks.push(chunk);
@@ -5203,7 +5269,7 @@ async function handleReadFileCall(
       return {
         toolCallId: tc.id,
         status: 'success',
-        content: `Binary file (${file.mimeType}, ${buffer.length} bytes). Use bash to process: ${sandboxFilePath}`,
+        content: `Binary file (${file.mimeType}, ${buffer.length} bytes). ${bashStep(`use bash to process: ${sandboxFilePath}`)}`,
       };
     }
 
@@ -5238,7 +5304,7 @@ async function handleReadFileCall(
       return {
         toolCallId: tc.id,
         status: 'success',
-        content: `File too large (${buffer.length} bytes, limit: ${MAX_READABLE_BYTES}). Use bash: cat ${sandboxFilePath}`,
+        content: `File too large (${buffer.length} bytes, limit: ${MAX_READABLE_BYTES}). ${bashStep(`use bash: cat ${sandboxFilePath}`)}`,
       };
     }
 
@@ -5256,6 +5322,55 @@ async function handleReadFileCall(
       errorMessage: `Failed to read file: ${error instanceof Error ? error.message : 'Unknown error'}`,
     };
   }
+}
+
+/** The code-session artifact a `skill` or `copy_skill_files` result carries for its files. */
+type SkillFilesArtifact = {
+  session_id: string;
+  files: Array<{
+    id: string;
+    /** Resource id (skill `_id`). codeapi requires this distinct
+     *  from the storage `id` to scope sessionKey by resource. */
+    resource_id: string;
+    name: string;
+    storage_session_id: string;
+    kind?: 'skill' | 'agent' | 'user';
+    version?: number;
+  }>;
+};
+
+/**
+ * `session_id` at the top of the artifact is the (representative) execution
+ * session — ToolNode reads it for CodeSessionContext continuity. Per-file
+ * storage lives on each file's `storage_session_id`. Skill files carry
+ * `kind: 'skill'` and the skill's version so codeapi's sessionKey scopes the
+ * cache per-revision.
+ */
+function toSkillFilesArtifact(result: PrimeSkillFilesResult, version: number): SkillFilesArtifact {
+  return {
+    session_id: result.storage_session_id,
+    files: result.files.map((f) => ({
+      id: f.id,
+      /* `resource_id` (skill `_id`) is what codeapi feeds into
+       * `<tenant>:skill:<id>:v:<version>` — without it the next
+       * /exec authorizer sees `resource_id: undefined` and 400s. */
+      resource_id: f.resource_id,
+      name: f.name,
+      storage_session_id: f.storage_session_id,
+      kind: 'skill',
+      version,
+    })),
+  };
+}
+
+/** The model-facing refusal when a content policy blocks a skill file, or `undefined`. */
+function contentFilterRefusal(tc: ToolCallRequest, error: unknown): ToolExecuteResult | undefined {
+  if (!isContentFilterError(error)) {
+    return undefined;
+  }
+  return error instanceof ContentFilterError
+    ? errorResult(tc, modelBoundContentFilterErrorMessage(error.body))
+    : errorResult(tc, error.body.message);
 }
 
 async function handleSkillToolCall(
@@ -5368,31 +5483,43 @@ async function handleSkillToolCall(
   const codeEnvAvailable = mergedConfigurable?.codeEnvAvailable === true;
   const codeExecutionContext = getCodeExecutionContext(mergedConfigurable);
   const codeFileLocation = getCodeFileLocation(codeExecutionContext);
+  /** Bundled files stay in skill storage until the agent copies them (`copy_skill_files`). */
+  const copyOnRequest = codeEnvAvailable && copiesSkillFilesOnRequest(req?.config);
   const injectedMessages: InjectedMessage[] = [
-    buildSkillPrimeMessage({ name: skill.name, body }, codeFileLocation),
+    buildSkillPrimeMessage({ name: skill.name, body }, codeFileLocation, copyOnRequest),
   ];
 
   let contentText = `Skill "${args.skillName}" loaded. Follow the instructions below.`;
-  let artifact:
-    | {
-        session_id: string;
-        files: Array<{
-          id: string;
-          /** Resource id (skill `_id`). codeapi requires this distinct
-           *  from the storage `id` to scope sessionKey by resource. */
-          resource_id: string;
-          name: string;
-          storage_session_id: string;
-          kind?: 'skill' | 'agent' | 'user';
-          version?: number;
-        }>;
-      }
-    | undefined;
+  let artifact: SkillFilesArtifact | undefined;
 
-  // Prime skill files to code env — only when the `execute_code` capability
-  // is enabled for this run. The flag is threaded via configurable upstream
-  // so this gate cannot be bypassed.
-  if (
+  if (copyOnRequest) {
+    /* Nothing reaches the code environment when the skill loads. The result
+     * names what the skill bundles, so the agent can copy what its code needs. */
+    if (skill.fileCount > 0 && req && listSkillFiles) {
+      try {
+        signal?.throwIfAborted();
+        const skillFiles = await listSkillFiles(skill._id);
+        if (skillFiles.length > 0) {
+          contentText += `\n\nBundled files, in skill storage until ${COPY_SKILL_FILES_TOOL_NAME} copies them: ${describeSkillFiles(skillFiles, req)}`;
+        }
+      } catch (error) {
+        if (isAbortError(error)) {
+          throw error;
+        }
+        const refusal = contentFilterRefusal(tc, error);
+        if (refusal != null) {
+          return refusal;
+        }
+        logger.error(
+          `[handleSkillToolCall] Failed to list files for skill "${args.skillName}":`,
+          error instanceof Error ? error.message : error,
+        );
+      }
+    }
+  } else if (
+    // Prime skill files to code env — only when the `execute_code` capability
+    // is enabled for this run. The flag is threaded via configurable upstream
+    // so this gate cannot be bypassed.
     codeEnvAvailable &&
     skill.fileCount > 0 &&
     req &&
@@ -5419,35 +5546,15 @@ async function handleSkillToolCall(
         rateLimitBudget,
       });
       if (primeResult) {
-        /* `session_id` at the top of the artifact is the (representative)
-         * execution session — ToolNode reads it for CodeSessionContext
-         * continuity. Per-file storage lives on each file's
-         * `storage_session_id`. Skill files carry `kind: 'skill'` and
-         * the skill's version so codeapi's sessionKey scopes the
-         * cache per-revision. */
-        artifact = {
-          session_id: primeResult.storage_session_id,
-          files: primeResult.files.map((f) => ({
-            id: f.id,
-            /* `resource_id` (skill `_id`) is what codeapi feeds into
-             * `<tenant>:skill:<id>:v:<version>` — without it the next
-             * /exec authorizer sees `resource_id: undefined` and 400s. */
-            resource_id: f.resource_id,
-            name: f.name,
-            storage_session_id: f.storage_session_id,
-            kind: 'skill',
-            version: skill.version,
-          })),
-        };
+        artifact = toSkillFilesArtifact(primeResult, skill.version);
       }
     } catch (error) {
       if (isAbortError(error)) {
         throw error;
       }
-      if (isContentFilterError(error)) {
-        return error instanceof ContentFilterError
-          ? errorResult(tc, modelBoundContentFilterErrorMessage(error.body))
-          : errorResult(tc, error.body.message);
+      const refusal = contentFilterRefusal(tc, error);
+      if (refusal != null) {
+        return refusal;
       }
       logger.error(
         `[handleSkillToolCall] Failed to prime files for skill "${args.skillName}":`,
@@ -5484,6 +5591,215 @@ async function handleSkillToolCall(
     artifact,
     injectedMessages,
   };
+}
+
+/** Copied files a `copy_skill_files` result lists by path before it only counts the rest. */
+const MAX_LISTED_COPIED_SKILL_FILES = 50;
+
+/** Why a copy failed, suggesting a retry only when a retry can pass. */
+function describeCopyFailure(skillName: string, error: SkillFileUploadError): string {
+  const failed = `Copying files of skill "${skillName}" into the code environment failed`;
+  if (error.code === 'rate_limited') {
+    return `${failed}: the code environment is rate-limiting uploads. Try again in a moment.`;
+  }
+  if (error.code === 'incomplete') {
+    return `${failed}: it stored ${error.stored} of the ${error.sent} files sent, so none were copied.`;
+  }
+  if (error.code === 'stored_none') {
+    return 'Copy failed: the code environment answered but stored none of the files.';
+  }
+  if (error.code === 'too_large') {
+    return 'Copy failed: the request was too large. Copy fewer files in one call.';
+  }
+  if (error.status === 413) {
+    return `${failed}: the code environment answered HTTP 413, the upload is too large. Copy fewer or smaller files.`;
+  }
+  if (error.status != null) {
+    return error.transient
+      ? `${failed}: the code environment answered HTTP ${error.status}. Try again.`
+      : `${failed}: the code environment answered HTTP ${error.status}. Retrying will not help; read the files with read_file instead.`;
+  }
+  return error.transient
+    ? `${failed}: the code environment did not answer. Try again.`
+    : `${failed}: the upload could not be sent. Read the files with read_file instead.`;
+}
+
+/**
+ * Whether a call is a `copy_skill_files` call the run offers to the calling agent: the rule
+ * that registered the tool holds for that agent ({@link isSkillFileCopyAvailable}), and, when
+ * the SDK reports the agent's callable tools, the tool is among them, so no tool option has
+ * taken it away. Any other call by that name is a tool the agent does not have, and is answered
+ * as one.
+ */
+function offersSkillFileCopy(
+  tc: ToolCallRequest,
+  mergedConfigurable: Record<string, unknown>,
+  callableTools?: Pick<CallerCapabilityProjectionSnapshot, 'directToolNames'>,
+): boolean {
+  if (tc.name !== COPY_SKILL_FILES_TOOL_NAME) {
+    return false;
+  }
+  const req = mergedConfigurable.req as ServerRequest | undefined;
+  const activeSkillNames = mergedConfigurable.activeSkillNames;
+  return (
+    isSkillFileCopyAvailable({
+      skillFilesOnRequest: copiesSkillFilesOnRequest(req?.config),
+      codeExecutionAvailable: mergedConfigurable.codeEnvAvailable === true,
+      activeSkillsAvailable: activeSkillNames instanceof Set && activeSkillNames.size > 0,
+      skillAuthoringAvailable: isSkillAuthoringAvailable(mergedConfigurable),
+    }) &&
+    (callableTools == null || callableTools.directToolNames.includes(COPY_SKILL_FILES_TOOL_NAME))
+  );
+}
+
+/**
+ * Copies the bundled files an agent names into its code environment, when skills copy their
+ * files on request. The copy reuses skill priming, so it has the same caching, storage
+ * sessions, rate-limit budget, and name and content checks; its artifact folds the files into
+ * the code session the next bash or code call runs with.
+ */
+async function handleCopySkillFilesCall(
+  tc: ToolCallRequest,
+  mergedConfigurable: Record<string, unknown>,
+  options: ToolExecuteOptions,
+  req?: ServerRequest,
+  signal?: AbortSignal,
+  rateLimitBudget?: import('~/utils').CodeApiRateLimitBudget,
+  callableTools?: Pick<CallerCapabilityProjectionSnapshot, 'directToolNames'>,
+): Promise<ToolExecuteResult> {
+  /* The SDK hands the host any tool name the model calls, offered or not. The
+   * executor routes only offered calls here; this repeats its check. */
+  if (!offersSkillFileCopy(tc, mergedConfigurable, callableTools)) {
+    return errorResult(tc, `Tool ${tc.name} not found`);
+  }
+  const {
+    getSkillByName,
+    listSkillFiles,
+    getStrategyFunctions,
+    batchUploadCodeEnvFiles,
+    getSessionInfo,
+    checkIfActive,
+    updateSkillFileCodeEnvIds,
+  } = options;
+  const { skillName, paths } = tc.args as { skillName?: unknown; paths?: unknown };
+  if (typeof skillName !== 'string' || skillName.length === 0) {
+    return errorResult(tc, 'skillName is required');
+  }
+  if (
+    !Array.isArray(paths) ||
+    paths.length === 0 ||
+    paths.some((path) => typeof path !== 'string' || path.length === 0)
+  ) {
+    return errorResult(tc, 'paths must list at least one file or folder of the skill');
+  }
+  if (paths.length > MAX_SKILL_FILE_COPY_PATHS) {
+    return errorResult(tc, `paths may list at most ${MAX_SKILL_FILE_COPY_PATHS} files or folders`);
+  }
+  if (
+    !req ||
+    !getSkillByName ||
+    !listSkillFiles ||
+    !getStrategyFunctions ||
+    !batchUploadCodeEnvFiles
+  ) {
+    return errorResult(tc, 'Copying skill files is not configured');
+  }
+
+  /* Resolved the way `read_file` resolves a skill: within the run's accessible
+   * skills, pinned to the doc this run authored or primed under that name. */
+  const accessibleIds = (mergedConfigurable.accessibleSkillIds as Types.ObjectId[]) ?? [];
+  const primedIds =
+    (mergedConfigurable.skillPrimedIdsByName as Record<string, string> | undefined) ?? {};
+  const pinnedId = getAuthoredSkillId(skillName, mergedConfigurable) ?? primedIds[skillName];
+  const skill = await getSkillByName(
+    skillName,
+    pinnedId ? [new Types.ObjectId(pinnedId)] : accessibleIds,
+    pinnedId ? {} : { preferModelInvocable: true },
+  );
+  if (!skill) {
+    return errorResult(tc, `Skill "${skillName}" not found or not accessible`);
+  }
+  if (
+    skill.disableModelInvocation === true &&
+    !isSkillPrimedForAuthoring(skillName, mergedConfigurable)
+  ) {
+    return errorResult(tc, `Skill "${skillName}" cannot be invoked by the model`);
+  }
+
+  signal?.throwIfAborted();
+  const bundled = await listSkillFiles(skill._id);
+  if (bundled.length === 0) {
+    return errorResult(tc, `Skill "${skill.name}" has no bundled files.`);
+  }
+  const { files, missing } = selectSkillFiles(bundled, paths as string[], skill.name);
+  const notFound = missing.map((path) => JSON.stringify(path)).join(', ');
+  if (files.length > MAX_SKILL_FILES_PER_COPY) {
+    return errorResult(
+      tc,
+      `The paths name ${files.length} files of skill "${skill.name}", and one copy takes at most ${MAX_SKILL_FILES_PER_COPY}. Copy the specific files code needs.`,
+    );
+  }
+  const codeExecutionContext = getCodeExecutionContext(mergedConfigurable);
+  let prime: SkillFilePrime;
+  try {
+    if (files.length === 0) {
+      return errorResult(
+        tc,
+        `Skill "${skill.name}" has no bundled file or folder ${notFound}. Bundled files: ${describeSkillFiles(bundled, req)}`,
+      );
+    }
+    prime = await primeSkillFilesOutcome({
+      skill,
+      skillFiles: files,
+      req,
+      getStrategyFunctions,
+      batchUploadCodeEnvFiles,
+      getSessionInfo,
+      checkIfActive,
+      updateSkillFileCodeEnvIds,
+      codeExecutionContext,
+      signal,
+      rateLimitBudget,
+    });
+  } catch (error) {
+    const refusal = contentFilterRefusal(tc, error);
+    if (refusal != null) {
+      return refusal;
+    }
+    throw error;
+  }
+  if (!prime.ok) {
+    return errorResult(tc, describeCopyFailure(skill.name, prime.error));
+  }
+
+  /* Priming leaves out a file whose storage read failed, so check every
+   * requested file against what was copied rather than report a short copy
+   * as complete. */
+  const copiedNames = new Set(prime.value.files.map((file) => file.name));
+  const unread = files
+    .filter((file) => !copiedNames.has(`${SKILL_FILE_PREFIX}${skill.name}/${file.relativePath}`))
+    .map((file) => JSON.stringify(file.relativePath))
+    .join(', ');
+  if (prime.value.files.length === 0) {
+    return errorResult(
+      tc,
+      `No file of skill "${skill.name}" was copied: ${unread} could not be read from skill storage.`,
+    );
+  }
+  const root = CODE_FILE_CONTEXT_ROOTS[getCodeFileLocation(codeExecutionContext)];
+  const copied = prime.value.files.map((file) => `${root}/${file.name}`);
+  const listed = copied.slice(0, MAX_LISTED_COPIED_SKILL_FILES);
+  let content = `Copied ${copied.length} ${copied.length === 1 ? 'file' : 'files'} of skill "${skill.name}" into the code environment:\n${listed.join('\n')}`;
+  if (copied.length > listed.length) {
+    content += `\n... and ${copied.length - listed.length} more under ${root}/${SKILL_FILE_PREFIX}${skill.name}/`;
+  }
+  if (unread.length > 0) {
+    content += `\nNot copied, could not be read from skill storage: ${unread}`;
+  }
+  if (missing.length > 0) {
+    content += `\nNot found in skill "${skill.name}": ${notFound}`;
+  }
+  return successResult(tc, content, toSkillFilesArtifact(prime.value, skill.version));
 }
 
 function getFileAuthoringQueueKey(
@@ -5995,15 +6311,22 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
             }
 
             /* A code call in this batch reads its code-session context when it
-             * executes, while the `skill` call beside it is still uploading the
-             * files that belong in that context. Only a batch carrying both
-             * kinds of call waits; every other batch stays fully concurrent. */
+             * executes, while the `skill` or `copy_skill_files` call beside it
+             * is still uploading the files that belong in that context. Only a
+             * batch carrying both kinds of call waits; every other batch stays
+             * fully concurrent. */
             const waitsForSkillFiles = (tc: ToolCallRequest): boolean =>
               tc.name !== Constants.SKILL_TOOL &&
               (isCodeSessionAwareToolCall(tc.name, mergedConfigurable) ||
                 (runFileSharingActive && isCodeFileToolName(tc.name)));
             const skillToolCallIds = new Set(
-              allowedToolCalls.filter((tc) => tc.name === Constants.SKILL_TOOL).map((tc) => tc.id),
+              allowedToolCalls
+                .filter(
+                  (tc) =>
+                    tc.name === Constants.SKILL_TOOL ||
+                    offersSkillFileCopy(tc, mergedConfigurable, callerCapabilityProjection),
+                )
+                .map((tc) => tc.id),
             );
             if (skillToolCallIds.size > 0 && allowedToolCalls.some(waitsForSkillFiles)) {
               skillFilesHandoff = createSkillFilesHandoff(skillToolCallIds, runSignal);
@@ -7457,8 +7780,16 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     return interruptedToolResult(tc.id);
                   }
                   let sandboxReadSucceeded = false;
+                  /* An unoffered copy falls through to the loaded tools, which
+                   * answer it as any tool the agent does not have. */
+                  const isSkillFileCopyCall = offersSkillFileCopy(
+                    tc,
+                    mergedConfigurable,
+                    callerCapabilityProjection,
+                  );
                   if (
                     tc.name === Constants.SKILL_TOOL ||
+                    isSkillFileCopyCall ||
                     tc.name === Constants.READ_FILE ||
                     tc.name === SEARCH_WORKSPACE_TOOL_NAME ||
                     tc.name === LIST_WORKSPACE_FILES_TOOL_NAME ||
@@ -7514,6 +7845,16 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                               req,
                               runSignal,
                               batchCodeApiRateLimitBudget,
+                            );
+                          } else if (isSkillFileCopyCall) {
+                            return handleCopySkillFilesCall(
+                              tc,
+                              mergedConfigurable,
+                              options,
+                              req,
+                              runSignal,
+                              batchCodeApiRateLimitBudget,
+                              callerCapabilityProjection,
                             );
                           } else if (tc.name === Constants.READ_FILE) {
                             return handleReadFileCall(

@@ -13,7 +13,14 @@ import type { AppConfig } from '@librechat/data-schemas';
 import type { Types } from 'mongoose';
 import type { CodeFileLocation } from '~/files/code/priming';
 import type { CodeExecutionContext } from './execution';
-import { getSkillToolDefinition, isSkillToolAvailable, registerCodeExecutionTools } from './tools';
+import {
+  isSkillToolAvailable,
+  getSkillToolDefinition,
+  isSkillFileCopyAvailable,
+  registerCodeExecutionTools,
+  COPY_SKILL_FILES_TOOL_NAME,
+  COPY_SKILL_FILES_TOOL_DEFINITION,
+} from './tools';
 import { CODE_FILE_CONTEXT_ROOTS, getCodeFileLocation } from '~/files/code/priming';
 import { appendAgentInstructionTail } from './instructionTail';
 import { createSkillContentDigest } from './compatibility';
@@ -166,6 +173,15 @@ export const SKILL_FILE_PREFIX = 'skills/';
 /** Whether a model-facing file path is routed to persistent LibreChat skill storage. */
 export function isSkillFilePath(filePath: string): boolean {
   return filePath.startsWith(SKILL_FILE_PREFIX);
+}
+
+/**
+ * Whether skills copy their bundled files into the code environment only when the agent asks
+ * for them (`endpoints.agents.skills.codeEnvFiles: onRequest`), through `copy_skill_files`,
+ * instead of every file whenever a skill loads.
+ */
+export function copiesSkillFilesOnRequest(config?: AppConfig): boolean {
+  return config?.endpoints?.agents?.skills?.codeEnvFiles === 'onRequest';
 }
 
 /**
@@ -444,6 +460,11 @@ export interface InjectSkillCatalogParams {
   listSkillsByAccess: TListSkillsByAccess | undefined;
   /** When true, registers bash_tool alongside skill + read_file. */
   codeEnvAvailable?: boolean;
+  /**
+   * When true with `codeEnvAvailable`, skills copy bundled files only on request: registers
+   * `copy_skill_files` and the `read_file` description that says so.
+   */
+  skillFilesOnRequest?: boolean;
   /** When true, bash_tool registers with the hedged stateful-session description. */
   statefulSessions?: boolean;
   /** When true, read_file exposes the attached worker's workspace namespace. */
@@ -504,8 +525,9 @@ export interface InjectSkillCatalogResult {
   skillCount: number;
   /**
    * Tool names the skills capability manages this run: the `skill` tool (when
-   * anything is model-invocable) and `read_file` (always, for primed skill
-   * references). `bash_tool` is excluded even when this call registers it —
+   * anything is model-invocable), `read_file` (always, for primed skill
+   * references) and `copy_skill_files` (when files are copied on request).
+   * `bash_tool` is excluded even when this call registers it —
    * it belongs to the `execute_code` capability, which reports it itself.
    * `initializeAgent` records these under the `skills` marker so spec
    * selections naming `skills` govern exactly these definitions.
@@ -692,6 +714,7 @@ export async function injectSkillCatalog(
     contextWindowTokens,
     listSkillsByAccess,
     codeEnvAvailable,
+    skillFilesOnRequest,
     statefulSessions,
     workspaceTools,
     workspaceOperations,
@@ -884,12 +907,19 @@ export async function injectSkillCatalog(
    * is `codeEnvAvailable === true`) so both paths produce identical
    * tool definitions regardless of which fires first.
    */
+  const copyOnRequest = isSkillFileCopyAvailable({
+    skillFilesOnRequest,
+    codeExecutionAvailable: codeEnvAvailable,
+    activeSkillsAvailable: activeSkills.length > 0,
+    skillAuthoringAvailable,
+  });
   const codeExecResult = registerCodeExecutionTools({
     toolRegistry,
     toolDefinitions: workingDefs,
     includeBash: codeEnvAvailable === true,
     enableToolOutputReferences: codeEnvAvailable === true,
     statefulSessions: statefulSessions === true,
+    skillFilesOnRequest: copyOnRequest,
     workspaceTools: workspaceTools === true,
     workspaceOperations,
     workspaceCommandTimeoutMaxMs,
@@ -902,9 +932,21 @@ export async function injectSkillCatalog(
   });
   workingDefs = codeExecResult.toolDefinitions;
 
-  const toolNames = skillToolAvailable
-    ? [skillToolDef.name, ReadFileToolDefinition.name]
-    : [ReadFileToolDefinition.name];
+  /* With files copied on request, nothing reaches the code environment when a
+   * skill loads; this tool copies the files the agent's code needs. */
+  if (copyOnRequest) {
+    const copyDef = COPY_SKILL_FILES_TOOL_DEFINITION;
+    if (!workingDefs.some((def) => def.name === copyDef.name)) {
+      workingDefs = [...workingDefs, copyDef];
+    }
+    toolRegistry?.set(copyDef.name, copyDef);
+  }
+
+  const toolNames = [
+    ...(skillToolAvailable ? [skillToolDef.name] : []),
+    ReadFileToolDefinition.name,
+    ...(copyOnRequest ? [COPY_SKILL_FILES_TOOL_NAME] : []),
+  ];
 
   return {
     toolDefinitions: workingDefs,
@@ -926,6 +968,8 @@ export interface SkillInstructionLocationAgent {
   codeEnvAvailable?: boolean;
   codeExecutionContext?: CodeExecutionLocationContext | null;
   codeExecutionChoices?: ReadonlyArray<CodeExecutionLocationContext | null | undefined>;
+  /** True when the agent copies bundled skill files only on request (`copy_skill_files`). */
+  skillFilesOnRequest?: boolean;
 }
 
 export type SkillInstructionLocationSource =
@@ -1000,11 +1044,44 @@ export function resolveSkillInstructionLocation(
   return resolveOptionalSkillInstructionLocation(sources) ?? 'sandbox';
 }
 
-function buildSkillInstructionsPrefix(name: string, location: SkillInstructionLocation): string {
+/**
+ * Whether the agents sharing skill instructions copy bundled files on request: true when
+ * any does, false when agents were given and none does, undefined without agents.
+ */
+function resolveSkillFilesOnRequest(
+  sources: SkillInstructionLocationSource | Iterable<SkillInstructionLocationSource> | undefined,
+): boolean | undefined {
+  if (sources == null) {
+    return undefined;
+  }
+  const list = typeof sources === 'object' && Symbol.iterator in sources ? sources : [sources];
+  let found = false;
+  for (const source of list) {
+    if (source == null || !isLocationAgent(source)) {
+      continue;
+    }
+    if (source.skillFilesOnRequest === true) {
+      return true;
+    }
+    found = true;
+  }
+  return found ? false : undefined;
+}
+
+function buildSkillInstructionsPrefix(
+  name: string,
+  location: SkillInstructionLocation,
+  copyOnRequest: boolean,
+): string {
   const directory = `${SKILL_INSTRUCTION_ROOTS[location]}/${SKILL_FILE_PREFIX}${name}`;
+  const availability = copyOnRequest
+    ? `This skill's bundled files stay in skill storage, where read_file reads them. Before bash or ` +
+      `code uses one, copy it with ${COPY_SKILL_FILES_TOOL_NAME}, which places it under this ` +
+      `directory and returns its path. Resolve relative paths in this skill `
+    : `When bundled files are available in the code environment, resolve relative paths in this skill `;
   return (
     `Skill base directory: ${directory}\n` +
-    `When bundled files are available in the code environment, resolve relative paths in this skill ` +
+    availability +
     `against this directory, not the shell's working directory. Use absolute paths when invoking ` +
     `bundled scripts (for example, "${directory}/scripts/example.py"). ` +
     `Keep input and output paths explicit; do not change the working directory implicitly.\n\n`
@@ -1014,27 +1091,35 @@ function buildSkillInstructionsPrefix(name: string, location: SkillInstructionLo
 /**
  * Adds runtime path context without rewriting the portable, stored Skill body.
  * The location describes the active execution route's mount layout, not a guarantee
- * that priming succeeded. Idempotent so bodies formatted during historical skill
- * priming are not prefixed twice when merged into event-actor checkpoint overlays.
+ * that priming succeeded; `copyOnRequest` says the files reach it only through
+ * `copy_skill_files`. Idempotent so bodies formatted during historical skill
+ * priming are not prefixed twice when merged into event-actor checkpoint overlays;
+ * an omitted location or `copyOnRequest` keeps what the existing prefix says.
  */
 export function formatSkillInstructions(
   skill: { name: string; body: string },
   location?: SkillInstructionLocation,
+  copyOnRequest?: boolean,
 ): string {
   const name = skill.name.trim();
   if (!skill.body || !name) {
     return skill.body;
   }
   for (const candidate of SKILL_INSTRUCTION_LOCATIONS) {
-    const existingPrefix = buildSkillInstructionsPrefix(name, candidate);
-    if (skill.body.startsWith(existingPrefix)) {
-      if (location == null || location === candidate) {
+    for (const candidateCopy of [false, true]) {
+      const existingPrefix = buildSkillInstructionsPrefix(name, candidate, candidateCopy);
+      if (!skill.body.startsWith(existingPrefix)) {
+        continue;
+      }
+      const targetLocation = location ?? candidate;
+      const targetCopy = copyOnRequest ?? candidateCopy;
+      if (targetLocation === candidate && targetCopy === candidateCopy) {
         return skill.body;
       }
-      return `${buildSkillInstructionsPrefix(name, location)}${skill.body.slice(existingPrefix.length)}`;
+      return `${buildSkillInstructionsPrefix(name, targetLocation, targetCopy)}${skill.body.slice(existingPrefix.length)}`;
     }
   }
-  return `${buildSkillInstructionsPrefix(name, location ?? 'sandbox')}${skill.body}`;
+  return `${buildSkillInstructionsPrefix(name, location ?? 'sandbox', copyOnRequest ?? false)}${skill.body}`;
 }
 
 /**
@@ -1052,10 +1137,11 @@ export function formatSkillInstructions(
 export function buildSkillPrimeMessage(
   skill: { name: string; body: string },
   location: SkillInstructionLocation = 'sandbox',
+  copyOnRequest = false,
 ): InjectedMessage {
   return {
     role: 'user',
-    content: formatSkillInstructions(skill, location),
+    content: formatSkillInstructions(skill, location, copyOnRequest),
     isMeta: true,
     source: SKILL_MESSAGE_SOURCE,
     skillName: skill.name,
@@ -1068,10 +1154,11 @@ export function buildAgentEventActorSkillMessages(
   sources?: SkillInstructionLocationSource | Iterable<SkillInstructionLocationSource>,
 ): HumanMessage[] {
   const location = resolveOptionalSkillInstructionLocation(sources);
+  const copyOnRequest = resolveSkillFilesOnRequest(sources);
   return [...skills.entries()]
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([name, body]) => {
-      const content = formatSkillInstructions({ name, body }, location);
+      const content = formatSkillInstructions({ name, body }, location, copyOnRequest);
       return new HumanMessage({
         id: `event-actor-skill:${createSkillContentDigest(`${name}\0${content}`)}`,
         content,
@@ -1772,6 +1859,7 @@ export function injectSkillPrimes(params: InjectSkillPrimesParams): InjectSkillP
   }
 
   const sharedLocation = resolveOptionalSkillInstructionLocation(params.agents);
+  const copyOnRequest = resolveSkillFilesOnRequest(params.agents);
   const buildPrime = (
     p: { name: string; body: string; codeFileLocation?: CodeFileLocation },
     trigger: SkillTrigger,
@@ -1780,6 +1868,7 @@ export function injectSkillPrimes(params: InjectSkillPrimesParams): InjectSkillP
       content: formatSkillInstructions(
         p,
         sharedLocation ?? p.codeFileLocation ?? params.codeFileLocation,
+        copyOnRequest,
       ),
       additional_kwargs: {
         isMeta: true,
