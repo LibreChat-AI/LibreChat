@@ -31,6 +31,7 @@ import type { ExcludedPair } from './insightsAttribution';
 import type { ITransaction } from '~/schema/transaction';
 import type { AgentDeps } from './agent';
 import { SUBAGENT_THREAD_ID_PATTERN } from '~/utils/subagentThreadId';
+import { SERVER_AUTHORED_MESSAGE_FILTER } from '~/utils/authored';
 import { clearExcludedRecords } from './insightsAttribution';
 import { pruneEdges, requiresSkillsDisable } from './agent';
 import { filterExistingSkillIds } from './skill';
@@ -161,6 +162,7 @@ const replyUsageContexts = ['message', 'abort', 'incomplete', 'reasoning', null]
 const isReply = {
   $and: [
     { $eq: ['$isCreatedByUser', false] },
+    { $ne: ['$isUserSubmitted', true] },
     { $eq: [{ $ifNull: ['$metadata.responseInputRole', null] }, null] },
     { $ne: ['$playgroundOrigin', true] },
   ],
@@ -169,7 +171,7 @@ const tagKeys = new Set<unknown>(FEEDBACK_TAGS.map(({ key }) => key));
 const feedbackTag = (tag: unknown) => (tagKeys.has(tag) ? (tag as TFeedbackTagKey) : null);
 
 const replyMatch = {
-  isCreatedByUser: false,
+  ...SERVER_AUTHORED_MESSAGE_FILTER,
   'metadata.responseInputRole': null,
   playgroundOrigin: { $ne: true },
 };
@@ -527,6 +529,7 @@ async function withoutDeletedLinks(
   versions: VersionSettings[],
   current: VersionSettings,
   isExternalSkillId: AgentDeps['isExternalSkillId'],
+  tenantId?: string,
 ): Promise<VersionSettings[]> {
   const unlinked = (linked: (settings: VersionSettings) => string[]) =>
     _.difference(_.uniq(versions.flatMap(linked)), linked(current));
@@ -537,8 +540,12 @@ async function withoutDeletedLinks(
   const Agent = mongoose.models.Agent as Model<IAgent>;
   const [keptSkills, keptFiles, keptAgents] = await Promise.all([
     filterExistingSkillIds(mongoose, skillIds, isExternalSkillId),
-    fileIds.length > 0 ? File.distinct('file_id', { file_id: { $in: fileIds } }) : [],
-    agentIds.length > 0 ? Agent.distinct('id', { id: { $in: agentIds } }) : [],
+    fileIds.length > 0
+      ? File.distinct('file_id', { file_id: { $in: fileIds }, ...tenantMatch(tenantId) })
+      : [],
+    agentIds.length > 0
+      ? Agent.distinct('id', { id: { $in: agentIds }, ...tenantMatch(tenantId) })
+      : [],
   ]);
   const deletedSkills = _.difference(skillIds, keptSkills);
   const deletedFiles = _.difference(fileIds, keptFiles);
@@ -575,6 +582,7 @@ async function getSavedVersions(
     agent.versions ?? [],
     agent,
     isExternalSkillId,
+    tenantId,
   );
   const candidates = _.rangeRight(versions.length).filter((index) =>
     matchesCurrentSettings(settings, versions[index], agent),

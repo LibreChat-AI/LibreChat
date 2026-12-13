@@ -395,6 +395,44 @@ describe('Insights methods', () => {
     expect(await activeVersions()).toEqual(expected);
   });
 
+  it.each([
+    [
+      'an agent it handed off to',
+      { edges: [{ from: 'agent-a', to: 'lost', edgeType: 'handoff' }] },
+      { edges: [] },
+    ],
+    [
+      'one of its files',
+      { tools: ['file_search'], tool_resources: { file_search: { file_ids: ['lost'] } } },
+      { tools: ['file_search'], tool_resources: { file_search: { file_ids: [] } } },
+    ],
+  ])(
+    'keeps the running version active after %s is deleted that another tenant still has',
+    async (_, linked, unlinked) => {
+      const { Agent, File } = mongoose.models;
+      const settings = { name: 'Root', provider: 'openAI', model: 'model' };
+      await Agent.collection.insertMany([
+        {
+          ...settings,
+          ...unlinked,
+          id: 'agent-a',
+          tenantId: 'tenant-a',
+          versions: [{ ...settings, ...linked }],
+        },
+        { ...settings, id: 'lost', tenantId: 'tenant-b' },
+      ]);
+      await File.collection.insertOne({ file_id: 'lost', tenantId: 'tenant-b' });
+
+      const { agentVersions } = await createInsightsMethods(mongoose).getInsights({
+        agentIds: ['agent-a'],
+        details: false,
+        tenantId: 'tenant-a',
+      });
+
+      expect(agentVersions?.map(({ active }) => active)).toEqual([true]);
+    },
+  );
+
   it('keeps the running version active after a save its history counts as unchanged', async () => {
     const agents = createAgents();
     await agents.createAgent({
@@ -858,6 +896,42 @@ describe('Insights methods', () => {
     );
     expect(models.map(({ messages }) => messages)).toEqual([8]);
     expect(models.map(({ replies }) => replies?.responses)).toEqual([8]);
+  });
+
+  it('leaves out assistant messages a client wrote or imported', async () => {
+    const createdAt = new Date(Date.now() - 60_000);
+    const user = new mongoose.Types.ObjectId().toString();
+    await fixtures.conversations.insertOne({
+      conversationId: 'written',
+      user,
+      initial_agent_id: 'agent-a',
+      createdAt,
+    });
+    const message = { conversationId: 'written', user, createdAt, isCreatedByUser: false };
+    await fixtures.messages.insertMany([
+      { ...message, messageId: 'prompt', isCreatedByUser: true },
+      { ...message, messageId: 'reply', finish_reason: 'stop', feedback: { rating: 'thumbsUp' } },
+      {
+        ...message,
+        messageId: 'imported',
+        isUserSubmitted: true,
+        finish_reason: 'stop',
+        feedback: { rating: 'thumbsDown' },
+      },
+    ]);
+
+    const { summary, models } = await createScopedInsightsMethods().getInsights({
+      details: false,
+    });
+
+    expect(summary).toEqual(
+      expect.objectContaining({
+        totalResponses: 1,
+        completedResponses: 1,
+        feedback: feedbackCounts(1),
+      }),
+    );
+    expect(models.map(({ replies }) => replies?.responses)).toEqual([1]);
   });
 
   it.each([
