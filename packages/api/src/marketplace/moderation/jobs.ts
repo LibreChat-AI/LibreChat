@@ -171,6 +171,10 @@ export function createListingJobRunner(deps: ListingJobRunnerDeps): ListingJobRu
               deps.db.saveListingJobCursor({ jobId: job.id, owner, step, cursor, leaseMs }),
           });
         }
+        /** A handler that stopped on a lost lease left work behind: the step is not marked done. */
+        if (lost || Date.now() > confirmed) {
+          return;
+        }
         const kept = await deps.db.saveListingJobCursor({
           jobId: job.id,
           owner,
