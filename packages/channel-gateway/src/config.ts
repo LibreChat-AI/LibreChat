@@ -50,6 +50,7 @@ export interface DiscordGatewayConfig {
   LIBRECHAT_INTERNAL_URL: string;
   API_CALL_TIMEOUT_MS: number;
   DISCORD_SERVICE_TOKEN: string;
+  DISCORD_EDGE_VERIFY_KEY?: string;
 }
 export class DiscordTokenConfigError extends Error {
   constructor() {
@@ -132,7 +133,14 @@ export function loadBootstrap(env: NodeJS.ProcessEnv): GatewayBootstrap {
       url.hash
     )
       throw new Error('Invalid Discord gateway internal URL');
-    return { mode: 'discord', config: { ...settings.data, DISCORD_SERVICE_TOKEN: token } };
+    return {
+      mode: 'discord',
+      config: {
+        ...settings.data,
+        DISCORD_SERVICE_TOKEN: token,
+        DISCORD_EDGE_VERIFY_KEY: env.DISCORD_EDGE_VERIFY_KEY,
+      },
+    };
   }
   if (env.CHANNEL_PROVIDER && env.CHANNEL_PROVIDER !== 'slack')
     throw new Error('Invalid channel provider');

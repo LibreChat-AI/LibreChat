@@ -270,6 +270,51 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
       expect((await rotated.submit(next, now)).ok).toBe(true);
     }));
 
+  it('keeps the original direct authority until settlement and replays its saved bytes', () =>
+    scope(async () => {
+      const now = new Date();
+      const { encryptedPayload, ...common } = make(now);
+      const store = createDiscordInboxStorage(db, routingKey);
+      const original = 'ac'.repeat(32);
+      const changed = 'bd'.repeat(32);
+      const item = {
+        ...common,
+        applicationId: '73745',
+        direct: true as const,
+        directAuthority: original,
+      };
+      const admitted = await store.submit(item, now);
+      if (!admitted.ok || !admitted.direct) throw new Error('expected direct admission');
+      expect(await store.submit({ ...item, directAuthority: changed }, now)).toEqual({
+        ok: false,
+        code: 'event_conflict',
+      });
+      expect(
+        await store.deferDirect(
+          item.applicationId,
+          item.eventId,
+          admitted.direct,
+          encryptedPayload,
+          () => 0,
+          changed,
+        ),
+      ).toBeNull();
+      expect(
+        await store.finishDirect(
+          item.applicationId,
+          item.eventId,
+          admitted.direct,
+          encryptedPayload,
+          original,
+        ),
+      ).toMatchObject({ state: 'direct' });
+      expect(await store.submit({ ...item, directAuthority: changed }, now)).toMatchObject({
+        ok: true,
+        duplicate: true,
+        reply: encryptedPayload,
+      });
+    }));
+
   it('releases pending capacity on settlement while keeping the minute charge', async () => {
     const now = new Date((Math.floor(Date.now() / 60_000) + 1) * 60_000);
     const sample = jest.spyOn(clock, 'readServerTime').mockResolvedValue(now);
@@ -328,6 +373,107 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
       expect(await buckets.reserve(quota, 'another')).toBe(false);
       await buckets.release([id], 'replacement');
       expect(await buckets.reserve(quota, 'another')).toBe(true);
+    });
+  });
+
+  it('delivers a saved direct response to a legacy gateway at the minute limit', async () => {
+    const now = new Date();
+    const item = { ...make(now), applicationId: '6089' };
+    const limits = {
+      maxPendingPerActor: 1,
+      admissionsPerMinute: { application: 1, actor: 1, channel: 1 },
+    };
+    const store = createDiscordInboxStorage(db, routingKey, async () => limits);
+    const { encryptedPayload, ...body } = item;
+    const saved = 'v3:' + 'ee'.repeat(16) + ':dead';
+    await scope(async () => {
+      const first = await store.submit({ ...body, direct: true }, now);
+      if (!first.ok || !first.direct) throw new Error('Expected direct admission');
+      expect(
+        await store.finishDirect(item.applicationId, item.eventId, first.direct, saved),
+      ).toEqual({
+        state: 'direct',
+        reply: saved,
+      });
+      const retries = await Promise.all([
+        store.submit(item, now, true),
+        store.submit(item, now, true),
+      ]);
+      expect(retries).toContainEqual({ ok: true, duplicate: false });
+      expect(retries).toContainEqual({ ok: true, duplicate: true });
+      const effects = createDiscordEffectStorage(db);
+      const claim = await effects.claim(item.applicationId);
+      expect(claim).toMatchObject({ stage: 'reply', encryptedPayload, encryptedReply: saved });
+      expect(await effects.finish(claim!)).toBe(true);
+      expect(await effects.claim(item.applicationId)).toBeNull();
+      expect(await store.submit({ ...item, eventId: '24' }, now)).toEqual({
+        ok: false,
+        code: 'rate_limited',
+      });
+    });
+  });
+
+  it.each([false, true])(
+    'releases a crashed direct execution lease with rate buckets %s',
+    async (rates) => {
+      const now = new Date();
+      const item = { ...make(now), applicationId: rates ? '6097' : '6098' };
+      const limits = {
+        maxPendingPerActor: 1,
+        ...(rates && { admissionsPerMinute: { application: 5, actor: 5, channel: 5 } }),
+      };
+      const store = createDiscordInboxStorage(db, routingKey, async () => limits);
+      const { encryptedPayload: _unused, ...direct } = item;
+      await scope(async () => {
+        const first = await store.submit({ ...direct, direct: true }, now);
+        if (!first.ok || !first.direct) throw new Error('Expected direct admission');
+        await createDiscordInboxModel(db).updateOne(
+          { applicationId: item.applicationId, eventId: item.eventId },
+          { $set: { leaseUntil: new Date(+now - 1000) } },
+        );
+        expect(await store.submit({ ...item, eventId: '23' }, now)).toEqual({
+          ok: true,
+          duplicate: false,
+        });
+        expect(
+          await store.finishDirect(
+            item.applicationId,
+            item.eventId,
+            first.direct,
+            'v3:' + 'ee'.repeat(16) + ':dead',
+          ),
+        ).toBeNull();
+      });
+    },
+  );
+
+  it('defers a retried direct event after its original API execution lease expires', async () => {
+    const now = new Date();
+    const item = { ...make(now), applicationId: '973145002918' };
+    const { encryptedPayload, ...body } = item;
+    const store = createDiscordInboxStorage(db, routingKey);
+    await scope(async () => {
+      const first = await store.submit({ ...body, direct: true }, now);
+      if (!first.ok || !first.direct) throw new Error('Expected direct admission');
+      await createDiscordInboxModel(db).updateOne(
+        { applicationId: item.applicationId, eventId: item.eventId },
+        { $set: { leaseUntil: new Date(+now - 1000) } },
+      );
+      expect(await store.submit({ ...body, direct: true }, now)).toMatchObject({
+        ok: true,
+        duplicate: true,
+      });
+      expect(
+        await store.deferDirect(
+          item.applicationId,
+          item.eventId,
+          first.direct,
+          encryptedPayload,
+          () => 0,
+        ),
+      ).toEqual({ state: 'queued' });
+      const job = await createDiscordEffectStorage(db).claim(item.applicationId);
+      expect(job).toMatchObject({ eventId: item.eventId, stage: 'processing', encryptedPayload });
     });
   });
 

@@ -32,7 +32,7 @@ import { getOAuthCallbackUrl } from '~/oauth/url';
 
 export type DiscordHttpConfig = Omit<
   DiscordChannelConfig,
-  'gateway' | 'nativeReviews' | 'inbox' | 'ingress'
+  'gateway' | 'nativeReviews' | 'inbox' | 'ingress' | 'edge'
 >;
 
 export function createDiscordManagementSettingsReader(deps: {

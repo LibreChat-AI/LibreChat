@@ -23,6 +23,12 @@ docker compose -f docker-compose.yml -f docker-compose.discord.yml --profile dis
 
 The gateway listens on loopback port 3082 by default. Change the host port with `DISCORD_GATEWAY_PORT`. Route HTTPS POST requests for `/discord/<application-id>/interactions` to that port, preserving the raw request body and Discord signature headers. Route `/api/channels/discord/oauth/callback` to the ordinary LibreChat API. Keep control routes, health checks and metrics internal. The signed gateway uses HTTP, with native Discord ingestion and private Discord approvals off.
 
+### Verify interactions at the edge
+
+Give the API the private Ed25519 signing key in `DISCORD_EDGE_SIGNING_KEY` as base64-encoded PKCS#8 DER. Give the gateway the matching public key in `DISCORD_EDGE_VERIFY_KEY` as base64-encoded SPKI DER. Keep the private key on the API. The gateway uses its existing dedicated service credential to fetch the signed manifest of registered applications.
+
+Upgrade every API replica before enabling the public key on the gateway. The gateway verifies signed PING locally and advertises direct replies for eligible commands. A gateway without the verification key uses the existing relay. Before downgrading an API, disable the gateway verification key and allow up to 15 minutes for existing direct interactions to expire.
+
 ## Account linking modes
 
 `/link` proves that the Discord member who ran it and the LibreChat user who approves in the browser are the same person. Choose the proof with `endpoints.agents.channels.discord.linking.mode`.

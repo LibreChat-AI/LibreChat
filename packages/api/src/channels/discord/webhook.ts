@@ -13,6 +13,29 @@ export interface DiscordPrivateReply {
     components: Array<{ type: 2; style: 1 | 5; label: string; url?: string; custom_id?: string }>;
   }>;
 }
+export const discordPrivateReply: z.ZodType<DiscordPrivateReply> = z.object({
+  content: z.string().min(1).max(2000),
+  attachment: z.string().optional(),
+  components: z
+    .array(
+      z.object({
+        type: z.literal(1),
+        components: z
+          .array(
+            z.object({
+              type: z.literal(2),
+              style: z.union([z.literal(1), z.literal(5)]),
+              label: z.string().max(80),
+              url: z.string().max(512).optional(),
+              custom_id: z.string().max(100).optional(),
+            }),
+          )
+          .max(2),
+      }),
+    )
+    .max(1)
+    .optional(),
+});
 function responseBody({
   attachment,
   ...reply
