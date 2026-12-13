@@ -466,7 +466,13 @@ const trackScrim = (element: HTMLElement, set: (scrim: Scrim) => void): (() => v
 export function useScrim<T extends HTMLElement>(
   ref: React.ForwardedRef<T>,
 ): { ref: (node: T | null) => void; 'data-scrim': Scrim; nested: boolean } {
-  const [scrim, setScrim] = React.useState<Scrim>('pending');
+  /** A first guess from the page, so an overlay opening over a shown scrim is clear from its
+   *  first paint; a theme's color transition would otherwise fade it out from dark. */
+  const [scrim, setScrim] = React.useState<Scrim>(() =>
+    typeof document !== 'undefined' && document.querySelector(shownScrims) != null
+      ? 'nested'
+      : 'pending',
+  );
   const node = React.useRef<T | null>(null);
   const teardown = React.useRef<(() => void) | null>(null);
 
