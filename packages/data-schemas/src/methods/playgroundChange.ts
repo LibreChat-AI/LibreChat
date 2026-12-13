@@ -37,7 +37,9 @@ export async function writePlayground(
   const Conversation = mongoose.models.Conversation as Model<IConversation>;
   const Message = mongoose.models.Message as Model<IMessage>;
   const target = change.parentMessageId;
-  const [conversation, existing] = await Promise.all([
+  const inserted =
+    change.action === 'insert' ? [{ ...scope, tenantId: tenantStorage.getStore()?.tenantId }] : [];
+  const [conversation, existing, [attributed]] = await Promise.all([
     Conversation.findOne({ ...scope, ...activeExpirationFilter<IConversation>() })
       .select(
         retain
@@ -48,6 +50,7 @@ export async function writePlayground(
     Message.findOne({ ...scope, messageId: target, ...activeExpirationFilter<IMessage>() })
       .select('expiredAt endpoint')
       .lean(),
+    withInsightsAttribution(mongoose, inserted),
   ]);
   if (!conversation || !existing) return null;
   const deadlines = [conversation.expiredAt, existing.expiredAt].filter(
@@ -72,11 +75,7 @@ export async function writePlayground(
     if (config?.retentionMode === RetentionMode.ALL) {
       deadlines.push(createChatExpirationDate(config, conversation.isTemporary === true));
     }
-    const inserted =
-      change.action === 'insert'
-        ? [{ ...scope, tenantId: tenantStorage.getStore()?.tenantId }]
-        : [];
-    const [record] = await withInsightsAttribution(mongoose, inserted);
+    const record = forced && attributed ? { ...attributed, insightsAgentId: '' } : attributed;
     const result = await playgroundHistory(Conversation, Message, guardFixedSchedule).write(
       scope,
       {
