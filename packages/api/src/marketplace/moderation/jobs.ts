@@ -111,6 +111,11 @@ export function createListingJobRunner(deps: ListingJobRunnerDeps): ListingJobRu
     let lost = false;
     const heartbeat = setInterval(
       () => {
+        /** Once lost, the lock is left to expire so the job's new owner can take it. */
+        if (lost) {
+          clearInterval(heartbeat);
+          return;
+        }
         /** Each renewal marks the lease lost as it settles, so a hung one cannot hide the other's failure. */
         const watch = (renewal: Promise<unknown>) =>
           renewal.then(
