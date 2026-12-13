@@ -18,12 +18,10 @@ const FIELDS =
   'input:not([type=hidden]):not([disabled]), textarea:not([disabled]), [role=combobox]';
 
 /**
- * The one layout every Marketplace dialog shares, built from the dialog primitives so a phone
- * shows the desktop dialog rather than a different one: the title and its metadata line stay
- * start-aligned, and the actions stay one row at every width, never full-width bars stacked
- * against each other. The row reads left to right: secondary and removing actions first, then
- * Cancel, then the confirming action last, all at the same button size with the design system's
- * gap; when the width runs out the groups wrap, still right-aligned.
+ * The one layout every Marketplace dialog shares, built from the dialog primitives, which lay a
+ * phone out like the desktop: a start-aligned title and one right-aligned row of actions. The row
+ * reads left to right: secondary and removing actions first, then Cancel, then the confirming
+ * action last; when the width runs out the groups wrap, still right-aligned.
  *
  * Focus opens on the first field, or the dialog itself, never on an info trigger.
  *
@@ -80,16 +78,14 @@ export default function Dialog({
   const header = (
     /* Clear of the close button, so a long title wraps before it rather than under it. */
     <OGDialogHeader className={showCloseButton ? 'pe-10' : undefined}>
-      <OGDialogTitle className="text-start break-words">{title}</OGDialogTitle>
+      <OGDialogTitle className="break-words">{title}</OGDialogTitle>
       {description != null && (
-        <OGDialogDescription className="text-start text-xs tabular-nums">
-          {description}
-        </OGDialogDescription>
+        <OGDialogDescription className="text-xs tabular-nums">{description}</OGDialogDescription>
       )}
     </OGDialogHeader>
   );
   const footer = (
-    <OGDialogFooter className="flex-row flex-wrap items-center justify-end gap-2 sm:space-x-0">
+    <OGDialogFooter className="items-center">
       {leftButtons != null && (
         <div className="me-auto flex flex-wrap items-center gap-2">{leftButtons}</div>
       )}
