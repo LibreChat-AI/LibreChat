@@ -89,7 +89,8 @@ export function createListingJobRunner(deps: ListingJobRunnerDeps): ListingJobRu
   let timer: NodeJS.Timeout | undefined;
   let running = false;
 
-  async function process(job: ListingJobRecord): Promise<void> {
+  /** `claimedAt` is taken before the claim, so the first deadline cannot outlast the claimed lease. */
+  async function process(job: ListingJobRecord, claimedAt: number): Promise<void> {
     const listingId = job.listingId;
     const key = `marketplace:listing-job:${job.tenantId ?? ''}:${listingId}`;
     const token = await deps.lock.acquire(key, leaseMs);
@@ -110,7 +111,7 @@ export function createListingJobRunner(deps: ListingJobRunnerDeps): ListingJobRu
     /** Set once a renewal finds the lock or the lease gone: another worker may own the job. */
     let lost = false;
     /** Until when a renewal has confirmed both the lock and the lease; a hung renewal cannot extend it. */
-    let confirmed = Date.now() + leaseMs;
+    let confirmed = claimedAt + leaseMs;
     const heartbeat = setInterval(
       () => {
         /** Once lost, the lock is left to expire so the job's new owner can take it. */
@@ -194,11 +195,12 @@ export function createListingJobRunner(deps: ListingJobRunnerDeps): ListingJobRu
   async function runOnce(): Promise<number> {
     let handled = 0;
     for (;;) {
+      const claimedAt = Date.now();
       const job = await runAsSystem(() => deps.db.claimListingJob(owner, leaseMs));
       if (!job) {
         return handled;
       }
-      await tenantStorage.run({ tenantId: job.tenantId }, () => process(job));
+      await tenantStorage.run({ tenantId: job.tenantId }, () => process(job, claimedAt));
       handled += 1;
     }
   }
