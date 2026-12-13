@@ -66,6 +66,11 @@ describe('Marketplace route', () => {
       expect(screen.getByText('v2 page null null null agent')).toBeInTheDocument();
     });
 
+    it('sends the v1 Top Picks address to the page with the promoted rail', () => {
+      renderAt('/workspace/marketplace/promoted');
+      expect(screen.getByText('v2 page null null null null')).toBeInTheDocument();
+    });
+
     it('keeps the search and sort of a v1 category address', () => {
       renderAt('/workspace/marketplace/code?q=bot&sort=popular');
       expect(screen.getByText('v2 page code bot popular agent')).toBeInTheDocument();
