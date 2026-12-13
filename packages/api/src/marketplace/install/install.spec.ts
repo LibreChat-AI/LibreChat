@@ -3,9 +3,18 @@ import request from 'supertest';
 import mongoose, { Types } from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { Permissions, PermissionTypes, ResourceType } from 'librechat-data-provider';
-import { createModels, createMethods, runAsSystem, tenantStorage } from '@librechat/data-schemas';
+import {
+  logger,
+  createModels,
+  createMethods,
+  runAsSystem,
+  tenantStorage,
+  SystemCapabilities,
+} from '@librechat/data-schemas';
 import type { NextFunction, Request, Response } from 'express';
+import type { IUser } from '@librechat/data-schemas';
 import type { MarketplaceRequest } from '../http';
+import type { ServerRequest } from '~/types';
 import {
   createInstallRepair,
   createAgentInstaller,
@@ -15,12 +24,17 @@ import {
   createInstallerRegistry,
   createMCPServerInstaller,
 } from './index';
+import { createAgent as createAgentService, toCreatedAgent } from '~/agents/creates';
+import { createInstructionsPromptAccess } from '~/agents/instructions/access';
+import { assertModelBoundContent } from '~/middleware/modelBoundContent';
+import { generateCapabilityCheck } from '~/middleware/capabilities';
 import { createNativePromptAdapter } from '~/prompts/native';
 import { createPromptService } from '~/prompts/service';
 import { createListingJobRunner } from '../moderation';
 import { resolveSkillCatalog } from '~/agents/skills';
 import { createDistributedLock } from '~/cache/lock';
 import { createMarketplaceRouter } from '../router';
+import { checkAccess } from '~/middleware/access';
 import { createKindRegistry } from '../kinds';
 import { installLockKey } from './service';
 import { loadAgent } from '~/agents/load';
@@ -93,27 +107,96 @@ const listingMCP = {
   needsAuth: async () => pendingMCPAuth,
 };
 
-/** The shared creation service, as far as the installer sees it: tool keys and the server index. */
-const createdInputs: Array<Record<string, unknown>> = [];
-const createAgent = async (
-  _req: unknown,
+/**
+ * The binding of `api/server/services/Agents/instructionsPrompt.js`, built from the same
+ * factories over the memory database.
+ */
+const instructionsPromptAccess = () => {
+  const { hasCapability } = generateCapabilityCheck({
+    getUserPrincipals: methods.getUserPrincipals,
+    hasCapabilityForPrincipals: methods.hasCapabilityForPrincipals,
+  });
+  return createInstructionsPromptAccess({
+    getResourcePermissionsMap: async ({ userId, role, resourceType, resourceIds }) =>
+      methods.getEffectivePermissionsForResources(
+        await methods.getUserPrincipals({ userId, role }),
+        resourceType,
+        resourceIds,
+      ),
+    canManagePrompts: (accessUser) => hasCapability(accessUser, SystemCapabilities.MANAGE_PROMPTS),
+    promptService: createPromptService({
+      db: methods,
+      grantPermission,
+      getAppConfig: jest.fn(),
+    } as unknown as Parameters<typeof createPromptService>[0]),
+    assertAgentInstructionsContent: ({ instructions, filters }) =>
+      assertModelBoundContent({ filters, agents: [{ instructions }] }),
+    canUsePrompts: (accessUser) =>
+      checkAccess({
+        user: accessUser as IUser,
+        permissionType: PermissionTypes.PROMPTS,
+        permissions: [Permissions.USE],
+        getRoleByName: methods.getRoleByName,
+      }),
+    logger,
+  });
+};
+
+/** The user may attach everything but tools named `forbidden`; MCP tools resolve to their server. */
+const toolFilterDeps = () => ({
+  getCachedTools: async () => ({}),
+  resolveConfigServers: async () => undefined,
+  filterAuthorizedTools: async ({
+    tools,
+    resolvedServerNames,
+  }: {
+    tools: string[];
+    resolvedServerNames?: Set<string>;
+  }) => {
+    const allowed = tools.filter((tool) => !tool.startsWith('forbidden'));
+    for (const tool of allowed) {
+      if (tool.includes('_mcp_')) {
+        resolvedServerNames?.add(tool.split('_mcp_').pop() as string);
+      }
+    }
+    return allowed;
+  },
+});
+
+/**
+ * The production binding of the shared creation service (`createAgentForRequest`) over the
+ * memory database. File pruning, agent-reference classification, the subagent check and the
+ * tool authorization are stand-ins: their implementations live in
+ * `api/server/controllers/agents/v1.js`, which a `packages/api` test cannot import, and the
+ * installed payloads carry no edges, subagents or tool resources.
+ */
+const createAgent = (
+  req: ServerRequest,
   input: Record<string, unknown>,
   fixed: Record<string, unknown>,
-) => {
-  createdInputs.push(input);
-  const tools = (input.tools as string[]).filter((tool) => tool);
-  const agent = await methods.createAgent({
-    ...input,
-    ...fixed,
-    tools,
-    id: `agent_${new Types.ObjectId().toString()}`,
-    author: VIEWER,
-    mcpServerNames: tools
-      .filter((tool) => tool.includes('_mcp_'))
-      .map((tool) => tool.split('_mcp_').pop() as string),
+) =>
+  createAgentService(input, {
+    user: req.user as never,
+    config: req.config,
+    request: req as never,
+    fixed,
+    deps: {
+      createAgent: (agentData) => methods.createAgent(agentData).then(toCreatedAgent),
+      getFiles: (filter, sort, select) =>
+        methods.getFiles(
+          filter,
+          sort as Parameters<typeof methods.getFiles>[1],
+          select as Parameters<typeof methods.getFiles>[2],
+        ),
+      pruneToolResourceFileIds: async () => 0,
+      replaceSubagentGraphAgentId: (subagents) => subagents,
+      classifyAgentReferences: async () => ({ missing: [], unauthorized: [] }),
+      checkSubagentReferences: async () => null,
+      instructionsPromptAccess: instructionsPromptAccess(),
+      ...toolFilterDeps(),
+      grantPermission: (grant) => grantPermission(grant),
+    },
   });
-  return { ok: true as const, value: { ...agent, _id: agent._id.toString() } as never };
-};
 
 const installers = () =>
   createInstallerRegistry([
@@ -129,14 +212,8 @@ const installers = () =>
       invalidateUserDoc: async (userId) => {
         invalidated.push(userId);
       },
-      createAgent: createAgent as never,
-      /** The user may attach everything but tools named `forbidden`. */
-      toolFilterDeps: () => ({
-        getCachedTools: async () => ({}),
-        resolveConfigServers: async () => undefined,
-        filterAuthorizedTools: async ({ tools }) =>
-          tools.filter((tool) => !tool.startsWith('forbidden')),
-      }),
+      createAgent,
+      toolFilterDeps,
       domainParser: async (domain) => domain.replace(/\./g, '---'),
       getDeploymentSkillIds: () => [],
       getFiles: async () => [],
@@ -329,7 +406,6 @@ afterAll(async () => {
 
 beforeEach(() => {
   ownsCopy = true;
-  createdInputs.length = 0;
   role = 'MARKET';
   tenant = TENANT;
   filters = undefined;
