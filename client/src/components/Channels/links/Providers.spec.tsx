@@ -479,6 +479,47 @@ describe('manage dialog', () => {
     expect(await within(dialog).findByRole('alert')).toBeInTheDocument();
   });
 
+  test('Escape pressed once the row reads Revoked closes when the summary reread lands', async () => {
+    api.getChannelProviderLinks.mockResolvedValue(page([link('d1')]));
+    const { user } = setup();
+    const dialog = await openDiscord(user);
+    await user.click(await within(dialog).findByRole('button', { name: /^Disconnect Guild d1/ }));
+    api.getChannelProviderLinks.mockResolvedValue(page([link('d1', { state: 'revoked' })]));
+    let release = () => {};
+    api.getChannelLinksSummary.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ providers: [{ ...discord, activeCount: 2 }, slack] });
+        }),
+    );
+    await user.click(within(dialog).getByRole('button', { name: /^Confirm disconnecting/ }));
+    expect(await within(dialog).findByText('Revoked')).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    expect(dialog).toBeInTheDocument();
+    release();
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    expect(api.revokeChannelProviderLink).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('button', { name: 'Manage Discord connections' })).toHaveFocus();
+  });
+
+  test('Escape pressed during a Disconnect all closes once it succeeds', async () => {
+    const { user } = setup();
+    const dialog = await openDiscord(user);
+    await user.click(await within(dialog).findByRole('button', { name: 'Disconnect all' }));
+    let finish = () => {};
+    api.revokeChannelProviderLinks.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ provider: 'discord', revokedCount: 3 });
+        }),
+    );
+    await user.click(within(dialog).getByRole('button', { name: 'Confirm' }));
+    await user.keyboard('{Escape}');
+    expect(dialog).toBeInTheDocument();
+    finish();
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+  });
+
   test('Load more waits for the reread after a disconnect', async () => {
     api.getChannelProviderLinks.mockResolvedValue(page([link('d1'), link('d2')], 'c2'));
     const { user } = setup();

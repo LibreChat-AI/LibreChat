@@ -70,6 +70,8 @@ export default function Manage({
   const bulkAsked = useRef(false);
   /** Set when Disconnect all succeeded: its button is about to go, whatever this render shows. */
   const bulkDone = useRef(false);
+  /** Set when a close was asked for while a write was in flight; the write's outcome decides it. */
+  const closing = useRef(false);
   const buttons = useRef(new Map<string, HTMLButtonElement>());
   const [filter, setFilter] = useState('');
   const [confirm, setConfirm] = useState<string | null>(null);
@@ -151,17 +153,29 @@ export default function Manage({
   }, [bulk]);
 
   const error = revoke.error ?? revokeAll.error;
+  const dismiss = () => {
+    closing.current = false;
+    setConfirm(null);
+    setBulk(false);
+    setFilter('');
+    revoke.reset();
+    revokeAll.reset();
+    onOpenChange(false);
+  };
   const close = (next: boolean) => {
+    if (next) return onOpenChange(true);
     // A request in flight keeps the dialog: resetting it here would re-enable stale controls.
-    if (!next && busy) return;
-    if (!next) {
-      setConfirm(null);
-      setBulk(false);
-      setFilter('');
-      revoke.reset();
-      revokeAll.reset();
+    // The close waits for the request instead, and a failure keeps the dialog to say why.
+    if (busy) {
+      closing.current = true;
+      return;
     }
-    onOpenChange(next);
+    dismiss();
+  };
+  /** Runs from a write's own callbacks, once its reread has settled and `busy` has cleared. */
+  const settle = (succeeded: boolean) => {
+    if (succeeded && closing.current) dismiss();
+    closing.current = false;
   };
 
   return (
@@ -176,10 +190,7 @@ export default function Manage({
         }}
         aria-describedby={undefined}
         onEscapeKeyDown={(event) => {
-          if (busy) {
-            event.preventDefault();
-            return;
-          }
+          if (busy) return;
           if (confirm) {
             event.preventDefault();
             setConfirm(null);
@@ -253,8 +264,12 @@ export default function Manage({
                       onSuccess: () => {
                         setConfirm(null);
                         setAfter(link.linkId);
+                        settle(true);
                       },
-                      onError: () => setConfirm(null),
+                      onError: () => {
+                        setConfirm(null);
+                        settle(false);
+                      },
                     })
                   }
                 />
@@ -302,7 +317,9 @@ export default function Manage({
                   revokeAll.mutate(summary.activeCount, {
                     onSuccess: () => {
                       bulkDone.current = true;
+                      settle(true);
                     },
+                    onError: () => settle(false),
                     onSettled: () => setBulk(false),
                   })
                 }
