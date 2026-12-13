@@ -254,6 +254,49 @@ describe('review decisions', () => {
     });
   });
 
+  it('leaves a listing rejected when the other rejection finishes while one is settling', async () => {
+    await inTenant('tenant-double-reject', async () => {
+      const listing = await createPublished();
+      await mongoose.models.Listing.updateOne({ _id: listing._id }, { $set: { state: 'pending' } });
+      const first = await createVersion(listing._id, 1);
+      const second = await createVersion(listing._id, 2);
+      const reject = (versionId: Types.ObjectId) =>
+        moderation.rejectListingVersion({
+          versionId,
+          reviewerId: new Types.ObjectId(),
+          notes: 'no',
+        });
+      const Version = mongoose.models.ListingVersion;
+      const exists = Version.exists.bind(Version);
+      let calls = 0;
+      /* The first rejection's check after its own version write (its second check) sees the
+         second version pending; the second rejection then runs to the end before it returns. */
+      const spy = jest.spyOn(Version, 'exists').mockImplementation(((
+        filter: Record<string, unknown>,
+      ) => {
+        const query = exists(filter);
+        calls += 1;
+        if (calls !== 2) {
+          return query;
+        }
+        return {
+          read: async (preference: string) => {
+            const seen = await query.read(preference);
+            await reject(second._id);
+            return seen;
+          },
+        };
+      }) as never);
+      try {
+        await reject(first._id);
+      } finally {
+        spy.mockRestore();
+      }
+      const row = await mongoose.models.Listing.findById(listing._id).lean<{ state: string }>();
+      expect(row?.state).toBe('rejected');
+    });
+  });
+
   it('returns the listing to rejected when its version was rejected before the flip', async () => {
     await inTenant('tenant-pending-race', async () => {
       const listing = await createPublished();
