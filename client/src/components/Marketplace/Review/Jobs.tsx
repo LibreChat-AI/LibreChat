@@ -1,8 +1,8 @@
 import { Button, Spinner } from '@librechat/client';
 import { useIncompleteListingJobsQuery } from '~/data-provider/Marketplace/review';
+import PageError, { usePageRetry } from '../PageError';
 import { JobStatus } from './Actions';
 import { useLocalize } from '~/hooks';
-import PageError from '../PageError';
 import { Title } from '../Listings';
 import { KINDS } from '../meta';
 
@@ -14,12 +14,13 @@ import { KINDS } from '../meta';
 export default function Jobs() {
   const localize = useLocalize();
   const query = useIncompleteListingJobsQuery(true);
+  const paging = usePageRetry(query);
   /** A job whose listing no longer resolves has nothing to open or retry against. */
   const items = (query.data?.pages.flatMap((page) => page.items) ?? []).flatMap((job) =>
     job.listing != null ? [{ id: job.id, listing: job.listing }] : [],
   );
 
-  if (query.isError && !query.data) {
+  if (query.isError && (!query.data || items.length === 0)) {
     return (
       <PageError
         message="com_marketplace_jobs_error"
@@ -54,13 +55,21 @@ export default function Jobs() {
           </li>
         ))}
       </ul>
-      {query.hasNextPage && (
+      {query.isError && (
+        <PageError
+          message="com_marketplace_jobs_error"
+          retry="com_marketplace_jobs_reload"
+          busy={query.isFetching}
+          onRetry={paging.retry}
+        />
+      )}
+      {query.hasNextPage && !query.isError && (
         <Button
           type="button"
           variant="outline"
           className="self-center"
           disabled={query.isFetchingNextPage}
-          onClick={() => query.fetchNextPage()}
+          onClick={paging.next}
         >
           {query.isFetchingNextPage && <Spinner className="size-4" />}
           {localize('com_ui_load_more')}

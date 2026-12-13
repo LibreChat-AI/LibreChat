@@ -33,21 +33,24 @@ export default function PageError({
 type Paged = {
   refetch: () => Promise<{ isError: boolean }>;
   fetchNextPage: () => Promise<{ isError: boolean }>;
+  /** When the query last loaded successfully; a later success means the failed page is history. */
+  dataUpdatedAt: number;
 };
 
 /**
  * React Query 4 cannot tell a failed next page from a failed background refresh, so the page
  * request is remembered: Retry asks for that page again only when it was the one that failed,
- * for the same query (`key`, e.g. the filters), and any later success clears it.
+ * for the same query (`key`, e.g. the filters), and only while nothing has loaded since.
  */
 export function usePageRetry(query: Paged, key = '') {
-  const failed = useRef<string | null>(null);
+  const failed = useRef<{ key: string; at: number } | null>(null);
   const next = async () => {
     const result = await query.fetchNextPage();
-    failed.current = result.isError ? key : null;
+    failed.current = result.isError ? { key, at: query.dataUpdatedAt } : null;
   };
   const retry = async () => {
-    if (failed.current === key) {
+    const page = failed.current;
+    if (page != null && page.key === key && page.at === query.dataUpdatedAt) {
       return next();
     }
     const result = await query.refetch();
