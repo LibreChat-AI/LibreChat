@@ -205,6 +205,8 @@ jest.mock('@librechat/api', () => ({
       buildInlineMemoryContext: (...args) => mockBuildInlineMemoryContext(...args),
       applyContextToAgent: (...args) => mockApplyContextToAgent(...args),
     }),
+  createMarketplaceAwareAgentLoader: (...args) =>
+    jest.requireActual('@librechat/api').createMarketplaceAwareAgentLoader(...args),
   isGranted: (...args) => mockIsGranted(...args),
   createKeyRunRecorder: jest.requireActual('@librechat/api').createKeyRunRecorder,
   collectModelBoundAgentFiles: (...args) =>

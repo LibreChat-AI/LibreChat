@@ -59,6 +59,8 @@ export interface PromptGroupRecord {
   readonly sourcePromptName?: string;
   readonly sourceProjectId?: string;
   readonly sourceDestination?: string;
+  /** A Marketplace copy; `disabled` is set by a security takedown. */
+  readonly marketplace?: { readonly disabled?: boolean };
 }
 
 /** A source-tagged selection; a mismatched `source` is rejected as `unsupported_source`. */
@@ -72,6 +74,8 @@ export interface NativeResolvedPrompt {
   readonly promptId: string;
   readonly prompt: string;
   readonly type: PromptKind;
+  /** Set for a Marketplace copy, whose `marketplace.disabled` can change after the content is cached. */
+  readonly marketplace?: true;
 }
 
 /** A Langfuse prompt is always text: a chat prompt is rejected before it reaches here. */

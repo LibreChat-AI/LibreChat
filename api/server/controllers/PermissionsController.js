@@ -14,6 +14,7 @@ const {
   maskAgentInsightsBit,
   sanitizeInsightsPermissionPrincipals,
   validateInsightsPermissionUpdates,
+  createPermissionUpdateHook,
 } = require('@librechat/api');
 const {
   bulkUpdateResourcePermissions,
@@ -29,6 +30,11 @@ const {
 } = require('~/server/services/GraphApiService');
 const db = require('~/models');
 const { invalidateCodeEnvironmentConfigCache } = require('~/server/services/Config');
+
+const afterPermissionUpdate = createPermissionUpdateHook({
+  syncListingVisibility: (id, attempts) => db.syncListingVisibility(id, attempts),
+  lowerListingVisibility: (id) => db.lowerListingVisibility(id),
+});
 
 const matchesCurrentTenant = (principal, tenantId) => {
   if (!tenantId || tenantId === SYSTEM_TENANT_ID) {
@@ -134,32 +140,39 @@ const updateResourcePermissions = async (req, res) => {
       });
     }
 
-    const results = await runAuditedPermissionUpdate({
-      req,
+    const listingStep = afterPermissionUpdate(
       resourceType,
       resourceId,
-      deps: {
-        recordAuditEntries: db.recordAuditEntries,
-        recordAuditEntry: db.recordAuditEntry,
-        getAgent: db.getAgent,
-        logger,
-      },
-      update: (beforeWrite, afterWrite) =>
-        bulkUpdateResourcePermissions({
-          resourceType,
-          resourceId,
-          maxWriteAttempts: req.config?.config?.permissions?.maxWriteAttempts,
-          leaseTtlMs: req.config?.config?.permissions?.leaseTtlMs,
-          leaseWaitMs: req.config?.config?.permissions?.leaseWaitMs,
-          leasePollMs: req.config?.config?.permissions?.leasePollMs,
-          leaseIndexBuildWaitMs: req.config?.config?.permissions?.leaseIndexBuildWaitMs,
-          updatedPrincipals: validatedPrincipals,
-          revokedPrincipals,
-          grantedBy: userId,
-          beforeWrite,
-          afterWrite,
-        }),
-    });
+      req.config?.config?.marketplace,
+    );
+    const results = await listingStep.run(() =>
+      runAuditedPermissionUpdate({
+        req,
+        resourceType,
+        resourceId,
+        deps: {
+          recordAuditEntries: db.recordAuditEntries,
+          recordAuditEntry: db.recordAuditEntry,
+          getAgent: db.getAgent,
+          logger,
+        },
+        update: (beforeWrite, afterWrite) =>
+          bulkUpdateResourcePermissions({
+            resourceType,
+            resourceId,
+            maxWriteAttempts: req.config?.config?.permissions?.maxWriteAttempts,
+            leaseTtlMs: req.config?.config?.permissions?.leaseTtlMs,
+            leaseWaitMs: req.config?.config?.permissions?.leaseWaitMs,
+            leasePollMs: req.config?.config?.permissions?.leasePollMs,
+            leaseIndexBuildWaitMs: req.config?.config?.permissions?.leaseIndexBuildWaitMs,
+            updatedPrincipals: validatedPrincipals,
+            revokedPrincipals,
+            grantedBy: userId,
+            beforeWrite: listingStep.before(beforeWrite),
+            afterWrite: listingStep.wrap(afterWrite),
+          }),
+      }),
+    );
 
     if (resourceType === ResourceType.CODE_ENVIRONMENT) {
       await invalidateCodeEnvironmentConfigCache(req.user.tenantId).catch((error) => {

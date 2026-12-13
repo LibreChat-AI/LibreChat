@@ -1,0 +1,187 @@
+import type {
+  ListingKind,
+  InstallState,
+  ListingState,
+  ResourceType,
+  TListingCard,
+  ListingCapability,
+  ListingVisibility,
+  ListingReviewState,
+} from 'librechat-data-provider';
+import type { Document, Types } from 'mongoose';
+
+/** The resource a listing's versions are cut from; absent once that resource is deleted. */
+export interface ListingSource {
+  type: ResourceType;
+  id: Types.ObjectId;
+}
+
+/**
+ * One marketplace listing. Its card and latest version move only when a version is approved, so
+ * nobody installs an unreviewed version. The author's name is read per page, never stored.
+ */
+export interface IListing {
+  _id: Types.ObjectId;
+  tenantId?: string;
+  kind: ListingKind;
+  /** Unique per tenant; the listing's address. */
+  slug: string;
+  ownerId: Types.ObjectId;
+  source?: ListingSource;
+  state: ListingState;
+  /** Derived from the listing's ACL rows by `syncListingVisibility`; never written directly. */
+  visibility: ListingVisibility;
+  visibilityRev?: number;
+  latestVersionId?: Types.ObjectId;
+  latestVersion?: number;
+  /** Versions whose interrupted approvals were rejected: no approval write may land them. */
+  landingFence?: Types.ObjectId[];
+  card: TListingCard;
+  stats: { installs: number; reports: number };
+  installsRaisedAt?: Date;
+  promoted: boolean;
+  promotedRank?: number;
+  /** mcpServer only: the marketplace-owned server installs are granted on. */
+  materializedId?: Types.ObjectId;
+  materializedVersion?: number;
+  publishedAt?: Date;
+  removedAt?: Date;
+  removedReason?: string;
+  createdAt?: Date;
+  updatedAt?: Date;
+}
+
+export type IListingDocument = IListing & Document<Types.ObjectId>;
+
+/** A text file snapshotted into a skill version. */
+export interface ListingVersionFile {
+  path: string;
+  size: number;
+  sha256: string;
+  storageKey: string;
+}
+
+export interface ListingVersionReview {
+  state: ListingReviewState;
+  reviewerId?: Types.ObjectId;
+  at?: Date;
+  notes?: string;
+  selfApproved: boolean;
+  /** Set while an approval moves the listing; one left behind marks an interrupted approval. */
+  landing?: boolean;
+}
+
+export interface ListingVersionScan {
+  /** A hard block stores no version; a stored version always has `false`. */
+  blocked: boolean;
+  /** Field path and rule of each warning, never the matched value. */
+  warnings: Array<{ path: string; rule: string }>;
+  acknowledgedAt?: Date;
+  scannerVersion: number;
+}
+
+/** One cut of a listing. Immutable once it leaves `pending`. */
+export interface IListingVersion {
+  _id: Types.ObjectId;
+  tenantId?: string;
+  listingId: Types.ObjectId;
+  /** Monotonic per listing, from 1. */
+  version: number;
+  kind: ListingKind;
+  /** The user who submitted this version; the daily version cap counts by it. */
+  submittedBy?: Types.ObjectId;
+  /** The card this version proposes; it becomes the listing's card on approval. */
+  card: TListingCard;
+  /** The kind's allowlisted payload; never the source document. */
+  payload: Record<string, unknown>;
+  files?: ListingVersionFile[];
+  /** sha256 of the canonical payload JSON plus file hashes. */
+  payloadHash: string;
+  requires: Array<{ listingId: Types.ObjectId; minVersion: number }>;
+  capabilities: ListingCapability[];
+  /** mcpServer: tool names seen at review. */
+  approvedTools?: string[];
+  changelog?: string;
+  review: ListingVersionReview;
+  scan: ListingVersionScan;
+  createdAt?: Date;
+  updatedAt?: Date;
+}
+
+export type IListingVersionDocument = IListingVersion & Document<Types.ObjectId>;
+
+/** Text of one skill version file, stored once per tenant by its content hash. */
+export interface IListingBlob {
+  _id: Types.ObjectId;
+  tenantId?: string;
+  sha256: string;
+  bytes: number;
+  content: string;
+  createdAt?: Date;
+}
+
+export type IListingBlobDocument = IListingBlob & Document<Types.ObjectId>;
+
+/** One user's report of a listing. Reports raise queue priority and never hide anything. */
+export interface IListingReport {
+  _id: Types.ObjectId;
+  tenantId?: string;
+  listingId: Types.ObjectId;
+  versionId?: Types.ObjectId;
+  reporterId: Types.ObjectId;
+  reason: string;
+  note?: string;
+  state: 'open' | 'resolved';
+  createdAt?: Date;
+  updatedAt?: Date;
+}
+
+export type IListingReportDocument = IListingReport & Document<Types.ObjectId>;
+
+/** The durable work a takedown leaves behind, one row per listing, resumable by its cursor. */
+export interface IListingJob {
+  _id: Types.ObjectId;
+  tenantId?: string;
+  listingId: Types.ObjectId;
+  type: 'takedown';
+  state: 'pending' | 'running' | 'done' | 'failed';
+  /** Security takedown: mark every copy disabled rather than leaving it with a banner. */
+  disableCopies: boolean;
+  reason?: string;
+  rerun?: boolean;
+  /** Each step's progress; a step resumes after the last id it finished. */
+  cursors: Record<string, string>;
+  steps: string[];
+  attempts: number;
+  nextAttemptAt: Date;
+  leaseUntil?: Date;
+  leaseOwner?: string;
+  /** Stable code of the last failure; never an error message. */
+  lastError?: string;
+  createdAt?: Date;
+  updatedAt?: Date;
+}
+
+export type IListingJobDocument = IListingJob & Document<Types.ObjectId>;
+
+/** One user's install of one listing: the copy it made, and how far making it got. */
+export interface IInstall {
+  _id: Types.ObjectId;
+  tenantId?: string;
+  userId: Types.ObjectId;
+  listingId: Types.ObjectId;
+  /** The version the copy was built from. */
+  versionId: Types.ObjectId;
+  targetType: ResourceType;
+  /** Allocated before the target exists, so a retry or the repair sweep finds it by id. */
+  targetId: Types.ObjectId;
+  state: InstallState;
+  /** Stable code of the failure behind `failed`. */
+  error?: { code: string };
+  idempotencyKey: string;
+  attempts: number;
+  createdAt?: Date;
+  updatedAt?: Date;
+}
+
+export type IInstallDocument = IInstall & Document<Types.ObjectId>;

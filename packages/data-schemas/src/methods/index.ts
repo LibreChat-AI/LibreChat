@@ -260,6 +260,10 @@ import {
   type AgentEventItemDelivery,
 } from './triggerDelivery';
 import { createSkillSyncMethods, type SkillSyncMethods } from './skillSync';
+import { createListingMethods, type ListingMethods } from './listing';
+import { createListingModerationMethods, type ListingModerationMethods } from './listingModeration';
+import { createListingBrowseMethods, type ListingBrowseMethods } from './listingBrowse';
+import { createListingInstallMethods, type ListingInstallMethods } from './listingInstall';
 import { createSkillLifecycleMethods, type SkillLifecycleMethods } from './skillLifecycle';
 import { createExhibitMethods, type ExhibitMethods } from './exhibit';
 import type {
@@ -408,6 +412,10 @@ export type AllMethods = {
   SkillSyncMethods &
   SkillLifecycleMethods &
   ExhibitMethods &
+  ListingMethods &
+  ListingModerationMethods &
+  ListingBrowseMethods &
+  ListingInstallMethods &
   AgentTriggerDeliveryMethods &
   AgentQueuedTurnMethods &
   ScheduleMethods &
@@ -697,6 +705,14 @@ export function createMethods(
     ...createSkillSyncMethods(mongoose),
     ...createSkillLifecycleMethods(mongoose),
     ...createExhibitMethods(mongoose, aclEntryMethods),
+    ...createListingMethods(mongoose),
+    ...createListingModerationMethods(mongoose),
+    ...createListingBrowseMethods(mongoose, {
+      findAccessibleResources: aclEntryMethods.findAccessibleResources,
+    }),
+    ...createListingInstallMethods(mongoose, {
+      findAccessibleResources: aclEntryMethods.findAccessibleResources,
+    }),
     ...agentTriggerDeliveryMethods,
     ...agentQueuedTurnMethods,
     ...createScheduleMethods(mongoose),
@@ -718,6 +734,35 @@ export function createMethods(
 
 export { ChatProjectError } from './chatProject';
 export type { ChatProjectViewer, ChatProjectGrant } from './chatProjectAccess';
+export { deriveListingVisibility } from './listing';
+export { MAX_LISTING_JOB_ATTEMPTS, LISTING_JOB_RETRY_DELAYS_MS } from './listingModeration';
+export type {
+  PendingVersion,
+  ReviewQueueItem,
+  ReviewQueuePage,
+  ModerationResult,
+  ListingJobRecord,
+  ListingJobView,
+} from './listingModeration';
+export type { ListingShareView } from './listing';
+export { COUNTED_INSTALL_STATES } from './installs';
+export type {
+  InstallableListing,
+  InstallableResult,
+  InstallStatusRecord,
+  InstallRecord,
+  InstalledRef,
+  ListingInstallMethods,
+} from './listingInstall';
+export type {
+  ListingRow,
+  ListingBrowseMethods,
+  ListingViewer,
+  BrowseListingsParams,
+  BrowseListingsResult,
+  ListingDetailRecord,
+  ListingDetailResult,
+} from './listingBrowse';
 export type { ChatProjectErrorCode } from './chatProject';
 export {
   InvalidAvailableProjectFilesCursorError,

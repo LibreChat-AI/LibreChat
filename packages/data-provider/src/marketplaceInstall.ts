@@ -1,0 +1,62 @@
+import { z } from 'zod';
+
+/** Where an install is: `pending` while its copy is being made, `failed` carries an error code. */
+export const INSTALL_STATES = [
+  'pending',
+  'active',
+  'needs_auth',
+  'failed',
+  'orphaned',
+  'disabled',
+] as const;
+export type InstallState = (typeof INSTALL_STATES)[number];
+
+/** The client's key for one install attempt; a retry with the same key makes no second copy. */
+export const installListingRequestSchema = z
+  .object({ idempotencyKey: z.string().min(1).max(128), versionId: z.string().max(64).optional() })
+  .strict();
+/** `versionId` is the version the user reviewed; when it is not the one applied, nothing changes. */
+export const updateListingRequestSchema = z
+  .object({ versionId: z.string().max(64).optional() })
+  .strict();
+export const uninstallListingRequestSchema = z
+  .object({ deleteCopy: z.boolean().default(false) })
+  .strict();
+
+export type TInstallListingRequest = z.infer<typeof installListingRequestSchema>;
+export type TUpdateListingRequest = z.input<typeof updateListingRequestSchema>;
+export type TUninstallListingRequest = z.input<typeof uninstallListingRequestSchema>;
+
+/**
+ * Where one dependency of a listing stands for the caller: `installed` at or above the version
+ * the listing needs, `installable` (an install or an update the install runs first), or
+ * `unavailable` (removed, hidden from the caller, or its latest version is below what is needed).
+ */
+export type RequirementState = 'installed' | 'installable' | 'unavailable';
+
+export interface TListingRequirement {
+  listingId: string;
+  kind?: string;
+  /** The dependency's card name; absent when the caller cannot see the listing. */
+  name?: string;
+  minVersion: number;
+  state: RequirementState;
+}
+
+/** The caller's install of one listing and whether a newer approved version is waiting. */
+export interface TListingInstall {
+  installed: boolean;
+  state?: InstallState;
+  /** The resource the install created: a prompt group or skill id. */
+  targetId?: string;
+  /** The installed version number. */
+  version?: number;
+  /** The stable failure code behind `failed`. */
+  error?: { code: string };
+  latestVersion?: number;
+  updateAvailable: boolean;
+  /** MCP installs: the marketplace server's name, the identity the client connects to. */
+  serverName?: string;
+  /** What the listing's latest version needs installed first, for the install dialog. */
+  requirements?: TListingRequirement[];
+}

@@ -94,6 +94,12 @@ import type {
   TTraceRecordDetail,
 } from './types/traces';
 import type {
+  TPublishListingRequest,
+  TPublishVersionRequest,
+  TPublishPreview,
+  TPublishListingResponse,
+} from './marketplace';
+import type {
   DeadLetterDismissed,
   DeadLetterRequeued,
   DeadLetterParams,
@@ -105,7 +111,10 @@ import type { RunGrantView, ConfirmRunGrant } from './types/runGrant';
 import type { HandoffDraft, HandoffProposal } from './handoff';
 import type { CodeWorkspaceSelection } from './code/workspace';
 import type { WatchesResponse } from './types/watches';
+import type * as mod from './marketplaceModeration';
+import type * as inst from './marketplaceInstall';
 import type { TFileConfig } from './file-config';
+import type * as l from './marketplaceRead';
 import type * as tl from './types/tools';
 import type * as t from './types';
 import {
@@ -1285,6 +1294,98 @@ export const getMarketplaceAgents = (params: ag.AgentListParams): Promise<ag.Age
     }),
   );
 };
+
+/* Marketplace v2 listings */
+
+export const listListings = (params?: l.TListingListParams): Promise<l.TListingPage> =>
+  request.get(endpoints.listings(params ?? {}));
+
+export const getListing = (slug: string): Promise<l.TListingDetail> =>
+  request.get(endpoints.listingBySlug(slug));
+
+export const getPromotedListings = (): Promise<l.TPromotedListings> =>
+  request.get(endpoints.promotedListings());
+
+/* Marketplace v2 moderation */
+
+export const getReviewQueue = (cursor?: string): Promise<mod.TReviewQueuePage> =>
+  request.get(endpoints.reviewQueue(cursor));
+
+export const getReviewVersion = (versionId: string): Promise<mod.TReviewVersion> =>
+  request.get(endpoints.reviewVersionDetail(versionId));
+
+export const getReviewVersionFile = (versionId: string, path: string): Promise<mod.TReviewFile> =>
+  request.get(endpoints.reviewVersionFile(versionId, path));
+
+export const getReportedListings = (cursor?: string): Promise<mod.TReportedPage> =>
+  request.get(endpoints.reportedListings(cursor));
+
+export const getListingReports = (id: string): Promise<mod.TListingReport[]> =>
+  request.get(endpoints.listingReports(id));
+
+export const getListingReviews = (id: string): Promise<mod.TListingReview[]> =>
+  request.get(endpoints.listingReviews(id));
+
+export const approveListingVersion = (
+  versionId: string,
+  body: mod.TApproveVersionRequest = {},
+): Promise<{ ok: true }> => request.post(endpoints.reviewVersion(versionId, 'approve'), body);
+
+export const rejectListingVersion = (
+  versionId: string,
+  body: mod.TRejectVersionRequest,
+): Promise<{ ok: true }> => request.post(endpoints.reviewVersion(versionId, 'reject'), body);
+
+export const unlistListing = (id: string): Promise<{ ok: true }> =>
+  request.post(endpoints.unlistListing(id));
+
+export const relistListing = (id: string): Promise<{ ok: true }> =>
+  request.post(endpoints.relistListing(id));
+
+export const promoteListing = (
+  id: string,
+  body: mod.TPromoteListingRequest = {},
+): Promise<{ ok: true }> => request.post(endpoints.promoteListing(id), body);
+
+export const demoteListing = (id: string): Promise<{ ok: true }> =>
+  request.post(endpoints.demoteListing(id));
+
+export const reportListing = (id: string, body: mod.TReportListingRequest): Promise<{ ok: true }> =>
+  request.post(endpoints.reportListing(id), body);
+
+export const takedownListing = (
+  id: string,
+  body: mod.TTakedownListingRequest,
+): Promise<{ ok: true }> => request.post(endpoints.takedownListing(id), body);
+
+export const getListingJobs = (id: string): Promise<mod.TListingJob[]> =>
+  request.get(endpoints.listingJobs(id));
+
+export const getIncompleteListingJobs = (cursor?: string): Promise<mod.TListingJobPage> =>
+  request.get(endpoints.incompleteListingJobs(cursor));
+
+export const retryListingJob = (id: string): Promise<{ ok: true }> =>
+  request.post(endpoints.retryListingJob(id));
+
+/* Marketplace v2 installs */
+
+export const getListingInstall = (id: string): Promise<inst.TListingInstall> =>
+  request.get(endpoints.listingInstall(id));
+
+export const installListing = (
+  id: string,
+  body: inst.TInstallListingRequest,
+): Promise<inst.TListingInstall> => request.post(endpoints.listingInstall(id), body);
+
+export const uninstallListing = (
+  id: string,
+  body: inst.TUninstallListingRequest = {},
+): Promise<{ ok: true }> => request.deleteWithOptions(endpoints.listingInstall(id), { data: body });
+
+export const updateListingInstall = (
+  id: string,
+  body: inst.TUpdateListingRequest = {},
+): Promise<inst.TListingInstall> => request.post(endpoints.updateListingInstall(id), body);
 
 /* Tools */
 
@@ -2839,4 +2940,27 @@ export function revokeAgentEventSubscriptionGrant(
   return request.deleteWithOptions(endpoints.agentEventSubscriptionGrant(id), {
     data: { expectedRevision },
   });
+}
+
+export function publishListing(payload: TPublishListingRequest): Promise<TPublishListingResponse> {
+  return request.post(endpoints.listingsRoot, payload);
+}
+
+export function publishListingVersion(
+  listingId: string,
+  payload: TPublishVersionRequest,
+): Promise<TPublishListingResponse> {
+  return request.post(endpoints.listingVersions(listingId), payload);
+}
+
+/** Projects and scans a source without storing anything; see `dryRun` on the publish request. */
+export function previewListing(payload: TPublishListingRequest): Promise<TPublishPreview> {
+  return request.post(endpoints.listingsRoot, { ...payload, dryRun: true });
+}
+
+export function previewListingVersion(
+  listingId: string,
+  payload: TPublishVersionRequest,
+): Promise<TPublishPreview> {
+  return request.post(endpoints.listingVersions(listingId), { ...payload, dryRun: true });
 }

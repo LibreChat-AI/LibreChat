@@ -84,16 +84,25 @@ export function createNativePromptAdapter(
   return {
     resolvePrompt: async ({ group, selection, loadedRevision }) => {
       const resolved =
-        selection.type === 'exact'
-          ? await resolveExact(store, group._id, selection.promptId, loadedRevision)
-          : await resolveProduction(store, group);
+        group.marketplace?.disabled === true
+          ? null
+          : await (selection.type === 'exact'
+              ? resolveExact(store, group._id, selection.promptId, loadedRevision)
+              : resolveProduction(store, group));
       if (resolved == null) {
         return {
           ok: false,
           error: { type: 'unavailable_selection', reason: selectionUnavailableReason(selection) },
         };
       }
-      return { ok: true, value: { source: 'native', ...resolved } };
+      return {
+        ok: true,
+        value: {
+          source: 'native',
+          ...resolved,
+          ...(group.marketplace && { marketplace: true as const }),
+        },
+      };
     },
 
     listRevisions: async ({ group }) => {

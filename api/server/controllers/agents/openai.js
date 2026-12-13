@@ -72,6 +72,7 @@ const {
   getSafeErrorMetadata,
   getUserFacingProviderError,
   getAgentErrorMetadata,
+  createMarketplaceAwareAgentLoader,
   createToolExecuteHandler,
   createOwnedToolEndHandler,
   buildNonStreamingResponse,
@@ -132,6 +133,7 @@ const { resolveConfigServers } = require('~/server/services/MCP');
 const agentKeyRuns = require('~/server/services/Agents/keyRuns');
 const { getMCPManager } = require('~/config');
 const db = require('~/models');
+const getAgent = createMarketplaceAwareAgentLoader(db.getAgent);
 
 const filterFilesByRemoteAgentAccess = (params) =>
   filterFilesByAgentAccess({ ...params, resourceType: ResourceType.REMOTE_AGENT });
@@ -408,7 +410,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
     },
     balance: agentRunBalance,
     execute: async (execution, scope) => {
-      const agentPromise = db.getAgent({ id: agentId });
+      const agentPromise = getAgent({ id: agentId });
       // Validation may return before this promise is awaited; preserve the original
       // promise for the later await while avoiding an unhandled speculative rejection.
       agentPromise.catch(() => {});
@@ -713,7 +715,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
           },
         },
         {
-          getAgent: db.getAgent,
+          getAgent,
           getVersionedAgent: db.getAgentWithVersionCount,
           loadToolsForSignal,
           getAppConfig,
@@ -1262,7 +1264,7 @@ const GetModelController = async (req, res) => {
       return sendErrorResponse(res, 401, 'Authentication required', 'auth_error');
     }
 
-    const agent = await db.getAgent({ id: model });
+    const agent = await getAgent({ id: model });
 
     if (!agent) {
       return sendErrorResponse(

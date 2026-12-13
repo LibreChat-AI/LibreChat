@@ -1,4 +1,12 @@
 import {
+  createInstallModel,
+  createListingModel,
+  createListingJobModel,
+  createListingBlobModel,
+  createListingReportModel,
+  createListingVersionModel,
+} from './listing';
+import {
   createChannelReplyModel,
   createChannelFeedbackEventModel,
   createChannelFeedbackModel,
@@ -124,6 +132,12 @@ export function createModels(mongoose: typeof import('mongoose')): {
   Artifact: ReturnType<typeof createArtifactModel>;
   ArtifactVersion: ReturnType<typeof createArtifactVersionModel>;
   ArtifactBlob: ReturnType<typeof createArtifactBlobModel>;
+  Listing: ReturnType<typeof createListingModel>;
+  ListingVersion: ReturnType<typeof createListingVersionModel>;
+  ListingBlob: ReturnType<typeof createListingBlobModel>;
+  ListingReport: ReturnType<typeof createListingReportModel>;
+  ListingJob: ReturnType<typeof createListingJobModel>;
+  Install: ReturnType<typeof createInstallModel>;
   ConversationTag: ReturnType<typeof createConversationTagModel>;
   SharedLink: ReturnType<typeof createSharedLinkModel>;
   ToolCall: ReturnType<typeof createToolCallModel>;
@@ -198,6 +212,12 @@ export function createModels(mongoose: typeof import('mongoose')): {
     Artifact: createArtifactModel(mongoose),
     ArtifactVersion: createArtifactVersionModel(mongoose),
     ArtifactBlob: createArtifactBlobModel(mongoose),
+    Listing: createListingModel(mongoose),
+    ListingVersion: createListingVersionModel(mongoose),
+    ListingBlob: createListingBlobModel(mongoose),
+    ListingReport: createListingReportModel(mongoose),
+    ListingJob: createListingJobModel(mongoose),
+    Install: createInstallModel(mongoose),
     ConversationTag: createConversationTagModel(mongoose),
     SharedLink: createSharedLinkModel(mongoose),
     ToolCall: createToolCallModel(mongoose),
