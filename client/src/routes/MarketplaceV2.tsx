@@ -77,8 +77,9 @@ export default function MarketplaceRoute() {
   }
   if (category != null) {
     const next = new URLSearchParams(location.search);
-    /* v1 category addresses only ever listed agents, so the Agents tab stays selected for them. */
-    if (!next.has('kind')) {
+    /* v1 category addresses only ever listed agents, so the Agents tab stays selected for them;
+       Top Picks lands on the unfiltered page instead, where the promoted rail is. */
+    if (!next.has('kind') && category !== 'promoted') {
       next.set('kind', 'agent');
     }
     if (!UNFILTERED.has(category)) {
