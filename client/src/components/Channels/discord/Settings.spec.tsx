@@ -647,6 +647,28 @@ it('keeps Refresh disabled for a second after a fast answer and ignores clicks m
   }
 });
 
+it('keeps the slash commands error on screen while a Retry is pending', async () => {
+  let answer: (value: { state: 'registered' }) => void = () => undefined;
+  const check = jest
+    .spyOn(dataService, 'getDiscordCommands')
+    .mockRejectedValue(new Error('unavailable'));
+  await page();
+  await openApp();
+  const retry = await screen.findByRole('button', { name: 'com_ui_retry' });
+  expect(screen.getByText('com_ui_discord_commands_error')).toBeVisible();
+  await waitFor(() => expect(retry).toBeEnabled());
+  const before = check.mock.calls.length;
+  check.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+  await userEvent.click(retry);
+  await waitFor(() => expect(check).toHaveBeenCalledTimes(before + 1));
+  expect(screen.getByText('com_ui_discord_commands_error')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'com_ui_retry' })).toHaveAttribute('aria-busy', 'true');
+  await act(async () => answer({ state: 'registered' }));
+  await waitFor(() =>
+    expect(screen.queryByText('com_ui_discord_commands_error')).not.toBeInTheDocument(),
+  );
+});
+
 it('shows saved credentials as set without sending them until one is replaced', async () => {
   const save = jest.spyOn(dataService, 'configureDiscordApplication').mockResolvedValue(app);
   await page();

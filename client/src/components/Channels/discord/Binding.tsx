@@ -6,6 +6,7 @@ import type { DiscordBindingChange } from 'librechat-data-provider';
 import { useDebounce, useLocalize } from '~/hooks';
 import { discordChannelId } from './destination';
 import Refresh, { useRefresh } from './Refresh';
+import Reveal from './Reveal';
 
 export default function Binding({
   agentId,
@@ -155,9 +156,9 @@ export default function Binding({
   };
   const retryBindings = useRefresh(existing);
   const retryGuilds = useRefresh(guilds);
-  const retryStatus = useRefresh(status);
+  const retryStatus = useRefresh(status, stable);
   return (
-    <section className="space-y-3 overflow-y-auto px-6 pb-6">
+    <section className="flex flex-col gap-3 overflow-y-auto px-6 pb-6">
       {existing.isSuccess && (
         <section aria-label={localize('com_ui_discord_existing')}>
           <h3 className="font-medium">{localize('com_ui_discord_existing')}</h3>
@@ -207,7 +208,7 @@ export default function Binding({
           )}
         </section>
       )}
-      {existing.isError && (
+      <Reveal open={retryBindings.failed} gap={3}>
         <Alert variant="error">
           {localize('com_ui_discord_bindings_error')}{' '}
           <Button
@@ -221,8 +222,8 @@ export default function Binding({
             {localize('com_ui_retry')}
           </Button>
         </Alert>
-      )}
-      {guilds.isError && (
+      </Reveal>
+      <Reveal open={retryGuilds.failed} gap={3}>
         <Alert variant="error">
           {localize('com_ui_discord_guild_error')}{' '}
           <Button
@@ -236,7 +237,7 @@ export default function Binding({
             {localize('com_ui_retry')}
           </Button>
         </Alert>
-      )}
+      </Reveal>
       {guilds.isSuccess && !active.length && !guilds.hasNextPage && (
         <Alert variant="warning">
           {localize('com_ui_discord_no_servers')}{' '}
@@ -301,7 +302,7 @@ export default function Binding({
           <p id={id + '-help'} className="text-text-secondary text-sm">
             {localize('com_ui_discord_copy_channel')}
           </p>
-          {status.isError && channel === stable && (
+          <Reveal open={retryStatus.failed && channel === stable} gap={3}>
             <Alert variant="error">
               {localize('com_ui_discord_inspect_failed')}{' '}
               <Button
@@ -315,7 +316,7 @@ export default function Binding({
                 {localize('com_ui_retry')}
               </Button>
             </Alert>
-          )}
+          </Reveal>
         </>
       )}
       <p id={id + '-status'} role="status" className={message ? undefined : 'sr-only'}>

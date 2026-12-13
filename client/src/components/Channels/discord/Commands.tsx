@@ -6,6 +6,7 @@ import type { DiscordApplicationSummary } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import { useLocalize } from '~/hooks';
 import Refresh, { useRefresh } from './Refresh';
+import Reveal from './Reveal';
 
 export default function Commands({
   app,
@@ -24,7 +25,7 @@ export default function Commands({
     () => dataService.getDiscordCommands(app.applicationId, app.revision),
     { retry: false, cacheTime: 0, enabled: !rejected },
   );
-  const check = useRefresh(status);
+  const check = useRefresh(status, app.applicationId + app.revision);
   const register = useMutation({
     mutationKey: [MutationKeys.discordRegister, principal, app.applicationId],
     mutationFn: () => dataService.registerDiscordCommands(app.applicationId, app.revision),
@@ -59,7 +60,7 @@ export default function Commands({
             )[result.state],
           );
   }
-  const failed = status.isError || register.isError;
+  const failed = check.failed || register.isError;
   const needed =
     status.isSuccess &&
     !register.isError &&
@@ -121,7 +122,9 @@ export default function Commands({
         </div>
         {action}
       </div>
-      {failed && <Alert variant="error">{localize('com_ui_discord_commands_error')}</Alert>}
+      <Reveal open={failed} gap={2}>
+        <Alert variant="error">{localize('com_ui_discord_commands_error')}</Alert>
+      </Reveal>
     </section>
   );
 }

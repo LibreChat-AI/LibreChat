@@ -16,8 +16,18 @@ export default function Refresh({ spinning }: { spinning: boolean }) {
 }
 
 /** Refetches a query for a Refresh or Retry button: `busy` stays on while it runs and for at
- *  least `HOLD`, and a click while busy sends nothing. */
-export function useRefresh(query: { isFetching: boolean; refetch: () => unknown }) {
+ *  least `HOLD`, and a click while busy sends nothing. `failed` is the query's error, kept
+ *  through a refetch (a query with no data drops its error when it starts one), so a notice
+ *  stays put until the new answer arrives. `scope` names what the query asks about: a fetch for
+ *  another scope starts clean instead of inheriting the last one's error. */
+export function useRefresh(
+  query: { isError: boolean; isFetching: boolean; refetch: () => unknown },
+  scope?: string,
+) {
+  const settled = useRef({ scope, error: query.isError });
+  if (settled.current.scope !== scope) settled.current = { scope, error: false };
+  if (!query.isFetching) settled.current.error = query.isError;
+  const failed = query.isError || (query.isFetching && settled.current.error);
   const [held, setHeld] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout>>();
   useEffect(() => () => clearTimeout(timer.current), []);
@@ -31,5 +41,5 @@ export function useRefresh(query: { isFetching: boolean; refetch: () => unknown 
     }, HOLD);
     void query.refetch();
   };
-  return { busy, run };
+  return { busy, failed, run };
 }

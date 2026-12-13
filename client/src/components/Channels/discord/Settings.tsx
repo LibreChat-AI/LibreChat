@@ -36,6 +36,7 @@ import Application from './Application';
 import Commands from './Commands';
 import Loading from '../Loading';
 import Refresh, { useRefresh } from './Refresh';
+import Reveal from './Reveal';
 import { cn } from '~/utils';
 
 type Registration = { data?: DiscordRegistrationStatus; isLoading: boolean; isError: boolean };
@@ -342,8 +343,10 @@ function Management({
     'aria-busy': again.busy,
     onClick: again.run,
   };
-  const guildError = guilds.isError && (
-    <ErrorCard message={localize('com_ui_discord_guild_error')} action={retryGuilds} />
+  const guildError = (gap: 3 | 4 | 6) => (
+    <Reveal open={again.failed} gap={gap}>
+      <ErrorCard message={localize('com_ui_discord_guild_error')} action={retryGuilds} />
+    </Reveal>
   );
   const serverList = (items: DiscordGuildSummary[]) =>
     items.map((guild) => (
@@ -357,7 +360,7 @@ function Management({
     ));
 
   /** An inventory failure shows in the dialog in front, where its Retry can be reached. */
-  const failure = phase !== 'closed' && query.isError && (
+  const failure = phase !== 'closed' && reload.failed && (
     <ErrorCard
       message={localize('com_ui_discord_management_error')}
       action={{
@@ -456,7 +459,7 @@ function Management({
             <p id={confirmationId} className="text-text-secondary text-sm text-pretty">
               {localize('com_ui_discord_disconnect_explain')}
             </p>
-            {guildError}
+            {guildError(4)}
             {!valid && guilds.isSuccess && !disconnect.isLoading && (
               <Alert variant="error">{localize('com_ui_discord_review_current')}</Alert>
             )}
@@ -570,7 +573,7 @@ function Management({
                 <Install applicationId={managed.applicationId} disabled={registering} />
               )}
             </div>
-            {guildError}
+            {guildError(3)}
             {guilds.isLoading && <Loading />}
             <ul
               aria-label={localize('com_ui_discord_servers_of', { 0: name })}
@@ -646,7 +649,7 @@ function Management({
             })}
           </ul>
         )}
-        {guildError}
+        {guildError(6)}
         {/* Servers left by a removed app have no bot view, so they stay here to be disconnected. */}
         {orphans.length > 0 && (
           <section aria-labelledby="discord-guilds-heading" className="flex flex-col gap-3">
