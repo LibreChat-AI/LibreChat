@@ -5,7 +5,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tansta
 import type { DiscordBindingChange } from 'librechat-data-provider';
 import { useDebounce, useLocalize } from '~/hooks';
 import { discordChannelId } from './destination';
-import Refresh from './Refresh';
+import Refresh, { useRefresh } from './Refresh';
 
 export default function Binding({
   agentId,
@@ -153,6 +153,9 @@ export default function Binding({
       },
     });
   };
+  const retryBindings = useRefresh(existing);
+  const retryGuilds = useRefresh(guilds);
+  const retryStatus = useRefresh(status);
   return (
     <section className="space-y-3 overflow-y-auto px-6 pb-6">
       {existing.isSuccess && (
@@ -210,11 +213,11 @@ export default function Binding({
           <Button
             type="button"
             variant="alert-action"
-            disabled={existing.isFetching}
-            aria-busy={existing.isFetching}
-            onClick={() => void existing.refetch()}
+            disabled={retryBindings.busy}
+            aria-busy={retryBindings.busy}
+            onClick={retryBindings.run}
           >
-            <Refresh spinning={existing.isFetching} />
+            <Refresh spinning={retryBindings.busy} />
             {localize('com_ui_retry')}
           </Button>
         </Alert>
@@ -225,11 +228,11 @@ export default function Binding({
           <Button
             type="button"
             variant="alert-action"
-            disabled={guilds.isFetching}
-            aria-busy={guilds.isFetching}
-            onClick={() => void guilds.refetch()}
+            disabled={retryGuilds.busy}
+            aria-busy={retryGuilds.busy}
+            onClick={retryGuilds.run}
           >
-            <Refresh spinning={guilds.isFetching} />
+            <Refresh spinning={retryGuilds.busy} />
             {localize('com_ui_retry')}
           </Button>
         </Alert>
@@ -304,11 +307,11 @@ export default function Binding({
               <Button
                 type="button"
                 variant="alert-action"
-                disabled={status.isFetching}
-                aria-busy={status.isFetching}
-                onClick={() => void status.refetch()}
+                disabled={retryStatus.busy}
+                aria-busy={retryStatus.busy}
+                onClick={retryStatus.run}
               >
-                <Refresh spinning={status.isFetching} />
+                <Refresh spinning={retryStatus.busy} />
                 {localize('com_ui_retry')}
               </Button>
             </Alert>

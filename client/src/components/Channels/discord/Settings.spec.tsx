@@ -1,7 +1,7 @@
 import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
 import { dataService, QueryKeys } from 'librechat-data-provider';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import Settings from './Settings';
 
@@ -86,7 +86,7 @@ beforeEach(() => {
 });
 afterEach(() => jest.restoreAllMocks());
 
-it('stacks each dialog on the one that opened it and returns focus as each closes', async () => {
+it('opens each dialog on top of the one that opened it and returns focus as each closes', async () => {
   await page(false);
   const manage = await screen.findByRole('button', { name: 'com_ui_discord_manage_apps' });
   await userEvent.click(manage);
@@ -103,11 +103,10 @@ it('stacks each dialog on the one that opened it and returns focus as each close
   const front = await screen.findByRole('dialog', {
     name: 'com_ui_discord_named_credentials Support',
   });
-  // The dialogs underneath stay open and shrink back behind the one in front.
+  // The dialogs underneath stay open.
   expect(bot).toHaveAttribute('data-state', 'open');
-  expect(bot).toHaveAttribute('data-covered');
-  expect(list).toHaveAttribute('data-covered');
-  expect(front).not.toHaveAttribute('data-covered');
+  expect(list).toHaveAttribute('data-state', 'open');
+  expect(front).toBeInTheDocument();
   // Escape closes only the dialog in front, and focus returns to the control that opened it.
   await userEvent.keyboard('{Escape}');
   await waitFor(() =>
@@ -115,7 +114,6 @@ it('stacks each dialog on the one that opened it and returns focus as each close
       within(bot).getByRole('button', { name: 'com_ui_discord_manage_credentials' }),
     ).toHaveFocus(),
   );
-  expect(bot).not.toHaveAttribute('data-covered');
   await userEvent.click(within(bot).getByRole('button', { name: 'Close' }));
   await waitFor(() => expect(row).toHaveFocus());
   await userEvent.click(within(list).getByRole('button', { name: 'com_ui_discord_add_app' }));
@@ -615,24 +613,38 @@ it("loads a bot's later servers from its own view", async () => {
   expect(await screen.findByRole('listitem', { name: 'Design' })).toBeVisible();
 });
 
-it('disables Refresh while its check runs', async () => {
-  let finish!: () => void;
-  jest
+it('keeps Refresh disabled for a second after a fast answer and ignores clicks meanwhile', async () => {
+  const check = jest
     .spyOn(dataService, 'getDiscordCommands')
-    .mockResolvedValueOnce({ state: 'registered' })
-    .mockResolvedValueOnce({ state: 'registered' })
-    .mockImplementationOnce(
-      () => new Promise((resolve) => (finish = () => resolve({ state: 'registered' }))),
-    );
+    .mockResolvedValue({ state: 'registered' });
   await page();
   await openApp();
   const refresh = await screen.findByRole('button', { name: 'com_ui_refresh' });
   await waitFor(() => expect(refresh).toBeEnabled());
-  await userEvent.click(refresh);
-  await waitFor(() => expect(refresh).toBeDisabled());
-  expect(refresh).toHaveAttribute('aria-busy', 'true');
-  finish();
-  await waitFor(() => expect(refresh).toBeEnabled());
+  const before = check.mock.calls.length;
+  jest.useFakeTimers();
+  try {
+    fireEvent.click(refresh);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(check).toHaveBeenCalledTimes(before + 1);
+    expect(refresh).toBeDisabled();
+    expect(refresh).toHaveAttribute('aria-busy', 'true');
+    fireEvent.click(refresh);
+    await act(async () => {
+      jest.advanceTimersByTime(900);
+    });
+    expect(refresh).toBeDisabled();
+    fireEvent.click(refresh);
+    await act(async () => {
+      jest.advanceTimersByTime(100);
+    });
+    expect(refresh).toBeEnabled();
+    expect(check).toHaveBeenCalledTimes(before + 1);
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 it('shows saved credentials as set without sending them until one is replaced', async () => {

@@ -35,7 +35,7 @@ import ProviderIcon from '../links/ProviderIcon';
 import Application from './Application';
 import Commands from './Commands';
 import Loading from '../Loading';
-import Refresh from './Refresh';
+import Refresh, { useRefresh } from './Refresh';
 import { cn } from '~/utils';
 
 type Registration = { data?: DiscordRegistrationStatus; isLoading: boolean; isError: boolean };
@@ -69,15 +69,13 @@ function focusFirst(dialog: HTMLElement | null) {
   return true;
 }
 
-/** A dialog opened from another one. Only the dialog in front shows a scrim, so the page and the
- *  dialogs under it are dimmed once. */
+/** A dialog opened from another one, on top of it. */
 function Layer({
   open,
   title,
   busy,
   confirm = false,
   dialogRef,
-  covered = false,
   failure,
   onClose,
   onRestore,
@@ -89,8 +87,6 @@ function Layer({
   /** A confirmation answers with Cancel or Confirm only, so it has no X. */
   confirm?: boolean;
   dialogRef?: RefObject<HTMLDivElement>;
-  /** Another dialog is open on this one. */
-  covered?: boolean;
   /** An inventory failure with its Retry, shown in place of the content, which stays mounted. */
   failure?: ReactNode;
   onClose: () => void;
@@ -118,8 +114,6 @@ function Layer({
         ref={ref}
         className="max-w-xl"
         title={title}
-        stacked
-        covered={covered}
         showCloseButton={!busy && !confirm}
         showCancelButton={false}
         headerClassName="text-start [overflow-wrap:anywhere]"
@@ -151,7 +145,7 @@ function Layer({
 
 type Opened<T> = { value: T; open: boolean };
 
-/** Closes a stacked dialog but keeps its subject, so its content stays while it animates out. */
+/** Closes a nested dialog but keeps its subject, so its content stays while it animates out. */
 const shut = <T,>(item: Opened<T> | null) => (item ? { ...item, open: false } : null);
 
 function Management({
@@ -186,7 +180,7 @@ function Management({
     if (target && shown(target)) target.focus();
     else focusTitle([bot.current, list.current].find((node) => shown(node)) ?? null);
   };
-  /** Closes every stacked dialog, back to the list. */
+  /** Closes every nested dialog, back to the list. */
   const home = useCallback(() => {
     setManaging(shut);
     setForm(shut);
@@ -335,16 +329,18 @@ function Management({
     disconnect.reset();
     setRemoving({ value: guild, open: true });
   };
+  const again = useRefresh(guilds);
+  const reload = useRefresh(query);
   const retryGuilds = {
     label: (
       <>
-        <Refresh spinning={guilds.isFetching} />
+        <Refresh spinning={again.busy} />
         {localize('com_ui_retry')}
       </>
     ),
-    disabled: guilds.isFetching,
-    'aria-busy': guilds.isFetching,
-    onClick: () => void guilds.refetch(),
+    disabled: again.busy,
+    'aria-busy': again.busy,
+    onClick: again.run,
   };
   const guildError = guilds.isError && (
     <ErrorCard message={localize('com_ui_discord_guild_error')} action={retryGuilds} />
@@ -367,13 +363,13 @@ function Management({
       action={{
         label: (
           <>
-            <Refresh spinning={query.isFetching} />
+            <Refresh spinning={reload.busy} />
             {localize('com_ui_retry')}
           </>
         ),
-        disabled: query.isFetching,
-        'aria-busy': query.isFetching,
-        onClick: () => void query.refetch(),
+        disabled: reload.busy,
+        'aria-busy': reload.busy,
+        onClick: reload.run,
       }}
     />
   );
@@ -511,7 +507,6 @@ function Management({
         title={name}
         busy={busy}
         dialogRef={bot}
-        covered={top === 'form' || top === 'confirm'}
         failure={top === 'bot' && failure}
         onClose={() => setManaging(shut)}
         onRestore={() => restore('discord-manage-' + managed.applicationId)}
@@ -716,7 +711,6 @@ function Management({
           ref={list}
           className="max-w-xl"
           title={localize('com_ui_discord_name')}
-          covered={top !== 'list'}
           showCloseButton={!busy}
           showCancelButton={false}
           headerClassName="text-start [overflow-wrap:anywhere]"

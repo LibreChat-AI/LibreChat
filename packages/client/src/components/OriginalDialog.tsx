@@ -11,12 +11,6 @@ import { cn } from '~/utils';
 
 const DialogDepthContext = React.createContext(0);
 
-/** Where a `stacked` dialog reports its height (null once gone) to the dialog it covers. */
-const DialogStackContext = React.createContext<((height: number | null) => void) | null>(null);
-
-/** How far a covered dialog's top edge shows above the one stacked on it. */
-const STACK_PEEK = 12;
-
 /** Current OGDialog nesting depth (0 when rendered outside any dialog). */
 export const useDialogDepth = (): number => React.useContext(DialogDepthContext);
 
@@ -418,18 +412,6 @@ type DialogContentProps = React.ComponentPropsWithoutRef<typeof DialogPrimitive.
   /** Keep the portal mounted while closed so the caller can animate the exit itself. */
   forceMount?: true;
   focusOutline?: FocusOutline;
-  /**
-   * Opened on top of another dialog, which passes `covered` meanwhile. The scrim of the dialog
-   * under it already dims the page, so this one stays clear and the page is never dimmed twice;
-   * this dialog reports its height so the one under it can peek out above it.
-   */
-  stacked?: boolean;
-  /**
-   * Another dialog is `stacked` on this one: this dialog shrinks back and dims a little, its top
-   * edge showing above the one in front. Passing it at all, even `false`, marks a dialog that
-   * can be covered, so it eases back when uncovered.
-   */
-  covered?: boolean;
 };
 
 /** Positioning and appearance a `bare` content opts out of. */
@@ -450,8 +432,6 @@ const DialogContent: React.ForwardRefExoticComponent<
     bare?: boolean;
     forceMount?: true;
     focusOutline?: FocusOutline;
-    stacked?: boolean;
-    covered?: boolean;
   } & React.RefAttributes<HTMLDivElement>
 > = React.forwardRef<React.ElementRef<typeof DialogPrimitive.Content>, DialogContentProps>(
   (
@@ -462,8 +442,6 @@ const DialogContent: React.ForwardRefExoticComponent<
       bare = false,
       forceMount,
       focusOutline,
-      stacked = false,
-      covered,
       children,
       style,
       onEscapeKeyDown: propsOnEscapeKeyDown,
@@ -486,70 +464,23 @@ const DialogContent: React.ForwardRefExoticComponent<
       onClose: () => escapeFallbackRef.current?.click(),
     });
     useExitOnUnmount(overlayRef, contentRef);
-    const report = React.useContext(DialogStackContext);
-    /** Height of the dialog stacked on this one, as it reported it. */
-    const [cover, setCover] = React.useState<number | null>(null);
-    const [node, setNode] = React.useState<HTMLDivElement | null>(null);
-    const track = React.useCallback(
-      (element: HTMLDivElement | null) => {
-        setNode(element);
-        const cleanup = composedRef(element);
-        if (!cleanup) return undefined;
-        return () => {
-          setNode(null);
-          cleanup();
-        };
-      },
-      [composedRef],
-    );
-    const lowered = covered === true && cover != null && !bare;
-    const vars = {
-      '--dialog-cover': lowered ? `${cover / 2 + STACK_PEEK}px` : undefined,
-    } as React.CSSProperties;
-    /** The covered dialog rises so its top shows `STACK_PEEK` above this one's, which reports the
-     *  height it spans once its own peek is counted, so a third dialog clears both. */
-    React.useEffect(() => {
-      if (!stacked || report == null || node == null) return;
-      const send = () =>
-        report(lowered ? Math.max(node.offsetHeight, cover + STACK_PEEK * 2) : node.offsetHeight);
-      send();
-      if (typeof ResizeObserver === 'undefined') return () => report(null);
-      const observer = new ResizeObserver(send);
-      observer.observe(node);
-      return () => {
-        observer.disconnect();
-        report(null);
-      };
-    }, [stacked, report, node, lowered, cover]);
 
     return (
       <DialogPortal forceMount={forceMount}>
-        <DialogOverlay
-          ref={overlayRef}
-          className={cn(stacked && 'bg-transparent', overlayClassName)}
-        />
+        <DialogOverlay ref={overlayRef} className={overlayClassName} />
         <DialogPrimitive.Content
-          ref={track}
-          style={{
-            ...style,
-            zIndex: contentZIndex,
-            ...vars,
-          }}
-          data-covered={lowered ? '' : undefined}
+          ref={composedRef}
+          style={{ ...style, zIndex: contentZIndex }}
           onEscapeKeyDown={handleEscapeKeyDown}
           className={cn(
             'text-text-primary fixed',
             !bare && DIALOG_SURFACE_CLASSES,
-            !bare &&
-              covered !== undefined &&
-              // A shorter dialog rises past the top of the one in front; a taller one shows already.
-              'origin-top data-covered:translate-y-[calc(-50%_+_min(0px,_50%_-_var(--dialog-cover)))] data-covered:brightness-90 motion-safe:transition-[scale,translate,filter] motion-safe:duration-200 motion-safe:data-covered:scale-95',
             focusOutlineVariants({ focusOutline }),
             className,
           )}
           {...props}
         >
-          <DialogStackContext.Provider value={setCover}>{children}</DialogStackContext.Provider>
+          {children}
           <DialogPrimitive.Close
             ref={escapeFallbackRef}
             className="sr-only"

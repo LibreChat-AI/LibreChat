@@ -5,7 +5,7 @@ import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import type { DiscordApplicationSummary } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import { useLocalize } from '~/hooks';
-import Refresh from './Refresh';
+import Refresh, { useRefresh } from './Refresh';
 
 export default function Commands({
   app,
@@ -24,6 +24,7 @@ export default function Commands({
     () => dataService.getDiscordCommands(app.applicationId, app.revision),
     { retry: false, cacheTime: 0, enabled: !rejected },
   );
+  const check = useRefresh(status);
   const register = useMutation({
     mutationKey: [MutationKeys.discordRegister, principal, app.applicationId],
     mutationFn: () => dataService.registerDiscordCommands(app.applicationId, app.revision),
@@ -88,14 +89,14 @@ export default function Commands({
         size="sm"
         variant="outline"
         className="shrink-0"
-        disabled={status.isFetching || register.isLoading}
-        aria-busy={status.isFetching}
+        disabled={check.busy || register.isLoading}
+        aria-busy={check.busy}
         onClick={() => {
           register.reset();
-          void status.refetch();
+          check.run();
         }}
       >
-        <Refresh spinning={status.isFetching} />
+        <Refresh spinning={check.busy} />
         {localize(failed ? 'com_ui_retry' : 'com_ui_refresh')}
       </Button>
     );
