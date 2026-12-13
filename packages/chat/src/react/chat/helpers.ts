@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from 'react';
-import { useAtom, useSetAtom } from 'jotai';
+import { useAtom, useSetAtom, useStore } from 'jotai';
 import { isRetiredEndpoint } from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
 import type { MouseEvent } from 'react';
@@ -28,7 +28,13 @@ const pickTailPlace = (tail: TMessage | null): Pick<TMessage, 'depth' | 'parentM
  */
 export default function useChatHelpers(index = 0, paramId?: string): ChatContract {
   const host = useChatHost();
-  const [files, setFiles] = useAtom(filesFamily(index));
+  const store = useStore();
+  const filesAtom = filesFamily(index);
+  /* Read `files` from the store at render time so it stays in lockstep with
+     `useIsSubmitting(index)` when an effect (e.g. dictation auto-send) updates
+     both atoms before React commits the Jotai snapshot. */
+  const [, setFiles] = useAtom(filesAtom);
+  const files = store.get(filesAtom);
   const [filesLoading, setFilesLoading] = useState(false);
 
   const cache = host.useMessageCache();
