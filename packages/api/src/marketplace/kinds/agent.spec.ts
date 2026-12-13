@@ -1,5 +1,7 @@
-import { Types } from 'mongoose';
+import mongoose, { Types } from 'mongoose';
+import { MongoMemoryServer } from 'mongodb-memory-server';
 import { ListingErrorCodes } from 'librechat-data-provider';
+import { createModels, createMethods, tenantStorage } from '@librechat/data-schemas';
 import type { AgentDoc, AgentKindDeps, AgentActionDoc } from './agent';
 import type { ServerRequest } from '~/types';
 import { createAgentKind, agentCapabilities } from './agent';
@@ -12,8 +14,8 @@ const SPEC = JSON.stringify({
   paths: { '/ping': { get: { operationId: 'ping', responses: { '200': { description: 'ok' } } } } },
 });
 
-const DOCS_LISTING = new Types.ObjectId().toString();
-const SKILL_LISTING = new Types.ObjectId().toString();
+const TENANT = 'tenant-a';
+const AUTHOR = new Types.ObjectId();
 const LIMITS = { maxFileBytes: 1024, maxVersionBytes: 4096, maxFiles: 10 };
 
 /** A value in every slot an author could have put a credential, so none can be told by name. */
@@ -75,34 +77,115 @@ const action: AgentActionDoc = {
   },
 };
 
-function kindWith(
+let server: MongoMemoryServer;
+let methods: ReturnType<typeof createMethods>;
+let DOCS_LISTING = '';
+let SKILL_LISTING = '';
+let sourceId = '';
+
+/** A listing at version 3, published unless a state is given, as the publish flow leaves it. */
+async function seedListing(kind: string, state = 'published'): Promise<string> {
+  const listing = await mongoose.models.Listing.create({
+    kind,
+    slug: `${kind}-${new Types.ObjectId().toString()}`,
+    ownerId: AUTHOR,
+    state,
+    visibility: 'tenant',
+    card: { name: kind, summary: '', category: '', tags: [] },
+    latestVersion: 3,
+    tenantId: TENANT,
+  });
+  return listing._id.toString();
+}
+
+beforeAll(async () => {
+  server = await MongoMemoryServer.create();
+  await mongoose.connect(server.getUri());
+  createModels(mongoose);
+  methods = createMethods(mongoose);
+}, 60_000);
+
+afterAll(async () => {
+  await mongoose.disconnect();
+  await server.stop();
+});
+
+beforeEach(async () => {
+  DOCS_LISTING = await seedListing('mcpServer');
+  SKILL_LISTING = await seedListing('skill');
+});
+
+afterEach(async () => {
+  for (const model of ['Agent', 'Action', 'MCPServer', 'Skill', 'Listing']) {
+    await mongoose.models[model].deleteMany({});
+  }
+});
+
+/**
+ * Seeds the source agent, its actions, the `docs` MCP server and the skill the agent references
+ * (the doc's `skills` entries become that skill's id), then wires the kind to the real methods.
+ */
+async function kindWith(
   doc: AgentDoc,
-  options: { actions?: AgentActionDoc[]; listed?: boolean } = {},
-): ReturnType<typeof createAgentKind> {
+  options: { actions?: AgentActionDoc[]; listed?: boolean; docsListing?: string } = {},
+): Promise<ReturnType<typeof createAgentKind>> {
+  const skillId = new Types.ObjectId();
+  const agentId = new Types.ObjectId();
+  sourceId = agentId.toString();
+  await mongoose.models.Agent.collection.insertOne({
+    ...doc,
+    _id: agentId,
+    author: AUTHOR,
+    tenantId: TENANT,
+    ...(doc.skills ? { skills: doc.skills.map(() => skillId.toString()) } : {}),
+  });
+  await mongoose.models.Skill.collection.insertOne({
+    _id: skillId,
+    name: 'skill-one',
+    author: AUTHOR,
+    tenantId: TENANT,
+    marketplace: { listingId: new Types.ObjectId(SKILL_LISTING) },
+  });
+  await mongoose.models.MCPServer.collection.insertOne({
+    serverName: 'docs',
+    normalizedServerName: 'docs',
+    config: {},
+    author: AUTHOR,
+    tenantId: TENANT,
+    ...(options.listed === false
+      ? {}
+      : { listingId: new Types.ObjectId(options.docsListing ?? DOCS_LISTING) }),
+  });
+  if (options.actions?.length) {
+    await mongoose.models.Action.collection.insertMany(
+      options.actions.map((entry) => ({
+        ...entry,
+        user: AUTHOR,
+        agent_id: doc.id,
+        tenantId: TENANT,
+      })),
+    );
+  }
   const deps: AgentKindDeps = {
-    getAgent: async () => doc,
-    getActions: async () => options.actions ?? [],
-    findMCPServerByServerName: async (name) =>
-      name === 'docs'
-        ? {
-            _id: new Types.ObjectId(),
-            ...(options.listed === false ? {} : { listingId: new Types.ObjectId(DOCS_LISTING) }),
-          }
-        : null,
-    getSkillById: async () => ({ marketplace: { listingId: SKILL_LISTING } }),
-    getListingBySource: async () => null,
-    getListing: async () => ({ state: 'published', latestVersion: 3 }),
+    getAgent: (filter) => methods.getAgent(filter, {}) as never,
+    getActions: (query) => methods.getActions(query) as never,
+    findMCPServerByServerName: methods.findMCPServerByServerName,
+    getSkillById: methods.getSkillById,
+    getListingBySource: methods.getListingBySource,
+    getListing: methods.getListing,
   };
   return createAgentKind(deps);
 }
 
 const reqWith = (actions?: object) => ({ config: { actions } }) as unknown as ServerRequest;
 const load = (kind: ReturnType<typeof createAgentKind>, actions?: object) =>
-  kind.load({ req: reqWith(actions), limits: LIMITS }, 'agent-id');
+  tenantStorage.run({ tenantId: TENANT }, () =>
+    kind.load({ req: reqWith(actions), limits: LIMITS }, sourceId),
+  );
 
 describe('agent kind', () => {
   it('projects an agent with a secret in every slot to a payload that carries none of them', async () => {
-    const kind = kindWith(agent, { actions: [action] });
+    const kind = await kindWith(agent, { actions: [action] });
 
     const loaded = await load(kind);
 
@@ -172,7 +255,7 @@ describe('agent kind', () => {
     ['subagents', { subagents: { enabled: true } }],
     ['instructionsPrompt', { instructionsPrompt: { source: 'native', groupId: 'g' } }],
   ])('refuses %s with its path', async (path, extra) => {
-    const loaded = await load(kindWith({ ...agent, ...extra } as AgentDoc));
+    const loaded = await load(await kindWith({ ...agent, ...extra } as AgentDoc));
 
     expect(loaded).toEqual({
       ok: false,
@@ -191,7 +274,7 @@ describe('agent kind', () => {
       },
     };
 
-    const loaded = await load(kindWith(doc));
+    const loaded = await load(await kindWith(doc));
 
     expect(loaded.ok).toBe(true);
     if (loaded.ok) {
@@ -203,7 +286,7 @@ describe('agent kind', () => {
   });
 
   it('refuses to publish a copy a takedown disabled', async () => {
-    const loaded = await load(kindWith({ ...agent, marketplace: { disabled: true } }));
+    const loaded = await load(await kindWith({ ...agent, marketplace: { disabled: true } }));
 
     expect(loaded).toEqual({
       ok: false,
@@ -212,9 +295,13 @@ describe('agent kind', () => {
   });
 
   it('refuses an agent whose action specs together exceed the version size limit', async () => {
-    const loaded = await kindWith(agent, { actions: [action] }).load(
-      { req: reqWith(), limits: { ...LIMITS, maxVersionBytes: SPEC.length - 1 } },
-      'agent-id',
+    const kind = await kindWith(agent, { actions: [action] });
+
+    const loaded = await tenantStorage.run({ tenantId: TENANT }, () =>
+      kind.load(
+        { req: reqWith(), limits: { ...LIMITS, maxVersionBytes: SPEC.length - 1 } },
+        sourceId,
+      ),
     );
 
     expect(loaded).toEqual({
@@ -224,7 +311,18 @@ describe('agent kind', () => {
   });
 
   it('refuses an MCP server with no listing, naming the tool that needs it', async () => {
-    const loaded = await load(kindWith(agent, { listed: false }));
+    const loaded = await load(await kindWith(agent, { listed: false }));
+
+    expect(loaded).toEqual({
+      ok: false,
+      error: { code: ListingErrorCodes.DEPENDENCY_MISSING, path: 'tools.search_mcp_docs' },
+    });
+  });
+
+  it('refuses an MCP server whose listing is not published, naming the tool that needs it', async () => {
+    const draft = await seedListing('mcpServer', 'draft');
+
+    const loaded = await load(await kindWith(agent, { docsListing: draft }));
 
     expect(loaded).toEqual({
       ok: false,
@@ -234,7 +332,10 @@ describe('agent kind', () => {
 
   it('leaves out skills the source never turned on and actions the agent does not reference', async () => {
     const stray: AgentActionDoc = { ...action, action_id: 'unreferenced' };
-    const kind = kindWith({ ...agent, skills_enabled: undefined }, { actions: [action, stray] });
+    const kind = await kindWith(
+      { ...agent, skills_enabled: undefined },
+      { actions: [action, stray] },
+    );
 
     const loaded = await load(kind);
 
@@ -247,7 +348,7 @@ describe('agent kind', () => {
   });
 
   it('refuses to publish an agent whose skills scope is all', async () => {
-    const loaded = await load(kindWith({ ...agent, skills_scope: 'all' }));
+    const loaded = await load(await kindWith({ ...agent, skills_scope: 'all' }));
 
     expect(loaded).toEqual({
       ok: false,
@@ -256,7 +357,7 @@ describe('agent kind', () => {
   });
 
   it('refuses an action whose domain is outside actions.allowedDomains', async () => {
-    const kind = kindWith(agent, { actions: [action] });
+    const kind = await kindWith(agent, { actions: [action] });
 
     expect((await load(kind, { allowedDomains: ['8.8.8.8'] })).ok).toBe(true);
     expect(await load(kind, { allowedDomains: ['api.allowed.example'] })).toEqual({
@@ -266,7 +367,7 @@ describe('agent kind', () => {
   });
 
   it('a new operation on an approved host widens the version', async () => {
-    const kind = kindWith(agent, { actions: [action] });
+    const kind = await kindWith(agent, { actions: [action] });
     const loaded = await load(kind);
     if (!loaded.ok) {
       throw new Error('load failed');
