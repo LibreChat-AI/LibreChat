@@ -10,6 +10,9 @@ import { LANDING_GRACE_MS } from './listing';
 
 export type Id = string | Types.ObjectId;
 
+/** Write-and-check rounds a rejection makes to settle its listing against concurrent decisions. */
+const SETTLE_ATTEMPTS = 5;
+
 const toId = (id: Id): Types.ObjectId | null =>
   Types.ObjectId.isValid(id) ? new Types.ObjectId(id.toString()) : null;
 
@@ -573,13 +576,35 @@ export function createListingModerationMethods(
      * listing write. A version stored before the rejected write is seen by the check after it.
      * A lost write reconciles too: the listing may already be rejected above.
      */
-    const waits = () =>
-      Version().exists({ listingId: pending.listingId, 'review.state': 'pending' }).read('primary');
-    const resume = () =>
-      Listing().updateOne(
-        { _id: pending.listingId, state: 'rejected' },
-        { $set: { state: 'pending' } },
-      );
+    const waits = async () =>
+      (await Version()
+        .exists({ listingId: pending.listingId, 'review.state': 'pending' })
+        .read('primary')) != null;
+    /**
+     * Moves the listing to what its versions say, then checks again: a concurrent decision may
+     * have written in between, so each write is followed by a check that corrects it. The last
+     * writer's check runs after every earlier write and settles the state. `reject` is false
+     * when this call did not reject a version itself, so it never rejects a listing on its own.
+     */
+    const settle = async (reject: boolean) => {
+      for (let attempt = 0; attempt < SETTLE_ATTEMPTS; attempt++) {
+        const waiting = await waits();
+        if (waiting) {
+          await Listing().updateOne(
+            { _id: pending.listingId, state: 'rejected' },
+            { $set: { state: 'pending' } },
+          );
+        } else if (reject) {
+          await Listing().updateOne(
+            { _id: pending.listingId, state: { $in: ['draft', 'pending'] } },
+            { $set: { state: 'rejected' } },
+          );
+        }
+        if ((await waits()) === waiting) {
+          return;
+        }
+      }
+    };
     const version = await Version().findOneAndUpdate(
       seen,
       {
@@ -594,22 +619,10 @@ export function createListingModerationMethods(
       { new: true, projection: { listingId: 1 } },
     );
     if (!version) {
-      if (await waits()) {
-        await resume();
-      }
+      await settle(false);
       return { ok: false, code: 'not_pending' };
     }
-    if (await waits()) {
-      await resume();
-      return { ok: true, value: undefined };
-    }
-    await Listing().updateOne(
-      { _id: pending.listingId, state: { $in: ['draft', 'pending'] } },
-      { $set: { state: 'rejected' } },
-    );
-    if (await waits()) {
-      await resume();
-    }
+    await settle(true);
     return { ok: true, value: undefined };
   }
 
