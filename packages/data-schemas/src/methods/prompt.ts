@@ -149,7 +149,10 @@ export interface PromptMethods {
   }): Promise<{ prompt: IPromptRecord }>;
   getPrompts(filter: Record<string, unknown>): Promise<IPromptRecord[]>;
   getPrompt(filter: Record<string, unknown>): Promise<IPromptRecord | null>;
-  getPromptGroup(filter: Record<string, unknown>): Promise<Record<string, unknown> | null>;
+  getPromptGroup(
+    filter: Record<string, unknown>,
+    readPrimary?: boolean,
+  ): Promise<Record<string, unknown> | null>;
   /** The ids among `ids` that are prompt groups, in one query. Ids that are not valid ids are absent. */
   getExistingPromptGroupIds(ids: string[]): Promise<string[]>;
   getOwnedPromptGroupIds(author: string, readPrimary?: boolean): Promise<Types.ObjectId[]>;
@@ -718,7 +721,7 @@ export function createPromptMethods(
   /**
    * Get a single prompt group by filter, with productionPrompt populated via $lookup.
    */
-  async function getPromptGroup(filter: Record<string, unknown>) {
+  async function getPromptGroup(filter: Record<string, unknown>, readPrimary = false) {
     const PromptGroup = mongoose.models.PromptGroup as Model<IPromptGroupDocument>;
     // Cast string _id to ObjectId for aggregation (findOne auto-casts, aggregate does not)
     const matchFilter = { ...filter };
@@ -728,7 +731,7 @@ export function createPromptMethods(
     const tenantId = getTenantId();
     const useTenantFilter = tenantId && tenantId !== SYSTEM_TENANT_ID;
 
-    const result = await PromptGroup.aggregate([
+    const pipeline = PromptGroup.aggregate([
       { $match: matchFilter },
       {
         $lookup: {
@@ -740,6 +743,8 @@ export function createPromptMethods(
       },
       { $unwind: { path: '$productionPrompt', preserveNullAndEmptyArrays: true } },
     ]);
+    /** A decision to promote or reuse a copy must not read a lagging secondary. */
+    const result = await (readPrimary ? pipeline.read('primary') : pipeline);
     const group = result[0] || null;
     if (
       group?.productionPrompt &&
