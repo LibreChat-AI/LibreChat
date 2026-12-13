@@ -99,7 +99,7 @@ export interface PublishMethods {
     baseline?: string | null;
     graceMs?: number;
   }) => Promise<{ ok: true; listing: { state: ListingState } } | { ok: false; code: string }>;
-  markListingPending: (id: string) => Promise<void>;
+  markListingPending: (id: string, attempts?: number) => Promise<void>;
   discardListingVersion: (versionId: string) => Promise<void>;
   countOwnerListings: (ownerId: string) => Promise<number>;
   countUserVersionsSince: (userId: string, since: Date) => Promise<number>;
@@ -355,7 +355,7 @@ export function createPublishService(deps: PublishDeps): PublishService {
       base = await baseline(listingId);
     }
     if (!auto && decided == null) {
-      await db.markListingPending(listingId);
+      await db.markListingPending(listingId, context.config.moderation.settleAttempts);
       /** From the primary: a secondary may not have the state just written. */
       listingState = (await db.getListing(listingId, { primary: true }))?.state ?? 'pending';
     }
