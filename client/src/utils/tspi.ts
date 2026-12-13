@@ -1,4 +1,5 @@
 import type { UIActionResult } from '@mcp-ui/client';
+import { getResponseStatus } from './errors';
 
 const REPORT_ID = '([A-Za-z0-9_-]{8,64})';
 const PROMPT_PATTERN = new RegExp(
@@ -166,6 +167,45 @@ export function tspiUploadForm(action: TspiUploadAction, conversationId: string)
   form.append('file', new Blob([bytes], { type: action.mime }), action.filename);
   return form;
 }
+
+/** The Brain's or the route's problem code from a failed request (`{ error }`). */
+export const tspiProblemCode = (error: unknown): string | undefined => {
+  const data = (error as { response?: { data?: { error?: unknown } } })?.response?.data;
+  return typeof data?.error === 'string' ? data.error : undefined;
+};
+
+export type TspiUploadErrorKey =
+  | 'com_ui_tspi_upload_too_large'
+  | 'com_ui_tspi_upload_type'
+  | 'com_ui_tspi_upload_attest'
+  | 'com_ui_tspi_upload_disabled'
+  | 'com_ui_tspi_upload_patient_changed'
+  | 'com_ui_tspi_action_forbidden'
+  | 'com_ui_tspi_upload_error';
+
+const UPLOAD_ERRORS: Record<string, TspiUploadErrorKey> = {
+  too_large: 'com_ui_tspi_upload_too_large',
+  unsupported_type: 'com_ui_tspi_upload_type',
+  attestation_required: 'com_ui_tspi_upload_attest',
+  uploads_disabled: 'com_ui_tspi_upload_disabled',
+  NO_ACTIVE_PATIENT: 'com_ui_tspi_upload_patient_changed',
+  PATIENT_CONTEXT_MISMATCH: 'com_ui_tspi_upload_patient_changed',
+};
+
+/** The localized message key for a failed TSPI upload (panel button or side panel). */
+export const tspiUploadErrorKey = (error: unknown): TspiUploadErrorKey => {
+  const known = UPLOAD_ERRORS[tspiProblemCode(error) ?? ''];
+  if (known) {
+    return known;
+  }
+  if (getResponseStatus(error) === 413) {
+    return 'com_ui_tspi_upload_too_large';
+  }
+  if (getResponseStatus(error) === 403) {
+    return 'com_ui_tspi_action_forbidden';
+  }
+  return 'com_ui_tspi_upload_error';
+};
 
 /** A TSPI intent this chat handles itself; never forwarded to the model, even when malformed. */
 export function isTspiIntent(result: UIActionResult): boolean {

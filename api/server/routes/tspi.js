@@ -7,6 +7,7 @@ const {
   openTspiPatient,
   tspiActionError,
   tspiUploadLimits,
+  listTspiKnowledge,
   uploadTspiDocument,
   uploadTspiKnowledge,
   generateCheckAccess,
@@ -142,7 +143,22 @@ router.post(
   uploadRoute('upload', uploadTspiDocument),
 );
 
-/** M15: a knowledge document (tspi_upload_knowledge); it waits for a knowledge reviewer. */
+/** M15: the user's own knowledge uploads and their stage (the side panel's list). */
+router.get('/knowledge', requireJwtAuth, configMiddleware, checkMCPUse, async (req, res) => {
+  try {
+    const items = await listTspiKnowledge(req.user, tspiUploadLimits(req.config?.tspi), actionDeps);
+    return res.status(200).json({ items });
+  } catch (error) {
+    const { status, body } = tspiActionError(error);
+    logger.warn(`[TSPI knowledge list] ${status} ${body.error}`);
+    return res.status(status).json(body);
+  }
+});
+
+/**
+ * M15: a knowledge document, from tspi_upload_knowledge (in a chat) or the side panel (no chat
+ * needed); it waits for a knowledge reviewer.
+ */
 router.post(
   '/knowledge',
   requireJwtAuth,

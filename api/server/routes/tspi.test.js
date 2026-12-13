@@ -4,6 +4,7 @@ const request = require('supertest');
 const mockCreatePdf = jest.fn();
 const mockUploadDocument = jest.fn();
 const mockUploadKnowledge = jest.fn();
+const mockListKnowledge = jest.fn();
 let mockConfig = {};
 
 jest.mock('@librechat/api', () => ({
@@ -12,6 +13,7 @@ jest.mock('@librechat/api', () => ({
   createTspiReportPdf: (...args) => mockCreatePdf(...args),
   uploadTspiDocument: (...args) => mockUploadDocument(...args),
   uploadTspiKnowledge: (...args) => mockUploadKnowledge(...args),
+  listTspiKnowledge: (...args) => mockListKnowledge(...args),
 }));
 jest.mock('~/server/middleware', () => ({
   requireJwtAuth: (req, _res, next) => {
@@ -120,5 +122,18 @@ describe('TSPI upload routes', () => {
       .attach('file', Buffer.from('%PDF-'), { filename: 'r.pdf', contentType: 'application/pdf' });
     expect(res.status).toBe(409);
     expect(res.body).toEqual({ error: 'PATIENT_CONTEXT_MISMATCH' });
+  });
+});
+
+describe('GET /api/tspi/knowledge', () => {
+  it("returns the user's uploads, with the limits from tspi.uploads", async () => {
+    mockConfig = { tspi: { uploads: { knowledgeEnabled: true } } };
+    mockListKnowledge.mockResolvedValue([{ id: 's-1', stage: 'review' }]);
+    const res = await request(app).get('/api/tspi/knowledge');
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ items: [{ id: 's-1', stage: 'review' }] });
+    const [user, limits] = mockListKnowledge.mock.calls[0];
+    expect(user).toEqual(expect.objectContaining({ id: 'user-1' }));
+    expect(limits.knowledge).toBe(true);
   });
 });

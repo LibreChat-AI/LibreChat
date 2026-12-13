@@ -83,6 +83,14 @@ export interface TspiBrainKnowledgeSource {
   id: string;
   stage?: string;
   duplicate?: boolean;
+  title?: string;
+  kind?: string;
+  version?: number;
+  status?: string;
+  collection?: string;
+  needs_phi_ack?: boolean;
+  review_reason?: string | null;
+  created_at?: string | null;
 }
 
 export function brainUrlFromEnv(env: NodeJS.ProcessEnv = process.env): string | null {
@@ -123,6 +131,8 @@ export interface TspiBrainClient {
   uploadPatientDocument(file: TspiBrainUpload): Promise<TspiBrainDocument>;
   /** A knowledge document; it waits for a knowledge reviewer before it is used (M15). */
   uploadKnowledge(file: TspiBrainUpload): Promise<TspiBrainKnowledgeSource>;
+  /** The user's own knowledge uploads, newest first, with their stage (M15). */
+  listMyKnowledge(limit?: number): Promise<{ items: TspiBrainKnowledgeSource[] }>;
 }
 
 const UPLOAD_TIMEOUT_MS = 120_000;
@@ -251,5 +261,11 @@ export function createTspiBrainClient(
     /** A knowledge document; it waits for a knowledge reviewer before it is used (M15). */
     uploadKnowledge: (file: TspiBrainUpload) =>
       postForm<TspiBrainKnowledgeSource>('/api/v2/knowledge/documents', file),
+    /** The user's own knowledge uploads, newest first, with their stage (M15). */
+    listMyKnowledge: (limit = 20) =>
+      call<{ items: TspiBrainKnowledgeSource[] }>(
+        'GET',
+        `/api/v2/knowledge/documents?mine=true&limit=${Math.max(1, Math.min(limit, 50))}`,
+      ),
   };
 }

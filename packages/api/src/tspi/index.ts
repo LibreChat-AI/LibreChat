@@ -20,12 +20,14 @@ export type { TspiActionDeps, TspiConfirmationInput, TspiOpenPatientInput } from
 export {
   safeFilename,
   tspiUploadLimits,
+  listTspiKnowledge,
   uploadTspiDocument,
   uploadTspiKnowledge,
   TSPI_UPLOAD_DEFAULT_MAX_BYTES,
 } from './upload';
 export type {
   TspiUploadFile,
+  TspiKnowledgeItem,
   TspiUploadLimits,
   TspiUploadReceipt,
   TspiDocumentUploadInput,

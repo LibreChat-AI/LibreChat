@@ -6,6 +6,7 @@ import { createTspiBrainClient, TspiBrainError } from './brainClient';
 import {
   safeFilename,
   tspiUploadLimits,
+  listTspiKnowledge,
   uploadTspiDocument,
   uploadTspiKnowledge,
   TSPI_UPLOAD_DEFAULT_MAX_BYTES,
@@ -243,5 +244,83 @@ describe('safeFilename', () => {
     expect(safeFilename('C:\\Users\\dr\\Lab "Oct".pdf')).toBe('Lab Oct.pdf');
     expect(safeFilename('../../etc/passwd')).toBe('passwd');
     expect(safeFilename('\u0000')).toBe('upload');
+  });
+});
+
+describe('the knowledge side panel', () => {
+  it('uploads without a conversation: no ownership check and no cnv in the token', async () => {
+    const { sent, deps } = fakeBrain(201, { id: 's-2', stage: 'queued' });
+    const owns = jest.spyOn(deps, 'ownsConversation');
+    const receipt = await uploadTspiKnowledge(
+      user,
+      { ...knowledge, conversationId: undefined },
+      file(),
+      ON,
+      deps,
+    );
+    expect(receipt.id).toBe('s-2');
+    expect(owns).not.toHaveBeenCalled();
+    expect(claims(sent[0].headers.Authorization.replace('Bearer ', '')).cnv).toBeUndefined();
+  });
+
+  it('still checks a conversation that is given', async () => {
+    const { sent, deps } = fakeBrain(201, {});
+    await expect(
+      uploadTspiKnowledge(user, { ...knowledge, conversationId: 'not-mine' }, file(), ON, deps),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(sent).toHaveLength(0);
+  });
+
+  it("lists the user's own uploads with their stage", async () => {
+    const urls: string[] = [];
+    const impl = (async (url: string) => {
+      urls.push(url);
+      return new Response(
+        JSON.stringify({
+          items: [
+            {
+              id: 's-1',
+              title: 'Formula K',
+              kind: 'module',
+              version: 2,
+              collection: 'pending',
+              stage: 'review',
+              needs_phi_ack: true,
+              review_reason: null,
+              created_at: '2026-12-11T08:00:00Z',
+              storage_key: 'never-forwarded',
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    }) as unknown as typeof fetch;
+    const deps: TspiActionDeps = {
+      ownsConversation: async () => false,
+      brain: (u, cnv) =>
+        createTspiBrainClient(u, {
+          baseUrl: 'https://brain.test',
+          conversationId: cnv,
+          fetch: impl,
+        }),
+    };
+    const items = await listTspiKnowledge(user, ON, deps);
+    expect(urls).toEqual(['https://brain.test/api/v2/knowledge/documents?mine=true&limit=20']);
+    expect(items).toEqual([
+      {
+        id: 's-1',
+        title: 'Formula K',
+        kind: 'module',
+        version: 2,
+        collection: 'pending',
+        stage: 'review',
+        needsPhiAck: true,
+        reviewReason: null,
+        createdAt: '2026-12-11T08:00:00Z',
+      },
+    ]);
+    await expect(listTspiKnowledge(user, { ...ON, knowledge: false }, deps)).rejects.toMatchObject({
+      status: 403,
+    });
   });
 });

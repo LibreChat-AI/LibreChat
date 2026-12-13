@@ -265,7 +265,7 @@ export async function uploadTspiKnowledge(
     citation: citation ? JSON.stringify(citation) : undefined,
     attested_no_patient_data: 'true',
   };
-  const brain = await brainFor(user, input.conversationId, deps);
+  const brain = await brainFor(user, input.conversationId, deps, { optionalConversation: true });
   const source = await brain.uploadKnowledge(upload(file, mime, fields));
   return {
     target: 'knowledge',
@@ -273,6 +273,48 @@ export async function uploadTspiKnowledge(
     stage: source.stage ?? 'queued',
     duplicate: source.duplicate === true,
   };
+}
+
+/** One of the user's knowledge uploads as the side panel shows it. */
+export interface TspiKnowledgeItem {
+  id: string;
+  title: string;
+  kind: string;
+  version: number;
+  collection: string;
+  stage: string;
+  needsPhiAck: boolean;
+  reviewReason: string | null;
+  createdAt: string | null;
+}
+
+/** The side panel's list: the user's own knowledge uploads with their stage (M15). */
+export async function listTspiKnowledge(
+  user: TspiTokenUser,
+  limits: TspiUploadLimits,
+  deps: TspiActionDeps,
+): Promise<TspiKnowledgeItem[]> {
+  if (!limits.knowledge) {
+    throw new TspiBrainError(
+      'forbidden',
+      403,
+      'Knowledge uploads are turned off',
+      'uploads_disabled',
+    );
+  }
+  const brain = await brainFor(user, undefined, deps, { optionalConversation: true });
+  const { items } = await brain.listMyKnowledge(20);
+  return (items ?? []).map((s) => ({
+    id: s.id,
+    title: s.title ?? '',
+    kind: s.kind ?? 'doc',
+    version: s.version ?? 1,
+    collection: s.collection ?? 'pending',
+    stage: s.stage ?? 'queued',
+    needsPhiAck: s.needs_phi_ack === true,
+    reviewReason: s.review_reason ?? null,
+    createdAt: s.created_at ?? null,
+  }));
 }
 
 function upload(

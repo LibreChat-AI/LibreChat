@@ -2106,6 +2106,10 @@ export type TStartupConfig = {
   langfuseFanoutEnabled?: boolean;
   langfuseConnectionAccess?: boolean;
   insightsEnabled?: boolean;
+  /** TSPI (M15): the side panel's "Add to TSPI knowledge" upload is on (`tspi.uploads.knowledgeEnabled`). */
+  tspiKnowledgeUploads?: boolean;
+  /** TSPI: the largest file the upload routes take (`tspi.uploads.maxBytes`). */
+  tspiUploadMaxBytes?: number;
   /** Manual context compaction, gated by the same `summarization.enabled`
    *  switch that governs the automatic detour. */
   compactionEnabled?: boolean;

@@ -1,18 +1,21 @@
 import { useMemo } from 'react';
 import { useRecoilValue } from 'recoil';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { BarChart3, MessagesSquare, Users } from 'lucide-react';
+import { Users, BarChart3, LibraryBig, MessagesSquare } from 'lucide-react';
 import { useUserKeyQuery } from 'librechat-data-provider/react-query';
 import { SystemRoles, getConfigDefaults, getEndpointField } from 'librechat-data-provider';
 import type { TEndpointsConfig } from 'librechat-data-provider';
 import type { NavLink } from '~/common';
 import { useGetEndpointsQuery, useGetStartupConfig, useInsightsAccessQuery } from '~/data-provider';
 import ConversationsSection from '~/components/UnifiedSidebar/ConversationsSection';
+import { KnowledgePanel } from '~/components/SidePanel/TspiKnowledge';
 import useSideNavLinks from '~/hooks/Nav/useSideNavLinks';
 import { useAuthContext } from '~/hooks';
 import store from '~/store';
 
 const defaultInterface = getConfigDefaults().interface;
+/** TSPI roles that may add documents to TSPI knowledge (the Brain checks propose_knowledge too). */
+const KNOWLEDGE_ROLES = new Set(['clinician', 'reviewer']);
 
 export default function useUnifiedSidebarLinks() {
   const navigate = useNavigate();
@@ -87,7 +90,24 @@ export default function useUnifiedSidebarLinks() {
             },
           }
         : null;
-    const withUsers = (links: NavLink[]) => (usersLink ? [...links, usersLink] : links);
+    /** TSPI (M15): "Add to TSPI knowledge", for doctors and knowledge reviewers. */
+    const knowledgeLink: NavLink | null =
+      startupConfig?.tspiKnowledgeUploads === true &&
+      user?.tspiRole != null &&
+      KNOWLEDGE_ROLES.has(user.tspiRole)
+        ? {
+            title: 'com_tspi_knowledge_title',
+            label: '',
+            icon: LibraryBig,
+            id: 'tspi-knowledge',
+            Component: KnowledgePanel,
+          }
+        : null;
+    const withUsers = (links: NavLink[]) => [
+      ...(knowledgeLink ? [knowledgeLink] : []),
+      ...links,
+      ...(usersLink ? [usersLink] : []),
+    ];
 
     if (
       !insightsFeatureEnabled ||
@@ -115,6 +135,8 @@ export default function useUnifiedSidebarLinks() {
     return [conversationLink, ...withUsers(nextLinks)];
   }, [
     user?.role,
+    user?.tspiRole,
+    startupConfig?.tspiKnowledgeUploads,
     insightsAccess?.access,
     insightsFeatureEnabled,
     isInsightsAccessLoading,

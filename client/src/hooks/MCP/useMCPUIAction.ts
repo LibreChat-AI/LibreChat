@@ -12,6 +12,8 @@ import {
   getTspiPdfReportId,
   getTspiOpenPatient,
   getTspiConfirmation,
+  tspiProblemCode,
+  tspiUploadErrorKey,
   getAttachmentFilename,
 } from '~/utils/tspi';
 import { useOptionalMessagesOperations } from '~/Providers';
@@ -38,45 +40,8 @@ const errorKey = (error: unknown): ErrorKey => {
   return 'com_ui_tspi_pdf_error';
 };
 
-const problemCode = (error: unknown): string | undefined => {
-  const data = (error as { response?: { data?: { error?: unknown } } })?.response?.data;
-  return typeof data?.error === 'string' ? data.error : undefined;
-};
-
-type UploadErrorKey =
-  | 'com_ui_tspi_upload_too_large'
-  | 'com_ui_tspi_upload_type'
-  | 'com_ui_tspi_upload_attest'
-  | 'com_ui_tspi_upload_disabled'
-  | 'com_ui_tspi_upload_patient_changed'
-  | 'com_ui_tspi_action_forbidden'
-  | 'com_ui_tspi_upload_error';
-
-const UPLOAD_ERRORS: Record<string, UploadErrorKey> = {
-  too_large: 'com_ui_tspi_upload_too_large',
-  unsupported_type: 'com_ui_tspi_upload_type',
-  attestation_required: 'com_ui_tspi_upload_attest',
-  uploads_disabled: 'com_ui_tspi_upload_disabled',
-  NO_ACTIVE_PATIENT: 'com_ui_tspi_upload_patient_changed',
-  PATIENT_CONTEXT_MISMATCH: 'com_ui_tspi_upload_patient_changed',
-};
-
-const uploadErrorKey = (error: unknown): UploadErrorKey => {
-  const known = UPLOAD_ERRORS[problemCode(error) ?? ''];
-  if (known) {
-    return known;
-  }
-  if (getResponseStatus(error) === 413) {
-    return 'com_ui_tspi_upload_too_large';
-  }
-  if (getResponseStatus(error) === 403) {
-    return 'com_ui_tspi_action_forbidden';
-  }
-  return 'com_ui_tspi_upload_error';
-};
-
 const actionErrorKey = (error: unknown): ActionErrorKey => {
-  const code = problemCode(error);
+  const code = tspiProblemCode(error);
   if (code === 'CONFIRMATION_EXPIRED') {
     return 'com_ui_tspi_action_expired';
   }
@@ -210,7 +175,7 @@ export function useMCPUIAction() {
             ),
           });
         } catch (error) {
-          showToast({ message: localize(uploadErrorKey(error)), status: 'error' });
+          showToast({ message: localize(tspiUploadErrorKey(error)), status: 'error' });
         }
       }),
     [ask, localize, once, showToast],

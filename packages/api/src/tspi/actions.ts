@@ -31,19 +31,31 @@ export interface TspiOpenPatientInput {
 
 const userIdOf = (user: TspiTokenUser): string => String(user.id ?? user._id ?? '');
 
-/** The Brain client for this user and conversation, after checking they own it. */
+/**
+ * The Brain client for this user and conversation, after checking they own it. With
+ * `optionalConversation` (calls that are not about a patient, such as the knowledge side panel),
+ * no conversation means a client without one; a conversation that is given is still checked.
+ */
 export async function brainFor(
   user: TspiTokenUser,
   conversationId: unknown,
   deps: TspiActionDeps,
+  { optionalConversation = false }: { optionalConversation?: boolean } = {},
 ): Promise<TspiBrainClient> {
+  const make =
+    deps.brain ?? ((u, cnv) => createTspiBrainClient(u, { conversationId: cnv || null }));
+  if (
+    optionalConversation &&
+    (conversationId === undefined || conversationId === null || conversationId === '')
+  ) {
+    return make(user, '');
+  }
   if (typeof conversationId !== 'string' || !CONVERSATION_ID.test(conversationId)) {
     throw new TspiBrainError('invalid', 400, 'A conversation is required');
   }
   if (!(await deps.ownsConversation(userIdOf(user), conversationId))) {
     throw new TspiBrainError('forbidden', 403, 'Not your conversation');
   }
-  const make = deps.brain ?? ((u, cnv) => createTspiBrainClient(u, { conversationId: cnv }));
   return make(user, conversationId);
 }
 

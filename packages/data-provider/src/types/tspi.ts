@@ -104,6 +104,20 @@ export type TTspiUploadReceipt = {
   duplicate: boolean;
 };
 
+/** One of the user's own TSPI knowledge uploads (M15 side panel). */
+export type TTspiKnowledgeItem = {
+  id: string;
+  title: string;
+  kind: string;
+  version: number;
+  collection: string;
+  /** queued | processing | review | published | rejected | failed | retired | deleted */
+  stage: string;
+  needsPhiAck: boolean;
+  reviewReason: string | null;
+  createdAt: string | null;
+};
+
 export type TTspiAdminUserMutation = {
   user: TTspiAdminUser;
   /** Set when the chat change saved but the Brain call failed. */

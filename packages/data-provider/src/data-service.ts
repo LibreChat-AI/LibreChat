@@ -1,6 +1,7 @@
 import type { AxiosResponse } from 'axios';
 import type {
   TTspiUploadReceipt,
+  TTspiKnowledgeItem,
   TTspiAdminUserUpdate,
   TTspiAdminUsersResponse,
   TTspiAdminUserMutation,
@@ -922,6 +923,10 @@ export const openTspiPatient = (body: {
 /** The TSPI upload button (M08): a document for the patient open in this chat. */
 export const uploadTspiDocument = (data: FormData): Promise<TTspiUploadReceipt> =>
   request.postMultiPart(endpoints.tspiDocuments(), data);
+
+/** The user's own TSPI knowledge uploads with their stage (M15 side panel). */
+export const getTspiMyKnowledge = (): Promise<{ items: TTspiKnowledgeItem[] }> =>
+  request.get(endpoints.tspiKnowledge());
 
 /** tspi_upload_knowledge (M15): a knowledge document, which waits for a knowledge reviewer. */
 export const uploadTspiKnowledge = (data: FormData): Promise<TTspiUploadReceipt> =>

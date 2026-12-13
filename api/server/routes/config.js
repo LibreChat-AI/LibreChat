@@ -13,6 +13,7 @@ const {
   excludeHiddenModelSpecs,
   isFileSnapshotEnabled,
   getEndpointsDropParamsMap,
+  tspiUploadLimits,
 } = require('@librechat/api');
 const { EModelEndpoint, defaultSocialLogins } = require('librechat-data-provider');
 const { logger, getTenantId, SystemCapabilities } = require('@librechat/data-schemas');
@@ -309,6 +310,8 @@ router.get('/', async function (req, res) {
       langfuseFanoutEnabled,
       langfuseConnectionAccess,
       insightsEnabled: isEnabled(process.env.ENABLE_INSIGHTS),
+      tspiKnowledgeUploads: tspiUploadLimits(appConfig?.tspi).knowledge,
+      tspiUploadMaxBytes: tspiUploadLimits(appConfig?.tspi).maxBytes,
       compactionEnabled: appConfig?.summarization?.enabled !== false,
       ...(cloudFront ? { cloudFront } : {}),
       ...(rum ? { rum } : {}),

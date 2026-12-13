@@ -352,6 +352,21 @@ describe('GET /api/config', () => {
       expect(response.body.webSearch).toEqual({ searchProvider: 'tavily' });
     });
 
+    it('should report whether TSPI knowledge uploads are on, and their size limit', async () => {
+      mockGetAppConfig.mockResolvedValue(baseAppConfig);
+      const off = await request(createApp(mockUser)).get('/api/config');
+      expect(off.body.tspiKnowledgeUploads).toBe(false);
+      expect(off.body.tspiUploadMaxBytes).toBe(20 * 1024 * 1024);
+
+      mockGetAppConfig.mockResolvedValue({
+        ...baseAppConfig,
+        tspi: { uploads: { knowledgeEnabled: true, maxBytes: 5242880 } },
+      });
+      const on = await request(createApp(mockUser)).get('/api/config');
+      expect(on.body.tspiKnowledgeUploads).toBe(true);
+      expect(on.body.tspiUploadMaxBytes).toBe(5242880);
+    });
+
     it('should strip private prompt fields from model spec presets', async () => {
       mockGetAppConfig.mockResolvedValue({
         ...baseAppConfig,
