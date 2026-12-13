@@ -1,3 +1,4 @@
+import { MANUAL_SUBSCRIPTION_EVENT } from 'librechat-data-provider';
 import type {
   AgentEventType,
   ConnectionProvider,
@@ -24,6 +25,7 @@ export type ActivityRow = {
   id: string;
   automationKey?: string;
   rawId?: string;
+  fixedPauseRunId?: string;
   kind: 'schedule' | 'event';
   provider?: ConnectionProvider;
   name: string;
@@ -78,7 +80,11 @@ function classifyEvent(
       bucket,
     };
   }
-  const statusLabel = localize(outcomeLabels[entry.outcome]);
+  const statusLabel = localize(
+    entry.reason === 'manual_unconfirmed'
+      ? 'com_ui_events_manual_start_unconfirmed'
+      : outcomeLabels[entry.outcome],
+  );
   if (entry.outcome === 'failed') {
     return { statusLabel, tone: 'error', bucket: 'failed' };
   }
@@ -89,6 +95,7 @@ function classifyEvent(
 }
 
 function eventReason(entry: EventActivity, localize: LocalizeFunction): string | undefined {
+  if (entry.reason === 'manual_unconfirmed') return undefined;
   if (entry.reason === 'condition' && entry.rule != null) {
     return localize('com_ui_events_activity_rule', { 0: entry.rule + 1 });
   }
@@ -132,6 +139,10 @@ export function buildActivityRows({
       id: `schedule:${run.id}`,
       automationKey: `schedule:${run.scheduleId}`,
       rawId: run.scheduleId,
+      ...(schedule?.target === 'fixed' &&
+        (run.status === 'requires_action' || run.status === 'started') && {
+          fixedPauseRunId: run.id,
+        }),
       kind: 'schedule',
       name: schedule?.name ?? gone,
       detail: [localize('com_ui_automations_trigger_schedule'), agent].filter(Boolean).join(' · '),
@@ -145,8 +156,12 @@ export function buildActivityRows({
   }
 
   for (const entry of eventEntries) {
-    const name =
-      entry.type in eventLabels ? localize(eventLabels[entry.type as AgentEventType]) : entry.type;
+    let name = entry.type;
+    if (entry.type === MANUAL_SUBSCRIPTION_EVENT) {
+      name = localize('com_ui_events_manual_activity');
+    } else if (entry.type in eventLabels) {
+      name = localize(eventLabels[entry.type as AgentEventType]);
+    }
     const agent = entry.agentId != null ? (nameOf(entry.agentId) ?? entry.agentId) : undefined;
     const actor =
       entry.actor != null ? localize('com_ui_events_activity_by', { 0: entry.actor }) : undefined;

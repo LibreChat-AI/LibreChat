@@ -51,7 +51,7 @@ it('restores from Trash without adding the file to the current composer', async 
       </Provider>,
     );
     const actionsButton = await screen.findByRole('button', {
-      name: 'com_assistants_actions: ' + file.filename,
+      name: 'com_files_actions: ' + file.filename,
     });
     expect(document.getElementById('my-files-trash-list')?.previousElementSibling).toHaveAttribute(
       'aria-hidden',

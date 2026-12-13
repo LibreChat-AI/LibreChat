@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { isIP } from 'node:net';
+import { timingSafeEqual } from 'node:crypto';
 import { channelGatewayPolicySchema, tenantIdSchema } from 'librechat-data-provider';
 import type { ChannelGatewayPolicy } from 'librechat-data-provider';
 
@@ -43,9 +44,22 @@ export type SharedGatewayConfig = Omit<
   GatewayConfig,
   'CHANNEL_TENANT_ID' | 'CHANNEL_ID' | 'SLACK_APP_TOKEN'
 >;
+export interface DiscordGatewayConfig {
+  PORT: number;
+  LISTEN_HOST: string;
+  LIBRECHAT_INTERNAL_URL: string;
+  API_CALL_TIMEOUT_MS: number;
+  DISCORD_SERVICE_TOKEN: string;
+}
+export class DiscordTokenConfigError extends Error {
+  constructor() {
+    super('DISCORD_SERVICE_TOKEN must be a dedicated credential of at least 32 characters');
+  }
+}
 export type GatewayBootstrap =
   | { mode: 'single'; config: GatewayConfig }
-  | { mode: 'shared'; config: SharedGatewayConfig };
+  | { mode: 'shared'; config: SharedGatewayConfig }
+  | { mode: 'discord'; config: DiscordGatewayConfig };
 
 function validateServiceURLs(
   config: Pick<GatewayConfig, 'LIBRECHAT_INTERNAL_URL' | 'SLACK_API_BASE_URL'>,
@@ -89,6 +103,39 @@ export function loadConfig(env: NodeJS.ProcessEnv): GatewayConfig {
 
 /** A bound gateway supplies both IDs; otherwise the server must authorize shared app bootstrap. */
 export function loadBootstrap(env: NodeJS.ProcessEnv): GatewayBootstrap {
+  if (env.CHANNEL_PROVIDER === 'discord') {
+    const token = env.DISCORD_SERVICE_TOKEN;
+    const slack = Buffer.from(env.CHANNEL_SERVICE_TOKEN ?? '');
+    const actual = Buffer.from(token ?? '');
+    if (
+      !token ||
+      token.length < 32 ||
+      (actual.length === slack.length && timingSafeEqual(actual, slack))
+    )
+      throw new DiscordTokenConfigError();
+    const settings = environment
+      .pick({
+        PORT: true,
+        LISTEN_HOST: true,
+        LIBRECHAT_INTERNAL_URL: true,
+        API_CALL_TIMEOUT_MS: true,
+      })
+      .safeParse(env);
+    if (!settings.success)
+      throw new Error('Invalid Discord gateway listen address or internal URL');
+    const url = new URL(settings.data.LIBRECHAT_INTERNAL_URL);
+    if (
+      !['https:', 'http:'].includes(url.protocol) ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash
+    )
+      throw new Error('Invalid Discord gateway internal URL');
+    return { mode: 'discord', config: { ...settings.data, DISCORD_SERVICE_TOKEN: token } };
+  }
+  if (env.CHANNEL_PROVIDER && env.CHANNEL_PROVIDER !== 'slack')
+    throw new Error('Invalid channel provider');
   if (env.CHANNEL_ID?.trim()) return { mode: 'single', config: loadConfig(env) };
   if (env.CHANNEL_TENANT_ID?.trim() && env.CHANNEL_TENANT_ID !== '_')
     throw new Error('CHANNEL_ID is required for a tenant-bound gateway');

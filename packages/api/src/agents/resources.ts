@@ -16,7 +16,7 @@ import type {
   TFile,
 } from 'librechat-data-provider';
 import type { IMongoFile, AppConfig, IUser } from '@librechat/data-schemas';
-import type { FilterQuery, QueryOptions, ProjectionType } from 'mongoose';
+import type { QueryFilter, QueryOptions, ProjectionType } from 'mongoose';
 import type { CodeExecutionContext } from './execution';
 import type { CodeEnvScope } from '~/files/code/scope';
 import type { ServerRequest } from '~/types';
@@ -151,7 +151,7 @@ export type ProvisionState = {
  * @returns Promise resolving to array of files
  */
 export type TGetFiles = (
-  filter: FilterQuery<IMongoFile>,
+  filter: QueryFilter<IMongoFile>,
   _sortOptions: ProjectionType<IMongoFile> | null | undefined,
   selectFields: QueryOptions<IMongoFile> | null | undefined,
 ) => Promise<Array<TFile>>;

@@ -1,22 +1,17 @@
 import { createHash } from 'node:crypto';
 import jwt, { type JwtPayload } from 'jsonwebtoken';
 import { PermissionBits, PrincipalType, ResourceType } from 'librechat-data-provider';
-import {
-  ResourceCapabilityMap,
-  SystemCapabilities,
-  logger,
-  runAsSystem,
-  tenantStorage,
-} from '@librechat/data-schemas';
-import type { IAgent, IAssistant, AssistantQuery, SystemCapability } from '@librechat/data-schemas';
-import type { Request, Response, NextFunction, RequestHandler } from 'express';
-import type { FilterQuery, ProjectionType, Types } from 'mongoose';
+import { ResourceCapabilityMap, logger, runAsSystem, tenantStorage } from '@librechat/data-schemas';
+import type { IRouter, Request, Response, NextFunction, RequestHandler } from 'express';
+import type { IAgent, SystemCapability } from '@librechat/data-schemas';
+import type { QueryFilter, ProjectionType, Types } from 'mongoose';
 import type { TokenIssuance, TwoFactorAccount, TwoFactorTokenCredential } from '~/auth/twoFactor';
 import {
   isTokenRetired,
   isTwoFactorEnrollmentRequired,
   TOKEN_RETIREMENT_FIELDS,
 } from '~/auth/twoFactor';
+import { getAuthorizingCredential } from '~/auth/gates';
 
 const MAX_URL_LENGTH = 2048;
 const OBJECT_ID_PATTERN = /^[0-9a-f]{24}$/i;
@@ -38,13 +33,6 @@ type ImageUser = Pick<
   avatar?: string | null;
 };
 
-type AssistantConfig = {
-  endpoint: string;
-  privateAssistants?: boolean;
-  supportedIds?: string[];
-  excludedIds?: string[];
-};
-
 type ImagePath = {
   ownerId: string;
   filename: string;
@@ -52,17 +40,7 @@ type ImagePath = {
   agentId?: string;
 };
 
-type AssistantImageRecord = Pick<IAssistant, '_id' | 'assistant_id'> & {
-  endpoint?: string;
-  user?: IAssistant['user'];
-};
-
-type ResolvedImageConfig = {
-  secureImageLinks: boolean;
-  assistantEndpoints: AssistantConfig[];
-};
-
-type CookieAuthResult =
+type ImageAuthResult =
   | { status: 'missing' }
   | { status: 'invalid' }
   | ({ status: 'authenticated' } & TwoFactorTokenCredential);
@@ -74,22 +52,19 @@ type OpenIdCookieAuthResult =
 
 export interface ImageAuthorizationDeps {
   isTrashedImagePath?: (ownerId: string, paths: string[]) => Promise<boolean>;
+  /** Another URL recorded for the same image, such as a blob in a private Azure container. */
+  getStoredImageURL?: (ownerId: string, filename: string) => Promise<string | undefined>;
   parseCookies: (cookieHeader: string) => Record<string, string | undefined>;
   isOpenIdReuseEnabled: () => boolean;
   getBasePath: () => string;
   findSession: (query: { userId: string; refreshToken: string }) => Promise<unknown | null>;
   getUserById: (userId: string, select: string) => Promise<ImageUser | null>;
   getAgent: (
-    query: FilterQuery<IAgent>,
+    query: QueryFilter<IAgent>,
     projection?: ProjectionType<IAgent>,
   ) => Promise<Pick<IAgent, '_id'> | null>;
-  getAssistant: (
-    query: AssistantQuery,
-    projection?: ProjectionType<IAssistant>,
-  ) => Promise<AssistantImageRecord | null>;
   getImageConfig?: (params: { userId: string; user: ImageUser }) => Promise<{
     secureImageLinks?: boolean;
-    assistantEndpoints?: AssistantConfig[];
   }>;
   getUserPrincipals: (params: {
     userId: string;
@@ -111,10 +86,11 @@ export interface ImageAuthorizationDeps {
 
 export interface ImageAuthorizationOptions {
   secureImageLinks?: boolean;
-  assistantEndpoints?: AssistantConfig[];
 }
 
 type ImageRequest = Request & {
+  user?: { id?: string; tenantId?: string };
+  authStrategy?: string;
   session?: Request['session'] & {
     openidTokens?: { refreshToken?: string };
   };
@@ -241,7 +217,7 @@ function getStoredPathCandidates(imagePath: ImagePath): string[] {
 async function authenticateRequest(
   req: ImageRequest,
   deps: ImageAuthorizationDeps,
-): Promise<CookieAuthResult> {
+): Promise<ImageAuthResult> {
   const cookieHeader = req.headers.cookie;
   if (!cookieHeader) {
     return { status: 'missing' };
@@ -285,28 +261,6 @@ async function authenticateRequest(
   return session ? { status: 'authenticated', ...credential } : { status: 'invalid' };
 }
 
-function isSharedAssistant(assistant: AssistantImageRecord, configs: AssistantConfig[]): boolean {
-  let matchingConfigs: AssistantConfig[] = [];
-  if (assistant.endpoint) {
-    matchingConfigs = configs.filter((config) => config.endpoint === assistant.endpoint);
-  } else if (configs.length === 1) {
-    matchingConfigs = configs;
-  }
-
-  return matchingConfigs.some((config) => {
-    if (config.privateAssistants) {
-      return false;
-    }
-    if (config.supportedIds?.length) {
-      return config.supportedIds.includes(assistant.assistant_id);
-    }
-    if (config.excludedIds?.length) {
-      return !config.excludedIds.includes(assistant.assistant_id);
-    }
-    return true;
-  });
-}
-
 async function loadPrincipals(
   userId: string,
   user: ImageUser,
@@ -319,8 +273,17 @@ async function loadPrincipals(
   });
 }
 
+async function getStoredAliases(
+  imagePath: ImagePath,
+  deps: ImageAuthorizationDeps,
+): Promise<string[]> {
+  const url = await deps.getStoredImageURL?.(imagePath.ownerId, imagePath.filename);
+  return url ? [url, `${url}?manual=false`, `${url}?manual=true`] : [];
+}
+
 async function canViewAgentAvatar(
   imagePath: ImagePath,
+  paths: string[],
   viewerId: string | undefined,
   viewer: ImageUser | null,
   owner: ImageUser,
@@ -329,7 +292,7 @@ async function canViewAgentAvatar(
   const agent = await deps.getAgent(
     {
       id: imagePath.agentId,
-      'avatar.filepath': { $in: getStoredPathCandidates(imagePath) },
+      'avatar.filepath': { $in: paths },
     },
     { _id: 1 },
   );
@@ -363,70 +326,31 @@ async function canViewAgentAvatar(
   );
 }
 
-async function canViewAssistantAvatar(
-  imagePath: ImagePath,
-  viewerId: string | undefined,
-  viewer: ImageUser | null,
-  owner: ImageUser,
-  configs: AssistantConfig[],
-  deps: ImageAuthorizationDeps,
-): Promise<boolean> {
-  const assistant = await deps.getAssistant(
-    { avatarFilepath: getStoredPathCandidates(imagePath) },
-    { _id: 1, assistant_id: 1, endpoint: 1, user: 1 },
-  );
-  if (!assistant) {
-    return false;
-  }
-  if (!viewerId) {
-    return false;
-  }
-
-  if (!viewer || viewer.tenantId !== owner.tenantId) {
-    return false;
-  }
-  if (assistant.user?.toString() === viewerId || isSharedAssistant(assistant, configs)) {
-    return true;
-  }
-  const principals = await loadPrincipals(viewerId, viewer, deps);
-  try {
-    return await deps.hasCapabilityForPrincipals({
-      principals,
-      capability: SystemCapabilities.MANAGE_ASSISTANTS,
-      tenantId: owner.tenantId,
-    });
-  } catch (error) {
-    logger.warn('[imageAuthorization] Assistant capability check failed', error);
-    return false;
-  }
-}
-
 async function resolveImageConfig(
   ownerId: string,
   owner: ImageUser,
   options: ImageAuthorizationOptions,
   deps: ImageAuthorizationDeps,
-): Promise<ResolvedImageConfig> {
+): Promise<{ secureImageLinks: boolean }> {
   if (!deps.getImageConfig) {
     return {
       secureImageLinks: options.secureImageLinks !== false,
-      assistantEndpoints: options.assistantEndpoints ?? [],
     };
   }
   try {
     const config = await deps.getImageConfig({ userId: ownerId, user: owner });
     return {
       secureImageLinks: config.secureImageLinks !== false,
-      assistantEndpoints: config.assistantEndpoints ?? [],
     };
   } catch (error) {
     logger.warn('[imageAuthorization] Image config resolution failed', error);
-    return { secureImageLinks: true, assistantEndpoints: [] };
+    return { secureImageLinks: true };
   }
 }
 
 function isStoredUserAvatar(
   imagePath: ImagePath,
+  aliases: string[],
   owner: ImageUser,
   deps: ImageAuthorizationDeps,
 ): boolean {
@@ -435,15 +359,36 @@ function isStoredUserAvatar(
   }
   const storedAvatar =
     parseImagePath(owner.avatar, deps.getBasePath()) ?? parseImagePath(owner.avatar, '');
-  return storedAvatar?.canonicalPath === imagePath.canonicalPath;
+  return storedAvatar
+    ? storedAvatar.canonicalPath === imagePath.canonicalPath
+    : aliases.includes(owner.avatar);
 }
 
-function denyRequest(res: Response, auth: CookieAuthResult): void {
+function denyRequest(res: Response, auth: ImageAuthResult): void {
   if (auth.status === 'missing') {
     res.status(401).send('Unauthorized');
     return;
   }
   res.status(403).send('Access Denied');
+}
+
+export function authenticateImageBearer(authenticate: RequestHandler): RequestHandler {
+  return (req, res, next) => {
+    if (!/^Bearer\s+/i.test(req.headers.authorization ?? '')) {
+      next();
+      return;
+    }
+    return authenticate(req, res, next);
+  };
+}
+
+export function mountImages(
+  app: IRouter,
+  authenticate: RequestHandler,
+  validate: RequestHandler,
+  serve: RequestHandler,
+): void {
+  app.use('/images/', authenticateImageBearer(authenticate), validate, serve);
 }
 
 export function createImageAuthorizationMiddleware(
@@ -535,9 +480,20 @@ export function createImageAuthorizationMiddleware(
         return;
       }
 
-      const authPromise = authenticateRequest(req, deps);
+      // The bearer middleware has already verified this identity. Recheck the
+      // fresh viewer record below, just as for a cookie-authenticated request.
+      const bearer =
+        req.authStrategy === 'jwt' || req.authStrategy === 'openidJwt' ? req.user : undefined;
+      const bearerId = bearer?.id;
+      const authPromise: Promise<ImageAuthResult> = bearerId
+        ? Promise.resolve({
+            status: 'authenticated',
+            userId: bearerId,
+            ...getAuthorizingCredential(req),
+          })
+        : authenticateRequest(req, deps);
       void authPromise.catch(() => undefined);
-      const loadImageConfig = (): Promise<ResolvedImageConfig> =>
+      const loadImageConfig = (): Promise<{ secureImageLinks: boolean }> =>
         resolveImageConfig(imagePath.ownerId, owner, options, deps);
       const imageConfig = owner.tenantId
         ? await tenantStorage.run(
@@ -558,7 +514,12 @@ export function createImageAuthorizationMiddleware(
       if (auth.status === 'authenticated') {
         const { userId } = auth;
         viewer = userId === imagePath.ownerId ? owner : await readUser(userId);
-        if (!viewer || isTokenRetired(auth, viewer) || isTwoFactorEnrollmentRequired(viewer)) {
+        if (
+          !viewer ||
+          (bearerId && bearer?.tenantId !== viewer.tenantId) ||
+          isTokenRetired(auth, viewer) ||
+          isTwoFactorEnrollmentRequired(viewer)
+        ) {
           auth = { status: 'invalid' };
           viewer = null;
         }
@@ -570,24 +531,13 @@ export function createImageAuthorizationMiddleware(
       }
 
       const authorizeSpecialAvatar = async (): Promise<boolean> => {
+        const aliases = await getStoredAliases(imagePath, deps);
         if (imagePath.agentId) {
-          return canViewAgentAvatar(imagePath, viewerId, viewer, owner, deps);
+          const stored = [...paths, ...aliases];
+          return canViewAgentAvatar(imagePath, stored, viewerId, viewer, owner, deps);
         }
-        if (isStoredUserAvatar(imagePath, owner, deps)) {
+        if (isStoredUserAvatar(imagePath, aliases, owner, deps)) {
           return viewer != null && viewer.tenantId === owner.tenantId;
-        }
-        if (imageConfig.assistantEndpoints.length > 0) {
-          const canViewAssistant = await canViewAssistantAvatar(
-            imagePath,
-            viewerId,
-            viewer,
-            owner,
-            imageConfig.assistantEndpoints,
-            deps,
-          );
-          if (canViewAssistant) {
-            return true;
-          }
         }
         return false;
       };

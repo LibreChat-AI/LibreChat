@@ -16,22 +16,7 @@ export function createPresetMethods(mongoose: typeof import('mongoose')): {
     user: string,
     filter?: Record<string, unknown>,
   ) => Promise<
-    | (import('mongoose').FlattenMaps<{
-        [x: string]: unknown;
-        user?: string | undefined;
-        presetId?: string | undefined;
-        order?: number | undefined;
-        defaultPreset?: boolean | undefined;
-        tools?:
-          | (
-              | string
-              | {
-                  pluginKey?: string | undefined;
-                }
-            )[]
-          | undefined;
-        updatedAt?: Date | undefined;
-      }> & {
+    | (IPreset & {
         _id: import('mongoose').Types.ObjectId;
       } & {
         __v: number;
@@ -71,22 +56,7 @@ export function createPresetMethods(mongoose: typeof import('mongoose')): {
     user: string,
     filter: Record<string, unknown> = {},
   ): Promise<
-    | (import('mongoose').FlattenMaps<{
-        [x: string]: unknown;
-        user?: string | undefined;
-        presetId?: string | undefined;
-        order?: number | undefined;
-        defaultPreset?: boolean | undefined;
-        tools?:
-          | (
-              | string
-              | {
-                  pluginKey?: string | undefined;
-                }
-            )[]
-          | undefined;
-        updatedAt?: Date | undefined;
-      }> & {
+    | (IPreset & {
         _id: import('mongoose').Types.ObjectId;
       } & {
         __v: number;

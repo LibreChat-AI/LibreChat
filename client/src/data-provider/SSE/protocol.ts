@@ -59,7 +59,7 @@ const responseHeaders = (headers: Headers): Record<string, string> => {
 export async function postGenerationRequest<T>(
   url: string,
   body: unknown,
-  options?: { signal?: AbortSignal },
+  options?: { signal?: AbortSignal; headers?: Record<string, string> },
 ): Promise<T> {
   let response: Response;
   try {
@@ -68,6 +68,7 @@ export async function postGenerationRequest<T>(
       headers: {
         'Content-Type': 'application/json',
         ...generationProtocolHeaders(),
+        ...options?.headers,
       },
       body: JSON.stringify(withGenerationProtocolBody(body)),
       signal: options?.signal,

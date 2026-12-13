@@ -19,6 +19,7 @@ import useRunSync from '~/components/SidePanel/Schedules/useRunSync';
 import { useOpenEventConnections } from '~/components/Events/state';
 import { activePanelAtom } from '~/Providers/ActivePanelContext';
 import CreateMenu from '~/components/Automations/CreateMenu';
+import { activityHref } from '~/components/Workspace/paths';
 import { useHasAccess, useLocalize } from '~/hooks';
 import { useSchedulesQuery } from '~/data-provider';
 
@@ -91,9 +92,10 @@ function EventNotices({
  */
 export default function Automations({
   agentId,
-  canSchedules,
-  canEvents,
+  canSchedules: showSchedules,
+  canEvents: showEvents,
   canCreateEvents,
+  unavailable = false,
 }: {
   agentId?: string;
   /** Schedules are on for the deployment and the viewer may use them. */
@@ -102,7 +104,10 @@ export default function Automations({
   canEvents: boolean;
   /** `AGENT_EVENTS:CREATE`. */
   canCreateEvents: boolean;
+  unavailable?: boolean;
 }) {
+  const canSchedules = showSchedules && !unavailable;
+  const canEvents = showEvents && !unavailable;
   const localize = useLocalize();
   const id = useId();
   const connectionsRef = useRef<HTMLButtonElement | null>(null);
@@ -166,7 +171,7 @@ export default function Automations({
     askBeforeLeaving(() => {
       if (trigger === 'schedule') {
         if (workspace) {
-          navigate(`/automations?schedule=new&agent=${encodeURIComponent(agentId)}`);
+          navigate(activityHref(`schedule=new&agent=${encodeURIComponent(agentId)}`));
           return;
         }
         setAgentFilter(agentId);
@@ -176,7 +181,9 @@ export default function Automations({
       }
       if (workspace) {
         navigate(
-          `/automations?subscription=new&provider=${encodeURIComponent(trigger)}&agent=${encodeURIComponent(agentId)}`,
+          activityHref(
+            `subscription=new&provider=${encodeURIComponent(trigger)}&agent=${encodeURIComponent(agentId)}`,
+          ),
         );
         return;
       }
@@ -298,7 +305,7 @@ export default function Automations({
             ) : (
               <TooltipAnchor description={connectionsLabel} render={connectionsButton} />
             ))}
-          {agentId != null && (
+          {!unavailable && agentId != null && (
             <>
               <Button
                 type="button"
@@ -329,7 +336,10 @@ export default function Automations({
           )}
         </div>
       </div>
-      {agentId == null && (
+      {unavailable && (
+        <Alert variant="warning">{localize('com_ui_automations_unavailable_clustered')}</Alert>
+      )}
+      {!unavailable && agentId == null && (
         <p className="text-text-secondary text-2xs">{localize('com_ui_automations_save_first')}</p>
       )}
       {eventAgent != null && (
@@ -343,7 +353,7 @@ export default function Automations({
         />
       )}
       {scheduleNotice}
-      {agentId != null && summaryText != null && (
+      {!unavailable && agentId != null && summaryText != null && (
         <p data-testid="agent-automations-summary" className="text-text-secondary text-xs">
           {summaryText}
         </p>

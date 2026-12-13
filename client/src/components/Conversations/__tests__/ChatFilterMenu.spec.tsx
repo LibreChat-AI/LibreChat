@@ -162,18 +162,56 @@ describe('ChatFilterMenu keyboard focus stability', () => {
     await waitFor(() => {
       expect(screen.getByTestId('chat-filter-show')).toHaveFocus();
     });
+    await flushAnimationFrames();
 
     await user.keyboard('{Escape}');
-    await waitFor(() => {
-      expect(screen.queryByTestId('chat-filter-show')).not.toBeInTheDocument();
-    });
+    expect(screen.queryByTestId('chat-filter-show')).not.toBeInTheDocument();
 
     await act(async () => {
       trigger.focus();
     });
     await user.keyboard('{Enter}');
-    await waitFor(() => {
-      expect(screen.getByTestId('chat-filter-show')).toHaveFocus();
+    await flushAnimationFrames();
+
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('chat-filter-show')).toHaveFocus();
+  });
+
+  it('closes the whole menu on Escape from a submenu and reopens it from the keyboard', async () => {
+    const user = userEvent.setup();
+    renderMenu();
+
+    const trigger = screen.getByTestId('chat-filter-menu');
+    await act(async () => {
+      trigger.focus();
     });
+    await user.keyboard('{Enter}');
+    const showRow = screen.getByTestId('chat-filter-show');
+    await waitFor(() => {
+      expect(showRow).toHaveFocus();
+    });
+
+    await user.keyboard('{ArrowRight}');
+    await waitFor(() => {
+      expect(showRow).toHaveAttribute('aria-expanded', 'true');
+    });
+    const submenu = document.getElementById(showRow.getAttribute('aria-controls') ?? '');
+    await waitFor(() => {
+      expect(submenu).toContainElement(document.activeElement as HTMLElement);
+    });
+    await flushAnimationFrames();
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+
+    await act(async () => {
+      trigger.focus();
+    });
+    await user.keyboard('{Enter}');
+    await flushAnimationFrames();
+
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('chat-filter-show')).toHaveFocus();
   });
 });

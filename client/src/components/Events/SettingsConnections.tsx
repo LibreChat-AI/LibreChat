@@ -24,7 +24,9 @@ export default function SettingsConnections() {
   const leaveGuard = useAtomValue(leaveGuardAtom);
   const setSettingsOpen = useSetAtom(settingsOpenAtom);
   const { data: startupConfig } = useGetStartupConfig();
-  const eventsOn = startupConfig?.agentEventsEnabled === true;
+  const eventsOn =
+    startupConfig?.agentEventsEnabled === true &&
+    startupConfig.automationsUnavailable !== 'clustered';
   const access = useEventSetupAccess(eventsOn);
   const canList =
     eventsOn &&

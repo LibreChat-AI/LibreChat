@@ -43,6 +43,10 @@ export interface BackgroundResponseDependencies {
   recoverTerminal: (record: StoredResponseRecord) => Promise<ResponseCompletionRecord>;
   /** Signal exact execution; the completion journal confirms its final outcome. Never claim a missing job stopped. */
   cancel: (record: StoredResponseRecord) => Promise<void>;
+  /** A response waits in the queue: the request that admitted it hands its run slot over. */
+  queued?: (record: StoredResponseRecord) => Promise<void>;
+  /** A response ended by cancellation: frees the run slot it held while it waited. */
+  cancelled?: (owner: ResponseOwner, responseId: string) => Promise<void>;
   now?: () => number;
 }
 
@@ -57,7 +61,7 @@ export function canonicalResponseJSON(request: object): string {
   });
 }
 
-function terminal(status: StoredResponseRecord['status']) {
+function terminal(status: string) {
   return ['completed', 'failed', 'incomplete', 'cancelled'].includes(status);
 }
 
@@ -204,6 +208,9 @@ export function createBackgroundResponseService(deps: BackgroundResponseDependen
       if (result.replayed && !(await deps.authorize(owner, record.agentId, record.sourceKeyId)))
         return { ok: false, status: 403, code: 'permission_denied' };
       if (hasTerminalWork(record)) return responseResult(record);
+      // Before dispatch, so the worker finds the slot it is meant to take over. A replay of a
+      // response already running or paused leaves the request's own slot to end with it.
+      if (record.status === 'queued') await deps.queued?.(record);
       record = (
         await publishResponseDispatch(
           {
@@ -238,7 +245,10 @@ export function createBackgroundResponseService(deps: BackgroundResponseDependen
       if (!hasTerminalResult(record)) await deps.cancel(record);
       const current = await readAuthorized(owner, responseId);
       if (!current) return { ok: false, status: 404, code: 'response_not_found' };
-      return responseResult(current);
+      const result = await responseResult(current);
+      // A response cancelled before a worker took it has no worker to free its slot.
+      if (result.ok && terminal(result.response.status)) await deps.cancelled?.(owner, responseId);
+      return result;
     },
   };
 }

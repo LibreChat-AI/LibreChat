@@ -137,6 +137,22 @@ describe('ToolApproval', () => {
     expect(screen.getByText('Deletes a file')).toBeInTheDocument();
   });
 
+  test('in the review panel, draws the decision alone', () => {
+    renderCards(
+      <ToolApproval
+        approval={{ ...approval(), description: 'Deletes a file' }}
+        toolCallId="call-1"
+        args={{}}
+        surface="composer"
+      />,
+    );
+    /* The panel says the description beside the call's title and frames the card itself. */
+    expect(screen.queryByText('Deletes a file')).not.toBeInTheDocument();
+    expect(screen.getByTestId('tool-approval')).not.toHaveClass('border');
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Submit' })).not.toBeInTheDocument();
+  });
+
   test('hides Always allow unless the server offered it', () => {
     renderCards(<ToolApproval approval={approval()} toolCallId="call-1" args={{}} />);
     expect(screen.queryByRole('button', { name: 'Always allow' })).not.toBeInTheDocument();

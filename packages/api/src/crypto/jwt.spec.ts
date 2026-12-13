@@ -1,5 +1,10 @@
+import jwt from 'jsonwebtoken';
 import {
   AGENT_TRIGGER_SCOPE,
+  FIXED_SCHEDULE_DISPATCH_PATH,
+  generateFixedScheduleToken,
+  verifyFixedScheduleToken,
+  selectTriggerJwtKey,
   generateAgentTriggerToken,
   generateShortLivedToken,
   isAgentTriggerRequest,
@@ -48,5 +53,30 @@ describe('agent trigger identity', () => {
 
     expect(payload).toMatchObject({ id: 'user-1', scope: AGENT_TRIGGER_SCOPE });
     expect(generateShortLivedToken('user-1')).not.toBe(trigger);
+  });
+  it('cannot downgrade a fixed bearer to the signing key used by legacy chat or auth', () => {
+    const principal = { userId: 'user-1', tenantId: 'tenant-1' };
+    const bearer = generateFixedScheduleToken(principal, 'body');
+    const fixed = {
+      ...request(bearer),
+      method: 'POST',
+      originalUrl: `/base${FIXED_SCHEDULE_DISPATCH_PATH}`,
+    };
+    const key = selectTriggerJwtKey(fixed, 'test-secret');
+    expect(jwt.verify(bearer, key!)).toMatchObject({ id: 'user-1' });
+    expect(() => jwt.verify(bearer, 'test-secret')).toThrow('invalid signature');
+    expect(
+      selectTriggerJwtKey({ ...fixed, originalUrl: '/api/agents/chat/agents' }, 'test-secret'),
+    ).toBe('test-secret');
+    expect(
+      verifyFixedScheduleToken(
+        fixed,
+        { id: principal.userId, tenantId: principal.tenantId },
+        'changed',
+      ),
+    ).toBe(false);
+    expect(
+      verifyFixedScheduleToken(fixed, { id: principal.userId, tenantId: 'other' }, 'body'),
+    ).toBe(false);
   });
 });

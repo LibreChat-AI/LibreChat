@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { RotateCcw, X } from 'lucide-react';
 import { Alert, Button } from '@librechat/client';
+import { getEndpointField } from 'librechat-data-provider';
 import { Controller, useFormContext } from 'react-hook-form';
 import type * as t from 'librechat-data-provider';
 import type { AgentForm, AgentModelPanelProps } from '~/common';
@@ -13,10 +14,10 @@ import BackButton from '~/components/SidePanel/BackButton';
 import useModelParameters from './useModelParameters';
 import { useLiveAnnouncer } from '~/Providers';
 import { ToggleSetting } from './Advanced/ui';
+import { cn, getModelLabel } from '~/utils';
 import ModelSelect from './ModelSelect';
 import { useLocalize } from '~/hooks';
 import { Panel } from '~/common';
-import { cn } from '~/utils';
 
 /**
  * The agent's model and its parameters.
@@ -40,6 +41,12 @@ export default function ModelPanel({
   const { model, provider, modelParameters, endpointsConfig, parameterSettings, webSearchAllowed } =
     useModelParameters();
   const modelsPending = !modelsReady && !modelsError;
+
+  /** Display-only labels for the workspace header; the form still stores the model id. */
+  const modelLabels = useMemo(
+    () => getEndpointField(endpointsConfig, provider, 'modelLabels'),
+    [endpointsConfig, provider],
+  );
 
   const bedrockRegions = useMemo(() => {
     return endpointsConfig?.[provider]?.availableRegions ?? [];
@@ -82,7 +89,9 @@ export default function ModelPanel({
     setResetCount((count) => count + 1);
   };
 
-  const current = model ? model : localize('com_ui_select_model');
+  const current = model
+    ? (getModelLabel(modelLabels, model) ?? model)
+    : localize('com_ui_select_model');
   const resetLabel = localize('com_ui_reset_var', { 0: localize('com_ui_model_parameters') });
   const resetIcon = (
     <RotateCcw

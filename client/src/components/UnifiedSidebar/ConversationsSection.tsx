@@ -22,7 +22,6 @@ import {
   useAuthContext,
   useLocalStorage,
   useNavScrolling,
-  useScrollFade,
   useProjectsAccess,
 } from '~/hooks';
 import { useRoleInitialPending, useSearchEnabledStatus } from '~/hooks/Nav/useSidebarReadiness';
@@ -32,6 +31,7 @@ import { useSignedInTransport } from '~/Providers/ChatTransportContext';
 import ChatFilterMenu from '~/components/Conversations/ChatFilterMenu';
 import PinnedSection from '~/components/Conversations/PinnedSection';
 import ProjectNamesProvider from '~/Providers/ProjectNamesContext';
+import EdgeFades, { fadeInset } from '~/components/ui/EdgeFades';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import { Conversations } from '~/components/Conversations';
@@ -216,16 +216,6 @@ const ConversationsSection = memo(() => {
    *  as a single surface: the chats list is virtualized against this viewport
    *  rather than scrolling inside a pane of its own. */
   const [scrollViewport, setScrollViewport] = useState<HTMLDivElement | null>(null);
-  const { attach: attachScrollFade, hasMore: hasMoreBelow } = useScrollFade<HTMLDivElement>();
-  /** The viewport is both the element sections measure against and the one that
-   *  scrolls, so the fade and the state setter share one callback ref. */
-  const setScrollViewportNode = useCallback(
-    (node: HTMLDivElement | null) => {
-      setScrollViewport(node);
-      attachScrollFade(node);
-    },
-    [attachScrollFade],
-  );
   const [scrollContent, setScrollContent] = useState<HTMLDivElement | null>(null);
 
   /** Searching replaces what the surface holds: Projects and Pinned leave and
@@ -247,7 +237,7 @@ const ConversationsSection = memo(() => {
       <div
         className="flex h-full min-h-0 flex-col overflow-hidden pt-2 pb-3"
         role="region"
-        aria-label={localize('com_ui_chat_history')}
+        aria-label={localize('com_ui_chats')}
       >
         {/* Wait for desktop search availability before mounting the stacked SearchBar and
           scroll pane so enabling search never pushes the list +36px down and disabling
@@ -274,8 +264,15 @@ const ConversationsSection = memo(() => {
             )}
             <div className="relative flex min-h-0 flex-1 flex-col">
               <div
-                ref={setScrollViewportNode}
-                className="min-h-0 flex-1 scrollbar-gutter-stable overflow-x-hidden overflow-y-auto"
+                ref={setScrollViewport}
+                className={cn(
+                  'min-h-0 flex-1 scrollbar-gutter-stable overflow-x-hidden overflow-y-auto',
+                  fadeInset,
+                  /* Each section opens with its own `pt-3`, so the first header needs only the 8px
+                     that bring it to the end of the 20px top fade; the full inset would stack
+                     another 24px on that padding. */
+                  'pt-2',
+                )}
               >
                 {/* `min-h-full` keeps the sections filling a tall sidebar, so the chats
                 list still claims the space below them when there is little to show. */}
@@ -318,15 +315,7 @@ const ConversationsSection = memo(() => {
                   />
                 </div>
               </div>
-              {/* The last row fades rather than being cut off, so a list that continues
-              below the fold says so without a scrollbar having to appear. */}
-              <div
-                aria-hidden="true"
-                className={cn(
-                  'from-surface-sidebar pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t to-transparent transition-opacity duration-200 motion-reduce:transition-none',
-                  hasMoreBelow ? 'opacity-100' : 'opacity-0',
-                )}
-              />
+              <EdgeFades surface="sidebar" />
             </div>
           </>
         )}

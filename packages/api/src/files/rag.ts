@@ -7,6 +7,7 @@ import { outboundRequestBudget, getOutboundTimeoutMs } from '~/utils/timeouts';
 import { createConcurrencyLimiter } from '~/utils/promise';
 import { generateShortLivedToken } from '~/crypto/jwt';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { assertVectorOwnership } from './eligibility';
 
 export function isRagEnabled(url: string | undefined): boolean {
   return Boolean(url?.trim());
@@ -140,33 +141,7 @@ export function createVectorFileDeleter({
     if (!file.embedded || !baseUrl) return undefined;
     if (!req.user.id) throw new Error('Invalid vector deletion principal');
     const entities = file.metadata?.embeddedEntities;
-    if (
-      entities != null &&
-      (!Array.isArray(entities) || entities.some((id) => typeof id !== 'string' || !id))
-    ) {
-      throw new Error('Invalid file embedding snapshot');
-    }
-    if (file.embeddingOwnersComplete !== true) {
-      throw new Error('Complete vector ownership must be recorded before deletion');
-    }
-    if (file.unrecordedUpload !== true) {
-      const start = ownershipTrackingStart == null ? NaN : Date.parse(ownershipTrackingStart);
-      const tracked = file.embeddingOwnersTrackedAt;
-      let trackedAt = NaN;
-      if (tracked instanceof Date) trackedAt = tracked.getTime();
-      else if (typeof tracked === 'string') trackedAt = Date.parse(tracked);
-      const now = Date.now();
-      // Old writers can preserve the boolean while dropping owners. Exclude the overlap era.
-      if (
-        !Number.isFinite(start) ||
-        start > now ||
-        !Number.isFinite(trackedAt) ||
-        trackedAt < start ||
-        trackedAt > now
-      ) {
-        throw new Error('Vector ownership predates the safe writer rollout');
-      }
-    }
+    assertVectorOwnership(file, ownershipTrackingStart);
     const headers = () => ({
       Authorization: `Bearer ${generateToken(req.user.id)}`,
       'Content-Type': 'application/json',

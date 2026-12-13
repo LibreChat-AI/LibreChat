@@ -189,7 +189,6 @@ for (const interaction of ['pointer', 'keyboard']) {
       const url = new URL(request.url());
       if (url.pathname === '/api/models') catalogs.add('models');
       if (url.pathname === '/api/agents') catalogs.add('agents');
-      if (/^\/api\/assistants\/v[12]$/.test(url.pathname)) catalogs.add('assistants');
     });
     await page.goto(`${NEW_CHAT_PATH}?spec=e2e-soft-default`);
     await expect(trigger(page)).toContainText('E2E Soft Default');
@@ -202,7 +201,7 @@ for (const interaction of ['pointer', 'keyboard']) {
     } else {
       await trigger(page).click();
     }
-    await expect.poll(() => [...catalogs].sort()).toEqual(['agents', 'assistants', 'models']);
+    await expect.poll(() => [...catalogs].sort()).toEqual(['agents', 'models']);
     await page.getByRole('option', { name: 'Mock Provider C', exact: true }).click();
     await page.getByRole('option', { name: 'mock-model-c', exact: true }).click();
     await expect(trigger(page)).toContainText('mock-model-c');

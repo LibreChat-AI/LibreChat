@@ -49,6 +49,7 @@ import Project from '~/components/SidePanel/Agents/Events/Project';
 import TestDialog from '~/components/SidePanel/Agents/Events/Test';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
+import { activityHref } from '~/components/Workspace/paths';
 import BackButton from '~/components/SidePanel/BackButton';
 import Status from '~/components/Workspace/Page/Status';
 import useAgentsMap from '~/hooks/Agents/useAgentsMap';
@@ -57,6 +58,7 @@ import { PanelFooter } from '~/components/ui';
 import { subscriptionTitle } from './items';
 import { useEventForm } from './eventForm';
 import DeleteDialog from './DeleteDialog';
+import RunNow from './RunNow';
 import { cn } from '~/utils';
 
 const PANEL_FORM_ID = 'automations-event-panel-form';
@@ -76,6 +78,7 @@ interface EventPanelEditorProps {
   placeholders: boolean;
   /** Server-reported maximum conditions per subscription. */
   ruleLimit?: number;
+  manualRuns?: boolean;
   /** True when the subscription vanished from the list while this editor remained open. */
   removed?: boolean;
   /** Returns to the Automations list. */
@@ -86,7 +89,7 @@ interface EventPanelEditorProps {
 
 /**
  * Side-panel presentation of the unified event subscription editor.
- * Shares `useEventForm` and `EventFields` with the full-page editor at `/automations?subscription=`.
+ * Shares `useEventForm` and `EventFields` with the full-page editor at the Activity page's `?subscription=`.
  */
 export default function EventPanelEditor({
   subscription,
@@ -96,6 +99,7 @@ export default function EventPanelEditor({
   decided,
   placeholders,
   ruleLimit,
+  manualRuns,
   removed = false,
   onBack,
   onDeleted,
@@ -134,6 +138,7 @@ export default function EventPanelEditor({
       decided={decided}
       placeholders={placeholders}
       ruleLimit={ruleLimit}
+      manualRuns={manualRuns}
       removed={removed || gone}
       shouldAutoFocus={saved.focus}
       onBack={onBack}
@@ -161,6 +166,7 @@ function EventPanelBody({
   decided,
   placeholders,
   ruleLimit,
+  manualRuns,
   removed,
   shouldAutoFocus,
   onBack,
@@ -176,6 +182,7 @@ function EventPanelBody({
   decided?: readonly SubscriptionActors[];
   placeholders: boolean;
   ruleLimit?: number;
+  manualRuns?: boolean;
   removed: boolean;
   shouldAutoFocus: boolean;
   onBack: () => void;
@@ -348,7 +355,7 @@ function EventPanelBody({
     }
     askOtherLeaveGuards(() => {
       onBack();
-      const destination = `/automations?${search.toString()}`;
+      const destination = activityHref(search.toString());
       if (isSmallScreen) {
         setSidebarOpen(false, () => navigate(destination));
         return;
@@ -700,6 +707,14 @@ function EventPanelBody({
                   {localize('com_ui_events_test')}
                 </Button>
               </div>
+
+              {manualRuns && !readOnly && !removed && (
+                <RunNow
+                  subscription={current}
+                  granted={!grant.isError && grantState === 'active'}
+                  disabled={f.isDirty || f.isSaving || f.toggling}
+                />
+              )}
 
               {!readOnly && (
                 <p className="text-text-secondary text-xs">{localize('com_ui_events_edit_note')}</p>

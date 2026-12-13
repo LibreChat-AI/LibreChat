@@ -15,6 +15,7 @@ export default defineConfig({
     'src/auth/hash-worker.ts',
     'src/files/documents/spreadsheet-worker.ts',
     'src/files/documents/emf-worker.ts',
+    'src/files/pdf-parser.cts',
   ],
   format: ['cjs'],
   platform: 'node',

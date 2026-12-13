@@ -10,6 +10,8 @@ export interface TransactionData {
   tokenValue?: number;
   inputTokens?: number;
   writeTokens?: number;
+  write1hTokens?: number;
+  write12hTokens?: number;
   readTokens?: number;
   messageId?: string;
   inputTokenCount?: number;

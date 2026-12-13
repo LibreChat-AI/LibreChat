@@ -13,6 +13,7 @@ import {
 } from '@librechat/client';
 import type { TChatProject } from 'librechat-data-provider';
 import type { ComponentProps } from 'react';
+import { PROJECTS_PATH, projectIdFromPath } from './links';
 import { useDeleteProjectMutation } from '~/data-provider';
 import { NotificationSeverity } from '~/common';
 import { useLocalize } from '~/hooks';
@@ -76,8 +77,8 @@ export default function ProjectDeleteDialog({
           return;
         }
         onOpenChange(false);
-        if (location.pathname === `/projects/${project._id}`) {
-          navigate('/projects');
+        if (projectIdFromPath(location.pathname) === project._id) {
+          navigate(PROJECTS_PATH);
         }
       },
       onError: () => {

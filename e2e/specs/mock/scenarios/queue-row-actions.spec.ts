@@ -4,6 +4,7 @@ import {
   MOCK_ENDPOINTS,
   MOCK_REPLY_TEXT,
   NEW_CHAT_PATH,
+  keepQueueLocal,
   messagesView,
   replyPrompt,
   replyText,
@@ -114,6 +115,7 @@ test.describe('queue row actions', () => {
     page,
   }) => {
     test.setTimeout(150000);
+    await keepQueueLocal(page);
     const label = uniqueLabel('queue-hold');
     const text = `Hold me ${label}`;
     const row = await queueBehindRun(page, label, text);

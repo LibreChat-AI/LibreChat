@@ -1,8 +1,9 @@
 import { useEffect, useId, useRef } from 'react';
+import { Check, FolderInput, FolderX } from 'lucide-react';
 import { Spinner, useToastContext } from '@librechat/client';
-import { Check, Folder, FolderInput, FolderX } from 'lucide-react';
 import type { MenuItemProps } from '@librechat/client';
 import { useAssignConversationToProjectMutation, useProjectsInfiniteQuery } from '~/data-provider';
+import { ProjectIcon } from '~/components/Projects/icon';
 import { NotificationSeverity } from '~/common';
 import { useLocalize } from '~/hooks';
 
@@ -105,7 +106,7 @@ export default function useProjectMenuItem({
     for (const project of projects) {
       const isCurrent = project._id === chatProjectId;
       const isPendingTarget = pending && pendingProjectId === project._id;
-      let icon = <Folder className={iconClass} aria-hidden="true" />;
+      let icon = <ProjectIcon className={iconClass} aria-hidden="true" />;
       if (isPendingTarget) {
         icon = <Spinner className="size-4" />;
       } else if (isCurrent) {

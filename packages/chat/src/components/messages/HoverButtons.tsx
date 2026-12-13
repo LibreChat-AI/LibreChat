@@ -4,7 +4,7 @@ import {
   getSpeechText,
   findMessageById,
   isUserInitiatedCompaction,
-  isAssistantsEndpoint,
+  isRetiredEndpoint,
 } from 'librechat-data-provider';
 import {
   Button,
@@ -51,7 +51,18 @@ type THoverButtons = {
   isLast: boolean;
   index: number;
   handleFeedback?: ({ feedback }: { feedback: TFeedback | undefined }) => void;
+  /** The rating a surface holds since its last successful write, cleared ones included, drawn in
+   *  place of the message's stored one. */
+  rating?: { feedback: TFeedback | undefined };
+  /** Controls this row leaves out whatever the message supports. Every control is offered when
+   *  absent, as in LibreChat's own chat view. */
+  withheld?: ReadonlySet<ToolbarAction>;
 };
+
+/** A toolbar control a surface can leave out of its rows. */
+export type ToolbarAction = 'copy' | 'edit' | 'regenerate' | 'continue';
+
+const noneWithheld: ReadonlySet<ToolbarAction> = new Set();
 
 type HoverButtonProps = {
   id?: string;
@@ -163,7 +174,7 @@ function getToolbarIcons(): ToolbarIcons {
 }
 
 /** What the toolbar takes from the pane's chat contract, beside what its row passes it. */
-type ToolbarProps = THoverButtons & { isSubmitting: boolean; readOnly: boolean };
+export type MessageToolbarProps = THoverButtons & { isSubmitting: boolean; readOnly: boolean };
 
 const UsageMenu = memo(function UsageMenu(props: MessageUsageProps) {
   const [open, setOpen] = useState(false);
@@ -203,7 +214,7 @@ function OptionalMenu({
   return canFork ? <ForkAvailable menu={forkMenu} fallback={usage} /> : usage;
 }
 
-const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
+const Toolbar: NamedExoticComponent<MessageToolbarProps> = memo(function Toolbar({
   index,
   isEditing,
   enterEdit,
@@ -217,9 +228,11 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
   getLatestMessageId,
   isLast,
   handleFeedback,
+  rating,
   isSubmitting,
   readOnly,
-}: ToolbarProps): ReactNode {
+  withheld = noneWithheld,
+}: MessageToolbarProps): ReactNode {
   const localize = useLocalize();
   const [isCopied, setIsCopied] = useState(false);
   const {
@@ -236,8 +249,18 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
   const getMessages = useGetMessages();
   const hasPendingTurn = useHasPendingTurn(conversation?.conversationId ?? '');
 
+  const retired =
+    isRetiredEndpoint(conversation?.endpoint) ||
+    isRetiredEndpoint(conversation?.endpointType) ||
+    isRetiredEndpoint(message.endpoint);
+
   const eligible =
-    renderDeleteDialog && !editingPlayground && !readOnly && !isSubmitting && !hasPendingTurn;
+    renderDeleteDialog &&
+    !retired &&
+    !editingPlayground &&
+    !readOnly &&
+    !isSubmitting &&
+    !hasPendingTurn;
   const covered = useIsCompactionCovered(
     eligible ? conversation?.conversationId : undefined,
     message.messageId,
@@ -246,11 +269,11 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
   React.useEffect(() => {
     if (
       confirmDelete &&
-      (editingPlayground || isSubmitting || hasPendingTurn || readOnly || covered)
+      (editingPlayground || isSubmitting || hasPendingTurn || readOnly || retired || covered)
     ) {
       setConfirmDelete(false);
     }
-  }, [confirmDelete, editingPlayground, isSubmitting, hasPendingTurn, readOnly, covered]);
+  }, [confirmDelete, editingPlayground, isSubmitting, hasPendingTurn, readOnly, retired, covered]);
 
   const endpoint = useMemo(() => {
     if (!conversation) {
@@ -332,21 +355,22 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
   let deleteReason: string | undefined;
   if (isSubagentThreadReadOnly || conversation.messageDeletionLocked)
     deleteReason = localize('com_ui_delete_message_agent_thread');
-  else if (
-    isAssistantsEndpoint(conversation.endpointType ?? conversation.endpoint) ||
-    isAssistantsEndpoint(message.endpoint)
-  )
-    deleteReason = localize('com_ui_delete_message_assistants_unavailable');
   else if (covered) deleteReason = localize('com_ui_delete_message_compacted');
+  const threadReadOnly = isSubagentThreadReadOnly || readOnly || retired;
   const icons = getToolbarIcons();
   const canFork =
-    !isActiveStreamingMessage && !error && forkingSupported && Boolean(conversation.conversationId);
+    !retired &&
+    !isActiveStreamingMessage &&
+    !error &&
+    forkingSupported &&
+    Boolean(conversation.conversationId);
   const canRate = !isActiveStreamingMessage && !error && !isCreatedByUser && handleFeedback != null;
   const canDelete =
     renderDeleteDialog &&
     !editingPlayground &&
     conversation.conversationId &&
     !message.searchResult &&
+    !retired &&
     (!readOnly || isSubagentThreadReadOnly) &&
     !isSubmitting &&
     !hasPendingTurn;
@@ -364,7 +388,11 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
       )}
 
       {canRate && (
-        <Feedback handleFeedback={handleFeedback} feedback={message.feedback} isLast={isLast} />
+        <Feedback
+          handleFeedback={handleFeedback}
+          feedback={rating ? rating.feedback : message.feedback}
+          isLast={isLast}
+        />
       )}
 
       {!isCreatedByUser && (
@@ -418,7 +446,7 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
       )}
 
       {/* Copy Button */}
-      {!isActiveStreamingMessage && (
+      {!isActiveStreamingMessage && !withheld.has('copy') && (
         <HoverButton
           onClick={handleCopy}
           title={
@@ -433,7 +461,7 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
       )}
 
       {/* Edit Button */}
-      {!isSubagentThreadReadOnly && isEditableEndpoint && !hideEditButton && (
+      {!threadReadOnly && isEditableEndpoint && !hideEditButton && !withheld.has('edit') && (
         <HoverButton
           id={`edit-${message.messageId}`}
           disabledReason={
@@ -466,9 +494,10 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
           whole thread at exactly the two moments the reader is waiting on. The reply being
           written is the one row that offers nothing at all, so it mounts none. */}
       {!renderPlaygroundGap &&
-        !isSubagentThreadReadOnly &&
+        !threadReadOnly &&
         regenerateOffered &&
-        !isActiveStreamingMessage && (
+        !isActiveStreamingMessage &&
+        !withheld.has('regenerate') && (
           <HoverButton
             onClick={regenerate}
             title={localize('com_ui_regenerate')}
@@ -480,15 +509,18 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
         )}
 
       {/* Continue Button */}
-      {!renderPlaygroundGap && !isSubagentThreadReadOnly && continueSupported && (
-        <HoverButton
-          onClick={onContinue}
-          title={localize('com_ui_continue')}
-          icon={icons.continue}
-          isLast={isLast}
-          dataTestId={isLast ? 'continue-generation-button' : undefined}
-        />
-      )}
+      {!renderPlaygroundGap &&
+        !threadReadOnly &&
+        continueSupported &&
+        !withheld.has('continue') && (
+          <HoverButton
+            onClick={onContinue}
+            title={localize('com_ui_continue')}
+            icon={icons.continue}
+            isLast={isLast}
+            dataTestId={isLast ? 'continue-generation-button' : undefined}
+          />
+        )}
       {!renderPlaygroundGap &&
         (canRate || canDelete ? (
           menu
@@ -534,5 +566,11 @@ const HoverButtons = (props: THoverButtons): ReactNode => {
 };
 
 const MemoHoverButtons: NamedExoticComponent<THoverButtons> = memo(HoverButtons);
+
+/**
+ * The toolbar for a surface that serves no chat contract, such as an embedded chat: it is told
+ * whether a run is in flight and whether the reader may take a turn, instead of reading them.
+ */
+export const MessageToolbar: NamedExoticComponent<MessageToolbarProps> = Toolbar;
 
 export default MemoHoverButtons;

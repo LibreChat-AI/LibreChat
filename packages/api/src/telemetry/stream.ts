@@ -3,6 +3,7 @@ import { context, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
 import type { Attributes, Span } from '@opentelemetry/api';
 import type { Response } from 'express';
 import type { ServerRequest } from '~/types';
+import { allowsProtectedTrace, protectsChatTelemetry } from '~/protection/telemetry';
 
 const STREAM_SPAN_NAME = 'librechat.sse.stream';
 const STREAM_ROUTE = '/api/agents/chat/stream/:streamId';
@@ -22,6 +23,7 @@ interface SseStreamTelemetryOptions {
   req: ServerRequest;
   res: Response;
   streamId: string;
+  route?: string;
 }
 
 class SseStreamSpanTelemetry implements SseStreamTelemetry {
@@ -36,17 +38,17 @@ class SseStreamSpanTelemetry implements SseStreamTelemetry {
   private firstChunkMs: number | undefined;
   private plannedEndReason: StreamEndReason | undefined;
 
-  constructor({ isResume, req, res, streamId }: SseStreamTelemetryOptions) {
+  constructor({ isResume, req, res, streamId, route = STREAM_ROUTE }: SseStreamTelemetryOptions) {
     this.span = trace.getTracer('librechat.telemetry').startSpan(
       STREAM_SPAN_NAME,
       {
         kind: SpanKind.INTERNAL,
         attributes: {
           'http.request.method': req.method,
-          'http.route': STREAM_ROUTE,
+          'http.route': route,
           'librechat.stream.id': streamId,
           'librechat.stream.resume': isResume,
-          'librechat.stream.route': STREAM_ROUTE,
+          'librechat.stream.route': route,
         },
       },
       context.active(),
@@ -142,6 +144,18 @@ class SseStreamSpanTelemetry implements SseStreamTelemetry {
   }
 }
 
+const noop = () => undefined;
+const withheld: SseStreamTelemetry = Object.freeze({
+  recordHeadersFlushed: noop,
+  recordWrite: noop,
+  recordFinalEventEmitted: noop,
+  recordErrorEventEmitted: noop,
+  recordSubscribeFailed: noop,
+});
+
 export function createSseStreamTelemetry(options: SseStreamTelemetryOptions): SseStreamTelemetry {
+  if (protectsChatTelemetry(options.req.config) && !allowsProtectedTrace()) {
+    return withheld;
+  }
   return new SseStreamSpanTelemetry(options);
 }

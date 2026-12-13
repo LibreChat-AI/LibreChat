@@ -40,6 +40,7 @@ import {
   Tools,
   Constants,
   imageGenTools,
+  AGENT_BACKGROUND_MAX_WAIT_MS_DEFAULT,
   AGENT_BACKGROUND_SHUTDOWN_INTERRUPT_GRACE_MS_DEFAULT,
 } from 'librechat-data-provider';
 import type {
@@ -116,6 +117,8 @@ const BACKGROUND_SELECTION_LABEL = '[background] runInBackground';
 const MAX_BACKGROUND_TASK_ID_CHARS = 256;
 const MAX_BACKGROUND_CONTROL_ID_CHARS = 256;
 const MAX_BACKGROUND_CONTROL_MESSAGE_CHARS = 64 * 1024;
+/** The longest `wait_s` the tool schema advertises; deployments may cap it lower. */
+const MAX_WAIT_SECONDS = AGENT_BACKGROUND_MAX_WAIT_MS_DEFAULT / 1000;
 
 /**
  * `type` of the synthetic attachment emitted on a poll turn when a harvested
@@ -231,7 +234,7 @@ export const NATIVE_BACKGROUND_TOOL_NAMES: ReadonlySet<string> = new Set<string>
  * Coerces tool-call args to an object, parsing a stringified JSON object (some
  * providers deliver args as a string). Returns undefined for non-object args.
  */
-function coerceArgsObject(args: unknown): Record<string, unknown> | undefined {
+export function coerceArgsObject(args: unknown): Record<string, unknown> | undefined {
   if (typeof args === 'object' && args !== null && !Array.isArray(args)) {
     return args as Record<string, unknown>;
   }
@@ -388,11 +391,11 @@ const SUBAGENT_ACTIVITY_DESCRIPTION =
 
 const CHECK_BACKGROUND_TASK_DESCRIPTION = `Check, control, and retrieve tasks dispatched with run_in_background: true.
 
-Give a background_task_id to poll one task; omit it to list every task in this thread. A task is finished only when its status is "completed", "error", or "cancelled". Results are not pushed to you; call this tool to collect them. ${SUBAGENT_ACTIVITY_DESCRIPTION} Cancel applies to subagents, and to ordinary tools when the deployment allows; steer, queue, interrupt, and cancel_message apply only to subagents. Live controls do not survive a restart of the owning process. A completed subagent thread may be continued through the subagent tool's thread id.`;
+Give a background_task_id to poll one task; omit it to list every task in this thread. A task is finished only when its status is "completed", "error", or "cancelled". Results are not pushed to you; collect them here, passing wait_s to wait for a running task instead of polling repeatedly or sleeping in a shell. ${SUBAGENT_ACTIVITY_DESCRIPTION} Cancel applies to subagents, and to ordinary tools when the deployment allows; steer, queue, interrupt, and cancel_message apply only to subagents. Live controls do not survive a restart of the owning process. A completed subagent thread may be continued through the subagent tool's thread id.`;
 
 const CHECK_BACKGROUND_TASK_WAKEUP_DESCRIPTION = `Check, control, and retrieve tasks dispatched with run_in_background: true.
 
-Give a background_task_id to inspect one task; omit it to list every task in this thread. Background tools and detached subagents use automatic completion delivery: the host resumes you when one finishes, so continue other work or end the turn instead of polling. ${SUBAGENT_ACTIVITY_DESCRIPTION} A task is outstanding until its result is delivered: a finished task with delivery "pending" still arrives as a new turn, so never report it as done on status alone. Polling or cancelling a finished task retires its pending delivery: a poll returns the result now. Controls steer, queue, interrupt, cancel, and cancel_message apply to subagents. Ordinary tool execution remains process-local.`;
+Give a background_task_id to inspect one task; omit it to list every task in this thread. Background tools and detached subagents use automatic completion delivery: the host resumes you when one finishes, so continue other work or end the turn instead of polling, or pass wait_s to wait now. ${SUBAGENT_ACTIVITY_DESCRIPTION} A task is outstanding until its result is delivered: a finished task with delivery "pending" still arrives as a new turn, so never report it as done on status alone. Polling or cancelling a finished task retires its pending delivery: a poll returns the result now. Controls steer, queue, interrupt, cancel, and cancel_message apply to subagents. Ordinary tool execution remains process-local.`;
 
 function checkBackgroundTaskDescription(subagentCompletionWakeups: boolean): string {
   return subagentCompletionWakeups
@@ -417,6 +420,13 @@ interface StringSchema {
   description: string;
 }
 
+interface NumberSchema {
+  type: 'number';
+  minimum: number;
+  maximum: number;
+  description: string;
+}
+
 interface CheckBackgroundTaskParameters {
   type: 'object';
   properties: {
@@ -426,6 +436,7 @@ interface CheckBackgroundTaskParameters {
     control_id: BoundedStringSchema;
     since: BoundedStringSchema;
     expand: BoundedStringSchema;
+    wait_s: NumberSchema;
   };
   required: string[];
 }
@@ -465,6 +476,12 @@ const CHECK_BACKGROUND_TASK_PARAMETERS = Object.freeze<CheckBackgroundTaskParame
       maxLength: DIGEST_LIMITS.argChars,
       description:
         'Subagent poll: a path or range from activity.nodes ("3", "3.2", "1-14"); returns that node with its children.',
+    },
+    wait_s: {
+      type: 'number',
+      minimum: 0,
+      maximum: MAX_WAIT_SECONDS,
+      description: `Poll only. Holds the call up to this many seconds until the task finishes (without an id: until any running task finishes), then returns the usual result plus timed_out. Use it instead of polling repeatedly or sleeping in a shell. The server may cap it below ${MAX_WAIT_SECONDS}.`,
     },
   },
   required: [],
@@ -924,6 +941,8 @@ export class BackgroundTaskRegistryClass {
   private readonly cancellationRequests = new WeakMap<BackgroundTask, () => boolean | void>();
   /** Tasks whose result is not yet durable, for the graceful-shutdown drain. */
   private readonly shutdownHandles = new Map<BackgroundTask, BackgroundTaskShutdownHandle>();
+  /** Per-conversation listeners told when one of its tasks leaves `running`. */
+  private readonly settleListeners = new Map<string, Set<(taskId: string) => void>>();
   private admissionClosed = false;
   private lastGlobalSweepAt = 0;
 
@@ -1554,11 +1573,58 @@ export class BackgroundTaskRegistryClass {
       return false;
     }
     const now = Date.now();
-    if (task.status === 'running' && patch.status != null && patch.status !== 'running') {
+    const settles = task.status === 'running' && patch.status != null && patch.status !== 'running';
+    if (settles) {
       task.settledAt = Math.max(now, task.createdAt);
     }
     Object.assign(task, patch, { updatedAt: now });
+    if (settles) {
+      this.notifySettled(this.key(userId, conversationId), taskId);
+    }
     return true;
+  }
+
+  private notifySettled(bucketKey: string, taskId: string): void {
+    const listeners = this.settleListeners.get(bucketKey);
+    if (listeners == null) {
+      return;
+    }
+    for (const listener of [...listeners]) {
+      try {
+        listener(taskId);
+      } catch (error) {
+        logger.warn(`[background] Settle listener failed for task ${taskId}:`, error);
+      }
+    }
+  }
+
+  /**
+   * Calls `listener` with the id of each of this conversation's tasks that leaves
+   * `running`, until the returned function unsubscribes it. Process-local: a task
+   * running on another replica never fires it.
+   */
+  onSettled(
+    userId: string,
+    conversationId: string,
+    listener: (taskId: string) => void,
+  ): () => void {
+    const bucketKey = this.key(userId, conversationId);
+    let listeners = this.settleListeners.get(bucketKey);
+    if (listeners == null) {
+      listeners = new Set();
+      this.settleListeners.set(bucketKey, listeners);
+    }
+    listeners.add(listener);
+    return () => {
+      const current = this.settleListeners.get(bucketKey);
+      if (current == null) {
+        return;
+      }
+      current.delete(listener);
+      if (current.size === 0) {
+        this.settleListeners.delete(bucketKey);
+      }
+    };
   }
 
   complete(
@@ -2057,11 +2123,11 @@ export function buildBackgroundHandleContent(
 ): string {
   let message: string;
   if (options.liveArtifactPollRequired === true) {
-    message = `Started "${task.toolName}" in the background. This tool can return a live artifact, so you must call ${CHECK_BACKGROUND_TASK_NAME} with background_task_id "${task.id}" until it completes; do not end the turn expecting artifact delivery from an automatic continuation. If the settled result is content-only, the host may still resume you automatically.`;
+    message = `Started "${task.toolName}" in the background. This tool can return a live artifact, so you must call ${CHECK_BACKGROUND_TASK_NAME} with background_task_id "${task.id}" and wait_s until it completes; do not end the turn expecting artifact delivery from an automatic continuation. If the settled result is content-only, the host may still resume you automatically.`;
   } else if (options.completionWakeup === true) {
-    message = `Started "${task.toolName}" in the background. Continue independent work or end the turn; the host will resume you when task "${task.id}" finishes. Use ${CHECK_BACKGROUND_TASK_NAME} only for an explicit status check or as a fallback.`;
+    message = `Started "${task.toolName}" in the background. Continue independent work or end the turn; the host will resume you when task "${task.id}" finishes. If you need the result before you can continue, call ${CHECK_BACKGROUND_TASK_NAME} with this background_task_id and wait_s instead of polling or sleeping.`;
   } else {
-    message = `Started "${task.toolName}" in the background. Call ${CHECK_BACKGROUND_TASK_NAME} with background_task_id "${task.id}" to check progress and retrieve the result; it persists on this server, so you may poll it later in this turn or in a following turn. Do not assume it has finished until you have polled and seen status "completed".`;
+    message = `Started "${task.toolName}" in the background. Call ${CHECK_BACKGROUND_TASK_NAME} with background_task_id "${task.id}" to check progress and retrieve the result; pass wait_s to wait for it to finish instead of polling repeatedly or sleeping. It persists on this server, so you may poll it later in this turn or in a following turn. Do not assume it has finished until you have polled and seen status "completed".`;
   }
   return JSON.stringify({
     background_task_id: task.id,
@@ -2518,7 +2584,7 @@ function controlInvocationId(params: {
 }
 
 /** Executes a `check_background_task` call and returns the ToolMessage content. */
-interface RoutedSubagentTaskStore {
+export interface RoutedSubagentTaskStore {
   claimTask(scopeId: string, taskId: string, invocationId: string): Promise<SubagentTaskClaim>;
   controlTask(
     scopeId: string,
@@ -2529,7 +2595,7 @@ interface RoutedSubagentTaskStore {
   listTasks(scopeId: string): Promise<SubagentTaskSnapshot[]>;
 }
 
-function routedSubagentStore(store: SubagentTaskStore): RoutedSubagentTaskStore | undefined {
+export function routedSubagentStore(store: SubagentTaskStore): RoutedSubagentTaskStore | undefined {
   const candidate = store as SubagentTaskStore & Partial<RoutedSubagentTaskStore>;
   return typeof candidate.claimTask === 'function' &&
     typeof candidate.controlTask === 'function' &&

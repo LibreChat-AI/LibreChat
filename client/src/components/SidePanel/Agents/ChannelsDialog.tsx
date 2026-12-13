@@ -1,5 +1,5 @@
 import { useId, useMemo, useState } from 'react';
-import { Search } from 'lucide-react';
+import { Search, MessageCircle } from 'lucide-react';
 import {
   Button,
   FilterInput,
@@ -12,7 +12,7 @@ import type { ComponentType, ReactElement } from 'react';
 import type { TranslationKeys } from '~/hooks';
 import { useLocalize } from '~/hooks';
 
-export type ChannelKind = 'slack';
+export type ChannelKind = 'slack' | 'discord';
 
 interface ChannelOption {
   kind: ChannelKind;
@@ -29,6 +29,12 @@ const SlackLogo = ({ className }: { className?: string }): ReactElement => (
 /** Messaging apps an agent can be connected to; Slack is the first. */
 const CHANNELS: ChannelOption[] = [
   {
+    kind: 'discord',
+    name: 'com_ui_discord_name',
+    description: 'com_ui_discord_channel_description',
+    icon: MessageCircle,
+  },
+  {
     kind: 'slack',
     icon: SlackLogo,
     name: 'com_ui_channels_slack',
@@ -37,13 +43,19 @@ const CHANNELS: ChannelOption[] = [
 ];
 
 interface ChannelsDialogProps {
+  discord?: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSelect: (kind: ChannelKind) => void;
 }
 
 /** The channel library: the same shell as the tool library, listing where an agent can be reached. */
-export default function ChannelsDialog({ open, onOpenChange, onSelect }: ChannelsDialogProps) {
+export default function ChannelsDialog({
+  open,
+  onOpenChange,
+  onSelect,
+  discord = false,
+}: ChannelsDialogProps) {
   const localize = useLocalize();
   const id = useId();
   const [search, setSearch] = useState('');
@@ -52,11 +64,12 @@ export default function ChannelsDialog({ open, onOpenChange, onSelect }: Channel
     () =>
       CHANNELS.filter(
         (channel) =>
-          query === '' ||
-          localize(channel.name).toLowerCase().includes(query) ||
-          localize(channel.description).toLowerCase().includes(query),
+          (channel.kind !== 'discord' || discord) &&
+          (query === '' ||
+            localize(channel.name).toLowerCase().includes(query) ||
+            localize(channel.description).toLowerCase().includes(query)),
       ),
-    [query, localize],
+    [query, localize, discord],
   );
 
   return (

@@ -5,6 +5,7 @@ import fs from 'fs';
 import path from 'path';
 import { getLocalE2EEnv, getE2EBaseURL } from './setup/env';
 import { managementAuth } from './setup/agent-management';
+import { specs as tooling } from './setup/tooling';
 import { storageStatePath } from './setup/user';
 import { serialProjects } from './setup/serial';
 
@@ -132,8 +133,6 @@ if (modelFixtureRecording) {
     );
   }
 }
-const assistantsServerPath = path.resolve(rootPath, 'e2e/setup/fake-assistants-server.js');
-const ASSISTANTS_PORT = process.env.E2E_ASSISTANTS_PORT || '8890';
 const fluxServerPath = path.resolve(rootPath, 'e2e/setup/fake-flux-server.js');
 const FLUX_PORT = process.env.E2E_FLUX_PORT || '8794';
 const configTemplatePath = path.resolve(rootPath, 'e2e/config/librechat.e2e.yaml');
@@ -241,10 +240,6 @@ const baseEnv = {
           process.env.MCP_SANDBOX_FRAME_ANCESTORS ?? 'http://127.0.0.1:3180',
       }
     : {}),
-  /** The Assistants runtime uses the OpenAI SDK directly, outside the agents run hook. */
-  ASSISTANTS_API_KEY: 'e2e-mock-assistants-key',
-  ASSISTANTS_BASE_URL: `http://127.0.0.1:${ASSISTANTS_PORT}/v1`,
-  ASSISTANTS_MODELS: 'gpt-4o-mini',
   /** The Flux tool talks to the fake BFL endpoint started below. */
   FLUX_API_KEY: 'e2e-flux-key',
   FLUX_API_BASE_URL: `http://127.0.0.1:${FLUX_PORT}`,
@@ -298,6 +293,15 @@ function writeRuntimeMockConfig() {
     process.env.E2E_MODEL_SPECS_ENFORCE === 'true'
       ? template.replace('\n  enforce: false\n', '\n  enforce: true\n')
       : template;
+  if (process.env.E2E_FIXED_CHAT_RACE === 'true') {
+    config = config.replace(
+      '    minIntervalMinutes: 1',
+      '    minIntervalMinutes: 1\n    fixed: true\n    fixedDispatch: true',
+    );
+  }
+  if (process.env.E2E_SESSION_HANDOFF === 'true') {
+    config += '\nsessionHandoff: true\n';
+  }
   if (process.env.E2E_GRAPH_SUBAGENTS === 'true') {
     config = config.replace(
       '    toolApproval:\n      enabled: true',
@@ -642,6 +646,8 @@ export default defineConfig({
   expect: {
     timeout: 10000,
   },
+  /** The tooling specs open no page and need no server: `playwright.config.tooling.ts` runs
+   *  them in a path-filtered job of their own, so every lane here leaves them out. */
   projects: serialProjects(
     {
       name: chromiumChannel ?? 'chromium',
@@ -651,6 +657,7 @@ export default defineConfig({
       },
     },
     path.resolve(__dirname, 'specs/mock'),
+    tooling,
   ),
   webServer: [
     {
@@ -715,16 +722,6 @@ export default defineConfig({
       reuseExistingServer: false,
     },
     {
-      // Stateful provider-boundary fake for Assistant CRUD and streamed runs.
-      command: `node ${assistantsServerPath}`,
-      cwd: rootPath,
-      env: { ...process.env, E2E_ASSISTANTS_PORT: ASSISTANTS_PORT },
-      url: `http://127.0.0.1:${ASSISTANTS_PORT}/`,
-      stdout: 'pipe',
-      timeout: 60_000,
-      reuseExistingServer: false,
-    },
-    {
       // Fake BFL endpoint for the Flux tool (FLUX_API_BASE_URL).
       command: `node ${fluxServerPath}`,
       cwd: rootPath,
@@ -781,7 +778,9 @@ export default defineConfig({
       env: {
         ...process.env,
         E2E_BASE_URL: baseURL,
-        ...(replicaCount === 1 ? { SCHEDULES_SINGLE_PROCESS: 'true' } : {}),
+        ...(replicaCount === 1
+          ? { SCHEDULES_SINGLE_PROCESS: 'true', E2E_SCHEDULE_TICK: 'true' }
+          : {}),
       },
       url: new URL('/readyz', baseURL).href,
       stdout: 'pipe',

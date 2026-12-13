@@ -58,19 +58,22 @@ export function SearchPicker<TOption extends { key: string; value: string }>({
     setLocalQuery(query);
   }, [query]);
 
+  /**
+   * One debounce per mount, calling the latest `onQueryChange` through a ref. Hosts pass inline
+   * handlers, and rebuilding the debounce on each new identity would cancel a pending query
+   * whenever the host re-renders inside the debounce window.
+   */
+  const onQueryChangeRef = React.useRef(onQueryChange);
+  React.useLayoutEffect(() => {
+    onQueryChangeRef.current = onQueryChange;
+  }, [onQueryChange]);
+
   const debouncedOnQueryChange = React.useMemo(
-    () =>
-      debounce((value: string) => {
-        onQueryChange(value);
-      }, 500),
-    [onQueryChange],
+    () => debounce((value: string) => onQueryChangeRef.current(value), 500),
+    [],
   );
 
-  React.useEffect(() => {
-    return () => {
-      debouncedOnQueryChange.cancel();
-    };
-  }, [debouncedOnQueryChange]);
+  React.useEffect(() => () => debouncedOnQueryChange.cancel(), [debouncedOnQueryChange]);
 
   /**
    * A modal Radix dialog cancels every wheel and touchmove that reaches the document from outside

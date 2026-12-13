@@ -13,7 +13,7 @@ import type {
   TFileWorkspaceImport,
   TFileWorkspaceImports,
 } from 'librechat-data-provider';
-import type { FilterQuery, PipelineStage, SortOrder, Model } from 'mongoose';
+import type { QueryFilter, PipelineStage, SortOrder, Model } from 'mongoose';
 import type {
   IMongoFile,
   RunArtifactFile,
@@ -66,6 +66,12 @@ export type ClearFileEmbeddingsParams = {
   updatedAt?: Date | string;
   embeddedEntities?: string[];
   ownershipTrackingStart?: string;
+};
+
+export type FileEmbeddingRecovery = {
+  recordId: string;
+  userId: string;
+  tenantId: string | null;
 };
 
 export const DEFAULT_AVAILABLE_PROJECT_FILES_LIMIT = 20;
@@ -287,7 +293,7 @@ export class FileStorageConflictError extends Error {
   }
 }
 
-function codeFileStorageFilter(): FilterQuery<IMongoFile> {
+function codeFileStorageFilter(): QueryFilter<IMongoFile> {
   return {
     'storageOperations.deletionPending': { $ne: true },
     'storageOperations.deleting': { $exists: false },
@@ -308,15 +314,15 @@ function assertValidCodeEnvironmentRouteKey(routeKey: string): void {
   }
 }
 
-function withOwnerScope<T extends FilterQuery<IMongoFile>>(
+function withOwnerScope<T extends QueryFilter<IMongoFile>>(
   filter: T,
   ownerScope?: FileOwnerScope,
-): T & FilterQuery<IMongoFile> {
+): T & QueryFilter<IMongoFile> {
   if (!ownerScope) {
     return filter;
   }
 
-  const scopedFilter: T & FilterQuery<IMongoFile> = {
+  const scopedFilter: T & QueryFilter<IMongoFile> = {
     ...filter,
     user: ownerScope.userId,
   };
@@ -327,7 +333,7 @@ function withOwnerScope<T extends FilterQuery<IMongoFile>>(
 }
 
 /** Re-provisioned copies keep their parent row and erasure retry anchor. */
-function fileStorageCleanupFilter(data: FileStorageCleanupParams): FilterQuery<IMongoFile> {
+function fileStorageCleanupFilter(data: FileStorageCleanupParams): QueryFilter<IMongoFile> {
   return {
     file_id: data.file_id,
     user: data.userId,
@@ -349,7 +355,7 @@ function fileStorageCleanupFilter(data: FileStorageCleanupParams): FilterQuery<I
 // Internal driver batch bound, not a limit on the number of files a turn can use.
 const FILE_USAGE_BATCH_SIZE = 100;
 
-function fileUsageFilter(file_id: string, owner?: FileOwnerScope): FilterQuery<IMongoFile> {
+function fileUsageFilter(file_id: string, owner?: FileOwnerScope): QueryFilter<IMongoFile> {
   return withOwnerScope({ file_id, trashedAt: null }, owner);
 }
 
@@ -364,7 +370,7 @@ type PlainFileDocument = Omit<TFile, 'user' | '_id'> & {
 
 type RunArtifactDocument = Omit<RunArtifactFile, 'user' | '_id'> & PlainFileDocument;
 
-function runArtifactFilter(scope: RunArtifactRunScope): FilterQuery<IMongoFile> {
+function runArtifactFilter(scope: RunArtifactRunScope): QueryFilter<IMongoFile> {
   const required = [scope.userId, scope.conversationId, scope.runId];
   if (required.some((value) => typeof value !== 'string' || value.trim().length === 0)) {
     throw new Error('A complete run artifact owner scope is required');
@@ -381,7 +387,7 @@ function runArtifactFilter(scope: RunArtifactRunScope): FilterQuery<IMongoFile> 
   };
 }
 
-function runArtifactIdentityFilter(scope: RunArtifactScope): FilterQuery<IMongoFile> {
+function runArtifactIdentityFilter(scope: RunArtifactScope): QueryFilter<IMongoFile> {
   const filter = runArtifactFilter(scope);
   if (
     [scope.executionId, scope.agentId, scope.sourceFileId].some(
@@ -539,7 +545,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
   listCatalogFiles: (options: CatalogOptions) => Promise<FilePage<TFile>>;
   listFilesPage: (options: ListFilesPageOptions) => Promise<FileListPage>;
   getFiles: (
-    filter: FilterQuery<IMongoFile>,
+    filter: QueryFilter<IMongoFile>,
     _sortOptions?: Record<string, SortOrder> | null,
     selectFields?: Record<string, 0 | 1> | string | null,
     limit?: number | null,
@@ -588,7 +594,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
   createFile: (data: Partial<IMongoFile>, disableTTL?: boolean) => Promise<IMongoFile | null>;
   updateFile: (
     data: Partial<IMongoFile> & { file_id: string },
-    extraFilter?: FilterQuery<IMongoFile>,
+    extraFilter?: QueryFilter<IMongoFile>,
   ) => Promise<IMongoFile | null>;
   updateFileCodeEnvRef: (data: {
     file_id: string;
@@ -598,6 +604,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
   }) => Promise<IMongoFile | null>;
   clearFileCodeEnvRefs: (data: ClearFileCodeEnvRefsParams) => Promise<boolean>;
   clearFileEmbeddings: (data: ClearFileEmbeddingsParams) => Promise<boolean>;
+  reconcileOfflineFileEmbeddings: (scope: FileEmbeddingRecovery) => Promise<boolean>;
   isFileStorageClean: (data: FileStorageCleanupParams) => Promise<boolean>;
   addFileEmbeddedEntity: (data: {
     file_id: string;
@@ -620,7 +627,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     user?: string,
     options?: DeleteFilesOptions,
   ) => Promise<DeleteFilesResult>;
-  deleteFileByFilter: (filter: FilterQuery<IMongoFile>) => Promise<IMongoFile | null>;
+  deleteFileByFilter: (filter: QueryFilter<IMongoFile>) => Promise<IMongoFile | null>;
   batchUpdateFiles: (
     updates: Array<{
       file_id: string;
@@ -810,7 +817,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
    * @returns A promise that resolves to an array of file documents
    */
   async function getFiles(
-    filter: FilterQuery<IMongoFile>,
+    filter: QueryFilter<IMongoFile>,
     _sortOptions?: Record<string, SortOrder> | null,
     selectFields?: string | Record<string, 0 | 1> | null | undefined,
     limit?: number | null,
@@ -911,9 +918,9 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
       ownerBase.context = context;
     }
 
-    const baseFilter: FilterQuery<IMongoFile> =
+    const baseFilter: QueryFilter<IMongoFile> =
       filterClauses.length > 0 ? { $and: [ownerBase, ...filterClauses] } : ownerBase;
-    const pageFilter: FilterQuery<IMongoFile> = decoded
+    const pageFilter: QueryFilter<IMongoFile> = decoded
       ? { $and: [ownerBase, ...filterClauses, buildCursorPredicate(decoded)] }
       : baseFilter;
 
@@ -1180,7 +1187,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     }
 
     const decodedCursor = parseAvailableProjectFilesCursor(cursor);
-    const filters: FilterQuery<IMongoFile>[] = [
+    const filters: QueryFilter<IMongoFile>[] = [
       {
         trashedAt: null,
         user: userId,
@@ -1334,7 +1341,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     }
 
     try {
-      const orConditions: FilterQuery<IMongoFile>[] = [];
+      const orConditions: QueryFilter<IMongoFile>[] = [];
 
       if (toolResourceSet.has(EToolResources.context)) {
         orConditions.push({ text: { $exists: true, $ne: null }, context: FileContext.agents });
@@ -1491,7 +1498,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
       return [];
     }
 
-    const missingConditions: FilterQuery<IMongoFile>[] = [];
+    const missingConditions: QueryFilter<IMongoFile>[] = [];
     /* When no other query hydrates this turn's files, every eligible record has to be
      * loaded, not only the unprovisioned ones: priming adds the provisioned ones to the
      * tool resources, and the code probe screens a default-route session for liveness.
@@ -1510,7 +1517,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
        * mergeCodeEnvRef keys it: executionRouteKey, then executionProfile, then default. */
       const routeKey = resources.codeRouteKey ?? 'default';
       assertValidCodeEnvironmentRouteKey(routeKey);
-      const usableForRoute: FilterQuery<IMongoFile>[] = [
+      const usableForRoute: QueryFilter<IMongoFile>[] = [
         { [`metadata.codeEnvRefs.${routeKey}`]: { $exists: true } },
         { 'metadata.codeEnvRef.executionRouteKey': routeKey },
         {
@@ -1750,12 +1757,12 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
    */
   async function updateFile(
     data: (Partial<IMongoFile> & { file_id: string }) | CodeFileCommitData,
-    extraFilter?: FilterQuery<IMongoFile>,
+    extraFilter?: QueryFilter<IMongoFile>,
   ): Promise<IMongoFile | null> {
     const File = mongoose.models.File as Model<IMongoFile>;
     const { file_id, ...fields } = data;
     const update = fileContentUpdate(fields);
-    const query: FilterQuery<IMongoFile> = extraFilter ? { file_id, ...extraFilter } : { file_id };
+    const query: QueryFilter<IMongoFile> = extraFilter ? { file_id, ...extraFilter } : { file_id };
     return File.findOneAndUpdate(
       query,
       { ...update, $unset: { expiresAt: '' } },
@@ -1822,13 +1829,13 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
   async function clearFileCodeEnvRefs(data: ClearFileCodeEnvRefsParams): Promise<boolean> {
     const File = mongoose.models.File as Model<IMongoFile>;
     /* Tenant middleware adds its own predicate; it must not replace the snapshot scope. */
-    const query: FilterQuery<IMongoFile> = {
+    const query: QueryFilter<IMongoFile> = {
       file_id: data.file_id,
       user: data.userId,
       $and: [{ tenantId: data.tenantId ?? null }],
     };
     /* Compare contract fields individually: BSON object equality depends on field order. */
-    const matchesRef = (path: string, ref: CodeEnvRef): FilterQuery<IMongoFile> => {
+    const matchesRef = (path: string, ref: CodeEnvRef): QueryFilter<IMongoFile> => {
       const fields = {
         kind: ref.kind,
         id: ref.id,
@@ -1840,14 +1847,14 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
         sandboxFilename: ref.sandboxFilename,
         version: 'version' in ref ? ref.version : undefined,
       };
-      const match: FilterQuery<IMongoFile> = {};
+      const match: QueryFilter<IMongoFile> = {};
       for (const [field, value] of Object.entries(fields)) {
         match[`${path}.${field}`] =
           value === undefined ? { $exists: false } : { $eq: value, $exists: true };
       }
       return match;
     };
-    const matchesByPath = new Map<string, FilterQuery<IMongoFile>[]>();
+    const matchesByPath = new Map<string, QueryFilter<IMongoFile>[]>();
     const addMatch = (path: string, ref: CodeEnvRef): void => {
       const matches = matchesByPath.get(path) ?? [];
       matches.push(matchesRef(path, ref));
@@ -1907,7 +1914,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
             },
           ]
         : [];
-    const query: FilterQuery<IMongoFile> = {
+    const query: QueryFilter<IMongoFile> = {
       file_id: data.file_id,
       user: data.userId,
       $and: [{ tenantId: data.tenantId ?? null }],
@@ -1916,6 +1923,34 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     };
     const result = await File.updateOne(
       query,
+      {
+        $set: { embedded: false, 'metadata.searchDestination': true },
+        $unset: { 'metadata.embeddedEntities': '' },
+      },
+      { timestamps: false },
+    );
+    return result.matchedCount === 1;
+  }
+
+  /** Offline only: the operator has verified absence across every vector-store namespace. */
+  async function reconcileOfflineFileEmbeddings(scope: FileEmbeddingRecovery): Promise<boolean> {
+    const File = mongoose.models.File as Model<IMongoFile>;
+    const result = await File.updateOne(
+      {
+        _id: scope.recordId,
+        user: scope.userId,
+        $and: [{ tenantId: scope.tenantId }],
+        'storageOperations.deleting': { $exists: false },
+        'storageOperations.provisioning.0': { $exists: false },
+        $or: [
+          { embedded: true },
+          {
+            embedded: false,
+            'metadata.searchDestination': true,
+            'metadata.embeddedEntities': { $exists: false },
+          },
+        ],
+      },
       {
         $set: { embedded: false, 'metadata.searchDestination': true },
         $unset: { 'metadata.embeddedEntities': '' },
@@ -2182,7 +2217,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
    * @param filter - The filter criteria to apply
    * @returns A promise that resolves to the deleted file document or null
    */
-  async function deleteFileByFilter(filter: FilterQuery<IMongoFile>): Promise<IMongoFile | null> {
+  async function deleteFileByFilter(filter: QueryFilter<IMongoFile>): Promise<IMongoFile | null> {
     const File = mongoose.models.File as Model<IMongoFile>;
     const deleted = await File.findOneAndDelete(filter).lean<IMongoFile>();
     if (deleted) {
@@ -2260,7 +2295,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
       await detachAllUserFilesFromProjects(user);
       return result;
     }
-    const deleteQuery: FilterQuery<IMongoFile> = { file_id: { $in: file_ids } };
+    const deleteQuery: QueryFilter<IMongoFile> = { file_id: { $in: file_ids } };
     const doomed = await File.find(deleteQuery)
       .select({ file_id: 1, user: 1, tenantId: 1 })
       .lean<IMongoFile[]>();
@@ -2497,6 +2532,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     addFileEmbeddedEntity,
     recordFileWorkspaceImport,
     clearFileEmbeddings,
+    reconcileOfflineFileEmbeddings,
     isFileStorageClean,
     adoptLegacySearchEmbeddings,
     updateFileUsage,

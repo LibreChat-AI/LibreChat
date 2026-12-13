@@ -177,6 +177,32 @@ test('authenticated reload retains an unconsumed ticket and authoritative expiry
   expect(savedTicket().ticket).toBe(ticket);
 });
 
+test('a reload after approving a Discord code ticket shows the code again', async () => {
+  authenticated();
+  const discord = `discord.${ticket}`;
+  post.mockResolvedValue({
+    ok: true,
+    value: {
+      provider: 'discord',
+      state: 'accepted',
+      revision: 'revision',
+      expiresAtMs: Date.now() + 60_000,
+      accountLabel: 'Owner',
+      scopeType: 'channel',
+      authMode: 'modal_pin',
+      nextStep: 'modal_pin',
+      pin: 'K7QF2M',
+    },
+  });
+  window.history.replaceState({}, '', `/channels/link#${discord}`);
+  const first = renderRoute();
+  await screen.findByText('K7QF2M');
+  await waitFor(() => expect(savedTicket().ticket).toBe(discord));
+  first.unmount();
+  renderRoute();
+  expect(await screen.findByText('K7QF2M')).toBeInTheDocument();
+});
+
 test('transient preview 401 retains the ticket for sign-in and retry', async () => {
   authenticated();
   post.mockRejectedValueOnce({ response: { status: 401 } });

@@ -1,4 +1,4 @@
-import { coveredByCompaction, isAssistantsEndpoint } from 'librechat-data-provider';
+import { coveredByCompaction, isRetiredEndpoint } from 'librechat-data-provider';
 import type {
   PlaygroundAuthor,
   PlaygroundChange,
@@ -7,9 +7,11 @@ import type {
 } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
 import type { AppConfig, IConversation, IMessage } from '~/types';
+import type { FixedScheduleWrites } from './fixedSchedule';
 import { activeExpirationFilter } from '~/utils/retention';
 import { startPlaygroundRepair } from './playgroundRepair';
 import { playgroundHistory } from './playgroundHistory';
+import { fixedScheduleClaim } from './fixedSchedule';
 import { writePlayground } from './playgroundChange';
 import logger from '~/config/winston';
 
@@ -31,10 +33,17 @@ export interface PlaygroundMethods {
   getPlayground(scope: PlaygroundScope): Promise<PlaygroundState | null>;
 }
 
-export function createPlaygroundMethods(mongoose: typeof import('mongoose')): PlaygroundMethods {
+export function createPlaygroundMethods(
+  mongoose: typeof import('mongoose'),
+  deps?: FixedScheduleWrites,
+): PlaygroundMethods {
   let enabled = false;
   function storage() {
-    return playgroundHistory(mongoose.models.Conversation, mongoose.models.Message);
+    return playgroundHistory(
+      mongoose.models.Conversation,
+      mongoose.models.Message,
+      fixedScheduleClaim(deps) != null,
+    );
   }
   async function getPlayground(scope: PlaygroundScope): Promise<PlaygroundState | null> {
     const Conversation = mongoose.models.Conversation as Model<IConversation>;
@@ -52,7 +61,7 @@ export function createPlaygroundMethods(mongoose: typeof import('mongoose')): Pl
       revision: conversation.messageHistoryRevision ?? null,
       covered: [],
     };
-    if (isAssistantsEndpoint(conversation.endpointType ?? conversation.endpoint)) {
+    if (isRetiredEndpoint(conversation.endpoint) || isRetiredEndpoint(conversation.endpointType)) {
       return { ...state, reason: 'assistants_history_locked' };
     }
     const suspension = conversation.agentEventActorSuspension?.status;
@@ -72,8 +81,9 @@ export function createPlaygroundMethods(mongoose: typeof import('mongoose')): Pl
         .select('messageId parentMessageId content')
         .lean(),
     ]);
-    if (rows.some((row) => isAssistantsEndpoint(row.endpoint)))
+    if (rows.some((row) => isRetiredEndpoint(row.endpoint))) {
       return { ...state, reason: 'assistants_history_locked' };
+    }
     state.covered = [...coveredByCompaction([...rows, ...summaries])];
     return state;
   }
@@ -102,6 +112,7 @@ export function createPlaygroundMethods(mongoose: typeof import('mongoose')): Pl
         retain,
         author,
         config,
+        fixedScheduleClaim(deps) != null,
       ),
   };
 }

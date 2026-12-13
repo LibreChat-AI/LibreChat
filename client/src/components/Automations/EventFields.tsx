@@ -31,6 +31,7 @@ import { WorkspaceFields } from '~/components/SidePanel/Agents/Events/Workspaces
 import { ConnectionLabel, ProviderIcon } from '~/components/Events/Provider';
 import Conditions from '~/components/SidePanel/Agents/Events/Conditions';
 import GuardedLink from '~/components/Workspace/Page/GuardedLink';
+import { activityHref } from '~/components/Workspace/paths';
 import { useEventRuns } from '~/data-provider/Events';
 import { useClockFormat, useLocalize } from '~/hooks';
 import { eventLabelOf, replyNote } from './eventForm';
@@ -436,7 +437,7 @@ export function EventRecentRuns({
         </Label>
         <Button asChild variant="section-add" size="xs">
           <GuardedLink
-            to={`/automations?automation=${encodeURIComponent(`event:${subscription.id}`)}`}
+            to={activityHref(`automation=${encodeURIComponent(`event:${subscription.id}`)}`)}
           >
             {localize('com_ui_automations_view_all')}
           </GuardedLink>

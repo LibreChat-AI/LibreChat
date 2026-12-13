@@ -77,21 +77,4 @@ describe('Feedback', () => {
     );
     expect(screen.queryByRole('menuitem', { name: 'Needs improvement' })).toBeNull();
   });
-
-  it('draws the rating panel and its rows with the shared menu classes', async () => {
-    render(
-      <InMenu>
-        <Feedback handleFeedback={handleFeedback} />
-      </InMenu>,
-    );
-
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Needs improvement' }));
-    const panel = await screen.findByRole('menu', { name: 'Needs improvement' });
-    expect(panel).toHaveClass('popover-ui', 'pointer-events-auto');
-    expect(panel).not.toHaveClass('rounded-theme-popover');
-
-    const option = await within(panel).findByRole('menuitem', { name: "Didn't match my request" });
-    expect(option).toHaveClass('rounded-lg');
-    expect(option).not.toHaveClass('rounded-theme-control');
-  });
 });

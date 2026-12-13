@@ -12,6 +12,7 @@ import type {
 } from '~/mcp/types';
 import type { MCPClientCapabilityProfile } from '~/mcp/capabilities';
 import type { MCPManager } from '~/mcp/MCPManager';
+import { captureConfiguredAdditionalInstructions } from './instructionTail';
 
 /**
  * Agent type with optional tools array that can contain DynamicStructuredTool or string.
@@ -197,6 +198,7 @@ export async function applyContextToAgent({
 }): Promise<void> {
   const baseInstructions = agent.instructions || '';
   const additionalInstructions = agent.additional_instructions || '';
+  captureConfiguredAdditionalInstructions(agent);
 
   try {
     const mcpServers = extractMCPServers(agent);

@@ -14,6 +14,21 @@ export function gptPointReleaseFamily(model: string): string | undefined {
   return model.replace(GPT_POINT_RELEASE, '$1$2');
 }
 
+/**
+ * A vendor variant (`gpt-daybreak-blue-6-sol`) names a base release
+ * (`gpt-6-sol`) after a run of words of its own. It resolves to that release
+ * only when nothing matches the variant itself.
+ */
+const GPT_VARIANT = /(^|[^a-z0-9])(gpt-)(?:[a-z]+-)+(\d+(?:\.\d+)?-[a-z])/i;
+
+/** `gpt-daybreak-blue-5.6-sol` → `gpt-5.6-sol`; undefined when `model` is not a variant. */
+export function gptVariantBase(model: string): string | undefined {
+  if (!GPT_VARIANT.test(model)) {
+    return undefined;
+  }
+  return model.replace(GPT_VARIANT, '$1$2$3');
+}
+
 export type Gpt6Tier = 'astra' | 'sol' | 'terra' | 'luna';
 
 const GPT6_TIERS: Record<string, Gpt6Tier> = {

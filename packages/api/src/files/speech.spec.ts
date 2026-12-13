@@ -1,7 +1,7 @@
 import { logger } from '@librechat/data-schemas';
 import { PassThrough, Readable } from 'node:stream';
 import { ContentTypes } from 'librechat-data-provider';
-import { setTimeout as delay } from 'node:timers/promises';
+import timers, { setTimeout as delay } from 'node:timers/promises';
 import type { TMessage } from 'librechat-data-provider';
 import type { Response } from 'express';
 import type { SpeechMessageCache } from './speech';
@@ -291,8 +291,10 @@ describe('streamSpeech', () => {
     const synthesize = speaker();
     const { poll, reads } = message();
     const error = jest.spyOn(logger, 'error').mockImplementation(() => logger);
+    /** The polling waits resolve at once; the test needs the six reads, not the seconds between them. */
+    const wait = jest.spyOn(timers, 'setTimeout').mockResolvedValue(undefined);
     try {
-      /** Six reads find nothing, each after a full polling wait, before playback gives up. */
+      /** Six reads find nothing, each after a polling wait, before playback gives up. */
       await streamSpeech({ res: http, poll, signal: new AbortController().signal, synthesize });
 
       expect(reads).toHaveBeenCalledTimes(6);
@@ -303,6 +305,7 @@ describe('streamSpeech', () => {
         'Error processing audio stream updates: Message not found after 6 attempts',
       );
     } finally {
+      wait.mockRestore();
       error.mockRestore();
     }
   }, 20_000);

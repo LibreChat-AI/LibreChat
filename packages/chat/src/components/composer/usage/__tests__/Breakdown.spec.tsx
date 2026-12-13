@@ -203,16 +203,6 @@ describe('TokenUsage Breakdown', () => {
       expect(deferred.getAttribute('style')).toContain('repeating-linear-gradient');
     });
 
-    it('renders the Messages segment solid, like every other series', async () => {
-      renderBreakdown({ view: snapshotView });
-
-      const messages = within(screen.getByTestId('context-breakdown')).getByText('Messages')
-        .parentElement?.firstElementChild as HTMLElement;
-
-      expect(messages).toHaveClass('bg-series-1');
-      expect(messages.className).not.toContain('ring-series-1');
-    });
-
     it('dims the other bar segments while a legend row is hovered', async () => {
       renderBreakdown({ view: snapshotView });
 

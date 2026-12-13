@@ -101,3 +101,64 @@ test('assistant output is approved before chat delivery, saved history, and reus
     await restoreRuntimeFilters(request, token);
   }
 });
+
+test('a late privacy block preserves approved text across reload but not in model history', async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(120_000);
+  const token = await loginAdmin(request);
+  try {
+    await setRuntimeAssistantProtection(
+      request,
+      token,
+      {
+        version: 1,
+        assistantText: {
+          timeoutMs: 10_000,
+          starterPatterns: [],
+          customPatterns: [{ id: 'private', label: 'Private phrase', regex: privateText }],
+          batching: { batchBytes: 128, flushMs: 25 },
+        },
+      },
+      endpoint.label,
+      `${provider}/v1`,
+    );
+    await page.goto('/c/new');
+    await selectMockEndpoint(page, endpoint);
+    const first = await sendMessage(page, 'E2E_ASSISTANT_OUTPUT: block late');
+    const { conversationId } = await first.json();
+    const view = messagesView(page);
+    await expect(view.getByText('Blocked by reply privacy checks', { exact: false })).toBeVisible();
+    await expect(view.getByText('Approved prefix.', { exact: false })).toBeVisible();
+    await expect(view).not.toContainText(privateText);
+    await expect
+      .poll(async () =>
+        withMongo(async (db) => {
+          const row = await db
+            .collection('messages')
+            .findOne({ conversationId, finish_reason: 'assistant_output_blocked' });
+          return JSON.stringify(row?.content);
+        }),
+      )
+      .toContain('Approved prefix.');
+    await page.reload();
+    await expect(view.getByText('Blocked by reply privacy checks', { exact: false })).toBeVisible();
+    await expect(view.getByText('Approved prefix.', { exact: false })).toBeVisible();
+    await sendMessageAndWaitForCompletion(page, 'E2E_ASSISTANT_OUTPUT: approved');
+    const { requests } = (await (await request.get(`${provider}/__e2e/requests`)).json()) as {
+      requests: { messages: { role: string; content: unknown }[] }[];
+    };
+    const outbound = requests.findLast(({ messages }) =>
+      messages.some(
+        ({ role, content }) =>
+          role === 'user' && JSON.stringify(content).includes('E2E_ASSISTANT_OUTPUT: approved'),
+      ),
+    );
+    expect(JSON.stringify(outbound)).toContain('E2E_ASSISTANT_OUTPUT: block late');
+    expect(JSON.stringify(outbound)).not.toContain('Approved prefix.');
+    expect(JSON.stringify(outbound)).not.toContain(privateText);
+  } finally {
+    await restoreRuntimeFilters(request, token);
+  }
+});

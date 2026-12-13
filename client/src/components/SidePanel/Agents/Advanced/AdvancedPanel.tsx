@@ -1,9 +1,8 @@
-import { useId, useState } from 'react';
-import { Check, Copy } from 'lucide-react';
+import { Label } from '@librechat/client';
 import { Controller, useFormContext } from 'react-hook-form';
-import { Button, Label, TooltipAnchor, useToastContext } from '@librechat/client';
 import type { AgentForm } from '~/common';
 import { useWorkspace } from '~/components/Workspace/presentation';
+import Identifier from '~/components/Workspace/Page/Identifier';
 import BackButton from '~/components/SidePanel/BackButton';
 import { useAgentPanelContext } from '~/Providers';
 import MaxAgentSteps from './MaxAgentSteps';
@@ -15,26 +14,11 @@ import { Panel } from '~/common';
 export default function AdvancedPanel() {
   const localize = useLocalize();
   const workspace = useWorkspace();
-  const agentIdButtonId = useId();
-  const { showToast } = useToastContext();
   const { watch, control } = useFormContext<AgentForm>();
   const currentAgentId = watch('id');
   const chainIds = watch('agent_ids');
-  const [copied, setCopied] = useState(false);
 
   const { setActivePanel } = useAgentPanelContext();
-
-  const handleCopyAgentId = async () => {
-    if (!currentAgentId) return;
-    try {
-      await navigator.clipboard.writeText(currentAgentId);
-      setCopied(true);
-      showToast({ message: localize('com_ui_agent_id_copied'), status: 'success' });
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      showToast({ message: localize('com_ui_error'), status: 'error' });
-    }
-  };
 
   return (
     <div className="mb-1 flex w-full flex-col gap-4 text-sm">
@@ -80,36 +64,11 @@ export default function AdvancedPanel() {
             }
           >
             {/* Labelled like the fields above it; the value takes whatever width is left. */}
-            <Label htmlFor={agentIdButtonId} className="text-1xs w-auto shrink-0 font-medium">
+            <Label className="text-1xs w-auto shrink-0 font-medium">
               {localize('com_ui_agent_id')}
             </Label>
             <div className="flex min-w-0 flex-1 justify-end">
-              <TooltipAnchor
-                description={currentAgentId}
-                render={
-                  <Button
-                    id={agentIdButtonId}
-                    variant="quiet"
-                    onClick={handleCopyAgentId}
-                    aria-label={localize('com_ui_agent_id_copy')}
-                    className="hover:bg-surface-secondary -me-2 h-auto max-w-full gap-1.5 px-2 py-1"
-                  >
-                    <code className="min-w-0 truncate font-mono text-xs">{currentAgentId}</code>
-                    <span
-                      className="t-icon-swap"
-                      data-state={copied ? 'b' : 'a'}
-                      aria-hidden="true"
-                    >
-                      <span className="t-icon" data-icon="a">
-                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                      </span>
-                      <span className="t-icon" data-icon="b">
-                        <Check className="text-status-success h-3.5 w-3.5" aria-hidden="true" />
-                      </span>
-                    </span>
-                  </Button>
-                }
-              />
+              <Identifier value={currentAgentId} label={localize('com_ui_agent_id_copy')} />
             </div>
           </div>
         )}

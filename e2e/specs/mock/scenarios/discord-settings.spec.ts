@@ -1,0 +1,113 @@
+import { accountButton } from './ui-scale.helpers';
+import { expect, test } from '../fixtures';
+
+test.use({ serviceWorkers: 'block' });
+
+test('configures the first Discord app, registers commands, rotates credentials and disconnects a server', async ({
+  page,
+}) => {
+  const id = '123456789012345678';
+  const revision = '12578f36-c33e-47dd-a63c-d4d10f155c94';
+  const installationId = '842da913-f922-481c-b836-05d602562ccd';
+  let name = '';
+  let connected = true;
+  let registered = false;
+  await page.route('**/api/endpoints', async (route) => {
+    await route.fulfill({
+      json: {
+        agents: {
+          capabilities: [],
+          channels: { enabled: true, discord: { enabled: true } },
+        },
+      },
+    });
+  });
+  await page.route('**/api/channels/discord/**', async (route) => {
+    const req = route.request(),
+      path = new URL(req.url()).pathname;
+    if (path.endsWith('/commands')) {
+      if (req.method() === 'POST') {
+        expect(req.postDataJSON()).toEqual({ revision });
+        registered = true;
+      }
+      return route.fulfill({
+        json: registered
+          ? { state: 'registered' }
+          : {
+              state: 'conflict',
+              command: 'ask',
+              action: 'remove_or_rename_or_use_dedicated_application',
+            },
+      });
+    }
+    const app = () => ({
+      applicationId: id,
+      revision,
+      name,
+      botUserId: '55',
+      publicKey: 'ab'.repeat(32),
+    });
+    if (path.endsWith('/apps')) {
+      if (req.method() === 'PUT') {
+        const data = req.postDataJSON();
+        if (name) expect(data.expectedRevision).toBe(revision);
+        name = data.name;
+        return route.fulfill({ json: app() });
+      }
+      return route.fulfill({
+        json: {
+          applications: name ? [app()] : [],
+          setup: { oauthCallbackUrl: 'https://chat.test/api/channels/discord/oauth/callback' },
+        },
+      });
+    }
+    const guild = {
+      name: 'Engineering',
+      guildId: '456',
+      applicationId: id,
+      installationId,
+      revision,
+      state: connected ? 'active' : 'disconnected',
+    };
+    if (req.method() === 'DELETE') {
+      expect(req.postDataJSON()).toEqual({ revision });
+      connected = false;
+      return route.fulfill({ json: { ...guild, state: 'disconnected' } });
+    }
+    return route.fulfill({ json: { guilds: name ? [guild] : [] } });
+  });
+  await page.goto('/c/new');
+  await (await accountButton(page)).click();
+  await page.getByRole('menuitem', { name: 'Settings' }).click();
+  const settings = page.getByRole('dialog', { name: /Settings/ });
+  await settings.getByRole('tab', { name: 'Account' }).click();
+  await expect(settings.getByLabel('OAuth redirect URL', { exact: true })).toHaveValue(
+    'https://chat.test/api/channels/discord/oauth/callback',
+  );
+  await expect(settings.getByText(/Discord Developer Portal under OAuth2/)).toBeVisible();
+  await settings.getByRole('button', { name: 'Add Discord application' }).click();
+  await settings.getByLabel('Application ID', { exact: true }).fill(id);
+  await settings.getByLabel('Name', { exact: true }).fill('Support');
+  await settings.getByLabel('Bot token').fill('fixture-token');
+  await settings.getByLabel('Client secret', { exact: true }).fill('fixture-secret');
+  await settings.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(settings.getByRole('heading', { name: 'Support' })).toBeVisible();
+  await settings.getByRole('button', { name: 'Slash commands' }).click();
+  await expect(settings.getByRole('status').filter({ hasText: 'Developer Portal' })).toContainText(
+    '/ask',
+  );
+  await settings.getByRole('button', { name: 'Register commands' }).click();
+  await expect(settings.getByText('Commands are registered.')).toBeVisible();
+  if (process.env.E2E_CHANNEL_VISUAL_PREFIX)
+    await page.screenshot({ path: process.env.E2E_CHANNEL_VISUAL_PREFIX + '-settings.png' });
+  await settings.getByRole('button', { name: 'Update credentials' }).click();
+  await expect(settings.getByLabel('Bot token')).toBeEmpty();
+  await settings.getByLabel('Bot token').fill('rotated-fixture');
+  await settings.getByRole('button', { name: 'Save', exact: true }).click();
+  await settings.getByRole('button', { name: 'Disconnect server' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Disconnect server' }).click();
+  await expect(settings.getByRole('link', { name: 'Reconnect Engineering' })).toHaveAttribute(
+    'href',
+    '/channels/discord/install?applicationId=' + id + '&installationId=' + installationId,
+  );
+});

@@ -1,15 +1,14 @@
 import { useRef, useEffect, useCallback, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { findRerunParent } from '@librechat/chat';
-import { Alert, Button, TextareaAutosize } from '@librechat/client';
-import { Container, NAV_CLEARANCE } from '@librechat/chat/components';
+import { Alert, Button } from '@librechat/client';
+import { Container, EditorSurface } from '@librechat/chat/components';
 import { useUpdateMessageMutation } from 'librechat-data-provider/react-query';
-import type { ComponentPropsWithoutRef, ReactNode, Ref } from 'react';
 import type { TEditProps } from '~/common';
 import { usePlaygroundMessageEdit } from '~/components/Chat/Playground/state';
 import { useMessagePartsHost } from '~/Providers/MessagePartsHostContext';
 import useGetAddedConvo from '~/hooks/Conversations/useGetAddedConvo';
-import { cn, isSubmittableMessage } from '~/utils';
+import { isSubmittableMessage } from '~/utils';
 import { useLocalize } from '~/hooks';
 import EditFiles from './EditFiles';
 
@@ -254,6 +253,7 @@ const EditMessage = ({
     <Container message={message}>
       <EditorSurface
         label={localize('com_ui_edit_message')}
+        localize={localize}
         header={
           <>
             {saveError && <Alert variant="error">{localize('com_ui_save_message_error')}</Alert>}
@@ -322,86 +322,3 @@ const EditMessage = ({
 };
 
 export default EditMessage;
-
-type Props = {
-  label: string;
-  role?: 'form';
-  header?: ReactNode;
-  status?: ReactNode;
-  action?: ReactNode;
-  fieldRef: Ref<HTMLTextAreaElement>;
-  saveButtonRef?: Ref<HTMLButtonElement>;
-  textarea: Omit<
-    ComponentPropsWithoutRef<typeof TextareaAutosize>,
-    'aria-label' | 'aria-labelledby'
-  >;
-  saving: boolean;
-  saveDisabled: boolean;
-  onCancel: () => void;
-  onSave: () => void;
-};
-
-export function EditorSurface({
-  label,
-  role,
-  header,
-  status,
-  action,
-  fieldRef,
-  saveButtonRef,
-  textarea,
-  saving,
-  saveDisabled,
-  onCancel,
-  onSave,
-}: Props) {
-  const localize = useLocalize();
-  return (
-    <section
-      aria-label={label}
-      role={role}
-      className={cn('mt-2 flex w-full flex-col gap-2', NAV_CLEARANCE.pad)}
-    >
-      {header}
-      <TextareaAutosize
-        focusOutline="hidden"
-        {...textarea}
-        ref={fieldRef}
-        data-testid="message-text-editor"
-        className={cn(
-          'message-editor-text max-h-[65vh] min-h-24 w-full resize-y whitespace-pre-wrap',
-          'border-border-medium bg-surface-tertiary-alt rounded-lg border break-words',
-          'text-text-primary px-3 py-2 text-start',
-          'disabled:opacity-50 md:max-h-[75vh]',
-        )}
-        aria-label={localize('com_ui_message_input')}
-      />
-      {/* The actions wrap rather than hold one unbreakable row: on a 320px assistant
-            turn the identity column and page padding leave less width than the three
-            English labels need, and a translated label needs more still. */}
-      <footer className="flex flex-wrap items-center justify-between gap-2">
-        <span
-          className="text-text-secondary line-clamp-2 min-w-0 flex-1 text-xs"
-          aria-live="polite"
-        >
-          {status}
-        </span>
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          <Button size="sm" variant="outline" onClick={onCancel} disabled={saving}>
-            {localize('com_ui_cancel')}
-          </Button>
-          <Button
-            ref={saveButtonRef}
-            size="sm"
-            variant="outline"
-            disabled={saveDisabled}
-            onClick={onSave}
-          >
-            {saving ? localize('com_ui_saving') : localize('com_ui_save')}
-          </Button>
-          {action}
-        </div>
-      </footer>
-    </section>
-  );
-}

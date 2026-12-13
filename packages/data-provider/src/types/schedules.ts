@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { CodeWorkspaceSelection } from '../code/workspace';
+import type { Agents } from './agents';
 import {
   scheduleAuthorizationSchema,
   runGrantFailureReasonSchema,
@@ -19,7 +20,7 @@ export type ScheduleFrequency = (typeof scheduleFrequencies)[number];
  *  list: an every-minute-of-the-hour cadence spelled out runs past two hundred chars. */
 export const SCHEDULE_CRON_MAX_LENGTH = 256;
 
-export const scheduleTargets = ['new'] as const;
+export const scheduleTargets = ['new', 'fixed'] as const;
 export type ScheduleTarget = (typeof scheduleTargets)[number];
 
 export type ScheduleDisabledReason =
@@ -81,13 +82,14 @@ export type TScheduleCadence = z.infer<typeof scheduleCadenceSchema>;
 export const isCronCadence = (cadence: TScheduleCadence): cadence is TCronCadence =>
   cadence.frequency === 'cron';
 
-export const createSchedulePayloadSchema = z.object({
+const schedulePayload = z.object({
   name: z.string().trim().min(1).max(256),
   prompt: z.string().trim().min(1).max(32000),
   agent_id: z.string().trim().min(1),
   cadence: scheduleCadenceSchema,
   timezone: z.string().min(1),
   target: z.enum(scheduleTargets).default('new'),
+  targetConversationId: z.string().uuid().optional(),
   file_ids: z
     .array(z.string())
     .max(10)
@@ -123,12 +125,18 @@ export const createSchedulePayloadSchema = z.object({
    */
   authorization: scheduleAuthorizationSchema.optional(),
 });
+export const createSchedulePayloadSchema = schedulePayload.refine(
+  ({ target, targetConversationId }) => (target === 'fixed') === (targetConversationId != null),
+  { path: ['targetConversationId'], message: 'Invalid schedule destination' },
+);
 export type TCreateSchedule = z.infer<typeof createSchedulePayloadSchema>;
 
 /** Idempotency is a property of the CREATE attempt, not of the schedule's config. */
 export const updateSchedulePayloadSchema = partialWithoutDefaults(
-  createSchedulePayloadSchema.omit({ clientRequestId: true, authorization: true }),
+  schedulePayload.omit({ clientRequestId: true, authorization: true }),
 ).extend({
+  target: z.literal('new').optional(),
+  targetConversationId: z.never().optional(),
   /**
    * What the owner allows the schedule to use from this edit on. An edit ends the grant the
    * schedule had; with this, the grant is made again in the same write. Read only where
@@ -164,6 +172,7 @@ export type TSchedule = {
   cadence: TScheduleCadence;
   timezone: string;
   target: ScheduleTarget;
+  targetConversationId?: string;
   file_ids?: string[];
   chatProjectId?: string | null;
   codeWorkspaces?: CodeWorkspaceSelection[] | null;
@@ -197,6 +206,25 @@ export type TScheduleRunEntry = Omit<TScheduleRun, 'mcp' | 'droppedFileIds' | 'e
 /** A page of run history, newest first; `next` asks for the page after it. */
 export type TScheduleRunHistory = { runs: TScheduleRunEntry[]; next?: string };
 
+export type TFixedScheduleStop = {
+  conversationId: string;
+  stopRef: string;
+  expiresAt: number;
+  paused: boolean;
+};
+
+export type TFixedSchedulePause = {
+  conversationId: string;
+  scheduledFor: string;
+  agentId: string;
+  generationCreatedAt: number;
+  actionId: string;
+  expiresAt: number;
+  payload: Agents.HumanInterruptPayload;
+  approvalRef: string;
+  streamRef: string;
+};
+
 export type TScheduleRun = {
   mcp?: ScheduleMCPOutcome[];
   scheduleId: string;
@@ -215,6 +243,7 @@ export type TScheduleRun = {
 export type TScheduleLimits = {
   mcpConsent?: boolean;
   codeWorkspaces?: boolean;
+  fixed?: boolean;
   maxPerUser: number;
   /** Served with the list so the dialog can refuse a cadence the floor would reject
    *  rather than surfacing it as a 400 after submit. */

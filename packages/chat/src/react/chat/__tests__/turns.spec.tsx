@@ -319,23 +319,6 @@ describe('useTurns', () => {
     expect(chat.store.get(pendingReasoningOverrideFamily(reasoningKey))).toEqual(reasoning);
   });
 
-  it('keeps queued quotes out of an Assistants send', () => {
-    const chat = setup({
-      conversation: {
-        ...agentsConversation,
-        endpoint: EModelEndpoint.assistants,
-        assistant_id: 'a',
-      },
-    });
-    chat.store.set(pendingQuotesByConvoId(conversationId), ['quote-b']);
-
-    chat.turns.ask({ text: 'Next' });
-
-    expect(chat.submission()?.userMessage.quotes).toBeUndefined();
-    expect(chat.store.get(pendingQuotesByConvoId(conversationId))).toEqual(['quote-b']);
-    expect(chat.store.get(isSubmittingFamily(0))).toBe(false);
-  });
-
   it('opens the new-chat route for a send that starts a chat', () => {
     const conversation = { ...agentsConversation, conversationId: Constants.NEW_CONVO as string };
     const chat = setup({

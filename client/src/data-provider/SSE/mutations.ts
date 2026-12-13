@@ -47,6 +47,7 @@ export interface ResumeAgentFields {
    *  observed the epoch, the server resolves against its authoritative job and
    *  still fences on `actionId`. */
   generationCreatedAt?: number;
+  resumeCodeApprovalMode?: CodeApprovalMode;
   endpoint?: EModelEndpoint | string | null;
   endpointType?: EModelEndpoint | string | null;
   agent_id?: string | null;

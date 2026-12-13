@@ -1555,6 +1555,26 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       expect(response.model_parameters.apiKey).toBeUndefined();
     });
 
+    test('loads an agent stored without an author and leaves the author out', async () => {
+      const id = `agent_${uuidv4()}`;
+      /** The schema requires `author`, so a record without one only comes from outside it. */
+      await Agent.collection.insertOne({
+        id,
+        name: 'No Author',
+        provider: 'openai',
+        model: 'gpt-4',
+      });
+
+      mockReq.params = { id };
+
+      await getAgentHandler(mockReq, mockRes);
+
+      expect(mockRes.status).toHaveBeenCalledWith(200);
+      const response = mockRes.json.mock.calls[0][0];
+      expect(response.id).toBe(id);
+      expect(response.author).toBeUndefined();
+    });
+
     test('should return owner_contact from the first ACL owner when support_contact is missing', async () => {
       const owner = await createOwner({
         name: 'Primary Owner',

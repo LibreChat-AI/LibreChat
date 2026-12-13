@@ -138,7 +138,10 @@ describe.each([false, true])('Redis outage fixture startup (cluster=%s)', (clust
     spawned.mockImplementationOnce((_file, _args, options) =>
       spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], options),
     );
-    await expect(startRedis(cluster)).rejects.toThrow('Timed out waiting for Redis state');
+    /** A child that never answers runs the readiness wait out, so the wait is shortened. */
+    await expect(startRedis(cluster, { readyTimeoutMs: 250 })).rejects.toThrow(
+      'Timed out waiting for Redis state',
+    );
     expect(spawned).toHaveBeenCalledTimes(1);
     expect(spawned.mock.results[0].value.signalCode).toBe('SIGTERM');
     await expectCleanup();

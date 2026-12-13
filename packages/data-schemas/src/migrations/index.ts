@@ -1,4 +1,7 @@
+export { migrateAzureBlobURLs } from './azureBlobURLs';
 export { dropSupersededTenantIndexes, migrateTenantIndexes } from './tenantIndexes';
+export { migrateAgentMCPGrants } from './agentMCPGrants';
+export type { AgentMCPGrantMigrationResult } from './agentMCPGrants';
 export { dropSupersededPromptGroupIndexes } from './promptGroupIndexes';
 export { createMCPAuthorityLookupIndexes } from './mcpAuthorityIndexes';
 export { MCPServerNameMigrationError, backfillMCPServerNormalizedNames } from './mcpServerNames';

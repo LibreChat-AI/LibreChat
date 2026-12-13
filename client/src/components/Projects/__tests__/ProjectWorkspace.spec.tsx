@@ -86,10 +86,10 @@ const renderWorkspace = () =>
   render(
     <QueryClientProvider client={createQueryClient()}>
       <RecoilRoot initializeState={({ set }) => set(store.queriesEnabled, true)}>
-        <MemoryRouter initialEntries={['/projects/proj-1']}>
+        <MemoryRouter initialEntries={['/workspace/projects/proj-1']}>
           <Routes>
-            <Route path="/projects/:projectId" element={<ProjectWorkspace />} />
-            <Route path="/projects" element={<div data-testid="all-projects-route" />} />
+            <Route path="/workspace/projects/:projectId" element={<ProjectWorkspace />} />
+            <Route path="/workspace/projects" element={<div data-testid="all-projects-route" />} />
           </Routes>
         </MemoryRouter>
       </RecoilRoot>

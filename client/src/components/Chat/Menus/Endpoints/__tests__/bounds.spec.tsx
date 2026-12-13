@@ -35,6 +35,7 @@ jest.mock('librechat-data-provider', () => {
       getAIEndpoints: jest.fn(),
       getModels: jest.fn(),
       listAgents: jest.fn(),
+      getFavorites: jest.fn(),
       getUserKeyValues: jest.fn(),
       getUserKeyExpiry: jest.fn(),
     },
@@ -45,6 +46,7 @@ const getStartupConfig = jest.mocked(dataService.getStartupConfig);
 const getAIEndpoints = jest.mocked(dataService.getAIEndpoints);
 const getModels = jest.mocked(dataService.getModels);
 const listAgents = jest.mocked(dataService.listAgents);
+const getFavorites = jest.mocked(dataService.getFavorites);
 
 const startupConfig: TStartupConfig = {
   appTitle: 'Test',
@@ -176,6 +178,7 @@ describe('model selector trigger bounds and resolution', () => {
       [EModelEndpoint.openAI]: ['gpt-4o'],
     });
     listAgents.mockResolvedValue({ data: [], has_more: false } as never);
+    getFavorites.mockResolvedValue([]);
   });
 
   afterEach(() => {

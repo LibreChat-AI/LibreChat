@@ -1,14 +1,8 @@
 import { useCallback, useMemo } from 'react';
 import { useRecoilValue } from 'recoil';
 import { useSearchParams } from 'react-router-dom';
-import { EModelEndpoint, isAgentsEndpoint, isAssistantsEndpoint } from 'librechat-data-provider';
-import type {
-  TPreset,
-  TModelSpec,
-  TConversation,
-  TAssistantsMap,
-  TEndpointsConfig,
-} from 'librechat-data-provider';
+import { EModelEndpoint, isAgentsEndpoint } from 'librechat-data-provider';
+import type { TPreset, TModelSpec, TConversation, TEndpointsConfig } from 'librechat-data-provider';
 import type { MentionOption, ConvoGenerator } from '~/common';
 import {
   clearModelForNonEphemeralAgent,
@@ -37,7 +31,10 @@ export function mentionEndpoint(
   if (option.type === 'modelSpec') {
     return modelSpecs.find((spec) => spec.name === option.value)?.preset.endpoint;
   }
-  if (option.type === 'model' || option.type === 'endpoint') {
+  if (option.type === 'model') {
+    return option.endpoint ?? option.value;
+  }
+  if (option.type === 'endpoint') {
     return option.value;
   }
   return option.type;
@@ -47,7 +44,6 @@ export default function useSelectMention({
   presets,
   modelSpecs,
   modularChat: given,
-  assistantsMap,
   returnHandlers,
   endpointsConfig,
   getConversation,
@@ -61,7 +57,6 @@ export default function useSelectMention({
    */
   modularChat?: boolean;
   returnHandlers?: boolean;
-  assistantsMap?: TAssistantsMap;
   newConversation: ConvoGenerator;
   endpointsConfig: TEndpointsConfig;
   getConversation: () => TConversation | null;
@@ -109,14 +104,6 @@ export default function useSelectMention({
 
       if (newEndpointType) {
         preset.endpointType = newEndpointType;
-      }
-
-      if (
-        isAssistantsEndpoint(newEndpoint) &&
-        preset.assistant_id != null &&
-        !(preset.model ?? '')
-      ) {
-        preset.model = assistantsMap?.[newEndpoint]?.[preset.assistant_id]?.model;
       }
 
       template.spec = spec.name;
@@ -169,7 +156,6 @@ export default function useSelectMention({
       modularChat,
       newConversation,
       endpointsConfig,
-      assistantsMap,
       routeChatProjectId,
     ],
   );
@@ -177,7 +163,6 @@ export default function useSelectMention({
   type Kwargs = {
     model?: string;
     agent_id?: string;
-    assistant_id?: string;
     spec?: string | null;
   };
 
@@ -203,10 +188,6 @@ export default function useSelectMention({
         template.model = model;
       }
 
-      const assistant_id = kwargs.assistant_id ?? '';
-      if (assistant_id) {
-        template.assistant_id = assistant_id;
-      }
       const agent_id = kwargs.agent_id ?? '';
       if (agent_id) {
         template.agent_id = agent_id;
@@ -345,21 +326,18 @@ export default function useSelectMention({
         const modelSpec = modelSpecs.find((spec) => spec.name === key);
         onSelectSpec(modelSpec);
       } else if (option.type === 'model') {
-        onSelectEndpoint(key, { model: option.label });
+        if (option.endpoint != null) {
+          onSelectEndpoint(option.endpoint, { model: key });
+        } else {
+          onSelectEndpoint(key, { model: option.label });
+        }
       } else if (option.type === 'endpoint') {
         onSelectEndpoint(key);
-      } else if (isAssistantsEndpoint(option.type)) {
-        onSelectEndpoint(option.type, {
-          assistant_id: key,
-          model: assistantsMap?.[option.type]?.[key]?.model ?? '',
-        });
       } else if (isAgentsEndpoint(option.type)) {
-        onSelectEndpoint(option.type, {
-          agent_id: key,
-        });
+        onSelectEndpoint(option.type, { agent_id: key });
       }
     },
-    [modelSpecs, onSelectEndpoint, onSelectPreset, onSelectSpec, presets, assistantsMap],
+    [modelSpecs, onSelectEndpoint, onSelectPreset, onSelectSpec, presets],
   );
 
   if (returnHandlers) {

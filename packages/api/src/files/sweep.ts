@@ -1,9 +1,4 @@
-import {
-  FileSources,
-  EModelEndpoint,
-  checkOpenAIStorage,
-  defaultAssistantsVersion,
-} from 'librechat-data-provider';
+import { FileSources } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 
 const DEFAULT_FILE_RETENTION_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
@@ -28,10 +23,6 @@ type SweepRequest = {
   query: Record<string, unknown>;
   params: Record<string, unknown>;
   config?: AppConfig;
-  body: {
-    endpoint: string;
-    version: string;
-  };
   user: {
     id: string;
     tenantId?: string;
@@ -42,11 +33,6 @@ type SweepLogger = {
   info: (message: string) => void;
   warn: (message: string) => void;
   error: (message: string, error?: unknown) => void;
-};
-
-type VersionedEndpointConfig = {
-  version?: unknown;
-  assistants?: { version?: unknown } | boolean;
 };
 
 type SweepDependencies = {
@@ -150,68 +136,6 @@ export function getExpiredFileRetryDelay(attempts: number, maxAttempts: number):
   return Math.min(base * 2 ** exponent, FILE_RETENTION_RETRY_MAX_MS);
 }
 
-export function getExpiredFileEndpoint(source?: string): string {
-  return source === FileSources.azure ? EModelEndpoint.azureAssistants : EModelEndpoint.assistants;
-}
-
-export function hasExpiredFileEndpointConfig(
-  appConfig: AppConfig | undefined,
-  source?: string,
-): boolean {
-  if (source === FileSources.azure) {
-    return Boolean(appConfig?.endpoints?.[EModelEndpoint.azureOpenAI]?.assistants);
-  }
-
-  return Boolean(appConfig?.endpoints?.[EModelEndpoint.assistants]);
-}
-
-export function getConfiguredExpiredFileAssistantVersion({
-  appConfig,
-  source,
-  endpoint,
-}: {
-  appConfig?: AppConfig;
-  source?: string;
-  endpoint: string;
-}): unknown {
-  const endpoints = appConfig?.endpoints as
-    | Record<string, VersionedEndpointConfig | undefined>
-    | undefined;
-  const endpointVersion = endpoints?.[endpoint]?.version;
-  if (endpointVersion != null) {
-    return endpointVersion;
-  }
-
-  if (source === FileSources.azure) {
-    const azureAssistantsConfig = endpoints?.[EModelEndpoint.azureOpenAI]?.assistants;
-    if (typeof azureAssistantsConfig === 'object' && azureAssistantsConfig?.version != null) {
-      return azureAssistantsConfig.version;
-    }
-  }
-
-  return undefined;
-}
-
-export function getExpiredFileAssistantVersion({
-  appConfig,
-  source,
-  endpoint,
-}: {
-  appConfig?: AppConfig;
-  source?: string;
-  endpoint: string;
-}): string {
-  const configuredVersion = getConfiguredExpiredFileAssistantVersion({
-    appConfig,
-    source,
-    endpoint,
-  });
-  const assistantVersions = defaultAssistantsVersion as Record<string, number | undefined>;
-  const fallbackVersion = assistantVersions[endpoint] ?? defaultAssistantsVersion.assistants ?? 2;
-
-  return String(configuredVersion ?? fallbackVersion).replace(/^v/, '');
-}
-
 export function createExpiredFileSweepRequest({
   appConfig,
   file,
@@ -221,24 +145,15 @@ export function createExpiredFileSweepRequest({
   file: ExpiredFile;
   userId: string;
 }): SweepRequest {
-  const source = file.source ?? FileSources.local;
-  const endpoint = getExpiredFileEndpoint(source);
-  const version = getExpiredFileAssistantVersion({ appConfig, source, endpoint });
-  const baseUrl = `/api/assistants/v${version}`;
-
   return {
-    baseUrl,
-    originalUrl: `${baseUrl}/files`,
+    baseUrl: '/api/files',
+    originalUrl: '/api/files',
     path: '/files',
     method: 'DELETE',
     headers: {},
     query: {},
     params: {},
     config: appConfig,
-    body: {
-      endpoint,
-      version,
-    },
     user: {
       id: userId,
       tenantId: file.tenantId,
@@ -257,8 +172,8 @@ export async function resolveExpiredFileSweepConfig({
 }): Promise<AppConfig | undefined> {
   const source = file.source ?? FileSources.local;
   if (
-    !checkOpenAIStorage(source) ||
-    hasExpiredFileEndpointConfig(appConfig, source) ||
+    source !== FileSources.azure ||
+    appConfig?.endpoints?.azureOpenAI != null ||
     typeof loadAppConfig !== 'function'
   ) {
     return appConfig;

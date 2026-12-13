@@ -16,7 +16,7 @@ import {
   isAgentsEndpoint,
   LocalStorageKeys,
   isEphemeralAgentId,
-  isAssistantsEndpoint,
+  isRetiredEndpoint,
   getDefaultParamsEndpoint,
 } from 'librechat-data-provider';
 import type {
@@ -86,12 +86,7 @@ function restoreRememberedTarget(
   endpoint: EModelEndpoint,
   index: number,
 ): TConversation {
-  if (
-    conversation.spec ||
-    conversation.model ||
-    conversation.agent_id ||
-    conversation.assistant_id
-  ) {
+  if (conversation.spec || conversation.model || conversation.agent_id) {
     return conversation;
   }
   if (isAgentsEndpoint(endpoint)) {
@@ -100,39 +95,9 @@ function restoreRememberedTarget(
       ? { ...conversation, endpoint, agent_id: agentId }
       : conversation;
   }
-  if (!isAssistantsEndpoint(endpoint)) return conversation;
-  const assistantId = localStorage.getItem(`${LocalStorageKeys.ASST_ID_PREFIX}${index}${endpoint}`);
-  if (!assistantId) return conversation;
-  const stored = localStorage.getItem(`${LocalStorageKeys.LAST_CONVO_SETUP}_${index}`);
-  let model: string | null | undefined;
-  try {
-    const setup = stored ? (JSON.parse(stored) as Partial<TConversation>) : undefined;
-    if (setup?.endpoint === endpoint) {
-      if (setup.assistant_id === assistantId) model = setup.model;
-    } else {
-      const models = localStorage.getItem(LocalStorageKeys.LAST_MODEL);
-      model = models
-        ? (JSON.parse(models) as Record<string, string | undefined>)[endpoint]
-        : undefined;
-    }
-  } catch {
-    // The remembered ID can still be resolved without a saved setup.
-  }
-  return { ...conversation, endpoint, assistant_id: assistantId, model };
+  return conversation;
 }
 
-/** Uploads made for an assistants endpoint live in that provider's storage, while every other
- * endpoint shares the app's own, so attachments can follow a switch that stays on one side. */
-function sharesUploads(from?: string | null, to?: string | null): boolean {
-  return from === to || (!isAssistantsEndpoint(from) && !isAssistantsEndpoint(to));
-}
-
-/**
- * `routed` is false for a pane the page's route does not address, such as a conversation open
- * beside the chat. Such a pane holds one conversation: it takes a change to that conversation
- * (its model, endpoint or agent) and nothing that would put another in its place, and nothing
- * it does moves the route or the page's focus.
- */
 const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -185,7 +150,10 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
         replaceNavigation = false,
       ) => {
         const { endpoint = null } = conversation;
-        const buildDefaultConversation = (endpoint === null || buildDefault) ?? false;
+        const readOnly =
+          conversation.conversationId !== Constants.NEW_CONVO &&
+          (isRetiredEndpoint(endpoint) || isRetiredEndpoint(conversation.endpointType));
+        const buildDefaultConversation = !readOnly && (endpoint === null || buildDefault === true);
         const hasExplicitChatProjectId = Object.prototype.hasOwnProperty.call(
           conversation,
           'chatProjectId',
@@ -255,10 +223,6 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
             conversation.endpointType = endpointType;
           } else if (conversation.endpointType && !endpointType) {
             conversation.endpointType = undefined;
-          }
-
-          if (!isAssistantsEndpoint(defaultEndpoint)) {
-            conversation.assistant_id = undefined;
           }
 
           if (!activePreset && conversation.conversationId === Constants.NEW_CONVO) {
@@ -406,8 +370,7 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
         (retarget &&
           (!prevConversation?.conversationId ||
             prevConversation.conversationId === Constants.NEW_CONVO) &&
-          !jotaiStore.get(isSubmittingFamily(index)) &&
-          sharesUploads(prevConversation?.endpoint, _preset?.endpoint ?? _template.endpoint));
+          !jotaiStore.get(isSubmittingFamily(index)));
       const keepsExistingDraft =
         modelsData != null ||
         keepsComposer ||

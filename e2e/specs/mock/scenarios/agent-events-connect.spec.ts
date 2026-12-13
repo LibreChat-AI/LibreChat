@@ -123,7 +123,7 @@ test.describe('connecting an account for agent events from the app', () => {
     const agentPath = new URL(page.url());
     const path = '/automations?tab=connections';
     await page.goto(path);
-    await expect(page).toHaveURL(new URL('/automations', baseURL).href);
+    await expect(page).toHaveURL(new URL('/workspace/automations/activity', baseURL).href);
     const dialog = page.getByRole('dialog', { name: 'Connections' });
     await expect(dialog).toBeVisible();
     const dialogA11y = await new AxeBuilder({ page })
@@ -146,7 +146,7 @@ test.describe('connecting an account for agent events from the app', () => {
     await expect(page.getByText(confirmation, { exact: true }).first()).toBeVisible({
       timeout: 30_000,
     });
-    await expect(page).toHaveURL(new URL('/automations', baseURL).href);
+    await expect(page).toHaveURL(new URL('/workspace/automations/activity', baseURL).href);
     await expect(dialog).toBeVisible();
     expect(left).toHaveLength(1);
     expect(left[0]).toMatch(/\/installations\/new$/);

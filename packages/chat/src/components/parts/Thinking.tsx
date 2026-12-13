@@ -313,7 +313,7 @@ export const FloatingThinkingBar: NamedExoticComponent<FloatingThinkingBarProps>
  * - Legacy message format compatibility
  * - User messages when manually adding thinking content
  *
- * For modern structured content (agents/assistants), see Reasoning.tsx component.
+ * For modern structured content, see Reasoning.tsx component.
  */
 const Thinking: React.ElementType = memo(({ children }: { children: React.ReactNode }) => {
   const localize = useLocalize();

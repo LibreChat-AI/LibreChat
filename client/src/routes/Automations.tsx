@@ -1,9 +1,15 @@
 import { useEffect } from 'react';
+import { Alert } from '@librechat/client';
 import { Navigate, useLocation, useSearchParams } from 'react-router-dom';
 import { useOpenEventConnections } from '~/components/Events/state';
+import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
+import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
+import { activityHref } from '~/components/Workspace/paths';
 import Schedule from '~/components/Automations/Schedule';
 import Activity from '~/components/Automations/Activity';
+import { useGetStartupConfig } from '~/data-provider';
 import Event from '~/components/Automations/Event';
+import { useLocalize } from '~/hooks';
 
 function rewriteLegacyActivityParams(params: URLSearchParams, scopeEveryone: boolean) {
   const next = new URLSearchParams(params);
@@ -22,11 +28,40 @@ function rewriteLegacyActivityParams(params: URLSearchParams, scopeEveryone: boo
 }
 
 /**
- * Automations page: `/automations` is Activity, `?schedule=` opens the full-page schedule editor,
- * `?subscription=` opens the full-page event trigger editor, and legacy tab URLs redirect cleanly
- * (`?tab=connections` opens Settings > Account > Connected accounts).
+ * Automations page: `/workspace/automations/activity` is Activity, `?schedule=` opens the
+ * full-page schedule editor, `?subscription=` opens the full-page event trigger editor, and
+ * legacy tab URLs redirect cleanly (`?tab=connections` opens Settings > Account > Connected
+ * accounts).
  */
 export default function Automations() {
+  const { data: config, isSuccess, isError } = useGetStartupConfig();
+  const localize = useLocalize();
+  const mobile = useDrawerViewport();
+  if (isSuccess && config.automationsUnavailable !== 'clustered') {
+    return <AvailableAutomations />;
+  }
+  return (
+    <main className="bg-surface-primary-alt text-text-primary flex h-full flex-col gap-4 p-4 md:p-6">
+      <header className="flex items-center gap-3">
+        {mobile && <OpenSidebar className="size-9 shrink-0" />}
+        <h1 className="text-base font-semibold">{localize('com_ui_automations')}</h1>
+      </header>
+      {isSuccess || isError ? (
+        <Alert variant={isSuccess ? 'warning' : 'error'}>
+          {localize(
+            isSuccess ? 'com_ui_automations_unavailable_clustered' : 'com_ui_error_connection',
+          )}
+        </Alert>
+      ) : (
+        <p role="status" className="text-text-secondary text-sm">
+          {localize('com_ui_loading')}
+        </p>
+      )}
+    </main>
+  );
+}
+
+function AvailableAutomations() {
   const [params, setParams] = useSearchParams();
   const openEventConnections = useOpenEventConnections();
   const schedule = params.get('schedule');
@@ -51,12 +86,12 @@ export default function Automations() {
   if (tab === 'activity') {
     const next = rewriteLegacyActivityParams(params, false);
     const query = next.toString();
-    return <Navigate to={`/automations${query ? `?${query}` : ''}`} replace />;
+    return <Navigate to={activityHref(query)} replace />;
   }
 
   if (tab === 'all') {
     const next = rewriteLegacyActivityParams(params, true);
-    return <Navigate to={`/automations?${next.toString()}`} replace />;
+    return <Navigate to={activityHref(next.toString())} replace />;
   }
 
   if (schedule != null && schedule !== '') {
@@ -115,5 +150,5 @@ export function EventsRedirect() {
     params.delete('tab');
   }
   const query = target.toString();
-  return <Navigate to={`/automations${query ? `?${query}` : ''}`} replace />;
+  return <Navigate to={activityHref(query)} replace />;
 }

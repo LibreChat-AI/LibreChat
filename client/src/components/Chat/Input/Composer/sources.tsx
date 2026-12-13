@@ -35,8 +35,8 @@ export function usePaletteSources(input: PaletteSourcesInput): PaletteSources {
       (input.open || configDialogOpen || input.catalog === 'mcp') &&
       (mcpManager?.availableMCPServers.length ?? 0) > 0,
   });
-  /* The MCP Servers chip's pin, drawn on the MCP header: once the chip's own
-     remove button has unpinned it, that toggle is the way back. */
+  /* The MCP Servers chip's pin, drawn on the MCP header: the one place that
+     chip is pinned or unpinned. */
   const mcpPinned = mcpManager?.isPinned === true;
   const setMcpPinned = mcpManager?.setIsPinned;
   const pins = useMemo(

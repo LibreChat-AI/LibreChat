@@ -2,6 +2,13 @@ import { randomUUID } from 'crypto';
 
 type CacheCtor = typeof import('../ReadThroughAllCache').ReadThroughAllCache;
 
+/** Every test resets the module registry to load the cache afresh, which also re-evaluated these
+ * packages each time. They hold no state, so one copy serves every load. */
+const mockDataProvider = jest.requireActual('librechat-data-provider');
+const mockDataSchemas = jest.requireActual('@librechat/data-schemas');
+jest.mock('librechat-data-provider', () => mockDataProvider);
+jest.mock('@librechat/data-schemas', () => mockDataSchemas);
+
 describe('ReadThroughAllCache (in-memory backing)', () => {
   let originalEnv: NodeJS.ProcessEnv;
 

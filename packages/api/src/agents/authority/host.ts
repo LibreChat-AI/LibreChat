@@ -78,6 +78,10 @@ async function put<Identity extends RunGrantIdentity, Input extends SubjectInput
   );
   if (!placed && found.require === 'run')
     throw new RunGrantPolicyError('binding_mismatch', '', found.agentId);
+  if (placed && found.admit) {
+    input.signal?.throwIfAborted();
+    await found.admit();
+  }
   if (placed && adapter.retain) {
     input.signal?.throwIfAborted();
     await adapter.retain(found.identity, input);

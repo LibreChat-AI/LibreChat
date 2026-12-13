@@ -1,6 +1,5 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { MongoDBSaver } from '@langchain/langgraph-checkpoint-mongodb';
 import { emptyCheckpoint, INTERRUPT } from '@langchain/langgraph-checkpoint';
 import { Annotation, StateGraph, START, END, interrupt, Command } from '@langchain/langgraph';
 import type { RunnableConfig } from '@langchain/core/runnables';
@@ -89,20 +88,10 @@ test('late legacy writes and another tagged owner survive owned scope deletion',
 
 test('old raw readers cannot see isolated owner payloads', async () => {
   const id = await write('event-actor/head', 'owner');
-  const tuple = await rawSaver().getTuple({
-    configurable: {
-      thread_id: 'actor-thread',
-      checkpoint_ns: 'event-actor/head',
-      checkpoint_id: id,
-    },
-  });
-  expect(tuple).toBeUndefined();
+  const tuple = await readLegacyCheckpoint('actor-thread', 'event-actor/head', id);
+  expect(tuple).toBeNull();
   const saver = (await getAgentCheckpointer(cfg))!;
-  expect(
-    await rawSaver().getTuple({
-      configurable: { thread_id: 'actor-thread', checkpoint_ns: 'event-actor/head' },
-    }),
-  ).toBeUndefined();
+  expect(await readLegacyCheckpoint('actor-thread', 'event-actor/head')).toBeNull();
   expect((await saver.getTuple(config('event-actor/head', 'owner')))?.checkpoint.id).toBe(id);
   for (const name of ['agent_checkpoints', 'agent_checkpoint_writes']) {
     const rows = await mongoose.connection.db!.collection(name).find().toArray();
@@ -119,7 +108,9 @@ test('raw thread cleanup cannot remove isolated actor checkpoints or pending wri
   const id = await write('event-actor/head', 'owner');
   await write('event-actor/head');
   const saver = (await getAgentCheckpointer(cfg))!;
-  await rawSaver().deleteThread('actor-thread');
+  for (const name of ['agent_checkpoints', 'agent_checkpoint_writes']) {
+    await mongoose.connection.db!.collection(name).deleteMany({ thread_id: 'actor-thread' });
+  }
   const tuple = await saver.getTuple(config('event-actor/head', 'owner'));
   expect(tuple?.checkpoint.id).toBe(id);
   expect(tuple?.pendingWrites).toHaveLength(1);
@@ -395,13 +386,14 @@ test('custom checkpoint collections carry owner authority without separate maint
   expect(await mongoose.connection.db!.collection('tenant_writes').countDocuments()).toBe(0);
 });
 
-function rawSaver(): MongoDBSaver {
-  return new MongoDBSaver({
-    client: mongoose.connection.getClient() as unknown as ConstructorParameters<
-      typeof MongoDBSaver
-    >[0]['client'],
-    dbName: mongoose.connection.db!.databaseName,
-    checkpointCollectionName: 'agent_checkpoints',
-    checkpointWritesCollectionName: 'agent_checkpoint_writes',
-  });
+// Match the old adapter's physical lookup, without the new repository's owner filtering.
+function readLegacyCheckpoint(threadId: string, namespace: string, checkpointId?: string) {
+  return mongoose.connection.db!.collection('agent_checkpoints').findOne(
+    {
+      thread_id: threadId,
+      checkpoint_ns: namespace,
+      ...(checkpointId == null ? {} : { checkpoint_id: checkpointId }),
+    },
+    { sort: { checkpoint_id: -1 } },
+  );
 }

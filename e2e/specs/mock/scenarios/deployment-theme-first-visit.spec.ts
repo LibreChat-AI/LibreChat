@@ -40,7 +40,7 @@ async function serveThemedShell(page: Page, source: ThemeSource) {
   await page.route(
     () => true,
     async (route) => {
-      // The hidden audio iframe is a binary document, not an app shell.
+      // Only the page's own document is an app shell; a frame's document is not.
       if (
         route.request().resourceType() !== 'document' ||
         route.request().frame() !== page.mainFrame()

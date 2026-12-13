@@ -36,6 +36,7 @@ import { toolkitExpansion } from '~/tools/toolkits/mapping';
 import { normalizeAgentToolKeys } from '~/mcp/utils';
 import { collectReachableAgents } from './traversal';
 import { buildMcpIdentityMaps } from './mcpIdentity';
+import { unknownArguments } from '~/code/arguments';
 import { isDeferrableToolName } from './deferral';
 
 export const CREATE_FILE_TOOL_NAME = 'create_file';
@@ -1131,6 +1132,43 @@ const ATTACHED_SKILL_EDIT_FILE_DEF: LCTool = Object.freeze({
   description: ATTACHED_SKILL_EDIT_FILE_DESCRIPTION,
   parameters: attachedFileAuthoringParameters(SKILL_EDIT_FILE_PARAMETERS, true),
 }) as LCTool;
+
+/**
+ * Every top-level argument some variant of each host file tool declares, plus `workspace`, which
+ * the dispatcher reads to select an attached workspace. Derived from the definitions so a new
+ * parameter is accepted as soon as a variant advertises it.
+ */
+const FILE_TOOL_ARGUMENTS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
+  [
+    READ_FILE_DEF,
+    CODE_READ_FILE_DEF,
+    ATTACHED_CODE_READ_FILE_DEF,
+    ATTACHED_SKILL_READ_FILE_DEF,
+    SKILL_CREATE_FILE_DEF,
+    CODE_CREATE_FILE_DEF,
+    ATTACHED_CODE_CREATE_FILE_DEF,
+    ATTACHED_SKILL_CREATE_FILE_DEF,
+    SKILL_EDIT_FILE_DEF,
+    CODE_EDIT_FILE_DEF,
+    ATTACHED_CODE_EDIT_FILE_DEF,
+    ATTACHED_SKILL_EDIT_FILE_DEF,
+    SEARCH_WORKSPACE_TOOL_DEF,
+    LIST_WORKSPACE_FILES_TOOL_DEF,
+  ].reduce((names, def) => {
+    const keys = names.get(def.name) ?? new Set<string>(['workspace']);
+    Object.keys(def.parameters?.properties ?? {}).forEach((key) => keys.add(key));
+    return names.set(def.name, keys);
+  }, new Map<string, Set<string>>()),
+);
+
+/**
+ * Top-level arguments of a host file tool call that no variant of the tool declares. The handlers
+ * would ignore them, so a caller that meant one of them would act on the wrong target.
+ */
+export function unknownFileToolArguments(name: string, args: unknown): string[] {
+  const allowed = FILE_TOOL_ARGUMENTS.get(name);
+  return allowed == null ? [] : unknownArguments(args, allowed);
+}
 
 function buildReadFileDef(
   includeSkillFileInstructions: boolean,

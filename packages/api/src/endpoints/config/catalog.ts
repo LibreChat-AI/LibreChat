@@ -29,8 +29,6 @@ export function createDefaultEndpointsLoader({
     const catalog: CatalogDeps['config'] = {
       [EModelEndpoint.openAI]: config[EModelEndpoint.openAI],
       [EModelEndpoint.agents]: config[EModelEndpoint.agents],
-      [EModelEndpoint.assistants]: config[EModelEndpoint.assistants],
-      [EModelEndpoint.azureAssistants]: config[EModelEndpoint.azureAssistants],
       [EModelEndpoint.azureOpenAI]: config[EModelEndpoint.azureOpenAI],
       [EModelEndpoint.google]: google,
       [EModelEndpoint.anthropic]: config[EModelEndpoint.anthropic],

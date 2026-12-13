@@ -7,6 +7,7 @@ import { openGitHub } from './source';
 const KEY = generateKeyPairSync('rsa', { modulusLength: 2048 })
   .privateKey.export({ type: 'pkcs1', format: 'pem' })
   .toString();
+const binding = { provider: 'github', installation: '4400', id: 'conn_original' } as const;
 const START = Date.UTC(2026, 11, 1, 12, 0, 0);
 
 function open(id: string, answer: (url: string, init?: RequestInit) => Response) {
@@ -112,7 +113,13 @@ describe("a token connection's own comments", () => {
     expect(tokenOnly.reply).toBeUndefined();
     const { source, calls } = open('123456', () => Response.json({ id: 1 }, { status: 201 }));
     await expect(
-      source.reply?.post(TOKEN_CONNECTION, { item: 'github:pr:7001#42' }, 'x', 'k', 'answer'),
+      source.reply?.post(
+        { ...binding, installation: TOKEN_CONNECTION },
+        { item: 'github:pr:7001#42' },
+        'x',
+        'k',
+        'answer',
+      ),
     ).resolves.toEqual({ ok: false, code: 'invalid' });
     expect(calls).toEqual([]);
   });
@@ -128,7 +135,7 @@ describe('the GitHub source posting a reply', () => {
     const reply = source.reply;
     expect(reply).toBeDefined();
     await expect(
-      reply?.post('4400', { item: 'github:pr:7001#42', thread: '3200' }, 'Fixed.', 'k', 'answer'),
+      reply?.post(binding, { item: 'github:pr:7001#42', thread: '3200' }, 'Fixed.', 'k', 'answer'),
     ).resolves.toEqual({ ok: true });
     expect(posted).toEqual([
       'https://api.github.com/repositories/7001/pulls/42/comments/3200/replies {"body":"Fixed."}',
@@ -142,11 +149,11 @@ describe('the GitHub source posting a reply', () => {
       return Response.json({ id: 1 }, { status: 201 });
     });
     await expect(
-      source.reply?.post('4400', { item: 'github:issue:7001#57' }, 'Triaged.', 'k', 'answer'),
+      source.reply?.post(binding, { item: 'github:issue:7001#57' }, 'Triaged.', 'k', 'answer'),
     ).resolves.toEqual({ ok: true });
     await expect(
       source.reply?.post(
-        '4400',
+        binding,
         { item: 'github:issue:7001#57', thread: '3200' },
         'x',
         'k',
@@ -161,11 +168,11 @@ describe('the GitHub source posting a reply', () => {
   it('reads a missing write permission as forbidden, and an outage as unavailable', async () => {
     const forbidden = open('123456', () => Response.json({}, { status: 403 }));
     await expect(
-      forbidden.source.reply?.post('4400', { item: 'github:pr:7001#42' }, 'x', 'k', 'answer'),
+      forbidden.source.reply?.post(binding, { item: 'github:pr:7001#42' }, 'x', 'k', 'answer'),
     ).resolves.toEqual({ ok: false, code: 'forbidden' });
     const down = open('123456', () => Response.json({}, { status: 502 }));
     await expect(
-      down.source.reply?.post('4400', { item: 'github:pr:7001#42' }, 'x', 'k', 'answer'),
+      down.source.reply?.post(binding, { item: 'github:pr:7001#42' }, 'x', 'k', 'answer'),
     ).resolves.toEqual({ ok: false, code: 'unavailable' });
   });
 
@@ -173,10 +180,10 @@ describe('the GitHub source posting a reply', () => {
     const { source, calls } = open('123456', () => Response.json({ id: 1 }, { status: 201 }));
     expect(source.reply?.awaits).toBeUndefined();
     await expect(
-      source.reply?.post('4400', { item: 'github:pr:7001#42' }, 'x', 'k', 'error'),
+      source.reply?.post(binding, { item: 'github:pr:7001#42' }, 'x', 'k', 'error'),
     ).resolves.toEqual({ ok: false, code: 'invalid' });
     await expect(
-      source.reply?.post('4400', { item: 'linear:issue:x' }, 'x', 'k', 'answer'),
+      source.reply?.post(binding, { item: 'linear:issue:x' }, 'x', 'k', 'answer'),
     ).resolves.toEqual({ ok: false, code: 'invalid' });
     expect(calls).toEqual([]);
   });

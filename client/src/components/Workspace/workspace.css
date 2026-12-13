@@ -41,3 +41,9 @@
 [data-workspace] [data-empty-state] {
   min-height: calc(100dvh - 16rem);
 }
+
+/* A page that lays out its own bounded panes, such as a project's instructions, files and
+   chats, keeps each pane's empty state inside its pane. */
+[data-workspace] [data-workspace-panes] [data-empty-state] {
+  min-height: 0;
+}

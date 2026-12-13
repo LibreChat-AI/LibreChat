@@ -3,7 +3,7 @@ import { useChatContext } from '~/Providers';
 import Examples from '../Examples';
 import Settings from '../Google';
 
-export default function GoogleView({ conversation, models, isPreset = false }) {
+export default function GoogleView({ conversation, models, modelLabels, isPreset = false }) {
   const { optionSettings } = useChatContext();
   const { setOption, setExample, addExample, removeExample } = useSetIndexOptions(
     isPreset ? conversation : null,
@@ -25,6 +25,11 @@ export default function GoogleView({ conversation, models, isPreset = false }) {
       removeExample={removeExample}
     />
   ) : (
-    <Settings conversation={conversation} setOption={setOption} models={models} />
+    <Settings
+      conversation={conversation}
+      setOption={setOption}
+      models={models}
+      modelLabels={modelLabels}
+    />
   );
 }

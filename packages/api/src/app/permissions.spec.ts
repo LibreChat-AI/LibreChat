@@ -74,6 +74,7 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: false,
+        [Permissions.SHARE_GROUPS]: false,
         [Permissions.SHARE_PUBLIC]: false,
       },
       [PermissionTypes.BOOKMARKS]: { [Permissions.USE]: true },
@@ -89,6 +90,7 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: false,
+        [Permissions.SHARE_GROUPS]: false,
         [Permissions.SHARE_PUBLIC]: false,
       },
       [PermissionTypes.TEMPORARY_CHAT]: { [Permissions.USE]: true },
@@ -106,6 +108,7 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: false,
+        [Permissions.SHARE_GROUPS]: false,
         [Permissions.SHARE_PUBLIC]: false,
         [Permissions.CONFIGURE_OBO]: false,
       },
@@ -145,6 +148,7 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: false,
+        [Permissions.SHARE_GROUPS]: false,
         [Permissions.SHARE_PUBLIC]: false,
       },
       [PermissionTypes.BOOKMARKS]: { [Permissions.USE]: true },
@@ -160,6 +164,7 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: false,
+        [Permissions.SHARE_GROUPS]: false,
         [Permissions.SHARE_PUBLIC]: false,
       },
       [PermissionTypes.TEMPORARY_CHAT]: { [Permissions.USE]: true },
@@ -177,6 +182,7 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: false,
+        [Permissions.SHARE_GROUPS]: false,
         [Permissions.SHARE_PUBLIC]: false,
         [Permissions.CONFIGURE_OBO]: true,
       },
@@ -312,6 +318,7 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.USE]: false,
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: false,
+        [Permissions.SHARE_GROUPS]: false,
         [Permissions.SHARE_PUBLIC]: false,
       },
       [PermissionTypes.BOOKMARKS]: { [Permissions.USE]: false },
@@ -327,6 +334,7 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.USE]: false,
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: false,
+        [Permissions.SHARE_GROUPS]: false,
         [Permissions.SHARE_PUBLIC]: false,
       },
       [PermissionTypes.TEMPORARY_CHAT]: { [Permissions.USE]: false },
@@ -344,6 +352,7 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: false,
+        [Permissions.SHARE_GROUPS]: false,
         [Permissions.SHARE_PUBLIC]: false,
         [Permissions.CONFIGURE_OBO]: false,
       },
@@ -383,6 +392,7 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.USE]: false,
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: false,
+        [Permissions.SHARE_GROUPS]: false,
         [Permissions.SHARE_PUBLIC]: false,
       },
       [PermissionTypes.BOOKMARKS]: { [Permissions.USE]: false },
@@ -398,6 +408,7 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.USE]: false,
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: false,
+        [Permissions.SHARE_GROUPS]: false,
         [Permissions.SHARE_PUBLIC]: false,
       },
       [PermissionTypes.TEMPORARY_CHAT]: { [Permissions.USE]: false },
@@ -415,6 +426,7 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: false,
+        [Permissions.SHARE_GROUPS]: false,
         [Permissions.SHARE_PUBLIC]: false,
         [Permissions.CONFIGURE_OBO]: true,
       },
@@ -2493,6 +2505,34 @@ describe('updateInterfacePermissions - permissions', () => {
     expect(userCall[1][PermissionTypes.MCP_SERVERS]).not.toHaveProperty(Permissions.SHARE);
   });
 
+  it('sets SHARE_GROUPS from yaml shareGroups, or share without it, and leaves other roles alone', async () => {
+    mockGetRoleByName.mockResolvedValue({
+      permissions: {
+        [PermissionTypes.AGENTS]: { [Permissions.SHARE]: true, [Permissions.SHARE_PUBLIC]: false },
+        [PermissionTypes.SKILLS]: { [Permissions.SHARE]: true, [Permissions.SHARE_GROUPS]: true },
+        [PermissionTypes.PROMPTS]: { [Permissions.SHARE]: true, [Permissions.SHARE_GROUPS]: true },
+      },
+    });
+    const config = { interface: { prompts: { share: false }, skills: { shareGroups: false } } };
+    const configDefaults = { interface: {} } as TConfigDefaults;
+    const interfaceConfig = await loadDefaultInterface({ config, configDefaults });
+    const appConfig = { config, interfaceConfig } as unknown as AppConfig;
+
+    await updateInterfacePermissions({
+      appConfig,
+      getRoleByName: mockGetRoleByName,
+      updateAccessPermissions: mockUpdateAccessPermissions,
+      markRoleMigration: mockMarkRoleMigration,
+    });
+
+    const userCall = mockUpdateAccessPermissions.mock.calls.find(
+      (call) => call[0] === SystemRoles.USER,
+    );
+    expect(userCall[1][PermissionTypes.PROMPTS][Permissions.SHARE_GROUPS]).toBe(false);
+    expect(userCall[1][PermissionTypes.SKILLS][Permissions.SHARE_GROUPS]).toBe(false);
+    expect(userCall[1][PermissionTypes.AGENTS]?.[Permissions.SHARE_GROUPS]).toBeUndefined();
+  });
+
   it('should backfill MCP_SERVERS.CONFIGURE_OBO for existing roles (post-OBO permission addition)', async () => {
     // Existing deployment: MCP_SERVERS row already present from before CONFIGURE_OBO existed.
     // initializeRoles only fills missing permission *types*, not sub-keys, so backfill is needed.
@@ -2628,6 +2668,7 @@ describe('updateInterfacePermissions - permissions', () => {
       [Permissions.USE]: true,
       [Permissions.CREATE]: true,
       [Permissions.SHARE]: false,
+      [Permissions.SHARE_GROUPS]: false,
       [Permissions.SHARE_PUBLIC]: false,
     });
 
@@ -2635,6 +2676,7 @@ describe('updateInterfacePermissions - permissions', () => {
       [Permissions.USE]: true,
       [Permissions.CREATE]: true,
       [Permissions.SHARE]: false,
+      [Permissions.SHARE_GROUPS]: false,
       [Permissions.SHARE_PUBLIC]: false,
     });
   });
@@ -2664,6 +2706,7 @@ describe('updateInterfacePermissions - permissions', () => {
       [Permissions.USE]: true,
       [Permissions.CREATE]: true,
       [Permissions.SHARE]: true,
+      [Permissions.SHARE_GROUPS]: true,
       [Permissions.SHARE_PUBLIC]: true,
     });
   });

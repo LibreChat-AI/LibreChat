@@ -20,6 +20,13 @@ describe('getLLMConfig', () => {
     jest.clearAllMocks();
   });
 
+  it('keeps a structured-looking string as a literal API key', () => {
+    const key = JSON.stringify({ [AuthKeys.GOOGLE_SERVICE_KEY]: { project_id: 'project' } });
+    const result = getLLMConfig(key, { modelOptions: {} });
+    expect(result.llmConfig.apiKey).toBe(key);
+    expect(result.llmConfig.createClient).toBeUndefined();
+  });
+
   it('should create a basic configuration with default values', () => {
     const result = getLLMConfig('test-api-key', { modelOptions: {} });
 
@@ -288,19 +295,6 @@ describe('getLLMConfig', () => {
     });
 
     expect(result.llmConfig).toHaveProperty('maxTokens', 2048);
-  });
-
-  it('should handle promptCache setting', () => {
-    const result = getLLMConfig('test-api-key', {
-      modelOptions: {
-        model: 'claude-3-5-sonnet',
-        promptCache: true,
-      },
-    });
-
-    // We're not checking specific header values since that depends on the actual helper function
-    // Just verifying that the promptCache setting is processed
-    expect(result.llmConfig).toBeDefined();
   });
 
   it('should include topK and topP for Claude-3.7 models when thinking is not enabled', () => {

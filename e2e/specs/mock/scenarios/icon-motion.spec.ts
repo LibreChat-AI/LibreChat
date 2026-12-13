@@ -16,7 +16,7 @@ interface IconMotionProbeTarget {
 interface IconMotionProbeEntry {
   connected: boolean;
   hasGlobalSubtree: boolean;
-  callbackCount: number;
+  watchedWakeups: number;
   targets: IconMotionProbeTarget[];
 }
 
@@ -32,20 +32,25 @@ const INSTALL_OBSERVER_PROBE = () => {
   const entries: Array<{
     isIconMotion: boolean;
     targets: Array<{ node: Node; options: MutationObserverInit }>;
-    callbackCount: number;
+    watchedWakeups: number;
   }> = [];
+  let watched: Node[] = [];
 
   (
     window as unknown as {
       __iconMotionProbe: {
-        reset: () => void;
+        watch: (roots: Node[]) => void;
         snapshot: () => IconMotionProbeEntry[];
       };
     }
   ).__iconMotionProbe = {
-    reset() {
+    /** Counts only callbacks carrying a record from inside `roots`; unrelated app mutations
+     *  elsewhere (a portal mounting on body, a sibling re-render) may legitimately wake an
+     *  ancestor-chain observer and must not be mistaken for the watched DOM reaching it. */
+    watch(roots) {
+      watched = roots;
       for (const entry of entries) {
-        entry.callbackCount = 0;
+        entry.watchedWakeups = 0;
       }
     },
     snapshot() {
@@ -58,7 +63,7 @@ const INSTALL_OBSERVER_PROBE = () => {
               (node === document.documentElement || node === document.body) &&
               Boolean(options.subtree),
           ),
-          callbackCount: entry.callbackCount,
+          watchedWakeups: entry.watchedWakeups,
           targets: entry.targets.map(({ node, options }) => ({
             tag: node.nodeName,
             subtree: Boolean(options.subtree),
@@ -74,11 +79,13 @@ const INSTALL_OBSERVER_PROBE = () => {
     private readonly inner: MutationObserver;
 
     constructor(callback: MutationCallback) {
-      const entry = { isIconMotion: false, targets: [], callbackCount: 0 };
+      const entry = { isIconMotion: false, targets: [], watchedWakeups: 0 };
       this.entry = entry;
       entries.push(entry);
       this.inner = new OriginalMO((records, observer) => {
-        entry.callbackCount += 1;
+        if (records.some(({ target }) => watched.some((root) => root.contains(target)))) {
+          entry.watchedWakeups += 1;
+        }
         callback(records, observer);
       });
     }
@@ -228,11 +235,16 @@ test.describe('IconMotion rendering cost, keyboard, and touch behavior', () => {
     await expect.poll(async () => (await svgAnimationsOf(toggle)).length).toBeGreaterThan(0);
     const toggleAnims = await svgAnimationsOf(toggle);
     expect(toggleAnims[0].props).toEqual(['transform']);
-    await page.evaluate(() => {
-      (window as unknown as { __iconMotionProbe: { reset: () => void } }).__iconMotionProbe.reset();
+    await page.evaluate(async () => {
       const main = document.querySelector('main');
+      if (!main) {
+        throw new Error('Streaming target <main> is missing');
+      }
       const host = document.createElement('div');
-      main?.appendChild(host);
+      (
+        window as unknown as { __iconMotionProbe: { watch: (roots: Node[]) => void } }
+      ).__iconMotionProbe.watch([main, host]);
+      main.appendChild(host);
       for (let i = 0; i < 40; i++) {
         const span = document.createElement('span');
         span.setAttribute('data-lc-fade', '');
@@ -240,10 +252,23 @@ test.describe('IconMotion rendering cost, keyboard, and touch behavior', () => {
         host.appendChild(span);
       }
       host.remove();
+      await new Promise((resolve) => setTimeout(resolve, 0));
     });
     const afterStream = (await observerSnapshot(page)).filter((entry) => entry.connected);
+    expect(afterStream.length).toBeGreaterThan(0);
     expect(afterStream.some((entry) => entry.hasGlobalSubtree)).toBe(false);
-    expect(afterStream.reduce((sum, entry) => sum + entry.callbackCount, 0)).toBe(0);
+    expect(afterStream.reduce((sum, entry) => sum + entry.watchedWakeups, 0)).toBe(0);
+
+    // Positive control: a mutation inside the hovered toggle does reach its observer.
+    await toggle.evaluate(async (button) => {
+      (
+        window as unknown as { __iconMotionProbe: { watch: (roots: Node[]) => void } }
+      ).__iconMotionProbe.watch([button]);
+      button.appendChild(document.createElement('span')).remove();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    const afterControl = (await observerSnapshot(page)).filter((entry) => entry.connected);
+    expect(afterControl.reduce((sum, entry) => sum + entry.watchedWakeups, 0)).toBeGreaterThan(0);
 
     // Verify simplified Account menu Log out icon animates only transform (no SVG d morph).
     await page.mouse.move(900, 450);

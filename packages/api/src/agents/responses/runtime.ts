@@ -9,10 +9,10 @@ import type { MarkToolApprovalAllowAlwaysOptions } from '../hitl/allow';
 import type { AgentExecutionEnrollment } from '../remote/lifecycle';
 import type { ResponseTerminalCompletion } from './foreground';
 import type { ResponsesRunEnvelope } from '../envelope';
+import type { Response, ResponseError } from './types';
 import type { ResponseAggregator } from './service';
 import type { ReachableAgent } from '../traversal';
 import type { ServerRequest } from '~/types/http';
-import type { Response } from './types';
 import type { createRun } from '../run';
 import {
   createResponseCompletion,
@@ -35,8 +35,10 @@ import {
   LIBRECHAT_CHECKPOINT_NAMESPACE_KEY,
 } from '../checkpointer';
 import { combineResponseSegments, seedResponseAggregator } from './segments';
+import { AgentRunBalanceError, MCP_NOT_READY_MESSAGE } from '../errors';
 import { checkpointOwnerNamespacePrefix } from '~/stream/checkpoints';
 import { getRunDiscoveredTools, getRunMCPToolAliases } from '../run';
+import { PreflightError, refusedMCP } from '../authority/readiness';
 import { markNativeCodeToolApprovalRequests } from '../hitl/byom';
 import { resolveAgentBuilderAllowAlwaysPolicy } from '../builder';
 import { assertCodeExecutionApprovalBinding } from '../execution';
@@ -153,6 +155,24 @@ export interface ResponseExecutionRuntime {
     conversationId: string;
     parentMessageId: string;
   }>;
+}
+
+/** The error a failed background response reports; a refusal for balance keeps its OpenAI code. */
+function backgroundFailure(error: unknown): ResponseError {
+  if (error instanceof AgentRunBalanceError)
+    return { type: error.type, code: error.code, message: error.message };
+  // A strict run refused because an MCP server it needs did not load, as a foreground one is.
+  if (error instanceof PreflightError)
+    return {
+      type: error.status === 503 ? 'server_error' : 'invalid_request',
+      code: error.code,
+      message: MCP_NOT_READY_MESSAGE,
+    };
+  return {
+    type: 'server_error',
+    code: 'execution_failed',
+    message: 'The Agent could not complete this request.',
+  };
 }
 
 /** Adapt only trusted background-worker requests; normal Responses keeps its synchronous lifecycle. */
@@ -410,13 +430,8 @@ export function createResponseExecutionRuntime(
             status: cancelled ? 'cancelled' : 'failed',
             completed_at: Math.floor(Date.now() / 1000),
             required_action: undefined,
-            error: cancelled
-              ? null
-              : {
-                  type: 'server_error',
-                  code: 'execution_failed',
-                  message: 'The Agent could not complete this request.',
-                },
+            error: cancelled ? null : backgroundFailure(error),
+            ...(!cancelled && { mcp: refusedMCP(error) }),
           };
           let final = result;
           if (cancelled)

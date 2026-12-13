@@ -8,7 +8,6 @@ import type {
 } from 'librechat-data-provider';
 import type { ConfigDerivation } from './derive';
 import type { AppConfig } from '~/types';
-import { azureAssistantsDefaults, assistantsConfigSetup } from './assistants';
 import { agentsConfigSetup } from './agents';
 import { vertexConfigSetup } from './vertex';
 import { azureConfigSetup } from './azure';
@@ -34,8 +33,6 @@ export const loadEndpoints = (
     vertexConfig?: import('librechat-data-provider').TVertexAIConfig;
   };
   azureOpenAI?: import('librechat-data-provider').TAzureConfig;
-  assistants?: Partial<import('librechat-data-provider').TAssistantEndpoint>;
-  azureAssistants?: Partial<import('librechat-data-provider').TAssistantEndpoint>;
   all?: Partial<import('librechat-data-provider').TEndpoint>;
   agents?: Partial<TAgentsEndpoint>;
   custom?: import('librechat-data-provider').TCustomEndpoints;
@@ -45,26 +42,6 @@ export const loadEndpoints = (
 
   if (endpoints?.[EModelEndpoint.azureOpenAI]) {
     loadedEndpoints[EModelEndpoint.azureOpenAI] = azureConfigSetup(config);
-  }
-
-  if (endpoints?.[EModelEndpoint.azureOpenAI]?.assistants) {
-    loadedEndpoints[EModelEndpoint.azureAssistants] = azureAssistantsDefaults();
-  }
-
-  if (endpoints?.[EModelEndpoint.azureAssistants]) {
-    loadedEndpoints[EModelEndpoint.azureAssistants] = assistantsConfigSetup(
-      config,
-      EModelEndpoint.azureAssistants,
-      loadedEndpoints[EModelEndpoint.azureAssistants],
-    );
-  }
-
-  if (endpoints?.[EModelEndpoint.assistants]) {
-    loadedEndpoints[EModelEndpoint.assistants] = assistantsConfigSetup(
-      config,
-      EModelEndpoint.assistants,
-      loadedEndpoints[EModelEndpoint.assistants],
-    );
   }
 
   loadedEndpoints[EModelEndpoint.agents] = agentsConfigSetup(config, agentsDefaults);

@@ -1,0 +1,278 @@
+import { useId, useState } from 'react';
+import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
+import { Alert, Button, ControlCombobox, Input, Label } from '@librechat/client';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import type { DiscordBindingChange } from 'librechat-data-provider';
+import { useDebounce, useLocalize } from '~/hooks';
+import { discordChannelId } from './destination';
+
+export default function Binding({
+  agentId,
+  principal,
+  portal,
+  openSettings,
+}: {
+  agentId: string;
+  principal: string;
+  portal: HTMLElement | null;
+  openSettings: () => void;
+}) {
+  const localize = useLocalize();
+  const id = useId();
+  const client = useQueryClient();
+  const [installationId, select] = useState('');
+  const [input, setInput] = useState('');
+  const [confirm, setConfirm] = useState<string>();
+  const guilds = useInfiniteQuery(
+    [QueryKeys.discordGuilds, principal],
+    ({ pageParam }) => dataService.getDiscordGuilds(pageParam),
+    {
+      getNextPageParam: (page) => page.next,
+      cacheTime: 0,
+      retry: false,
+    },
+  );
+  const existing = useInfiniteQuery(
+    [QueryKeys.discordAgentBindings, principal, agentId],
+    ({ pageParam }) => dataService.getDiscordAgentBindings(agentId, pageParam),
+    {
+      getNextPageParam: (page) => page.next,
+      cacheTime: 0,
+      retry: false,
+    },
+  );
+  const [picked, setPicked] = useState<{
+    installationId: string;
+    guildId: string;
+    name: string;
+  } | null>(null);
+  const active =
+    guilds.data?.pages.flatMap((page) => page.guilds).filter((guild) => guild.state === 'active') ??
+    [];
+  const bindings = existing.data?.pages.flatMap((page) => page.bindings) ?? [];
+  const selected =
+    active.find((g) => g.installationId === installationId) ??
+    (picked?.installationId === installationId ? picked : null);
+  const channel = selected && discordChannelId(input, selected.guildId);
+  const stable = useDebounce(channel ?? '', 250);
+  const key = [QueryKeys.discordBinding, principal, agentId, installationId, stable];
+  const status = useQuery(
+    key,
+    () =>
+      dataService.getDiscordBinding(agentId, { installationId, externalChannelId: stable! }, true),
+    {
+      enabled: !!stable && stable === channel,
+      retry: false,
+      cacheTime: 0,
+      refetchOnMount: 'always',
+    },
+  );
+  const write = useMutation({
+    mutationKey: [MutationKeys.discordBindingChange, principal, agentId],
+    mutationFn: ({ change, remove }: { change: DiscordBindingChange; remove: boolean }) =>
+      remove && change.expectedRevision
+        ? dataService.removeDiscordBinding(agentId, {
+            ...change,
+            expectedRevision: change.expectedRevision,
+          })
+        : dataService.assignDiscordBinding(agentId, change),
+    onSettled: async () => {
+      setConfirm(undefined);
+      await Promise.all([
+        client.invalidateQueries([QueryKeys.discordBinding, principal]),
+        client.invalidateQueries([QueryKeys.discordAgentBindings, principal, agentId]),
+      ]);
+    },
+  });
+  const ready =
+    !!channel &&
+    channel === stable &&
+    status.isSuccess &&
+    !status.isFetching &&
+    !write.isLoading &&
+    !guilds.isFetching;
+  const state = ready ? status.data : undefined;
+  const inspection = state?.inspection;
+  let statusText = localize('com_ui_discord_access_needed');
+  if (state?.assignedToThisAgent) statusText = localize('com_ui_discord_bound_here');
+  else if (state?.occupied) statusText = localize('com_ui_discord_occupied');
+  else if (inspection?.canAssign) statusText = localize('com_ui_discord_free');
+  let message = '';
+  if (input && !channel) message = localize('com_ui_discord_invalid_channel');
+  else if (
+    existing.isLoading ||
+    guilds.isLoading ||
+    (status.isFetching && !!channel && channel === stable)
+  )
+    message = localize('com_ui_loading');
+  else if (state) message = statusText;
+  let actionText = localize(
+    state?.assignedToThisAgent ? 'com_ui_discord_unbind' : 'com_ui_discord_assign',
+  );
+  if (confirm && confirm === state?.revision) actionText = localize('com_ui_confirm');
+  const commit = () => {
+    if (!state || !inspection || !channel || (!state.assignedToThisAgent && !inspection.canAssign))
+      return;
+    if (state.occupied && state.revision && confirm !== state.revision) {
+      setConfirm(state.revision);
+      return;
+    }
+    write.mutate({
+      remove: state.assignedToThisAgent,
+      change: {
+        installationId,
+        externalChannelId: channel,
+        applicationRevision: inspection.applicationRevision,
+        installationRevision: inspection.installationRevision,
+        expectedRevision: state.revision,
+      },
+    });
+  };
+  return (
+    <section className="space-y-3 overflow-y-auto px-6 pb-6">
+      {existing.isSuccess && (
+        <section aria-label={localize('com_ui_discord_existing')}>
+          <h3 className="font-medium">{localize('com_ui_discord_existing')}</h3>
+          {bindings.length > 0 ? (
+            <ul>
+              {bindings.map((row) => (
+                <li key={row.installationId + '-' + row.externalChannelId}>
+                  <Button
+                    type="button"
+                    variant="link"
+                    size="bare"
+                    disabled={write.isLoading}
+                    onClick={() => {
+                      setPicked({
+                        installationId: row.installationId,
+                        guildId: row.guildId,
+                        name: row.serverName,
+                      });
+                      select(row.installationId);
+                      setInput(row.externalChannelId);
+                      setConfirm(undefined);
+                      write.reset();
+                    }}
+                  >
+                    {localize('com_ui_discord_destination_names', {
+                      0: row.serverName,
+                      1: row.channelName || row.externalChannelId,
+                    })}
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-text-secondary text-sm">
+              {localize('com_ui_discord_existing_empty')}
+            </p>
+          )}
+          {existing.hasNextPage && (
+            <Button
+              type="button"
+              variant="outline"
+              disabled={existing.isFetchingNextPage}
+              onClick={() => void existing.fetchNextPage()}
+            >
+              {localize('com_ui_load_more')}
+            </Button>
+          )}
+        </section>
+      )}
+      {existing.isError && (
+        <Alert variant="error">
+          {localize('com_ui_discord_bindings_error')}{' '}
+          <Button type="button" variant="alert-action" onClick={() => void existing.refetch()}>
+            {localize('com_ui_retry')}
+          </Button>
+        </Alert>
+      )}
+      {guilds.isError && (
+        <Alert variant="error">
+          {localize('com_ui_discord_guild_error')}{' '}
+          <Button type="button" variant="alert-action" onClick={() => void guilds.refetch()}>
+            {localize('com_ui_retry')}
+          </Button>
+        </Alert>
+      )}
+      {guilds.isSuccess && !active.length && !guilds.hasNextPage && (
+        <Alert variant="warning">
+          {localize('com_ui_discord_no_servers')}{' '}
+          <Button type="button" variant="alert-action" onClick={openSettings}>
+            {localize('com_ui_discord_take_me_there')}
+          </Button>
+        </Alert>
+      )}
+      <Label htmlFor={id + '-guild'}>{localize('com_ui_discord_server')}</Label>
+      <ControlCombobox
+        selectId={id + '-guild'}
+        ariaLabel={localize('com_ui_discord_server')}
+        searchPlaceholder={localize('com_ui_search')}
+        selectedValue={installationId}
+        displayValue={selected?.name}
+        setValue={(value) => {
+          setPicked(null);
+          select(value);
+          setInput('');
+          setConfirm(undefined);
+          write.reset();
+        }}
+        items={active.map((g) => ({
+          value: g.installationId,
+          label: g.name + ' (' + g.applicationId + ')',
+        }))}
+        isCollapsed={false}
+        variant="field"
+        portal={!!portal}
+        portalElement={portal ?? undefined}
+        disabled={!active.length || write.isLoading}
+        selectPlaceholder={localize('com_ui_select')}
+      />
+      {guilds.hasNextPage && (
+        <Button
+          type="button"
+          variant="outline"
+          disabled={guilds.isFetchingNextPage}
+          onClick={() => void guilds.fetchNextPage()}
+        >
+          {localize('com_ui_load_more')}
+        </Button>
+      )}
+      <Label htmlFor={id + '-channel'}>{localize('com_ui_discord_channel_link')}</Label>
+      <Input
+        id={id + '-channel'}
+        aria-describedby={id + '-help'}
+        value={input}
+        disabled={!selected || write.isLoading}
+        onChange={(event) => {
+          setInput(event.target.value);
+          setConfirm(undefined);
+          write.reset();
+        }}
+      />
+      <p id={id + '-help'} className="text-text-secondary text-sm">
+        {localize('com_ui_discord_copy_channel')}
+      </p>
+      {status.isError && channel === stable && (
+        <Alert variant="error">
+          {localize('com_ui_discord_inspect_failed')}{' '}
+          <Button type="button" variant="alert-action" onClick={() => void status.refetch()}>
+            {localize('com_ui_retry')}
+          </Button>
+        </Alert>
+      )}
+      <p role="status" className={message ? undefined : 'sr-only'}>
+        {message}
+      </p>
+      {write.isError && <Alert variant="error">{localize('com_ui_discord_changed')}</Alert>}
+      <Button
+        type="button"
+        variant="outline"
+        disabled={!ready || (!state?.assignedToThisAgent && !inspection?.canAssign)}
+        onClick={commit}
+      >
+        {actionText}
+      </Button>
+    </section>
+  );
+}

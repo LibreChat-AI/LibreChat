@@ -127,6 +127,28 @@ describe('useScrollToRef lifecycle', () => {
     },
   );
 
+  it('keeps one Jump handler across renders, so the memoized scroll button can skip them', () => {
+    let latest: unknown;
+    function Probe({ callback }: { callback: () => void }) {
+      const targetRef = useRef<HTMLDivElement>(null);
+      const { handleSmoothToRef } = useScrollToRef({
+        targetRef,
+        callback,
+        smoothCallback: callback,
+      });
+      latest = handleSmoothToRef;
+      return <div ref={targetRef} />;
+    }
+
+    const { rerender } = render(<Probe callback={() => undefined} />, { wrapper: StrictMode });
+    const mounted = latest;
+    /** The scrolling hook hands this one fresh callbacks on every streamed frame. */
+    rerender(<Probe callback={() => undefined} />);
+    rerender(<Probe callback={() => undefined} />);
+
+    expect(latest).toBe(mounted);
+  });
+
   it.each(scrollActions)('cancels queued $label work when the target ref changes', ({ label }) => {
     const callback = jest.fn();
     const previousRef = createRef<HTMLDivElement>();

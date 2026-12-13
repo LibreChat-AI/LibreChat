@@ -69,7 +69,7 @@ function renderAt(path: string, { basename = '/', staged = false } = {}) {
       <BrowserRouter basename={basename}>
         <Routes>
           <Route path="events/connect/:provider?" element={<EventsConnect />} />
-          <Route path="automations" element={<Destination />} />
+          <Route path="workspace/automations/activity" element={<Destination />} />
           <Route path="login" element={<Login />} />
         </Routes>
       </BrowserRouter>
@@ -98,6 +98,18 @@ beforeEach(() => {
 });
 
 describe('EventsConnect', () => {
+  it('shows a terminal notice and does not attempt binding when clustered events are unsupported', async () => {
+    service.getAgentEventSetupAccess.mockRejectedValue({
+      isAxiosError: true,
+      response: { status: 501, data: { code: 'AGENT_EVENTS_NOT_SUPPORTED' } },
+    });
+    renderAt(CALLBACK);
+
+    expect(await screen.findByText('com_ui_automations_unavailable_clustered')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
+    expect(service.bindAgentEventConnection).not.toHaveBeenCalled();
+    expect(window.location.search).toBe('');
+  });
   it('takes the callback off the address before anything is asked, then connects', async () => {
     let seen = '';
     service.getAgentEventSetupAccess.mockImplementation(async () => {
@@ -108,7 +120,7 @@ describe('EventsConnect', () => {
 
     expect(window.location.search).toBe('');
     expect(await screen.findByTestId('destination')).toHaveTextContent(
-      '/automations?tab=connections',
+      '/workspace/automations/activity?tab=connections',
     );
     expect(mockToast).toHaveBeenCalledWith(
       expect.objectContaining({ message: 'com_ui_events_connect_done:acme', status: 'success' }),
@@ -137,7 +149,7 @@ describe('EventsConnect', () => {
     expect(window.location.href).toBe(`${window.location.origin}/chat/events/connect/github`);
     expect(await screen.findByTestId('destination')).toBeInTheDocument();
     expect(window.location.pathname + window.location.search).toBe(
-      '/chat/automations?tab=connections',
+      '/chat/workspace/automations/activity?tab=connections',
     );
     expect(service.bindAgentEventConnection).toHaveBeenCalledTimes(1);
   });
@@ -160,7 +172,7 @@ describe('EventsConnect', () => {
 
     expect(window.location.search).toBe('');
     expect(await screen.findByTestId('destination')).toHaveTextContent(
-      '/automations?tab=connections',
+      '/workspace/automations/activity?tab=connections',
     );
     expect(screen.queryByText('com_ui_events_connect_unknown')).toBeNull();
     expect(service.bindAgentEventConnection).toHaveBeenCalledWith({
@@ -187,7 +199,7 @@ describe('EventsConnect', () => {
     renderAt('/events/connect/github');
 
     expect(await screen.findByTestId('destination')).toHaveTextContent(
-      '/automations?tab=connections',
+      '/workspace/automations/activity?tab=connections',
     );
     expect(service.bindAgentEventConnection).toHaveBeenCalledWith({
       installation: '4400',

@@ -15,16 +15,7 @@ import * as Ariakit from '@ariakit/react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Constants, QueryKeys } from 'librechat-data-provider';
 import { useNavigate, useLocation, useSearchParams } from 'react-router-dom';
-import {
-  ChevronDown,
-  Ellipsis,
-  Folder,
-  FolderPlus,
-  FolderOpen,
-  Folders,
-  Pencil,
-  Trash2,
-} from 'lucide-react';
+import { ChevronDown, Ellipsis, FolderPlus, Pencil, Trash2 } from 'lucide-react';
 import {
   Button,
   Skeleton,
@@ -50,6 +41,7 @@ import {
   useConversationsInfiniteQuery,
 } from '~/data-provider';
 import { workspaceFocusEvent, workspaceNameInput } from '~/components/Projects/ProjectEditor';
+import { PROJECTS_PATH, projectIdFromPath, projectPath } from '~/components/Projects/links';
 import { useLocalize, useLocalStorage, useNewConvo, useProjectsAccess } from '~/hooks';
 import ProjectCreateDialog from '~/components/Projects/ProjectCreateDialog';
 import ProjectDeleteDialog from '~/components/Projects/ProjectDeleteDialog';
@@ -59,13 +51,15 @@ import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import { getProjectErrorStatus } from '~/components/Projects/format';
 import { clearMessagesCache, cn, rowActionClasses } from '~/utils';
 import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
+import { ProjectIcon } from '~/components/Projects/icon';
 import { getSessionPrincipal } from '~/utils/session';
+import { withBasePath } from '~/utils/redirect';
 import { Collapse } from '~/components/ui';
 import Convo from './Convo';
 import store from '~/store';
 
 const INLINE_CHAT_LIMIT = 8;
-/** Maximum recent project rows shown inline in the sidebar; remaining projects open in `/projects`. */
+/** Maximum recent project rows shown inline in the sidebar; remaining projects open in the projects page. */
 const SIDEBAR_PROJECTS_LIMIT = 5;
 const PROJECTS_HINT_KEY = 'projectsSectionHint';
 
@@ -369,7 +363,7 @@ const ProjectItem = memo(
 
     const openProject = useCallback(() => {
       askBeforeLeaving(() => {
-        navigate(`/projects/${project._id}`);
+        navigate(projectPath(project._id));
         toggleNav();
       });
     }, [askBeforeLeaving, navigate, project._id, toggleNav]);
@@ -420,7 +414,7 @@ const ProjectItem = memo(
         {
           id: `${menuId}-open`,
           label: localize('com_ui_open'),
-          icon: <Folder className="text-text-secondary size-4" aria-hidden="true" />,
+          icon: <ProjectIcon className="text-text-secondary size-4" aria-hidden="true" />,
           onClick: openProject,
         },
         {
@@ -487,7 +481,7 @@ const ProjectItem = memo(
             className="focus-visible:ring-text-primary flex w-full max-w-full min-w-0 flex-1 items-center gap-2 rounded-lg py-1.5 ps-1.5 pe-16 text-start outline-hidden focus-visible:ring-2 focus-visible:ring-inset"
           >
             <span className="text-text-secondary size-4 shrink-0" aria-hidden="true">
-              <SidebarIcon icon={expanded ? FolderOpen : Folder} className="size-4" />
+              <SidebarIcon icon={ProjectIcon} className="size-4" />
             </span>
             <span className="max-w-full min-w-0 truncate wrap-anywhere">{project.name}</span>
           </button>
@@ -549,7 +543,7 @@ const ProjectItem = memo(
               description={localize('com_ui_new_chat_in_project', { name: project.name })}
               render={
                 <a
-                  href={projectChatPath}
+                  href={withBasePath(projectChatPath)}
                   aria-label={localize('com_ui_new_chat_in_project', { name: project.name })}
                   className={rowActionClasses({ visible: isMenuOpen })}
                   onClick={startChat}
@@ -612,7 +606,7 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
   const conversationProjectId = conversation?.chatProjectId ?? null;
   /** A project workspace route wins so a leftover conversation scope cannot
    *  highlight a second row at the same time. */
-  const routeProjectId = /^\/projects\/([^/]+)$/.exec(location.pathname)?.[1] ?? null;
+  const routeProjectId = projectIdFromPath(location.pathname);
   const highlightedProjectId = routeProjectId ?? conversationProjectId;
 
   const { data, error, isError, isFetching, isLoading, refetch } = useProjectsInfiniteQuery(
@@ -678,7 +672,7 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
 
   const openProjects = useCallback(() => {
     askBeforeLeaving(() => {
-      navigate('/projects');
+      navigate(PROJECTS_PATH);
       toggleNav();
     });
   }, [askBeforeLeaving, navigate, toggleNav]);
@@ -866,7 +860,7 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
               className={iconButtonClassName}
               onClick={openProjects}
             >
-              <SidebarIcon icon={Folders} className="size-4" />
+              <SidebarIcon icon={ProjectIcon} className="size-4" />
             </button>
           }
         />
@@ -901,7 +895,7 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
           onOpenChange={setIsCreateOpen}
           onCreated={(project) =>
             askBeforeLeaving(() => {
-              navigate(`/projects/${project._id}`);
+              navigate(projectPath(project._id));
               toggleNav();
             })
           }

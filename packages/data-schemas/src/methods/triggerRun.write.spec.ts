@@ -119,8 +119,20 @@ const denied: ScheduleMCPOutcome = {
 };
 const ready: ScheduleMCPOutcome = { server: 'Mail', status: 'ready' };
 
-/** What mongoose adds to every update of this collection: a column no read returns. */
-const hidden = { projection: { checkpointNamespace: 0 } };
+/** Private columns Mongoose excludes on default run queries. */
+const hidden = {
+  projection: {
+    fixedScheduleTarget: 0,
+    fixedJob: 0,
+    fixedScheduleAdmission: 0,
+    fixedScheduleCreator: 0,
+    fixedScheduleCancelledTarget: 0,
+    fixedResumeAttempt: 0,
+    fixedDrainExecution: 0,
+    fixedPausedDrainExecution: 0,
+    checkpointNamespace: 0,
+  },
+};
 const active = { $in: ['started', 'requires_action'] };
 const settled = { $in: ['success', 'error', 'interrupted', 'skipped_balance', 'skipped_overlap'] };
 
@@ -369,7 +381,6 @@ describe.each(paths)('the commands sent by %s', (_name, build) => {
           args: [
             { scheduleId: 'sched_a', scheduledFor: at, conversationId: 'conversation-a' },
             {
-              $setOnInsert: { createdAt: now },
               $addToSet: { mcp: { $each: [{ server: 'Mail', status: 'ready' }] } },
               $set: {
                 conversationId: 'conversation-a',
@@ -399,7 +410,6 @@ describe.each(paths)('the commands sent by %s', (_name, build) => {
       args: [
         { scheduleId: 'sched_a', scheduledFor: at, conversationId: 'conversation-a' },
         {
-          $setOnInsert: { createdAt: now },
           $set: { conversationId: 'conversation-a', updatedAt: now },
         },
         hidden,
@@ -421,6 +431,7 @@ describe.each(paths)('the commands sent by %s', (_name, build) => {
           scheduleId: 'sched_a',
           scheduledFor: at,
           status: active,
+          fixedScheduleAdmission: { $exists: false },
           $nor: [
             {
               abortSource: 'stop',
@@ -430,7 +441,6 @@ describe.each(paths)('the commands sent by %s', (_name, build) => {
           ],
         },
         {
-          $setOnInsert: { createdAt: now },
           $unset: { abortPersistedAt: 1 },
           $set: { abortRequestedAt: now, abortSource: 'stop', updatedAt: now },
         },
@@ -471,7 +481,7 @@ describe.each(paths)('the commands sent by %s', (_name, build) => {
               scheduledFor: at,
               status: active,
             },
-            { $setOnInsert: { createdAt: now }, $set: set },
+            { $set: set },
             hidden,
           ],
         },
@@ -492,7 +502,6 @@ describe.each(paths)('the commands sent by %s', (_name, build) => {
         args: [
           { scheduleId: 'sched_a', scheduledFor: at, status: active },
           {
-            $setOnInsert: { createdAt: now },
             $set: { abortRequestedAt: now, updatedAt: now },
           },
           hidden,
@@ -512,7 +521,7 @@ describe.each(paths)('the commands sent by %s', (_name, build) => {
         {
           method: 'updateOne',
           args: [
-            { scheduleId: 'sched_a', scheduledFor: at },
+            { scheduleId: 'sched_a', scheduledFor: at, fixedScheduleAdmission: { $exists: false } },
             { $set: { abortPersistedAt: now } },
             hidden,
           ],
@@ -531,7 +540,7 @@ describe.each(paths)('the commands sent by %s', (_name, build) => {
         {
           method: 'findOneAndUpdate',
           args: [
-            { scheduleId: 'sched_a', scheduledFor: at, status: 'requires_action' },
+            { scheduleId: 'sched_a', scheduledFor: at, status: 'requires_action', fixedJob: null },
             { $set: { status: 'started', capacitySlot: 3, resumeClaimedAt: now } },
             { ...hidden, returnDocument: 'after', returnOriginal: false },
           ],
@@ -550,7 +559,13 @@ describe.each(paths)('the commands sent by %s', (_name, build) => {
         {
           method: 'updateOne',
           args: [
-            { scheduleId: 'sched_a', scheduledFor: at, status: 'started', capacitySlot: 3 },
+            {
+              scheduleId: 'sched_a',
+              scheduledFor: at,
+              status: 'started',
+              capacitySlot: 3,
+              fixedJob: null,
+            },
             {
               $unset: { capacitySlot: 1, resumeClaimedAt: 1 },
               $set: { status: 'requires_action' },
@@ -635,7 +650,18 @@ describe.each(paths)('the commands sent by %s', (_name, build) => {
       text([
         {
           method: 'deleteOne',
-          args: [{ scheduleId: 'sched_a', scheduledFor: at, ...fence }, hidden],
+          args: [
+            {
+              scheduleId: 'sched_a',
+              scheduledFor: at,
+              ...(_name === 'the schedule methods' && {
+                fixedScheduleTarget: { $exists: false },
+                fixedScheduleAdmission: { $exists: false },
+              }),
+              ...fence,
+            },
+            hidden,
+          ],
         },
       ]),
     );

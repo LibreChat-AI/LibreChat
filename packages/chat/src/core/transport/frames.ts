@@ -12,7 +12,6 @@ import type {
   ChatTextFrame,
   ChatEventFrame,
   ChatFinalFrame,
-  ChatContentFrame,
   ChatCreatedFrame,
 } from 'librechat-data-provider';
 
@@ -22,7 +21,6 @@ type FrameKeys = {
   created?: unknown;
   event?: unknown;
   sync?: unknown;
-  type?: unknown;
   message?: unknown;
   ready?: unknown;
 };
@@ -74,9 +72,6 @@ export function normalizeFrame(frame: ChatFrame): ChatEvent | undefined {
   }
   if (keys.sync != null) {
     return { type: 'sync', data: frame as ChatSyncFrame };
-  }
-  if (keys.type != null) {
-    return { type: 'content', data: frame as ChatContentFrame };
   }
   if (keys.message != null) {
     return { type: 'text', data: frame as ChatTextFrame };

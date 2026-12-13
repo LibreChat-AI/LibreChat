@@ -1,6 +1,7 @@
 import { useEffect, useCallback, useRef, useState, useMemo } from 'react';
 import isEqual from 'lodash/isEqual';
 import { useRecoilValue } from 'recoil';
+import { isRetiredEndpoint } from 'librechat-data-provider';
 import { useLocation, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -332,14 +333,15 @@ export default function useQueryParams({
 
   const areSettingsApplied = useCallback(() => {
     const convo = conversationRef.current;
-    if (!convo) return false;
+    if (!convo || isRetiredEndpoint(convo.endpoint) || isRetiredEndpoint(convo.endpointType))
+      return false;
     if (!validSettingsRef.current) return true;
 
     const endpointsConfig = queryClient.getQueryData<TEndpointsConfig>([QueryKeys.endpoints]) ?? {};
     const normalizedSettings = convo.endpoint
       ? parseConvo({
-          endpoint: convo.endpoint,
-          endpointType: convo.endpointType,
+          endpoint: convo.endpoint as EModelEndpoint,
+          endpointType: convo.endpointType as EModelEndpoint | null | undefined,
           conversation: validSettingsRef.current,
           defaultParamsEndpoint: getDefaultParamsEndpoint(endpointsConfig, convo.endpoint),
         })

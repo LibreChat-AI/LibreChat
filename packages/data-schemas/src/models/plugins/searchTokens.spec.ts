@@ -236,7 +236,7 @@ describe('searchPrincipals word-prefix search', () => {
 
   it('keeps an exact group match that sits past the per-type window of prefix matches', async () => {
     await Group.create(
-      Array.from({ length: 12 }, (_, i) => ({ name: `Ops Prefix${i}`, source: 'local' })),
+      Array.from({ length: 12 }, (_, i) => ({ name: `Ops Prefix${i}`, source: 'local' as const })),
     );
     await Group.create([{ name: 'Ops', source: 'local' }]);
     const results = await methods.searchPrincipals('ops', 10, [PrincipalType.GROUP]);

@@ -125,6 +125,27 @@ test('renders login form', () => {
   expect(getByLabelText(/password/i)).toBeInTheDocument();
 });
 
+/** A plain anchor, so a bare `/forgot-password` leaves a sub-path deployment on every click. */
+test('links the password reset page inside the deployment base path', () => {
+  const base = document.createElement('base');
+  base.setAttribute('href', '/chat/');
+  document.head.appendChild(base);
+  try {
+    const { getByRole } = render(
+      <Login
+        onSubmit={mockLogin}
+        startupConfig={mockStartupConfig}
+        error={undefined}
+        setError={jest.fn()}
+      />,
+    );
+
+    expect(getByRole('link', { name: /forgot/i })).toHaveAttribute('href', '/chat/forgot-password');
+  } finally {
+    base.remove();
+  }
+});
+
 test('submits login form', async () => {
   const { getByLabelText } = render(
     <Login

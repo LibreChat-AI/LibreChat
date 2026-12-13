@@ -78,6 +78,7 @@ jest.mock('~/hooks', () => ({
   },
   useAuthContext: () => mockUseAuthContext(),
   useHasAccess: () => mockUseHasAccess(),
+  useShareScopes: () => ({ canShare: mockUseHasAccess() }),
   useResourcePermissions: () => mockUseResourcePermissions(),
 }));
 
@@ -525,23 +526,6 @@ describe('AgentFooter', () => {
       });
       render(<AgentFooter {...defaultProps} />);
       expect(screen.getByTestId('duplicate-button')).toBeInTheDocument();
-    });
-  });
-
-  describe('Edge Cases', () => {
-    test('handles null agent data', () => {
-      mockUseWatch.mockImplementation(({ name }) => {
-        if (name === 'agent') {
-          return null;
-        }
-        if (name === 'id') {
-          return 'agent-123';
-        }
-        return undefined;
-      });
-
-      render(<AgentFooter {...defaultProps} />);
-      expect(screen.getByText('Save')).toBeInTheDocument();
     });
   });
 

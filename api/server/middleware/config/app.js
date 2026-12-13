@@ -4,6 +4,7 @@ const {
   createStrictConfigMiddleware,
   getAppConfigOptionsFromUser,
   createStreamKeepaliveLoader,
+  createReplayConfigLoader,
 } = require('@librechat/api');
 const { getAppConfig } = require('~/server/services/Config');
 
@@ -32,3 +33,4 @@ const configMiddleware = async (req, res, next) => {
 module.exports = configMiddleware;
 module.exports.strictConfigMiddleware = createStrictConfigMiddleware(getAppConfig);
 module.exports.loadStreamKeepaliveMs = createStreamKeepaliveLoader(getAppConfig);
+module.exports.loadReplayConfig = createReplayConfigLoader(getAppConfig);

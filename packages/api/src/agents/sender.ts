@@ -1,5 +1,5 @@
 import { getResponseSender, getEphemeralSender, isEphemeralAgentId } from 'librechat-data-provider';
-import type { Agent, TEndpointOption } from 'librechat-data-provider';
+import type { Agent, LocalizedStringInput, TEndpointOption } from 'librechat-data-provider';
 
 /**
  * Resolves the display name persisted as `message.sender` for a response.
@@ -19,7 +19,7 @@ export function resolveSender({
   endpointOption,
 }: {
   agent: Partial<Pick<Agent, 'id' | 'name'>>;
-  specLabel?: string | null;
+  specLabel?: LocalizedStringInput | null;
   endpointOption: Partial<TEndpointOption>;
 }): string {
   if (agent.name != null) {

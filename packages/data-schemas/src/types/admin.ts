@@ -536,7 +536,7 @@ export type AdminConfigChangeErrorResponse = {
  *   list, a group, or a path inside one), where the deployment does not resolve them
  *   (`CONFIG_REDERIVE_ENDPOINTS` off): `resolved` shows them merged, while the Azure clients read
  *   the groups librechat.yaml resolves to.
- * - `azure_unserved`: an Azure model list, or `assistants`, the merged groups do not serve.
+ * - `azure_unserved`: an Azure model list the merged groups do not serve.
  * - `secret_rebinding`: a credential the merge drops, or (`destination_restored`) a destination
  *   it sets back, because the credential would be sent somewhere it was not entered for
  *   (`secretRebinding`).
@@ -846,16 +846,13 @@ export type AdminConfigEnvStatusResponse = {
  *   `apiKeyPreview`, matched across writes by `group` (omit it to keep it), left out of reads
  *   and decrypted for the Azure clients, which use it where the merge resolves a profile's
  *   `groups` (`endpointRederive`, `CONFIG_REDERIVE_ENDPOINTS=true`): as AppService resolves
- *   librechat.yaml's, into the `groupMap`, `modelGroupMap`, model list and assistant models the
+ *   librechat.yaml's, into the `groupMap`, `modelGroupMap` and model list the
  *   clients read. Without it, a profile's `groups` and a tombstone of them are stored but inert.
  *   A profile's `groups` merge by `group` over the groups below (`azureGroupMergeKey`), and a
  *   tombstone of `groups` removes everything they resolve to; groups that do not resolve (a
  *   duplicate group or model, a model without a deployment or version) stay unread, with a
  *   warning. The merged model lists name only models a merged group serves:
- *   a `modelNames`, `assistantModels` or `assistantGroups` an override writes directly is
- *   narrowed to them, with a warning. When none of the models the merge leaves supports
- *   assistants, `assistants` is off for that profile, with a warning, rather than on without a
- *   model (librechat.yaml refuses that combination at startup). An override that writes
+ *   override `modelNames` is narrowed to them, with a warning. An override that writes
  *   `endpoints.azureOpenAI.groupMap.<group>.apiKey` directly (a record secret,
  *   `rules.recordSecretFields`) gets the same treatment: encrypted with `apiKeyPreview`, kept
  *   when a write of its group omits it, left out of every read (GET `/base` included, where a
@@ -1071,8 +1068,7 @@ export type AdminConfigEnvStatusResponse = {
  *   `endpoints.anthropic.vertex` derives the Vertex AI setup and the Anthropic models it serves,
  *   as librechat.yaml's does at startup: `enabled: false` turns Vertex AI off for the profile and
  *   serves the YAML-shaped `endpoints.anthropic.models`, and models a profile sets in
- *   `endpoints.anthropic.models` stay over Vertex's. A profile that turns Azure `assistants` on
- *   or off, or tombstones the Azure endpoint, gets the Azure Assistants endpoint derived again.
+ *   `endpoints.anthropic.models` stay over Vertex's.
  *   Off, those overrides are stored but inert, and checked on write all the same. Whether on or
  *   off, `vertex.serviceKeyFile` and `vertex.region` stay librechat.yaml's
  *   (`rules.baseOnlyPaths`): the merge ignores them wherever stored, and a change batch skips and

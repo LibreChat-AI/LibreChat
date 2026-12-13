@@ -24,7 +24,7 @@ import type { AutomationItem } from './items';
 import {
   useAllEventSubscriptions,
   useEventConnections,
-  useEventGrants,
+  useEventGrantStates,
   useEventSetupAccess,
 } from '~/data-provider/Events';
 import { useAuthContext, useClockFormat, useHasAccess, useLocalize, useWeekStart } from '~/hooks';
@@ -32,6 +32,7 @@ import { NoMatches, PanelContent, PanelFooter, PanelHeader } from '~/components/
 import { automationsAgentFilterAtom, automationsTargetAtom } from './state';
 import { schedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
 import { eventItem, filterItems, groupItems, scheduleItem } from './items';
+import { ACTIVITY_PATH, activityHref } from '~/components/Workspace/paths';
 import EventGrant from '~/components/SidePanel/Agents/Events/EventGrant';
 import { useGetStartupConfig, useSchedulesQuery } from '~/data-provider';
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
@@ -110,6 +111,27 @@ function ListSkeleton() {
  * groups, and opens schedules and event subscriptions directly in-panel (or full page in workspace mode).
  */
 export default function AutomationsPanel() {
+  const { data: startupConfig } = useGetStartupConfig();
+  const localize = useLocalize();
+  const titleId = useId();
+  if (startupConfig?.automationsUnavailable === 'clustered') {
+    return (
+      <section aria-labelledby={titleId} className="flex h-full w-full flex-col pt-2">
+        <PanelHeader title={localize('com_ui_automations')} titleId={titleId} />
+        <PanelContent isLoading={false} skeleton={null} className="px-3 pb-3">
+          <Alert variant="warning">{localize('com_ui_automations_unavailable_clustered')}</Alert>
+        </PanelContent>
+      </section>
+    );
+  }
+  return <AvailableAutomations config={startupConfig} />;
+}
+
+function AvailableAutomations({
+  config: startupConfig,
+}: {
+  config: ReturnType<typeof useGetStartupConfig>['data'];
+}) {
   const localize = useLocalize();
   const titleId = useId();
   const navigate = useNavigate();
@@ -123,7 +145,6 @@ export default function AutomationsPanel() {
   const connectionText = useConnectionText();
   const { isAuthenticated } = useAuthContext();
   const { announcePolite } = useLiveAnnouncer();
-  const { data: startupConfig } = useGetStartupConfig();
 
   const mayUseSchedules = useHasAccess({
     permissionType: PermissionTypes.SCHEDULES,
@@ -153,11 +174,7 @@ export default function AutomationsPanel() {
   const connections = useEventConnections(canEvents);
   const access = useEventSetupAccess(isAuthenticated && eventsOn);
   const agents = useAgentsMap({ isAuthenticated, enabled: isAuthenticated });
-  const subscriptionIds = useMemo(
-    () => (subscriptions.data?.subscriptions ?? []).map((sub) => sub.id),
-    [subscriptions.data?.subscriptions],
-  );
-  const grantStates = useEventGrants(subscriptionIds, canEvents);
+  const grantStates = useEventGrantStates(canEvents);
 
   useRunSync(canSchedules ? schedules.data?.schedules : undefined, schedules.dataUpdatedAt);
 
@@ -325,7 +342,7 @@ export default function AutomationsPanel() {
       setRowError(null);
       if (item.kind === 'schedule') {
         if (workspace) {
-          askBeforeLeaving(() => navigate(`/automations?schedule=${encodeURIComponent(item.id)}`));
+          askBeforeLeaving(() => navigate(activityHref(`schedule=${encodeURIComponent(item.id)}`)));
           return;
         }
         pendingFocusRef.current = { kind: 'schedule', id: item.id };
@@ -334,7 +351,7 @@ export default function AutomationsPanel() {
       }
       if (workspace) {
         askBeforeLeaving(() =>
-          navigate(`/automations?subscription=${encodeURIComponent(item.id)}`),
+          navigate(activityHref(`subscription=${encodeURIComponent(item.id)}`)),
         );
         return;
       }
@@ -353,7 +370,7 @@ export default function AutomationsPanel() {
           if (agentFilter) {
             query.set('agent', agentFilter);
           }
-          askBeforeLeaving(() => navigate(`/automations?${query.toString()}`));
+          askBeforeLeaving(() => navigate(activityHref(query.toString())));
           return;
         }
         pendingFocusRef.current = { kind: 'schedule', id: 'new' };
@@ -365,7 +382,7 @@ export default function AutomationsPanel() {
         if (agentFilter) {
           query.set('agent', agentFilter);
         }
-        askBeforeLeaving(() => navigate(`/automations?${query.toString()}`));
+        askBeforeLeaving(() => navigate(activityHref(query.toString())));
         return;
       }
       pendingFocusRef.current = { kind: 'event', id: 'new' };
@@ -419,7 +436,7 @@ export default function AutomationsPanel() {
       {workspace && (
         <>
           <Button asChild variant="ghost" size="sm">
-            <GuardedLink to="/automations">
+            <GuardedLink to={ACTIVITY_PATH}>
               <History className="size-4" aria-hidden="true" />
               {localize('com_ui_events_activity')}
             </GuardedLink>
@@ -786,6 +803,9 @@ export default function AutomationsPanel() {
         decided={subscriptions.data?.actors}
         placeholders={subscriptions.data?.placeholders === true}
         ruleLimit={subscriptions.data?.rules}
+        manualRuns={
+          subscriptions.data?.manualRuns === true && subscriptions.data?.recorded !== false
+        }
         removed={subscriptionRemoved}
         onBack={() => {
           const target = pendingFocusRef.current;
@@ -881,7 +901,7 @@ export default function AutomationsPanel() {
         <PanelFooter>
           <div className="flex w-full items-center justify-between gap-2">
             <Button asChild variant="ghost" size="sm">
-              <GuardedLink to="/automations">
+              <GuardedLink to={ACTIVITY_PATH}>
                 <History className="size-4" aria-hidden="true" />
                 {localize('com_ui_events_activity')}
               </GuardedLink>

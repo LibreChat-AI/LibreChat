@@ -30,5 +30,3 @@ describe('Checkbox fade variant', () => {
     expect(screen.getByRole('checkbox', { name: 'Plain' })).not.toHaveClass('transition');
   });
 });
-
-describe('CheckboxGlyph', () => {});

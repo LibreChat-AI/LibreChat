@@ -26,22 +26,6 @@ describe('resolveUploadEndpoint', () => {
     expect(getAgent).toHaveBeenCalled();
   });
 
-  it('ignores an agent id on an assistants upload', async () => {
-    /* Assistants have their own pipeline and skip the agent authorization gate, so
-     * resolving the named agent here would let its provider shape the validation errors
-     * an unauthorized caller sees. */
-    const getAgent = jest.fn().mockResolvedValue({ provider: 'Custom Provider' });
-
-    const endpoint = await resolveUploadEndpoint({
-      req,
-      metadata: { endpoint: EModelEndpoint.assistants, agent_id: 'agent_victim01' },
-      getAgent,
-    });
-
-    expect(endpoint).toBe(EModelEndpoint.assistants);
-    expect(getAgent).not.toHaveBeenCalled();
-  });
-
   it.each(['openAI', 'azureOpenAI', 'MyGateway'])(
     'keeps the provider endpoint carried by an ephemeral conversation (%s)',
     async (endpoint) => {

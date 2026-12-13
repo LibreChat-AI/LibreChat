@@ -2,7 +2,13 @@ import { Constants, ContentTypes, createPayload, EModelEndpoint } from 'librecha
 import type { TMessage, TConversation } from 'librechat-data-provider';
 import type { SubmittedTurn, BuildTurnInput } from '../turns';
 import type { ExtendedFile } from '../files';
-import { buildTurn, createRegenerate, describeSubmittedTurn, prepareSubmittedTurn } from '../turns';
+import {
+  buildTurn,
+  createRegenerate,
+  describeSubmittedTurn,
+  prepareSubmittedTurn,
+  resolvePayloadPromptPrefix,
+} from '../turns';
 import { formatPastedText } from '../files';
 
 const conversationId = 'conversation-1';
@@ -67,6 +73,35 @@ const input = (overrides: Partial<BuildTurnInput> = {}): BuildTurnInput => ({
   ...overrides,
 });
 
+describe('resolvePayloadPromptPrefix', () => {
+  it.each([
+    [true, 'Hello {{current_user}}'],
+    [false, 'Hello Ada'],
+    [undefined, 'Hello Ada'],
+  ] as const)(
+    'uses stableContext=%s to choose where the template resolves',
+    (stableContext, expected) => {
+      expect(
+        resolvePayloadPromptPrefix({
+          promptPrefix: 'Hello {{current_user}}',
+          user: {
+            id: 'ada',
+            username: 'ada',
+            email: 'ada@example.test',
+            name: 'Ada',
+            avatar: '',
+            role: 'USER',
+            provider: 'local',
+            createdAt: '',
+            updatedAt: '',
+          },
+          stableContext,
+        }),
+      ).toBe(expected);
+    },
+  );
+});
+
 describe('buildTurn', () => {
   it.each(['response-1', 'response-1_', 'response-1__', 'a'.repeat(256)])(
     'keeps the compaction placeholder distinct from the saved leaf %s',
@@ -95,6 +130,19 @@ describe('buildTurn', () => {
       expect(turn.submission.userMessage.messageId).toBe(messageId);
     },
   );
+
+  it('keeps the client user message id the queue anchors on for a model-only endpoint', () => {
+    const turn = buildTurn(
+      input({
+        conversation: conversation({ endpoint: EModelEndpoint.openAI, agent_id: undefined }),
+      }),
+    );
+
+    expect(turn.submission.endpointOption.overrideUserMessageId).toBe(
+      `${turn.currentMsg.messageId}${Constants.COMMON_DIVIDER}0`,
+    );
+    expect(turn.initialResponse.clientQueueParentMessageId).toBe(turn.currentMsg.messageId);
+  });
 
   it('appends a user message and a response placeholder to the branch tail', () => {
     const turn = buildTurn(input());
@@ -352,26 +400,6 @@ describe('buildTurn', () => {
       [ContentTypes.TEXT]: 'answer',
     });
     expect(response.content?.[0]).toHaveProperty('streamedIndex', 0);
-  });
-
-  it('seeds an Assistants response with a text part and leaves submitting to the stream', () => {
-    const turn = buildTurn(
-      input({
-        conversation: conversation({
-          endpoint: EModelEndpoint.assistants,
-          assistant_id: 'asst-1',
-          agent_id: undefined,
-        }),
-        userKey: 'never',
-      }),
-    );
-
-    expect(turn.initialResponse.model).toBe('asst-1');
-    expect(turn.initialResponse.content).toEqual([
-      { type: ContentTypes.TEXT, [ContentTypes.TEXT]: { value: '' } },
-    ]);
-    expect(turn.submission.endpointOption.key).toBe('never');
-    expect(turn.startsSubmitting).toBe(false);
   });
 });
 

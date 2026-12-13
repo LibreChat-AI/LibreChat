@@ -150,6 +150,18 @@ describe('Button', () => {
     );
   });
 
+  it('owns dense action padding without changing the default-height recipe', () => {
+    render(
+      <Button variant="outline" size="dense">
+        Copy link
+      </Button>,
+    );
+
+    const button = screen.getByRole('button', { name: 'Copy link' });
+    expect(button).toHaveClass('h-theme-button', 'px-3', 'py-2');
+    expect(button).not.toHaveClass('px-4');
+  });
+
   it('owns compact filter geometry, immediate motion and semantic pressed-state fills', () => {
     const { rerender } = render(
       <Button variant="outline-toggle" size="compact" aria-pressed={false}>
@@ -407,9 +419,6 @@ describe('Button', () => {
     expect(row).not.toMatch(/(^|\s)transition-colors(\s|$)/);
   });
 
-  /** A templated dialog's legacy `selection` action sits beside the shared cancel Button, so it
-   *  has to take the same height and primary fill roles or the two part under a theme. */
-
   /** The spinner stood in text-primary on the primary fill, dark on dark; it now paints in the
    *  action's own foreground, whatever fill the caller gives it. */
   it('draws a templated dialog’s legacy loading spinner in the action’s own ink', () => {
@@ -445,5 +454,11 @@ describe('Button', () => {
     expect(cn(buttonVariants({ size: 'bare' }))).toContain('p-0');
     expect(cn(buttonVariants({ variant: 'link-accent' }))).toContain('text-accent-primary');
     expect(cn(buttonVariants({ variant: 'hyperlink' }))).toContain('text-link');
+    const alertAction = cn(buttonVariants({ variant: 'alert-action' }));
+    expect(alertAction).toContain('text-current');
+    expect(alertAction).toContain('h-auto');
+    expect(alertAction).toContain('p-0');
+    expect(alertAction).not.toContain('h-theme-button');
+    expect(alertAction).not.toContain('py-2');
   });
 });

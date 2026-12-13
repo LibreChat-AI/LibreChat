@@ -7,7 +7,7 @@
  * `run.generateActivityLabel()` against client options resolved from the
  * endpoint config. Those options carry the template's `baseURL`
  * (http://127.0.0.1:8889/v1), so a real server on that port serves label
- * calls — and only label calls — with no production seam. Every mock endpoint
+ * calls by default, plus opt-in native provider fixtures for output protection. Every mock endpoint
  * disables titles except the dedicated title-ownership endpoints.
  *
  * Beyond returning a label it RECORDS each request, which is what lets a spec
@@ -16,6 +16,7 @@
  */
 const http = require('http');
 const { keepIdleConnections } = require('./keepalive');
+const { calculatorInput } = require('../fixtures/calculator.cjs');
 
 const PORT = Number(process.env.E2E_LABEL_PORT) || 8889;
 const PHASE_PROMPT_MARKER = 'Summarize what this phase of an agent run accomplished';
@@ -81,6 +82,9 @@ function assistantChunks(text) {
   if (!text.includes('E2E_ASSISTANT_OUTPUT:')) {
     return undefined;
   }
+  if (text.includes('block late')) {
+    return ['Approved prefix. '.repeat(12), 'private phrase ', 'example.'];
+  }
   if (text.includes('withhold')) {
     return ['Do not send this private ', 'phrase example.'];
   }
@@ -109,7 +113,7 @@ function completionPayload(model, label) {
  * SSE form of the same completion. The label call inherits the endpoint's
  * client options, which may leave streaming on, so both shapes are served.
  */
-function sendStream(res, model, label) {
+function startStream(res, model) {
   res.writeHead(200, {
     'Content-Type': 'text/event-stream',
     'Cache-Control': 'no-cache',
@@ -121,17 +125,77 @@ function sendStream(res, model, label) {
     created: 0,
     model,
   };
-  const parts = Array.isArray(label) ? label : [label];
-  for (const [index, content] of parts.entries()) {
+  let first = true;
+  const write = (content) => {
     res.write(
-      `data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: { ...(index === 0 && { role: 'assistant' }), content }, finish_reason: null }] })}\n\n`,
+      `data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: { ...(first && { role: 'assistant' }), content }, finish_reason: null }] })}\n\n`,
     );
-  }
+    first = false;
+  };
+  return { base, write };
+}
+
+function sendStream(res, model, label) {
+  const { base, write } = startStream(res, model);
+  for (const content of Array.isArray(label) ? label : [label]) write(content);
   res.write(
     `data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 42, completion_tokens: 7, total_tokens: 49 } })}\n\n`,
   );
   res.write('data: [DONE]\n\n');
   res.end();
+}
+
+/** Hold the last character of the synthetic match until the browser has resumed. */
+function sendProtectedReplay(res, model, recorded) {
+  const { write } = startStream(res, model);
+  const release = () => write('e.');
+  heldResponses.add(release);
+  res.once('close', () => {
+    heldResponses.delete(release);
+    recorded.cancelled = !res.writableEnded;
+  });
+  write(`${'Approved replay prefix. '.repeat(6)}private phrase exampl`);
+  // Deliberately never send stop or [DONE]: the app must cancel this connection.
+}
+
+/** Script the model, not the saved Agent's calculator or output inspector. */
+function sendCalculatorTurn(res, body, prompt, recorded) {
+  const input = calculatorInput(prompt);
+  if (input == null) return false;
+  if (body.messages.at(-1)?.role === 'tool') {
+    if (prompt.endsWith(':restart')) {
+      // The calculator result already crossed inspection. Leave the next model turn open.
+      startStream(res, body.model).write('Calculation in progress.');
+      res.once('close', () => {
+        recorded.cancelled = !res.writableEnded;
+      });
+    } else {
+      sendStream(res, body.model, 'Calculation complete.');
+    }
+    return true;
+  }
+  const chunk = (delta, finish_reason) => ({
+    id: `chatcmpl-e2e-${labelCount}`,
+    object: 'chat.completion.chunk',
+    created: 0,
+    model: body.model,
+    choices: [{ index: 0, delta, finish_reason }],
+  });
+  const toolCall = {
+    index: 0,
+    id: 'call_e2e_calculator',
+    type: 'function',
+    function: {
+      name: 'calculator',
+      arguments: JSON.stringify({ input }),
+    },
+  };
+  res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+  res.write(
+    `data: ${JSON.stringify(chunk({ role: 'assistant', tool_calls: [toolCall] }, null))}\n\n`,
+  );
+  res.end(`data: ${JSON.stringify(chunk({}, 'tool_calls'))}\n\ndata: [DONE]\n\n`);
+  return true;
 }
 
 const server = http.createServer(async (req, res) => {
@@ -218,7 +282,11 @@ const server = http.createServer(async (req, res) => {
 
     recorded.completed = true;
     if (body.stream === true) {
-      sendStream(res, body.model, assistantFixture ?? label);
+      if (/^E2E_ASSISTANT_OUTPUT: redis replay:[a-f0-9-]+$/.test(lastUser)) {
+        sendProtectedReplay(res, body.model, recorded);
+      } else if (!sendCalculatorTurn(res, body, lastUser, recorded)) {
+        sendStream(res, body.model, assistantFixture ?? label);
+      }
       return;
     }
     sendJson(res, 200, completionPayload(body.model, label));

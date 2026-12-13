@@ -20,6 +20,7 @@ const {
   findShadowedServerNames,
   isNormalizationSensitiveName,
   buildInlineMemoryTool,
+  toUpdatableAgent,
   createAgentBuilderToolResolver,
   getCodeApiAuthHeaders,
   buildImageToolContext,
@@ -95,7 +96,7 @@ const { getEndpointModelsConfig } = require('~/server/controllers/ModelControlle
 const agentsController = require('~/server/controllers/agents/v1');
 
 const resolveAgentBuilderTool = createAgentBuilderToolResolver({
-  getAgent,
+  getAgent: (filter) => getAgent(filter).then(toUpdatableAgent),
   hasCapability,
   checkPermission,
   findAccessibleResources,
@@ -105,6 +106,10 @@ const resolveAgentBuilderTool = createAgentBuilderToolResolver({
   getEndpointsConfig,
   getEndpointModels: (req, endpoint) => getEndpointModelsConfig(req, endpoint),
   createAgent: (req, input) => agentsController.createAgentForRequest(req, input),
+  updateAgent: (req, authorized, input) =>
+    agentsController.updateAgentForRequest(req, authorized, input),
+  getToolFilterDeps: (req) =>
+    agentsController.getAgentToolFilterDeps(req, createMCPPermissionContext(req)),
 });
 
 /** @typedef {typeof import('@librechat/agents/langchain/tools').Tool} ToolConstructor */
@@ -334,12 +339,6 @@ const loadTools = async ({
   const shadowedServers = findShadowedServerNames(collisionAudit.names);
 
   for (const tool of tools) {
-    /** `loadTools` is the shared boundary for every runtime that equips these
-     *  tools — agents, and the Assistants required-action flow via
-     *  `processRequiredActions`, which never passes through the agent capability
-     *  filter. Gate here so a denied role cannot reach the sandbox or the search
-     *  index down any of them. The check is request-cached, so the agent path
-     *  that already resolved this grant pays nothing for the second look. */
     const rolePermission = toolRolePermissions[tool];
     if (rolePermission != null && options.req?.user != null) {
       const allowed = await checkToolRolePermission({
@@ -357,6 +356,7 @@ const loadTools = async ({
     const agentBuilderTool = resolveAgentBuilderTool({
       tool,
       req: options.req,
+      agentId: agent?.id,
       toolRegistry: options.toolRegistry,
     });
     if (agentBuilderTool) {

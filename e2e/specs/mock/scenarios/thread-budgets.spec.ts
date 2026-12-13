@@ -43,9 +43,13 @@ const BUDGETS = {
    * for the page, so a row's icons add none.
    */
   listeners: 145,
-  /** Component renders in one streamed frame of a reply: 59. */
+  /**
+   * Component renders in one streamed frame of a reply: 60, whether or not the scroll-to-bottom
+   * button is showing. A frame that renders the button as well is a frame that re-rendered it for
+   * nothing, and a loaded runner can keep it showing for most of a reply.
+   */
   frame: 62,
-  /** Of those, the renders outside every row: 31. */
+  /** Of those, the renders outside every row: 32. */
   around: 33,
   /**
    * Renders inside the rows that were already there, over the whole reply: 575 to 591. They are

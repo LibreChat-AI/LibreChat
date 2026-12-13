@@ -20,9 +20,9 @@ import ConversationEndpointIcon from '~/components/Conversations/ConversationEnd
 import { areConversationListItemFieldsEqual } from '~/components/Conversations/utils';
 import { useLocalize, useNavigateToConvo, useClockFormat } from '~/hooks';
 import { formatProjectChatDate, resolveProjectTimestamp } from './format';
+import { cn, groupConversations, rowActionCellClasses } from '~/utils';
 import { DateLabel } from '~/components/Conversations/Conversations';
 import ProjectChatOptions from './ProjectChatOptions';
-import { cn, groupConversations } from '~/utils';
 import { useActiveJobs } from '~/data-provider';
 import { ErrorCard } from '~/components/ui';
 
@@ -130,7 +130,7 @@ const ConversationRow = memo(
           ) : null}
         </Button>
         {conversationId ? (
-          <div className="pe-2">
+          <div className={rowActionCellClasses}>
             <ProjectChatOptions
               conversation={conversation}
               isMenuOpen={isMenuOpen}

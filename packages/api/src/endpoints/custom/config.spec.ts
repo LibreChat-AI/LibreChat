@@ -282,6 +282,52 @@ describe('loadCustomEndpointsConfig – user credential prompts', () => {
   });
 });
 
+describe('loadCustomEndpointsConfig: model labels', () => {
+  it('passes a declared label map to the client', () => {
+    const config = loadCustomEndpointsConfig([
+      {
+        ...baseEndpoint,
+        name: 'Claude',
+        modelLabels: { 'claude-sonnet-4-5': 'Sonnet 4.5' },
+      },
+    ] as unknown as TCustomEndpoints);
+
+    expect(config?.['Claude']?.modelLabels).toEqual({ 'claude-sonnet-4-5': 'Sonnet 4.5' });
+  });
+
+  it('leaves modelLabels undefined when undeclared', () => {
+    const config = loadCustomEndpointsConfig([
+      {
+        ...baseEndpoint,
+        name: 'Claude',
+      },
+    ] as unknown as TCustomEndpoints);
+
+    expect(config?.['Claude']?.modelLabels).toBeUndefined();
+  });
+
+  it('preserves modelLabels for single-endpoint lookups', () => {
+    const config = loadCustomEndpointsConfig(
+      [
+        {
+          ...baseEndpoint,
+          name: 'Claude',
+          modelLabels: { 'claude-sonnet-4-5': 'Sonnet 4.5' },
+        },
+        {
+          ...baseEndpoint,
+          name: 'Other',
+          modelLabels: { 'other-model': 'Other Model' },
+        },
+      ] as unknown as TCustomEndpoints,
+      'Claude',
+    );
+
+    expect(config?.['Claude']?.modelLabels).toEqual({ 'claude-sonnet-4-5': 'Sonnet 4.5' });
+    expect(config?.['Other']).toBeUndefined();
+  });
+});
+
 describe('resolveServedCustomEndpoints', () => {
   const endpoints = [
     { ...baseEndpoint, name: 'Ollama', iconURL: 'first.png' },

@@ -13,7 +13,6 @@ import type {
   TAgentsEndpoint,
   CloudFrontConfig,
   TCustomEndpoints,
-  TAssistantEndpoint,
   TAnthropicEndpoint,
   SummarizationConfig,
   TConversationListConfig,
@@ -174,10 +173,6 @@ export interface AppConfig {
     };
     /** Azure OpenAI endpoint configuration */
     azureOpenAI?: TAzureConfig;
-    /** Assistants endpoint configuration */
-    assistants?: Partial<TAssistantEndpoint>;
-    /** Azure assistants endpoint configuration */
-    azureAssistants?: Partial<TAssistantEndpoint>;
     /** Agents endpoint configuration */
     [EModelEndpoint.agents]?: Partial<TAgentsEndpoint>;
     /** Custom endpoints configuration */

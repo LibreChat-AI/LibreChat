@@ -40,6 +40,8 @@ export interface Resolved<Identity extends RunGrantIdentity = RunGrantIdentity> 
   /** The agent a refusal for want of a place names. */
   agentId?: string;
   options?: Omit<RunGrantExecutionOptions, 'without'>;
+  /** Claim run capacity only after its authorization is attached. */
+  admit?: () => Promise<void>;
 }
 
 /** A status a run's turn ends in, as the chat route reports it to the run's subject. */
@@ -113,4 +115,9 @@ export interface SubjectAdapter<
    * reports one by one. A turn that completed says how it ended through `settle`.
    */
   close?(run: Omit<Settle, 'status' | 'error'>): Promise<boolean>;
+  /**
+   * Records that the owner's answer resumed a paused run, before the resumed turn runs. For
+   * a subject that reports where a run stands while it runs. Never throws.
+   */
+  resumed?(run: Omit<Settle, 'status' | 'error'>): Promise<void>;
 }

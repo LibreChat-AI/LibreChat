@@ -16,6 +16,8 @@ jest.mock('~/models', () => ({
   bulkSaveConvos: jest.fn(),
   getMessages: jest.fn(),
   bulkSaveMessages: jest.fn(),
+  deleteImportedMessages: jest.fn(),
+  deleteImportedConversations: jest.fn(),
   bulkIncrementTagCounts: jest.fn(),
   getSharedForkSnapshot: jest.fn(),
   getAgents: jest.fn(),
@@ -37,8 +39,6 @@ jest.mock('~/server/services/Config', () => ({
 jest.mock('~/server/services/Endpoints/agents', () => ({
   buildOptions: jest.fn((_req, endpoint, options) => ({ ...options, endpoint })),
 }));
-jest.mock('~/server/services/Endpoints/assistants', () => ({ buildOptions: jest.fn() }));
-jest.mock('~/server/services/Endpoints/azureAssistants', () => ({ buildOptions: jest.fn() }));
 
 let mockIdCounter = 0;
 jest.mock('uuid', () => {
@@ -52,6 +52,7 @@ jest.mock('uuid', () => {
 
 const {
   forkConversation,
+  forkConversationWithAnchor,
   duplicateConversation,
   forkSharedConversation,
   splitAtTargetLevel,
@@ -138,6 +139,134 @@ describe('forkConversation', () => {
     getMessages.mockResolvedValue(mockMessages);
     bulkSaveConvos.mockResolvedValue(null);
     bulkSaveMessages.mockResolvedValue(null);
+  });
+
+  const input = {
+    originalConvoId: 'abc123',
+    targetMessageId: '2',
+    requestUserId: 'user1',
+    splitAtTarget: true,
+    latestMessageId: '4',
+  };
+
+  function readBack({ messages = (rows) => rows, missingConversation = false } = {}) {
+    getConvo
+      .mockResolvedValueOnce(mockConversation)
+      .mockImplementationOnce(async () =>
+        missingConversation ? null : bulkSaveConvos.mock.calls[0][0][0],
+      );
+    getMessages
+      .mockResolvedValueOnce(mockMessages)
+      .mockImplementationOnce(async () => messages(bulkSaveMessages.mock.calls[0][0]));
+  }
+
+  test('maps the effective split anchor, not the cut point or a same-text sibling', async () => {
+    // Messages 4 and 5 have the same text and parent. Map by source ID, not by content or position.
+    readBack({ messages: (rows) => [...rows].reverse() });
+    const result = await forkConversationWithAnchor({ ...input, latestMessageId: '5' });
+    const [conversation] = bulkSaveConvos.mock.calls[0][0];
+    const copies = bulkSaveMessages.mock.calls[0][0];
+    const sameText = copies.filter(({ text }) => text === 'Child of 2');
+    expect(sameText).toHaveLength(2);
+    expect(result).toEqual({
+      status: 'copied',
+      conversationId: conversation.conversationId,
+      anchor: { sourceMessageId: '5', messageId: sameText[1].messageId },
+    });
+    expect(getMessages).toHaveBeenLastCalledWith(
+      { conversationId: conversation.conversationId, user: input.requestUserId },
+      'messageId parentMessageId -_id',
+      { sort: false },
+    );
+  });
+
+  test('copies only the frozen direct lineage for a handoff', async () => {
+    readBack();
+    const options = {
+      ...input,
+      splitAtTarget: false,
+      targetMessageId: '5',
+      option: ForkOptions.DIRECT_PATH,
+    };
+    await expect(
+      forkConversationWithAnchor({ ...options, expectedLineage: ['1', '2', '5'] }),
+    ).resolves.toMatchObject({ status: 'copied', anchor: { sourceMessageId: '5' } });
+    expect(bulkSaveMessages.mock.calls[0][0]).toHaveLength(3);
+  });
+
+  test.each([
+    ['1', '3', '5'],
+    ['2', '5'],
+  ])(
+    'rejects a changed or incomplete frozen lineage before writing',
+    async (...expectedLineage) => {
+      await expect(
+        forkConversationWithAnchor({
+          originalConvoId: 'abc123',
+          targetMessageId: '5',
+          requestUserId: 'user1',
+          option: ForkOptions.DIRECT_PATH,
+          expectedLineage,
+        }),
+      ).resolves.toEqual({ status: 'anchor_not_selected' });
+      expect(bulkSaveConvos).not.toHaveBeenCalled();
+      expect(bulkSaveMessages).not.toHaveBeenCalled();
+    },
+  );
+
+  test('leaves the existing fork response shape unchanged', async () => {
+    readBack();
+    const result = await forkConversation({ ...input, records: true });
+    expect(result).toEqual({
+      conversation: bulkSaveConvos.mock.calls[0][0][0],
+      messages: bulkSaveMessages.mock.calls[0][0],
+    });
+  });
+
+  test('does not write an internal fork when the effective anchor is not selected', async () => {
+    await expect(
+      forkConversationWithAnchor({ ...input, latestMessageId: 'missing' }),
+    ).resolves.toEqual({ status: 'anchor_not_selected' });
+    expect(bulkSaveConvos).not.toHaveBeenCalled();
+    expect(bulkSaveMessages).not.toHaveBeenCalled();
+  });
+
+  test('returns terminal unconfirmed on a rejected write without starting a second copy', async () => {
+    bulkSaveMessages.mockRejectedValueOnce(new Error('Write outcome unknown'));
+    await expect(forkConversationWithAnchor(input)).resolves.toEqual({ status: 'unconfirmed' });
+    expect(bulkSaveConvos).toHaveBeenCalledTimes(1);
+    expect(bulkSaveMessages).toHaveBeenCalledTimes(1);
+    expect(getMessages).toHaveBeenCalledTimes(1);
+  });
+
+  test('returns terminal unconfirmed when the copy cannot be read back', async () => {
+    getMessages.mockResolvedValueOnce(mockMessages).mockRejectedValueOnce(new Error('Read failed'));
+    await expect(forkConversationWithAnchor(input)).resolves.toEqual({ status: 'unconfirmed' });
+    expect(bulkSaveConvos).toHaveBeenCalledTimes(1);
+    expect(bulkSaveMessages).toHaveBeenCalledTimes(1);
+    expect(getMessages).toHaveBeenCalledTimes(2);
+  });
+
+  test('returns terminal unconfirmed when the anchor exists but the readback is partial', async () => {
+    readBack({ messages: (rows) => rows.filter(({ text }) => text !== 'Child of 1') });
+    await expect(forkConversationWithAnchor(input)).resolves.toEqual({ status: 'unconfirmed' });
+    expect(bulkSaveConvos).toHaveBeenCalledTimes(1);
+    expect(bulkSaveMessages).toHaveBeenCalledTimes(1);
+  });
+
+  test('returns unconfirmed when the persisted anchor has the wrong parent', async () => {
+    readBack({
+      messages: (rows) =>
+        rows.map((row) =>
+          row.text === 'Child of 2' ? { ...row, parentMessageId: Constants.NO_PARENT } : row,
+        ),
+    });
+    await expect(forkConversationWithAnchor(input)).resolves.toEqual({ status: 'unconfirmed' });
+  });
+
+  test('returns unconfirmed when the copied messages exist without their conversation', async () => {
+    readBack({ missingConversation: true });
+    await expect(forkConversationWithAnchor(input)).resolves.toEqual({ status: 'unconfirmed' });
   });
 
   test('applies ephemeral retention to forked conversation and messages', async () => {
@@ -430,41 +559,46 @@ describe('forkConversation', () => {
     expect(bulkIncrementTagCounts).toHaveBeenCalledWith('user1', []);
   });
 
-  test('blocks filtered cloned content before writing any fork records', async () => {
-    getMessages.mockResolvedValue([
-      {
-        messageId: 'private-message',
-        parentMessageId: Constants.NO_PARENT,
-        isCreatedByUser: true,
-        text: 'PRIVATE-SENTINEL',
-        createdAt: '2021-01-01',
-      },
-    ]);
+  test.each([forkConversation, forkConversationWithAnchor])(
+    '%p blocks filtered cloned content before writing any fork records',
+    async (fork) => {
+      getMessages.mockResolvedValue([
+        {
+          messageId: 'private-message',
+          parentMessageId: Constants.NO_PARENT,
+          isCreatedByUser: true,
+          text: 'PRIVATE-SENTINEL',
+          createdAt: '2021-01-01',
+        },
+      ]);
 
-    await expect(
-      forkConversation({
-        originalConvoId: 'abc123',
-        targetMessageId: 'private-message',
-        requestUserId: 'user1',
-        option: ForkOptions.DIRECT_PATH,
-        filters: {
-          messages: {
-            pii: {
-              starterPatterns: [],
-              customPatterns: [{ id: 'private', label: 'private value', regex: 'PRIVATE-[A-Z]+' }],
+      await expect(
+        fork({
+          originalConvoId: 'abc123',
+          targetMessageId: 'private-message',
+          requestUserId: 'user1',
+          option: ForkOptions.DIRECT_PATH,
+          filters: {
+            messages: {
+              pii: {
+                starterPatterns: [],
+                customPatterns: [
+                  { id: 'private', label: 'private value', regex: 'PRIVATE-[A-Z]+' },
+                ],
+              },
             },
           },
-        },
-      }),
-    ).rejects.toMatchObject({
-      code: 'content_filter_block',
-      body: expect.objectContaining({ source: 'message', field: 'text' }),
-    });
+        }),
+      ).rejects.toMatchObject({
+        code: 'content_filter_block',
+        body: expect.objectContaining({ source: 'message', field: 'text' }),
+      });
 
-    expect(bulkSaveConvos).not.toHaveBeenCalled();
-    expect(bulkSaveMessages).not.toHaveBeenCalled();
-    expect(bulkIncrementTagCounts).not.toHaveBeenCalled();
-  });
+      expect(bulkSaveConvos).not.toHaveBeenCalled();
+      expect(bulkSaveMessages).not.toHaveBeenCalled();
+      expect(bulkIncrementTagCounts).not.toHaveBeenCalled();
+    },
+  );
 
   test('blocks unattributed assistant prose with strict legacy-only policy before forking', async () => {
     getMessages.mockResolvedValue([

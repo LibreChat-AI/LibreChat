@@ -125,6 +125,59 @@ describe('createSharePolicyMiddleware', () => {
     expect(res.status).not.toHaveBeenCalled();
   });
 
+  it('checks each granted principal against its own sharing scope', async () => {
+    const { checkShareAccess } = createSharePolicyMiddleware({ getRoleByName, hasCapability });
+    getRoleByName.mockResolvedValue(
+      createRole({
+        [PermissionTypes.AGENTS]: {
+          [Permissions.SHARE]: true,
+          [Permissions.SHARE_GROUPS]: false,
+          [Permissions.SHARE_PUBLIC]: false,
+        },
+      }),
+    );
+    const params = { resourceType: ResourceType.AGENT };
+    const toUser = createResponse();
+    const toGroup = createResponse();
+
+    await checkShareAccess(
+      createRequest({ params, body: { updated: [{ type: PrincipalType.USER }] } }),
+      toUser,
+      next,
+    );
+    await checkShareAccess(
+      createRequest({ params, body: { updated: [{ type: PrincipalType.GROUP }] } }),
+      toGroup,
+      next,
+    );
+
+    expect(toUser.status).not.toHaveBeenCalled();
+    expect(toGroup.status).toHaveBeenCalledWith(403);
+  });
+
+  it('lets a role that only shares with everyone make a public grant', async () => {
+    const { checkShareAccess } = createSharePolicyMiddleware({ getRoleByName, hasCapability });
+    getRoleByName.mockResolvedValue(
+      createRole({
+        [PermissionTypes.AGENTS]: {
+          [Permissions.SHARE]: false,
+          [Permissions.SHARE_GROUPS]: false,
+          [Permissions.SHARE_PUBLIC]: true,
+        },
+      }),
+    );
+    const res = createResponse();
+
+    await checkShareAccess(
+      createRequest({ params: { resourceType: ResourceType.AGENT }, body: { public: true } }),
+      res,
+      next,
+    );
+
+    expect(next).toHaveBeenCalled();
+    expect(res.status).not.toHaveBeenCalled();
+  });
+
   it('preserves resource management capability bypass for skills', async () => {
     const { checkShareAccess } = createSharePolicyMiddleware({
       getRoleByName,

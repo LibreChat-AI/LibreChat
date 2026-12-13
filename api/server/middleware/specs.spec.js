@@ -32,8 +32,6 @@ jest.mock('~/server/services/Config', () => ({
   getMCPServerTools: jest.fn(),
 }));
 jest.mock('~/server/services/MCP', () => ({ getAccessibleMCPServers: jest.fn() }));
-jest.mock('~/server/services/Endpoints/assistants', () => ({ buildOptions: jest.fn() }));
-jest.mock('~/server/services/Endpoints/azureAssistants', () => ({ buildOptions: jest.fn() }));
 jest.mock('~/server/services/Endpoints/agents', () =>
   jest.requireActual('~/server/services/Endpoints/agents/build'),
 );

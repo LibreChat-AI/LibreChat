@@ -3,6 +3,7 @@ import { useAtomValue } from 'jotai';
 import { createPortal } from 'react-dom';
 import * as Ariakit from '@ariakit/react';
 import { useDrag, useDrop } from 'react-dnd';
+import { isPromotedSteerRequestId } from 'librechat-data-provider';
 import {
   Button,
   IconButton,
@@ -51,6 +52,13 @@ const QUEUE_ENTER_ANIMATION = 'composer-queue-enter';
 const QUEUE_ROW_ENTER_ANIMATION = 'composer-queue-row-enter';
 /** Bounded cleanup fallback when CSS `animationend` cannot fire (e.g. hidden container or jsdom). */
 const ENTER_FALLBACK_MS = 220;
+/** Admission holds a successor of a run that ended abnormally, or whose
+ * response was never saved, for review instead of running it. */
+const INTERRUPTED_RUN_CODES = new Set([
+  'PARENT_NOT_FOUND',
+  'PREDECESSOR_ABORTED',
+  'PREDECESSOR_FAILED',
+]);
 
 function useOneShotEnter(
   ref: RefObject<HTMLDivElement | null>,
@@ -203,11 +211,13 @@ function QueueRow({
   let statusLabel:
     | 'com_ui_queued_turn_reconciliation_required'
     | 'com_ui_steer_delivery_unconfirmed'
+    | 'com_ui_promoted_steer_interrupted'
     | 'com_ui_queued_turn_failed' = 'com_ui_queued_turn_failed';
   /** Why the row is in that state, for a status the label alone does not explain. */
   let statusHint:
     | 'com_ui_queued_turn_reconciliation_hint'
     | 'com_ui_queued_turn_unconfirmed_hint'
+    | 'com_ui_promoted_steer_interrupted_hint'
     | undefined;
   if (isIndeterminate) {
     statusLabel = 'com_ui_queued_turn_reconciliation_required';
@@ -219,6 +229,15 @@ function QueueRow({
        reached the agent, so the owner checks the conversation before resending. */
     statusLabel = 'com_ui_steer_delivery_unconfirmed';
     statusHint = 'com_ui_queued_turn_unconfirmed_hint';
+  } else if (
+    isRejected &&
+    isPromotedSteerRequestId(message.clientRequestId) &&
+    INTERRUPTED_RUN_CODES.has(message.server?.errorCode ?? '')
+  ) {
+    /* A steer the run accepted but never applied, kept when a restart or crash
+       ended that run. Its words were never sent, so the owner decides. */
+    statusLabel = 'com_ui_promoted_steer_interrupted';
+    statusHint = 'com_ui_promoted_steer_interrupted_hint';
   }
   /* A server-owned row is a durable ordering boundary. Local rows may move
      only within their contiguous local segment; the client cannot persist a
@@ -471,7 +490,7 @@ function QueueRow({
   const fileCount = message.files?.length ?? 0;
   const quoteCount = message.quotes?.length ?? 0;
   /** Any submission-owned non-steerable state (approval pause, answer mode,
-   *  Assistants still generating): `sendQueuedNow` has no immediate route and
+   *  while waiting for a run to settle): `sendQueuedNow` has no immediate route and
    *  would no-op. Prefer the flag the hook already exposes over re-deriving it. */
   /* A recovered item is consumed atomically only when it starts a normal
      generation. Escalating it would leave or duplicate the parked source. */
@@ -491,6 +510,12 @@ function QueueRow({
    *  exactly when cutting the reply short is wanted, and the epoch window is
    *  short enough that appearing and vanishing again just reads as a flicker. */
   const showEscalate = !isRecovered && (steering.pausedOnApproval || steering.duringRunActive);
+  let sendTitle: string | undefined;
+  if (steering.stopping) {
+    sendTitle = localize('com_ui_send_now_stopping');
+  } else if (!steering.canSendQueuedNow || reasoningRequiresNewGeneration) {
+    sendTitle = localize('com_ui_send_now_paused');
+  }
 
   /** The user's own hold keeps a row out of the run-end drain; a hold placed by a
    *  rejected steer belongs to its failure surface and is not released from here. */
@@ -680,7 +705,11 @@ function QueueRow({
         </IconButton>
         <QueuedIcon
           warning={isRejected || isUnconfirmed || isIndeterminate}
-          hint={steering.duringRunActive ? localize('com_ui_steer_queued_info') : undefined}
+          hint={
+            steering.duringRunActive && !steering.stopping
+              ? localize('com_ui_steer_queued_info')
+              : undefined
+          }
         />
         <span className="text-text-primary min-w-0 flex-1 truncate" title={message.text}>
           {message.text}
@@ -718,6 +747,7 @@ function QueueRow({
             title={statusHint != null ? localize(statusHint) : undefined}
           >
             {localize(statusLabel)}
+            {statusHint != null && <span className="sr-only">{localize(statusHint)}</span>}
           </span>
         )}
         {heldByUser && !revealed && (
@@ -738,11 +768,7 @@ function QueueRow({
               shape="theme"
               disabled={sendDisabled}
               aria-disabled={sendDisabled}
-              title={
-                !steering.canSendQueuedNow || reasoningRequiresNewGeneration
-                  ? localize('com_ui_send_now_paused')
-                  : undefined
-              }
+              title={sendTitle}
               onClick={() => steering.sendQueuedNow(message)}
               className="shrink-0 disabled:pointer-events-auto disabled:cursor-not-allowed"
             >

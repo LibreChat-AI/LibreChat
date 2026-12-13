@@ -1,10 +1,12 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import type { SubscriptionIdentity } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
 import type { SubscriptionDraft, Subscriptions } from './subscription';
 import type { SubscriptionRecord } from '~/models/subscription';
 import { _resetStrictCache } from '~/models/plugins/tenantIsolation';
 import { runAsSystem, tenantStorage } from '~/config/tenantContext';
+import { createSubscriptionGrantStorage } from './runGrant';
 import { createSubscriptions } from './subscription';
 
 jest.mock('~/config/winston', () => ({
@@ -47,7 +49,7 @@ const row = (id: string): Promise<SubscriptionRecord | null> =>
 
 beforeAll(async () => {
   server = await MongoMemoryServer.create();
-  await mongoose.connect(server.getUri());
+  await mongoose.connect(server.getUri(), { monitorCommands: true });
 }, DB_SETUP_TIMEOUT_MS);
 
 afterAll(async () => {
@@ -131,6 +133,172 @@ describe('take: the runs of one clock hour', () => {
     const { id } = await made();
     await as(() => subscriptions.take(id, owner, 3, 0, later(1)));
     expect(await as(() => subscriptions.get(id, owner))).not.toHaveProperty('usage');
+  });
+});
+
+describe('takeManual: the shared hourly counter, fenced by the grant', () => {
+  async function granted() {
+    const sub = await made();
+    const identity: SubscriptionIdentity = {
+      subscriptionId: sub.id,
+      ownerId: owner,
+      tenantId: TENANT,
+      agentId: sub.agentId,
+      invocationMode: 'delegated',
+    };
+    const binding = { revision: sub.revision, grant: 'grant-1', expiresAtMs: later(120).getTime() };
+    const store = createSubscriptionGrantStorage(mongoose, { now: () => hour.getTime() });
+    const confirm = (revision: string, expectedRevision: string | null) =>
+      as(() =>
+        store.confirmRunGrant({
+          identity,
+          expectedConfigRevision: sub.revision,
+          expectedRevision,
+          enrollment: {
+            version: 1,
+            scheduleRevision: sub.revision,
+            revision,
+            everything: true,
+            consents: [],
+            grantedAtMs: hour.getTime(),
+            absoluteExpiresAtMs: binding.expiresAtMs,
+          },
+        }),
+      );
+    expect(await confirm(binding.grant, null)).toBe(true);
+    return { sub, identity, binding, confirm };
+  }
+
+  it('sends classic updates without $$NOW and takes one command on a warm successful debit', async () => {
+    const { sub, identity, binding } = await granted();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(later(1).getTime());
+    const events: mongoose.mongo.CommandStartedEvent[] = [];
+    const observe = (event: mongoose.mongo.CommandStartedEvent) => {
+      if (event.command[event.commandName] === Rows.collection.collectionName) events.push(event);
+    };
+    const client = mongoose.connection.getClient();
+    client.on('commandStarted', observe);
+    try {
+      const take = () => as(() => subscriptions.takeManual(identity, binding, 2));
+      expect(await take()).toBe('taken');
+      expect(events.map((event) => event.commandName)).toEqual(['update', 'update']);
+      expect(await take()).toBe('taken');
+      expect(events.slice(2).map((event) => event.commandName)).toEqual(['update']);
+      expect(await take()).toBe('capped');
+      expect(events.slice(3).map((event) => event.commandName)).toEqual([
+        'update',
+        'update',
+        'find',
+      ]);
+    } finally {
+      client.off('commandStarted', observe);
+      clock.mockRestore();
+    }
+    expect(
+      events.flatMap(({ command }) => command.updates ?? []).map(({ u }) => Array.isArray(u)),
+    ).toEqual([false, false, false, false, false]);
+    expect(JSON.stringify(events.map(({ command }) => command))).not.toMatch(/\$\$NOW|\$expr/);
+    expect((await row(sub.id))?.usage).toEqual({ hour, runs: 2 });
+  });
+
+  it('refuses a wrong partition even in the right tenant context, wrong owner, agent, or revision', async () => {
+    const { sub, identity, binding } = await granted();
+    jest.spyOn(Date, 'now').mockReturnValue(later(1).getTime());
+    for (const wrong of [
+      { tenantId: null },
+      { tenantId: 'tenant-b' },
+      { ownerId: other },
+      { agentId: 'another' },
+    ]) {
+      expect(await as(() => subscriptions.takeManual({ ...identity, ...wrong }, binding, 2))).toBe(
+        'stale',
+      );
+    }
+    expect(
+      await tenantStorage.run({ tenantId: 'tenant-b' }, () =>
+        subscriptions.takeManual(identity, binding, 2),
+      ),
+    ).toBe('stale');
+    expect(await as(() => subscriptions.takeManual(identity, { ...binding, revision: 1 }, 2))).toBe(
+      'stale',
+    );
+    expect((await row(sub.id))?.usage).toBeUndefined();
+  });
+
+  it('refuses a superseded grant and a disabled subscription, without debiting either', async () => {
+    const { sub, identity, binding, confirm } = await granted();
+    jest.spyOn(Date, 'now').mockReturnValue(later(1).getTime());
+    expect(await confirm('grant-2', binding.grant)).toBe(true);
+    expect(await as(() => subscriptions.takeManual(identity, binding, 2))).toBe('stale');
+    await as(() => subscriptions.tally(sub.id, owner, { key: 'automatic', failed: true }, 1));
+    expect(
+      await as(() => subscriptions.takeManual(identity, { ...binding, grant: 'grant-2' }, 2)),
+    ).toBe('stale');
+    expect((await row(sub.id))?.usage).toBeUndefined();
+  });
+
+  it('does not dispatch the rollover write if expiry passes during a missed increment', async () => {
+    const { sub, identity, binding } = await granted();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(binding.expiresAtMs - 1);
+    const update = Rows.collection.updateOne.bind(Rows.collection);
+    const spy = jest.spyOn(Rows.collection, 'updateOne').mockImplementationOnce(async (...args) => {
+      const result = await update(...args);
+      clock.mockReturnValue(binding.expiresAtMs);
+      return result;
+    });
+    const take = () => as(() => subscriptions.takeManual(identity, binding, 2));
+    expect(await take()).toBe('stale');
+    expect(await take()).toBe('stale');
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect((await row(sub.id))?.usage).toBeUndefined();
+  });
+
+  it('does not admit after expiry if an in-flight debit landed', async () => {
+    const { sub, identity, binding } = await granted();
+    await as(() => subscriptions.take(sub.id, owner, 2, sub.revision, later(119)));
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(binding.expiresAtMs - 1);
+    const update = Rows.collection.updateOne.bind(Rows.collection);
+    jest.spyOn(Rows.collection, 'updateOne').mockImplementationOnce(async (...args) => {
+      const result = await update(...args);
+      clock.mockReturnValue(binding.expiresAtMs);
+      return result;
+    });
+    expect(await as(() => subscriptions.takeManual(identity, binding, 2))).toBe('stale');
+    expect((await row(sub.id))?.usage).toEqual({ hour: later(60), runs: 2 });
+  });
+
+  it('shares the cap with automatic admissions when both start a new hour', async () => {
+    const { sub, identity, binding } = await granted();
+    await as(() => subscriptions.take(sub.id, owner, 1, sub.revision, later(59)));
+    jest.spyOn(Date, 'now').mockReturnValue(later(60).getTime());
+    const results = await as(() =>
+      Promise.all(
+        Array.from({ length: 12 }, (_, i) =>
+          i % 2 === 0
+            ? subscriptions.takeManual(identity, binding, 5)
+            : subscriptions.take(sub.id, owner, 5, sub.revision, later(60)),
+        ),
+      ),
+    );
+    expect(results.filter((result) => result === 'taken')).toHaveLength(5);
+    expect(results.filter((result) => result === 'capped')).toHaveLength(7);
+    expect((await row(sub.id))?.usage).toEqual({ hour: later(60), runs: 5 });
+  });
+
+  it('retries the increment if automatic admission rolls the hour forward between writes', async () => {
+    const { sub, identity, binding } = await granted();
+    await as(() => subscriptions.take(sub.id, owner, 1, sub.revision, later(-1)));
+    jest.spyOn(Date, 'now').mockReturnValue(later(59).getTime());
+    const update = Rows.collection.updateOne.bind(Rows.collection);
+    jest.spyOn(Rows.collection, 'updateOne').mockImplementationOnce(async (...args) => {
+      const result = await update(...args);
+      expect(await as(() => subscriptions.take(sub.id, owner, 2, sub.revision, later(60)))).toBe(
+        'taken',
+      );
+      return result;
+    });
+    expect(await as(() => subscriptions.takeManual(identity, binding, 2))).toBe('taken');
+    expect((await row(sub.id))?.usage).toEqual({ hour: later(60), runs: 2 });
   });
 });
 

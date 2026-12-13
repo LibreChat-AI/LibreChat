@@ -35,6 +35,7 @@ const {
   buildSkillPrimeMessage,
 } = require('@librechat/api');
 const BaseClient = require('~/app/clients/BaseClient');
+const { disposeClient } = require('~/server/cleanup');
 const AgentClient = require('./client');
 const { resolveConfigServers } = require('~/server/services/MCP');
 
@@ -1029,6 +1030,7 @@ describe('AgentClient - subagent parent persistence', () => {
     expect(registerParentPersistence).toHaveBeenCalledWith(
       'trusted-parent-scope',
       userMessagePromise,
+      undefined,
     );
     baseSend.mockRestore();
   });
@@ -9316,6 +9318,55 @@ describe('AgentClient - titleConvo', () => {
       );
     });
 
+    it('resolves a lazy subagent after the turn has disposed the client', async () => {
+      const childContext = makeTextFile('late-context', 'late.txt', 'Late child private context');
+      const resolvedChild = {
+        id: 'late-child-agent',
+        endpoint: EModelEndpoint.openAI,
+        provider: EModelEndpoint.openAI,
+        instructions: 'Late child instructions',
+        model_parameters: { model: 'gpt-4' },
+        tools: [],
+        agentContextAttachments: [childContext],
+      };
+      const descriptor = {
+        id: resolvedChild.id,
+        resolve: jest.fn().mockResolvedValue(resolvedChild),
+      };
+      mockAgent.lazySubagentConfigs = [descriptor];
+      client.agentConfigs = new Map();
+
+      await client.buildMessages(
+        [
+          {
+            messageId: 'msg-1',
+            parentMessageId: null,
+            sender: 'User',
+            text: 'Dispatch a reviewer in the background.',
+            isCreatedByUser: true,
+          },
+        ],
+        'msg-1',
+        {},
+      );
+      /** A background subagent outlives the turn: its reviewer dispatch resolves after
+       *  the request's cleanup has nulled the client's options. */
+      disposeClient(client);
+      expect(client.options).toBeNull();
+
+      const resolved = await descriptor.resolve({ signal: new AbortController().signal });
+
+      expect(resolved).toBe(resolvedChild);
+      expect(resolvedChild.additional_instructions).toContain('Late child private context');
+      expect(mockBuildAgentScopedContext).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          agentIds: ['late-child-agent'],
+          req: mockReq,
+          endpoint: EModelEndpoint.openAI,
+        }),
+      );
+    });
+
     it('keeps historical steer files in cumulative admission for lazy agents', async () => {
       const historicalSteerFile = {
         ...makeUploadedFile('steer-history', 'steer.pdf', 'application/pdf'),
@@ -10841,66 +10892,91 @@ describe('AgentClient - titleConvo', () => {
       },
     );
 
-    it.each([false, true])(
-      'applies policy through useMemory, the real processor, and Run.create (temporary=%s)',
-      async (isTemporary) => {
-        const { Run } = require('@librechat/agents');
-        const { HumanMessage } = require('@librechat/agents/langchain/messages');
-        const originalEnv = process.env;
-        process.env = {
-          ...originalEnv,
-          LANGFUSE_PUBLIC_KEY: 'pk-synthetic',
-          LANGFUSE_SECRET_KEY: 'sk-synthetic',
-          LANGFUSE_BASE_URL: 'https://central.example.com',
-          LANGFUSE_TRACING_ENABLED: 'true',
-          LANGFUSE_SAMPLE_RATE: '1',
-          LANGFUSE_FANOUT_ENABLED: 'false',
-          TENANT_ISOLATION_STRICT: 'false',
+    it('creates no memory processor for a temporary turn through useMemory', async () => {
+      const { Run } = require('@librechat/agents');
+      const create = jest.spyOn(Run, 'create');
+      try {
+        mockReq.body = { isTemporary: true };
+        mockCheckAccess.mockResolvedValue(true);
+        mockInitializeAgent.mockResolvedValue({ ...mockAgent });
+        mockCreateMemoryProcessor.mockImplementation(
+          jest.requireActual('@librechat/api').createMemoryProcessor,
+        );
+        client = new AgentClient({ ...mockOptions, endpoint: EModelEndpoint.agents });
+        client.conversationId = 'convo-123';
+        client.responseMessageId = 'response-123';
+
+        await client.useMemory();
+
+        expect(mockCreateMemoryProcessor).toHaveBeenCalledWith(
+          expect.objectContaining({ isTemporary: true }),
+        );
+        expect(client.processMemory).toBeUndefined();
+        await expect(client.runMemory([])).resolves.toBeUndefined();
+        expect(create).not.toHaveBeenCalled();
+      } finally {
+        create.mockRestore();
+        mockCreateMemoryProcessor.mockReset();
+      }
+    });
+
+    it('applies policy through useMemory, the real processor, and Run.create for a normal turn', async () => {
+      const { Run } = require('@librechat/agents');
+      const { HumanMessage } = require('@librechat/agents/langchain/messages');
+      const originalEnv = process.env;
+      process.env = {
+        ...originalEnv,
+        LANGFUSE_PUBLIC_KEY: 'pk-synthetic',
+        LANGFUSE_SECRET_KEY: 'sk-synthetic',
+        LANGFUSE_BASE_URL: 'https://central.example.com',
+        LANGFUSE_TRACING_ENABLED: 'true',
+        LANGFUSE_SAMPLE_RATE: '1',
+        LANGFUSE_FANOUT_ENABLED: 'false',
+        TENANT_ISOLATION_STRICT: 'false',
+      };
+      const create = jest.spyOn(Run, 'create').mockResolvedValue({
+        processStream: jest.fn().mockResolvedValue('done'),
+      });
+      try {
+        mockReq.body = { isTemporary: false };
+        mockReq.user.email = 'memory@example.com';
+        mockReq.config.langfuse = {
+          trace: {
+            userIdField: 'email',
+            conversationMetadataFields: ['conversationId', 'endpoint', 'model', 'provider'],
+          },
         };
-        const create = jest.spyOn(Run, 'create').mockResolvedValue({
-          processStream: jest.fn().mockResolvedValue('done'),
+        mockCheckAccess.mockResolvedValue(true);
+        mockInitializeAgent.mockResolvedValue({ ...mockAgent });
+        mockCreateMemoryProcessor.mockImplementation(
+          jest.requireActual('@librechat/api').createMemoryProcessor,
+        );
+        client = new AgentClient({ ...mockOptions, endpoint: EModelEndpoint.agents });
+        client.conversationId = 'convo-123';
+        client.responseMessageId = 'response-123';
+
+        await client.useMemory();
+        await client.processMemory([new HumanMessage('Synthetic memory input')]);
+
+        expect(create).toHaveBeenCalledTimes(1);
+        const run = create.mock.calls[0][0];
+        expect(run.langfuse).toMatchObject({
+          userId: 'memory@example.com',
+          deterministicTraceId: false,
+          metadata: {
+            'librechat.conversation.id': 'convo-123',
+            'librechat.endpoint': EModelEndpoint.agents,
+            'librechat.model': 'gpt-4',
+            'librechat.provider': EModelEndpoint.openAI,
+          },
         });
-        try {
-          mockReq.body = { isTemporary };
-          mockReq.user.email = 'memory@example.com';
-          mockReq.config.langfuse = {
-            trace: {
-              userIdField: 'email',
-              conversationMetadataFields: ['conversationId', 'endpoint', 'model', 'provider'],
-            },
-          };
-          mockCheckAccess.mockResolvedValue(true);
-          mockInitializeAgent.mockResolvedValue({ ...mockAgent });
-          mockCreateMemoryProcessor.mockImplementation(
-            jest.requireActual('@librechat/api').createMemoryProcessor,
-          );
-          client = new AgentClient({ ...mockOptions, endpoint: EModelEndpoint.agents });
-          client.conversationId = 'convo-123';
-          client.responseMessageId = 'response-123';
-
-          await client.useMemory();
-          await client.processMemory([new HumanMessage('Synthetic memory input')]);
-
-          expect(create).toHaveBeenCalledTimes(1);
-          const run = create.mock.calls[0][0];
-          expect(run.langfuse).toMatchObject({
-            userId: 'memory@example.com',
-            deterministicTraceId: false,
-            metadata: {
-              'librechat.conversation.id': 'convo-123',
-              'librechat.endpoint': EModelEndpoint.agents,
-              'librechat.model': 'gpt-4',
-              'librechat.provider': EModelEndpoint.openAI,
-            },
-          });
-          expect(run.langfuse.enabled === false).toBe(isTemporary);
-        } finally {
-          process.env = originalEnv;
-          create.mockRestore();
-          mockCreateMemoryProcessor.mockReset();
-        }
-      },
-    );
+        expect(run.langfuse.enabled).not.toBe(false);
+      } finally {
+        process.env = originalEnv;
+        create.mockRestore();
+        mockCreateMemoryProcessor.mockReset();
+      }
+    });
 
     it('should bind memory processing to the current generation epoch', async () => {
       mockReq._resumableStreamId = 'convo-123';
@@ -12517,6 +12593,65 @@ describe('AgentClient - resumeCompletion content protection', () => {
       limit: 1024 * 1024,
     });
     expect(resolveLazy).toHaveBeenCalledTimes(1);
+  });
+
+  it('validates a lazy resume agent that resolves after the client is disposed', async () => {
+    mockGetAgentCheckpointer.mockResolvedValue({
+      getTuple: jest.fn().mockResolvedValue({
+        checkpoint: { channel_values: { messages: [] } },
+      }),
+    });
+    const resolvedChild = {
+      id: 'late-resume-child',
+      endpoint: 'Moonshot',
+      model_parameters: { model: 'moonshot-v1' },
+      tools: [],
+    };
+    const descriptor = {
+      id: 'late-resume-child',
+      resolve: jest.fn().mockResolvedValue(resolvedChild),
+    };
+    mockCreateRun.mockResolvedValue({
+      resume: jest.fn().mockResolvedValue(undefined),
+      getCalibrationRatio: jest.fn(() => 0),
+    });
+    const context = makeContext(undefined);
+    const req = context.options.req;
+    context.options.agent.endpoint = 'openAI';
+    context.options.agent.lazySubagentConfigs = [descriptor];
+    context.options.agentContextAttachmentsByAgentId = new Map([
+      [
+        'late-resume-child',
+        [
+          {
+            file_id: 'late-resume-context',
+            filename: 'late.txt',
+            source: 'text',
+            type: 'text/plain',
+            text: 'Late resume private context',
+            bytes: 27,
+          },
+        ],
+      ],
+    ]);
+    resolvedChild.agentContextAttachments =
+      context.options.agentContextAttachmentsByAgentId.get('late-resume-child');
+
+    await AgentClient.prototype.resumeCompletion.call(context, { resumeValue: {} });
+    disposeClient(context);
+    expect(context.options).toBeNull();
+
+    await expect(descriptor.resolve({ signal: new AbortController().signal })).resolves.toBe(
+      resolvedChild,
+    );
+    expect(resolvedChild.additional_instructions).toContain('Late resume private context');
+    expect(mockBuildAgentScopedContext).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        agentIds: ['late-resume-child'],
+        req,
+        endpoint: 'openAI',
+      }),
+    );
   });
 
   it('includes admitted steer files when a lazy resume agent resolves', async () => {

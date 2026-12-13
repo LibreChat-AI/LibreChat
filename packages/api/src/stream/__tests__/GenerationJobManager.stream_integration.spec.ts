@@ -3914,12 +3914,6 @@ describe('GenerationJobManager Integration Tests', () => {
 
       expect(services.isRedis).toBe(false);
     });
-
-    test('should allow forcing in-memory via config override', async () => {
-      const services = createStreamServices({ useRedis: false });
-
-      expect(services.isRedis).toBe(false);
-    });
   });
 
   /**

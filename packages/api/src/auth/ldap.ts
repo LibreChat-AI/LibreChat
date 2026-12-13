@@ -48,6 +48,7 @@ export async function provisionLdapUser({
   getAppConfig,
   getBalanceConfig,
   findUser,
+  tenant,
   countUsersForBootstrap,
   withUserBootstrapLock,
   createUserIfAbsent,
@@ -62,6 +63,7 @@ export async function provisionLdapUser({
   getAppConfig: GetAppConfig;
   getBalanceConfig: GetBalanceConfig;
   findUser: FindUserByFields;
+  tenant: () => string | undefined;
   countUsersForBootstrap: () => Promise<number>;
   withUserBootstrapLock: Parameters<typeof withBootstrapRole>[0]['lock'];
   createUserIfAbsent: CreateUserIfAbsent;
@@ -72,7 +74,7 @@ export async function provisionLdapUser({
   if (!account) {
     const result = await withBootstrapRole(
       {
-        empty: (await countUsersForBootstrap()) === 0,
+        empty: !tenant() && (await countUsersForBootstrap()) === 0,
         count: countUsersForBootstrap,
         lock: withUserBootstrapLock,
         limits: appConfig.registration?.bootstrap,

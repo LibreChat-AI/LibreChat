@@ -145,7 +145,7 @@ describe('ProjectsSection real query large lists and error recovery', () => {
     const projects = Array.from({ length: 12 }, (_, index) => makeProject(index + 1));
     handleProjectsRequest = async () => ({ projects, nextCursor: null });
 
-    renderSection({ initialEntries: ['/projects/p-10'] });
+    renderSection({ initialEntries: ['/workspace/projects/p-10'] });
 
     expect(await screen.findByText('Project 10')).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: 'com_ui_more_options' })).toHaveLength(6);

@@ -14,6 +14,7 @@ const BLUR_CLOSE_DELAY = 150;
 export type CommandOption = {
   type: string;
   value: string;
+  endpoint?: string;
   label?: string;
   description?: string;
   icon?: ReactNode;

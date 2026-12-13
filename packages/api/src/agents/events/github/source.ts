@@ -39,7 +39,7 @@ const isToken = (installation: number | string): boolean =>
  */
 function gitHubReplying(app: Pick<App, 'comment'>): Replying {
   return {
-    async post(installation, target, body, _key, kind) {
+    async post({ installation }, target, body, _key, kind) {
       const pull = parseItemKey(target.item);
       const thread = target.thread != null ? Number(target.thread) : undefined;
       if (

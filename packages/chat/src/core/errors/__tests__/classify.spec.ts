@@ -89,6 +89,19 @@ describe('classifyErrorText', () => {
     });
   });
 
+  it('reads a bare content-filter block by its `error` marker', () => {
+    const body = {
+      error: ErrorTypes.CONTENT_FILTER_BLOCK,
+      message: 'Submitted content contains a credential (GitHub token). Remove it and try again.',
+    };
+    expect(classifyErrorText(getStreamStartFailureText(body))).toEqual({
+      kind: 'payload',
+      json: body,
+      payload: body,
+      code: ErrorTypes.CONTENT_FILTER_BLOCK,
+    });
+  });
+
   it('preserves the localized admission code through a refused chat start', () => {
     const body = {
       code: ErrorTypes.ASSISTANT_OUTPUT_UNSUPPORTED,

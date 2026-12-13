@@ -7,6 +7,7 @@ import {
 import type { ZodIssue } from 'zod';
 import { MCPErrorCodes, isMCPInitializationError } from '~/mcp/errors';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
+import { PreflightError } from '~/agents/authority/readiness';
 import { AGENT_TOOL_OPTIONS_LIMIT_EXCEEDED } from './options';
 import { OboTokenResolutionError } from '~/mcp/oauth/obo';
 import { getRunRefusal } from '~/stream/admission';
@@ -20,6 +21,19 @@ export class AgentModelPolicyError extends Error {
 
   constructor() {
     super('The configured agent model is unavailable for this request.');
+  }
+}
+
+/** An API run refused before it started because its owner's balance cannot cover the prompt. */
+export class AgentRunBalanceError extends Error {
+  readonly status = 429;
+  /** OpenAI's name for the same condition, which OpenAI clients already handle. */
+  readonly code = 'insufficient_quota';
+  readonly type = 'insufficient_quota';
+
+  constructor() {
+    super('Insufficient token balance for this request.');
+    this.name = 'AgentRunBalanceError';
   }
 }
 
@@ -88,6 +102,8 @@ export function isFatalAgentInitializationError(
   const code = getErrorCode(error);
   return (
     error instanceof RunGrantPolicyError ||
+    // A strict run refused because an MCP server it needs did not load.
+    error instanceof PreflightError ||
     isMCPInitializationError(error, options.signal) ||
     FATAL_AGENT_INITIALIZATION_CODES.has(code as string) ||
     (code === AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE && options.allowExpectedMCPFallback !== true)
@@ -306,9 +322,15 @@ export function getStackFrames(error: unknown): string[] {
  * Provider failure text for OpenAI-compatible responses, which carry raw strings rather than the
  * typed payloads the LibreChat client localizes.
  */
+/** What a run refused because an MCP server it needs did not load says; `mcp` names them. */
+export const MCP_NOT_READY_MESSAGE = 'An MCP server this agent needs is not ready.';
+
 export function getUserFacingProviderError(error: unknown, protectionEnabled: boolean): string {
-  if (error instanceof AgentModelPolicyError) {
+  if (error instanceof AgentModelPolicyError || error instanceof AgentRunBalanceError) {
     return error.message;
+  }
+  if (error instanceof PreflightError) {
+    return MCP_NOT_READY_MESSAGE;
   }
   if (protectionEnabled) {
     return GENERIC_PROVIDER_ERROR;
@@ -408,9 +430,16 @@ export function isStepLimitError(error: unknown): boolean {
 export function getAgentErrorMetadata(
   error: unknown,
   protectionEnabled = false,
-): { status?: number; code?: string; retryable?: boolean } | undefined {
+): { status?: number; code?: string; type?: string; retryable?: boolean } | undefined {
   if (error instanceof AgentModelPolicyError) {
     return { status: 403, code: 'model_not_allowed' };
+  }
+  if (error instanceof AgentRunBalanceError) {
+    return { status: error.status, code: error.code, type: error.type };
+  }
+  // The code names the servers' state, never anything submitted, so a content policy keeps it.
+  if (error instanceof PreflightError) {
+    return { status: error.status, code: error.code };
   }
   if (error instanceof OboTokenResolutionError) {
     return {
@@ -468,6 +497,14 @@ export function isApprovedAgentConflictError(error: unknown): error is { message
     APPROVED_AGENT_CONFLICT_ERRORS.has(name) &&
     readErrorField(error, 'statusCode') === 409 &&
     typeof readErrorField(error, 'message') === 'string'
+  );
+}
+
+/** Whether an agent write was refused because the agent changed after the caller read it. */
+export function isAgentRevisionConflict(error: unknown): boolean {
+  return (
+    readErrorField(error, 'name') === 'AgentRevisionConflictError' &&
+    readErrorField(error, 'statusCode') === 409
   );
 }
 
