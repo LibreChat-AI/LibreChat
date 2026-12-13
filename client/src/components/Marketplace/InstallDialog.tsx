@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { QueryKeys, ListingErrorCodes } from 'librechat-data-provider';
 import {
@@ -73,6 +73,8 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
   const [deleteCopy, setDeleteCopy] = useState(false);
   const [wasOpen, setWasOpen] = useState(open);
   const copyId = useId();
+  /** Counts attempts and reopenings: a result that finds it moved on belongs to a dialog since reset. */
+  const attempt = useRef(0);
   const install = useInstallListingMutation();
   const update = useUpdateListingInstallMutation();
   const uninstall = useUninstallListingMutation();
@@ -139,6 +141,10 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
   }
 
   useEffect(() => {
+    attempt.current += 1;
+  }, [open]);
+
+  useEffect(() => {
     if (!waiting) {
       return;
     }
@@ -148,6 +154,8 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
   }, [waiting, since]);
 
   const run = async () => {
+    const current = ++attempt.current;
+    const stale = () => attempt.current !== current;
     setFailure(undefined);
     try {
       if (intent === 'uninstall') {
@@ -156,6 +164,9 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
           kind: listing.kind,
           deleteCopy: copyKind && deleteCopy,
         });
+        if (stale()) {
+          return;
+        }
         setRemoved(true);
         return;
       }
@@ -163,6 +174,9 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
         intent === 'update'
           ? await update.mutateAsync({ id: listing.id, kind: listing.kind, versionId })
           : await install.mutateAsync({ id: listing.id, kind: listing.kind, versionId });
+      if (stale()) {
+        return;
+      }
       /* Taken after the call: a status request already in flight when the user clicked can finish
          later still describing the previous attempt, so only a read after this one counts. */
       setSince(Date.now());
@@ -174,6 +188,9 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
         setFailure(next.error?.code ?? '');
       }
     } catch (error) {
+      if (stale()) {
+        return;
+      }
       const code = errorCode(error) ?? '';
       setFailure(code);
       /** The listing moved on while the dialog was open: reload it so the new version is shown. */

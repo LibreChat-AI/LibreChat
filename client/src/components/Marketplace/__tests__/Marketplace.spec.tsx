@@ -229,16 +229,18 @@ describe('Marketplace promoted rail', () => {
     ]);
     mockService.listListings.mockResolvedValue({ items: [], nextCursor: null, truncated: false });
     wrap(<Marketplace />);
-    await userEvent.click(await screen.findByRole('button', { name: 'Agents' }));
+    await userEvent.click(await screen.findByRole('radio', { name: 'Agents' }));
 
-    await userEvent.click(await screen.findByRole('combobox', { name: en.com_ui_category }));
+    await userEvent.click(await screen.findByRole('button', { name: en.com_marketplace_filters }));
 
-    expect(await screen.findByRole('option', { name: 'R&D' })).toBeInTheDocument();
+    expect(await screen.findByRole('menuitemradio', { name: 'R&D' })).toBeInTheDocument();
     expect(
-      screen.getByRole('option', { name: en.com_agents_category_general }),
+      screen.getByRole('menuitemradio', { name: en.com_agents_category_general }),
     ).toBeInTheDocument();
-    expect(screen.queryByRole('option', { name: en.com_agents_top_picks })).not.toBeInTheDocument();
-    expect(screen.queryByRole('option', { name: 'all' })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('menuitemradio', { name: en.com_agents_top_picks }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitemradio', { name: 'all' })).not.toBeInTheDocument();
   });
 
   it('does not repeat a promoted listing in the grid below the rail', async () => {

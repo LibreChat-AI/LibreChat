@@ -37,6 +37,7 @@ export default function Filters({
   shared,
   category,
   categories,
+  labels,
   update,
 }: {
   sort: ListingSort;
@@ -44,6 +45,7 @@ export default function Filters({
   shared: boolean;
   category?: string;
   categories: string[];
+  labels?: Map<string, string>;
   update: (changes: Changes) => void;
 }) {
   const localize = useLocalize();
@@ -100,7 +102,8 @@ export default function Filters({
     const checked = (category ?? ALL) === value;
     return {
       id: `category-${value}`,
-      label: value === ALL ? localize('com_marketplace_all_categories') : value,
+      label:
+        value === ALL ? localize('com_marketplace_all_categories') : (labels?.get(value) ?? value),
       icon: checked ? <Check /> : <Tag />,
       ariaChecked: checked,
       ariaRole: 'menuitemradio',

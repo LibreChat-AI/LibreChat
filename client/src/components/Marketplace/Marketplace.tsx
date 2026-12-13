@@ -269,6 +269,7 @@ export default function Marketplace() {
               shared={shared}
               category={category}
               categories={categories}
+              labels={labels}
               update={update}
             />
           </div>
