@@ -61,6 +61,12 @@ describe('projectMCPServer', () => {
       ListingErrorCodes.FIELD_UNSUPPORTED,
       'headers.X-Team-Token',
     ],
+    [
+      'a request header',
+      { requestHeaders: { 'X-Team': '{{TEAM}}' } },
+      ListingErrorCodes.FIELD_UNSUPPORTED,
+      'requestHeaders',
+    ],
     ['on-behalf-of tokens', { obo: { enabled: true } }, ListingErrorCodes.FIELD_UNSUPPORTED, 'obo'],
     [
       'a confidential OAuth client',
