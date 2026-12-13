@@ -386,13 +386,15 @@ const isClosed = (element: HTMLElement): boolean =>
 const waiting: Array<{ element: HTMLElement; take: () => void }> = [];
 
 /** Gives the scrim to the oldest clear overlay still open, dropping the closed ones before it,
- *  unless a dialog that opened in the meantime already shows one. */
-const handOver = (page: Document): void => {
+ *  unless a dialog that opened in the meantime already shows one. Says whether one took it. */
+const handOver = (page: Document): boolean => {
   if (page.querySelector(shownScrims) != null) {
-    return;
+    return false;
   }
   const index = waiting.findIndex(({ element }) => element.isConnected && !isClosed(element));
-  waiting.splice(0, index < 0 ? waiting.length : index + 1)[index]?.take();
+  const next = waiting.splice(0, index < 0 ? waiting.length : index + 1)[index];
+  next?.take();
+  return next != null;
 };
 
 /**
@@ -434,7 +436,11 @@ const trackScrim = (element: HTMLElement, set: (scrim: Scrim) => void): (() => v
     }
     if (owner) {
       owner = false;
-      handOver(element.ownerDocument);
+      /** The scrim now lives on the dialog left open; fading this one out as well would darken
+       *  the page twice until its exit ends. */
+      if (handOver(element.ownerDocument)) {
+        set('nested');
+      }
     }
   };
 
