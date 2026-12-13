@@ -1,3 +1,4 @@
+import type { ScheduleMCPOutcome } from 'librechat-data-provider';
 import type { AgentKeyRunEntry, AgentKeyRunState, IAgentKeyRun } from '~/schema/agentKeyRun';
 import { createAgentKeyRunModel } from '~/models/agentKeyRun';
 
@@ -16,6 +17,9 @@ export interface AgentKeyRunEnd {
   state: 'paused' | 'succeeded' | 'failed' | 'cancelled';
   reason?: string;
   endedAt: Date;
+  /** MCP servers this turn's agents selected that did not load. A turn that loaded every
+   *  server clears what an earlier turn recorded. */
+  mcp?: ScheduleMCPOutcome[];
   /** Tokens this turn used, added to what earlier turns of the run recorded. */
   inputTokens?: number;
   outputTokens?: number;
@@ -90,9 +94,17 @@ export function createAgentKeyRunMethods(mongoose: typeof import('mongoose')): A
           endedAt: end.endedAt,
           expiresAt,
           ...(end.reason ? { reason: end.reason } : {}),
+          ...(end.mcp?.length ? { mcp: end.mcp } : {}),
         },
         // A retried attempt that ends without a reason must not keep an earlier attempt's.
-        ...(end.reason ? {} : { $unset: { reason: 1 } }),
+        ...(!end.reason || !end.mcp?.length
+          ? {
+              $unset: {
+                ...(end.reason ? {} : { reason: 1 as const }),
+                ...(end.mcp?.length ? {} : { mcp: 1 as const }),
+              },
+            }
+          : {}),
         $inc: {
           inputTokens: Math.max(0, end.inputTokens ?? 0),
           outputTokens: Math.max(0, end.outputTokens ?? 0),

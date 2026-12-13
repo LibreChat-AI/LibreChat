@@ -155,7 +155,7 @@ export const ArchiveAllChats = () => {
                 aria-busy={isArchivePending}
                 disabled={isArchivePending || saving}
                 variant="submit"
-                className="border-none font-normal max-sm:order-first max-sm:w-full sm:order-none"
+                className="border-none font-normal"
                 onClick={archiveAllChats}
               >
                 {isArchivePending ? <Spinner /> : localize('com_ui_archive')}

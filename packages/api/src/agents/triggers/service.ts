@@ -391,7 +391,8 @@ function createDeliveryStore(
   };
 }
 
-function publicReceiptStatus(
+/** A stored delivery status as callers read it: the queue's internal states are not theirs. */
+export function publicReceiptStatus(
   status: AgentTriggerStoredRecord['status'],
 ): AgentTriggerDeliveryReceipt['status'] {
   if (status === 'batched' || status === 'capability_pending') {

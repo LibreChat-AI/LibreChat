@@ -151,6 +151,7 @@ export function buildResponse(
     output: tracker.items,
     error: null,
     tools: context.tools ?? [],
+    ...(context.mcp != null && { mcp: context.mcp }),
     tool_choice: 'auto',
     truncation: 'disabled',
     parallel_tool_calls: true,

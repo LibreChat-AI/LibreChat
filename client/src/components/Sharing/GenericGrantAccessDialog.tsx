@@ -546,8 +546,8 @@ export default function GenericGrantAccessDialog({
         </div>
 
         <div className="border-border-light bg-surface-dialog shrink-0 rounded-b-2xl border-t">
-          <OGDialogFooter className="gap-3 px-4 py-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:space-x-0 sm:px-6">
-            <div className="flex flex-col-reverse gap-2 sm:flex-row sm:flex-wrap">
+          <OGDialogFooter className="items-center justify-between gap-3 px-4 py-4 sm:px-6">
+            <div className="flex flex-wrap gap-2">
               {resourceId && resourceUrl && (
                 <TooltipAnchor
                   description={
@@ -590,7 +590,6 @@ export default function GenericGrantAccessDialog({
                 !submitButtonActive ||
                 (hasChanges && !hasAtLeastOneOwner)
               }
-              className="w-full sm:w-auto"
               aria-label={localize('com_ui_save')}
               aria-describedby={hasChanges && !hasAtLeastOneOwner ? ownerErrorId : undefined}
             >

@@ -7,6 +7,7 @@ import {
 import type { ZodIssue } from 'zod';
 import { MCPErrorCodes, isMCPInitializationError } from '~/mcp/errors';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
+import { PreflightError } from '~/agents/authority/readiness';
 import { AGENT_TOOL_OPTIONS_LIMIT_EXCEEDED } from './options';
 import { OboTokenResolutionError } from '~/mcp/oauth/obo';
 import { getRunRefusal } from '~/stream/admission';
@@ -101,6 +102,8 @@ export function isFatalAgentInitializationError(
   const code = getErrorCode(error);
   return (
     error instanceof RunGrantPolicyError ||
+    // A strict run refused because an MCP server it needs did not load.
+    error instanceof PreflightError ||
     isMCPInitializationError(error, options.signal) ||
     FATAL_AGENT_INITIALIZATION_CODES.has(code as string) ||
     (code === AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE && options.allowExpectedMCPFallback !== true)
@@ -319,9 +322,15 @@ export function getStackFrames(error: unknown): string[] {
  * Provider failure text for OpenAI-compatible responses, which carry raw strings rather than the
  * typed payloads the LibreChat client localizes.
  */
+/** What a run refused because an MCP server it needs did not load says; `mcp` names them. */
+export const MCP_NOT_READY_MESSAGE = 'An MCP server this agent needs is not ready.';
+
 export function getUserFacingProviderError(error: unknown, protectionEnabled: boolean): string {
   if (error instanceof AgentModelPolicyError || error instanceof AgentRunBalanceError) {
     return error.message;
+  }
+  if (error instanceof PreflightError) {
+    return MCP_NOT_READY_MESSAGE;
   }
   if (protectionEnabled) {
     return GENERIC_PROVIDER_ERROR;
@@ -427,6 +436,10 @@ export function getAgentErrorMetadata(
   }
   if (error instanceof AgentRunBalanceError) {
     return { status: error.status, code: error.code, type: error.type };
+  }
+  // The code names the servers' state, never anything submitted, so a content policy keeps it.
+  if (error instanceof PreflightError) {
+    return { status: error.status, code: error.code };
   }
   if (error instanceof OboTokenResolutionError) {
     return {

@@ -1,9 +1,10 @@
 import { memo, useEffect, useMemo, useRef } from 'react';
 import { atomFamily } from 'jotai/utils';
-import { Button, TooltipAnchor } from '@librechat/client';
 import { atom, useAtom, useAtomValue, useSetAtom } from 'jotai';
-import { ChevronDown, ChevronUp, ShieldQuestion, TriangleAlert } from 'lucide-react';
-import type { MemoExoticComponent, ReactElement, ReactNode, RefObject } from 'react';
+import { Button, MorphIcon, TooltipAnchor } from '@librechat/client';
+import { ChevronDown, ShieldQuestion, TriangleAlert } from 'lucide-react';
+import { ChevronDown as ChevronDownNode, ChevronUp as ChevronUpNode } from 'lucide';
+import type { RefObject, ReactNode, ReactElement, MemoExoticComponent } from 'react';
 import type { Agents } from 'librechat-data-provider';
 import type { ApprovalReviewCopy } from './Card';
 import { approvalPanelOpenFamily, pendingApprovalActionFamily } from '../../react/approval';
@@ -306,11 +307,7 @@ export const PendingToolApprovalButton: MemoExoticComponent<
       <span>
         {localize(count === 1 ? 'com_ui_review_action' : 'com_ui_review_actions', { 0: count })}
       </span>
-      {open ? (
-        <ChevronDown className="size-3.5" aria-hidden="true" />
-      ) : (
-        <ChevronUp className="size-3.5" aria-hidden="true" />
-      )}
+      <MorphIcon icon={open ? ChevronDownNode : ChevronUpNode} className="size-3.5" />
     </>
   );
   if (renderToggle != null) {

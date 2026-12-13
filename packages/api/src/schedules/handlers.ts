@@ -35,6 +35,7 @@ import {
 } from './cadence';
 import { PreflightError, preflightCode } from '~/agents/authority/preflight';
 import { resolveScheduleProjectId, DEFAULT_RUN_HISTORY_PAGE } from './types';
+import { mcpRefusalStatus } from '~/agents/authority/readiness';
 import { RunGrantError } from '~/agents/authority/service';
 
 export interface SchedulesHandlersDeps {
@@ -493,7 +494,7 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
       // With no outcome there is no server to leave out: the owner could not be resolved.
       if (error instanceof PreflightError && !strict && error.outcomes.length > 0) return true;
       if (error instanceof PreflightError) {
-        res.status(error.code === 'mcp_unavailable' ? 503 : 400).json({
+        res.status(mcpRefusalStatus(error.code)).json({
           code: error.code,
           error: error.message,
           mcp: error.outcomes,

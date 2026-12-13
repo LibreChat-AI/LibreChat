@@ -1,5 +1,7 @@
 import { Schema } from 'mongoose';
+import type { ScheduleMCPOutcome } from 'librechat-data-provider';
 import type { Types } from 'mongoose';
+import { mcpOutcomeSchema } from './mcpOutcome';
 
 /** Where an API key started the run. */
 export type AgentKeyRunEntry = 'chat_completions' | 'responses' | 'events';
@@ -34,6 +36,9 @@ export interface IAgentKeyRun {
   state: AgentKeyRunState;
   /** A stable code for a failed run, never provider text. */
   reason?: string;
+  /** MCP servers the run's agents selected that did not load: why, and whether it went on
+   *  without them (`skipped`) or was refused. Absent when every server loaded. */
+  mcp?: ScheduleMCPOutcome[];
   startedAt: Date;
   endedAt?: Date;
   inputTokens: number;
@@ -53,6 +58,7 @@ const agentKeyRunSchema: Schema<IAgentKeyRun> = new Schema<IAgentKeyRun>(
     background: { type: Boolean, default: false },
     state: { type: String, enum: AGENT_KEY_RUN_STATES, required: true },
     reason: { type: String, maxlength: 128 },
+    mcp: { type: [mcpOutcomeSchema], default: undefined },
     startedAt: { type: Date, required: true },
     endedAt: { type: Date },
     inputTokens: { type: Number, default: 0 },

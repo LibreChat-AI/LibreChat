@@ -563,7 +563,8 @@ after installing the candidate over the previous published `next`, when one exis
 Server compatibility is based on capabilities, not the server's version label. No other server
 release or protocol version has been certified. The fixture uses a mock server, not a live release.
 The adapter reads `/api/convos`, `/api/messages/:id`, `/api/agents`, and `/api/models`, and uses `/api/agents/chat`
-for generation start, SSE, status, resume, and abort. Pass the server URL, including any deployment
+for generation start, SSE, status, resume, and abort. Message actions write through
+`PUT /api/messages/:conversationId/:messageId` and `PUT /api/messages/:conversationId/:messageId/feedback`. Pass the server URL, including any deployment
 path but not `/api`, and a `headers` callback that returns the current request headers. A server on
 another origin must allow these requests and headers from the host origin.
 
@@ -645,6 +646,38 @@ const brand: ThemeDefinition = {
 
 `ChatPanel` fills the element it renders in: give that element a height, and the message column
 scrolls inside it.
+
+### `ChatPanel` props
+
+| Prop             | What it does                                                                     | Without it                          |
+| ---------------- | -------------------------------------------------------------------------------- | ----------------------------------- |
+| `baseUrl`        | The server origin and any deployment path, without `/api`                        | Required                            |
+| `headers`        | The current request headers, or a promise of them, before every request          | Required                            |
+| `sessionKey`     | A non-secret account or tenant identity; change it on account switches           | Required                            |
+| `extendPayload`  | Adds JSON fields to a send; chat-owned fields win                                | The package's payload alone         |
+| `theme`, `mode`  | The host's colors and light or dark mode, as above                               | The deployment theme, following OS  |
+| `slots`          | The host's own part bodies, such as `toolInfo`; keep the same object             | The package's cards                 |
+| `enterToSend`    | Enter sends and Shift+Enter breaks the line                                      | On                                  |
+| `messageActions` | Which actions each message offers: `true`, `false`, or one flag per action below | Every action LibreChat's view shows |
+
+### Message actions
+
+Each row has LibreChat's message toolbar, with the same keyboard and screen-reader behavior:
+
+- `copy`: copies a prompt or a reply as text.
+- `edit`: edits a prompt in place. Save stores the new text; Update & rerun (Ctrl/Cmd+Enter) sends
+  it again under the same parent with the prompt's files, as a new branch; Escape cancels.
+- `regenerate`: asks the reply's agent for a new answer to the same prompt, as a new branch.
+- `feedback`: thumbs up or down with a reason, unless the deployment sets `interface.feedback: false`.
+- `siblings`: steps between the branches that a rerun or a regeneration made.
+
+```tsx
+/* Everything but editing; `messageActions={false}` draws read-only rows. */
+<ChatPanel baseUrl={url} headers={headers} sessionKey={account} messageActions={{ edit: false }} />
+```
+
+Not yet in the panel: read aloud, fork, delete, continue, editing a reply, and removing a file from
+an edited prompt.
 
 ### Full chat migration
 

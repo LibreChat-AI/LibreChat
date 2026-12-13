@@ -1853,6 +1853,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
 
       sendGenerationJson(res, 200, schedule.acknowledgement, generationProtocolVersion);
       resumeAcknowledged = true;
+      await settleResumedRun.resumed(req, job, conversationId);
 
       restorePromptTimes(req, job);
 

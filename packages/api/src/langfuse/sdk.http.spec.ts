@@ -6,7 +6,7 @@ import type { AppConfig } from '@librechat/data-schemas';
 
 const mediaHash = (marker: string) => createHash('sha256').update(marker).digest('base64');
 
-it('withholds protected traces and media while ordinary uploads recover from transient failures', async () => {
+it('withholds protected media and unmasked text while ordinary uploads recover from transient failures', async () => {
   const requests: Array<{ path: string; method?: string; body: string }> = [];
   const marker = 'ordinary-canary';
   const hash = mediaHash(marker);
@@ -83,7 +83,7 @@ it('withholds protected traces and media while ordinary uploads recover from tra
         {
           messages: [
             new HumanMessage(
-              `${marker} data:image/png;base64,${Buffer.from(marker).toString('base64')}`,
+              `${marker} sk-${marker} data:image/png;base64,${Buffer.from(marker).toString('base64')}`,
             ),
           ],
         },
@@ -98,12 +98,11 @@ it('withholds protected traces and media while ordinary uploads recover from tra
     const audit: AppConfig = { ...ordinary, filters: { messages: { pii: { action: 'audit' } } } };
     await Promise.all([execute(audit, 'withheld-canary'), execute(ordinary, marker)]);
     const deadline = Date.now() + 10_000;
-    while (
-      !requests.some(({ path, body }) => path.endsWith('/traces') && body.includes(marker)) ||
-      !reported
-    ) {
+    const traced = (text: string) =>
+      requests.some(({ path, body }) => path.endsWith('/traces') && body.includes(text));
+    while (!traced(`sk-${marker}`) || !traced('withheld-canary [CREDENTIAL]') || !reported) {
       if (Date.now() >= deadline)
-        throw new Error('Expected ordinary SDK trace and successful media status');
+        throw new Error('Expected both SDK traces and successful media status');
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
     const media = requests.filter(({ path }) => path === mediaPath);
@@ -114,7 +113,8 @@ it('withholds protected traces and media while ordinary uploads recover from tra
     expect(requests.filter(({ path }) => path === uploadPath)).toEqual(
       expect.arrayContaining([{ path: uploadPath, method: 'PUT', body: marker }]),
     );
-    expect(requests.every(({ body }) => !body.includes('withheld-canary'))).toBe(true);
+    // The protected chat is traced with the pattern match replaced, and its image is never offered.
+    expect(requests.every(({ body }) => !body.includes('sk-withheld-canary'))).toBe(true);
   } finally {
     process.env = env;
     await new Promise<void>((resolve, reject) => {

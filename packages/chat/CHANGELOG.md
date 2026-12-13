@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `ChatPanel` rows now carry LibreChat's message toolbar: copy a prompt or a reply, edit a prompt (save, or update and rerun it as a new branch), regenerate a reply, rate a reply when the deployment's `interface.feedback` allows it, and step between branches. All are on by default; the new `messageActions` prop turns them off together (`false`) or one by one (`{ edit: false }`). Editing and feedback call `PUT /api/messages/:conversationId/:messageId` and its `/feedback` route, which LibreChat's own view already uses.
+- `ChatBackend` gains two optional methods, `updateMessage` and `updateFeedback`. A host's own backend without them keeps compiling and working: its prompts edit and rerun without a Save button, and its replies offer no rating.
+- Not yet available in the panel: read aloud, fork, delete, continue, editing a reply's parts, and removing a file from an edited prompt.
+
 ## 0.1.0-next.2
 
 - `headers` may return a promise. `createChatBackend`, `ChatPanel` and `createSSETransport` await it before every request and every stream connection and reconnection, so a host can fetch a fresh short-lived token each time. A callback that throws or rejects fails that request with the code `ERR_HEADERS`; an abort or unmount while it is pending sends nothing. Synchronous callbacks work as before.

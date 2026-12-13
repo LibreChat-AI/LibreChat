@@ -80,6 +80,7 @@ jest.mock('@librechat/client', () => ({
   TextareaAutosize: (props: React.TextareaHTMLAttributes<HTMLTextAreaElement>) => (
     <textarea {...props} />
   ),
+  MorphIcon: () => null,
   TooltipAnchor: ({ render }: { render: React.ReactNode }) => render,
 }));
 

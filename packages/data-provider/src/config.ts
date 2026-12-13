@@ -222,6 +222,7 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'interface.colorModeFromUrl': 'startup',
   'fileConfig.skills.deletionCleanupConcurrency': 'operator',
   'fileConfig.pptxMetafile': 'operator',
+  'langfuse.protectedTraces': 'operator',
   'registration.openidDiscovery': 'startup',
   'registration.bootstrap': 'operator',
   'registration.oauthStateTtlMs': 'startup',
@@ -1227,6 +1228,12 @@ const remoteApiIntegrationsSchema = z.object({
 const remoteApiSchema = z.object({
   auth: remoteApiAuthSchema.optional(),
   integrations: remoteApiIntegrationsSchema.optional(),
+  /**
+   * Refuse a run when an MCP server its agent selected does not load, as a schedule with
+   * `mcpStrict` does. Unset or false, the run goes on without the server and reports it in
+   * the response's `mcp` field. An API key's own setting overrides this. Default false.
+   */
+  mcpStrict: z.boolean().optional(),
   background: z
     .object({
       enabled: z.boolean().default(false),
@@ -2919,6 +2926,9 @@ export const agentsEndpointSchema = baseEndpointSchema
               /** Minutes a run may stay active with no live generation before it is ended as
                *  interrupted. Default 30. */
               staleMinutes: z.number().int().min(5).max(1440).optional(),
+              /** Runs one pass of the sweep that finishes event runs a key posted, and nobody
+               *  reported, reads at most. Default 50. */
+              sweepBatch: z.number().int().min(1).max(1000).optional(),
               /** The most of a subscription's runs one request for its history may ask for; a
                *  request for more is refused. Default 20. */
               listed: z.number().int().min(1).max(100).optional(),
@@ -5718,6 +5728,9 @@ export const credentialsConfigSchema = z
 
 export type TCredentialsConfig = z.infer<typeof credentialsConfigSchema>;
 
+/** Text one span may have scanned for a protected trace before the rest of it is replaced. */
+export const DEFAULT_PROTECTED_TRACE_MAX_SPAN_CHARACTERS = 1_048_576;
+
 export const langfuseConfigSchema = z.object({
   enabled: z.boolean().optional(),
   publicKey: z.string().optional(),
@@ -5783,6 +5796,36 @@ export const langfuseConfigSchema = z.object({
        * trimming is rejected so a configured marker always exists. */
       redactionText: z.string().trim().min(1).max(128).optional(),
     })
+    .optional(),
+  /**
+   * What a chat sends to Langfuse when the deployment protects chats against
+   * PII (`filters.<source>.pii`, `messageFilter.pii` or `outputProtection`).
+   * Set in librechat.yaml only.
+   * - mode `masked` (the default) exports the trace to every destination an
+   *   ordinary chat reaches, after every text value in it has been scanned
+   *   with the deployment's PII patterns and each match replaced. A span's
+   *   failure message, media, encoded bytes and anything else the scan
+   *   cannot read is replaced whole, and no user field is exported.
+   * - mode `tenant` exports the same masked trace through fanout to the
+   *   tenant's own Langfuse project only, and its feedback scores with it.
+   *   Without fanout or a tenant project, the chat is not traced.
+   * - mode `off` sends nothing.
+   * - maxCharacters: the longest text value scanned (default 65536). A
+   *   longer one is replaced whole.
+   * - maxSpanCharacters: the text scanned for one span (default 1048576).
+   *   Past it, the rest of that span's text is replaced whole.
+   *
+   * Fails closed: with no PII pattern to scan with, a pattern that does not
+   * compile, `privacy.mode: metricsOnly`, or a tracing runtime that cannot
+   * mask, a protected chat is not traced.
+   */
+  protectedTraces: z
+    .object({
+      mode: z.enum(['masked', 'tenant', 'off']).optional(),
+      maxCharacters: z.number().int().positive().max(262_144).optional(),
+      maxSpanCharacters: z.number().int().positive().max(16_777_216).optional(),
+    })
+    .strict()
     .optional(),
 });
 

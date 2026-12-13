@@ -159,6 +159,24 @@ projects:
 # Fails closed: if the installed tracing runtime cannot enforce the policy,
 # trace export is disabled for the run instead of sending unmasked content.
 #
+# Chats on a deployment with PII protection (filters.<source>.pii,
+# messageFilter.pii or outputProtection) are traced with masked content:
+# every text value in the trace is scanned with the PII patterns of every
+# protected source and each match is replaced by its category, such as
+# [CREDENTIAL]. A span's failure message, media, encoded bytes and anything
+# else the scan cannot read is replaced whole, and no user field is exported;
+# the trace keeps the internal user id. Feedback follows the trace, with its
+# comment and tag masked. `protectedTraces.mode` chooses where it all goes:
+#   masked  every destination an ordinary chat reaches (default)
+#   tenant  through fanout to the tenant's own Langfuse project only; without
+#           fanout or a tenant project, no trace
+#   off     nowhere
+# maxCharacters is the longest value scanned and maxSpanCharacters the text
+# scanned per span; anything past either is replaced whole. Set in this file
+# only. A protected chat is not traced when there is no PII pattern to scan
+# with, when a pattern does not compile, when privacy.mode is metricsOnly, or
+# when the tracing runtime cannot mask.
+#
 # langfuse:
 #   headers:
 #     CF-Access-Client-Id: "${CF_ACCESS_CLIENT_ID}"
@@ -171,6 +189,10 @@ projects:
 #   privacy:
 #     mode: metricsOnly
 #     redactionText: "[CONTENT REDACTED]"
+#   protectedTraces:
+#     mode: masked
+#     maxCharacters: 65536
+#     maxSpanCharacters: 1048576
 
 # File storage configuration
 # Single strategy for all file types (legacy format, still supported)
