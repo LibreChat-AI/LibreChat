@@ -1,10 +1,10 @@
 import { getMarketplaceConfig } from 'librechat-data-provider';
 import type { TMarketplaceConfigInput } from 'librechat-data-provider';
-import type { AllMethods } from '@librechat/data-schemas';
 import type { LinkedInstructionsCache } from '~/agents/instructions/linked';
 import type { ListingJobRunnerDeps } from './moderation/jobs';
 import type { InstallRepairDeps } from './install/repair';
 import type { DistributedLock } from '~/cache/lock';
+import type { TakedownDb } from './install/db';
 import {
   startInstallRepair,
   createInstallBanCheck,
@@ -16,7 +16,8 @@ import { createPromptCacheHooks } from './install/hooks';
 import { startListingJobs } from './moderation/jobs';
 
 export interface MarketplaceJobsDeps {
-  db: AllMethods;
+  /** Plain string-id methods only: what the job runner, the repair sweep and the takedown steps call. */
+  db: ListingJobRunnerDeps['db'] & InstallRepairDeps['db'] & TakedownDb;
   installers: InstallRepairDeps['installers'];
   lock: DistributedLock;
   getAppConfig: Parameters<typeof createInstallRequestBuilder>[0]['getAppConfig'];
