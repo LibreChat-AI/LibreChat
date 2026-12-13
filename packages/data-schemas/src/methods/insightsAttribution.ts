@@ -509,15 +509,30 @@ export async function clearExcludedRecords(
       excluded.push(pair);
       if (unfinished) unconfirmed.push(pair);
     });
+    const released = new Set<string>();
     if (unconfirmed.length > 0) {
       await Exclusion.updateMany({ ...tenant, $or: unconfirmed }, { $unset: { unfinished: 1 } });
+      const kept = await Exclusion.find(
+        { ...tenant, $or: unconfirmed },
+        { _id: 0, conversationId: 1, user: 1 },
+      ).lean<ExcludedPair[]>();
+      const held = new Set(
+        kept.map(({ conversationId, user }) => JSON.stringify([conversationId, user])),
+      );
+      for (const { conversationId, user } of unconfirmed) {
+        const key = JSON.stringify([conversationId, user]);
+        if (!held.has(key)) released.add(key);
+      }
     }
-    if (excluded.length === 0) return;
-    const owned = excluded.filter(({ user }) => mongoose.isValidObjectId(user));
+    const cleared = excluded.filter(
+      ({ conversationId, user }) => !released.has(JSON.stringify([conversationId, user])),
+    );
+    if (cleared.length === 0) return;
+    const owned = cleared.filter(({ user }) => mongoose.isValidObjectId(user));
     const counted = { ...tenant, insightsAgentId: { $nin: ['', null] } };
     const update = { $set: { insightsAgentId: '' } };
     await mongoose.models.Message.updateMany(
-      { ...counted, $or: excluded.map(({ conversationId, user }) => ({ conversationId, user })) },
+      { ...counted, $or: cleared.map(({ conversationId, user }) => ({ conversationId, user })) },
       update,
       { timestamps: false },
     );
