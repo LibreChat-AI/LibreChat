@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import type { IBalance } from '..';
+import type { IBalance, IUser } from '..';
 import type { ITransaction } from '~/schema/transaction';
 import type { TxData } from './transaction';
 import { createTxMethods, tokenValues, premiumTokenValues, defaultRate } from './tx';
@@ -20,7 +20,7 @@ jest.mock('~/config/winston', () => ({
 let mongoServer: InstanceType<typeof MongoMemoryServer>;
 let Balance: mongoose.Model<IBalance>;
 let Transaction: mongoose.Model<ITransaction>;
-let User: mongoose.Model<mongoose.Document>;
+let User: mongoose.Model<IUser>;
 let spendTokens: ReturnType<typeof createSpendTokensMethods>['spendTokens'];
 let spendStructuredTokens: ReturnType<typeof createSpendTokensMethods>['spendStructuredTokens'];
 let createTransaction: ReturnType<typeof createTransactionMethods>['createTransaction'];
@@ -50,7 +50,7 @@ beforeAll(async () => {
 
   Balance = mongoose.models.Balance;
   Transaction = mongoose.models.Transaction;
-  User = mongoose.models.User;
+  User = models.User;
 
   // Create methods from factories (following the chain in methods/index.ts)
   const txMethods = createTxMethods(mongoose, { matchModelName, findMatchingPattern });
