@@ -16,6 +16,7 @@ jest.mock('~/hooks', () => ({
     vars ? `${key} ${JSON.stringify(vars)}` : key,
   useAuthContext: () => ({ user: { id: 'u1' } }),
   useClockFormat: () => false,
+  useCopyToClipboard: () => jest.fn(),
   useGetAgentsConfig: () => mockAgents,
 }));
 jest.mock('~/hooks/AuthContext', () => ({ useAuthContext: () => ({ user: { id: 'u1' } }) }));
