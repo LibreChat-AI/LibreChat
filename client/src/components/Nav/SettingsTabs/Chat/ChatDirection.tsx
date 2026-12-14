@@ -2,6 +2,7 @@ import { useAtom } from 'jotai';
 import { Dropdown } from '@librechat/client';
 import type { ChatDirection as TChatDirection } from '~/store/chatDirection';
 import { chatDirectionAtom } from '~/store/chatDirection';
+import Row from '~/components/Nav/Settings/Row';
 import { useLocalize } from '~/hooks';
 
 const ChatDirection = () => {
@@ -17,8 +18,7 @@ const ChatDirection = () => {
   const labelId = 'chat-direction-label';
 
   return (
-    <div className="flex w-full flex-wrap items-center justify-between gap-2">
-      <div id={labelId}>{localize('com_nav_chat_direction')}</div>
+    <Row id={labelId} label={localize('com_nav_chat_direction')}>
       <Dropdown
         value={direction}
         options={options}
@@ -28,7 +28,7 @@ const ChatDirection = () => {
         className="z-50"
         aria-labelledby={labelId}
       />
-    </div>
+    </Row>
   );
 };
 
