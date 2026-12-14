@@ -15,11 +15,7 @@ import {
 } from '@librechat/client';
 import type { EventSetupAccess, EventSource, EventSourceSecret } from 'librechat-data-provider';
 import type { RefObject } from 'react';
-import {
-  useEventSources,
-  useEventConnectionUsage,
-  useEventSourceMutations,
-} from '~/data-provider/Events';
+import { useEventSources, useEventSourceMutations } from '~/data-provider/Events';
 import { setupErrorLabel } from '~/components/Events/errors';
 import { useCopyToClipboard, useLocalize } from '~/hooks';
 import Share, { Owner } from '~/components/Events/Share';
@@ -268,7 +264,6 @@ function Endpoint({
   const timer = useRef<ReturnType<typeof setTimeout>>();
   useEffect(() => () => clearTimeout(timer.current), []);
   const turning = held || rotate.isLoading;
-  const usage = useEventConnectionUsage(source?.id ?? '', asking === 'remove');
   /** The shared mutations outlive a closed dialog, so each error shows only where it was asked. */
   const created: unknown = source == null && sentHere ? create.error : undefined;
   const rotated: unknown =
@@ -423,6 +418,7 @@ function Endpoint({
       </Confirm>
       <Confirm
         open={asking === 'remove'}
+        connection={source.id}
         title={localize('com_ui_integrations_delete_title', { 0: source.name })}
         action={localize('com_ui_delete')}
         pending={remove.isLoading}
@@ -439,13 +435,7 @@ function Endpoint({
             },
           })
         }
-      >
-        {usage.data != null &&
-          localize('com_ui_events_connection_usage', {
-            0: usage.data.subscriptions,
-            1: usage.data.watches,
-          })}
-      </Confirm>
+      />
     </OGDialog>
   );
 }
