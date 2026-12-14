@@ -5,12 +5,6 @@ import type {
   IntegrationClient,
 } from 'librechat-data-provider';
 
-/**
- * Verified provider token lifetimes from official docs:
- * - GitHub OAuth App: non-expiring, revoked after 365 days unused.
- * - GitHub App user token (`ghu_`/`ghr_`): 8h (28,800s) access, 6 months (15,897,600s) rotating refresh.
- * - Linear OAuth 2.0 auth-code grant: 24h (86,400s) access, 30 days (2,592,000s) rotating refresh.
- */
 export const INTEGRATION_TOKEN_LIFETIMES = {
   github_oauth_app: { expires: false, inactivityRevocationDays: 365 },
   github_app: {
@@ -30,28 +24,46 @@ export const INTEGRATION_TOKEN_LIFETIMES = {
 export const DEFAULT_INTEGRATION_SCOPES = {
   github: {
     oauth_app: {
-      pulls: [] as readonly string[],
-      pullsPrivate: ['repo'] as readonly string[],
-      events: ['admin:repo_hook', 'admin:org_hook'] as readonly string[],
-      tools: ['repo', 'read:org'] as readonly string[],
+      pulls: [],
+      pullsPrivate: ['repo'],
+      events: ['admin:repo_hook', 'admin:org_hook'],
+      tools: ['repo', 'read:org'],
     },
     github_app: {
-      pulls: ['pull_requests:read', 'checks:read', 'contents:read'] as readonly string[],
-      events: ['repository_hooks:write', 'organization_hooks:write'] as readonly string[],
-      tools: [] as readonly string[],
+      pulls: ['pull_requests:read', 'checks:read', 'contents:read'],
+      events: ['repository_hooks:write', 'organization_hooks:write'],
+      tools: [],
     },
   },
   linear: {
-    oauth_app: {
-      pulls: [] as readonly string[],
-      events: [] as readonly string[],
-      tools: ['read'] as readonly string[],
-      toolsWrite: ['read', 'write'] as readonly string[],
-    },
+    oauth_app: { pulls: [], events: [], tools: ['read'], toolsWrite: ['read', 'write'] },
   },
-  gitlab: { oauth_app: { pulls: ['read_api'] as readonly string[] } },
-  bitbucket: { oauth_app: { pulls: [] as readonly string[] } },
+  gitlab: { oauth_app: { pulls: ['read_api'] } },
+  bitbucket: { oauth_app: { pulls: [] } },
 } as const;
+
+// GitHub OAuth App parent -> implied child scopes (`repo` implies `admin:repo_hook`, not `admin:org_hook`).
+const GITHUB_OAUTH_IMPLIED_SCOPES: Readonly<Record<string, readonly string[]>> = {
+  repo: [
+    'public_repo',
+    'repo:status',
+    'repo_deployment',
+    'repo:invite',
+    'security_events',
+    'admin:repo_hook',
+  ],
+  'admin:repo_hook': ['write:repo_hook'],
+  'write:repo_hook': ['read:repo_hook'],
+  'admin:org': ['write:org'],
+  'write:org': ['read:org'],
+  user: ['read:user', 'user:email', 'user:follow'],
+  'admin:public_key': ['write:public_key'],
+  'write:public_key': ['read:public_key'],
+  'admin:gpg_key': ['write:gpg_key'],
+  'write:gpg_key': ['read:gpg_key'],
+  'admin:ssh_signing_key': ['write:ssh_signing_key'],
+  'write:ssh_signing_key': ['read:ssh_signing_key'],
+};
 
 export interface IntegrationScopeOverrides {
   pulls?: readonly string[];
@@ -73,6 +85,20 @@ export interface RequiredScopesInput {
 const dedupe = (values: readonly string[]): string[] =>
   Array.from(new Set(values.map((v) => v.trim()).filter(Boolean)));
 
+function expandGitHubOAuthScopes(scopes: readonly string[]): Set<string> {
+  const held = new Set(dedupe(scopes));
+  const queue = Array.from(held);
+  while (queue.length > 0) {
+    for (const child of GITHUB_OAUTH_IMPLIED_SCOPES[queue.pop()!] ?? []) {
+      if (!held.has(child)) {
+        held.add(child);
+        queue.push(child);
+      }
+    }
+  }
+  return held;
+}
+
 function scopesForFeature(
   input: RequiredScopesInput,
   feature: IntegrationFeature,
@@ -87,18 +113,14 @@ function scopesForFeature(
     return input.privateRepos ? [...base, ...(overrides?.pullsPrivate ?? d.pullsPrivate)] : base;
   }
   if (provider === 'linear') {
-    if (feature !== 'tools') return [];
     const d = DEFAULT_INTEGRATION_SCOPES.linear.oauth_app;
+    if (feature !== 'tools') return [];
     return input.writeAccess
       ? (overrides?.toolsWrite ?? d.toolsWrite)
       : (overrides?.tools ?? d.tools);
   }
   if (feature !== 'pulls') return [];
-  const d =
-    provider === 'gitlab'
-      ? DEFAULT_INTEGRATION_SCOPES.gitlab
-      : DEFAULT_INTEGRATION_SCOPES.bitbucket;
-  return overrides?.pulls ?? d.oauth_app.pulls;
+  return overrides?.pulls ?? DEFAULT_INTEGRATION_SCOPES[provider].oauth_app.pulls;
 }
 
 export function requiredScopes(input: RequiredScopesInput): string[] {
@@ -124,9 +146,11 @@ export function missingScopes(
   granted: readonly string[],
   required: readonly string[],
   client: IntegrationClient = 'oauth_app',
+  provider: IntegrationProvider = 'github',
 ): string[] {
-  const held = new Set(dedupe(granted));
   const isApp = client === 'github_app';
+  const held =
+    !isApp && provider === 'github' ? expandGitHubOAuthScopes(granted) : new Set(dedupe(granted));
   return dedupe(required).filter(
     (need) =>
       !held.has(need) &&

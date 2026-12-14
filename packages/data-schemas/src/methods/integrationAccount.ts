@@ -22,14 +22,40 @@ import type { IToken } from '~/types';
 import { createIntegrationAccountModel } from '~/models/integrationAccount';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
 import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
-import { decryptV2, decryptV3, encryptV3 } from '~/crypto';
+import { decryptV2, decryptV3, encryptV2, encryptV3 } from '~/crypto';
 import { createChannelIndexGate } from './channelIndexes';
 import { createTokenModel } from '~/models/token';
 
 const DUPLICATE_KEY = 11000;
+const SLOT_TRIES = 8;
 const DEFAULT_TRIES = 3;
 const EMPTY_FLAGS: IntegrationFeatureFlags = { pulls: false, events: false, tools: false };
+const LIMIT_ERR = { ok: false, error: { code: 'limit' } } as const;
+const MISSING_ERR = { ok: false, error: { code: 'missing' } } as const;
+const CONFLICT_ERR = { ok: false, error: { code: 'conflict' } } as const;
 
+type Row = IntegrationAccountRecord;
+export type IntegrationAccountRef =
+  | string
+  | { provider: IntegrationProvider; host?: string; accountId: string };
+export type IntegrationAccountUpsertResult =
+  | { ok: true; value: IntegrationAccount; created: boolean }
+  | { ok: false; error: { code: 'limit' } };
+export type IntegrationDefaultResult =
+  | { ok: true; value: IntegrationAccount }
+  | { ok: false; error: { code: 'missing' } };
+export type WriteIntegrationTokenResult =
+  | { ok: true; raw: string; expiresAt: Date }
+  | { ok: false; error: { code: 'missing' | 'conflict' } };
+export interface IntegrationAccountWithCredential {
+  account: IntegrationAccount;
+  credential: IntegrationCredentialRef;
+}
+export interface ReadIntegrationToken {
+  token: string;
+  raw: string;
+  expiresAt: Date;
+}
 export interface IntegrationAccountPatch {
   account?: Partial<Omit<IntegrationProviderAccount, 'id'>>;
   client?: IntegrationClient;
@@ -41,7 +67,6 @@ export interface IntegrationAccountPatch {
   reason?: IntegrationAccountReason | null;
   checkedAt?: Date;
 }
-
 export interface IntegrationAccountDraft
   extends Omit<IntegrationAccountPatch, 'account' | 'client' | 'clientId'> {
   user: string;
@@ -51,71 +76,39 @@ export interface IntegrationAccountDraft
   client: IntegrationClient;
   clientId?: string;
 }
-
-export type IntegrationAccountRef =
-  | string
-  | { provider: IntegrationProvider; host?: string; accountId: string };
-
-export type IntegrationAccountUpsertResult =
-  | { ok: true; value: IntegrationAccount; created: boolean }
-  | { ok: false; error: { code: 'limit' } };
-
-export type IntegrationDefaultResult =
-  | { ok: true; value: IntegrationAccount }
-  | { ok: false; error: { code: 'missing' } };
-
-export interface IntegrationAccountWithCredential {
-  account: IntegrationAccount;
-  credential: IntegrationCredentialRef;
-}
-
-export interface ReadIntegrationToken {
-  token: string;
-  raw: string;
-  expiresAt: Date;
-}
-
-export type WriteIntegrationTokenResult =
-  | { ok: true; raw: string; expiresAt: Date }
-  | { ok: false; error: { code: 'missing' | 'conflict' } };
-
 export interface IntegrationAccounts {
   upsert(
-    draft: IntegrationAccountDraft,
-    options?: { limit?: number },
+    d: IntegrationAccountDraft,
+    o?: { limit?: number },
   ): Promise<IntegrationAccountUpsertResult>;
   get(user: string, ref: IntegrationAccountRef): Promise<IntegrationAccount | null>;
   list(
     user: string,
-    filter?: { provider?: IntegrationProvider; host?: string },
+    f?: { provider?: IntegrationProvider; host?: string },
   ): Promise<IntegrationAccount[]>;
   getDefault(
-    user: string,
-    provider: IntegrationProvider,
-    host: string | undefined,
-    feature: IntegrationFeature,
+    u: string,
+    p: IntegrationProvider,
+    h: string | undefined,
+    f: IntegrationFeature,
   ): Promise<IntegrationAccount | null>;
-  setDefault(
-    user: string,
-    id: string,
-    feature: IntegrationFeature,
-  ): Promise<IntegrationDefaultResult>;
-  update(
-    user: string,
-    id: string,
-    patch: IntegrationAccountPatch,
-  ): Promise<IntegrationAccount | null>;
+  setDefault(u: string, id: string, f: IntegrationFeature): Promise<IntegrationDefaultResult>;
+  update(u: string, id: string, patch: IntegrationAccountPatch): Promise<IntegrationAccount | null>;
   remove(user: string, id: string): Promise<IntegrationAccountWithCredential | null>;
   credential(user: string, id: string): Promise<IntegrationAccountWithCredential | null>;
   writeToken(
-    user: string,
+    u: string,
     id: string,
-    plaintext: string,
-    expiresInSeconds: number,
-    expectedRaw?: string | null,
+    text: string,
+    ttl: number,
+    exp?: string | null,
   ): Promise<WriteIntegrationTokenResult>;
   readToken(user: string, id: string, now?: Date): Promise<ReadIntegrationToken | null>;
   deleteToken(user: string, id: string): Promise<boolean>;
+  deleteForUser(user: string): Promise<{ deletedCount?: number }>;
+}
+export interface IntegrationAccountMethods {
+  deleteUserIntegrationAccounts(user: string): Promise<{ deletedCount?: number }>;
 }
 
 const isDup = (e: unknown): boolean => (e as { code?: number } | null)?.code === DUPLICATE_KEY;
@@ -130,8 +123,7 @@ const requireUser = (u: string): string => {
 const cleanText = (v: string | undefined, field: string): string | undefined => {
   const s = v?.trim();
   if (!s) return undefined;
-  if (s.length > INTEGRATION_PROFILE_FIELD_MAX_LENGTH)
-    throw new Error(`${field} exceeds max length`);
+  if (s.length > INTEGRATION_PROFILE_FIELD_MAX_LENGTH) throw new Error(`${field} too long`);
   return s;
 };
 const normScopes = (s?: readonly string[]): string[] =>
@@ -141,22 +133,25 @@ const toFlags = (f?: Partial<IntegrationFeatureFlags>): IntegrationFeatureFlags 
   events: f?.events === true,
   tools: f?.tools === true,
 });
+const iso = (d?: Date) => (d != null ? new Date(d).toISOString() : undefined);
+const optional = <T extends Record<string, unknown>>(obj: T): Partial<T> =>
+  Object.fromEntries(Object.entries(obj).filter(([, v]) => v != null)) as Partial<T>;
 
 function normAccount(a: IntegrationProviderAccount): IntegrationProviderAccount {
   const id = a.id.trim();
   if (!id || id.length > INTEGRATION_ACCOUNT_ID_MAX_LENGTH) throw new Error('Invalid account.id');
-  const login = cleanText(a.login, 'account.login');
-  const name = cleanText(a.name, 'account.name');
-  const avatar = cleanText(a.avatar, 'account.avatar');
-  return { id, ...(login && { login }), ...(name && { name }), ...(avatar && { avatar }) };
+  const fields = {
+    login: cleanText(a.login, 'account.login'),
+    name: cleanText(a.name, 'account.name'),
+    avatar: cleanText(a.avatar, 'account.avatar'),
+  };
+  return { id, ...optional(fields) };
 }
 
 function normCred(c: IntegrationCredentialRef): IntegrationCredentialRef {
-  if (!(integrationTokenTypes as readonly string[]).includes(c.type)) {
+  if (!(integrationTokenTypes as readonly string[]).includes(c.type))
     throw new Error(`Invalid token type "${c.type}"`);
-  }
-  const scope = c.scope.trim();
-  const identifier = c.identifier.trim();
+  const [scope, identifier] = [c.scope.trim(), c.identifier.trim()];
   if (!scope || !identifier) throw new Error('Credential scope and identifier are required');
   return { type: c.type, scope, identifier };
 }
@@ -164,21 +159,18 @@ function normCred(c: IntegrationCredentialRef): IntegrationCredentialRef {
 function buildUpdateDoc(patch: IntegrationAccountPatch, fullAccount?: IntegrationProviderAccount) {
   const set: Record<string, unknown> = fullAccount ? { account: fullAccount } : {};
   const unset: Record<string, 1> = {};
+  const put = (k: string, v: string | undefined) =>
+    v === undefined ? (unset[k] = 1) : (set[k] = v);
   if (!fullAccount && patch.account) {
     for (const f of ['login', 'name', 'avatar'] as const) {
-      if (patch.account[f] === undefined) continue;
-      const v = cleanText(patch.account[f], `account.${f}`);
-      if (v === undefined) unset[`account.${f}`] = 1;
-      else set[`account.${f}`] = v;
+      if (patch.account[f] !== undefined) put(`account.${f}`, cleanText(patch.account[f], f));
     }
   }
   if (patch.client !== undefined) set.client = patch.client;
   if (patch.clientId === null || (patch.client === 'token' && patch.clientId === undefined)) {
     unset.clientId = 1;
   } else if (patch.clientId !== undefined) {
-    const v = cleanText(patch.clientId, 'clientId');
-    if (v === undefined) unset.clientId = 1;
-    else set.clientId = v;
+    put('clientId', cleanText(patch.clientId, 'clientId'));
   }
   if (patch.credential !== undefined) set.credential = normCred(patch.credential);
   if (patch.scopes !== undefined) set.scopes = normScopes(patch.scopes);
@@ -194,45 +186,41 @@ function buildUpdateDoc(patch: IntegrationAccountPatch, fullAccount?: Integratio
     set.reason = patch.reason;
   }
   if (patch.checkedAt !== undefined) set.checkedAt = patch.checkedAt;
-  const hasSet = Object.keys(set).length > 0;
-  const hasUnset = Object.keys(unset).length > 0;
+  const [hasSet, hasUnset] = [Object.keys(set).length > 0, Object.keys(unset).length > 0];
   return hasSet || hasUnset
     ? { ...(hasSet && { $set: set }), ...(hasUnset && { $unset: unset }) }
     : null;
 }
 
-const iso = (d?: Date) => (d != null ? new Date(d).toISOString() : undefined);
-
-function view(r: IntegrationAccountRecord): IntegrationAccount {
-  const checkedAt = iso(r.checkedAt);
-  const createdAt = iso(r.createdAt);
-  const updatedAt = iso(r.updatedAt);
+function view(r: Row): IntegrationAccount {
+  const { id, user, provider, host, client, status } = r;
   return {
-    id: r.id,
-    user: r.user,
-    ...(r.tenantId != null && { tenantId: r.tenantId }),
-    provider: r.provider,
-    host: r.host,
+    id,
+    user,
+    provider,
+    host,
+    client,
+    status,
     account: {
       id: r.account.id,
-      ...(r.account.login != null && { login: r.account.login }),
-      ...(r.account.name != null && { name: r.account.name }),
-      ...(r.account.avatar != null && { avatar: r.account.avatar }),
+      ...optional({ login: r.account.login, name: r.account.name, avatar: r.account.avatar }),
     },
-    client: r.client,
-    ...(r.clientId != null && { clientId: r.clientId }),
     scopes: [...(r.scopes ?? [])],
     features: toFlags(r.features),
     defaults: toFlags(r.defaults),
-    status: r.status,
-    ...(r.reason != null && { reason: r.reason }),
-    ...(checkedAt && { checkedAt }),
-    ...(createdAt && { createdAt }),
-    ...(updatedAt && { updatedAt }),
+    ...optional({
+      tenantId: r.tenantId,
+      clientId: r.clientId,
+      reason: r.reason,
+      checkedAt: iso(r.checkedAt),
+      createdAt: iso(r.createdAt),
+      updatedAt: iso(r.updatedAt),
+    }),
   };
 }
 
-const withCred = (r: IntegrationAccountRecord | null): IntegrationAccountWithCredential | null =>
+const maybeView = (r: Row | null): IntegrationAccount | null => (r == null ? null : view(r));
+const withCred = (r: Row | null): IntegrationAccountWithCredential | null =>
   r == null ? null : { account: view(r), credential: { ...r.credential } };
 
 export function createIntegrationAccounts(
@@ -243,11 +231,14 @@ export function createIntegrationAccounts(
   const indexed = createChannelIndexGate(() => [Model, TokenModel]);
   const mine = () => tenantPartitionFilter('IntegrationAccount');
   const tokenMine = () => tenantPartitionFilter('Token');
+  const findOne = (q: Record<string, unknown>) => Model.findOne(q).lean<Row>();
+  const updateRow = (q: Record<string, unknown>, doc: Record<string, unknown>) =>
+    Model.findOneAndUpdate(q, doc, { returnDocument: 'after', runValidators: true }).lean<Row>();
 
   async function credential(user: string, id: string) {
     const row = await Model.findOne({ id, user: requireUser(user), ...mine() })
       .select('+credential')
-      .lean<IntegrationAccountRecord>();
+      .lean<Row>();
     return withCred(row);
   }
 
@@ -263,12 +254,6 @@ export function createIntegrationAccounts(
     return { userId, type, scope, identifier, base: { scope, userId, type, ...tokenMine() } };
   }
 
-  const updateRow = (filter: Record<string, unknown>, doc: Record<string, unknown>) =>
-    Model.findOneAndUpdate(filter, doc, {
-      returnDocument: 'after',
-      runValidators: true,
-    }).lean<IntegrationAccountRecord>();
-
   return {
     async upsert(draft, options) {
       assertMutable('Upserting an integration account');
@@ -280,111 +265,101 @@ export function createIntegrationAccounts(
       const limit = options?.limit ?? Number.POSITIVE_INFINITY;
       await indexed();
 
-      const acctFilter = {
-        user,
-        provider: draft.provider,
-        host,
-        'account.id': account.id,
-        ...mine(),
-      };
+      const scope = { user, provider: draft.provider, host, ...mine() };
+      const acctFilter = { ...scope, 'account.id': account.id };
       const updateDoc = buildUpdateDoc(draft, account)!;
       const existing = await updateRow(acctFilter, updateDoc);
       if (existing != null) return { ok: true, value: view(existing), created: false };
-      if (limit < 1) return { ok: false, error: { code: 'limit' } };
-      if (Number.isFinite(limit)) {
-        const count = await Model.countDocuments({
-          user,
-          provider: draft.provider,
-          host,
-          ...mine(),
-        });
-        if (count >= limit) return { ok: false, error: { code: 'limit' } };
-      }
+      if (limit < 1) return LIMIT_ERR;
 
-      const id = `acct_${randomUUID()}`;
-      const cred = draft.credential
-        ? normCred(draft.credential)
-        : {
-            type: 'integration_oauth' as const,
-            scope: `integration_oauth:${id}`,
-            identifier: `${draft.provider}:${host}:${account.id}`,
-          };
-      try {
-        const doc = await Model.create({
-          id,
-          user,
-          provider: draft.provider,
-          host,
-          account,
-          client: draft.client,
-          ...(clientId !== undefined && { clientId }),
-          credential: cred,
-          scopes: normScopes(draft.scopes),
-          features: toFlags(draft.features),
-          defaults: { ...EMPTY_FLAGS },
-          status: draft.status ?? 'active',
-          ...(draft.reason != null && { reason: draft.reason }),
-          ...(draft.checkedAt != null && { checkedAt: draft.checkedAt }),
-        });
-        return { ok: true, value: view(doc.toObject()), created: true };
-      } catch (err) {
-        if (!isDup(err)) throw err;
-        const raced = await updateRow(acctFilter, updateDoc);
-        if (raced != null) return { ok: true, value: view(raced), created: false };
-        throw err;
+      for (let i = 0; i < SLOT_TRIES; i++) {
+        const held = await Model.find(scope, { slot: 1 }).lean<Array<{ slot?: number }>>();
+        const taken = new Set(held.map((r) => r.slot));
+        let slot = 0;
+        while (taken.has(slot)) slot += 1;
+        if (held.length >= limit || slot >= limit) {
+          const raced = await updateRow(acctFilter, updateDoc);
+          return raced == null ? LIMIT_ERR : { ok: true, value: view(raced), created: false };
+        }
+
+        const id = `acct_${randomUUID()}`;
+        const credential = draft.credential
+          ? normCred(draft.credential)
+          : {
+              type: 'integration_oauth' as const,
+              scope: `integration_oauth:${id}`,
+              identifier: `${draft.provider}:${host}:${account.id}`,
+            };
+        try {
+          const doc = await Model.create({
+            id,
+            user,
+            provider: draft.provider,
+            host,
+            account,
+            client: draft.client,
+            credential,
+            scopes: normScopes(draft.scopes),
+            features: toFlags(draft.features),
+            defaults: { ...EMPTY_FLAGS },
+            status: draft.status ?? 'active',
+            slot,
+            ...optional({
+              clientId,
+              reason: draft.reason ?? undefined,
+              checkedAt: draft.checkedAt,
+            }),
+          });
+          return { ok: true, value: view(doc.toObject()), created: true };
+        } catch (err) {
+          if (!isDup(err)) throw err;
+          const raced = await updateRow(acctFilter, updateDoc);
+          if (raced != null) return { ok: true, value: view(raced), created: false };
+        }
       }
+      throw new Error('Creating an integration account kept losing its slot');
     },
 
     async get(user, ref) {
       const owner = requireUser(user);
-      if (typeof ref === 'string') {
-        const row = await Model.findOne({
-          id: ref,
-          user: owner,
-          ...mine(),
-        }).lean<IntegrationAccountRecord>();
-        return row == null ? null : view(row);
-      }
-      const norm = normalizeIntegrationHost(ref.provider, ref.host);
-      if (norm == null) return null;
-      const row = await Model.findOne({
+      if (typeof ref === 'string')
+        return maybeView(await findOne({ id: ref, user: owner, ...mine() }));
+      const host = normalizeIntegrationHost(ref.provider, ref.host);
+      if (host == null) return null;
+      const q = {
         user: owner,
         provider: ref.provider,
-        host: norm,
+        host,
         'account.id': ref.accountId.trim(),
         ...mine(),
-      }).lean<IntegrationAccountRecord>();
-      return row == null ? null : view(row);
+      };
+      return maybeView(await findOne(q));
     },
 
     async list(user, filter) {
       const q: Record<string, unknown> = { user: requireUser(user), ...mine() };
-      if (filter?.provider !== undefined) {
-        q.provider = filter.provider;
-        if (filter.host !== undefined) {
-          const norm = normalizeIntegrationHost(filter.provider, filter.host);
-          if (norm == null) return [];
-          q.host = norm;
-        }
-      } else if (filter?.host !== undefined) {
-        q.host = filter.host.trim().toLowerCase();
+      if (filter?.provider !== undefined) q.provider = filter.provider;
+      if (filter?.host !== undefined) {
+        const host = filter.provider
+          ? normalizeIntegrationHost(filter.provider, filter.host)
+          : filter.host.trim().toLowerCase();
+        if (!host) return [];
+        q.host = host;
       }
-      return (await Model.find(q).sort({ updatedAt: -1 }).lean<IntegrationAccountRecord[]>()).map(
-        view,
-      );
+      return (await Model.find(q).sort({ updatedAt: -1 }).lean<Row[]>()).map(view);
     },
 
     async getDefault(user, provider, host, feature) {
       const norm = normalizeIntegrationHost(provider, host);
       if (norm == null) return null;
-      const row = await Model.findOne({
+      const q = {
         user: requireUser(user),
         provider,
         host: norm,
         [`defaults.${feature}`]: true,
         ...mine(),
-      }).lean<IntegrationAccountRecord>();
-      return row == null ? null : view(row);
+      };
+      return maybeView(await findOne(q));
     },
 
     async setDefault(user, id, feature) {
@@ -394,8 +369,8 @@ export function createIntegrationAccounts(
       const target = await Model.findOne(
         { id, user: owner, ...mine() },
         { id: 1, provider: 1, host: 1 },
-      ).lean<Pick<IntegrationAccountRecord, 'id' | 'provider' | 'host'>>();
-      if (target == null) return { ok: false, error: { code: 'missing' } };
+      ).lean<Pick<Row, 'id' | 'provider' | 'host'>>();
+      if (target == null) return MISSING_ERR;
       const field = `defaults.${feature}`;
       const scope = { user: owner, provider: target.provider, host: target.host, ...mine() };
       for (let i = 0; i < DEFAULT_TRIES; i++) {
@@ -405,32 +380,28 @@ export function createIntegrationAccounts(
         );
         try {
           const row = await updateRow({ id: target.id, ...scope }, { $set: { [field]: true } });
-          return row == null
-            ? { ok: false, error: { code: 'missing' } }
-            : { ok: true, value: view(row) };
+          return row == null ? MISSING_ERR : { ok: true, value: view(row) };
         } catch (err) {
           if (!isDup(err) || i === DEFAULT_TRIES - 1) throw err;
         }
       }
-      return { ok: false, error: { code: 'missing' } };
+      return MISSING_ERR;
     },
 
     async update(user, id, patch) {
       assertMutable('Updating an integration account');
-      const owner = requireUser(user);
+      const q = { id, user: requireUser(user), ...mine() };
       const doc = buildUpdateDoc(patch);
-      const row = doc
-        ? await updateRow({ id, user: owner, ...mine() }, doc)
-        : await Model.findOne({ id, user: owner, ...mine() }).lean<IntegrationAccountRecord>();
-      return row == null ? null : view(row);
+      return maybeView(doc ? await updateRow(q, doc) : await findOne(q));
     },
 
     async remove(user, id) {
       assertMutable('Removing an integration account');
-      const row = await Model.findOneAndDelete({ id, user: requireUser(user), ...mine() })
-        .select('+credential')
-        .lean<IntegrationAccountRecord>();
-      return withCred(row);
+      return withCred(
+        await Model.findOneAndDelete({ id, user: requireUser(user), ...mine() })
+          .select('+credential')
+          .lean<Row>(),
+      );
     },
 
     credential,
@@ -442,40 +413,33 @@ export function createIntegrationAccounts(
       }
       await indexed();
       const t = await tokenTarget(user, id);
-      if (t == null) return { ok: false, error: { code: 'missing' } };
+      if (t == null) return MISSING_ERR;
       const now = new Date();
       const expiresAt = new Date(now.getTime() + expiresInSeconds * 1000);
-      const sealed = encryptV3(plaintext);
-      const data = {
-        userId: t.userId,
-        type: t.type,
-        scope: t.scope,
-        identifier: t.identifier,
-        token: sealed,
-        createdAt: now,
-        expiresAt,
-      };
+      // Shared `pr_oauth` rows stay on v2 until the legacy pull-request reader migrates.
+      const sealed = t.type === 'pr_oauth' ? await encryptV2(plaintext) : encryptV3(plaintext);
+      const { userId, type, scope, identifier, base } = t;
+      const data = { userId, type, scope, identifier, token: sealed, createdAt: now, expiresAt };
       const insertOnly = expectedRaw === null;
       const compare = typeof expectedRaw === 'string';
-      let filter: Record<string, unknown> = t.base;
-      if (insertOnly) filter = { ...t.base, token: sealed };
-      else if (compare) filter = { ...t.base, token: expectedRaw };
+      let filter: Record<string, unknown> = base;
+      if (insertOnly) filter = { ...base, token: sealed };
+      else if (compare) filter = { ...base, token: expectedRaw };
+      const opts = {
+        returnDocument: 'after' as const,
+        upsert: !compare,
+        runValidators: true,
+        setDefaultsOnInsert: !compare,
+      };
       try {
         const saved = await TokenModel.findOneAndUpdate(
           filter,
           insertOnly ? { $setOnInsert: data } : { $set: data },
-          {
-            returnDocument: 'after',
-            upsert: !compare,
-            runValidators: true,
-            setDefaultsOnInsert: !compare,
-          },
+          opts,
         ).lean<IToken>();
-        return saved == null
-          ? { ok: false, error: { code: 'conflict' } }
-          : { ok: true, raw: sealed, expiresAt };
+        return saved == null ? CONFLICT_ERR : { ok: true, raw: sealed, expiresAt };
       } catch (err) {
-        if (isDup(err)) return { ok: false, error: { code: 'conflict' } };
+        if (isDup(err)) return CONFLICT_ERR;
         throw err;
       }
     },
@@ -498,5 +462,16 @@ export function createIntegrationAccounts(
       if (t == null) return false;
       return ((await TokenModel.deleteMany(t.base)).deletedCount ?? 0) > 0;
     },
+
+    async deleteForUser(user) {
+      return Model.deleteMany({ user: requireUser(user) });
+    },
   };
+}
+
+export function createIntegrationAccountMethods(
+  mongoose: typeof import('mongoose'),
+): IntegrationAccountMethods {
+  const accounts = createIntegrationAccounts(mongoose);
+  return { deleteUserIntegrationAccounts: (user) => accounts.deleteForUser(user) };
 }

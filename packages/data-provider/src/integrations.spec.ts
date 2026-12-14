@@ -6,12 +6,10 @@ import {
 } from './index';
 
 describe('integrations configuration schema', () => {
-  it('omits integrations by default and marks it deployment-only', () => {
+  it('omits integrations by default, marks it deployment-only, and parses provider config', () => {
     expect(configSchema.parse({ version: '1.3.19' }).integrations).toBeUndefined();
     expect(DEPLOYMENT_ONLY_CONFIG_PATHS.integrations).toBe('operator');
-  });
 
-  it('parses provider env references, GHES/GitLab hosts, features, and deduplicated scopes', () => {
     const parsed = integrationsConfigSchema.parse({
       maxAccountsPerProvider: 3,
       revokeOnDisconnect: true,
@@ -32,25 +30,20 @@ describe('integrations configuration schema', () => {
       },
       bitbucket: { oauth: { clientId: '${BB_ID}', clientSecret: '${BB_SECRET}' } },
     });
-
     expect(parsed.github?.scopes?.events).toEqual(['admin:repo_hook', 'admin:org_hook']);
     expect(parsed.github?.features?.events).toBe(false);
     expect(parsed.linear?.scopes?.toolsWrite).toEqual(['read', 'write']);
   });
 
-  it('rejects literal secrets, URL hosts, whitespace in scopes, and unknown keys', () => {
-    const bad = [
+  it('rejects invalid config and normalizes hosts with cloud-only restrictions', () => {
+    for (const bad of [
       { github: { oauthApp: { clientId: 'Iv1.literal', clientSecret: '${S}' } } },
       { github: { host: 'https://github.com/org' } },
       { github: { scopes: { events: ['admin:repo_hook repo'] } } },
       { github: { unknownKey: true } },
-    ];
-    for (const input of bad) {
-      expect(integrationsConfigSchema.safeParse(input).success).toBe(false);
+    ]) {
+      expect(integrationsConfigSchema.safeParse(bad).success).toBe(false);
     }
-  });
-
-  it('normalizes hosts and restricts Linear and Bitbucket to cloud hosts', () => {
     expect(normalizeIntegrationHost('github')).toBe('github.com');
     expect(normalizeIntegrationHost('github', '  GitHub.Example.COM:443 ')).toBe(
       'github.example.com',

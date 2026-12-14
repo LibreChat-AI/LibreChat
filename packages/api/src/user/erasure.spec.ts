@@ -12,6 +12,7 @@ import {
   createMethods,
   tenantStorage,
   createSkillDeletionPersistenceAdapter,
+  createIntegrationAccounts,
   createSubscriptions,
   logger,
 } from '@librechat/data-schemas';
@@ -81,6 +82,14 @@ async function seedUser(userId: mongoose.Types.ObjectId) {
       actors: 'write',
       bots: false,
       enabled: true,
+    }),
+  );
+  await tenantStorage.run({ tenantId: 'tenant-1' }, () =>
+    createIntegrationAccounts(mongoose).upsert({
+      user,
+      provider: 'github',
+      account: { id: `gh-${user}`, login: `user-${user}` },
+      client: 'oauth_app',
     }),
   );
   const skillId = new mongoose.Types.ObjectId();
@@ -253,6 +262,7 @@ describe('eraseUserData', () => {
     expect(await count('AgentQueuedTurnSequence', { user: userId })).toBe(0);
     expect(await count('RefreshTokenBridge', { userId: user })).toBe(0);
     expect(await count('AgentEventSubscription', { user: userId })).toBe(0);
+    expect(await count('IntegrationAccount', { user })).toBe(0);
 
     expect(await count('Skill', { _id: other.skillId })).toBe(1);
     expect(await count('MCPServer', { author: otherId })).toBe(2);
@@ -265,6 +275,7 @@ describe('eraseUserData', () => {
     expect(await count('AgentQueuedTurnSequence', { user: otherId })).toBe(1);
     expect(await count('RefreshTokenBridge', { userId: otherId.toString() })).toBe(1);
     expect(await count('AgentEventSubscription', { user: otherId })).toBe(1);
+    expect(await count('IntegrationAccount', { user: otherId.toString() })).toBe(1);
   });
 
   it('keeps new file retry anchors and provider credentials after concurrent provisioning', async () => {

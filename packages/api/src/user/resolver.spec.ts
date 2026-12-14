@@ -109,6 +109,7 @@ describe('createErasureResolver', () => {
         deleteUserAgents: jest.fn(record('agents')),
         deleteUserToolFavorites: jest.fn(record('favorites')),
         cancelUserToolFavoriteDeletion: jest.fn(record('cancelFavorites')),
+        deleteUserIntegrationAccounts: jest.fn(record('integrations')),
         findMCPServerOAuthTokenUserIds: jest.fn(record('tokens')),
         findMCPServerViewerEntries: jest.fn(record('viewers')),
         findMCPServerViewerUserIds: jest.fn(record('viewerUsers')),
@@ -127,6 +128,7 @@ describe('createErasureResolver', () => {
       await erasure.deleteUserAgents('user-1');
       await erasure.deleteUserToolFavorites('user-1', 'attempt');
       await erasure.cancelUserToolFavoriteDeletion?.('user-1', 'attempt');
+      await erasure.deleteUserIntegrationAccounts?.('user-1');
       await erasure.findMCPServerOAuthTokenUserIds?.('srv');
       await erasure.findMCPServerViewerEntries?.('srv-id');
       await erasure.findMCPServerViewerUserIds?.([]);
@@ -139,7 +141,7 @@ describe('createErasureResolver', () => {
       await erasure.mcpOAuth?.disconnectUser?.('other', 'srv');
     });
 
-    expect(Object.keys(seen)).toHaveLength(12);
+    expect(Object.keys(seen)).toHaveLength(13);
     expect(Object.values(seen).every((tenant) => tenant === 'tenant-1')).toBe(true);
   });
 
