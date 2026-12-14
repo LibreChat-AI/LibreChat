@@ -1,6 +1,6 @@
 import { SlidersHorizontal } from 'lucide-react';
-import { Button, Input, TooltipAnchor } from '@librechat/client';
 import { Controller, useWatch, useFormContext } from 'react-hook-form';
+import { Button, Input, TooltipAnchor } from '@librechat/client';
 import type { ReactNode } from 'react';
 import type { InstructionsPromptStatus } from './Instructions';
 import type { AgentForm, StringOption } from '~/common';
@@ -8,19 +8,19 @@ import { Disclosure, RowHead, Rows, Section } from '~/components/Workspace/Page/
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { FieldLabel } from '~/components/Workspace/Page/Field';
 import AgentCategorySelector from './AgentCategorySelector';
-import { Field } from './Builder/Row';
-import Group from './Builder/Group';
 import { useLocalize, useAgentCapabilities } from '~/hooks';
-import { validateEmail, cn } from '~/utils';
 import AdvancedPanel from './Advanced/AdvancedPanel';
 import { useAgentFileEntries } from './Tools/hooks';
 import { useAgentPanelContext } from '~/Providers';
 import VersionPanel from './Version/VersionPanel';
 import ToolsSection from './Tools/ToolsSection';
+import { validateEmail, cn } from '~/utils';
 import Instructions from './Instructions';
 import FileContext from './FileContext';
 import AgentAvatar from './AgentAvatar';
 import ModelSelect from './ModelSelect';
+import { Field } from './Builder/Row';
+import Group from './Builder/Group';
 import Starters from './Starters';
 import { Panel } from '~/common';
 
@@ -386,11 +386,18 @@ export default function AgentConfig({
           htmlFor="category-selector"
           label={
             <>
-              {localize('com_ui_category')} <span className="text-text-destructive" aria-hidden="true">*</span>
+              {localize('com_ui_category')}{' '}
+              <span className="text-text-destructive" aria-hidden="true">
+                *
+              </span>
             </>
           }
         >
-          <AgentCategorySelector className="w-full rounded-lg" labelledBy="agent-category-label" required={true} />
+          <AgentCategorySelector
+            className="w-full rounded-lg"
+            labelledBy="agent-category-label"
+            required={true}
+          />
         </Field>
       </div>
 
@@ -399,7 +406,10 @@ export default function AgentConfig({
           id="agent-model-label"
           label={
             <>
-              {localize('com_ui_model')} <span className="text-text-destructive" aria-hidden="true">*</span>
+              {localize('com_ui_model')}{' '}
+              <span className="text-text-destructive" aria-hidden="true">
+                *
+              </span>
             </>
           }
         >
@@ -444,7 +454,9 @@ export default function AgentConfig({
         {channels}
         {events}
         <fieldset className="min-w-0 border-0 p-0">
-          <legend className="text-text-primary mb-2 text-sm font-medium">{localize('com_ui_support_contact')}</legend>
+          <legend className="text-text-primary mb-2 text-sm font-medium">
+            {localize('com_ui_support_contact')}
+          </legend>
           {supportContact}
         </fieldset>
       </Group>

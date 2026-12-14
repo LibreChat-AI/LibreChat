@@ -20,18 +20,18 @@ import {
   matchesMcpServer,
   mcpServerIds,
 } from './items/selectors';
-import { useAgentFileEntries, useAgentItems } from './hooks';
-import { computeToggleAction } from './items/mutations';
-import { useApplyToggle } from './toggle';
 import MarketplaceSidebar, { MarketplaceFilterBar } from './MarketplaceSidebar';
 import { requiresFileManagerRemoval } from './items/capabilities';
 import AddMcpServerDialog from './ItemDialog/AddMcpServerDialog';
+import { useAgentFileEntries, useAgentItems } from './hooks';
+import { computeToggleAction } from './items/mutations';
 import { useLocalize, useToolFavorites } from '~/hooks';
 import MarketplaceCatalog from './MarketplaceCatalog';
 import ItemDialog from './ItemDialog/ItemDialog';
 import { applyFilter } from './items/filtering';
 import { NEW_ACTION_ID } from './items/types';
 import { isEphemeralAgent } from '~/common';
+import { useApplyToggle } from './toggle';
 
 interface ToolsMarketplaceDialogProps {
   open: boolean;
