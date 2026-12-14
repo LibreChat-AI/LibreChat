@@ -1,7 +1,8 @@
 import { useId, useRef, useState, useEffect } from 'react';
 import { Plus, RefreshCw } from 'lucide-react';
 import { CopyButton } from '@librechat/chat/components';
-import { CONNECTION_NAME_MAX_LENGTH } from 'librechat-data-provider';
+import { useQueryClient } from '@tanstack/react-query';
+import { CONNECTION_NAME_MAX_LENGTH, MutationKeys } from 'librechat-data-provider';
 import {
   Chip,
   Alert,
@@ -44,6 +45,7 @@ export default function Webhooks({
   const id = useId();
   const list = useEventSources(open);
   const mutations = useEventSourceMutations();
+  const cache = useQueryClient().getMutationCache();
   const [query, setQuery] = useState('');
   /** What the endpoint dialog shows; kept while it closes so its content does not vanish. */
   const [selected, setSelected] = useState<string | 'new' | null>(null);
@@ -180,6 +182,15 @@ export default function Webhooks({
                 held.reset();
               }
             }
+            /** A reset lets go of the hold only; settled answers still carry the secret. */
+            for (const key of [
+              MutationKeys.createAgentEventSource,
+              MutationKeys.rotateAgentEventSource,
+            ]) {
+              for (const settled of cache.findAll({ mutationKey: [key], exact: true })) {
+                if (settled.state.status !== 'loading') cache.remove(settled);
+              }
+            }
             setEditing(false);
           }}
         />
@@ -275,6 +286,11 @@ function Endpoint({
   const { create, rotate, retire, remove } = mutations;
   const [name, setName] = useState('');
   const [asking, setAsking] = useState<'retire' | 'remove' | null>(null);
+  const retireRef = useRef<HTMLButtonElement | null>(null);
+  const removeRef = useRef<HTMLButtonElement | null>(null);
+  /** The confirmation has no trigger of its own, so its opener takes focus back. */
+  const refocus = (ref: RefObject<HTMLButtonElement | null>) =>
+    setTimeout(() => ref.current?.focus(), 0);
   /** Rotate stays disabled for at least the hold, and for as long as its request is in flight. */
   const [held, setHeld] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout>>();
@@ -383,7 +399,13 @@ function Endpoint({
         leftButtons={
           canManage ? (
             <>
-              <Button type="button" variant="destructive" onClick={() => setAsking('remove')}>
+              <Button
+                ref={removeRef}
+                type="button"
+                variant="destructive"
+                aria-haspopup="dialog"
+                onClick={() => setAsking('remove')}
+              >
                 {localize('com_ui_delete')}
               </Button>
               <Share access={source.access} name={source.name} canManage={canManage} />
@@ -395,7 +417,13 @@ function Endpoint({
         buttons={
           canManage &&
           (source.rotating ? (
-            <Button type="button" variant="outline" onClick={() => setAsking('retire')}>
+            <Button
+              ref={retireRef}
+              type="button"
+              variant="outline"
+              aria-haspopup="dialog"
+              onClick={() => setAsking('retire')}
+            >
               {localize('com_ui_events_source_retire')}
             </Button>
           ) : (
@@ -427,6 +455,7 @@ function Endpoint({
         onOpenChange={(open) => {
           setAsking(open ? 'retire' : null);
           retire.reset();
+          if (!open) refocus(retireRef);
         }}
         onConfirm={() => retire.mutate(source.id, { onSuccess: () => setAsking(null) })}
       >
@@ -442,6 +471,7 @@ function Endpoint({
         onOpenChange={(open) => {
           setAsking(open ? 'remove' : null);
           remove.reset();
+          if (!open) refocus(removeRef);
         }}
         onConfirm={() =>
           remove.mutate(source.id, {

@@ -227,4 +227,57 @@ describe('Webhooks', () => {
     expect(await screen.findByDisplayValue('whsec_rotated')).toBeInTheDocument();
     expect(screen.queryByDisplayValue('whsec_made')).not.toBeInTheDocument();
   });
+
+  it('returns focus to Delete when its confirmation is dismissed', async () => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <Webhooks
+          open
+          access={{ read: true, manage: true, use: true }}
+          onOpenChange={() => {}}
+          triggerRef={createRef()}
+        />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Deploy events' }));
+    const remove = await screen.findByRole('button', { name: 'com_ui_delete' });
+    fireEvent.click(remove);
+    await screen.findByRole('alertdialog');
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    await act(async () => {
+      jest.advanceTimersByTime(10);
+    });
+    expect(remove).toHaveFocus();
+  });
+
+  it('drops a created webhook secret from the mutation cache once its endpoint closes', async () => {
+    const client = new QueryClient();
+    jest.mocked(dataService.createAgentEventSource).mockResolvedValue({
+      source: { id: 's2', name: 'CI', url: 'https://x.test/hook/s2', status: 'active' },
+      secret: 'whsec_made',
+    } as never);
+    render(
+      <QueryClientProvider client={client}>
+        <Webhooks
+          open
+          access={{ read: true, manage: true, use: true }}
+          onOpenChange={() => {}}
+          triggerRef={createRef()}
+        />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'com_ui_integrations_add_webhook' }));
+    fireEvent.change(await screen.findByLabelText('com_ui_name'), { target: { value: 'CI' } });
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_add' }));
+    expect(await screen.findByDisplayValue('whsec_made')).toBeInTheDocument();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    await act(async () => {
+      jest.advanceTimersByTime(10);
+    });
+    const held = client
+      .getMutationCache()
+      .getAll()
+      .some((mutation) => JSON.stringify(mutation.state.data ?? null).includes('whsec_made'));
+    expect(held).toBe(false);
+  });
 });
