@@ -65,8 +65,8 @@ describe('ResetPassword', () => {
     expect(setError).not.toHaveBeenCalled();
   });
 
-  it('keeps reporting an invalid link for any other failure', async () => {
-    renderWithFailure({ response: { data: {} } });
+  it('reports an expired link when the server refuses it', async () => {
+    renderWithFailure({ response: { status: 400, data: {} } });
 
     await submitNewPassword();
 
@@ -75,6 +75,18 @@ describe('ResetPassword', () => {
     ).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'com_auth_send_new_link' })).toBeInTheDocument();
     expect(screen.queryByText('com_auth_reset_password_incomplete')).not.toBeInTheDocument();
+  });
+
+  it('keeps the form for a retry when the request fails on its way', async () => {
+    renderWithFailure({ message: 'Network Error' });
+
+    await submitNewPassword();
+
+    expect(await screen.findByText('com_auth_error_login_server')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('heading', { name: 'com_auth_link_expired' }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByLabelText('com_auth_password_new')).toBeInTheDocument();
   });
 
   it('reserves inline validation slots and links aria-describedby on invalid input', async () => {
