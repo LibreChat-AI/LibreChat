@@ -254,8 +254,9 @@ export function getBoundUserApiKeyVariable(
   ) {
     return;
   }
-  // An unhashed legacy field cannot establish its original destination.
-  if (variable === 'MCP_API_KEY') return;
+  /** An unhashed legacy field still serves its own generated header, bound at request time to the
+   *  stored destination; saving never retains it, so the next save moves it to a hashed field. */
+  if (variable === 'MCP_API_KEY') return current ? undefined : variable;
   if (variable === (current ?? hashBinding(userApiKeyBinding(config)))) {
     return variable;
   }

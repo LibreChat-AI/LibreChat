@@ -469,7 +469,6 @@ export function applyRequestHeaders<T extends MCPOptions>(config: T): T {
       : carrier.requestHeaders;
   const merged = {
     ...carrier,
-    requestHeaders,
     headers: mergeHeaderMaps(carrier.headers, requestHeaders),
   };
   if (carrier.apiKey && isApiKeyHeaderOverridden(carrier.apiKey, requestHeaders)) {
@@ -482,8 +481,8 @@ export function applyRequestHeaders<T extends MCPOptions>(config: T): T {
       Object.entries(carrier.customUserVars).filter(([key]) => required.has(key)),
     );
   }
-  const { requestHeaders: _, ...runtime } = merged;
-  return runtime as T;
+  delete merged.requestHeaders;
+  return merged;
 }
 
 /**

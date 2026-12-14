@@ -1837,19 +1837,60 @@ describe('processMCPEnv', () => {
         expect('headers' in result && result.headers?.['X-Setting']).toBe('sample-setting');
       });
 
-      it('does not resolve a legacy key without a verifiable destination', () => {
-        const stored = {
+      describe('legacy unhashed key', () => {
+        const legacy = {
           ...config,
-          customUserVars: { MCP_API_KEY: declaration },
+          customUserVars: { MCP_API_KEY: declaration, SETTING: declaration },
           headers: { Authorization: 'Bearer {{MCP_API_KEY}}' },
         };
-        expect(
-          processMCPEnv({
+        const values = { MCP_API_KEY: 'legacy-value', SETTING: 'sample-setting' };
+
+        it('resolves only in its exact generated authentication header', () => {
+          const result = processMCPEnv({
+            options: {
+              ...legacy,
+              headers: { ...legacy.headers, 'X-Copy': '{{MCP_API_KEY}}' },
+              oauth_headers: { 'X-Copy': '{{MCP_API_KEY}}' },
+            },
+            dbSourced: true,
+            customUserVars: values,
+          });
+          expect(result).toMatchObject({
+            headers: { Authorization: 'Bearer legacy-value' },
+            customUserVars: { MCP_API_KEY: declaration, SETTING: declaration },
+          });
+          expect(JSON.stringify(result)).not.toContain('{{MCP_API_KEY}}');
+          expect(JSON.stringify(result).match(/legacy-value/g)).toHaveLength(1);
+        });
+
+        it.each([
+          ['an undeclared field', { ...legacy, customUserVars: { SETTING: declaration } }],
+          ['an edited header value', { ...legacy, headers: { Authorization: '{{MCP_API_KEY}}' } }],
+          [
+            'a different header name',
+            { ...legacy, headers: { 'X-Api-Key': 'Bearer {{MCP_API_KEY}}' } },
+          ],
+          [
+            'a duplicated header',
+            {
+              ...legacy,
+              headers: { ...legacy.headers, authorization: 'Bearer {{MCP_API_KEY}}' },
+            },
+          ],
+          ['a non-user key source', { ...legacy, apiKey: undefined }],
+          ['a destination set by a variable', { ...legacy, url: 'https://{{SETTING}}/mcp' }],
+        ])('refuses %s', (_case, stored) => {
+          const result = processMCPEnv({
             options: stored,
             dbSourced: true,
-            customUserVars: { MCP_API_KEY: 'sample-value' },
-          }),
-        ).toMatchObject({ headers: {}, customUserVars: {} });
+            customUserVars: values,
+          });
+          expect(JSON.stringify(result)).not.toContain('legacy-value');
+        });
+
+        it('is upgraded to the bound field on the next save', () => {
+          expect(getUserApiKeyVariable(config, legacy)).toBe(field);
+        });
       });
 
       it('keeps ordinary request header settings', () => {

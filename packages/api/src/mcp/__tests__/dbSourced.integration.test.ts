@@ -313,6 +313,33 @@ describe('dbSourced header security – integration', () => {
     expect(server.getLastHeaders().authorization).toBe('Bearer saved-user-secret');
   });
 
+  it('sends a legacy unhashed key only in its generated header', async () => {
+    const resolved = processMCPEnv({
+      options: {
+        type: 'streamable-http',
+        url: server.url,
+        apiKey: { source: 'user', authorization_type: 'bearer' },
+        customUserVars: { MCP_API_KEY: { title: 'API Key', description: 'Per-user key' } },
+        headers: { Authorization: 'Bearer {{MCP_API_KEY}}', 'X-Copy': '{{MCP_API_KEY}}' },
+      },
+      dbSourced: true,
+      customUserVars: { MCP_API_KEY: 'legacy-user-secret' },
+    });
+    conn = new MCPConnection({
+      serverName: 'legacy-bound-key',
+      serverConfig: resolved,
+      useSSRFProtection: false,
+    });
+    if ('headers' in resolved) {
+      conn.setRequestHeaders(resolved.headers || {});
+    }
+    await conn.connect();
+    await conn.fetchTools();
+    const captured = server.getLastHeaders();
+    expect(captured.authorization).toBe('Bearer legacy-user-secret');
+    expect(captured['x-copy']).toBeUndefined();
+  });
+
   it('DB-sourced: resolves {{USER_SETTING}} via customUserVars', async () => {
     const options: MCPOptions = {
       type: 'streamable-http',

@@ -1286,7 +1286,7 @@ describe('ServerConfigsDB', () => {
       ).toContain('another-users-secret');
     });
 
-    it('replaces an unverifiable legacy field on the next save', async () => {
+    it('serves a legacy field until the next save replaces it', async () => {
       const created = await serverConfigsDB.add('temp-name', config, userId);
       const legacy = {
         ...config,
@@ -1297,6 +1297,11 @@ describe('ServerConfigsDB', () => {
         { serverName: created.serverName },
         { $set: { config: legacy } },
       );
+      const legacyVars = { MCP_API_KEY: 'legacy-secret' };
+      const stored = await serverConfigsDB.get(created.serverName, userId);
+      expect(processMCPEnv({ options: stored!, customUserVars: legacyVars })).toMatchObject({
+        headers: { Authorization: 'Bearer legacy-secret' },
+      });
       await serverConfigsDB.update(
         created.serverName,
         { ...config, description: 'Cosmetic change' },
@@ -1306,6 +1311,9 @@ describe('ServerConfigsDB', () => {
       expect(Object.keys(updated?.customUserVars ?? {})).toEqual(
         Object.keys(created.config.customUserVars ?? {}),
       );
+      expect(
+        JSON.stringify(processMCPEnv({ options: updated!, customUserVars: legacyVars })),
+      ).not.toContain('legacy-secret');
     });
   });
 
