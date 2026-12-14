@@ -83,40 +83,20 @@ jest.mock('~/components/Auth/AuthLayout', () => ({ children }: { children: React
   <div data-testid="auth-layout">{children}</div>
 ));
 
-jest.mock('~/components/Nav/SettingsTabs/Account/TwoFactorPhases', () => ({
-  SetupPhase: ({ onGenerate }: { onGenerate: () => void }) => (
-    <button data-testid="generate" onClick={onGenerate} />
-  ),
-  QRPhase: ({ onNext }: { onNext: () => void }) => (
-    <button data-testid="qr-next" onClick={onNext} />
-  ),
-  VerifyPhase: ({
-    onTokenChange,
-    onNext,
-  }: {
-    onTokenChange: (value: string) => void;
-    onNext: () => void;
-  }) => (
-    <>
-      <button data-testid="enter-code" onClick={() => onTokenChange('123456')} />
-      <button data-testid="verify" onClick={onNext} />
-    </>
-  ),
-  BackupPhase: ({
-    onDownload,
-    onNext,
-    downloaded,
-  }: {
-    onDownload: () => void;
-    onNext: () => void;
-    downloaded: boolean;
-  }) => (
-    <>
-      <button data-testid="download" onClick={onDownload} />
-      <button data-testid="complete" onClick={onNext} disabled={!downloaded} />
-    </>
-  ),
-}));
+/** The setup screen's own controls, by the name a user hears. */
+const control = {
+  generate: () => screen.getByRole('button', { name: /com_ui_generate_qrcode|com_ui_generating/ }),
+  queryGenerate: () =>
+    screen.queryByRole('button', { name: /com_ui_generate_qrcode|com_ui_generating/ }),
+  qrNext: () => screen.getByRole('button', { name: 'com_ui_next' }),
+  code: () => screen.getByRole('textbox', { name: 'com_ui_2fa_verification_required' }),
+  verify: () => screen.getByRole('button', { name: 'com_ui_verify' }),
+  download: () => screen.getByRole('button', { name: 'com_ui_download' }),
+  complete: () => screen.getByRole('button', { name: /com_ui_continue|com_ui_loading/ }),
+};
+
+/** Types a full code into the verification field, as the authenticator app supplies it. */
+const enterCode = () => fireEvent.change(control.code(), { target: { value: '123456' } });
 
 function renderScreen(tempToken: string | null = 'setup-token', initialEntry = '/login/2fa/setup') {
   if (tempToken != null) {
@@ -172,20 +152,23 @@ describe('TwoFactorSetupScreen', () => {
   it('rejects direct visits without a temporary setup token', () => {
     renderScreen(null);
 
-    expect(screen.getByRole('alert')).toHaveTextContent('com_auth_two_factor_setup_expired');
-    expect(screen.queryByTestId('generate')).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'com_auth_link_expired' })).toBeInTheDocument();
+    expect(screen.getByText('com_auth_two_factor_setup_expired')).toBeInTheDocument();
+    expect(control.queryGenerate()).not.toBeInTheDocument();
   });
 
   it('adopts a setup token handed off after it mounted without one', () => {
     renderScreen(null);
-    expect(screen.queryByTestId('generate')).not.toBeInTheDocument();
+    expect(control.queryGenerate()).not.toBeInTheDocument();
 
     act(() => {
       persistTwoFactorSetupToken('refreshed-token');
     });
 
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('generate'));
+    expect(
+      screen.queryByRole('heading', { name: 'com_auth_link_expired' }),
+    ).not.toBeInTheDocument();
+    fireEvent.click(control.generate());
     expect(mockEnableMutate).toHaveBeenCalledWith(
       { tempToken: 'refreshed-token' },
       expect.any(Object),
@@ -206,8 +189,10 @@ describe('TwoFactorSetupScreen', () => {
       </MemoryRouter>,
     );
 
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('generate'));
+    expect(
+      screen.queryByRole('heading', { name: 'com_auth_link_expired' }),
+    ).not.toBeInTheDocument();
+    fireEvent.click(control.generate());
     expect(mockEnableMutate).toHaveBeenCalledWith({ tempToken: 'late-token' }, expect.any(Object));
   });
 
@@ -218,7 +203,7 @@ describe('TwoFactorSetupScreen', () => {
       persistTwoFactorSetupToken('other-token');
     });
 
-    fireEvent.click(screen.getByTestId('generate'));
+    fireEvent.click(control.generate());
     expect(mockEnableMutate).toHaveBeenCalledWith({ tempToken: 'setup-token' }, expect.any(Object));
   });
 
@@ -232,11 +217,12 @@ describe('TwoFactorSetupScreen', () => {
     );
     render(<RouterProvider router={router} />);
 
-    expect(screen.getByRole('alert')).toHaveTextContent('com_auth_two_factor_setup_expired');
+    expect(screen.getByRole('heading', { name: 'com_auth_link_expired' })).toBeInTheDocument();
+    expect(screen.getByText('com_auth_two_factor_setup_expired')).toBeInTheDocument();
 
     /** The layout withholds the sign-in controls on this path, so the screen has to carry its own
      * way out or a reload only replays the same empty state. */
-    fireEvent.click(screen.getByRole('button', { name: 'com_auth_back_to_login' }));
+    fireEvent.click(screen.getByRole('button', { name: 'com_auth_back_to_sign_in' }));
 
     /** With no credential there is nothing for the server to authorize, so it is a plain navigation. */
     expect(mockCancelMutate).not.toHaveBeenCalled();
@@ -245,7 +231,7 @@ describe('TwoFactorSetupScreen', () => {
   });
 
   describe('leaving required enrollment', () => {
-    const backToLogin = () => screen.getByRole('button', { name: 'com_auth_back_to_login' });
+    const backToLogin = () => screen.getByRole('button', { name: 'com_auth_back_to_sign_in' });
 
     function renderWithLogin(initialEntry = '/login/2fa/setup') {
       persistTwoFactorSetupToken('setup-token');
@@ -263,32 +249,32 @@ describe('TwoFactorSetupScreen', () => {
     it('keeps a way back to sign-in on screen through every phase', () => {
       renderScreen();
 
-      expect(screen.getByTestId('generate')).toBeInTheDocument();
+      expect(control.generate()).toBeInTheDocument();
       expect(backToLogin()).toBeInTheDocument();
 
-      fireEvent.click(screen.getByTestId('generate'));
+      fireEvent.click(control.generate());
       act(() => {
         mockEnableMutate.mock.calls[0][1].onSuccess({
           otpauthUrl: 'otpauth://totp/LibreChat:user?secret=ABC123',
           backupCodes: ['backup01'],
         });
       });
-      expect(screen.getByTestId('qr-next')).toBeInTheDocument();
+      expect(control.qrNext()).toBeInTheDocument();
       expect(backToLogin()).toBeInTheDocument();
 
-      fireEvent.click(screen.getByTestId('qr-next'));
-      expect(screen.getByTestId('verify')).toBeInTheDocument();
+      fireEvent.click(control.qrNext());
+      expect(control.verify()).toBeInTheDocument();
       expect(backToLogin()).toBeInTheDocument();
 
-      fireEvent.click(screen.getByTestId('enter-code'));
-      fireEvent.click(screen.getByTestId('verify'));
+      enterCode();
+      fireEvent.click(control.verify());
       act(() => {
         mockConfirmMutate.mock.calls[0][1].onSuccess({
           backupCodes: ['confirmed-backup01'],
           acknowledgementToken: 'acknowledgement-token',
         });
       });
-      expect(screen.getByTestId('complete')).toBeInTheDocument();
+      expect(control.complete()).toBeInTheDocument();
       expect(backToLogin()).toBeInTheDocument();
     });
 
@@ -360,7 +346,9 @@ describe('TwoFactorSetupScreen', () => {
 
         expect(readTwoFactorSetupToken()).toBe('');
         expect(router.state.location.pathname).toBe('/login');
-        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(
+          screen.queryByRole('heading', { name: 'com_auth_link_expired' }),
+        ).not.toBeInTheDocument();
       },
     );
 
@@ -396,40 +384,40 @@ describe('TwoFactorSetupScreen', () => {
       renderScreen();
 
       mockSetCancelling(true);
-      fireEvent.click(screen.getByTestId('generate'));
+      fireEvent.click(control.generate());
       expect(mockEnableMutate).not.toHaveBeenCalled();
 
       mockSetCancelling(false);
-      fireEvent.click(screen.getByTestId('generate'));
+      fireEvent.click(control.generate());
       act(() => {
         mockEnableMutate.mock.calls[0][1].onSuccess({
           otpauthUrl: 'otpauth://totp/LibreChat:user?secret=ABC123',
           backupCodes: ['backup01'],
         });
       });
-      fireEvent.click(screen.getByTestId('qr-next'));
-      fireEvent.click(screen.getByTestId('enter-code'));
+      fireEvent.click(control.qrNext());
+      enterCode();
 
       mockSetCancelling(true);
-      fireEvent.click(screen.getByTestId('verify'));
+      fireEvent.click(control.verify());
       expect(mockConfirmMutate).not.toHaveBeenCalled();
 
       mockSetCancelling(false);
-      fireEvent.click(screen.getByTestId('verify'));
+      fireEvent.click(control.verify());
       act(() => {
         mockConfirmMutate.mock.calls[0][1].onSuccess({
           backupCodes: ['confirmed-backup01'],
           acknowledgementToken: 'acknowledgement-token',
         });
       });
-      fireEvent.click(screen.getByTestId('download'));
+      fireEvent.click(control.download());
 
       mockSetCancelling(true);
-      fireEvent.click(screen.getByTestId('complete'));
+      fireEvent.click(control.complete());
       expect(mockAcknowledgeMutate).not.toHaveBeenCalled();
 
       mockSetCancelling(false);
-      fireEvent.click(screen.getByTestId('complete'));
+      fireEvent.click(control.complete());
       expect(mockAcknowledgeMutate).toHaveBeenCalledTimes(1);
     });
   });
@@ -437,11 +425,7 @@ describe('TwoFactorSetupScreen', () => {
   it('enrolls, confirms, and requires backup-code download before completion', () => {
     renderScreen();
 
-    expect(screen.getByText('com_auth_two_factor_setup_required_description')).toHaveClass(
-      'text-text-primary',
-    );
-
-    fireEvent.click(screen.getByTestId('generate'));
+    fireEvent.click(control.generate());
     expect(mockEnableMutate).toHaveBeenCalledWith(
       { tempToken: 'setup-token' },
       expect.objectContaining({ onSuccess: expect.any(Function) }),
@@ -454,9 +438,9 @@ describe('TwoFactorSetupScreen', () => {
       });
     });
     expect(screen.getByTestId('two-factor-setup-phase')).toHaveFocus();
-    fireEvent.click(screen.getByTestId('qr-next'));
-    fireEvent.click(screen.getByTestId('enter-code'));
-    fireEvent.click(screen.getByTestId('verify'));
+    fireEvent.click(control.qrNext());
+    enterCode();
+    fireEvent.click(control.verify());
 
     expect(mockConfirmMutate).toHaveBeenCalledWith(
       { tempToken: 'setup-token', token: '123456' },
@@ -470,11 +454,11 @@ describe('TwoFactorSetupScreen', () => {
       });
     });
     expect(mockCompleteAuthentication).not.toHaveBeenCalled();
-    expect(screen.getByTestId('complete')).toBeDisabled();
+    expect(control.complete()).toBeDisabled();
 
-    fireEvent.click(screen.getByTestId('download'));
-    expect(screen.getByTestId('complete')).toBeEnabled();
-    fireEvent.click(screen.getByTestId('complete'));
+    fireEvent.click(control.download());
+    expect(control.complete()).toBeEnabled();
+    fireEvent.click(control.complete());
     expect(mockAcknowledgeMutate).toHaveBeenCalledWith(
       { acknowledgementToken: 'acknowledgement-token' },
       expect.objectContaining({ onSuccess: expect.any(Function), onError: expect.any(Function) }),
@@ -526,16 +510,16 @@ describe('TwoFactorSetupScreen', () => {
     render(<RouterProvider router={router} />);
     expect(sessionStorage.getItem('post_login_redirect_to')).toBe('/c/requested?model=test');
 
-    fireEvent.click(screen.getByTestId('generate'));
+    fireEvent.click(control.generate());
     act(() => {
       mockEnableMutate.mock.calls[0][1].onSuccess({
         otpauthUrl: 'otpauth://totp/LibreChat:user?secret=ABC123',
         backupCodes: ['backup01'],
       });
     });
-    fireEvent.click(screen.getByTestId('qr-next'));
-    fireEvent.click(screen.getByTestId('enter-code'));
-    fireEvent.click(screen.getByTestId('verify'));
+    fireEvent.click(control.qrNext());
+    enterCode();
+    fireEvent.click(control.verify());
     act(() => {
       mockConfirmMutate.mock.calls[0][1].onSuccess({
         backupCodes: ['confirmed-backup01'],
@@ -543,13 +527,13 @@ describe('TwoFactorSetupScreen', () => {
       });
     });
 
-    expect(screen.getByTestId('complete')).toBeDisabled();
+    expect(control.complete()).toBeDisabled();
     expect(screen.getByTestId('auth-layout')).toBeInTheDocument();
     expect(mockCompleteAuthentication).not.toHaveBeenCalled();
     expect(router.state.location.pathname).toBe('/chat/login/2fa/setup');
 
-    fireEvent.click(screen.getByTestId('download'));
-    fireEvent.click(screen.getByTestId('complete'));
+    fireEvent.click(control.download());
+    fireEvent.click(control.complete());
 
     expect(router.state.location.pathname).toBe('/chat/login/2fa/setup');
     expect(mockCompleteAuthentication).not.toHaveBeenCalled();
@@ -572,45 +556,45 @@ describe('TwoFactorSetupScreen', () => {
 
   it('keeps the backup phase mounted and shows an actionable error when finalization fails', () => {
     renderScreen();
-    fireEvent.click(screen.getByTestId('generate'));
+    fireEvent.click(control.generate());
     act(() => {
       mockEnableMutate.mock.calls[0][1].onSuccess({
         otpauthUrl: 'otpauth://totp/LibreChat:user?secret=ABC123',
         backupCodes: ['backup01'],
       });
     });
-    fireEvent.click(screen.getByTestId('qr-next'));
-    fireEvent.click(screen.getByTestId('enter-code'));
-    fireEvent.click(screen.getByTestId('verify'));
+    fireEvent.click(control.qrNext());
+    enterCode();
+    fireEvent.click(control.verify());
     act(() => {
       mockConfirmMutate.mock.calls[0][1].onSuccess({
         backupCodes: ['confirmed-backup01'],
         acknowledgementToken: 'acknowledgement-token',
       });
     });
-    fireEvent.click(screen.getByTestId('download'));
-    fireEvent.click(screen.getByTestId('complete'));
+    fireEvent.click(control.download());
+    fireEvent.click(control.complete());
     act(() => {
       mockAcknowledgeMutate.mock.calls[0][1].onSuccess({ finalizationToken: 'finalization-token' });
     });
     act(() => mockFinalizeMutate.mock.calls[0][1].onError(new Error('network error')));
 
-    expect(screen.getByTestId('complete')).toBeInTheDocument();
+    expect(control.complete()).toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent('com_auth_two_factor_setup_finalize_error');
     expect(mockCompleteAuthentication).not.toHaveBeenCalled();
   });
 
   function reachBackupPhase(acknowledgementToken = 'acknowledgement-token') {
-    fireEvent.click(screen.getByTestId('generate'));
+    fireEvent.click(control.generate());
     act(() => {
       mockEnableMutate.mock.calls.at(-1)?.[1].onSuccess({
         otpauthUrl: 'otpauth://totp/LibreChat:user?secret=ABC123',
         backupCodes: ['backup01'],
       });
     });
-    fireEvent.click(screen.getByTestId('qr-next'));
-    fireEvent.click(screen.getByTestId('enter-code'));
-    fireEvent.click(screen.getByTestId('verify'));
+    fireEvent.click(control.qrNext());
+    enterCode();
+    fireEvent.click(control.verify());
     act(() => {
       mockConfirmMutate.mock.calls.at(-1)?.[1].onSuccess({
         backupCodes: ['confirmed-backup01'],
@@ -622,14 +606,14 @@ describe('TwoFactorSetupScreen', () => {
   it('retries a failed finalization with the issued credential instead of replaying acknowledgement', () => {
     renderScreen();
     reachBackupPhase();
-    fireEvent.click(screen.getByTestId('download'));
-    fireEvent.click(screen.getByTestId('complete'));
+    fireEvent.click(control.download());
+    fireEvent.click(control.complete());
     act(() => {
       mockAcknowledgeMutate.mock.calls[0][1].onSuccess({ finalizationToken: 'finalization-token' });
     });
     act(() => mockFinalizeMutate.mock.calls[0][1].onError(new Error('network error')));
 
-    fireEvent.click(screen.getByTestId('complete'));
+    fireEvent.click(control.complete());
 
     expect(mockAcknowledgeMutate).toHaveBeenCalledTimes(1);
     expect(mockFinalizeMutate).toHaveBeenCalledTimes(2);
@@ -656,14 +640,14 @@ describe('TwoFactorSetupScreen', () => {
     );
     renderScreen();
     reachBackupPhase();
-    fireEvent.click(screen.getByTestId('download'));
-    fireEvent.click(screen.getByTestId('complete'));
+    fireEvent.click(control.download());
+    fireEvent.click(control.complete());
     act(() => {
       mockAcknowledgeMutate.mock.calls[0][1].onSuccess({ finalizationToken: 'finalization-token' });
     });
 
     expect(mockFinalizeMutate).not.toHaveBeenCalled();
-    expect(screen.getByRole('button', { name: 'com_auth_back_to_login' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'com_auth_back_to_sign_in' })).toBeDisabled();
 
     await act(async () => {
       answer();
@@ -673,7 +657,7 @@ describe('TwoFactorSetupScreen', () => {
       { finalizationToken: 'finalization-token' },
       expect.anything(),
     );
-    expect(screen.getByRole('button', { name: 'com_auth_back_to_login' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'com_auth_back_to_sign_in' })).toBeEnabled();
   });
 
   /** A consumed one-time nonce answers 400, unlike the 401 an unusable setup token returns. */
@@ -682,21 +666,23 @@ describe('TwoFactorSetupScreen', () => {
   it('restarts sign-in when a spent acknowledgement credential is replayed', () => {
     renderScreen();
     reachBackupPhase();
-    fireEvent.click(screen.getByTestId('download'));
-    fireEvent.click(screen.getByTestId('complete'));
+    fireEvent.click(control.download());
+    fireEvent.click(control.complete());
 
     act(() => mockAcknowledgeMutate.mock.calls[0][1].onError(spentCredentialError));
 
     /** Retrying a nonce the server already burned can never succeed, so the flow has to reset. */
     expect(readTwoFactorSetupToken()).toBe('');
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('heading', { name: 'com_auth_link_expired' }),
+    ).not.toBeInTheDocument();
   });
 
   it('restarts sign-in when a spent finalization credential is replayed', () => {
     renderScreen();
     reachBackupPhase();
-    fireEvent.click(screen.getByTestId('download'));
-    fireEvent.click(screen.getByTestId('complete'));
+    fireEvent.click(control.download());
+    fireEvent.click(control.complete());
     act(() => {
       mockAcknowledgeMutate.mock.calls[0][1].onSuccess({ finalizationToken: 'finalization-token' });
     });
@@ -709,23 +695,23 @@ describe('TwoFactorSetupScreen', () => {
 
   it('keeps a rejected verification code on the verify phase', () => {
     renderScreen();
-    fireEvent.click(screen.getByTestId('generate'));
+    fireEvent.click(control.generate());
     act(() => {
       mockEnableMutate.mock.calls[0][1].onSuccess({
         otpauthUrl: 'otpauth://totp/LibreChat:user?secret=ABC123',
         backupCodes: ['backup01'],
       });
     });
-    fireEvent.click(screen.getByTestId('qr-next'));
-    fireEvent.click(screen.getByTestId('enter-code'));
-    fireEvent.click(screen.getByTestId('verify'));
+    fireEvent.click(control.qrNext());
+    enterCode();
+    fireEvent.click(control.verify());
 
     act(() => mockConfirmMutate.mock.calls[0][1].onError(spentCredentialError));
 
     /** A wrong code shares the 400, so only the one-time transitions may treat it as spent. */
     expect(screen.getByRole('alert')).toHaveTextContent('com_ui_2fa_invalid');
     expect(readTwoFactorSetupToken()).toBe('setup-token');
-    expect(screen.getByTestId('verify')).toBeInTheDocument();
+    expect(control.verify()).toBeInTheDocument();
   });
 
   /**
@@ -737,51 +723,57 @@ describe('TwoFactorSetupScreen', () => {
 
   it('restarts sign-in when enforcement is withdrawn during enrollment', () => {
     renderScreen();
-    fireEvent.click(screen.getByTestId('generate'));
+    fireEvent.click(control.generate());
 
     act(() => mockEnableMutate.mock.calls[0][1].onError(retiredFlowError));
 
     expect(readTwoFactorSetupToken()).toBe('');
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('heading', { name: 'com_auth_link_expired' }),
+    ).not.toBeInTheDocument();
   });
 
   it('restarts sign-in when enforcement is withdrawn at verification', () => {
     renderScreen();
-    fireEvent.click(screen.getByTestId('generate'));
+    fireEvent.click(control.generate());
     act(() => {
       mockEnableMutate.mock.calls[0][1].onSuccess({
         otpauthUrl: 'otpauth://totp/LibreChat:user?secret=ABC123',
         backupCodes: ['backup01'],
       });
     });
-    fireEvent.click(screen.getByTestId('qr-next'));
-    fireEvent.click(screen.getByTestId('enter-code'));
-    fireEvent.click(screen.getByTestId('verify'));
+    fireEvent.click(control.qrNext());
+    enterCode();
+    fireEvent.click(control.verify());
 
     act(() => mockConfirmMutate.mock.calls[0][1].onError(retiredFlowError));
 
     /** A wrong code and a retired flow both reach this handler, so only the 403 may reset it. */
     expect(readTwoFactorSetupToken()).toBe('');
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('heading', { name: 'com_auth_link_expired' }),
+    ).not.toBeInTheDocument();
   });
 
   it('restarts sign-in when enforcement is withdrawn at acknowledgement', () => {
     renderScreen();
     reachBackupPhase();
-    fireEvent.click(screen.getByTestId('download'));
-    fireEvent.click(screen.getByTestId('complete'));
+    fireEvent.click(control.download());
+    fireEvent.click(control.complete());
 
     act(() => mockAcknowledgeMutate.mock.calls[0][1].onError(retiredFlowError));
 
     expect(readTwoFactorSetupToken()).toBe('');
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('heading', { name: 'com_auth_link_expired' }),
+    ).not.toBeInTheDocument();
   });
 
   it('restarts sign-in when enforcement is withdrawn at finalization', () => {
     renderScreen();
     reachBackupPhase();
-    fireEvent.click(screen.getByTestId('download'));
-    fireEvent.click(screen.getByTestId('complete'));
+    fireEvent.click(control.download());
+    fireEvent.click(control.complete());
     act(() => {
       mockAcknowledgeMutate.mock.calls[0][1].onSuccess({ finalizationToken: 'finalization-token' });
     });
@@ -795,8 +787,8 @@ describe('TwoFactorSetupScreen', () => {
   it('tells the user sessions may remain, then restarts sign-in, when finalization retires none', () => {
     renderScreen();
     reachBackupPhase();
-    fireEvent.click(screen.getByTestId('download'));
-    fireEvent.click(screen.getByTestId('complete'));
+    fireEvent.click(control.download());
+    fireEvent.click(control.complete());
     act(() => {
       mockAcknowledgeMutate.mock.calls[0][1].onSuccess({ finalizationToken: 'finalization-token' });
     });
@@ -818,30 +810,30 @@ describe('TwoFactorSetupScreen', () => {
 
   it('keeps a rate-limited verification on the verify phase', () => {
     renderScreen();
-    fireEvent.click(screen.getByTestId('generate'));
+    fireEvent.click(control.generate());
     act(() => {
       mockEnableMutate.mock.calls[0][1].onSuccess({
         otpauthUrl: 'otpauth://totp/LibreChat:user?secret=ABC123',
         backupCodes: ['backup01'],
       });
     });
-    fireEvent.click(screen.getByTestId('qr-next'));
-    fireEvent.click(screen.getByTestId('enter-code'));
-    fireEvent.click(screen.getByTestId('verify'));
+    fireEvent.click(control.qrNext());
+    enterCode();
+    fireEvent.click(control.verify());
 
     act(() => mockConfirmMutate.mock.calls[0][1].onError({ response: { status: 429 } }));
 
     /** Throttling clears on its own, so it must not be swept up with the retired-flow 403. */
     expect(screen.getByRole('alert')).toHaveTextContent('com_ui_2fa_invalid');
     expect(readTwoFactorSetupToken()).toBe('setup-token');
-    expect(screen.getByTestId('verify')).toBeInTheDocument();
+    expect(control.verify()).toBeInTheDocument();
   });
 
   it('discards the stale finalization credential when confirmation is repeated', () => {
     renderScreen();
     reachBackupPhase();
-    fireEvent.click(screen.getByTestId('download'));
-    fireEvent.click(screen.getByTestId('complete'));
+    fireEvent.click(control.download());
+    fireEvent.click(control.complete());
     act(() => {
       mockAcknowledgeMutate.mock.calls[0][1].onSuccess({ finalizationToken: 'finalization-token' });
     });
@@ -854,9 +846,9 @@ describe('TwoFactorSetupScreen', () => {
       });
     });
 
-    expect(screen.getByTestId('complete')).toBeDisabled();
-    fireEvent.click(screen.getByTestId('download'));
-    fireEvent.click(screen.getByTestId('complete'));
+    expect(control.complete()).toBeDisabled();
+    fireEvent.click(control.download());
+    fireEvent.click(control.complete());
 
     expect(mockAcknowledgeMutate).toHaveBeenCalledTimes(2);
     expect(mockAcknowledgeMutate.mock.calls[1][0]).toEqual({

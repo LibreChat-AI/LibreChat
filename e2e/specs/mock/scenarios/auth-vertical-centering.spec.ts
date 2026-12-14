@@ -82,7 +82,7 @@ const SCREENS: Screen[] = [
       await page.locator('#password').fill('SyntheticPass123!');
       await page.getByTestId('login-button').click();
     },
-    ready: (page) => page.getByText(/one-time password application/i),
+    ready: (page) => page.getByText(/from your authenticator app/i),
   },
   {
     name: 'two-factor setup',
@@ -242,7 +242,11 @@ test.describe('auth screens are vertically centered', () => {
       await open(page, screen);
 
       const box = await measure(page);
-      const logo = await page.locator('img[src="assets/logo.svg"]').boundingBox();
+      /** Setup opens with its step marker where the other cards draw the logo. */
+      const logo = await page
+        .locator('img[src="assets/logo.svg"], [role="img"][aria-label^="Step"]')
+        .first()
+        .boundingBox();
       expect(box.scrollHeight, `${screen.name} should overflow a 480px viewport`).toBeGreaterThan(
         box.viewport,
       );
