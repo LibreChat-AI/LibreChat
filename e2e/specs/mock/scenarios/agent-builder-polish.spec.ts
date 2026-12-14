@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { NEW_CHAT_PATH } from '../helpers';
-import { openAgentBuilder, selectMockModel } from '../agents.helpers';
+import { openAgentBuilder, selectMockModel, openModelParameters } from '../agents.helpers';
 import { probeStyle } from './style.helpers';
 
 /**
@@ -106,6 +106,7 @@ test('pressing Reset Model Parameters spins its icon once @scenario:reset-model-
 }) => {
   const form = await openAgentBuilder(page);
   await selectMockModel(page);
+  await openModelParameters(page);
 
   const reset = form.getByRole('button', { name: 'Reset Model Parameters' });
   const animation = () =>

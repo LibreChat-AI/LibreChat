@@ -119,9 +119,7 @@ async function openChannels(page: Page, kinds: Kind[]) {
   const form = await openAgentBuilder(page, { navigate: false });
   await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
   await page.getByRole('option', { name, exact: true }).click();
-  const section = form
-    .locator('section')
-    .filter({ has: page.getByRole('heading', { name: 'Channels', exact: true }) });
+  const section = form.getByRole('region', { name: 'Channels', exact: true });
   await expect(section).toBeVisible({ timeout: 10_000 });
   return { section, calls, cleanup: () => cleanupAgent(page, agent.id) };
 }

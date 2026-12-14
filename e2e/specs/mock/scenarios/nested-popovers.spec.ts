@@ -108,12 +108,7 @@ async function openEnvironmentSelect(page: Page) {
   await page.getByRole('option', { name, exact: true }).click();
   await expect(form.getByLabel('Agent name')).toHaveValue(name);
 
-  const row = form
-    .getByText('Run Code', { exact: true })
-    .first()
-    .locator('xpath=ancestor::div[contains(@class,"group")][1]');
-  await row.hover();
-  await row.getByRole('button', { name: 'Configure' }).click();
+  await form.getByRole('button', { name: 'Manage Run Code', exact: true }).click();
   const dialog = page.getByRole('dialog');
   const stateful = dialog.getByTestId('stateful-code-sessions');
   await expect(stateful).toBeVisible({ timeout: 15000 });

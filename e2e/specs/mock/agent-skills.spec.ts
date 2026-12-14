@@ -259,7 +259,7 @@ test.describe('Agent Builder skills', () => {
       let form = await openAgentBuilder(page);
       await form.getByLabel('Agent name').fill(agentName);
       await form.getByLabel('Agent description').fill(agentDescription);
-      await selectMockModel(page, true);
+      await selectMockModel(page);
       form = page.getByRole('form', { name: 'Agent configuration form' });
 
       const dialog = await openSkillsDialog(page, form);
@@ -518,7 +518,7 @@ test.describe('Agent Builder skills', () => {
       let form = await openAgentBuilder(page);
       await form.getByLabel('Agent name').fill(agentName);
       await form.getByLabel('Agent description').fill(agentDescription);
-      await selectMockModel(page, true);
+      await selectMockModel(page);
       form = page.getByRole('form', { name: 'Agent configuration form' });
 
       const offSkillsRadio = form.getByRole('radio', { name: 'Off', exact: true });
@@ -679,7 +679,7 @@ test.describe('Agent Builder skills', () => {
       let form = await openAgentBuilder(page);
       await form.getByLabel('Agent name').fill(agentName);
       await form.getByLabel('Agent description').fill(agentDescription);
-      await selectMockModel(page, true);
+      await selectMockModel(page);
       form = page.getByRole('form', { name: 'Agent configuration form' });
 
       const skillsDialog = await openSkillsDialog(page, form);
@@ -790,7 +790,7 @@ test.describe('Agent Builder skills', () => {
       let form = await openAgentBuilder(page);
       await form.getByLabel('Agent name').fill(agentName);
       await form.getByLabel('Agent description').fill(agentDescription);
-      await selectMockModel(page, true);
+      await selectMockModel(page);
       form = page.getByRole('form', { name: 'Agent configuration form' });
 
       const nextPageResponsePromise = page.waitForResponse(

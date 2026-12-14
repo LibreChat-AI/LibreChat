@@ -164,11 +164,15 @@ export async function closeMobileDrawer(page: Page) {
   }).toPass();
 }
 
-export async function selectMockModel(page: Page, clickBackToBuilder = false) {
+/** Opens the model's parameters from the builder's Model row. */
+export async function openModelParameters(page: Page) {
   const form = page.getByRole('form', { name: 'Agent configuration form' });
-
-  await form.locator('label[for="provider"] + button').click();
+  await form.getByRole('button', { name: 'Model Parameters', exact: true }).click();
   await expect(form.getByText('Model Parameters', { exact: true })).toBeVisible();
+}
+
+export async function selectMockModel(page: Page) {
+  const form = page.getByRole('form', { name: 'Agent configuration form' });
 
   /** One selector lists each provider with its models, the one the chat header uses. */
   await form.locator('#provider').click();
@@ -178,11 +182,6 @@ export async function selectMockModel(page: Page, clickBackToBuilder = false) {
     .getByRole('option', { name: new RegExp(`^${MOCK_ENDPOINTS[0].model}(?: selected)?$`) })
     .click();
   await expect(form.locator('#provider')).toContainText(MOCK_ENDPOINTS[0].model);
-
-  if (clickBackToBuilder) {
-    await form.getByRole('button', { name: 'Back to builder' }).click();
-    await expect(page.getByRole('form', { name: 'Agent configuration form' })).toBeVisible();
-  }
 }
 
 export async function cleanupAgent(page: Page, agentId?: string) {

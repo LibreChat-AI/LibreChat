@@ -118,7 +118,7 @@ const withAlpha = (rgb: string, alpha: number) =>
 async function showProviderChip(page: Page, mode: string, themed: boolean): Promise<Locator> {
   await page.goto(`${NEW_CHAT_PATH}${themeQuery(mode, themed)}`, { timeout: 15000 });
   await openAgentBuilder(page, { navigate: false });
-  await selectMockModel(page, true);
+  await selectMockModel(page);
   const chip = page.locator('#provider').locator('div.rounded-full').first();
   await expect(chip).toBeVisible();
   return chip;
