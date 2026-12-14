@@ -128,7 +128,9 @@ function AuthLayout({
   };
 
   const renderCard = () => {
-    if (hasStartupConfigError) {
+    /** Only a screen with no config to render from is replaced: a background refetch that fails
+     *  keeps the form, and whatever the user typed, on screen. */
+    if (hasStartupConfigError && startupConfig == null) {
       return (
         <AuthStatus
           icon={CloudOff}
