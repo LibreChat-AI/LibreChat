@@ -1,5 +1,5 @@
 import type { SubjectAdapter } from './subject';
-import { createRunSettler, settleStoppedTurn } from './settle';
+import { classifyTurnFailure, createRunSettler, settleStoppedTurn } from './settle';
 
 type Adapter = Pick<SubjectAdapter, 'claims' | 'settle'>;
 
@@ -142,5 +142,30 @@ describe('settleStoppedTurn', () => {
     expect(mine.settle).toHaveBeenCalledWith(
       expect.objectContaining({ status: 'interrupted', error: 'Scheduled run was stopped' }),
     );
+  });
+});
+
+describe('classifyTurnFailure', () => {
+  const balance = new Error(JSON.stringify({ type: 'token_balance', balance: 0, tokenCost: 12 }));
+
+  it('settles a balance refusal as skipped for the balance', () => {
+    expect(classifyTurnFailure(balance)).toEqual({ status: 'skipped_balance' });
+  });
+
+  it('settles any other failure as an error with its message', () => {
+    expect(classifyTurnFailure(new Error('provider exploded'))).toEqual({
+      status: 'error',
+      error: 'provider exploded',
+    });
+    expect(classifyTurnFailure({})).toEqual({ status: 'error', error: 'Generation failed' });
+  });
+
+  it('settles a stopped turn, or one whose schedule ended, as interrupted', () => {
+    expect(classifyTurnFailure(balance, true)).toEqual({
+      status: 'interrupted',
+      error: balance.message,
+    });
+    const ended = Object.assign(new Error('schedule ended'), { code: 'SCHEDULE_NO_LONGER_ACTIVE' });
+    expect(classifyTurnFailure(ended)).toEqual({ status: 'interrupted', error: 'schedule ended' });
   });
 });

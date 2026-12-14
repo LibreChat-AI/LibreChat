@@ -51,6 +51,7 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  classifyTurnFailure: jest.requireActual('@librechat/api').classifyTurnFailure,
   createScheduleDispatch: jest.requireActual('@librechat/api').createScheduleDispatch,
   createFixedOccurrenceWriter: jest.requireActual('@librechat/api').createFixedOccurrenceWriter,
   admitFixedOccurrence: jest.requireActual('@librechat/api').admitFixedOccurrence,
