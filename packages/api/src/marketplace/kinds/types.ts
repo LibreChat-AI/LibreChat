@@ -42,6 +42,7 @@ export interface AgentBounds {
   maxActions: number;
   maxSpecLength: number;
   maxDependencies: number;
+  maxPayloadBytes: number;
 }
 
 export interface KindFailure {

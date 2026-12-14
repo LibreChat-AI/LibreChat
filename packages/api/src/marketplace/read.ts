@@ -9,8 +9,9 @@ import type {
   ListingRow,
   InstalledRef,
   BrowseListingsParams,
+  ListingViewer,
   ListingDetailRecord,
-  ListingBrowseMethods,
+  BrowseListingsResult,
 } from '@librechat/data-schemas';
 import type {
   ListingSort,
@@ -27,7 +28,36 @@ import { normalizeLimit, queryString } from '~/utils/query';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { sendFailure } from './http';
 
-export interface ListingReadDeps extends ListingBrowseMethods {
+/** Anything that prints as an id, so a driver id type fits without being named here. */
+interface Ref {
+  toString(): string;
+}
+
+type DetailVersion = NonNullable<ListingDetailRecord['version']>;
+
+/** The detail record as the read handlers use it: ids are anything that prints as one. */
+export interface ListingDetailView {
+  listing: ListingRow;
+  version:
+    | (Omit<DetailVersion, '_id' | 'requires'> & {
+        _id: Ref;
+        requires?: Array<{ listingId: Ref; minVersion: number }>;
+      })
+    | null;
+  versions: ListingDetailRecord['versions'];
+}
+
+export interface ListingReadDeps {
+  browseListings: (params: BrowseListingsParams) => Promise<BrowseListingsResult>;
+  getPromotedListings: (options?: { max?: number }) => Promise<ListingRow[]>;
+  getListingDetail: (
+    slug: string,
+    viewer: ListingViewer,
+    options?: { maxVersions?: number },
+  ) => Promise<{ ok: true; value: ListingDetailView } | { ok: false; error: { code: string } }>;
+  getListingAuthors: (
+    ownerIds: ReadonlyArray<string>,
+  ) => Promise<Map<string, { name?: string; username?: string }>>;
   getInstalledListingIds: (userId: string, listingIds: string[]) => Promise<InstalledRef[]>;
   installers: InstallerRegistry;
   getUserPrincipals: (params: {
@@ -125,7 +155,7 @@ async function toSummaries(
   });
 }
 
-function toDetail(record: ListingDetailRecord, listing: TListingSummary): TListingDetail {
+function toDetail(record: ListingDetailView, listing: TListingSummary): TListingDetail {
   const { version, versions } = record;
   return {
     listing,
