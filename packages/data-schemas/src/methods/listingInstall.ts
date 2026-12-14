@@ -113,8 +113,8 @@ export interface ListingInstallMethods {
   deleteUserInstalls: (userId: Id) => Promise<number>;
   /**
    * Sets a listing's install count to the number of counted install rows, so an interrupted
-   * settle or uninstall is corrected by the next one. Writes only when the count changed, bumping
-   * `updatedAt` and, on a rise, `installsRaisedAt` for the popular walk. Returns the count.
+   * settle or uninstall is corrected by the next one. Writes only when the count changed, leaving
+   * `updatedAt` alone and, on a rise, setting `installsRaisedAt` for the popular walk. Returns the count.
    */
   recountListingInstalls: (listingId: Id) => Promise<number>;
   /**

@@ -515,10 +515,19 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
     const bound = params.baseline === undefined ? {} : { latestVersionId: params.baseline ?? null };
     /** A rejection of this stalled approval fences the listing first, so this write cannot land it. */
     const unfenced = { landingFence: { $ne: version._id } };
-    const published = await Listing.updateOne(
-      { _id: listingId, state: { $in: PUBLISHABLE_STATES }, ...older, ...bound, ...unfenced },
-      { $set: { ...move, state: 'published' } },
+    const publishable = { state: { $in: PUBLISHABLE_STATES }, ...older, ...bound, ...unfenced };
+    /** The first publication takes its stamp in the same write that publishes, so no reader sees a published listing without one. */
+    const first = await Listing.updateOne(
+      { _id: listingId, ...publishable, publishedAt: { $exists: false } },
+      { $set: { ...move, state: 'published', publishedAt: now } },
     );
+    const published =
+      first.matchedCount > 0
+        ? first
+        : await Listing.updateOne(
+            { _id: listingId, ...publishable },
+            { $set: { ...move, state: 'published' } },
+          );
     const moved =
       published.matchedCount > 0 ||
       (
@@ -566,10 +575,12 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
         return { ok: false, code: 'listing_unavailable' };
       }
     }
-    await Listing.updateOne(
-      { _id: listingId, state: 'published', publishedAt: { $exists: false } },
-      { $set: { publishedAt: now } },
-    );
+    if (first.matchedCount === 0) {
+      await Listing.updateOne(
+        { _id: listingId, state: 'published', publishedAt: { $exists: false } },
+        { $set: { publishedAt: now } },
+      );
+    }
     await ListingVersion.updateOne(
       { _id: version._id, 'review.landing': true, 'review.at': token },
       { $unset: { 'review.landing': 1 } },
@@ -580,7 +591,24 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
 
   async function discardListingVersion(versionId: Id): Promise<void> {
     const ListingVersion = mongoose.models.ListingVersion as Model<IListingVersionDocument>;
-    await ListingVersion.deleteOne({ _id: versionId, 'review.state': 'pending' });
+    const version = await ListingVersion.findOneAndDelete(
+      { _id: versionId, 'review.state': 'pending' },
+      { projection: { files: 1 } },
+    ).lean<{ files?: Array<{ sha256: string }> }>();
+    const hashes = [...new Set((version?.files ?? []).map((file) => file.sha256))];
+    if (hashes.length === 0) {
+      return;
+    }
+    /** Blobs are shared by hash, so only those no remaining version points at are removed. */
+    const kept = await ListingVersion.find({ 'files.sha256': { $in: hashes } }, { files: 1 }).lean<
+      Array<{ files?: Array<{ sha256: string }> }>
+    >();
+    const used = new Set(kept.flatMap((row) => (row.files ?? []).map((file) => file.sha256)));
+    const orphaned = hashes.filter((hash) => !used.has(hash));
+    if (orphaned.length > 0) {
+      const ListingBlob = mongoose.models.ListingBlob as Model<IListingBlobDocument>;
+      await ListingBlob.deleteMany({ sha256: { $in: orphaned } });
+    }
   }
 
   /** A listing whose first version, or resubmission after a rejection, awaits review shows as `pending`. */

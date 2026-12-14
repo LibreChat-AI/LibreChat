@@ -51,11 +51,12 @@ export async function recountInstalls(
       {
         $set: {
           'stats.installs': count,
-          updatedAt: now,
           /** A rise is what the popular walk's catch-up looks for. */
           ...(count > known && { installsRaisedAt: now }),
         },
       },
+      /** A count is not an edit by the owner, so it must not move their "mine" order. */
+      { timestamps: false },
     );
     /** A write is followed by another read and count: an overlapping recount that wrote the same value in between (A, B, A) would otherwise leave this stale count in place. */
     if (result.modifiedCount > 0 && attempt === RECOUNT_ATTEMPTS - 1) {
