@@ -24,11 +24,11 @@ import {
   useListingReviewsQuery,
   invalidateListings,
 } from '~/data-provider';
-import { useAuthContext, useLocalize, useResourcePermissions } from '~/hooks';
 import { MARKETPLACE_PATH } from '~/components/Workspace/paths';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
 import ModerationActions, { JobStatus } from './Review/Actions';
 import { KINDS, STATES, errorCode, formatCount } from './meta';
+import { useLocalize, useResourcePermissions } from '~/hooks';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { usePublishAccess } from './Publish';
@@ -114,7 +114,6 @@ function ReviewHistory({ id }: { id: string }) {
 
 function Body({ detail }: { detail: TListingDetail }) {
   const localize = useLocalize();
-  const { user } = useAuthContext();
   const queryClient = useQueryClient();
   const { listing, version, versions } = detail;
   /** The intent outlives the dialog's close, so its last view stays on screen while it leaves. */
@@ -134,8 +133,10 @@ function Body({ detail }: { detail: TListingDetail }) {
   const payload = (version?.payload ?? {}) as { title?: string; apiKey?: unknown; oauth?: unknown };
   const connecting =
     installed && listing.kind === 'mcpServer' && status.data?.state === 'needs_auth';
-  const author = listing.author?.name || listing.author?.username;
-  const isOwner = listing.mine === true || (!!user?.id && listing.author?.id === user.id);
+  const author = listing.author?.name;
+  const isOwner = listing.mine === true;
+  /** Only a live listing the caller does not own can be reported. */
+  const reportable = !isOwner && (listing.state === 'published' || listing.state === 'unlisted');
   const { canShareEveryone, scope } = usePublishAccess(listing.kind);
   const { hasPermission } = useResourcePermissions(ResourceType.LISTING, listing.id);
   const open = (next: Intent) => {
@@ -206,19 +207,21 @@ function Body({ detail }: { detail: TListingDetail }) {
                 onGrantAccess={() => void invalidateListings(queryClient)}
               />
             )}
-            <TooltipAnchor
-              description={localize('com_marketplace_report')}
-              render={
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label={localize('com_marketplace_report')}
-                  onClick={() => setReporting(true)}
-                >
-                  <Flag className="size-4" aria-hidden="true" />
-                </Button>
-              }
-            />
+            {reportable && (
+              <TooltipAnchor
+                description={localize('com_marketplace_report')}
+                render={
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label={localize('com_marketplace_report')}
+                    onClick={() => setReporting(true)}
+                  >
+                    <Flag className="size-4" aria-hidden="true" />
+                  </Button>
+                }
+              />
+            )}
             {(moderator || isOwner || hasPermission(PermissionBits.EDIT)) && (
               <ModerationActions
                 id={listing.id}

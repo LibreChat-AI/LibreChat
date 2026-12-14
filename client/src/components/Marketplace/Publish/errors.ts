@@ -20,6 +20,8 @@ const KEYS: Record<string, TranslationKeys> = {
   [ListingErrorCodes.NOT_FOUND]: 'com_marketplace_error_not_found',
   [ListingErrorCodes.PREVIEW_CHANGED]: 'com_marketplace_error_preview_changed',
   [ListingErrorCodes.REMOVED]: 'com_marketplace_error_removed',
+  [ListingErrorCodes.NOT_PUBLISHED]: 'com_marketplace_error_not_published',
+  [ListingErrorCodes.DISABLED]: 'com_marketplace_error_disabled',
   [ModerationErrorCodes.NOT_PENDING]: 'com_marketplace_error_not_pending',
   [ModerationErrorCodes.INVALID_STATE]: 'com_marketplace_error_state',
   [ModerationErrorCodes.SELF_APPROVAL_DISABLED]: 'com_marketplace_error_self_approval',

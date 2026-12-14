@@ -1,9 +1,11 @@
 import { logger, ResourceCapabilityMap } from '@librechat/data-schemas';
 import {
+  AccessRoleIds,
   Permissions,
   ResourceType,
   PrincipalType,
   isListingKind,
+  isMarketplaceEnabled,
   PermissionTypes,
   getShareScopes,
   isShareScopeType,
@@ -68,6 +70,7 @@ interface ShareContext {
 export interface ShareListing {
   kind: string;
   state: string;
+  ownerId?: { toString(): string } | string;
 }
 
 export interface SharePolicyDeps {
@@ -78,7 +81,27 @@ export interface SharePolicyDeps {
    * shared through the permission routes.
    */
   getListing?: (id: string) => Promise<ShareListing | null>;
+  /**
+   * Resolves the config of the requesting user, for the marketplace on/off switch. Without it
+   * listing grants are not held to that switch.
+   */
+  loadConfig?: (user: NonNullable<ServerRequest['user']>) => Promise<ConfigLike | null | undefined>;
 }
+
+interface ListingPrincipal {
+  type?: string;
+  id?: unknown;
+  accessRoleId?: string;
+}
+
+interface ListingShareBody {
+  public?: unknown;
+  publicAccessRoleId?: string;
+  updated?: ListingPrincipal[];
+  removed?: ListingPrincipal[];
+}
+
+type ConfigLike = { config?: Parameters<typeof isMarketplaceEnabled>[0] };
 
 type ShareMiddleware = (
   req: ShareRequest,
@@ -162,6 +185,7 @@ export function createSharePolicyMiddleware({
   getRoleByName,
   hasCapability,
   getListing,
+  loadConfig,
 }: SharePolicyDeps): {
   checkShareAccess: ShareMiddleware;
   checkSharePublicAccess: ShareMiddleware;
@@ -171,6 +195,72 @@ export function createSharePolicyMiddleware({
    * always be revoked; sharing it with people needs the role's marketplace PUBLISH, and with
    * everyone in the tenant the SHARE_PUBLIC of the listing's kind. Resolved once per request.
    */
+  function badRequest(res: Response, message: string): true {
+    res.status(400).json({ error: 'Bad Request', code: ListingErrorCodes.FORBIDDEN, message });
+    return true;
+  }
+
+  /**
+   * Holds listing permission changes to the listing's own rules: the owner's row stays, everyone
+   * in the tenant may only view, and grants need the marketplace to be on and usable.
+   */
+  async function refuseListingChange(
+    req: ShareRequest,
+    res: Response,
+    listing: ShareListing,
+  ): Promise<boolean> {
+    const body = (req.body ?? {}) as ListingShareBody;
+    const { public: isPublic, publicAccessRoleId } = body;
+    const updates = Array.isArray(body.updated) ? body.updated : [];
+    const removals = Array.isArray(body.removed) ? body.removed : [];
+    const owner = listing.ownerId?.toString();
+    const touchesOwner = (list: ListingPrincipal[], keep: boolean) =>
+      owner != null &&
+      list.some(
+        (entry) =>
+          entry?.type === PrincipalType.USER &&
+          String(entry.id) === owner &&
+          !(keep && entry.accessRoleId === AccessRoleIds.LISTING_OWNER),
+      );
+    if (touchesOwner(updates, true) || touchesOwner(removals, false)) {
+      return badRequest(res, 'The listing owner permissions cannot be changed');
+    }
+    if (!grantsAccess(req)) {
+      return false;
+    }
+    const publicRoles = [
+      ...(isPublic ? [publicAccessRoleId] : []),
+      ...updates
+        .filter((entry) => entry?.type === PrincipalType.PUBLIC)
+        .map((entry) => entry.accessRoleId),
+    ];
+    if (publicRoles.some((role) => role !== AccessRoleIds.LISTING_VIEWER)) {
+      return badRequest(res, 'A listing can be shared with everyone for viewing only');
+    }
+    const user = req.user;
+    if (!user?.role) {
+      return false;
+    }
+    if (loadConfig && !isMarketplaceEnabled((await loadConfig(user))?.config)) {
+      res.status(404).json({
+        error: 'Not Found',
+        code: ListingErrorCodes.DISABLED,
+        message: 'Marketplace is not enabled',
+      });
+      return true;
+    }
+    const role = await getRoleByName(user.role);
+    if (role?.permissions?.[PermissionTypes.MARKETPLACE]?.[Permissions.USE] !== true) {
+      res.status(403).json({
+        error: 'Forbidden',
+        code: ListingErrorCodes.FORBIDDEN,
+        message: 'You do not have permission to use the marketplace',
+      });
+      return true;
+    }
+    return false;
+  }
+
   async function resolveListingGates(
     req: ShareRequest,
     res: Response,
@@ -195,6 +285,10 @@ export function createSharePolicyMiddleware({
         code: ListingErrorCodes.NOT_PUBLISHED,
         message: 'Only a published listing can be shared',
       });
+      return null;
+    }
+    const denied = await refuseListingChange(req, res, listing);
+    if (denied) {
       return null;
     }
     const gates: ListingGates = {

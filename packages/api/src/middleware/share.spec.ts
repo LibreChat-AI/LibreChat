@@ -6,7 +6,13 @@ jest.mock('@librechat/data-schemas', () => ({
   },
 }));
 
-import { Permissions, PermissionTypes, PrincipalType, ResourceType } from 'librechat-data-provider';
+import {
+  Permissions,
+  AccessRoleIds,
+  PermissionTypes,
+  PrincipalType,
+  ResourceType,
+} from 'librechat-data-provider';
 import type { NextFunction, Response } from 'express';
 import type { IRole } from '@librechat/data-schemas';
 import type { ServerRequest } from '~/types/http';
@@ -571,6 +577,43 @@ describe('listing share policy', () => {
     getListing.mockResolvedValue({ kind: 'skill', state: 'published' });
     await checkSharePublicAccess(listingRequest({ public: true }), createResponse(), next);
     expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the owner row, limits everyone to viewing, and holds grants to the marketplace switch', async () => {
+    const ownerId = '64b7f0c2a1b2c3d4e5f60999';
+    getListing.mockResolvedValue({ kind: 'skill', state: 'published', ownerId });
+    const loadConfig = jest.fn().mockResolvedValue({ config: { marketplace: { enabled: true } } });
+    const { checkShareAccess } = createSharePolicyMiddleware({
+      getRoleByName,
+      hasCapability,
+      getListing,
+      loadConfig,
+    });
+    const status = async (body: ShareTestRequest['body']) => {
+      const res = createResponse();
+      next.mockClear();
+      await checkShareAccess(listingRequest(body), res, next);
+      return next.mock.calls.length > 0 ? 200 : res.status.mock.calls[0]?.[0];
+    };
+    const owner = { type: PrincipalType.USER, id: ownerId };
+
+    expect(await status({ removed: [owner] })).toBe(400);
+    expect(
+      await status({ updated: [{ ...owner, accessRoleId: AccessRoleIds.LISTING_VIEWER }] }),
+    ).toBe(400);
+    expect(
+      await status({ updated: [{ ...owner, accessRoleId: AccessRoleIds.LISTING_OWNER }] }),
+    ).toBe(200);
+    expect(await status({ public: true, publicAccessRoleId: AccessRoleIds.LISTING_EDITOR })).toBe(
+      400,
+    );
+    expect(await status({ public: true, publicAccessRoleId: AccessRoleIds.LISTING_VIEWER })).toBe(
+      200,
+    );
+
+    loadConfig.mockResolvedValue({ config: { marketplace: { enabled: false } } });
+    expect(await status({ updated: [{ type: PrincipalType.USER, id: 'someone' }] })).toBe(404);
+    expect(await status({ removed: [{ type: PrincipalType.USER, id: 'someone' }] })).toBe(200);
   });
 
   it('answers 404 for a listing that does not exist', async () => {

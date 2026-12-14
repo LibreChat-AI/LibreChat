@@ -27,6 +27,37 @@ import { useLocalize } from '~/hooks';
 import Dialog from '../Dialog';
 import Retry from '../Retry';
 
+/** Asks before a published listing is taken off the marketplace. */
+function Unlist({ id, name, onClose }: { id: string; name: string; onClose: () => void }) {
+  const localize = useLocalize();
+  const { showToast } = useToastContext();
+  const mutation = useListingActionMutation({
+    onSuccess: () => {
+      onClose();
+      showToast({ status: 'success', message: localize('com_marketplace_unlist_done') });
+    },
+    onError: (error) =>
+      showToast({ status: 'error', message: localize(marketplaceErrorKey(error)) }),
+  });
+  return (
+    <Dialog
+      width="confirm"
+      title={localize('com_marketplace_unlist_title', { 0: name })}
+      cancelDisabled={mutation.isLoading}
+      selection={
+        <Button
+          type="button"
+          disabled={mutation.isLoading}
+          onClick={() => mutation.mutate({ id, action: 'unlist' })}
+        >
+          {mutation.isLoading && <Spinner className="size-4" />}
+          {localize('com_marketplace_unlist')}
+        </Button>
+      }
+    />
+  );
+}
+
 function Takedown({
   id,
   name,
@@ -274,9 +305,11 @@ export default function ModerationActions({
   const localize = useLocalize();
   const { showToast } = useToastContext();
   const [open, setOpen] = useState(false);
+  const [unlisting, setUnlisting] = useState(false);
   const takedownRef = useRef<HTMLButtonElement>(null);
   const confirmRef = useRef<HTMLButtonElement>(null);
   const [confirm, setConfirm] = useState<keyof typeof CONFIRM | null>(null);
+  const unlistRef = useRef<HTMLButtonElement>(null);
   const mutation = useListingActionMutation({
     onSuccess: (_, vars) =>
       showToast({
@@ -287,12 +320,15 @@ export default function ModerationActions({
       showToast({ status: 'error', message: localize(marketplaceErrorKey(error)) }),
   });
   const published = state === 'published';
+  /** One action at a time: a second click while one is in flight would repeat or contradict it. */
+  const busy = mutation.isLoading;
   const items: MenuItemProps[] = [
     {
       id: 'promote',
       label: localize('com_marketplace_promote'),
       icon: <Star className="text-text-secondary size-4" aria-hidden="true" />,
       show: moderator && published && !promoted && visibility === 'tenant',
+      disabled: busy,
       onClick: () => mutation.mutate({ id, action: 'promote' }),
     },
     {
@@ -300,6 +336,7 @@ export default function ModerationActions({
       label: localize('com_marketplace_demote'),
       icon: <StarOff className="text-text-secondary size-4" aria-hidden="true" />,
       show: moderator && published && promoted,
+      disabled: busy,
       onClick: () => mutation.mutate({ id, action: 'demote' }),
     },
     {
@@ -307,13 +344,17 @@ export default function ModerationActions({
       label: localize('com_marketplace_unlist'),
       icon: <EyeOff className="text-text-secondary size-4" aria-hidden="true" />,
       show: published,
-      onClick: () => mutation.mutate({ id, action: 'unlist' }),
+      hideOnClick: false,
+      ref: unlistRef,
+      disabled: busy,
+      onClick: () => setUnlisting(true),
     },
     {
       id: 'relist',
       label: localize('com_marketplace_relist'),
       icon: <Eye className="text-text-secondary size-4" aria-hidden="true" />,
       show: state === 'unlisted',
+      disabled: busy,
       onClick: () => mutation.mutate({ id, action: 'relist' }),
     },
     {
@@ -365,6 +406,7 @@ export default function ModerationActions({
             type="button"
             variant={footer ? 'outline' : 'ghost'}
             size={footer ? 'default' : 'sm'}
+            disabled={item.disabled}
             onClick={item.onClick}
           >
             {!footer && item.icon}
@@ -382,6 +424,9 @@ export default function ModerationActions({
         {confirm && (
           <Confirm id={id} name={name} action={confirm} onClose={() => setConfirm(null)} />
         )}
+      </OGDialog>
+      <OGDialog open={unlisting} onOpenChange={setUnlisting} triggerRef={unlistRef}>
+        <Unlist id={id} name={name} onClose={() => setUnlisting(false)} />
       </OGDialog>
       <OGDialog open={open} onOpenChange={setOpen} triggerRef={takedownRef}>
         <Takedown

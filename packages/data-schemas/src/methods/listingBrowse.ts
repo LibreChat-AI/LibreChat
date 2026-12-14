@@ -313,9 +313,7 @@ export interface ListingBrowseMethods {
     viewer: ListingViewer,
     options?: { maxVersions?: number },
   ) => Promise<ListingDetailResult>;
-  getListingAuthors: (
-    ownerIds: ReadonlyArray<string>,
-  ) => Promise<Map<string, { name?: string; username?: string }>>;
+  getListingAuthors: (ownerIds: ReadonlyArray<string>) => Promise<Map<string, { name?: string }>>;
 }
 
 type VersionRow = NonNullable<ListingDetailRecord['version']>;
@@ -692,7 +690,7 @@ export function createListingBrowseMethods(
   /** One batched read of author names for a page. */
   async function getListingAuthors(
     ownerIds: ReadonlyArray<string>,
-  ): Promise<Map<string, { name?: string; username?: string }>> {
+  ): Promise<Map<string, { name?: string }>> {
     const unique = [...new Set(ownerIds.map(String))];
     if (unique.length === 0) {
       return new Map();
@@ -700,11 +698,9 @@ export function createListingBrowseMethods(
     const User = mongoose.models.User as Model<IUser>;
     const users = await User.find(
       { _id: { $in: unique.map((id) => new Types.ObjectId(id)) } },
-      { name: 1, username: 1 },
-    ).lean<Array<{ _id: Types.ObjectId; name?: string; username?: string }>>();
-    return new Map(
-      users.map((user) => [user._id.toString(), { name: user.name, username: user.username }]),
-    );
+      { name: 1 },
+    ).lean<Array<{ _id: Types.ObjectId; name?: string }>>();
+    return new Map(users.map((user) => [user._id.toString(), { name: user.name }]));
   }
 
   return { browseListings, getPromotedListings, getListingDetail, getListingAuthors };
