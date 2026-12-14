@@ -4,6 +4,7 @@ import type { TEndpointsConfig, TModelsConfig, TConfig } from 'librechat-data-pr
 import type { AppConfig } from '@librechat/data-schemas';
 import type { ServerRequest } from '~/types';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { isUserProvided } from '~/utils/common';
 
 /**
  * Names of the custom endpoints whose served list is decided by `models.filter`.
@@ -77,8 +78,10 @@ export function withholdEmptyEndpoints(
 
 export interface AvailableEndpointsDeps {
   getEndpointsConfig: (req: ServerRequest) => Promise<TEndpointsConfig>;
-  /** Custom endpoint models; one call coalesces the fetches of endpoints sharing a gateway. */
-  loadConfigModels: (req: ServerRequest) => Promise<TModelsConfig>;
+  /** Custom endpoint models for a config; one call coalesces endpoints sharing a gateway. */
+  loadConfigModels: (
+    scope: Pick<ServerRequest, 'user'> & { config: AppConfig },
+  ) => Promise<TModelsConfig>;
 }
 
 /**
@@ -91,14 +94,26 @@ export async function getAvailableEndpointsConfig(
   req: ServerRequest,
   deps: AvailableEndpointsDeps,
 ): Promise<TEndpointsConfig> {
-  const managed = filterManagedEndpoints(req.config);
-  if (managed.size === 0) {
+  const custom = req.config?.endpoints?.[EModelEndpoint.custom];
+  /** Only server-key endpoints are withheld, so only their catalogs are worth fetching here. */
+  const checked = (Array.isArray(custom) ? custom : []).filter(
+    (endpoint) =>
+      endpoint?.models?.filter &&
+      endpoint.models.fetch &&
+      !isUserProvided(endpoint.apiKey) &&
+      !isUserProvided(endpoint.baseURL),
+  );
+  if (req.config == null || checked.length === 0) {
     return deps.getEndpointsConfig(req);
   }
+  const config: AppConfig = {
+    ...req.config,
+    endpoints: { ...req.config.endpoints, [EModelEndpoint.custom]: checked },
+  };
   const [endpointsConfig, modelsConfig] = await Promise.all([
     deps.getEndpointsConfig(req),
     /** Fail open: an unresolvable models config withholds nothing. */
-    deps.loadConfigModels(req).catch((error: unknown) => {
+    deps.loadConfigModels({ user: req.user, config }).catch((error: unknown) => {
       logger.error(
         '[getAvailableEndpointsConfig] Could not resolve available models',
         getSafeErrorMetadata(error),
@@ -106,5 +121,5 @@ export async function getAvailableEndpointsConfig(
       return null;
     }),
   ]);
-  return withholdEmptyEndpoints(endpointsConfig, modelsConfig, managed);
+  return withholdEmptyEndpoints(endpointsConfig, modelsConfig, filterManagedEndpoints(config));
 }

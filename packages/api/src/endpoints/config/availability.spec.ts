@@ -1,4 +1,5 @@
 import { EModelEndpoint, normalizeEndpointName } from 'librechat-data-provider';
+import type { AppConfig } from '@librechat/data-schemas';
 import type { TConfig } from 'librechat-data-provider';
 import type { ServerRequest } from '~/types';
 import {
@@ -298,6 +299,25 @@ describe('getAvailableEndpointsConfig', () => {
       loadConfigModels,
     });
     expect(Object.keys(result ?? {})).toEqual(['Anthropic', 'Google']);
+  });
+
+  it('loads only the filtered endpoints that use the server key', async () => {
+    const filter = { default: ['claude-sonnet-5'], fetch: true, filter: true };
+    const req = {
+      user: { id: 'user-1' },
+      config: buildAppConfig([
+        { name: 'Anthropic', models: filter },
+        { name: 'Plain', models: { default: ['gpt-5.6'], fetch: true } },
+        { name: 'BYOK', apiKey: 'user_provided', models: filter },
+        { name: 'BYOURL', baseURL: 'user_provided', models: filter },
+      ]),
+    } as unknown as ServerRequest;
+    const loadConfigModels = jest.fn(async (_scope: { config: AppConfig }) => ({ Anthropic: [] }));
+    await getAvailableEndpointsConfig(req, { getEndpointsConfig, loadConfigModels });
+
+    expect(loadConfigModels).toHaveBeenCalledTimes(1);
+    const custom = loadConfigModels.mock.calls[0][0].config.endpoints?.[EModelEndpoint.custom];
+    expect(custom?.map(({ name }) => name)).toEqual(['Anthropic']);
   });
 
   it('never resolves models when no endpoint filters', async () => {
