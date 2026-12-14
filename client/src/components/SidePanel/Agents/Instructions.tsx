@@ -67,7 +67,7 @@ export default function Instructions({
   const workspace = useWorkspace();
 
   return (
-    <div className={workspace ? 'flex min-h-0 flex-1 flex-col gap-2' : 'mb-3 flex flex-col gap-2'}>
+    <div className={workspace ? 'flex min-h-0 flex-1 flex-col gap-2' : 'flex flex-col gap-2'}>
       <div className="flex items-center justify-between gap-3">
         <Label
           variant={workspace ? undefined : 'section'}

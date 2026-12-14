@@ -1,7 +1,6 @@
 import { useState, useMemo, useCallback } from 'react';
 import { Search } from 'lucide-react';
 import { useFormContext } from 'react-hook-form';
-import { AgentCapabilities, removeCodeExecutionCaller } from 'librechat-data-provider';
 import {
   Input,
   OGDialog,
@@ -21,15 +20,14 @@ import {
   matchesMcpServer,
   mcpServerIds,
 } from './items/selectors';
-import { useAgentFileEntries, useAgentItems, useUninstallToolCredentials } from './hooks';
+import { useAgentFileEntries, useAgentItems } from './hooks';
+import { useApplyToggle } from './toggle';
 import MarketplaceSidebar, { MarketplaceFilterBar } from './MarketplaceSidebar';
-import { setSubagentsEnabled, removeHandoffs } from './items/orchestration';
 import { requiresFileManagerRemoval } from './items/capabilities';
 import AddMcpServerDialog from './ItemDialog/AddMcpServerDialog';
 import { computeToggleAction } from './items/mutations';
 import { useLocalize, useToolFavorites } from '~/hooks';
 import MarketplaceCatalog from './MarketplaceCatalog';
-import { useAgentPanelContext } from '~/Providers';
 import ItemDialog from './ItemDialog/ItemDialog';
 import { applyFilter } from './items/filtering';
 import { NEW_ACTION_ID } from './items/types';
@@ -52,8 +50,7 @@ export default function ToolsMarketplaceDialog({
   const localize = useLocalize();
   const { showToast } = useToastContext();
   const { getValues, setValue } = useFormContext<AgentForm>();
-  const { agentsConfig } = useAgentPanelContext();
-  const uninstallToolCredentials = useUninstallToolCredentials();
+  const applyToggle = useApplyToggle();
 
   /** Skills are excluded here — they have their own picker (`SkillsDialog`). */
   const { catalog, selected: selectedItems } = useAgentItems({ agentId });
@@ -129,50 +126,13 @@ export default function ToolsMarketplaceDialog({
         return;
       }
       const patch = computeToggleAction(item, { selected });
+      if (applyToggle(patch)) {
+        return;
+      }
       switch (patch.type) {
         case 'configure':
           setDetailItem(item);
           break;
-        case 'subagents':
-          setValue(
-            'subagents',
-            setSubagentsEnabled(getValues('subagents'), patch.enabled, agentsConfig?.capabilities),
-            { shouldDirty: true },
-          );
-          break;
-        case 'graphs-remove':
-          setValue(
-            'subagents',
-            { ...getValues('subagents'), graphsEnabled: false },
-            { shouldDirty: true },
-          );
-          break;
-        case 'handoffs-remove':
-          setValue('edges', removeHandoffs(getValues('edges')), { shouldDirty: true });
-          break;
-        case 'builtin':
-          setValue(patch.field as keyof AgentForm, patch.value as never, { shouldDirty: true });
-          if (patch.field === AgentCapabilities.execute_code && patch.value === false) {
-            setValue('tool_options', removeCodeExecutionCaller(getValues('tool_options')), {
-              shouldDirty: true,
-            });
-          }
-          break;
-        case 'tool-add': {
-          const current = (getValues('tools') ?? []) as string[];
-          setValue('tools', Array.from(new Set([...current, patch.id])), { shouldDirty: true });
-          break;
-        }
-        case 'tool-remove': {
-          const current = (getValues('tools') ?? []) as string[];
-          setValue(
-            'tools',
-            current.filter((t) => t !== patch.id),
-            { shouldDirty: true },
-          );
-          uninstallToolCredentials(patch.id);
-          break;
-        }
         case 'mcp-add': {
           if (item.kind !== 'mcp') break;
           const toolIds =
@@ -203,15 +163,7 @@ export default function ToolsMarketplaceDialog({
           break;
       }
     },
-    [
-      getValues,
-      setValue,
-      selectedIds,
-      uninstallToolCredentials,
-      catalog,
-      fileCounts,
-      agentsConfig?.capabilities,
-    ],
+    [getValues, setValue, selectedIds, applyToggle, catalog, fileCounts],
   );
 
   const handleCardClick = useCallback(

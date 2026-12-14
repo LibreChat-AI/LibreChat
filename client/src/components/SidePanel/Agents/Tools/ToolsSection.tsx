@@ -1,5 +1,4 @@
 import { useState, useMemo, useCallback } from 'react';
-import { Plus } from 'lucide-react';
 import { useFormContext, useWatch } from 'react-hook-form';
 import { Label, OGDialog, OGDialogTemplate, useToastContext } from '@librechat/client';
 import {
@@ -8,20 +7,14 @@ import {
   SkillsScope,
   AgentCapabilities,
   resolveAgentSkillsScope,
-  removeCodeExecutionCaller,
 } from 'librechat-data-provider';
 import type { TPlugin } from 'librechat-data-provider';
 import type { CapabilityFileCounts } from './items/capabilities';
 import type { AgentItem } from './items/types';
 import type { AgentForm } from '~/common';
-import {
-  useAgentFileEntries,
-  useAgentItems,
-  useResolvedSkills,
-  useUninstallToolCredentials,
-} from './hooks';
+import { useAgentFileEntries, useAgentItems, useResolvedSkills } from './hooks';
+import { useApplyToggle } from './toggle';
 import { useSkillsInfiniteQuery, useDeleteAgentAction } from '~/data-provider';
-import { setSubagentsEnabled, removeHandoffs } from './items/orchestration';
 import { AddButton, RowHead } from '~/components/Workspace/Page/Section';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { requiresFileManagerRemoval } from './items/capabilities';
@@ -35,6 +28,7 @@ import { mcpAllToken } from './items/selectors';
 import { isEphemeralAgent } from '~/common';
 import SkillsSection from './SkillsSection';
 import SkillsDialog from './SkillsDialog';
+import Groups from '../Builder/Groups';
 import ToolRow from './ToolRow';
 
 interface Props {
@@ -50,7 +44,9 @@ export default function ToolsSection({ agentId }: Props) {
   const [pendingActionRemoval, setPendingActionRemoval] = useState<string | null>(null);
   const [pendingMcpRemoval, setPendingMcpRemoval] = useState<string | null>(null);
 
-  const { control, getValues, setValue } = useFormContext<AgentForm>();
+  const { control } = useFormContext<AgentForm>();
+  const workspace = useWorkspace();
+  const applyToggle = useApplyToggle();
   const { agentsConfig, regularTools, mcpServersMap } = useAgentPanelContext();
   const mcpServerNames = useMemo(() => Array.from(mcpServersMap?.keys() ?? []), [mcpServersMap]);
   const { removeTool: removeMCPTool } = useRemoveMCPTool({ serverNames: mcpServerNames });
@@ -99,15 +95,13 @@ export default function ToolsSection({ agentId }: Props) {
   const skillsMode = resolveAgentSkillsScope(skillsValue, skillsEnabledValue, skillsScopeValue);
   const resolvedSkills = useResolvedSkills(skillSummaries, skillsMode === SkillsScope.selected);
 
-  const uninstallToolCredentials = useUninstallToolCredentials();
-
-  const { selected, tools } = useAgentItems({
+  const { catalog, selected, tools } = useAgentItems({
     agentId,
     skills: resolvedSkills,
     skillsPermission: showSkills,
   });
 
-  const { knowledgeFiles, codeFiles } = useAgentFileEntries();
+  const { contextFiles, knowledgeFiles, codeFiles } = useAgentFileEntries();
   const fileCounts: CapabilityFileCounts = useMemo(
     () => ({ knowledge_files: knowledgeFiles.length, code_files: codeFiles.length }),
     [knowledgeFiles, codeFiles],
@@ -126,56 +120,13 @@ export default function ToolsSection({ agentId }: Props) {
         return;
       }
       const patch = computeToggleAction(item, { selected: true });
+      if (applyToggle(patch)) {
+        return;
+      }
       switch (patch.type) {
         case 'configure':
           setDialogItem(item);
           break;
-        case 'subagents':
-          setValue(
-            'subagents',
-            setSubagentsEnabled(getValues('subagents'), patch.enabled, agentsConfig?.capabilities),
-            { shouldDirty: true },
-          );
-          break;
-        case 'graphs-remove':
-          setValue(
-            'subagents',
-            { ...getValues('subagents'), graphsEnabled: false },
-            { shouldDirty: true },
-          );
-          break;
-        case 'handoffs-remove':
-          setValue('edges', removeHandoffs(getValues('edges')), { shouldDirty: true });
-          break;
-        case 'builtin':
-          setValue(patch.field as keyof AgentForm, patch.value as never, { shouldDirty: true });
-          if (patch.field === AgentCapabilities.execute_code && patch.value === false) {
-            setValue('tool_options', removeCodeExecutionCaller(getValues('tool_options')), {
-              shouldDirty: true,
-            });
-          }
-          break;
-        case 'tool-remove': {
-          const current = (getValues('tools') ?? []) as string[];
-          setValue(
-            'tools',
-            current.filter((t) => t !== patch.id),
-            { shouldDirty: true },
-          );
-          uninstallToolCredentials(patch.id);
-          break;
-        }
-        case 'skill-remove': {
-          /** The mode is explicit, so emptying the allowlist stays in
-           *  `selected` rather than silently disabling skills. */
-          const current = (getValues('skills') ?? []) as string[];
-          setValue(
-            'skills',
-            current.filter((s) => s !== patch.id),
-            { shouldDirty: true },
-          );
-          break;
-        }
         case 'mcp-remove':
           setPendingMcpRemoval(patch.serverName);
           break;
@@ -186,13 +137,7 @@ export default function ToolsSection({ agentId }: Props) {
           break;
       }
     },
-    [
-      getValues,
-      setValue,
-      uninstallToolCredentials,
-      opensFileManagerOnRemove,
-      agentsConfig?.capabilities,
-    ],
+    [applyToggle, opensFileManagerOnRemove],
   );
 
   const confirmMcpRemoval = useCallback(() => {
@@ -272,31 +217,36 @@ export default function ToolsSection({ agentId }: Props) {
   }, [selected, unlistedMcpItems, tools]);
   const skillItems = useMemo(() => selected.filter((item) => item.kind === 'skill'), [selected]);
 
-  return (
+  /** Removal lives in an item's own dialog, offered only where it does not have its own control
+   *  there already: a switch for a capability, the files for a file-backed tool, the settings
+   *  of an orchestration tool. */
+  const removable =
+    dialogItem != null &&
+    [...selected, ...unlistedMcpItems].some(
+      (item) => item.kind === dialogItem.kind && item.id === dialogItem.id,
+    ) &&
+    (dialogItem.kind !== 'builtin' ||
+      (dialogItem.id === AgentCapabilities.file_search && !opensFileManagerOnRemove(dialogItem)));
+
+  const dialogs = (
     <>
-      <SelectedSection
-        title={localize('com_ui_tools_section_title')}
-        addLabel={localize('com_ui_add_tools')}
-        emptyLabel={localize('com_ui_tools_empty')}
-        emptyHint={localize('com_ui_tools_empty_hint')}
-        items={toolItems}
-        onAdd={() => setOpen(true)}
-        onInfo={setDialogItem}
-        onRemove={handleQuickRemove}
-      />
-      {showSkills && (
-        <SkillsSection
-          items={skillItems}
-          onAdd={() => setSkillsOpen(true)}
-          onInfo={setDialogItem}
-          onRemove={handleQuickRemove}
-        />
-      )}
       {open && <ToolsMarketplaceDialog open={open} onOpenChange={setOpen} agentId={agentId} />}
       {skillsOpen && (
         <SkillsDialog open={skillsOpen} onOpenChange={setSkillsOpen} agentId={agentId} />
       )}
-      <ItemDialog item={dialogItem} agentId={agentId} onClose={() => setDialogItem(null)} />
+      <ItemDialog
+        item={dialogItem}
+        agentId={agentId}
+        onClose={() => setDialogItem(null)}
+        onRemove={
+          !workspace && removable
+            ? () => {
+                setDialogItem(null);
+                handleQuickRemove(dialogItem);
+              }
+            : undefined
+        }
+      />
       <OGDialog
         open={pendingActionRemoval != null}
         onOpenChange={(value) => {
@@ -349,12 +299,76 @@ export default function ToolsSection({ agentId }: Props) {
       </OGDialog>
     </>
   );
+
+  if (!workspace) {
+    return (
+      <>
+        <Groups
+          catalog={catalog}
+          selected={selected}
+          tools={toolItems.filter((item) => item.kind !== 'builtin')}
+          files={{ knowledge: knowledgeFiles.length, context: contextFiles.length }}
+          agentId={agentId}
+          onAdd={() => setOpen(true)}
+          onManage={setDialogItem}
+          onToggle={(item, on) => {
+            if (!on) {
+              handleQuickRemove(item);
+              return;
+            }
+            /** A capability that cannot work yet opens its dialog instead of switching on
+             *  without what it needs. */
+            if (item.status === 'needs_setup') {
+              setDialogItem(item);
+              return;
+            }
+            const patch = computeToggleAction(item, { selected: false });
+            if (!applyToggle(patch)) {
+              setDialogItem(item);
+            }
+          }}
+        >
+          {showSkills && (
+            <SkillsSection
+              items={skillItems}
+              onAdd={() => setSkillsOpen(true)}
+              onInfo={setDialogItem}
+              onRemove={handleQuickRemove}
+            />
+          )}
+        </Groups>
+        {dialogs}
+      </>
+    );
+  }
+
+  return (
+    <>
+      <SelectedSection
+        title={localize('com_ui_tools_section_title')}
+        addLabel={localize('com_ui_add_tools')}
+        emptyHint={localize('com_ui_tools_empty_hint')}
+        items={toolItems}
+        onAdd={() => setOpen(true)}
+        onInfo={setDialogItem}
+        onRemove={handleQuickRemove}
+      />
+      {showSkills && (
+        <SkillsSection
+          items={skillItems}
+          onAdd={() => setSkillsOpen(true)}
+          onInfo={setDialogItem}
+          onRemove={handleQuickRemove}
+        />
+      )}
+      {dialogs}
+    </>
+  );
 }
 
 interface SelectedSectionProps {
   title: string;
   addLabel: string;
-  emptyLabel: string;
   emptyHint: string;
   items: AgentItem[];
   onAdd: () => void;
@@ -362,65 +376,24 @@ interface SelectedSectionProps {
   onRemove: (item: AgentItem) => void;
 }
 
+/** The page's list of what the agent carries: the label, a line about it while it is empty,
+ *  and Add at the end. */
 function SelectedSection({
   title,
   addLabel,
-  emptyLabel,
   emptyHint,
   items,
   onAdd,
   onInfo,
   onRemove,
 }: SelectedSectionProps) {
-  const localize = useLocalize();
-  const workspace = useWorkspace();
-  if (workspace) {
-    /* A page row: the label, a line about it while it is empty, and Add at the end. */
-    return (
-      <div className="flex flex-col pb-2">
-        <RowHead label={title} info={emptyHint}>
-          <AddButton label={addLabel} onClick={onAdd} />
-        </RowHead>
-        {items.length > 0 && (
-          <ul className="-mx-2 flex flex-col">
-            {items.map((item) => (
-              <li key={`${item.kind}:${item.id}`}>
-                <ToolRow item={item} onInfo={onInfo} onRemove={onRemove} />
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-    );
-  }
   return (
-    <div className="mb-3 flex flex-col">
-      <div className="mb-1 flex items-center justify-between">
-        <label className="text-text-secondary text-2xs block font-medium tracking-wide uppercase">
-          {title}
-        </label>
-        <button
-          type="button"
-          onClick={onAdd}
-          aria-label={addLabel}
-          className="text-text-secondary hover:bg-surface-secondary hover:text-text-primary focus-visible:ring-ring-primary inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-xs font-medium transition focus:outline-hidden focus-visible:ring-2"
-        >
-          <Plus className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-          {localize('com_ui_add')}
-        </button>
-      </div>
-      {items.length === 0 ? (
-        <button
-          type="button"
-          onClick={onAdd}
-          className="border-border-medium text-text-secondary hover:border-border-heavy hover:bg-surface-secondary hover:text-text-primary focus-visible:ring-ring-primary flex w-full flex-col items-center gap-1 rounded-xl border border-dashed px-2 py-4 transition-colors focus:outline-hidden focus-visible:ring-2"
-        >
-          <Plus className="h-4 w-4" aria-hidden="true" />
-          <span className="text-xs">{emptyLabel}</span>
-          <span className="text-text-secondary text-2xs">{emptyHint}</span>
-        </button>
-      ) : (
-        <ul className="flex flex-col gap-1.5">
+    <div className="flex flex-col pb-2">
+      <RowHead label={title} info={emptyHint}>
+        <AddButton label={addLabel} onClick={onAdd} />
+      </RowHead>
+      {items.length > 0 && (
+        <ul className="-mx-2 flex flex-col">
           {items.map((item) => (
             <li key={`${item.kind}:${item.id}`}>
               <ToolRow item={item} onInfo={onInfo} onRemove={onRemove} />
