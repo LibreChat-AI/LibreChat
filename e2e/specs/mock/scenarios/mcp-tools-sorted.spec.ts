@@ -60,7 +60,7 @@ async function openServerDialog(page: Page, expectedTool: string): Promise<Locat
   await library.getByRole('button', { name: 'Configure', exact: true }).first().click();
 
   const dialog = page.getByRole('dialog', { name: /e2e-memory|E2E Memory/i });
-  await expect(dialog.getByRole('button', { name: expectedTool, exact: true })).toBeVisible({
+  await expect(dialog.getByRole('checkbox', { name: expectedTool, exact: true })).toBeVisible({
     timeout: 20000,
   });
   return dialog;
@@ -70,9 +70,12 @@ async function openServerDialog(page: Page, expectedTool: string): Promise<Locat
 async function readDisplayedToolNames(dialog: Locator, expectedNames: string[]): Promise<string[]> {
   const known = new Set(expectedNames);
   const labels = await dialog
-    .locator('button[aria-pressed]')
-    .evaluateAll((buttons) =>
-      buttons.map((button) => button.getAttribute('aria-label') ?? '').filter(Boolean),
+    .getByRole('checkbox')
+    .evaluateAll((boxes) => boxes.map((box) => box.getAttribute('aria-labelledby') ?? ''))
+    .then((ids) =>
+      Promise.all(
+        ids.map((id) => (id ? dialog.locator(`[id="${id}"]`).innerText() : Promise.resolve(''))),
+      ),
     );
   return labels.filter((label) => known.has(label));
 }
@@ -98,12 +101,9 @@ test.describe('MCP tool sorting in the agent editor', () => {
     const displayed = await readDisplayedToolNames(dialog, expectedOrder);
     expect(displayed).toEqual(expectedOrder);
 
-    await dialog.getByRole('checkbox', { name: 'Select all' }).click();
+    await dialog.getByRole('button', { name: 'Select all', exact: true }).click();
     for (const name of expectedOrder) {
-      await expect(dialog.getByRole('button', { name, exact: true })).toHaveAttribute(
-        'aria-pressed',
-        'true',
-      );
+      await expect(dialog.getByRole('checkbox', { name, exact: true })).toBeChecked();
     }
   });
 
@@ -149,9 +149,9 @@ test.describe('MCP tool sorting in the agent editor', () => {
     const displayed = await readDisplayedToolNames(dialog, expected);
     expect(displayed).toEqual(expected);
 
-    await dialog.getByRole('button', { name: 'export_page_2', exact: true }).click();
+    await dialog.getByRole('checkbox', { name: 'export_page_2', exact: true }).click();
     await expect(
-      dialog.getByRole('button', { name: 'export_page_2', exact: true }),
-    ).toHaveAttribute('aria-pressed', 'true');
+      dialog.getByRole('checkbox', { name: 'export_page_2', exact: true }),
+    ).toBeChecked();
   });
 });
