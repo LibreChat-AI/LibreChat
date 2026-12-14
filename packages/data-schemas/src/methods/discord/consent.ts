@@ -80,6 +80,33 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
     ...destination.parse(value),
   });
   /**
+   * A slot written while a takeover moved the application's member links can keep the previous
+   * owner, which then hides it from every later request. It moves to the application's current
+   * owner, never to one a request supplies; true when it moved.
+   */
+  async function converge(
+    key: Omit<ReturnType<typeof locate>, 'bindingRevision' | 'registrationGeneration'>,
+  ): Promise<boolean> {
+    const app = await createApplicationModel(db)
+      .findOne({ ...scope(), _id: key.applicationId })
+      .select('createdBy')
+      .read('primary')
+      .lean();
+    if (!app || app.createdBy !== key.applicationOwner) return false;
+    const moved = await model.updateOne(
+      {
+        ...scope(),
+        installationId: key.installationId,
+        channelId: key.channelId,
+        actorId: key.actorId,
+        applicationOwner: { $ne: app.createdBy },
+      },
+      { $set: { applicationOwner: app.createdBy } },
+      { overwriteImmutable: true, writeConcern: majority },
+    );
+    return moved.modifiedCount === 1;
+  }
+  /**
    * Elects one activation of an accepted consent through a receipt on the application record,
    * which serializes it with registration changes and credential rotation. The elector is a
    * worker lease or a browser proof window; either way it activates only while its lease holds.
@@ -266,6 +293,7 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
         );
       } catch (error) {
         if (!(error instanceof db.mongo.MongoServerError) || error.code !== 11000) throw error;
+        if (await converge(key)) return issue(value, fence, input);
       }
       const [row, readNow] = await Promise.all([
         model.findOne(key).read('primary').lean(),

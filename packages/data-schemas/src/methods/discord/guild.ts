@@ -113,6 +113,8 @@ export function createDiscordGuildStorage(db: typeof import('mongoose')) {
       ]);
       if (!actor) return { ok: false, code: 'owner_unavailable' };
       if (!app) return { ok: false, code: 'application_changed' };
+      // A takeover still moving servers would leave this one beside its own unmoved row.
+      if (app.moving) await apps.settle(app.applicationId);
       const key = {
         tenantId: tenantId ?? null,
         applicationId: app.applicationId,

@@ -14,6 +14,7 @@ const {
   tenantStorage,
   SystemCapabilities,
   createSubscriptions,
+  ownsDiscordApplication,
 } = require('@librechat/data-schemas');
 const { requireCapability } = require('~/server/middleware/roles/capabilities');
 const { requireJwtAuth } = require('~/server/middleware');
@@ -67,6 +68,7 @@ const requireReadUsers = requireCapability(SystemCapabilities.READ_USERS);
 const handlers = createAdminUsersHandlers({
   findUsers: db.findUsers,
   countUsers: db.countUsers,
+  ownsDiscordApplication: (userId, tenantId) => ownsDiscordApplication(mongoose, userId, tenantId),
   beginAgentTriggerUserDeletion: db.beginAgentTriggerUserDeletion,
   isAgentTriggerUserDeletionOwner: db.isAgentTriggerUserDeletionOwner,
   cancelAgentTriggerUserDeletion: db.cancelAgentTriggerUserDeletion,

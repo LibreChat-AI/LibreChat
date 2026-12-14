@@ -21,6 +21,8 @@ export function failureMessage(
     case 'missing_permissions':
     case 'unsupported_channel':
       return 'com_ui_discord_access_needed';
+    case 'owner_token_required':
+      return 'com_ui_discord_owner_token_required';
     case 'rate_limited':
       return 'com_ui_channel_links_rate_limited';
     case 'unavailable':

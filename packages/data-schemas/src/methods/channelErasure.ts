@@ -13,6 +13,7 @@ import { createAgentApiKeyModel } from '~/models/agentApiKey';
 import { createBindingModel } from '~/models/discord/binding';
 import { createConsentModel } from '~/models/discord/consent';
 import { eraseDiscordInboxPayloads } from './discord/removal';
+import { finishDiscordTransfer } from './discord/application';
 import { createAgentChannelModel } from '~/models/channel';
 import { createGuildModel } from '~/models/discord/guild';
 import { createIndexesWithRetry } from '~/utils/retry';
@@ -34,6 +35,12 @@ export async function eraseChannelPersistenceForUser(
   const { erasureBatchSize: size } = resolveChannelErasureConfig(options);
   const scope = { tenantId: owner.tenantId || { $in: [null, ''] } };
   const applications = createApplicationModel(mongoose);
+  // A takeover still moving rows finishes first, so the sweeps below reach only rows still theirs.
+  const moving = await applications
+    .find({ ...scope, movedFrom: { $exists: true } })
+    .read('primary')
+    .lean();
+  for (const row of moving) await finishDiscordTransfer(mongoose, row);
   const created = { ...scope, createdBy: owner.userId };
   const applicationIds = (await applications.find(created).select('_id').lean()).map(
     (row) => row._id,

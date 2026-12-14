@@ -52,6 +52,8 @@ export type DiscordManagementError =
   | DiscordProviderError
   | 'application_unavailable'
   | 'owner_unavailable'
+  /** Another manager takes an application over only with a bot token Discord accepts. */
+  | 'owner_token_required'
   | 'claim_pending'
   | 'claim_expired'
   | 'changed'
@@ -495,6 +497,10 @@ export function createDiscordManagementService(deps: {
           current ? current.revision !== data.expectedRevision : data.expectedRevision !== undefined
         )
           return failure('application_changed');
+        // Saving as a manager who does not own it takes the application over, which needs the bot
+        // token itself rather than the stored one.
+        const transfer = current != null && current.createdBy !== principal.id;
+        if (transfer && !data.botToken) return failure('owner_token_required');
         const botToken =
           data.botToken ?? (current ? await open(current.encryptedBotToken, current) : '');
         if (!(await authorized(principal))) return failure('forbidden');
@@ -508,16 +514,16 @@ export function createDiscordManagementService(deps: {
         if (!(await authorized(principal))) return failure('forbidden');
         if (!(await settings()).enabled) return failure('not_configured');
         if (!verified.ok) return verified;
-        // A first publication becomes its own generation, so the envelope can be bound to it
-        // before the record exists. A kept credential from an earlier format or key is sealed again.
+        // A first publication or a transfer becomes its own generation, so the envelope can be
+        // bound to it before the record changes. A kept credential is sealed again.
         const operationId = randomUUID();
         const bound = scope({
           applicationId: data.applicationId,
-          generation: current?.generation ?? operationId,
+          generation: transfer ? operationId : (current?.generation ?? operationId),
         });
         const sealed = async (next: string | undefined, stored: string | undefined) => {
           if (next) return deps.keys.seal('cred', next, bound);
-          if (!stored || !current || deps.keys.fresh(stored)) return stored;
+          if (!stored || !current || (!transfer && deps.keys.fresh(stored))) return stored;
           return deps.keys.seal('cred', await open(stored, current), bound);
         };
         const [encryptedBot, encryptedSecret] = await Promise.all([
@@ -529,9 +535,12 @@ export function createDiscordManagementService(deps: {
         if (!config.enabled) return failure('not_configured');
         if (!encryptedBot || !encryptedSecret) return failure('invalid_input');
         // Saving without new secrets for the same verified application only re-seals the stored
-        // envelopes (a key rotation), so commands, admission and consent keep the revision.
+        // envelopes (a key rotation), so commands, admission and consent keep the revision. A
+        // takeover still moving rows goes through a full save, which finishes it.
         if (
           current &&
+          !transfer &&
+          !current.moving &&
           !data.botToken &&
           !data.clientSecret &&
           (data.name ?? verified.value.name) === current.name &&
