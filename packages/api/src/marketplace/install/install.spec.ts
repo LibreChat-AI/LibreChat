@@ -347,12 +347,12 @@ const skillPayload = {
 };
 
 async function seedSkill(slug = 'reviewer-skill') {
-  await mongoose.models.ListingBlob.create({
-    sha256: 'abc',
-    bytes: 5,
-    content: 'guide',
-    tenantId: TENANT,
-  });
+  /** Skills share one blob, so a test seeding several stores it once. */
+  await mongoose.models.ListingBlob.updateOne(
+    { sha256: 'abc', tenantId: TENANT },
+    { $setOnInsert: { bytes: 5, content: 'guide' } },
+    { upsert: true },
+  );
   return seedListing('skill', slug, skillPayload, {
     files: [{ path: 'references/guide.md', size: 5, sha256: 'abc', storageKey: 'listingblob:abc' }],
   });
@@ -433,6 +433,17 @@ afterEach(async () => {
   }
   await mongoose.models.User.updateOne({ _id: VIEWER }, { $unset: { skillStates: '' } });
   nameAttempts = 50;
+});
+
+/** An agent listing payload whose one MCP dependency is the given listing. */
+const agentPayload = (mcpListing: string) => ({
+  name: 'Helper',
+  provider: 'openAI',
+  model: 'gpt-4o',
+  tools: ['search_mcp_docs', 'calculator'],
+  mcpServers: [{ name: 'docs', listingId: mcpListing, minVersion: 1 }],
+  skills: [],
+  actions: [],
 });
 
 describe('marketplace install', () => {
@@ -1861,16 +1872,6 @@ describe('marketplace install takedown and repair', () => {
 });
 
 describe('marketplace agent install', () => {
-  const agentPayload = (mcpListing: string) => ({
-    name: 'Helper',
-    provider: 'openAI',
-    model: 'gpt-4o',
-    tools: ['search_mcp_docs', 'calculator'],
-    mcpServers: [{ name: 'docs', listingId: mcpListing, minVersion: 1 }],
-    skills: [],
-    actions: [],
-  });
-
   /** An MCP listing whose materialized server is named differently from the author's `docs`. */
   async function seedMCP(listing: Record<string, unknown> = {}) {
     const id = await seedListing(
