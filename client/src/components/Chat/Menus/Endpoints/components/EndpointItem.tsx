@@ -122,7 +122,7 @@ function EndpointMenuContent({
           <p className="text-text-primary text-sm">{localize('com_ui_models_load_error')}</p>
           <MenuItem
             onClick={endpoint.onRetry}
-            className="border-border-medium w-auto justify-center rounded-lg border px-3 py-1.5 before:hidden"
+            className="border-border-control w-auto justify-center rounded-lg border px-3 py-1.5 before:hidden"
           >
             {localize('com_ui_retry')}
           </MenuItem>
