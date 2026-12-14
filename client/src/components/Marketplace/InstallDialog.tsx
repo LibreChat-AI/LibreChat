@@ -144,6 +144,13 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
       key.current = uuid();
     }
   }
+  /* An install still pending from before (a reload, or an attempt that ran while the dialog was
+     closed) is followed rather than started again. */
+  if (open && started == null && intent !== 'uninstall' && polled?.state === 'pending') {
+    setStarted(polled);
+    setSince(status.dataUpdatedAt);
+    setSeen(true);
+  }
 
   useEffect(() => {
     attempt.current += 1;

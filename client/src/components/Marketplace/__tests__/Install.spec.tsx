@@ -91,6 +91,36 @@ describe('InstallDialog recovery', () => {
     expect(service.installListing).toHaveBeenCalledTimes(1);
   });
 
+  it('follows an install already pending when the dialog opens instead of offering another', async () => {
+    service.getListingInstall.mockResolvedValue({
+      installed: false,
+      state: 'pending',
+      updateAvailable: false,
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <InstallDialog
+            listing={listing}
+            detail={{
+              listing,
+              version: { id: 'v2id', version: 2, payload: {}, capabilities: [], requires: [] },
+              versions: [{ version: 2 }],
+            }}
+            intent="install"
+            open
+            onOpenChange={jest.fn()}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText(en.com_marketplace_installing)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Install' })).not.toBeInTheDocument();
+    expect(service.installListing).not.toHaveBeenCalled();
+  });
+
   it('drops the result of an install that finishes after the dialog was reopened to uninstall', async () => {
     let finish: (value: unknown) => void = () => undefined;
     service.installListing.mockReturnValue(new Promise((resolve) => (finish = resolve)));
