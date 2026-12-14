@@ -1414,6 +1414,14 @@ export const discordChannelConfigSchema = z
       .strictObject({
         manifestLifetimeMs: z.number().int().min(1000).max(60_000).default(30_000),
         maxApplications: z.number().int().min(1).max(4096).default(1024),
+        /** How long the API answers an unknown application id from memory; 0 turns it off. */
+        unknownCacheMs: z.number().int().min(0).max(60_000).default(2000),
+        /** Unknown ids remembered at once; reaching it forgets them all. */
+        unknownCacheSize: z.number().int().min(1).max(65_536).default(1024),
+        /** Least time between the gateway's re-reads of the manifest for an unknown id. */
+        rereadIntervalMs: z.number().int().min(100).max(60_000).default(1000),
+        /** How long a delivery waits for that re-read; the gateway caps it at half the deadline. */
+        rereadWaitMs: z.number().int().min(0).max(2900).default(500),
       })
       .prefault({}),
     pacer: z
@@ -1454,7 +1462,7 @@ export const discordChannelConfigSchema = z
           })
           .optional(),
         maxPendingPerApplication: z.number().int().min(1).max(100_000).default(1000),
-        maxPendingPerActor: z.number().int().min(1).max(1000).default(20),
+        maxPendingPerActor: z.number().int().min(1).max(1000).default(5),
         maxPendingPerChannel: z.number().int().min(1).max(100_000).default(100),
         retentionMs: z.number().int().min(900_000).max(604_800_000).default(86_400_000),
       })

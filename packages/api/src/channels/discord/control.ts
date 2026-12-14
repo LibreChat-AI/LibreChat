@@ -51,6 +51,8 @@ export function createDiscordControl(deps: {
     security: DiscordApplicationAuthority,
   ) => Promise<void>;
   manifest?: () => Promise<{ payload: string; signature: string }>;
+  /** `edge.unknownCacheMs` and `edge.unknownCacheSize`, read only on a miss. */
+  unknown?: () => Promise<{ unknownCacheMs: number; unknownCacheSize: number }>;
   now?: () => number;
   /** Answers the code button at once with the linking modal, or with a private notice. */
   component?: (
@@ -67,6 +69,33 @@ export function createDiscordControl(deps: {
   interaction: RequestHandler;
   flushed: RequestHandler;
 } {
+  // Unknown ids answer from memory briefly, so unverified relays cannot each cost primary reads;
+  // concurrent deliveries for one id share a single read.
+  const unknown = new Map<string, number>();
+  const inflight = new Map<string, Promise<DiscordApplicationAuthority | null>>();
+  const lookup = (id: string): Promise<DiscordApplicationAuthority | null> => {
+    const until = unknown.get(id);
+    if (until !== undefined && until > performance.now()) return Promise.resolve(null);
+    let read = inflight.get(id);
+    if (!read) {
+      read = miss(id).finally(() => inflight.delete(id));
+      inflight.set(id, read);
+    }
+    return read;
+  };
+  const miss = async (id: string): Promise<DiscordApplicationAuthority | null> => {
+    const found = await deps.security(id);
+    if (found) unknown.delete(id);
+    else {
+      const limits = (await deps.unknown?.().catch(() => undefined)) ?? {
+        unknownCacheMs: 2000,
+        unknownCacheSize: 1024,
+      };
+      if (unknown.size >= limits.unknownCacheSize) unknown.clear();
+      if (limits.unknownCacheMs > 0) unknown.set(id, performance.now() + limits.unknownCacheMs);
+    }
+    return found;
+  };
   const authorize: (header: string | undefined) => boolean = (header) => {
     const expected = deps.serviceToken();
     return (
@@ -173,7 +202,7 @@ export function createDiscordControl(deps: {
         if (raw.length > settings.maxBodyBytes) return refuse(413, 'body_too_large');
         if (Math.abs(now - Number(timestamp) * 1000) > settings.signatureToleranceSeconds * 1000)
           return refuse(401, 'timestamp_skew');
-        const security = await deps.security(appId.data);
+        const security = await lookup(appId.data);
         if (!security || !/^[a-f\d]{64}$/i.test(security.publicKey))
           return refuse(401, 'unknown_application');
         const key = createPublicKey({

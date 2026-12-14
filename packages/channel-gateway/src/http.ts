@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Logger } from './types';
 import { SLACK_REQUEST_MAX_BYTES } from './events';
@@ -13,14 +14,23 @@ export interface WebhookHeaders {
   contentType?: unknown;
 }
 
-/** One bounded reader and acknowledgement deadline for signed channel ingress. */
+/**
+ * Bounded readers and acknowledgement deadline for signed channel ingress. A dispatch slot is
+ * taken only once a whole body arrived, so slow uploads cannot hold the capacity that signed
+ * deliveries need. Unless the process sets them, one source reads at most twice the capacity at
+ * once and all sources four times it, each within half the deadline.
+ */
 export class WebhookHTTPServer {
   private active = 0;
+  private readers = new Map<string, number>();
+  private reading = 0;
   constructor(
     private readonly options: {
       ready: () => boolean;
       match: (path: string) => boolean | undefined;
       capacity: number;
+      /** Body-read budgets from the gateway's environment; unset ones derive from the above. */
+      readers?: { source?: number; total?: number; timeoutMs?: number };
       ingress?: {
         maxBodyBytes: number;
         deadlineMs: number;
@@ -59,11 +69,20 @@ export class WebhookHTTPServer {
       send(404, { error: 'not_found' });
       return;
     }
-    if (this.active >= this.options.capacity) {
+    const source = request.socket.remoteAddress ?? '';
+    const reading = this.readers.get(source) ?? 0;
+    // Bodies are read outside the dispatch slots, under a per-source and an overall budget.
+    if (
+      reading >= (this.options.readers?.source ?? 2 * this.options.capacity) ||
+      this.reading >= (this.options.readers?.total ?? 4 * this.options.capacity) ||
+      this.active >= this.options.capacity
+    ) {
       send(503, { error: 'capacity_exhausted' });
       return;
     }
-    this.active++;
+    this.readers.set(source, reading + 1);
+    this.reading++;
+    let dispatching = false;
     const controller = new AbortController();
     const stopReading = () => {
       if (!request.complete) request.destroy();
@@ -71,20 +90,44 @@ export class WebhookHTTPServer {
     const aborted = () => controller.abort();
     controller.signal.addEventListener('abort', stopReading, { once: true });
     request.on('aborted', aborted);
-    const timeout = setTimeout(aborted, this.options.ingress?.deadlineMs ?? 2000);
+    const deadlineMs = this.options.ingress?.deadlineMs ?? 2000;
+    const timeout = setTimeout(aborted, deadlineMs);
+    // A signed delivery is small and arrives at once; by default half the deadline is left for
+    // the answer. A configured read timeout still ends with the deadline.
+    const readTimeout = setTimeout(
+      aborted,
+      this.options.readers?.timeoutMs ?? Math.ceil(deadlineMs / 2),
+    );
+    const doneReading = () => {
+      this.reading--;
+      const left = (this.readers.get(source) ?? 1) - 1;
+      if (left > 0) this.readers.set(source, left);
+      else this.readers.delete(source);
+    };
     try {
       const chunks: Buffer[] = [];
       let size = 0;
-      for await (const chunk of request) {
-        const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        size += bytes.length;
-        if (size > (this.options.ingress?.maxBodyBytes ?? SLACK_REQUEST_MAX_BYTES)) {
-          send(413, { error: 'payload_too_large' });
-          return;
+      try {
+        for await (const chunk of request) {
+          const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          size += bytes.length;
+          if (size > (this.options.ingress?.maxBodyBytes ?? SLACK_REQUEST_MAX_BYTES)) {
+            send(413, { error: 'payload_too_large' });
+            return;
+          }
+          chunks.push(bytes);
+          controller.signal.throwIfAborted();
         }
-        chunks.push(bytes);
-        controller.signal.throwIfAborted();
+      } finally {
+        clearTimeout(readTimeout);
+        doneReading();
       }
+      if (this.active >= this.options.capacity) {
+        send(503, { error: 'capacity_exhausted' });
+        return;
+      }
+      this.active++;
+      dispatching = true;
       const reply = await this.options.dispatch(
         Buffer.concat(chunks),
         {
@@ -107,9 +150,18 @@ export class WebhookHTTPServer {
       clearTimeout(timeout);
       request.removeListener('aborted', aborted);
       controller.signal.removeEventListener('abort', stopReading);
-      this.active--;
+      if (dispatching) this.active--;
     }
   }
 }
 
 export { WebhookHTTPServer as SlackHTTPServer };
+
+/** Metrics stay private on the public listener: a scraper presents `METRICS_SECRET` as a bearer. */
+export function scrapeAllowed(header: string | undefined, secret: string | undefined): boolean {
+  const token = header?.match(/^bearer\s+(.+)$/i)?.[1];
+  if (!secret || !token) return false;
+  const expected = Buffer.from(secret);
+  const actual = Buffer.from(token);
+  return expected.length === actual.length && timingSafeEqual(expected, actual);
+}

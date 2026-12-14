@@ -202,6 +202,34 @@ describe('Discord interaction decisions', () => {
     },
   );
 
+  it('answers concurrent and repeated unknown applications with one storage read', async () => {
+    const lookup = jest.fn(
+      () => new Promise<null>((resolve) => setTimeout(() => resolve(null), 50)),
+    );
+    const control = createDiscordControl({
+      channels: { normalize: normalizeDiscordInteraction },
+      serviceToken: () => service,
+      slackToken: () => slack,
+      policy: async () => policy,
+      security: lookup,
+      submit: async () => 'accepted',
+      flushed: async () => undefined,
+    });
+    const server = express();
+    server.use(express.json());
+    server.post('/control/:applicationId/interaction', control.interaction);
+    const deliver = () =>
+      request(server)
+        .post('/control/' + app + '/interaction')
+        .set('Authorization', 'Bearer ' + service)
+        .send(envelope(command(link)));
+    // Concurrent deliveries share one read, and later ones answer from memory.
+    const burst = await Promise.all([deliver(), deliver(), deliver()]);
+    expect(burst.map((res) => res.status)).toEqual([401, 401, 401]);
+    expect((await deliver()).status).toBe(401);
+    expect(lookup).toHaveBeenCalledTimes(1);
+  });
+
   it('omits a malformed trace context and survives a failing observer', async () => {
     const observe = jest.fn<void, [DiscordIngressDecision]>(() => {
       throw new Error('sink offline');

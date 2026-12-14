@@ -519,10 +519,13 @@ export function createDiscordApplicationLookup(db: typeof import('mongoose')) {
 export function createDiscordPublicKeys(db: typeof import('mongoose')) {
   const model = createApplicationModel(db);
   let resumeAfter: string | undefined;
-  return (limit: number): Promise<Array<{ id: string; key: string }>> =>
+  return (
+    limit: number,
+  ): Promise<{ applications: Array<{ id: string; key: string }>; complete: boolean }> =>
     runAsSystem(async () => {
       const result: Array<{ id: string; key: string }> = [];
       let cursor = resumeAfter;
+      const whole = !cursor;
       let remaining = Math.max(256, limit * 2);
       while (remaining > 0) {
         const size = Math.min(256, remaining);
@@ -541,7 +544,7 @@ export function createDiscordPublicKeys(db: typeof import('mongoose')) {
         const rows = page.slice(0, size);
         if (!rows.length) {
           resumeAfter = undefined;
-          return result;
+          return { applications: result, complete: whole };
         }
         const owners = await activeDiscordOwners(db, rows);
         for (const row of rows) {
@@ -555,20 +558,20 @@ export function createDiscordPublicKeys(db: typeof import('mongoose')) {
             if (result.length === limit) {
               resumeAfter =
                 page.length > size || row !== rows[rows.length - 1] ? row._id : undefined;
-              return result;
+              return { applications: result, complete: whole && !resumeAfter };
             }
           }
         }
         if (page.length <= size) {
           resumeAfter = undefined;
-          return result;
+          return { applications: result, complete: whole };
         }
         cursor = rows[rows.length - 1]._id;
         remaining -= rows.length;
       }
       // Continue after ineligible owners on the next bounded refresh. Unknown keys relay to core.
       resumeAfter = cursor;
-      return result;
+      return { applications: result, complete: false };
     });
 }
 

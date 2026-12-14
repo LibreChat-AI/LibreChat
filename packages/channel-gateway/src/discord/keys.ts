@@ -13,6 +13,12 @@ export class DiscordEdgeKeys {
   private maxBytes = 0;
   private applications = new Map<string, KeyObject>();
   private pending?: Promise<void>;
+  private recheck?: Promise<boolean>;
+  private rereadOk = true;
+  private lookedUpAt = 0;
+  private complete = false;
+  private interval = 1000;
+  private wait = 500;
   private readonly verifier: KeyObject;
   constructor(
     pin: string,
@@ -67,6 +73,9 @@ export class DiscordEdgeKeys {
     this.tolerance = doc.signatureToleranceSeconds * 1000;
     this.maxBytes = doc.maxBodyBytes;
     this.applications = keys;
+    this.complete = doc.complete === true;
+    this.interval = doc.rereadIntervalMs ?? 1000;
+    this.wait = doc.rereadWaitMs ?? 500;
   }
 
   async sync(): Promise<void> {
@@ -74,6 +83,32 @@ export class DiscordEdgeKeys {
       this.pending = undefined;
     });
     return this.pending;
+  }
+
+  /**
+   * One fresh manifest read shared by every request that meets an unknown id meanwhile, at most
+   * once per `rereadIntervalMs`. It starts after any refresh already in flight, which may predate
+   * the id. False when the read failed, and for the rest of that interval.
+   */
+  private reread(): Promise<boolean> {
+    if (this.recheck) return this.recheck;
+    if (Date.now() - this.lookedUpAt < this.interval) return Promise.resolve(this.rereadOk);
+    this.lookedUpAt = Date.now();
+    const earlier = this.pending;
+    this.recheck = (async () => {
+      await earlier?.catch(() => {});
+      await this.sync();
+      return true;
+    })()
+      .catch(() => false)
+      .then((ok) => {
+        this.rereadOk = ok;
+        return ok;
+      })
+      .finally(() => {
+        this.recheck = undefined;
+      });
+    return this.recheck;
   }
 
   get ready(): boolean {
@@ -85,6 +120,8 @@ export class DiscordEdgeKeys {
     raw: Buffer,
     timestamp: string,
     signature: string,
+    /** The longest a re-read may hold the acknowledgement, whatever the manifest asks. */
+    cap = Infinity,
   ): Promise<'ping' | 'relay' | 400 | 401 | 413> {
     if (Date.now() >= this.refreshAt && !this.pending) {
       this.refreshAt = Date.now() + 1000;
@@ -93,11 +130,16 @@ export class DiscordEdgeKeys {
     // Core independently verifies the original bytes while key distribution recovers.
     if (Date.now() >= this.expiresAt) return 'relay';
     if (raw.length > this.maxBytes) return 413;
-    const key = this.applications.get(id);
     if (Math.abs(Date.now() - Number(timestamp) * 1000) > this.tolerance) return 401;
-    // A just-registered application may arrive before the next refresh. The API
-    // verifies the original bytes with the current key before it can answer.
-    if (!key) return 'relay';
+    let key = this.applications.get(id);
+    // A just-registered application may arrive before the next refresh: read the manifest
+    // again instead of relaying bytes nobody has verified. A failed read leaves it to the API.
+    if (!key && this.complete) {
+      if (!(await within(this.reread(), Math.min(this.wait, cap)))) return 'relay';
+      key = this.applications.get(id);
+    }
+    // A partial manifest leaves the rest to the API, which verifies the original bytes.
+    if (!key) return this.complete ? 401 : 'relay';
     if (
       !verify(
         null,
@@ -117,6 +159,17 @@ export class DiscordEdgeKeys {
     if (!body.success || body.data.application_id !== id) return 400;
     return body.data.type === 1 ? 'ping' : 'relay';
   }
+}
+
+/** The read keeps going for later requests; this one stops waiting after `ms`. */
+function within(work: Promise<boolean>, ms: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), ms);
+    void work.then((ok) => {
+      clearTimeout(timer);
+      resolve(ok);
+    });
+  });
 }
 
 const interaction = z.object({ application_id: z.string(), type: z.number().int() });

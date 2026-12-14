@@ -33,7 +33,29 @@ const environment = z.object({
   SLACK_API_BASE_URL: z.url().default('https://slack.com/api/'),
   API_CALL_TIMEOUT_MS: positive(10000),
   AGENT_INVOKE_TIMEOUT_MS: positive(120000),
+  /** Request bodies read at once from one source address; unset is twice the dispatch capacity. */
+  INGRESS_SOURCE_READERS: z.coerce.number().int().positive().optional(),
+  /** Request bodies read at once from every source; unset is four times the dispatch capacity. */
+  INGRESS_READERS: z.coerce.number().int().positive().optional(),
+  /** How long a request body may take to arrive; unset is half the acknowledgement deadline. */
+  INGRESS_READ_TIMEOUT_MS: z.coerce.number().int().positive().optional(),
 });
+type ReaderConfig = Pick<
+  GatewayConfig,
+  'INGRESS_SOURCE_READERS' | 'INGRESS_READERS' | 'INGRESS_READ_TIMEOUT_MS'
+>;
+/** The body-read budgets a gateway process was started with, for its HTTP server. */
+export function ingressReaders(config: Partial<ReaderConfig>): {
+  source?: number;
+  total?: number;
+  timeoutMs?: number;
+} {
+  return {
+    source: config.INGRESS_SOURCE_READERS,
+    total: config.INGRESS_READERS,
+    timeoutMs: config.INGRESS_READ_TIMEOUT_MS,
+  };
+}
 export type GatewayConfig = z.infer<typeof environment>;
 export type GatewayRuntimeConfig = GatewayConfig & {
   SLACK_TRANSPORT: ChannelGatewayPolicy['transport'];
@@ -44,7 +66,7 @@ export type SharedGatewayConfig = Omit<
   GatewayConfig,
   'CHANNEL_TENANT_ID' | 'CHANNEL_ID' | 'SLACK_APP_TOKEN'
 >;
-export interface DiscordGatewayConfig {
+export interface DiscordGatewayConfig extends Partial<ReaderConfig> {
   PORT: number;
   LISTEN_HOST: string;
   LIBRECHAT_INTERNAL_URL: string;
@@ -120,6 +142,9 @@ export function loadBootstrap(env: NodeJS.ProcessEnv): GatewayBootstrap {
         LISTEN_HOST: true,
         LIBRECHAT_INTERNAL_URL: true,
         API_CALL_TIMEOUT_MS: true,
+        INGRESS_SOURCE_READERS: true,
+        INGRESS_READERS: true,
+        INGRESS_READ_TIMEOUT_MS: true,
       })
       .safeParse(env);
     if (!settings.success)

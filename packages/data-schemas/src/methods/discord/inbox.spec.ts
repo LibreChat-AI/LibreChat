@@ -579,7 +579,10 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
   it('accepts a burst within all three quotas and rejects plaintext before persistence', async () => {
     const now = new Date();
     const item = make(now);
-    const store = createDiscordInboxStorage(db, routingKey);
+    // One member sends every submission here, so the per-member quota is raised above its default.
+    const store = createDiscordInboxStorage(db, routingKey, async () => ({
+      maxPendingPerActor: 20,
+    }));
     const sealed = ['v4', 'k'.repeat(11), 'n'.repeat(16), 't'.repeat(22), 'c2VhbGVk'].join(':');
     for (const encryptedPayload of [
       'private-token',
