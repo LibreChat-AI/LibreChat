@@ -83,6 +83,8 @@ import { createFileMethods } from './file';
 export { createFileStorageMethods } from './fileStorage';
 /* Memories */
 import { createMemoryMethods, type MemoryMethods } from './memory';
+/* Mission planning */
+import { createPlanStoreMethods, type PlanStoreMethods } from './planStore';
 /* Tool Favorites */
 import {
   createToolFavoriteMethods,
@@ -363,6 +365,7 @@ export type AllMethods = {
   FileMethods &
   FileStorageMethods &
   MemoryMethods &
+  PlanStoreMethods &
   ToolFavoriteMethods &
   AgentCategoryMethods &
   AgentApiKeyMethods &
@@ -634,6 +637,7 @@ export function createMethods(
     ...createFileMethods(mongoose),
     ...createFileStorageMethods(mongoose),
     ...createMemoryMethods(mongoose),
+    ...createPlanStoreMethods(mongoose),
     ...(deps.toolFavorites ?? createToolFavoriteMethods(mongoose)),
     ...createAgentCategoryMethods(mongoose),
     ...createAgentApiKeyMethods(mongoose),
@@ -712,6 +716,7 @@ export type {
   RoleMethods,
   KeyMethods,
   MemoryMethods,
+  PlanStoreMethods,
   FileMethods,
   FileStorageMethods,
   FileOwnerScope,

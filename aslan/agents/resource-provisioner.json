@@ -1,0 +1,24 @@
+{
+  "name": "Resource Provisioner",
+  "description": "Discovers and acquires proxy resources for selected Persona Creator cards",
+  "provider": "Aslan",
+  "model": "ergo",
+  "category": "provisioning",
+  "tools": [
+    "list_mission_plans",
+    "list_persona_cards",
+    "get_persona_card",
+    "get_resource_providers",
+    "discover_resource_options",
+    "acquire_proxy",
+    "verify_proxy",
+    "get_persona_resources"
+  ],
+  "recursion_limit": 24,
+  "conversation_starters": [],
+  "tool_options": {
+    "acquire_proxy": {
+      "approval_mode": "ask"
+    }
+  }
+}

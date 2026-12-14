@@ -9,6 +9,9 @@ const {
   sendEvent,
   getToolkitKey,
   createGitHubCompareRegistry,
+  PLAN_TOOL_NAMES,
+  PROVISIONING_TOOL_NAMES,
+  SubmitPersonaCardsToolName,
   getUserMCPAuthMap,
   createAuthIdentityContext,
   selectMCPUpstreamTokenProvider,
@@ -362,6 +365,9 @@ const nativeTools = new Set([
   Tools.file_search,
   Tools.web_search,
   Tools.memory,
+  SubmitPersonaCardsToolName,
+  ...PLAN_TOOL_NAMES,
+  ...PROVISIONING_TOOL_NAMES,
 ]);
 
 const mcpServerPinPrefix = `${Constants.mcp_server}${Constants.mcp_delimiter}`;

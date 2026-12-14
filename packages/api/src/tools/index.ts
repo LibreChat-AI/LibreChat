@@ -10,3 +10,8 @@ export * from './compare';
 export * from './available';
 export * from './schema';
 export * from './clamp';
+export * from './personas/cards';
+export * from './plans/artifact';
+export * from './plans/store';
+export * from './provisioning/client';
+export * from './provisioning/tools';

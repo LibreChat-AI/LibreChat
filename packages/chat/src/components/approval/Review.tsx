@@ -4,6 +4,7 @@ import { Button, TooltipAnchor } from '@librechat/client';
 import { ChevronUp, ChevronDown, ShieldQuestion, TriangleAlert } from 'lucide-react';
 import type { RefObject, ReactNode, ReactElement, MemoExoticComponent } from 'react';
 import type { Agents } from 'librechat-data-provider';
+import type { ApprovalPreview } from '../../core/parts/approval';
 import type { ApprovalReviewCopy } from './Card';
 import { approvalPanelOpenFamily, pendingApprovalActionFamily } from '../../react/approval';
 import { buildApprovalPreviews } from '../../core/parts/approval';
@@ -20,6 +21,11 @@ export type ApprovalRequestRenderProps = {
   approval: NonNullable<Agents.ToolCall['approval']>;
   toolCallId: string;
   args: Agents.ToolApprovalRequest['arguments'];
+};
+
+export type ApprovalPreviewRenderProps = {
+  request: Agents.ToolApprovalRequest;
+  preview: ApprovalPreview;
 };
 
 function usePendingToolApproval(conversationId: string) {
@@ -41,6 +47,8 @@ export type PendingToolApprovalPanelProps = {
   /** The host's decision controls for one paused call. The panel draws the call's title,
    *  description and preview above them. */
   renderRequest: (props: ApprovalRequestRenderProps) => ReactNode;
+  /** Host-specific structured preview. Undefined retains the package's raw preview. */
+  renderPreview?: (props: ApprovalPreviewRenderProps) => ReactNode;
   /** Host-drawn collapse control. Omitted, the package draws a quiet icon button. */
   renderCollapse?: (props: { onClick: () => void; label: string }) => ReactElement;
 };
@@ -52,6 +60,7 @@ export const PendingToolApprovalPanel: MemoExoticComponent<
   triggerRef,
   localize,
   renderRequest,
+  renderPreview,
   renderCollapse,
 }: PendingToolApprovalPanelProps) {
   const pendingAction = usePendingToolApproval(conversationId);
@@ -184,6 +193,7 @@ export const PendingToolApprovalPanel: MemoExoticComponent<
               preview={preview}
               localize={localize}
               index={batch ? index : undefined}
+              previewContent={renderPreview?.({ request, preview })}
             >
               {config != null ? (
                 renderRequest({

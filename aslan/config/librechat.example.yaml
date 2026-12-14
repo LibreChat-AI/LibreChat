@@ -1,0 +1,86 @@
+# Merge these sections into librechat.yaml; do not replace unrelated deployment settings.
+# Keep the required top-level configuration version.
+version: 1.3.19
+
+endpoints:
+  custom:
+    - name: Aslan
+      apiKey: aslan-ssh-only
+      baseURL: 'http://host.docker.internal:18001/v1'
+      models:
+        default: ['ergo']
+        fetch: false
+      vision: false
+      titleConvo: true
+      titleModel: 'ergo'
+      modelDisplayLabel: Aslan
+      addParams:
+        supportsStrictToolCalling: true
+    - name: Inkling
+      apiKey: aslan-ssh-only
+      baseURL: 'http://host.docker.internal:18002/v1'
+      models:
+        default: ['inkling2-small']
+        fetch: false
+      vision: true
+      titleConvo: true
+      titleModel: 'inkling2-small'
+      modelDisplayLabel: Inkling
+
+  agents:
+    toolApproval:
+      enabled: true
+      mode: bypass
+      ask: ['acquire_proxy']
+      allowAlways: false
+    managementApi:
+      auth:
+        oidc:
+          enabled: true
+          issuer: 'http://localhost:8790'
+          audience: 'aslan-librechat-agents'
+          jwksUri: 'http://localhost:8790/jwks.json'
+        clients:
+          - clientId: 'aslan-provisioning'
+            subject: 'aslan-provisioning-subject'
+            # Replace with the provisioning user's 24-character MongoDB ObjectId.
+            userId: '000000000000000000000000'
+            tenantId: 'aslan'
+
+modelSpecs:
+  prioritize: true
+  list:
+    - name: aslan-platform
+      label: Aslan Platform
+      description: Start here for any platform task, with interactive specialist handoffs
+      default: true
+      showOnLanding: true
+      conversation_starters: []
+      preset:
+        endpoint: agents
+        agent_id: '${ASLAN_PLATFORM_AGENT_ID}'
+    - name: resource-provisioner
+      label: Resource Provisioner
+      description: Discover and acquire proxy resources for selected Persona Creator cards
+      default: false
+      showOnLanding: true
+      iconURL: /assets/aslan-agent-avatar.png
+      conversation_starters: []
+      preset:
+        endpoint: agents
+        agent_id: '${RESOURCE_PROVISIONER_AGENT_ID}'
+
+# Point at the loopback-only provisioning-sandbox /tools gateway. Never use a live supplier here.
+provisioning:
+  enabled: true
+  mode: sandbox
+  allowAcquisition: true
+  baseURL: 'http://host.docker.internal:9200'
+  tokenEnv: PROVISIONING_SANDBOX_TOKEN
+  timeoutMs: 140000
+
+webSearch:
+  searchProvider: tavily
+  scraperProvider: tavily
+  tavilyApiKey: '${TAVILY_API_KEY}'
+  rerankerType: none

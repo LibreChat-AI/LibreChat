@@ -12,6 +12,20 @@ export * from './schema';
 export * from './utils';
 export * from './roles/changes';
 export { createModels } from './models';
+export { createPlanStoreMethods } from './methods/planStore';
+export type { PlanStoreMethods } from './methods/planStore';
+export type {
+  Page,
+  Scope,
+  StoreResult,
+  MissionPlanInput,
+  MissionPlanPatch,
+  MissionPlanRecord,
+  PersonaCardCreateInput,
+  PersonaCardInput,
+  PersonaCardPatch,
+  PersonaCardRecord,
+} from './types/planStore';
 export {
   createSearchSourceStorage,
   createSearchOwnerReader,

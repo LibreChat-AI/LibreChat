@@ -14,8 +14,26 @@ const require = createRequire(path.join(root, 'api/package.json'));
 const codeRoot = process.env.BYOM_CODE_REPO;
 const workspaceAttachments = process.env.BYOM_WORKSPACE_ATTACHMENTS === 'true';
 const workspaceTransitions = process.env.BYOM_WORKSPACE_TRANSITIONS === 'true';
+const provisioningPilot = process.env.PROVISIONING_PILOT === 'true';
+const provisioningRoot = path.resolve(root, '../provisioning-api');
+const sdkRoot = path.resolve(root, process.env.PROVISIONING_SDK_REPO ?? 'aslan/proxy-sdk');
+const modelHook = path.resolve(
+  root,
+  process.env.BYOM_MODEL_HOOK ??
+    (provisioningPilot ? 'e2e/provisioning-pilot/model.cjs' : 'e2e/byom/model.cjs'),
+);
+const playwrightConfig = path.resolve(
+  root,
+  process.env.BYOM_PLAYWRIGHT_CONFIG ??
+    (provisioningPilot
+      ? 'e2e/provisioning-pilot/playwright.config.ts'
+      : 'e2e/byom/playwright.config.ts'),
+);
 if (!codeRoot)
   throw new Error('Set BYOM_CODE_REPO to a built LibreChat-AI/code-interpreter checkout.');
+if (provisioningPilot && !process.env.SANDBOX_DATABASE_URL) {
+  throw new Error('Set SANDBOX_DATABASE_URL to an isolated loopback PostgreSQL database.');
+}
 if (!['darwin', 'linux'].includes(process.platform)) {
   throw new Error('Native acceptance requires macOS or Linux (run inside WSL2 on Windows).');
 }
@@ -23,9 +41,23 @@ const service = path.resolve(codeRoot, 'service/.build-service/src/service-api.j
 const cli = path.resolve(
   process.env.BYOM_CODE_CLI ?? path.join(codeRoot, 'packages/code/dist/cli.js'),
 );
-await Promise.all(
-  [service, cli, path.join(root, 'client/dist/index.html')].map((file) => access(file)),
-);
+const prerequisites = [
+  service,
+  cli,
+  path.join(root, 'client/dist/index.html'),
+  modelHook,
+  playwrightConfig,
+];
+if (provisioningPilot) {
+  prerequisites.push(
+    path.join(provisioningRoot, 'target/debug/provisioning-sandbox'),
+    path.join(provisioningRoot, 'target/debug/provisioning-api'),
+    path.join(sdkRoot, 'package.json'),
+    path.join(sdkRoot, 'dist/src/cli.js'),
+    path.join(sdkRoot, 'dist/src/index.js'),
+  );
+}
+await Promise.all(prerequisites.map((file) => access(file)));
 const runDir = await mkdtemp(path.join(tmpdir(), 'librechat-native-acceptance-'));
 await chmod(runDir, 0o700);
 const lifecycle = createLifecycle();
@@ -45,28 +77,36 @@ try {
 } catch (error) {
   if (error.code !== 'ENOENT') throw error;
 }
-
-async function port() {
-  const server = net.createServer();
-  await new Promise((resolve, reject) =>
-    server.once('error', reject).listen(0, '127.0.0.1', resolve),
-  );
-  const value = server.address().port;
-  await new Promise((resolve, reject) =>
-    server.close((error) => (error ? reject(error) : resolve())),
-  );
-  return value;
+// Empty rate-limit limits and windows are numeric zero in this app version, not defaults.
+for (const key of Object.keys(base).filter(
+  (key) => key.endsWith('_MAX') || key.endsWith('_WINDOW'),
+)) {
+  delete base[key];
 }
 
-async function start(name, executable, args, env = {}, cwd = runDir) {
+async function port(excluded = new Set()) {
+  while (true) {
+    const server = net.createServer();
+    await new Promise((resolve, reject) =>
+      server.once('error', reject).listen(0, '127.0.0.1', resolve),
+    );
+    const value = server.address().port;
+    await new Promise((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    );
+    if (!excluded.has(value)) return value;
+  }
+}
+
+async function start(name, executable, args, env = {}, cwd = runDir, output = true) {
   return lifecycle.acquire(async () => {
-    const log = await open(path.join(runDir, `${name}.log`), 'a', 0o600);
+    const log = output ? await open(path.join(runDir, `${name}.log`), 'a', 0o600) : null;
     try {
       const child = spawn(executable, args, {
         cwd,
         detached: true,
         env: { ...base, ...env },
-        stdio: ['ignore', log.fd, log.fd],
+        stdio: log ? ['ignore', log.fd, log.fd] : 'ignore',
       });
       await new Promise((resolve, reject) => {
         child.once('spawn', resolve);
@@ -74,24 +114,24 @@ async function start(name, executable, args, env = {}, cwd = runDir) {
       });
       return child;
     } finally {
-      await log.close();
+      await log?.close();
     }
   }, stopGroup);
 }
 
-async function ready(url, child) {
+async function ready(url, child, { headers, label = url } = {}) {
   const deadline = Date.now() + 120_000;
   while (Date.now() < deadline) {
     if (child.exitCode !== null || child.signalCode !== null)
-      throw new Error(`Service exited before ${url} was ready; see ${runDir}`);
+      throw new Error(`Service exited before ${label} was ready; see ${runDir}`);
     try {
-      if ((await fetch(url, { signal: AbortSignal.timeout(1000) })).ok) return;
+      if ((await fetch(url, { headers, signal: AbortSignal.timeout(1000) })).ok) return;
     } catch {
       /* Retry startup only. */
     }
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
-  throw new Error(`Timed out waiting for ${url}; see ${runDir}`);
+  throw new Error(`Timed out waiting for ${label}; see ${runDir}`);
 }
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
@@ -154,6 +194,39 @@ try {
     },
   );
   await ready(`${codeURL}/health`, code);
+  let pilotEnv = {};
+  if (provisioningPilot) {
+    const occupied = new Set([redisPort, codePort, appPort]);
+    const apiPort = await port(occupied);
+    occupied.add(apiPort);
+    const gatewayPort = await port(occupied);
+    const readerToken = secret();
+    const gatewayURL = `http://127.0.0.1:${gatewayPort}`;
+    const sandbox = await start(
+      'provisioning',
+      path.join(provisioningRoot, 'target/debug/provisioning-sandbox'),
+      [],
+      {
+        SANDBOX_DATABASE_URL: process.env.SANDBOX_DATABASE_URL,
+        SANDBOX_API_BIND: `127.0.0.1:${apiPort}`,
+        SANDBOX_GATEWAY_BIND: `127.0.0.1:${gatewayPort}`,
+        SANDBOX_AGENT_TOKEN: secret(),
+        SANDBOX_READER_TOKEN: readerToken,
+      },
+      provisioningRoot,
+      /** The launcher prints its gateway URL; discard output rather than retaining it. */
+      false,
+    );
+    await ready(`${gatewayURL}/tools/providers`, sandbox, {
+      headers: { Authorization: `Bearer ${readerToken}` },
+      label: 'the authenticated provisioning gateway',
+    });
+    pilotEnv = {
+      PROVISIONING_BASE_URL: gatewayURL,
+      PROVISIONING_READER_TOKEN: readerToken,
+      PROVISIONING_SDK_REPO: sdkRoot,
+    };
+  }
   const config = {
     version: '1.3.11',
     cache: true,
@@ -223,13 +296,15 @@ try {
     /** Deliberately unusable: accidental default routing must fail, never hit production. */
     LIBRECHAT_CODE_BASEURL: `${appURL}/forbidden-default-codeapi`,
     LIBRECHAT_CODE_BASEURL_STATEFUL: codeURL,
-    LIBRECHAT_TEST_RUN_HOOK: path.join(root, 'e2e/byom/model.cjs'),
+    LIBRECHAT_TEST_RUN_HOOK: modelHook,
     SEARCH: 'false',
     USE_REDIS: 'false',
     USE_REDIS_STREAMS: 'false',
     CHECK_BALANCE: 'false',
     NO_INDEX: 'true',
     ALLOW_REGISTRATION: 'true',
+    ALLOW_EMAIL_LOGIN: 'true',
+    ALLOW_UNVERIFIED_EMAIL_LOGIN: 'true',
     ALLOW_SOCIAL_LOGIN: 'false',
     ALLOW_SOCIAL_REGISTRATION: 'false',
     OPENID_AUTO_REDIRECT: 'false',
@@ -260,12 +335,7 @@ try {
     () =>
       spawn(
         process.execPath,
-        [
-          require.resolve('@playwright/test/cli'),
-          'test',
-          '--config',
-          'e2e/byom/playwright.config.ts',
-        ],
+        [require.resolve('@playwright/test/cli'), 'test', '--config', playwrightConfig],
         {
           cwd: root,
           detached: true,
@@ -277,6 +347,7 @@ try {
             BYOM_CODE_CLI: cli,
             BYOM_WORKSPACE_ATTACHMENTS: String(workspaceAttachments),
             BYOM_WORKSPACE_TRANSITIONS: String(workspaceTransitions),
+            ...pilotEnv,
             E2E_CHROMIUM_CHANNEL: process.env.E2E_CHROMIUM_CHANNEL ?? '',
             PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH ?? '',
             ...(process.env.LD_LIBRARY_PATH && { LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH }),

@@ -33,6 +33,8 @@ import { createAgentApiKeyModel } from './agentApiKey';
 import { createTransactionModel } from './transaction';
 import { createPromptGroupModel } from './promptGroup';
 import { createSystemGrantModel } from './systemGrant';
+import { createMissionPlanModel } from './missionPlan';
+import { createPersonaCardModel } from './personaCard';
 import { createAgentEventLogModel } from './eventLog';
 import { createAgentEventWatchModel } from './watch';
 import { createPluginAuthModel } from './pluginAuth';
@@ -140,6 +142,8 @@ export function createModels(mongoose: typeof import('mongoose')): {
   OpenIDRefreshFlight: ReturnType<typeof createOpenIDRefreshFlightModel>;
   RunBudget: ReturnType<typeof createRunBudgetModel>;
   ResourceLock: ReturnType<typeof createResourceLockModel>;
+  MissionPlan: ReturnType<typeof createMissionPlanModel>;
+  PersonaCard: ReturnType<typeof createPersonaCardModel>;
 } {
   const models = {
     User: createUserModel(mongoose),
@@ -210,6 +214,8 @@ export function createModels(mongoose: typeof import('mongoose')): {
     OpenIDRefreshFlight: createOpenIDRefreshFlightModel(mongoose),
     RunBudget: createRunBudgetModel(mongoose),
     ResourceLock: createResourceLockModel(mongoose),
+    MissionPlan: createMissionPlanModel(mongoose),
+    PersonaCard: createPersonaCardModel(mongoose),
   };
   /**
    * Background index builds fail silently unless an 'index' listener is

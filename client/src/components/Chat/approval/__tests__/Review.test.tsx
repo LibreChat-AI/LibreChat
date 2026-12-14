@@ -46,6 +46,19 @@ jest.mock('~/hooks', () => ({
       com_ui_review_run_command: 'Run command',
       com_ui_proposed_contents: 'Proposed contents',
       com_ui_proposed_command: 'Proposed command',
+      com_ui_acquire_proxy: 'Acquire proxy',
+      com_ui_acquisition_not_started: 'No resource has been acquired yet.',
+      com_ui_persona_id: 'Persona ID',
+      com_ui_provider: 'Provider',
+      com_ui_product: 'Product',
+      com_ui_location: 'Location',
+      com_ui_zip_code: 'ZIP code',
+      com_ui_asn: 'ASN',
+      com_ui_protocol: 'Protocol',
+      com_ui_lifetime_seconds: 'Lifetime (seconds)',
+      com_ui_bandwidth_limit_gb: 'Bandwidth limit (GB)',
+      com_ui_idempotency_key: 'Idempotency key',
+      com_ui_view_raw_arguments: 'View raw arguments',
       com_ui_decisions_selected: `${values?.[0]} of ${values?.[1]} decisions selected`,
       com_ui_approve: 'Approve',
       com_ui_reject: 'Reject',
@@ -114,14 +127,49 @@ const pendingAction: Agents.PendingAction = {
   },
 };
 
+const acquisitionAction: Agents.PendingAction = {
+  actionId: 'action-acquire',
+  streamId: 'stream-1',
+  conversationId: 'conversation-1',
+  createdAt: 1000,
+  payload: {
+    type: 'tool_approval',
+    action_requests: [
+      {
+        name: 'acquire_proxy',
+        source: 'librechat_code',
+        tool_call_id: 'call-acquire',
+        arguments: {
+          personaId: 'persona-1',
+          resourceProvider: 'byteful',
+          idempotencyKey: 'intent-1',
+          selection: {
+            provider: 'byteful',
+            kind: 'isp',
+            country: 'US',
+            target: { subdivision: 'new_york', city: 'new_york' },
+          },
+        },
+      },
+    ],
+    review_configs: [
+      {
+        action_name: 'acquire_proxy',
+        tool_call_id: 'call-acquire',
+        allowed_decisions: ['approve', 'reject'],
+      },
+    ],
+  },
+};
+
 describe('app composer review panel', () => {
   beforeEach(() => {
     jest.clearAllMocks();
   });
 
-  test('Continue sends the whole batch with the conversation fields through the app host', async () => {
+  function renderPanel(action: Agents.PendingAction) {
     const jotaiStore = createStore();
-    jotaiStore.set(pendingApprovalActionFamily('conversation-1'), pendingAction);
+    jotaiStore.set(pendingApprovalActionFamily('conversation-1'), action);
     jotaiStore.set(activeGenerationCreatedAtByConvoId('conversation-1'), 1000);
     render(
       <QueryClientProvider client={new QueryClient()}>
@@ -129,7 +177,7 @@ describe('app composer review panel', () => {
           <JotaiProvider store={jotaiStore}>
             <ChatSettingsContext.Provider value={{ ...defaultChatSettings, getEphemeralAgent }}>
               <ChatContext.Provider value={chatContextValue}>
-                <ApprovalProvider pendingAction={pendingAction}>
+                <ApprovalProvider pendingAction={action}>
                   <PendingToolApprovalPanel conversationId="conversation-1" />
                 </ApprovalProvider>
               </ChatContext.Provider>
@@ -138,6 +186,11 @@ describe('app composer review panel', () => {
         </RecoilRoot>
       </QueryClientProvider>,
     );
+    return jotaiStore;
+  }
+
+  test('Continue sends the whole batch with the conversation fields through the app host', async () => {
+    renderPanel(pendingAction);
 
     await screen.findByRole('region', { name: 'Review 2 actions' });
     const approvals = screen.getAllByRole('button', { name: 'Approve' });
@@ -164,5 +217,55 @@ describe('app composer review panel', () => {
       }),
       expect.any(Object),
     );
+  });
+
+  test('shows a structured acquisition summary with a raw-arguments disclosure', async () => {
+    renderPanel(acquisitionAction);
+
+    expect(await screen.findByText('Acquire proxy')).toBeInTheDocument();
+    expect(screen.getByText('No resource has been acquired yet.')).toBeInTheDocument();
+    expect(screen.getByText('Persona ID')).toBeInTheDocument();
+    expect(screen.getByText('persona-1')).toBeInTheDocument();
+    expect(screen.getByText('Byteful')).toBeInTheDocument();
+    expect(screen.getByText('ISP')).toBeInTheDocument();
+    expect(screen.getByText('New York, US')).toBeInTheDocument();
+    expect(screen.getByText('intent-1')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeInTheDocument();
+
+    const summary = screen.getByText('View raw arguments');
+    const disclosure = summary.closest('details');
+    expect(disclosure).not.toHaveAttribute('open');
+    fireEvent.click(summary);
+    expect(disclosure).toHaveAttribute('open');
+    expect(screen.getByText(/"personaId": "persona-1"/)).toBeInTheDocument();
+  });
+
+  test('retains the raw preview for malformed acquisition arguments', async () => {
+    const malformed: Agents.PendingAction = {
+      ...acquisitionAction,
+      payload: {
+        type: 'tool_approval',
+        action_requests: [
+          {
+            name: 'acquire_proxy',
+            source: 'librechat_code',
+            tool_call_id: 'call-acquire',
+            arguments: '{"personaId":',
+          },
+        ],
+        review_configs: [
+          {
+            action_name: 'acquire_proxy',
+            tool_call_id: 'call-acquire',
+            allowed_decisions: ['approve', 'reject'],
+          },
+        ],
+      },
+    };
+    renderPanel(malformed);
+
+    expect(await screen.findByText('{"personaId":')).toBeInTheDocument();
+    expect(screen.queryByText('Acquire proxy')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeInTheDocument();
   });
 });

@@ -3,6 +3,14 @@ const { Calculator, createSearchTool, createCodeExecutionTool } = require('@libr
 const {
   checkAccess,
   createGitHubCompareTool,
+  createPersonaCardsTool,
+  createPlanStoreTools,
+  createProvisioningClient,
+  createProvisioningTools,
+  PROVISIONING_TOOL_NAMES,
+  createMissionMarkdownLoader,
+  PLAN_TOOL_NAMES,
+  SubmitPersonaCardsToolName,
   getProxyDispatcher,
   deduplicateToolsByName,
   filterSelectedToolkitTools,
@@ -73,6 +81,7 @@ const {
 } = require('~/server/services/MCP');
 const { getMCPRequestContext } = require('~/server/services/MCPRequestContext');
 const { createOpenIDSessionTokenProvider } = require('~/server/services/OpenIDSessionRefresh');
+const planStore = require('~/models');
 const { createFileSearchTool, primeFiles: primeSearchFiles } = require('./fileSearch');
 const { primeFiles: primeCodeFiles } = require('~/server/services/Files/Code/process');
 const { loadAuthValues } = require('~/server/services/Tools/credentials');
@@ -197,7 +206,45 @@ const loadTools = async ({
     tavily_search_results_json: TavilySearchResults,
   };
 
+  const ownership = {
+    store: planStore,
+    scope: {
+      tenantId: options.req?.user?.tenantId ?? getTenantId(),
+      ownerId: options.req?.user?.id,
+    },
+  };
+  const provisioningClient = createProvisioningClient({
+    config: options.req?.config?.provisioning,
+    token:
+      process.env?.[options.req?.config?.provisioning?.tokenEnv ?? 'PROVISIONING_SANDBOX_TOKEN'],
+  });
+  const provisioningTools = provisioningClient
+    ? createProvisioningTools(provisioningClient, ownership)
+    : [];
   const customConstructors = {
+    ...Object.fromEntries(
+      PROVISIONING_TOOL_NAMES.map((name) => [
+        name,
+        () => provisioningTools.filter((tool) => tool.name === name),
+      ]),
+    ),
+    ...Object.fromEntries(
+      PLAN_TOOL_NAMES.map((name) => [
+        name,
+        () =>
+          createPlanStoreTools({
+            store: planStore,
+            scope: ownership.scope,
+            loadMissionMarkdown: createMissionMarkdownLoader({
+              store: planStore,
+              conversationId:
+                options.requestBody?.conversationId ?? options.req?.body?.conversationId,
+              ownerId: options.req?.user?.id,
+            }),
+          }).filter((tool) => tool.name === name),
+      ]),
+    ),
+    [SubmitPersonaCardsToolName]: () => createPersonaCardsTool(),
     github_compare: () =>
       createGitHubCompareTool({
         config: options.req?.config?.githubCompare,

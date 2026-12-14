@@ -4,6 +4,17 @@ import {
   GitHubCompareToolDefinition,
 } from '@librechat/agents';
 import type { ExtendedJsonSchema } from './schema';
+import {
+  SubmitPersonaCardsToolName,
+  SubmitPersonaCardsToolDescription,
+  submitPersonaCardsParameters,
+} from '../personas/cards';
+import {
+  PROVISIONING_TOOL_NAMES,
+  provisioningToolDescriptions,
+  provisioningToolParameters,
+} from '../provisioning/tools';
+import { PLAN_TOOL_NAMES, planToolDescriptions, planToolParameters } from '../plans/store';
 import { AskUserQuestionToolDefinition } from '~/agents/hitl/askUserQuestionTool';
 import { geminiToolkit } from '~/tools/toolkits/gemini';
 import { oaiToolkit } from '~/tools/toolkits/oai';
@@ -401,6 +412,28 @@ export const toolDefinitions: Record<string, ToolRegistryDefinition> = {
  * registers the tool pair on match.
  */
 const agentToolDefinitions: Record<string, ToolRegistryDefinition> = {
+  ...Object.fromEntries(
+    PLAN_TOOL_NAMES.map((name) => [
+      name,
+      {
+        name,
+        description: planToolDescriptions[name],
+        schema: planToolParameters[name],
+        toolType: 'builtin' as const,
+      },
+    ]),
+  ),
+  ...Object.fromEntries(
+    PROVISIONING_TOOL_NAMES.map((name) => [
+      name,
+      {
+        name,
+        description: provisioningToolDescriptions[name],
+        schema: provisioningToolParameters[name],
+        toolType: 'builtin' as const,
+      },
+    ]),
+  ),
   github_compare: {
     name: GitHubCompareToolDefinition.name,
     description: GitHubCompareToolDefinition.description,
@@ -420,6 +453,12 @@ const agentToolDefinitions: Record<string, ToolRegistryDefinition> = {
     name: WebSearchToolDefinition.name,
     description: WebSearchToolDefinition.description,
     schema: WebSearchToolDefinition.schema as unknown as ExtendedJsonSchema,
+    toolType: 'builtin',
+  },
+  [SubmitPersonaCardsToolName]: {
+    name: SubmitPersonaCardsToolName,
+    description: SubmitPersonaCardsToolDescription,
+    schema: submitPersonaCardsParameters as ExtendedJsonSchema,
     toolType: 'builtin',
   },
   [AskUserQuestionToolDefinition.name]: {

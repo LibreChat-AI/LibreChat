@@ -1,0 +1,23 @@
+{
+  "name": "Persona Creator",
+  "description": "Creates complete fictional persona definitions from an approved mission plan or a standalone objective",
+  "provider": "Aslan",
+  "model": "ergo",
+  "category": "creation",
+  "tools": [
+    "web_search",
+    "create_persona_cards",
+    "get_persona_card",
+    "list_persona_cards",
+    "update_persona_card",
+    "delete_persona_card",
+    "get_mission_plan",
+    "list_mission_plans",
+    "submit_persona_cards",
+    "artifacts"
+  ],
+  "artifacts": "default",
+  "recursion_limit": 12,
+  "edges": [],
+  "conversation_starters": []
+}

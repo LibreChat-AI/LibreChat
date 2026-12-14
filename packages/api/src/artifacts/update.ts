@@ -302,6 +302,12 @@ export const findAllArtifacts = (message: ArtifactMessage): ArtifactBoundary[] =
   return artifacts;
 };
 
+export const getArtifactContent = (artifact: ArtifactBoundary): string | null => {
+  const artifactContent = artifact.text.substring(artifact.start, artifact.end);
+  const range = getSearchRange(artifactContent);
+  return range ? artifactContent.substring(range.searchStart, range.searchEnd) : null;
+};
+
 export const replaceArtifactContent = (
   originalText: string,
   artifact: ArtifactBoundary,

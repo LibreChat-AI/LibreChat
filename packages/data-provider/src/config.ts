@@ -6043,6 +6043,43 @@ export const configSchema = z.object({
     })
     .strict()
     .optional(),
+  provisioning: z
+    .object({
+      enabled: z.boolean().default(false),
+      mode: z.enum(['sandbox', 'direct']).default('sandbox'),
+      allowAcquisition: z.boolean().default(false),
+      organization: z.string().min(1).max(200).optional(),
+      /** Legacy connection metadata; resource ownership uses an authorized PersonaCard per request. */
+      persona: z.string().min(1).max(200).optional(),
+      baseURL: z
+        .string()
+        .url()
+        .refine((value) => /^https?:\/\//.test(value))
+        .optional(),
+      tokenEnv: z
+        .string()
+        .regex(/^[A-Z_][A-Z0-9_]*$/)
+        .default('PROVISIONING_SANDBOX_TOKEN'),
+      timeoutMs: z.number().int().min(1).max(150000).default(140000),
+    })
+    .strict()
+    .superRefine((config, context) => {
+      if (config.enabled && config.baseURL === undefined) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'provisioning.baseURL is required when provisioning is enabled',
+          path: ['baseURL'],
+        });
+      }
+      if (config.mode === 'direct' && config.organization === undefined) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'provisioning.organization is required in direct mode',
+          path: ['organization'],
+        });
+      }
+    })
+    .optional(),
   langfuse: langfuseConfigSchema.optional(),
   credentials: credentialsConfigSchema.optional(),
   memory: memorySchema.optional(),

@@ -1,0 +1,34 @@
+{
+  "name": "Aslan Platform",
+  "description": "Starts every new platform conversation and routes work to interactive specialists",
+  "provider": "Aslan",
+  "model": "ergo",
+  "category": "orchestration",
+  "tools": ["artifacts"],
+  "artifacts": "default",
+  "recursion_limit": 12,
+  "edges": [
+    {
+      "from": "",
+      "to": "mission-planner",
+      "description": "Use for a new mission goal or to continue an existing mission-planning conversation, including answers to Mission Planner's questions and approval of its current plan.",
+      "edgeType": "handoff",
+      "prompt": "Continue goal-first mission planning in the current chat. Read the conversation and any existing mission-plan artifact. Ask the user clarifying questions directly when needed. Do not create personas until the user explicitly approves the current plan and you have persisted it successfully."
+    },
+    {
+      "from": "",
+      "to": "persona-creator",
+      "description": "Use for standalone persona creation, review, or revision, or when the user supplies an existing missionPlanId for persona work. Do not use this to bypass Mission Planner for a new mission goal.",
+      "edgeType": "handoff",
+      "prompt": "Handle the requested persona work interactively in the current chat. Use the supplied objective or existing missionPlanId, preserve relevant context, and ask focused clarification questions directly when needed. Do not create accounts, configure phones, or execute tasking."
+    },
+    {
+      "from": "",
+      "to": "research-agent",
+      "description": "Use for a focused public-information or fact-checking request that does not need mission planning or persona creation.",
+      "edgeType": "handoff",
+      "prompt": "Research only the user's current public-information question. Return a concise evidence brief with real citations and clear unknowns. Do not create mission plans or personas."
+    }
+  ],
+  "conversation_starters": []
+}
