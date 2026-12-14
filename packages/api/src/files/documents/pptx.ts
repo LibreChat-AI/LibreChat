@@ -171,7 +171,14 @@ const XML_ENTITIES: Record<string, string> = {
   '&apos;': "'",
 };
 function decodeXmlEntities(input: string): string {
-  return input.replace(/&(?:lt|gt|amp|quot|apos);/g, (m) => XML_ENTITIES[m] ?? m);
+  return input.replace(/&(?:lt|gt|amp|quot|apos|#\d+|#x[\da-f]+);/gi, (m) => {
+    if (m[1] !== '#') {
+      return XML_ENTITIES[m] ?? m;
+    }
+    const hex = m[2] === 'x' || m[2] === 'X';
+    const code = Number.parseInt(m.slice(hex ? 3 : 2, -1), hex ? 16 : 10);
+    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
+  });
 }
 
 /**

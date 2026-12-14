@@ -112,6 +112,12 @@ describe('pptxToText', () => {
     expect(await pptxToText(deck)).toBe('Slide 1\nR&D <draft>');
   });
 
+  it('decodes numeric character references and leaves invalid ones as written', async () => {
+    const deck = await pptx({ 1: paragraph('It&#8217;s 5&#xA0;&#x20AC; &amp;#65; &#x110000;') });
+
+    expect(await pptxToText(deck)).toBe('Slide 1\nIt\u2019s 5\u00a0\u20ac &#65; &#x110000;');
+  });
+
   it('keeps a soft line break inside a paragraph', async () => {
     const deck = await pptx({
       1: `<a:p>${run('First line')}<a:br><a:rPr lang="en-US"/></a:br>${run('Second line')}<a:br/></a:p>`,
