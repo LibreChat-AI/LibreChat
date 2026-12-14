@@ -340,10 +340,8 @@ export function createIntegrationAccounts(
       const q: Record<string, unknown> = { user: requireUser(user), ...mine() };
       if (filter?.provider !== undefined) q.provider = filter.provider;
       if (filter?.host !== undefined) {
-        const host = filter.provider
-          ? normalizeIntegrationHost(filter.provider, filter.host)
-          : filter.host.trim().toLowerCase();
-        if (!host) return [];
+        const host = normalizeIntegrationHost(filter.provider ?? 'github', filter.host);
+        if (host == null) return [];
         q.host = host;
       }
       return (await Model.find(q).sort({ updatedAt: -1 }).lean<Row[]>()).map(view);
