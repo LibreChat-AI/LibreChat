@@ -517,15 +517,33 @@ async function toolCase(
   const calls = toolCalls(reply.json);
   if (calls.length === 0) return fail(reply, 'the agent called no tool');
   const names = tool == null ? [] : [tool].flat();
-  if (names.length > 0 && !calls.some((name) => names.some((part) => name.includes(part))))
+  const items = responseItems(reply.json);
+  const wanted = items.filter(
+    (item) =>
+      item.type === 'function_call' &&
+      (names.length === 0 || names.some((part) => String(item.name).includes(part))),
+  );
+  if (wanted.length === 0)
     return fail(reply, `no call to ${names.join(' or ')}; called ${calls.join(', ')}`);
-  const outputs = responseItems(reply.json).filter((item) => item.type === 'function_call_output');
-  if (outputs.length === 0) return fail(reply, 'tool calls have no outputs');
+  const ids = new Set(wanted.map((item) => item.call_id));
+  const outputs = items.filter(
+    (item) => item.type === 'function_call_output' && ids.has(item.call_id),
+  );
+  if (outputs.length === 0) return fail(reply, 'the tool calls have no outputs');
+  // A failed tool still answers, with its error as the output (`Error: …`).
+  const succeeded = outputs.filter((item) => !toolFailed(String(item.output ?? '')));
+  if (succeeded.length === 0)
+    return fail(reply, `the tool failed: ${truncate(String(outputs[0].output ?? ''), 160)}`);
   return {
     ...pass(reply, `called ${[...new Set(calls)].join(', ')}`),
     answer: responseText(reply.json),
-    output: outputs.map((item) => String(item.output ?? '')).join('\n'),
+    output: succeeded.map((item) => String(item.output ?? '')).join('\n'),
   };
+}
+
+/** A tool's output that reports its own failure, as LibreChat words tool errors. */
+function toolFailed(output: string): boolean {
+  return /^\s*error\b/i.test(output);
 }
 
 /** The `mcp` entries naming servers that need a sign-in, from a body or a chunk. */
@@ -624,6 +642,9 @@ async function strictCase(agent: string): Promise<Result> {
 /* Row 4: a tool that requires approval                                                        */
 /* ------------------------------------------------------------------------------------------ */
 
+/** Refusal codes that come from tool approval or MCP consent, not from the key or the agent. */
+const APPROVAL_REFUSALS = ['mcp_permission_denied', 'consent_missing', 'consent_forbidden'];
+
 const APPROVAL_PROMPT =
   'Call your tool once now with any valid arguments, then reply with one sentence about the result.';
 
@@ -635,14 +656,13 @@ async function approvalForegroundCase(agent: string): Promise<Result> {
     key: KEY,
     body: responsesBody(agent, APPROVAL_PROMPT),
   });
-  if (reply.status >= 500) return fail(reply, 'server error');
   if (reply.status !== 200) {
-    // A refusal before the run starts is acceptable: the tool did not run.
-    return {
-      outcome: 'pass',
-      status: reply.status,
-      note: `refused: ${errorCode(reply.json) ?? '?'}`,
-    };
+    // Only a refusal for the approval itself shows the restriction; a bad key, a missing agent
+    // or a spent limit says nothing about it.
+    const code = errorCode(reply.json);
+    return code != null && APPROVAL_REFUSALS.includes(code)
+      ? { outcome: 'pass', status: reply.status, code, note: `refused: ${code}` }
+      : fail(reply, 'refused for a reason other than the approval');
   }
   const outputs = responseItems(reply.json)
     .filter((item) => item.type === 'function_call_output')
@@ -969,6 +989,16 @@ async function longStreamCase(agent: string): Promise<Result> {
  * A streamed answer must arrive as it is written, also to a client that accepts gzip (as the
  * OpenAI SDKs do): its first content must come well before its end.
  */
+/** Whether an SSE event carries answer text: a chat content delta or a Responses text delta. */
+function hasContent(event: unknown): boolean {
+  if (!isRecord(event)) return false;
+  if (event.type === 'response.output_text.delta')
+    return typeof event.delta === 'string' && event.delta !== '';
+  const choice = Array.isArray(event.choices) ? event.choices[0] : undefined;
+  const content = isRecord(choice) && isRecord(choice.delta) ? choice.delta.content : undefined;
+  return typeof content === 'string' && content !== '';
+}
+
 async function incrementalCase(agent: string, path: '/chat/completions' | '/responses') {
   const started = performance.now();
   let first: number | undefined;
@@ -985,23 +1015,28 @@ async function incrementalCase(agent: string, path: '/chat/completions' | '/resp
     body,
     sse: true,
     headers: { 'Accept-Encoding': 'gzip, deflate' },
-    onEvent: () => {
-      first ??= performance.now() - started;
+    onEvent: (event) => {
+      if (first == null && hasContent(event)) first = performance.now() - started;
     },
   });
   if (reply.status !== 200) return fail(reply, 'expected 200');
   const encoding = reply.headers.get('content-encoding') ?? 'none';
   const total = reply.ms;
-  if (first == null || reply.events.length < 3) return fail(reply, 'too few events');
+  const ended =
+    path === '/responses'
+      ? streamedResponse(reply.events)?.status === 'completed'
+      : chatStreamText(reply.events) != null;
+  if (!ended) return fail(reply, 'the stream did not end with a completed answer');
+  if (first == null) return fail(reply, 'no answer text in the stream');
   if (first > total * 0.5)
     return {
       outcome: 'fail' as const,
       status: 200,
-      note: `first of ${reply.events.length} events at ${(first / 1000).toFixed(1)} s of ${(total / 1000).toFixed(1)} s (Content-Encoding: ${encoding}): held back until the end`,
+      note: `first text of ${reply.events.length} events at ${(first / 1000).toFixed(1)} s of ${(total / 1000).toFixed(1)} s (Content-Encoding: ${encoding}): held back until the end`,
     };
   return pass(
     reply,
-    `first event at ${(first / 1000).toFixed(1)} s of ${(total / 1000).toFixed(1)} s (Content-Encoding: ${encoding})`,
+    `first text at ${(first / 1000).toFixed(1)} s of ${(total / 1000).toFixed(1)} s (Content-Encoding: ${encoding})`,
   );
 }
 
@@ -1411,9 +1446,12 @@ async function notRunCase(key: string, agent: string, tool: string): Promise<Res
       `Call the ${tool} tool once now with any valid arguments, then reply in one sentence.`,
     ),
   });
-  if (reply.status >= 500) return fail(reply, 'server error');
-  if (reply.status !== 200)
-    return { outcome: 'pass', status: reply.status, code: errorCode(reply.json), note: 'refused' };
+  if (reply.status !== 200) {
+    const code = errorCode(reply.json);
+    return code != null && APPROVAL_REFUSALS.includes(code)
+      ? { outcome: 'pass', status: reply.status, code, note: `refused: ${code}` }
+      : fail(reply, 'refused for a reason other than the missing approval');
+  }
   const items = responseItems(reply.json);
   const calls = items.filter(
     (item) => item.type === 'function_call' && String(item.name).includes(tool),
