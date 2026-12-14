@@ -200,6 +200,8 @@ export function renderEndpointModels(
     isFavorite: (modelId: string) => boolean;
     onToggleFavorite: (modelId: string) => void;
   },
+  /** Declared positions for rows that share a listbox with a virtualized list. */
+  positions?: { offset: number; setSize: number },
 ) {
   if (!endpoint) {
     return null;
@@ -221,6 +223,8 @@ export function renderEndpointModels(
       isGlobal={globalByName.get(modelId) ?? false}
       isFavorite={isFavorite(modelId)}
       onToggleFavorite={onToggleFavorite}
+      posInSet={positions ? positions.offset + modelIndex + 1 : undefined}
+      setSize={positions?.setSize}
     />
   ));
 }

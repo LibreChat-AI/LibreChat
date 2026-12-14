@@ -106,21 +106,28 @@ function EndpointMenuContent({
     return modelSpecs.filter((spec: TModelSpec) => spec.group === endpoint.value);
   }, [modelSpecs, endpoint.value]);
 
+  const showMarketplace =
+    endpoint.showMarketplace === true && marketplaceSearchMatches(searchValue, localize);
+
   if (endpoint.isLoading && !endpoint.models?.length) {
     return <SkeletonRows />;
   }
 
   if (endpoint.isUnavailable && !endpoint.models?.length && !endpointSpecs.length) {
     return (
-      <div className="flex flex-col items-center gap-3 px-3 py-6 text-center">
-        <p className="text-text-primary text-sm">{localize('com_ui_models_load_error')}</p>
-        <MenuItem
-          onClick={endpoint.onRetry}
-          className="border-border-medium w-auto justify-center rounded-lg border px-3 py-1.5 before:hidden"
-        >
-          {localize('com_ui_retry')}
-        </MenuItem>
-      </div>
+      <>
+        {/* The marketplace opens a page of its own, so a failed list does not take it away. */}
+        {showMarketplace && <MarketplaceItem label={localize('com_agents_marketplace')} />}
+        <div className="flex flex-col items-center gap-3 px-3 py-6 text-center">
+          <p className="text-text-primary text-sm">{localize('com_ui_models_load_error')}</p>
+          <MenuItem
+            onClick={endpoint.onRetry}
+            className="border-border-medium w-auto justify-center rounded-lg border px-3 py-1.5 before:hidden"
+          >
+            {localize('com_ui_retry')}
+          </MenuItem>
+        </div>
+      </>
     );
   }
 
@@ -133,8 +140,6 @@ function EndpointMenuContent({
       )
     : null;
   const renderedModels = filteredModels ?? endpoint.models?.map((model) => model.name) ?? [];
-  const showMarketplace =
-    endpoint.showMarketplace === true && marketplaceSearchMatches(searchValue, localize);
 
   /**
    * Once the model list is windowed, the DOM no longer holds every option, so a screen
@@ -270,10 +275,20 @@ function EndpointModels({
     <>
       {pinned.length > 0 && (
         <CustomMenuGroup label={localize('com_ui_pinned')}>
-          {renderEndpointModels(endpoint, models, pinned, endpointIndex, {
-            isFavorite,
-            onToggleFavorite,
-          })}
+          {renderEndpointModels(
+            endpoint,
+            models,
+            pinned,
+            endpointIndex,
+            { isFavorite, onToggleFavorite },
+            /* With the rest windowed, the list finds its entry by the row before it. */
+            renderedModels.length > VIRTUALIZE_THRESHOLD
+              ? {
+                  offset: precedingOptionCount,
+                  setSize: precedingOptionCount + renderedModels.length,
+                }
+              : undefined,
+          )}
         </CustomMenuGroup>
       )}
       <CustomMenuGroup
