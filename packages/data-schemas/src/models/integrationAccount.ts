@@ -22,10 +22,13 @@ export interface IntegrationAccountRecord
   extends Omit<IntegrationAccount, 'checkedAt' | 'createdAt' | 'updatedAt'> {
   credential: IntegrationCredentialRef;
   checkedAt?: Date;
+  slot?: number;
   createdAt?: Date;
   updatedAt?: Date;
 }
 
+const textField = { type: String, maxlength: INTEGRATION_PROFILE_FIELD_MAX_LENGTH };
+const emptyFlags = () => ({ pulls: false, events: false, tools: false });
 const flagFields = () =>
   new Schema<IntegrationFeatureFlags>(
     {
@@ -55,16 +58,16 @@ export function createIntegrationAccountModel(
         type: new Schema<IntegrationProviderAccount>(
           {
             id: { type: String, required: true, maxlength: INTEGRATION_ACCOUNT_ID_MAX_LENGTH },
-            login: { type: String, maxlength: INTEGRATION_PROFILE_FIELD_MAX_LENGTH },
-            name: { type: String, maxlength: INTEGRATION_PROFILE_FIELD_MAX_LENGTH },
-            avatar: { type: String, maxlength: INTEGRATION_PROFILE_FIELD_MAX_LENGTH },
+            login: textField,
+            name: textField,
+            avatar: textField,
           },
           { _id: false },
         ),
         required: true,
       },
       client: { type: String, enum: integrationClients, required: true },
-      clientId: { type: String, maxlength: INTEGRATION_PROFILE_FIELD_MAX_LENGTH },
+      clientId: textField,
       credential: {
         type: new Schema<IntegrationCredentialRef>(
           {
@@ -78,35 +81,33 @@ export function createIntegrationAccountModel(
         select: false,
       },
       scopes: { type: [String], default: [] },
-      features: {
-        type: flagFields(),
-        default: () => ({ pulls: false, events: false, tools: false }),
-      },
-      defaults: {
-        type: flagFields(),
-        default: () => ({ pulls: false, events: false, tools: false }),
-      },
+      features: { type: flagFields(), default: emptyFlags },
+      defaults: { type: flagFields(), default: emptyFlags },
       status: { type: String, enum: integrationAccountStatuses, required: true, default: 'active' },
       reason: { type: String, enum: integrationAccountReasons },
       checkedAt: Date,
+      slot: { type: Number, min: 0 },
     },
     { timestamps: true },
   );
 
+  const key = { tenantId: 1, user: 1, provider: 1, host: 1 } as const;
   schema.index({ id: 1 }, { unique: true });
+  schema.index({ ...key, 'account.id': 1 }, { unique: true, name: 'unique_user_provider_account' });
   schema.index(
-    { tenantId: 1, user: 1, provider: 1, host: 1, 'account.id': 1 },
-    { unique: true, name: 'unique_user_provider_account' },
+    { ...key, slot: 1 },
+    {
+      unique: true,
+      name: 'unique_user_provider_slot',
+      partialFilterExpression: { slot: { $exists: true } },
+    },
   );
   for (const feature of integrationFeatures) {
-    schema.index(
-      { tenantId: 1, user: 1, provider: 1, host: 1 },
-      {
-        unique: true,
-        name: `unique_default_${feature}`,
-        partialFilterExpression: { [`defaults.${feature}`]: true },
-      },
-    );
+    schema.index(key, {
+      unique: true,
+      name: `unique_default_${feature}`,
+      partialFilterExpression: { [`defaults.${feature}`]: true },
+    });
   }
   schema.index({ tenantId: 1, user: 1, updatedAt: -1 });
 

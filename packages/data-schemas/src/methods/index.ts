@@ -28,6 +28,10 @@ import type { ToolApprovalGrantStorage } from 'librechat-data-provider';
 import type { ClearFileCodeEnvRefsParams } from '~/types/file';
 import type { FileStorageMethods } from './fileStorage';
 import { createToolApprovalGrantMethods } from './toolApprovalGrant';
+import {
+  createIntegrationAccountMethods,
+  type IntegrationAccountMethods,
+} from './integrationAccount';
 import type { SessionReadStorage } from './sessionReads';
 import { createSessionReadMethods } from './sessionReads';
 
@@ -379,6 +383,7 @@ export type AllMethods = {
 } & PermissionPrincipalStorage &
   SubagentContentMethods &
   ToolApprovalGrantStorage &
+  IntegrationAccountMethods &
   UserMethods &
   SessionMethods &
   TokenMethods &
@@ -667,6 +672,7 @@ export function createMethods(
       getChannelStorageConfig: deps.getChannelStorageConfig,
     }),
     ...createToolApprovalGrantMethods(mongoose),
+    ...createIntegrationAccountMethods(mongoose),
     ...createSessionMethods(mongoose),
     ...createTokenMethods(mongoose),
     ...createTokenListMethods(mongoose),

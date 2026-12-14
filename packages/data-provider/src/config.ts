@@ -6084,12 +6084,11 @@ const integrationScopeListSchema = z
   .transform((scopes) => Array.from(new Set(scopes)));
 
 const integrationOAuthClientSchema = z
-  .object({
-    clientId: agentEventReferenceSchema,
-    clientSecret: agentEventReferenceSchema,
-  })
+  .object({ clientId: agentEventReferenceSchema, clientSecret: agentEventReferenceSchema })
   .strict();
 
+const optBool = z.boolean().optional();
+const optScopes = integrationScopeListSchema.optional();
 const integrationTimingSchema = {
   flowTimeoutMinutes: z.number().int().min(1).max(60).optional(),
   requestTimeoutSeconds: z.number().int().min(1).max(60).optional(),
@@ -6099,45 +6098,34 @@ const integrationTimingSchema = {
 const pullsOnlyProviderSchema = (withHost: boolean) =>
   z
     .object({
-      enabled: z.boolean().optional(),
+      enabled: optBool,
       ...(withHost ? { host: pullRequestHostSchema.optional() } : {}),
       oauth: integrationOAuthClientSchema.optional(),
-      features: z.object({ pulls: z.boolean().optional() }).strict().optional(),
-      scopes: z.object({ pulls: integrationScopeListSchema.optional() }).strict().optional(),
+      features: z.object({ pulls: optBool }).strict().optional(),
+      scopes: z.object({ pulls: optScopes }).strict().optional(),
       ...integrationTimingSchema,
     })
     .strict();
 
-/**
- * Operator configuration for unified user-level provider integrations. Read from librechat.yaml
- * only. When omitted, existing pullRequests and events configuration keeps today's behavior.
- */
+/** Operator config for unified provider integrations (librechat.yaml only). */
 export const integrationsConfigSchema = z
   .object({
     maxAccountsPerProvider: z.number().int().min(1).max(20).optional(),
-    revokeOnDisconnect: z.boolean().optional(),
+    revokeOnDisconnect: optBool,
     ...integrationTimingSchema,
-    /** GitHub user sign-in: prefers `oauthApp` (default) when set, else falls back to `app`. */
     github: z
       .object({
-        enabled: z.boolean().optional(),
+        enabled: optBool,
         host: pullRequestHostSchema.optional(),
         oauthApp: integrationOAuthClientSchema.optional(),
         app: integrationOAuthClientSchema.optional(),
-        features: z
-          .object({
-            pulls: z.boolean().optional(),
-            events: z.boolean().optional(),
-            tools: z.boolean().optional(),
-          })
-          .strict()
-          .optional(),
+        features: z.object({ pulls: optBool, events: optBool, tools: optBool }).strict().optional(),
         scopes: z
           .object({
-            pulls: integrationScopeListSchema.optional(),
-            pullsPrivate: integrationScopeListSchema.optional(),
-            events: integrationScopeListSchema.optional(),
-            tools: integrationScopeListSchema.optional(),
+            pulls: optScopes,
+            pullsPrivate: optScopes,
+            events: optScopes,
+            tools: optScopes,
           })
           .strict()
           .optional(),
@@ -6145,19 +6133,12 @@ export const integrationsConfigSchema = z
       })
       .strict()
       .optional(),
-    /** Linear user OAuth 2.0 sign-in (agent tools; workspace events stay on org installs). */
     linear: z
       .object({
-        enabled: z.boolean().optional(),
+        enabled: optBool,
         oauth: integrationOAuthClientSchema.optional(),
-        features: z.object({ tools: z.boolean().optional() }).strict().optional(),
-        scopes: z
-          .object({
-            tools: integrationScopeListSchema.optional(),
-            toolsWrite: integrationScopeListSchema.optional(),
-          })
-          .strict()
-          .optional(),
+        features: z.object({ tools: optBool }).strict().optional(),
+        scopes: z.object({ tools: optScopes, toolsWrite: optScopes }).strict().optional(),
         ...integrationTimingSchema,
       })
       .strict()
