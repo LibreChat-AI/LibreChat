@@ -245,6 +245,15 @@ function fieldsOf(payload: AgentPayload, resolved: Resolved): Record<string, unk
  */
 export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstaller {
   /** Deployment skills have no Skill document, so their overrides are never orphans. */
+  /** Whether the user holds an OAuth token, or a refresh token, for one of the copy's actions. */
+  const signedIn = async (userId: string, actionId: string): Promise<boolean> => {
+    const identifier = `${userId}:${actionId}`;
+    const [token, refresh] = await Promise.all([
+      deps.findToken({ userId, type: 'oauth', identifier }),
+      deps.findToken({ userId, type: 'oauth_refresh', identifier: `${identifier}:refresh` }),
+    ]);
+    return token != null || refresh != null;
+  };
   const isDeployment = (id: string): boolean =>
     deps.getDeploymentSkillIds().some((deployed) => deployed.toString() === id);
   async function resolve(context: InstallContext): Promise<Resolved> {
@@ -679,6 +688,15 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
           added.push(action);
         }
       }
+      /** An unchanged OAuth action still waits for the user's sign-in when no token is stored. */
+      for (const { action, stored } of matched) {
+        if (waiting) {
+          break;
+        }
+        if (action.auth.type === 'oauth' && stored.action_id) {
+          waiting = !(await signedIn(context.user.id, stored.action_id));
+        }
+      }
       /** Held to the policy again: a new spec, changed auth, or an operation the copy does not yet enable. */
       const held = new Set(copy.tools ?? []);
       const incoming = [...added];
@@ -740,12 +758,7 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
         if (action.metadata?.auth?.type !== 'oauth' || !action.action_id) {
           continue;
         }
-        const identifier = `${userId}:${action.action_id}`;
-        const [token, refresh] = await Promise.all([
-          deps.findToken({ userId, type: 'oauth', identifier }),
-          deps.findToken({ userId, type: 'oauth_refresh', identifier: `${identifier}:refresh` }),
-        ]);
-        if (token == null && refresh == null) {
+        if (!(await signedIn(userId, action.action_id))) {
           return true;
         }
       }
