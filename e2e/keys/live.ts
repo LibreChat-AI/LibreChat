@@ -53,7 +53,7 @@ const ENV: Record<string, string> = {
   LIVE_AGENT_USERVARS: 'Agent whose MCP server uses values the owner saved.',
   LIVE_AGENT_OAUTH: 'Agent whose MCP server uses a stored OAuth login that can refresh.',
   LIVE_AGENT_SIGNIN:
-    'Agent with tools from two MCP servers, one of which needs a new sign-in (no usable stored login).',
+    'Agent with tools from two MCP servers, one of which needs a new sign-in (no usable stored login). Name its tools, or use sys__all__sys_mcp_<server>; a bare sys__server__sys_mcp_<server> pin loads no tools.',
   LIVE_AGENT_CODE: 'Agent with code execution.',
   LIVE_AGENT_FILES: 'Agent with file search over at least one indexed file.',
   LIVE_AGENT_WEB: 'Agent with web search.',
