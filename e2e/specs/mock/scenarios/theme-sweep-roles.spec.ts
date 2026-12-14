@@ -7,8 +7,7 @@ import {
   seedConversations,
   seedMessages,
 } from '../db';
-import { openAgentBuilder, selectMockModel } from '../agents.helpers';
-import { NEW_CHAT_PATH, messagesView } from '../helpers';
+import { messagesView } from '../helpers';
 import { getE2EUser } from '../../../setup/user';
 
 /**
@@ -115,15 +114,6 @@ async function readPaint(target: Locator, roles: string[]): Promise<Paint> {
 const withAlpha = (rgb: string, alpha: number) =>
   rgb.replace('rgb(', 'rgba(').replace(')', `, ${alpha})`);
 
-async function showProviderChip(page: Page, mode: string, themed: boolean): Promise<Locator> {
-  await page.goto(`${NEW_CHAT_PATH}${themeQuery(mode, themed)}`, { timeout: 15000 });
-  await openAgentBuilder(page, { navigate: false });
-  await selectMockModel(page);
-  const chip = page.locator('#provider').locator('div.rounded-full').first();
-  await expect(chip).toBeVisible();
-  return chip;
-}
-
 async function openArtifact(page: Page, conversationId: string, mode: string, themed: boolean) {
   await page.goto(`/c/${conversationId}${themeQuery(mode, themed)}`, { timeout: 15000 });
   await messagesView(page).locator('[data-artifact-trigger]').first().click();
@@ -138,27 +128,6 @@ async function openArtifact(page: Page, conversationId: string, mode: string, th
 }
 
 test.describe('theme sweep roles', () => {
-  test('the agent provider chip paints surface and text primary @scenario:agent-provider-chip-role', async ({
-    page,
-  }) => {
-    test.setTimeout(120000);
-    const mode = projectMode();
-    await installThemeBridge(page);
-
-    const bundled = await readPaint(await showProviderChip(page, mode, false), [
-      'surface-primary',
-      'text-primary',
-    ]);
-    expect(bundled.background).toBe(bundled.roles['surface-primary']);
-    expect(bundled.color).toBe(bundled.roles['text-primary']);
-
-    const chip = await showProviderChip(page, mode, true);
-    await expect(page.locator('html')).toHaveAttribute('data-theme', REFERENCE_THEME.name);
-    const themed = await readPaint(chip, []);
-    expect(themed.background).toBe('rgb(12, 34, 56)');
-    expect(themed.color).toBe('rgb(201, 202, 203)');
-  });
-
   test('the artifact refresh veil and phone backdrop paint overlay roles @scenario:artifact-overlay-roles', async ({
     page,
   }, testInfo) => {

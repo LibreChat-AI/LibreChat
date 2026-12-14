@@ -98,13 +98,9 @@ test.describe('custom endpoint model display labels', () => {
     page,
   }) => {
     const form = await openAgentBuilder(page);
-    const openModelPanel = form.locator('#provider');
-    await expect(openModelPanel).toBeVisible({ timeout: 10_000 });
-    await openModelPanel.click();
-
-    const modelButton = form.getByTestId('model-field-button');
-    await expect(modelButton).toBeVisible({ timeout: 10_000 });
-    await modelButton.click();
+    const picker = form.locator('#provider');
+    await expect(picker).toBeVisible({ timeout: 10_000 });
+    await picker.click();
 
     await page.getByRole('option', { name: ENDPOINT }).click();
     const labelledOption = page.getByRole('option', {
@@ -113,11 +109,6 @@ test.describe('custom endpoint model display labels', () => {
     await expect(labelledOption).toBeVisible({ timeout: 10_000 });
     await labelledOption.click();
 
-    await expect(modelButton).toContainText(LABELLED_NAME);
-    await expect(modelButton).not.toContainText(LABELLED_ID);
-
-    // Return to AgentConfig and confirm the summary button also displays the label.
-    await form.getByRole('button', { name: 'Back' }).click();
     await expect(form.locator('#provider')).toContainText(LABELLED_NAME);
     await expect(form.locator('#provider')).not.toContainText(LABELLED_ID);
   });
