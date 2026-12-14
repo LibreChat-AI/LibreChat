@@ -200,7 +200,6 @@ async function open(page: Page, screen: Screen) {
   await page.goto(screen.path, { waitUntil: 'domcontentloaded' });
   await screen.advance?.(page);
   await expect(screen.ready(page)).toBeVisible({ timeout: 15000 });
-  await expect(page.locator('.animate-logo-blink')).toHaveCount(0);
   await settle(page);
 }
 
@@ -247,9 +246,8 @@ test.describe('auth screens are vertically centered', () => {
       expect(box.scrollHeight, `${screen.name} should overflow a 480px viewport`).toBeGreaterThan(
         box.viewport,
       );
-      expect(box.card?.top ?? 0, `${screen.name} starts below the logo`).toBeGreaterThanOrEqual(
-        (logo?.y ?? 0) + (logo?.height ?? 0),
-      );
+      /** The logo opens the card, so a card that keeps its top on the page keeps the logo whole. */
+      expect(logo?.y ?? -1, `${screen.name} keeps its logo on the page`).toBeGreaterThanOrEqual(0);
 
       const last = page.locator('main :is(button, a)').last();
       await last.scrollIntoViewIfNeeded();
@@ -280,19 +278,21 @@ test.describe('auth screens are vertically centered', () => {
         });
         await serveConfig(page, gate);
         await page.goto(screen.path, { waitUntil: 'domcontentloaded' });
-        const heading = page.getByRole('heading', { level: 1 });
-        await expect(heading).toBeVisible({ timeout: 15000 });
+        /** The logo opens the card in every state; the sign-in title waits for the deployment's
+         *  name, so the logo is what must hold still. */
+        const logo = page.locator('img[src="assets/logo.svg"]');
+        await expect(logo).toBeVisible({ timeout: 15000 });
         await settle(page);
-        const before = await heading.boundingBox();
+        const before = await logo.boundingBox();
 
         release();
         await expect(screen.ready(page)).toBeVisible({ timeout: 15000 });
         await settle(page);
-        const after = await heading.boundingBox();
+        const after = await logo.boundingBox();
 
         expect(
           Math.abs((after?.y ?? 0) - (before?.y ?? 0)),
-          `${screen.name} heading at ${size.width}x${size.height}`,
+          `${screen.name} logo at ${size.width}x${size.height}`,
         ).toBeLessThanOrEqual(1);
         expect(
           Math.abs(offset(await measure(page))),

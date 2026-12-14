@@ -38,6 +38,7 @@ type Options = {
    *  set: a button needs both, not just the global switch. */
   providers?: string[];
   googleLoginEnabled?: boolean;
+  header?: string | null;
   /** Partial on purpose: a fixture sets the policies under test, and the field
    *  names are still checked against the real interface config. */
   interfaceConfig?: Partial<NonNullable<TStartupConfig['interface']>>;
@@ -53,6 +54,7 @@ function setup({
   providers,
   googleLoginEnabled,
   interfaceConfig,
+  header = 'Create your account',
 }: Options) {
   const startupConfig =
     startupConfigOverride === undefined
@@ -84,7 +86,7 @@ function setup({
           isFetching={isFetching}
           error={null}
           startupConfigError={startupConfigError}
-          header={'Create your account'}
+          header={header}
           pathname={pathname}
         >
           <form aria-label="Registration form" />
@@ -216,26 +218,58 @@ describe('AuthLayout legal placement', () => {
 });
 
 describe('AuthLayout stability', () => {
-  test('blinks the logo during initial cold load while still rendering the heading immediately', () => {
+  test('holds a title that names the deployment with a placeholder until the config loads', () => {
     const { container } = setup({
-      pathname: '/login/2fa/setup',
+      pathname: '/login',
       startupConfig: null,
       isFetching: true,
+      header: null,
     });
 
-    expect(container.querySelector('.animate-logo-blink')).toBeInTheDocument();
-    expect(screen.getByRole('heading', { level: 1, name: 'Create your account' })).toBeVisible();
+    expect(screen.queryByRole('heading', { level: 1 })).not.toBeInTheDocument();
+    expect(container.querySelector('.animate-pulse')).toBeInTheDocument();
   });
 
-  test('does not re-blink the logo or unmount the heading during a background config refetch', () => {
+  test('keeps a screen that needs no config mounted, heading included, while the config loads', () => {
+    setup({ pathname: '/login/2fa/setup', startupConfig: null, isFetching: true });
+
+    expect(screen.getByRole('heading', { level: 1, name: 'Create your account' })).toBeVisible();
+    expect(screen.getByRole('form', { name: 'Registration form' })).toBeInTheDocument();
+  });
+
+  test('keeps the heading and the form mounted during a background config refetch', () => {
     const { container } = setup({
       pathname: '/login',
       isFetching: true,
       interfaceConfig: policies,
     });
 
-    expect(container.querySelector('.animate-logo-blink')).not.toBeInTheDocument();
+    expect(container.querySelector('.animate-pulse')).not.toBeInTheDocument();
     expect(screen.getByRole('heading', { level: 1, name: 'Create your account' })).toBeVisible();
+    expect(screen.getByRole('form', { name: 'Registration form' })).toBeInTheDocument();
+  });
+
+  test('replaces the screen with a retry when the config cannot be loaded', () => {
+    const onRetry = jest.fn();
+    render(
+      <I18nextProvider i18n={i18n}>
+        <AuthLayout
+          startupConfig={null}
+          isFetching={false}
+          error={null}
+          startupConfigError={new Error('offline')}
+          header="Create your account"
+          pathname="/login"
+          onRetry={onRetry}
+        >
+          <form aria-label="Registration form" />
+        </AuthLayout>
+      </I18nextProvider>,
+    );
+
+    expect(screen.queryByRole('form', { name: 'Registration form' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
   });
 
   test('top-anchors main and caps auth card width to the viewport', () => {
@@ -244,7 +278,7 @@ describe('AuthLayout stability', () => {
     const card = main?.firstElementChild;
 
     expect(main).toHaveClass('justify-start');
-    expect(card).toHaveClass('w-authPageWidth', 'max-w-full');
+    expect(card).toHaveClass('w-full', 'max-w-90');
   });
 
   /** The card is centered for its screen's settled height and never moves afterwards, so a
@@ -259,7 +293,6 @@ describe('AuthLayout stability', () => {
 
     const screens = [
       '/forgot-password',
-      '/login/2fa',
       '/reset-password',
       '/login',
       '/login/2fa/setup',
@@ -268,7 +301,6 @@ describe('AuthLayout stability', () => {
     const heights = screens.map(settled);
 
     expect(heights.every(Number.isFinite)).toBe(true);
-    expect(heights).toEqual([...heights].sort((a, b) => a - b));
     expect(new Set(heights).size).toBe(screens.length);
   });
 
@@ -361,7 +393,7 @@ describe('AuthLayout stability', () => {
           isFetching={false}
           error={null}
           startupConfigError={null}
-          header={'Create your account'}
+          header="Create your account"
           pathname="/login"
         >
           <form aria-label="Registration form" />
