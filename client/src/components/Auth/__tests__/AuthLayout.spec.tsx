@@ -249,6 +249,13 @@ describe('AuthLayout stability', () => {
     expect(screen.getByRole('form', { name: 'Registration form' })).toBeInTheDocument();
   });
 
+  test('keeps the form mounted when a background config refetch fails', () => {
+    setup({ pathname: '/login', startupConfigError: new Error('offline') });
+
+    expect(screen.getByRole('form', { name: 'Registration form' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
+  });
+
   test('replaces the screen with a retry when the config cannot be loaded', () => {
     const onRetry = jest.fn();
     render(
