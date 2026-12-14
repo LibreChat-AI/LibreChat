@@ -295,7 +295,7 @@ test('loads Aslan Platform with interactive specialist handoffs', async () => {
   assert.match(platform.instructions, /current conversation, not in a separate chat/);
 });
 
-test('loads Resource Provisioner with persona lookup and approval-gated acquisition', async () => {
+test('loads Resource Provisioner with five native tools and approval-gated mutations', async () => {
   const provisioner = await loadProvisionerDefinition();
   assert.equal(provisioner.provider, 'Aslan');
   assert.equal(provisioner.model, 'ergo');
@@ -305,28 +305,36 @@ test('loads Resource Provisioner with persona lookup and approval-gated acquisit
     'get_persona_card',
     'get_resource_providers',
     'discover_resource_options',
-    'acquire_proxy',
-    'verify_proxy',
-    'get_persona_resources',
+    'acquire_resource',
+    'inspect_resource',
+    'cleanup_resource',
   ]);
   assert.deepEqual(provisioner.conversation_starters, []);
-  assert.equal(provisioner.tool_options.acquire_proxy.approval_mode, 'ask');
+  assert.equal(provisioner.tool_options.acquire_resource.approval_mode, 'ask');
+  assert.equal(provisioner.tool_options.cleanup_resource.approval_mode, 'ask');
+  assert.equal(provisioner.tool_options.acquire_proxy, undefined);
   assert.match(provisioner.instructions, /isolated provisioning sandbox/);
   assert.match(provisioner.instructions, /existing Persona Creator card/);
   assert.match(provisioner.instructions, /persistent `personaId`/);
+  assert.match(provisioner.instructions, /current tenant\/user/);
   assert.doesNotMatch(provisioner.instructions, /fixed organization and persona/);
-  assert.match(
-    provisioner.instructions,
-    /identical acquisition replay with the same key returns the same Resource/,
-  );
+  assert.match(provisioner.instructions, /`next\[\]`/);
+  assert.match(provisioner.instructions, /`requirements\[\]`/);
+  assert.match(provisioner.instructions, /`relaxations\[\]`/);
+  assert.match(provisioner.instructions, /one or two explicit `changes`/);
+  assert.match(provisioner.instructions, /point-in-time/);
+  assert.match(provisioner.instructions, /Acquisition revalidates/);
+  assert.match(provisioner.instructions, /exact `candidate.selection`/);
+  assert.match(provisioner.instructions, /AgentCard and BYOC discovery require/);
+  assert.match(provisioner.instructions, /top-level `personaId`/);
+  assert.match(provisioner.instructions, /BYOC discovery and acquisition accept only/);
+  assert.match(provisioner.instructions, /card_number/);
+  assert.match(provisioner.instructions, /always infers the provider from inventory/);
+  assert.match(provisioner.instructions, /identical same-key replay returns the same Resource/);
   assert.match(provisioner.instructions, /changed payload with the same key conflicts/);
-  assert.match(provisioner.instructions, /get_persona_resources/);
-  assert.match(provisioner.instructions, /verify_proxy/);
   assert.match(provisioner.instructions, /org_id/);
   assert.match(provisioner.instructions, /persona_id/);
-  assert.match(provisioner.instructions, /decodo/);
   assert.match(provisioner.instructions, /shared rotating access/);
-  assert.match(provisioner.instructions, /catalog-listed/);
   assert.match(provisioner.instructions, /proxies available in xyz city/);
 });
 
@@ -390,6 +398,13 @@ test('makes Aslan Platform the prioritized default for new chats', async () => {
   assert.match(source, /agent_id: '\$\{RESOURCE_PROVISIONER_AGENT_ID\}'/);
   assert.match(
     source,
-    /toolApproval:\s*\n\s*enabled: true\s*\n\s*mode: bypass\s*\n\s*ask: \['acquire_proxy'\]/,
+    /toolApproval:\s*\n\s*enabled: true\s*\n\s*mode: bypass\s*\n\s*ask: \['acquire_resource', 'cleanup_resource', 'acquire_proxy'\]/,
   );
+});
+
+test('documents native acquisition and cleanup approval alongside SDK compatibility', async () => {
+  const source = await readFile(new URL('../README.md', import.meta.url), 'utf8');
+  assert.match(source, /ask: \['acquire_resource', 'cleanup_resource', 'acquire_proxy'\]/);
+  assert.match(source, /legacy `acquire_proxy`, `verify_proxy`, and `get_persona_resources`/);
+  assert.match(source, /deliberately absent from this saved agent/);
 });

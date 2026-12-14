@@ -19,7 +19,7 @@ describe('authorizeAgentTools', () => {
     expect(result).toEqual([SubmitPersonaCardsToolName]);
   });
 
-  it('keeps the native proxy provisioning tools during agent writes', async () => {
+  it('keeps native resource and legacy proxy provisioning tools during agent writes', async () => {
     const result = await authorizeAgentTools(
       {
         tools: [...PROVISIONING_TOOL_NAMES],

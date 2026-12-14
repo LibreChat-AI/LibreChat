@@ -31,7 +31,7 @@ endpoints:
     toolApproval:
       enabled: true
       mode: bypass
-      ask: ['acquire_proxy']
+      ask: ['acquire_resource', 'cleanup_resource', 'acquire_proxy']
       allowAlways: false
     managementApi:
       auth:
