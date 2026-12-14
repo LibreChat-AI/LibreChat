@@ -172,8 +172,13 @@ export interface ListingInstallMethods {
     userId: Id,
     installId: string,
   ) => Promise<Array<{ skillId: string; sole: boolean }>>;
-  /** Removes `installId` from the owners of every skill install of the user. */
-  releaseSkillActivations: (userId: Id, installId: string) => Promise<void>;
+  /**
+   * Removes `installId` from the owners of the user's install of one skill in a single write and
+   * answers whether no owner is left, so of two releases racing exactly one sees the last owner go.
+   */
+  releaseSkillActivation: (userId: Id, installId: string, skillId: string) => Promise<boolean>;
+  /** Adds `installId` back as an owner of the skill, so a release whose switch-off failed can be retried. */
+  reclaimSkillActivation: (userId: Id, installId: string, skillId: string) => Promise<void>;
   /** Whether an agent of the user other than `exceptTargetId` still binds the skill. */
   isSkillInUse: (userId: Id, skillId: string, exceptTargetId: Id) => Promise<boolean>;
   /** Bumps a pending row's `updatedAt`, so a sweep that could not finish it moves on to later rows. */
@@ -613,10 +618,29 @@ export function createListingInstallMethods(
     }));
   }
 
-  async function releaseSkillActivations(userId: Id, installId: string): Promise<void> {
-    await Install().updateMany(
-      { userId, activatedBy: installId },
-      { $pull: { activatedBy: installId } },
+  async function releaseSkillActivation(
+    userId: Id,
+    installId: string,
+    skillId: string,
+  ): Promise<boolean> {
+    const row = await Install()
+      .findOneAndUpdate(
+        { userId, targetId: skillId, activatedBy: installId },
+        { $pull: { activatedBy: installId } },
+        { new: true, projection: { activatedBy: 1 } },
+      )
+      .lean<Pick<IInstall, 'activatedBy'>>();
+    return row != null && (row.activatedBy ?? []).length === 0;
+  }
+
+  async function reclaimSkillActivation(
+    userId: Id,
+    installId: string,
+    skillId: string,
+  ): Promise<void> {
+    await Install().updateOne(
+      { userId, targetId: skillId },
+      { $addToSet: { activatedBy: installId } },
     );
   }
 
@@ -671,7 +695,8 @@ export function createListingInstallMethods(
     releaseInstallAttempt,
     claimSkillActivation,
     listSkillActivations,
-    releaseSkillActivations,
+    releaseSkillActivation,
+    reclaimSkillActivation,
     isSkillInUse,
     touchInstall,
     listExhaustedInstalls,

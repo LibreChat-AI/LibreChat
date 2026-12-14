@@ -2678,6 +2678,41 @@ describe('marketplace agent install', () => {
     expect(await stateOf()).toBe(false);
   });
 
+  it('switches a shared dependency skill off when both agents are uninstalled at once', async () => {
+    const skill = await seedSkill();
+    const agent = (slug: string) =>
+      seedListing(
+        'agent',
+        slug,
+        {
+          ...agentPayload(new Types.ObjectId().toString()),
+          tools: ['calculator'],
+          mcpServers: [],
+          skills: [{ listingId: skill, minVersion: 1 }],
+        },
+        { requires: [{ listingId: skill, minVersion: 1 }] },
+      );
+    const first = await agent('helper');
+    const second = await agent('helper-two');
+    const installed = await post(`/listings/${first}/install`, { idempotencyKey: 'k-a' });
+    await post(`/listings/${second}/install`, { idempotencyKey: 'k-b' }).expect(200);
+    const bound = await mongoose.models.Agent.findById(installed.body.targetId).lean<{
+      skills: string[];
+    }>();
+    const uninstall = (listingId: string) =>
+      request(app())
+        .delete(`/api/marketplace/listings/${listingId}/install`)
+        .send({ deleteCopy: true })
+        .expect(200);
+
+    await Promise.all([uninstall(first), uninstall(second)]);
+
+    const user = await mongoose.models.User.findById(VIEWER).lean<{
+      skillStates?: Record<string, boolean>;
+    }>();
+    expect(user?.skillStates?.[bound!.skills[0]]).toBe(false);
+  });
+
   it('switches on a shared dependency skill for a second agent while the first is still pending', async () => {
     const skill = await seedSkill();
     const other = await seedSkill('other-skill');
