@@ -11,11 +11,11 @@ import useModelParameters from './useModelParameters';
 import { useLiveAnnouncer } from '~/Providers';
 import { ToggleSetting } from './Advanced/ui';
 import { Field, Tile } from './Builder/Row';
-import Group from './Builder/Group';
-import { cn } from '~/utils';
 import ModelSelect from './ModelSelect';
 import { useLocalize } from '~/hooks';
+import Group from './Builder/Group';
 import { Panel } from '~/common';
+import { cn } from '~/utils';
 
 /**
  * The agent's model and its parameters, in the dialog the Model row opens: the selector the
