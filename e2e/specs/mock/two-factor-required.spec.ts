@@ -96,16 +96,16 @@ test.describe('required two-factor enrollment', () => {
     await generateButton.click();
 
     await expect(page.getByRole('img', { name: 'Scan QR Code' })).toBeVisible();
-    await expect(page.getByLabel('Secret Key')).toHaveValue('ABC123');
-    await page.getByRole('button', { name: 'Continue' }).click();
+    await expect(page.getByText('ABC1 23', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Next' }).click();
     await page.getByLabel('Enter your 2FA code to continue').fill('123456');
     await page.getByRole('button', { name: 'Verify' }).click();
 
-    const completeButton = page.getByRole('button', { name: 'Complete Setup' });
+    const completeButton = page.getByRole('button', { name: 'Continue', exact: true });
     await expect(page).toHaveURL(SETUP_ROUTE_PATTERN);
     await expect(completeButton).toBeDisabled();
     const downloadPromise = page.waitForEvent('download');
-    await page.getByRole('button', { name: 'Download Backup Codes' }).click();
+    await page.getByRole('button', { name: 'Download' }).click();
     const download = await downloadPromise;
     expect(download.suggestedFilename()).toBe('backup-codes.txt');
     await expect(completeButton).toBeEnabled();

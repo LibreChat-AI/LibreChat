@@ -198,7 +198,7 @@ test.describe('sign-in control shape roles', () => {
   test('the stock theme keeps the second-factor action at the size it drew and draws reset success as the sign-in button @scenario:auth-actions-keep-default-shape', async ({
     page,
   }) => {
-    expect(await twoFactorShape(page)).toEqual({ height: 40, radius: '12px' });
+    expect(await twoFactorShape(page)).toEqual({ height: 48, radius: '12px' });
     expect(await resetSuccessShape(page)).toEqual({ height: 48, radius: '12px' });
   });
 
