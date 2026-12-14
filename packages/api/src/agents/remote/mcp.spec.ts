@@ -200,10 +200,43 @@ describe('asMCPLoadError', () => {
     expect(asMCPLoadError(req, other)).toBe(other);
   });
 
-  it('leaves the error of a run that is not strict, or that recorded no server', async () => {
+  it('names the servers a run that is not strict was refused for, keeping its 503', async () => {
     const lax = loaded({ user: { id: 'owner' }, apiKeyId: 'key-1' });
     await resolveMCPStrict(lax, null, none);
-    expect(asMCPLoadError(lax, missing)).toBe(missing);
+    const cause = new Error('connect ECONNREFUSED');
+    const error = asMCPLoadError(
+      lax,
+      Object.assign(new Error('MCP tools unavailable', { cause }), {
+        name: 'AgentToolInitializationError',
+        code: AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE,
+      }),
+    );
+    const outcomes = [{ server: 'warehouse', agentId: 'agent_a', status: 'mcp_reauth_required' }];
+    expect(error).not.toBeInstanceOf(PreflightError);
+    expect(error).toMatchObject({
+      name: 'AgentToolInitializationError',
+      message: 'MCP tools unavailable',
+      code: AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE,
+      status: 503,
+      statusCode: 503,
+      cause,
+    });
+    expect(refusedMCP(error)).toEqual(outcomes);
+    expect(withRefusedMCP({ error: {} }, error)).toEqual({ error: {}, mcp: outcomes });
+    expect(getMCPLoad(lax)).toEqual(outcomes);
+    // A refusal is never wrapped twice.
+    expect(asMCPLoadError(lax, error)).toBe(error);
+  });
+
+  it('leaves the error of a run that recorded no server, and any other error', async () => {
+    const lax = loaded({ user: { id: 'owner' }, apiKeyId: 'key-1' });
+    await resolveMCPStrict(lax, null, none);
+    const other = new OpenIDReauthRequiredError('Please sign in again');
+    expect(asMCPLoadError(lax, other)).toBe(other);
+
+    const bare: MCPLoadRequest = { user: { id: 'owner' }, apiKeyId: 'key-1' };
+    await resolveMCPStrict(bare, null, none);
+    expect(asMCPLoadError(bare, missing)).toBe(missing);
 
     const empty: MCPLoadRequest = {
       user: { id: 'owner' },

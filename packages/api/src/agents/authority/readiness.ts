@@ -72,15 +72,26 @@ export function preflightCode(outcomes: ScheduleMCPOutcome[]): Exclude<ScheduleM
   return 'mcp_unavailable';
 }
 
+/** A run refused because MCP servers it needs did not load: `outcomes` names each one's state. */
+export class MCPRefusal extends Error {
+  constructor(
+    message: string,
+    readonly outcomes: ScheduleMCPOutcome[],
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+  }
+}
+
 /** At least one MCP server a run needs is not ready. With no outcome, the owner was not found. */
-export class PreflightError extends Error {
+export class PreflightError extends MCPRefusal {
   readonly code: Exclude<ScheduleMCPStatus, 'ready'>;
   /** The HTTP status a run refused for it answers with. */
   readonly status: 400 | 503;
 
-  constructor(readonly outcomes: ScheduleMCPOutcome[]) {
+  constructor(outcomes: ScheduleMCPOutcome[]) {
     const code = preflightCode(outcomes);
-    super(`${code}: ${JSON.stringify(outcomes)}`);
+    super(`${code}: ${JSON.stringify(outcomes)}`, outcomes);
     this.code = code;
     this.status = mcpRefusalStatus(code);
   }
@@ -272,7 +283,7 @@ export function getMCPLoad(req: object): ScheduleMCPOutcome[] | undefined {
 
 /** The servers a refusal names, for the response body's `mcp` field. */
 export function refusedMCP(error: unknown): ScheduleMCPOutcome[] | undefined {
-  return error instanceof PreflightError && error.outcomes.length > 0 ? error.outcomes : undefined;
+  return error instanceof MCPRefusal && error.outcomes.length > 0 ? error.outcomes : undefined;
 }
 
 /**
