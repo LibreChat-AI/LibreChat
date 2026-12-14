@@ -226,6 +226,10 @@ describe('buildApprovalPreview', () => {
 
       expect(preview.skill).toBeUndefined();
       expect(preview.body).toContain('"replace_all": true');
+      /* Rows drop a final newline, so an edit that only removes one would read as no change. */
+      expect(edit({ old_text: 'Be brief.\n', new_text: 'Be brief.' }).body).toContain(
+        '"old_text": "Be brief.\\n"',
+      );
     });
 
     test('keeps the argument preview, with its flag, for a create that overwrites a file', () => {

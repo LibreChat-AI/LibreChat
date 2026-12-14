@@ -198,6 +198,11 @@ function changeDiff(
       return undefined;
     }
     if (typeof removed === 'string' && typeof added === 'string' && (removed || added)) {
+      /** Rows drop a final newline, so an edit that only adds or removes one would read as no
+       *  change; it keeps the argument preview, where the newline shows. */
+      if (removed !== added && removed.replace(/\n$/, '') === added.replace(/\n$/, '')) {
+        return undefined;
+      }
       hunks.push(hunk(removed, added));
     }
   }
