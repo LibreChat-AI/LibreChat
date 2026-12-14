@@ -229,7 +229,8 @@ export function createSharePolicyMiddleware({
       return false;
     }
     const publicRoles = [
-      ...(isPublic ? [publicAccessRoleId] : []),
+      /** `public` without a role grants nothing (the controller adds no row), so only a given role is held. */
+      ...(isPublic && publicAccessRoleId ? [publicAccessRoleId] : []),
       ...updates
         .filter((entry) => entry?.type === PrincipalType.PUBLIC)
         .map((entry) => entry.accessRoleId),

@@ -26,11 +26,15 @@ type ShareTestRequest = ServerRequest & {
   };
   body: ServerRequest['body'] & {
     public?: boolean;
+    publicAccessRoleId?: string;
     updated?: Array<{
       type?: string;
+      id?: string;
+      accessRoleId?: string;
     }>;
     removed?: Array<{
       type?: string;
+      id?: string;
     }>;
   };
 };
@@ -593,7 +597,7 @@ describe('listing share policy', () => {
       const res = createResponse();
       next.mockClear();
       await checkShareAccess(listingRequest(body), res, next);
-      return next.mock.calls.length > 0 ? 200 : res.status.mock.calls[0]?.[0];
+      return next.mock.calls.length > 0 ? 200 : (res.status as jest.Mock).mock.calls[0]?.[0];
     };
     const owner = { type: PrincipalType.USER, id: ownerId };
 
