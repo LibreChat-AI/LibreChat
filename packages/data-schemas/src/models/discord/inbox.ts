@@ -42,6 +42,8 @@ export interface DiscordOccurrence {
   replyReadyAt?: Date;
   ackDeadline?: Date;
   attempts?: number;
+  /** Failed processing steps; delivery retries count only in `attempts`. */
+  failures?: number;
   encryptedReply?: string;
   expiresAt: Date;
   purgeAt: Date;
@@ -86,6 +88,7 @@ export function createDiscordInboxModel(db: typeof import('mongoose')): Model<Di
       replyReadyAt: Date,
       ackDeadline: Date,
       attempts: Number,
+      failures: Number,
       encryptedReply: { type: String, select: false },
       state: {
         type: String,

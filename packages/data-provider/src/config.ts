@@ -1442,6 +1442,10 @@ export const discordChannelConfigSchema = z
         reclaimMs: z.number().int().min(1000).max(300_000).default(30_000),
         streamLength: z.number().int().min(32).max(100_000).default(4096),
         maxPendingSignals: z.number().int().min(1).max(1024).default(64),
+        /** Jobs one process works on at once; leases keep each job with a single owner. */
+        concurrency: z.number().int().min(1).max(32).default(4),
+        /** Failed processing attempts before the member is told the command failed. */
+        maxAttempts: z.number().int().min(1).max(50).default(5),
       })
       .refine((value) => value.minPollMs <= value.maxPollMs)
       .prefault({}),
