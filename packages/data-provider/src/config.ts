@@ -43,6 +43,7 @@ import {
   parseRefillAnchor,
 } from './balance';
 import { skillLearningModes, SKILL_BODY_MAX_LENGTH } from './types/skills';
+import { INTEGRATION_SCOPES_MAX, INTEGRATION_SCOPE_MAX_LENGTH } from './types/integrations';
 import { runGrantResourceBindingSchema } from './types/runGrant';
 import { connectionKinds } from './types/connections';
 import { partialWithoutDefaults } from './zod';
@@ -247,6 +248,7 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'endpoints.agents.subagentActivity': 'startup',
   'endpoints.agents.eventDriven': 'startup',
   'endpoints.agents.events': 'operator',
+  integrations: 'operator',
   'endpoints.agents.channels.slackApp': 'operator',
   'endpoints.agents.channels.discord': 'operator',
   'endpoints.agents.backgroundTasks.shutdownInterruptGraceMs': 'startup',
@@ -6069,6 +6071,104 @@ export const credentialsConfigSchema = z
 
 export type TCredentialsConfig = z.infer<typeof credentialsConfigSchema>;
 
+const integrationScopeListSchema = z
+  .array(
+    z
+      .string()
+      .trim()
+      .min(1)
+      .max(INTEGRATION_SCOPE_MAX_LENGTH)
+      .regex(/^[A-Za-z0-9_:.-]+$/, 'must be a valid scope or permission name without whitespace'),
+  )
+  .max(INTEGRATION_SCOPES_MAX)
+  .transform((scopes) => Array.from(new Set(scopes)));
+
+const integrationOAuthClientSchema = z
+  .object({
+    clientId: agentEventReferenceSchema,
+    clientSecret: agentEventReferenceSchema,
+  })
+  .strict();
+
+const integrationTimingSchema = {
+  flowTimeoutMinutes: z.number().int().min(1).max(60).optional(),
+  requestTimeoutSeconds: z.number().int().min(1).max(60).optional(),
+  retentionDays: z.number().int().min(1).max(3650).optional(),
+};
+
+const pullsOnlyProviderSchema = (withHost: boolean) =>
+  z
+    .object({
+      enabled: z.boolean().optional(),
+      ...(withHost ? { host: pullRequestHostSchema.optional() } : {}),
+      oauth: integrationOAuthClientSchema.optional(),
+      features: z.object({ pulls: z.boolean().optional() }).strict().optional(),
+      scopes: z.object({ pulls: integrationScopeListSchema.optional() }).strict().optional(),
+      ...integrationTimingSchema,
+    })
+    .strict();
+
+/**
+ * Operator configuration for unified user-level provider integrations. Read from librechat.yaml
+ * only. When omitted, existing pullRequests and events configuration keeps today's behavior.
+ */
+export const integrationsConfigSchema = z
+  .object({
+    maxAccountsPerProvider: z.number().int().min(1).max(20).optional(),
+    revokeOnDisconnect: z.boolean().optional(),
+    ...integrationTimingSchema,
+    /** GitHub user sign-in: prefers `oauthApp` (default) when set, else falls back to `app`. */
+    github: z
+      .object({
+        enabled: z.boolean().optional(),
+        host: pullRequestHostSchema.optional(),
+        oauthApp: integrationOAuthClientSchema.optional(),
+        app: integrationOAuthClientSchema.optional(),
+        features: z
+          .object({
+            pulls: z.boolean().optional(),
+            events: z.boolean().optional(),
+            tools: z.boolean().optional(),
+          })
+          .strict()
+          .optional(),
+        scopes: z
+          .object({
+            pulls: integrationScopeListSchema.optional(),
+            pullsPrivate: integrationScopeListSchema.optional(),
+            events: integrationScopeListSchema.optional(),
+            tools: integrationScopeListSchema.optional(),
+          })
+          .strict()
+          .optional(),
+        ...integrationTimingSchema,
+      })
+      .strict()
+      .optional(),
+    /** Linear user OAuth 2.0 sign-in (agent tools; workspace events stay on org installs). */
+    linear: z
+      .object({
+        enabled: z.boolean().optional(),
+        oauth: integrationOAuthClientSchema.optional(),
+        features: z.object({ tools: z.boolean().optional() }).strict().optional(),
+        scopes: z
+          .object({
+            tools: integrationScopeListSchema.optional(),
+            toolsWrite: integrationScopeListSchema.optional(),
+          })
+          .strict()
+          .optional(),
+        ...integrationTimingSchema,
+      })
+      .strict()
+      .optional(),
+    gitlab: pullsOnlyProviderSchema(true).optional(),
+    bitbucket: pullsOnlyProviderSchema(false).optional(),
+  })
+  .strict();
+
+export type TIntegrationsConfig = z.infer<typeof integrationsConfigSchema>;
+
 /** Text one span may have scanned for a protected trace before the rest of it is replaced. */
 export const DEFAULT_PROTECTED_TRACE_MAX_SPAN_CHARACTERS = 1_048_576;
 
@@ -6632,6 +6732,7 @@ export const configSchema = z.object({
   langfuse: langfuseConfigSchema.optional(),
   /** Marketplace v2. Tenant base only; `enabled` is set by librechat.yaml alone. */
   marketplace: marketplaceConfigSchema.optional(),
+  integrations: integrationsConfigSchema.optional(),
   credentials: credentialsConfigSchema.optional(),
   memory: memorySchema.optional(),
   summarization: summarizationConfigSchema.optional(),

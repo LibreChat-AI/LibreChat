@@ -14,6 +14,7 @@ export * from './admin';
 export * from './cdn';
 export * from './code';
 export * from './pulls';
+export * from './integrations';
 /* Auth */
 export * from './auth';
 /* API Keys */
