@@ -332,6 +332,17 @@ describe('agent kind', () => {
     });
   });
 
+  it('refuses an MCP server that is neither stored nor configured by the deployment', async () => {
+    const loaded = await load(
+      await kindWith({ ...agent, tools: ['search_mcp_ghost'] } as AgentDoc),
+    );
+
+    expect(loaded).toEqual({
+      ok: false,
+      error: { code: ListingErrorCodes.DEPENDENCY_MISSING, path: 'mcpServers.ghost' },
+    });
+  });
+
   it('refuses an MCP server whose listing is not published, naming the tool that needs it', async () => {
     const draft = await seedListing('mcpServer', 'draft');
 
