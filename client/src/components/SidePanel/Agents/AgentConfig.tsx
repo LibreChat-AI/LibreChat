@@ -1,6 +1,6 @@
 import { SlidersHorizontal } from 'lucide-react';
-import { Button, Input, Label, TooltipAnchor } from '@librechat/client';
 import { Controller, useWatch, useFormContext } from 'react-hook-form';
+import { Button, Input, Label, TooltipAnchor } from '@librechat/client';
 import type { ReactNode } from 'react';
 import type { InstructionsPromptStatus } from './Instructions';
 import type { AgentForm, StringOption } from '~/common';
@@ -8,19 +8,19 @@ import { Disclosure, RowHead, Rows, Section } from '~/components/Workspace/Page/
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { FieldLabel } from '~/components/Workspace/Page/Field';
 import AgentCategorySelector from './AgentCategorySelector';
-import { Field } from './Builder/Row';
-import Group from './Builder/Group';
 import { useLocalize, useAgentCapabilities } from '~/hooks';
-import { validateEmail, cn } from '~/utils';
 import AdvancedPanel from './Advanced/AdvancedPanel';
 import { useAgentFileEntries } from './Tools/hooks';
 import { useAgentPanelContext } from '~/Providers';
 import VersionPanel from './Version/VersionPanel';
 import ToolsSection from './Tools/ToolsSection';
+import { validateEmail, cn } from '~/utils';
 import Instructions from './Instructions';
 import FileContext from './FileContext';
 import AgentAvatar from './AgentAvatar';
 import ModelSelect from './ModelSelect';
+import { Field } from './Builder/Row';
+import Group from './Builder/Group';
 import Starters from './Starters';
 import { Panel } from '~/common';
 

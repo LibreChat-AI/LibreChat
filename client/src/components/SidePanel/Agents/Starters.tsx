@@ -5,8 +5,8 @@ import { Input, Label, Button, TooltipAnchor } from '@librechat/client';
 import type { ReactNode } from 'react';
 import type { AgentForm } from '~/common';
 import { useWorkspace } from '~/components/Workspace/presentation';
-import Group from './Builder/Group';
 import { useLocalize } from '~/hooks';
+import Group from './Builder/Group';
 
 /** One starter, or the line a new one is typed on. A panel keeps the action beside the
  *  field; a page seats it inside, so the line reads as one control and an empty line
