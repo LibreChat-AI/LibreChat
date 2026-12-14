@@ -92,3 +92,29 @@ it.each([
     expect(screen.getByRole('combobox', { name: 'Search models...' })).toBe(search);
   },
 );
+
+it('hands focus back to the search field when its query is cleared', async () => {
+  function Searchable() {
+    const [value, setValue] = React.useState('');
+    return (
+      <CustomMenu
+        trigger={<button>{labels.trigger}</button>}
+        searchValue={value}
+        onSearch={setValue}
+        comboboxLabel="Search models"
+      >
+        <CustomMenuItem>{labels.model}</CustomMenuItem>
+      </CustomMenu>
+    );
+  }
+  const user = userEvent.setup();
+  render(<Searchable />);
+  await user.click(screen.getByRole('button', { name: 'Choices' }));
+  const field = await screen.findByRole('combobox', { name: 'Search models' });
+  await user.type(field, 'gp');
+  const clear = screen.getByRole('button', { name: /clear/i });
+  clear.focus();
+  await user.keyboard('{Enter}');
+  await waitFor(() => expect(field).toHaveFocus());
+  expect(field).toHaveValue('');
+});
