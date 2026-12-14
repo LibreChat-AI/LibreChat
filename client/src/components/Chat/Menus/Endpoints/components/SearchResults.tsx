@@ -9,9 +9,9 @@ import MarketplaceItem, { marketplaceSearchMatches } from './Marketplace';
 import { modelSearchNames, shouldRenderEndpointOption } from '../utils';
 import { useModelSelectorContext } from '../ModelSelectorContext';
 import VirtualizedModelList from './VirtualizedModelList';
+import { SpecLabel, SpecTooltip } from './ModelSpecItem';
 import { useLocale } from '~/Providers/LocaleContext';
 import { getSpecAgentAvatarURL } from '~/utils';
-import { SpecTooltip } from './ModelSpecItem';
 import SelectedMark from './SelectedMark';
 import { useFavorites } from '~/hooks';
 import SpecIcon from './SpecIcon';
@@ -230,9 +230,7 @@ export function SearchResults({ results, localize, searchValue }: SearchResultsP
                     />
                   </div>
                 )}
-                <span data-overflow-target="" dir="auto" className="min-w-0 truncate">
-                  {label}
-                </span>
+                <SpecLabel label={label} description={description} />
               </div>
               {selectedSpec === spec.name && <SelectedMark />}
             </MenuItem>

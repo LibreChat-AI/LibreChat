@@ -397,9 +397,13 @@ const SetKeyDialog = ({
         ref={contentRef}
         className="w-11/12 max-w-md"
         onOpenAutoFocus={(event) => {
-          /* The first focusable is the info trigger, which opens its card on focus: start in the key field. */
+          /* The first focusable is the info trigger, which opens its card on focus: start in the
+           * first editable field instead, past a credentials upload's hidden file input. */
           event.preventDefault();
-          contentRef.current?.querySelector<HTMLElement>('input, textarea')?.focus();
+          const field = contentRef.current?.querySelector<HTMLElement>(
+            'input:not([type="file"]):not([type="hidden"]):not(:disabled), textarea:not(:disabled)',
+          );
+          (field ?? contentRef.current)?.focus();
         }}
       >
         <OGDialogHeader>

@@ -9,6 +9,7 @@ import OverflowTooltip from '~/components/ui/OverflowTooltip';
 import { CustomMenuItem as MenuItem } from '../CustomMenu';
 import { useLocale } from '~/Providers/LocaleContext';
 import { cn, getSpecAgentAvatarURL } from '~/utils';
+import SpecDescription from './SpecDescription';
 import SelectedMark from './SelectedMark';
 import SpecIcon from './SpecIcon';
 
@@ -16,6 +17,29 @@ import SpecIcon from './SpecIcon';
  * A spec row's hint. A spec with a description shows it on hover and focus, which keeps every
  * row one line tall; one without shows its own name only when that name is cut off.
  */
+/** A tooltip's markup allows no images, so a configured description that has them stays under
+ *  the name, sanitized for media as before, instead of moving into the tooltip. */
+const hasMedia = (description?: string) => description != null && /<img\b/i.test(description);
+
+/** A spec row's name, with its description beneath only when that description has images. */
+export function SpecLabel({ label, description }: { label: string; description?: string }) {
+  if (!hasMedia(description)) {
+    return (
+      <span data-overflow-target="" dir="auto" className="min-w-0 truncate">
+        {label}
+      </span>
+    );
+  }
+  return (
+    <div className="flex min-w-0 flex-col items-start gap-1">
+      <span data-overflow-target="" dir="auto" className="max-w-full truncate">
+        {label}
+      </span>
+      <SpecDescription description={description} />
+    </div>
+  );
+}
+
 export function SpecTooltip({
   label,
   description,
@@ -25,7 +49,7 @@ export function SpecTooltip({
   description?: string;
   render: React.ReactElement;
 }) {
-  if (description) {
+  if (description && !hasMedia(description)) {
     return (
       <TooltipAnchor
         description={description}
@@ -109,9 +133,7 @@ export function ModelSpecItem({
                 />
               </div>
             )}
-            <span data-overflow-target="" dir="auto" className="min-w-0 truncate">
-              {label}
-            </span>
+            <SpecLabel label={label} description={description} />
           </div>
           <button
             type="button"

@@ -84,6 +84,18 @@ describe('ModelSpecItem', () => {
     );
   });
 
+  it('keeps a description with images in the row, where its images survive sanitizing', () => {
+    const spec: TModelSpec = {
+      ...baseSpec,
+      description: '<span>Powered by <img src="/assets/claude.png" alt="Claude" /></span>',
+    };
+    render(<ModelSpecItem spec={spec} isSelected={false} />);
+    expect(screen.getByRole('menuitem').querySelector('img')).toHaveAttribute(
+      'src',
+      '/assets/claude.png',
+    );
+  });
+
   it('renders aria-selected=true when isSelected', () => {
     render(<ModelSpecItem spec={baseSpec} isSelected={true} />);
     expect(screen.getByRole('menuitem')).toHaveAttribute('aria-selected', 'true');
