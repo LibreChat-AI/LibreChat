@@ -1,4 +1,5 @@
 import { memo, useState } from 'react';
+import { resolveAppUrl } from 'librechat-data-provider';
 import { TooltipAnchor, VerifiedIcon } from '@librechat/client';
 import { Check, Globe, Info, Settings, Star, User } from 'lucide-react';
 import type { TranslationKeys } from '~/hooks/useLocalize';
@@ -62,7 +63,7 @@ function ItemIconView({ item, size }: ItemIconProps) {
         aria-hidden="true"
       >
         <img
-          src={iconUrl}
+          src={resolveAppUrl(iconUrl)}
           alt=""
           className="h-full w-full object-cover"
           loading="lazy"

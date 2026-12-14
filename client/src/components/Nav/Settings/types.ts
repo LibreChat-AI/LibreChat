@@ -1,6 +1,6 @@
 import { createElement } from 'react';
 import { MessageSquare, Info, Brain } from 'lucide-react';
-import { SettingsTabValues } from 'librechat-data-provider';
+import { SettingsTabValues, resolveAppUrl } from 'librechat-data-provider';
 import { GearIcon, DataIcon, UserIcon, SpeechIcon } from '@librechat/client';
 import type { ComponentType, ReactNode } from 'react';
 import type { TranslationKeys } from '~/hooks';
@@ -104,12 +104,13 @@ export interface TabMeta {
 }
 
 function createLangfuseIcon(className: string): ReactNode {
+  const mask = `url(${resolveAppUrl('/assets/langfuse-icon-monochrome.svg')}) center / contain no-repeat`;
   return createElement('span', {
     className: `${className} inline-block shrink-0 bg-current`,
     'aria-hidden': true,
     style: {
-      WebkitMask: 'url(/assets/langfuse-icon-monochrome.svg) center / contain no-repeat',
-      mask: 'url(/assets/langfuse-icon-monochrome.svg) center / contain no-repeat',
+      WebkitMask: mask,
+      mask,
     },
   });
 }

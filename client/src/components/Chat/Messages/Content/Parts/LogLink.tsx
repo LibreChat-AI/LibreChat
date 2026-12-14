@@ -1,5 +1,5 @@
 import React from 'react';
-import { FileSources, sharedFileDownload } from 'librechat-data-provider';
+import { FileSources, sharedFileDownload, resolveAppUrl } from 'librechat-data-provider';
 import { getDownloadFilename, isHttpDownloadTarget, triggerDownload } from '~/utils';
 import { useMessagePartsHost } from '~/Providers/MessagePartsHostContext';
 import { useCodeOutputDownload, useFileDownload } from '~/data-provider';
@@ -109,7 +109,7 @@ const LogLink: React.FC<LogLinkProps> = ({ href, filename, file_id, user, source
   const { handleDownload } = useAttachmentLink({ href, filename, file_id, user, source });
   return (
     <a
-      href={href}
+      href={resolveAppUrl(href)}
       onClick={handleDownload}
       target="_blank"
       rel="noopener noreferrer"

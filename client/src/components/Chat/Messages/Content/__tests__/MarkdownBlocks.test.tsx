@@ -19,6 +19,11 @@ beforeAll(() => loadRehypeModules());
  */
 const queryClient = new QueryClient();
 
+jest.mock('librechat-data-provider', () => ({
+  ...jest.requireActual('librechat-data-provider'),
+  apiBaseUrl: () => '/sub',
+}));
+
 const TestProviders = ({ children }: { children: React.ReactNode }) => (
   <QueryClientProvider client={queryClient}>
     <MemoryRouter>
@@ -103,6 +108,36 @@ const LiveMarkdown = ({ content, submitting }: { content: string; submitting: bo
     <Markdown content={content} isLatestMessage={true} />
   </MessageContext.Provider>
 );
+
+it('prefixes a LibreChat file link', () => {
+  render(
+    <TestProviders>
+      <LiveMarkdown content="[file](/api/files/code/download/example)" submitting={false} />
+    </TestProviders>,
+  );
+
+  expect(screen.getByRole('link', { name: 'file' })).toHaveAttribute(
+    'href',
+    '/sub/api/files/code/download/example',
+  );
+});
+
+it('prefixes a link to an app page and leaves look-alike paths of another app alone', () => {
+  render(
+    <TestProviders>
+      <LiveMarkdown
+        content="[chat](/c/new) [login](/login?x=1) [code](/code/setup/1) [docs](/cookbook/c/new) [shared](/share)"
+        submitting={false}
+      />
+    </TestProviders>,
+  );
+
+  expect(screen.getByRole('link', { name: 'chat' })).toHaveAttribute('href', '/sub/c/new');
+  expect(screen.getByRole('link', { name: 'login' })).toHaveAttribute('href', '/sub/login?x=1');
+  expect(screen.getByRole('link', { name: 'code' })).toHaveAttribute('href', '/sub/code/setup/1');
+  expect(screen.getByRole('link', { name: 'docs' })).toHaveAttribute('href', '/cookbook/c/new');
+  expect(screen.getByRole('link', { name: 'shared' })).toHaveAttribute('href', '/sub/share');
+});
 
 const StreamingMarkdown = ({ content }: { content: string }) => (
   <LiveMarkdown content={content} submitting={true} />

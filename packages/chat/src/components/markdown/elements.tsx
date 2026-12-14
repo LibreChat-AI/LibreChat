@@ -4,6 +4,13 @@ import { cn, useLocalize } from '@librechat/client';
 import type { TFile, TAttachmentMetadata } from 'librechat-data-provider';
 import type { Element, ElementContent } from 'hast';
 import {
+  resolveInlineMedia,
+  resolveSandboxLink,
+  toAbsoluteFilePath,
+  toAbsoluteLinkPath,
+  findAttachmentByPath,
+} from '../../core/media';
+import {
   markImagePainted,
   cacheImageDimensions,
   parseImageDimensions,
@@ -15,12 +22,6 @@ import {
   useMediaContext,
   useProtectedImage,
 } from '../../react/parts/media';
-import {
-  resolveInlineMedia,
-  resolveSandboxLink,
-  toAbsoluteFilePath,
-  findAttachmentByPath,
-} from '../../core/media';
 import { useCodeBlockContext } from '../../react/parts/codeIndex';
 import { strongDirection } from '../../core/direction';
 import { useMessagePartsHost } from '../../react/host';
@@ -198,7 +199,7 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
 
   if (!file_id || !filename || useFileDownload === useNoDownload) {
     return (
-      <a href={href} {...props}>
+      <a href={toAbsoluteLinkPath(href, base)} {...props}>
         {children}
       </a>
     );

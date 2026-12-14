@@ -9,7 +9,7 @@ import React, {
 } from 'react';
 import { useSetAtom } from 'jotai';
 import * as Ariakit from '@ariakit/react';
-import { isSvgMimeType } from 'librechat-data-provider';
+import { isSvgMimeType, resolveAppUrl } from 'librechat-data-provider';
 import { X, Pin, Star, Plus, Check, Search, ChevronDown } from 'lucide-react';
 import {
   Button,
@@ -1176,7 +1176,7 @@ function Palette({
                         the previous file's failed load. */}
                     <img
                       key={file.filepath}
-                      src={file.filepath}
+                      src={resolveAppUrl(file.filepath)}
                       alt=""
                       className="h-full w-full object-cover"
                       onError={(event) => {

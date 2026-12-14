@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { useFormContext } from 'react-hook-form';
 import { Input, Label } from '@librechat/client';
-import { AuthTypeEnum } from 'librechat-data-provider';
 import { CopyButton } from '@librechat/chat/components';
+import { AuthTypeEnum, resolveAppUrl } from 'librechat-data-provider';
 import { useLocalize, useCopyToClipboard } from '~/hooks';
 
 export default function ActionCallback({ action_id }: { action_id?: string }) {
@@ -10,7 +10,7 @@ export default function ActionCallback({ action_id }: { action_id?: string }) {
   const { watch } = useFormContext();
   const [isCopied, setIsCopied] = useState(false);
 
-  const callbackURL = `${window.location.protocol}//${window.location.host}/api/actions/${action_id}/oauth/callback`;
+  const callbackURL = `${window.location.protocol}//${window.location.host}${resolveAppUrl(`/api/actions/${action_id}/oauth/callback`)}`;
   const copyCallbackURL = useCopyToClipboard({ text: callbackURL });
 
   if (!action_id || watch('type') !== AuthTypeEnum.OAuth) {

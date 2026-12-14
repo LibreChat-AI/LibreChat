@@ -21,6 +21,11 @@ let mockQueryState = { isLoading: false, isError: false };
 const mockRefetch = jest.fn();
 const mockFetchPreview = jest.fn();
 
+jest.mock('librechat-data-provider', () => {
+  const actual = jest.requireActual('librechat-data-provider');
+  return { ...actual, resolveAppUrl: (url: string) => actual.resolveAppUrl(url, '/sub') };
+});
+
 jest.mock('~/data-provider', () => ({
   useFileCatalog: jest.requireActual('~/data-provider/Files/queries').useFileCatalog,
   useFilePreviewBlob: () => ({ refetch: mockFetchPreview }),
@@ -78,6 +83,14 @@ describe('FileGrid', () => {
     expect(cards).toHaveLength(3);
     expect(cards[1]).toHaveTextContent('report.pdf');
     expect(cards[1]).toHaveTextContent('PDF · 2.0 KB');
+  });
+
+  it('resolves stored thumbnail paths against the deployment base', () => {
+    renderGrid();
+    expect(screen.getByRole('list').querySelector('img')).toHaveAttribute(
+      'src',
+      '/sub/uploads/photo.png',
+    );
   });
 
   it('retries the next catalog page and appends its files (@scenario:more)', async () => {

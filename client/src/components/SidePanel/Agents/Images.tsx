@@ -1,5 +1,6 @@
 import { useRef, useState, useEffect, type ReactElement } from 'react';
 import * as Ariakit from '@ariakit/react';
+import { resolveAppUrl } from 'librechat-data-provider';
 import { DropdownPopup, Skeleton } from '@librechat/client';
 import type { MenuItemProps } from '~/common/menus';
 import { useLocalize } from '~/hooks';
@@ -39,7 +40,7 @@ export const AgentAvatarRender = ({ url }: { url?: string }) => {
   return (
     <div className="relative h-full w-full overflow-hidden rounded-full">
       <img
-        src={url}
+        src={resolveAppUrl(url)}
         className={`bg-avatar-placeholder h-full w-full rounded-full object-cover transition-opacity duration-200 ease-in-out ${isLoaded ? 'opacity-100' : 'opacity-0'}`}
         alt="Agent avatar"
         loading="lazy"

@@ -3,6 +3,8 @@ import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import supersub from 'remark-supersub';
 import { useLocation } from 'react-router-dom';
+import { apiBaseUrl } from 'librechat-data-provider';
+import { toAbsoluteLinkPath } from '@librechat/chat';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import type { AnchorHTMLAttributes } from 'react';
 import type { PluggableList } from 'unified';
@@ -124,7 +126,9 @@ function SkillMarkdownLink({
 }
 
 function skillUrlTransform(value: string): string {
-  return TEL_PROTOCOL_PATTERN.test(value) ? value : defaultUrlTransform(value);
+  return TEL_PROTOCOL_PATTERN.test(value)
+    ? value
+    : toAbsoluteLinkPath(defaultUrlTransform(value), apiBaseUrl());
 }
 
 interface SkillMarkdownRendererProps {
