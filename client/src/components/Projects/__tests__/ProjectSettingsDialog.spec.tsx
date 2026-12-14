@@ -72,8 +72,33 @@ describe('ProjectSettingsDialog', () => {
     await waitFor(() =>
       expect(patchSpy).toHaveBeenCalledWith('/api/projects/proj-1', {
         name: 'Q1 launch plan',
-        description: 'Launch assets',
       }),
+    );
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('allows renaming when the untouched stored description exceeds a lowered maxDescriptionLength', async () => {
+    const patchSpy = jest
+      .spyOn(request, 'patch')
+      .mockResolvedValue({ ...project, name: 'Shortened title' });
+    const { onOpenChange } = renderDialog({
+      maxDescriptionLength: 10,
+      project: { ...project, description: 'A stored description longer than ten characters' },
+    });
+
+    const dialog = screen.getByRole('dialog', { name: 'Project settings' });
+    await waitFor(() =>
+      expect(within(dialog).getByLabelText('Description')).toHaveValue(
+        'A stored description longer than ten characters',
+      ),
+    );
+    fireEvent.change(within(dialog).getByLabelText('Name'), {
+      target: { value: 'Shortened title' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+
+    await waitFor(() =>
+      expect(patchSpy).toHaveBeenCalledWith('/api/projects/proj-1', { name: 'Shortened title' }),
     );
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });

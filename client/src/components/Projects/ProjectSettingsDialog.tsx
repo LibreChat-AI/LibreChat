@@ -18,8 +18,9 @@ import {
 import type { TChatProject } from 'librechat-data-provider';
 import type { ComponentProps } from 'react';
 import { useGetStartupConfig, useUpdateProjectMutation } from '~/data-provider';
-import ProjectDeleteDialog, { restoreDialogFocus } from './ProjectDeleteDialog';
+import ProjectDeleteDialog from './ProjectDeleteDialog';
 import { NotificationSeverity } from '~/common';
+import { restoreDialogFocus } from './focus';
 import { useLocalize } from '~/hooks';
 
 type ProjectSettingsDialogProps = {
@@ -118,15 +119,21 @@ export default function ProjectSettingsDialog({
     },
   });
 
-  /* A hidden description keeps its stored value out of validation, so the name can still change. */
+  const storedDescription = project.description ?? '';
+
+  /* A hidden or unchanged description keeps its stored value out of validation so renames still
+   * succeed even if maxDescriptionLength was lowered below an existing project's description. */
   const descriptionRegistration = register('description', {
     disabled: !hasDescription,
-    maxLength: {
-      value: descriptionLimit,
-      message: localize('com_ui_field_max_length', {
+    validate: (value) => {
+      const next = value ?? '';
+      if (next.length <= descriptionLimit || next.trim() === storedDescription.trim()) {
+        return true;
+      }
+      return localize('com_ui_field_max_length', {
         field: localize('com_ui_description'),
         length: descriptionLimit,
-      }),
+      });
     },
   });
 
@@ -147,9 +154,8 @@ export default function ProjectSettingsDialog({
       return;
     }
 
-    const isUnchanged =
-      trimmedName === project.name &&
-      (!hasDescription || trimmedDescription === (project.description ?? '').trim());
+    const descriptionChanged = hasDescription && trimmedDescription !== storedDescription.trim();
+    const isUnchanged = trimmedName === project.name && !descriptionChanged;
     if (isUnchanged) {
       onOpenChange(false);
       return;
@@ -160,7 +166,7 @@ export default function ProjectSettingsDialog({
       {
         projectId: project._id,
         name: trimmedName,
-        ...(hasDescription && { description: trimmedDescription }),
+        ...(descriptionChanged && { description: trimmedDescription }),
       },
       {
         onSuccess: () => {
@@ -256,7 +262,9 @@ export default function ProjectSettingsDialog({
                     placeholder={localize('com_ui_optional_placeholder')}
                     rows={3}
                     readOnly={isBusy}
-                    maxLength={descriptionLimit}
+                    maxLength={
+                      storedDescription.length > descriptionLimit ? undefined : descriptionLimit
+                    }
                     aria-invalid={errors.description ? 'true' : 'false'}
                     aria-describedby={errors.description ? descriptionErrorId : undefined}
                     variant="transparent"

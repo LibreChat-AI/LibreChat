@@ -276,7 +276,6 @@ describe('sidebar project editing', () => {
     await waitFor(() =>
       expect(patch).toHaveBeenCalledWith('/api/projects/p1', {
         name: 'Updated Home',
-        description: '',
       }),
     );
   });
