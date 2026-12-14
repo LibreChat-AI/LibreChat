@@ -75,7 +75,7 @@ async function openOrchestration(page: Page, form: Locator) {
   const settings = form
     .getByRole('listitem')
     .filter({ hasText: 'Handoffs' })
-    .getByRole('button', { name: 'Configure', exact: true });
+    .getByRole('button', { name: 'Manage', exact: true });
   if (await settings.count()) {
     await settings.click();
   } else {
@@ -123,7 +123,7 @@ async function configureNewAgent(page: Page, name: string): Promise<Locator> {
   await form.getByLabel('Agent name').fill(name);
   await form.getByLabel('Agent description').fill(DESCRIPTION);
   await form.getByRole('textbox', { name: 'Instructions', exact: true }).fill(INSTRUCTIONS);
-  await selectMockModel(page, true);
+  await selectMockModel(page);
   form = page.getByRole('form', { name: 'Agent configuration form' });
   return form;
 }

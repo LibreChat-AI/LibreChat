@@ -192,8 +192,11 @@ test.describe('composer redesign contracts', () => {
       await startRunThroughComposer(page, `shortcut-form-${Date.now()}`);
       form = await openAgentBuilder(page, { navigate: false });
     } else {
-      form = await openAgentBuilder(page);
+      /** The endpoint is picked before the builder opens, whose Model row is a model
+       *  selector too. */
+      await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
       await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
+      form = await openAgentBuilder(page, { navigate: false });
       await startRunThroughComposer(page, `shortcut-form-${Date.now()}`);
     }
     /* Clears whatever the desktop setup left open. On a phone the builder sits

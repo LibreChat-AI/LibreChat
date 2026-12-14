@@ -43,7 +43,11 @@ for (const [theme, width] of [
       await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
       await page.getByRole('option', { name }).click();
       await expect(form.getByLabel('Agent name')).toHaveValue(name);
-      await form.getByRole('button', { name: 'Configure', exact: true }).last().click();
+      await form
+        .getByRole('listitem')
+        .filter({ hasText: /memory/i })
+        .getByRole('button', { name: 'Manage', exact: true })
+        .click();
       const dialog = page.getByTestId('item-dialog');
       await expect(dialog.getByText('Tools in this server')).toBeVisible();
       const row = dialog.getByRole('button', { name: 'remember_fact', exact: true }).locator('..');
@@ -104,7 +108,11 @@ for (const [theme, width] of [
       const reopened = await openAgentBuilder(page, { navigate: false });
       await reopened.getByRole('combobox', { name: 'Agent', exact: true }).click();
       await page.getByRole('option', { name }).click();
-      await reopened.getByRole('button', { name: 'Configure', exact: true }).last().click();
+      await reopened
+        .getByRole('listitem')
+        .filter({ hasText: /memory/i })
+        .getByRole('button', { name: 'Manage', exact: true })
+        .click();
       await expect(
         dialog.getByRole('button', { name: 'Tool approval mode: Ask once per chat', exact: true }),
       ).toBeVisible();

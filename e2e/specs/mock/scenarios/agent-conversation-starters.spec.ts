@@ -99,7 +99,7 @@ test.describe('agent conversation starters', () => {
       await form
         .getByRole('textbox', { name: 'Instructions', exact: true })
         .fill('Answer with the mock model.');
-      await selectMockModel(page, true);
+      await selectMockModel(page);
       form = builderForm(page);
 
       for (const starter of starters) {
@@ -238,7 +238,7 @@ test.describe('agent conversation starters', () => {
 
       let form = await selectAgentInBuilder(page, name);
       await form.getByPlaceholder(DRAFT_PLACEHOLDER).fill('Typed before opening the model panel');
-      await form.getByRole('button', { name: /^Model/ }).click();
+      await form.getByRole('button', { name: 'Model Parameters', exact: true }).click();
       await builderForm(page).getByRole('button', { name: 'Back to builder' }).click();
       form = builderForm(page);
 

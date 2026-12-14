@@ -4,6 +4,7 @@ import type { AgentDetail } from './agents.helpers';
 import {
   cleanupAgent,
   openAgentBuilder,
+  openModelParameters,
   selectMockModel,
   uniqueAgentName,
   waitForPersistedAgent,
@@ -136,6 +137,7 @@ test.describe('agent builder', () => {
       await form.getByRole('textbox', { name: 'Instructions', exact: true }).fill(INSTRUCTIONS);
 
       await selectMockModel(page);
+      await openModelParameters(page);
       await fillAnthropicStyleModelParameters(page);
       await page
         .getByRole('form', { name: 'Agent configuration form' })
@@ -184,7 +186,7 @@ test.describe('agent builder', () => {
         INSTRUCTIONS,
       );
 
-      await form.locator('label[for="provider"] + button').click();
+      await openModelParameters(page);
       await expectAnthropicStyleModelParameters(page);
       await form.getByRole('button', { name: 'Back to builder' }).click();
 

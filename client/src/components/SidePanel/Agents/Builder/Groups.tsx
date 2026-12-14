@@ -182,14 +182,15 @@ export default function Groups({
   };
 
   const row = (item: AgentItem) => (
-    <Row
-      key={itemKey(item)}
-      icon={<ItemIcon item={item} />}
-      title={item.kind === 'builtin' ? localize(item.name as TranslationKeys) : item.name}
-      subtitle={subtitle(item)}
-      status={item.status === 'needs_setup' ? <NeedsSetup /> : undefined}
-      onManage={() => onManage(item)}
-    />
+    <li key={itemKey(item)}>
+      <Row
+        icon={<ItemIcon item={item} />}
+        title={item.kind === 'builtin' ? localize(item.name as TranslationKeys) : item.name}
+        subtitle={subtitle(item)}
+        status={item.status === 'needs_setup' ? <NeedsSetup /> : undefined}
+        onManage={() => onManage(item)}
+      />
+    </li>
   );
 
   return (
@@ -199,31 +200,38 @@ export default function Groups({
           title={localize('com_agents_section_capabilities')}
           info={localize('com_agents_capabilities_info')}
         >
-          <div className="flex flex-col">
+          <ul className="flex flex-col">
             {capabilities.map((item) => (
-              <Capability
-                key={item.id}
-                item={item}
-                on={on.has(itemKey(item))}
-                onToggle={(next) => onToggle(item, next)}
-                onManage={() => onManage(item)}
-              />
+              <li key={item.id}>
+                <Capability
+                  item={item}
+                  on={on.has(itemKey(item))}
+                  onToggle={(next) => onToggle(item, next)}
+                  onManage={() => onManage(item)}
+                />
+              </li>
             ))}
-          </div>
+          </ul>
         </Group>
       )}
 
       <Group
         title={localize('com_ui_tools_section_title')}
         action={
-          <Button type="button" variant="outline" size="sm" onClick={onAdd}>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            aria-label={localize('com_ui_add_tools')}
+            onClick={onAdd}
+          >
             <Plus className="size-4" aria-hidden="true" />
             {localize('com_ui_add')}
           </Button>
         }
       >
         {tools.length > 0 ? (
-          <div className="flex flex-col gap-1">{tools.map(row)}</div>
+          <ul className="flex flex-col gap-1">{tools.map(row)}</ul>
         ) : (
           <p className="text-text-secondary py-3 text-center text-sm">
             {localize('com_ui_tools_empty')}
@@ -234,13 +242,13 @@ export default function Groups({
 
       {fileItems.length > 0 && (
         <Group title={localize('com_agents_section_files')}>
-          <div className="flex flex-col gap-1">{fileItems.map(row)}</div>
+          <ul className="flex flex-col gap-1">{fileItems.map(row)}</ul>
         </Group>
       )}
 
       {orchestration.length > 0 && (
         <Group title={localize('com_agents_section_orchestration')}>
-          <div className="flex flex-col gap-1">{orchestration.map(row)}</div>
+          <ul className="flex flex-col gap-1">{orchestration.map(row)}</ul>
         </Group>
       )}
     </>
