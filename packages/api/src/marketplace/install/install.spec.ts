@@ -2612,9 +2612,10 @@ describe('marketplace agent install', () => {
           skillStates?: Record<string, boolean>;
         }>()
       )?.skillStates?.[bound!.skills[0]];
+    /** The first user write of the uninstall is the switch-off. */
     const spy = jest
-      .spyOn(methods, 'setSkillState')
-      .mockRejectedValueOnce(new Error('state write failed'));
+      .spyOn(mongoose.models.User, 'updateOne')
+      .mockImplementationOnce((() => Promise.reject(new Error('state write failed'))) as never);
     const uninstall = () =>
       request(app()).delete(`/api/marketplace/listings/${id}/install`).send({ deleteCopy: true });
 
@@ -2714,6 +2715,75 @@ describe('marketplace agent install', () => {
 
     await uninstall(second);
     expect(await stateOf()).toBe(false);
+  });
+
+  it('keeps a shared dependency skill on for an agent copy kept on uninstall', async () => {
+    const skill = await seedSkill();
+    const agent = (slug: string) =>
+      seedListing(
+        'agent',
+        slug,
+        {
+          ...agentPayload(new Types.ObjectId().toString()),
+          tools: ['calculator'],
+          mcpServers: [],
+          skills: [{ listingId: skill, minVersion: 1 }],
+        },
+        { requires: [{ listingId: skill, minVersion: 1 }] },
+      );
+    const first = await agent('helper');
+    const second = await agent('helper-two');
+    const installed = await post(`/listings/${first}/install`, { idempotencyKey: 'k-kept' });
+    await post(`/listings/${second}/install`, { idempotencyKey: 'k-gone' }).expect(200);
+    const bound = await mongoose.models.Agent.findById(installed.body.targetId).lean<{
+      skills: string[];
+    }>();
+    const uninstall = (listingId: string, deleteCopy: boolean) =>
+      request(app())
+        .delete(`/api/marketplace/listings/${listingId}/install`)
+        .send({ deleteCopy })
+        .expect(200);
+
+    await uninstall(first, false);
+    await uninstall(second, true);
+
+    expect(await mongoose.models.Agent.exists({ _id: installed.body.targetId })).not.toBeNull();
+    const user = await mongoose.models.User.findById(VIEWER).lean<{
+      skillStates?: Record<string, boolean>;
+    }>();
+    expect(user?.skillStates?.[bound!.skills[0]]).toBe(true);
+  });
+
+  it('switches the dependency skills off when the installed agent is deleted outside the marketplace', async () => {
+    const skill = await seedSkill();
+    const id = await seedListing(
+      'agent',
+      'helper',
+      {
+        ...agentPayload(new Types.ObjectId().toString()),
+        tools: ['calculator'],
+        mcpServers: [],
+        skills: [{ listingId: skill, minVersion: 1 }],
+      },
+      { requires: [{ listingId: skill, minVersion: 1 }] },
+    );
+    const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-deleted' });
+    const bound = await mongoose.models.Agent.findById(installed.body.targetId).lean<{
+      id: string;
+      skills: string[];
+    }>();
+
+    /** The ordinary agent delete route calls the same method. */
+    await tenantStorage.run({ tenantId: TENANT }, () => methods.deleteAgent({ id: bound!.id }));
+
+    const user = await mongoose.models.User.findById(VIEWER).lean<{
+      skillStates?: Record<string, boolean>;
+    }>();
+    expect(user?.skillStates?.[bound!.skills[0]]).toBe(false);
+    const row = await mongoose.models.Install.findOne({ listingId: skill }).lean<{
+      activatedBy?: string[];
+    }>();
+    expect(row?.activatedBy ?? []).toHaveLength(0);
   });
 
   it('switches a shared dependency skill off when both agents are uninstalled at once', async () => {

@@ -186,8 +186,8 @@ export interface IInstall {
   idempotencyKey: string;
   attempts: number;
   /**
-   * On a skill dependency's row: the ids of the parent installs that need the skill switched on.
-   * Each is added before the skill is switched on and removed when its parent is uninstalled.
+   * On a skill dependency's row: the ids of the marketplace agent copies that need the skill
+   * switched on. Each is added before the skill is switched on and removed when its copy is deleted.
    */
   activatedBy?: string[];
   /** On a parent row: the version id each dependency was shown to the user at, so a repair installs that one. */

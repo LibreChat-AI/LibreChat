@@ -152,16 +152,11 @@ export interface AgentInstallDeps {
     keep?: (skillId: string) => boolean,
   ) => Promise<boolean>;
   invalidateUserDoc: (userId: string) => Promise<void>;
-  /** Whether an agent of the user other than the copy `exceptTargetId` still binds the skill. */
-  isSkillInUse: (userId: string, skillId: string, exceptTargetId: string) => Promise<boolean>;
-  /** The skills the install `installId` needs switched on, with whether it is the only install that does. */
-  listSkillActivations: (
-    userId: string,
-    installId: string,
-  ) => Promise<Array<{ skillId: string; sole: boolean }>>;
-  /** Removes the install `installId` from the installs that need each of the user's skills on. */
-  releaseSkillActivation: (userId: string, installId: string, skillId: string) => Promise<boolean>;
-  reclaimSkillActivation: (userId: string, installId: string, skillId: string) => Promise<void>;
+  /**
+   * Releases the skills the agent copies keep switched on: a skill no copy and none of the user's
+   * own agents needs goes back off. Answers whether a skill state changed.
+   */
+  releaseSkillActivations: (userId: string, agentIds: string[]) => Promise<boolean>;
   /** The deployment skill ids, which have no Skill document. */
   getDeploymentSkillIds: () => Array<{ toString(): string }>;
 }
@@ -795,35 +790,22 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
       }
     },
     /**
-     * A skill this install switched on goes back off once no other install needs it and, with the
-     * copy gone, no other agent of the user binds it. Switched off before the install lets go of
-     * it, so a failure leaves the record for the retry.
+     * A copy holds the skills it switched on for as long as it exists, so a kept copy releases
+     * nothing. Deleting the copy releases them as well; this covers a copy about to be removed,
+     * before it goes (a failure leaves it for the retry), and one that was never made.
      */
-    async release({ installId, targetId, userId }, removed) {
-      const owned = await deps.listSkillActivations(userId, installId);
-      if (owned.length === 0) {
+    async release({ targetId, userId }, removed) {
+      if (!removed) {
         return;
       }
+      let changed: boolean | undefined;
       try {
-        for (const { skillId } of owned) {
-          /** Ownership goes first, atomically: of two releases racing, only the last owner switches off. */
-          const last = await deps.releaseSkillActivation(userId, installId, skillId);
-          if (!last) {
-            continue;
-          }
-          try {
-            if (!removed || (await deps.isSkillInUse(userId, skillId, targetId))) {
-              continue;
-            }
-            await deps.setSkillState(userId, skillId, false, MAX_SKILL_STATES, isDeployment);
-          } catch (error) {
-            /** The owner comes back, so a retry still finds this skill to switch off. */
-            await deps.reclaimSkillActivation(userId, installId, skillId);
-            throw error;
-          }
-        }
+        changed = await deps.releaseSkillActivations(userId, [targetId]);
       } finally {
-        await deps.invalidateUserDoc(userId);
+        /** A release that stopped part way may have switched some skills off. */
+        if (changed !== false) {
+          await deps.invalidateUserDoc(userId);
+        }
       }
     },
   };

@@ -15,7 +15,7 @@ const installSchema: Schema<IInstallDocument> = new Schema<IInstallDocument>(
     error: { type: new Schema({ code: { type: String, maxlength: 64 } }, { _id: false }) },
     idempotencyKey: { type: String, required: true, maxlength: 128 },
     attempts: { type: Number, default: 1, min: 0 },
-    /** On a skill dependency's row: the parent install ids that need it switched on. */
+    /** On a skill dependency's row: the agent copy ids that need it switched on. */
     activatedBy: { type: [String], default: undefined },
     /** On a parent row: the version id each dependency was shown to the user at, kept for the repair sweep. */
     dependencies: {

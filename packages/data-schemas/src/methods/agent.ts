@@ -31,6 +31,7 @@ import {
   slicePackedIds,
 } from '~/utils/authorOrder';
 import { evictAuthUserDocsForUsers, isAuthUserDocCacheEnabled } from '~/utils/eviction';
+import { releaseSkillActivations, untrackInstalls } from './installs';
 import { withCodeEnvironmentReferences } from './codeEnvironment';
 import { OWNER_ACL_PERMISSION_BIT_SUPERSETS } from './aclEntry';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
@@ -40,7 +41,6 @@ import { holdFiles, holdScope } from './fileHolds';
 import { createAgentModel } from '~/models/agent';
 import { filterExistingSkillIds } from './skill';
 import { createListingMethods } from './listing';
-import { untrackInstalls } from './installs';
 import logger from '~/config/winston';
 
 const { mcp_delimiter } = Constants;
@@ -2317,6 +2317,15 @@ export function createAgentMethods(
     const agent = await Agent.findOne(searchParameter);
     if (agent) {
       await removeActionCredentials([agent.id], agent.tenantId ?? null);
+      /** A marketplace copy lets go of the skills it keeps on before it goes, so a failure keeps it for the retry. */
+      let released: boolean | undefined;
+      try {
+        released = await releaseSkillActivations(mongoose, agent.author, [agent._id.toString()]);
+      } finally {
+        if (released !== false) {
+          await evictAuthUserDocsForUsers(deps.getCache, [agent.author]);
+        }
+      }
       await Agent.deleteOne({ _id: agent._id });
     }
     if (agent) {
@@ -2439,6 +2448,18 @@ export function createAgentMethods(
 
       for (const [tenant, ids] of idsByTenant) {
         await removeActionCredentials(ids, tenant);
+      }
+      let released: boolean | undefined;
+      try {
+        released = await releaseSkillActivations(
+          mongoose,
+          userObjectId,
+          aclResourceIds.map((id) => id.toString()),
+        );
+      } finally {
+        if (released !== false) {
+          await evictAuthUserDocsForUsers(deps.getCache, [userId]);
+        }
       }
       await Agent.deleteMany({ _id: { $in: agentObjectIds } });
       await createListingMethods(mongoose).detachListingSources(ResourceType.AGENT, agentObjectIds);
