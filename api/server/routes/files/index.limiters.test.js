@@ -59,9 +59,6 @@ jest.mock('./speech', () => okRouter(['/stt']));
 jest.mock('~/server/routes/agents/v1', () => ({
   avatar: okRouter(['/:agent_id/avatar/']),
 }));
-jest.mock('~/server/routes/assistants/v1', () => ({
-  avatar: okRouter(['/:assistant_id/avatar/']),
-}));
 
 describe('file route limiter wiring', () => {
   let app;

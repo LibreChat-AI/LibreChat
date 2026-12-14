@@ -305,4 +305,27 @@ describe('createMCPOAuthDeferral', () => {
     await tracker.promptUnlessDeferred('sheets', onUseConfig, ownCatalog, jest.fn());
     expect(tracker.hasSignInDecision('sheets')).toBe(true);
   });
+
+  it('filters oauthToolCatalog with toolFilter before offering deferred tools', () => {
+    const { tracker, rememberAvailableTools } = create();
+    const filteredConfig = {
+      ...onUseConfig,
+      toolFilter: { exclude: ['write'] },
+    };
+
+    expect(tracker.deferSignIn('sheets', filteredConfig)).toBeNull();
+    expect(rememberAvailableTools).not.toHaveBeenCalled();
+
+    const readOnlyTracker = createMCPOAuthDeferral({
+      tools: [key('read', 'sheets')],
+      toolOptions: { [key('read', 'sheets')]: { defer_loading: true } },
+      deferredToolsEnabled: true,
+      knownServerNames: ['sheets'],
+      pendingOAuthServers: new Set(['sheets']),
+      pendingOAuthStarts: new Map<string, unknown>([['sheets', { authURL: 'x' }]]),
+      rememberAvailableTools: jest.fn(),
+    });
+    const catalog = readOnlyTracker.deferSignIn('sheets', filteredConfig);
+    expect(Object.keys(catalog ?? {})).toEqual([key('read', 'sheets')]);
+  });
 });

@@ -1,16 +1,20 @@
 import { logger } from '@librechat/data-schemas';
 import { PassThrough, Readable } from 'node:stream';
 import { ContentTypes } from 'librechat-data-provider';
-import { setTimeout as delay } from 'node:timers/promises';
+import timers, { setTimeout as delay } from 'node:timers/promises';
 import type { TMessage } from 'librechat-data-provider';
 import type { Response } from 'express';
 import type { SpeechMessageCache } from './speech';
 import {
   streamSpeech,
   capSpeechInput,
+  streamSpeechChunks,
+  getPublicTTSSettings,
   createSpeechChunkProcessor,
   DEFAULT_TTS_MAX_INPUT_CHARS,
+  DEFAULT_TTS_PREFETCH_CHUNKS,
 } from './speech';
+import { isClientDisconnect, isPrefetchCancel, ClientDisconnectedError } from '~/utils';
 
 const messageId = 'message-id';
 
@@ -287,8 +291,10 @@ describe('streamSpeech', () => {
     const synthesize = speaker();
     const { poll, reads } = message();
     const error = jest.spyOn(logger, 'error').mockImplementation(() => logger);
+    /** The polling waits resolve at once; the test needs the six reads, not the seconds between them. */
+    const wait = jest.spyOn(timers, 'setTimeout').mockResolvedValue(undefined);
     try {
-      /** Six reads find nothing, each after a full polling wait, before playback gives up. */
+      /** Six reads find nothing, each after a polling wait, before playback gives up. */
       await streamSpeech({ res: http, poll, signal: new AbortController().signal, synthesize });
 
       expect(reads).toHaveBeenCalledTimes(6);
@@ -299,6 +305,7 @@ describe('streamSpeech', () => {
         'Error processing audio stream updates: Message not found after 6 attempts',
       );
     } finally {
+      wait.mockRestore();
       error.mockRestore();
     }
   }, 20_000);
@@ -341,6 +348,439 @@ describe('streamSpeech', () => {
 
       expect(res.audio).toBe('<The first sentence is spoken.>');
       expect(res.status).not.toHaveBeenCalled();
+    } finally {
+      error.mockRestore();
+    }
+  });
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+describe('getPublicTTSSettings', () => {
+  it('does not enable external TTS when only prefetchChunks is configured without a provider', () => {
+    expect(getPublicTTSSettings({ prefetchChunks: 2 })).toEqual({
+      ttsExternal: false,
+      cacheMaxEntries: undefined,
+    });
+  });
+
+  it('keeps external TTS enabled when prefetchChunks is configured alongside a provider', () => {
+    expect(
+      getPublicTTSSettings({
+        prefetchChunks: 2,
+        openai: { apiKey: 'sk-test', model: 'tts-1', voices: ['alloy'] },
+      }),
+    ).toEqual({
+      ttsExternal: true,
+      cacheMaxEntries: undefined,
+    });
+  });
+});
+
+describe('streamSpeechChunks', () => {
+  const makeChunks = (texts: string[]) =>
+    texts.map((text, index) => ({ text, isFinished: index === texts.length - 1 }));
+
+  it('bounds concurrency to prefetchChunks and streams audio in chunk order even when later chunks finish first', async () => {
+    const { res, http } = listener();
+    const gates = new Map<string, ReturnType<typeof deferred<Readable>>>();
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const requested: string[] = [];
+
+    const synthesize = jest.fn((text: string) => {
+      requested.push(text);
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      const gate = deferred<Readable>();
+      gates.set(text, gate);
+      return gate.promise;
+    });
+
+    const run = streamSpeechChunks({
+      res: http,
+      chunks: makeChunks(['c1', 'c2', 'c3', 'c4', 'c5']),
+      signal: new AbortController().signal,
+      prefetchChunks: 2,
+      synthesize,
+    });
+
+    /** Only the initial window of 2 chunks is in flight. */
+    expect(requested).toEqual(['c1', 'c2']);
+    expect(maxInFlight).toBe(2);
+
+    /** c2 resolves before c1; nothing is written until c1 resolves. */
+    const s2 = new PassThrough();
+    s2.end('<c2>');
+    gates.get('c2')!.resolve(s2);
+    await new Promise((r) => setImmediate(r));
+    expect(res.audio).toBe('');
+    expect(requested).toEqual(['c1', 'c2']);
+
+    /** Resolve c1; once c1 finishes piping, c3 starts (and c2 already resolved so c4 starts after c2). */
+    const s1 = new PassThrough();
+    s1.on('end', () => inFlight--);
+    s2.on('end', () => inFlight--);
+    s1.end('<c1>');
+    gates.get('c1')!.resolve(s1);
+
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    expect(requested).toEqual(['c1', 'c2', 'c3', 'c4']);
+    expect(maxInFlight).toBeLessThanOrEqual(2);
+
+    /** Resolve c4 before c3, then resolve c3, then c5. */
+    const s4 = Readable.from(['<c4>']);
+    s4.on('end', () => inFlight--);
+    gates.get('c4')!.resolve(s4);
+    const s3 = Readable.from(['<c3>']);
+    s3.on('end', () => inFlight--);
+    gates.get('c3')!.resolve(s3);
+
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    expect(requested).toEqual(['c1', 'c2', 'c3', 'c4', 'c5']);
+
+    const s5 = Readable.from(['<c5>']);
+    s5.on('end', () => inFlight--);
+    gates.get('c5')!.resolve(s5);
+
+    await run;
+
+    expect(res.audio).toBe('<c1><c2><c3><c4><c5>');
+    expect(res.writableEnded).toBe(true);
+    expect(maxInFlight).toBe(2);
+    expect(res.status).not.toHaveBeenCalled();
+  });
+
+  it('defaults concurrency to DEFAULT_TTS_PREFETCH_CHUNKS (serial) when omitted', async () => {
+    const { res, http } = listener();
+    const gates: Array<ReturnType<typeof deferred<Readable>>> = [];
+    const requested: string[] = [];
+
+    const run = streamSpeechChunks({
+      res: http,
+      chunks: makeChunks(['c1', 'c2', 'c3']),
+      signal: new AbortController().signal,
+      synthesize: (text) => {
+        requested.push(text);
+        const gate = deferred<Readable>();
+        gates.push(gate);
+        return gate.promise;
+      },
+    });
+
+    expect(DEFAULT_TTS_PREFETCH_CHUNKS).toBe(1);
+    expect(requested).toEqual(['c1']);
+
+    for (let i = 0; i < 3; i++) {
+      while (!gates[i]) {
+        await new Promise((r) => setImmediate(r));
+      }
+      gates[i].resolve(Readable.from([`<c${i + 1}>`]));
+    }
+
+    await run;
+    expect(res.audio).toBe('<c1><c2><c3>');
+  });
+
+  it('runs strictly serially when prefetchChunks is 1', async () => {
+    const { res, http } = listener();
+    const events: string[] = [];
+
+    await streamSpeechChunks({
+      res: http,
+      chunks: makeChunks(['one', 'two', 'three']),
+      signal: new AbortController().signal,
+      prefetchChunks: 1,
+      synthesize: async (text) => {
+        events.push(`request ${text}`);
+        const stream = Readable.from([`<${text}>`]);
+        stream.on('end', () => events.push(`done ${text}`));
+        return stream;
+      },
+    });
+
+    expect(events).toEqual([
+      'request one',
+      'done one',
+      'request two',
+      'done two',
+      'request three',
+      'done three',
+    ]);
+    expect(res.audio).toBe('<one><two><three>');
+  });
+
+  it('makes no provider requests when the client already left before start', async () => {
+    const { res, http } = listener();
+    const synthesize = jest.fn();
+
+    await streamSpeechChunks({
+      res: http,
+      chunks: makeChunks(['one', 'two']),
+      signal: AbortSignal.abort(),
+      synthesize,
+    });
+
+    expect(synthesize).not.toHaveBeenCalled();
+    expect(res.status).not.toHaveBeenCalled();
+  });
+
+  it('cancels prefetched requests and destroys buffered streams when the first chunk fails', async () => {
+    const { res, http } = listener();
+    const signals: AbortSignal[] = [];
+    const buffered = new PassThrough();
+    const first = deferred<Readable>();
+    const third = deferred<Readable>();
+    const requested: string[] = [];
+    const error = jest.spyOn(logger, 'error').mockImplementation(() => logger);
+
+    try {
+      const run = streamSpeechChunks({
+        res: http,
+        chunks: makeChunks(['secret one', 'secret two', 'secret three', 'secret four']),
+        signal: new AbortController().signal,
+        prefetchChunks: 3,
+        synthesize: (text, reqSignal) => {
+          requested.push(text);
+          signals.push(reqSignal);
+          if (text === 'secret one') {
+            return first.promise;
+          }
+          if (text === 'secret two') {
+            return Promise.resolve(buffered);
+          }
+          return third.promise;
+        },
+      });
+
+      await new Promise((r) => setImmediate(r));
+      first.reject(new Error('provider 500'));
+      await run;
+
+      expect(requested).toEqual(['secret one', 'secret two', 'secret three']);
+      expect(res.status).toHaveBeenCalledWith(500);
+      expect(buffered.destroyed).toBe(true);
+      expect(signals[2].aborted).toBe(true);
+      expect(isPrefetchCancel(signals[2].reason)).toBe(true);
+      const logged = error.mock.calls.map(([line]) => String(line)).join('\n');
+      expect(logged).toContain('of 10 characters');
+      expect(logged).not.toContain('secret one');
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it('captures a buffered stream error without crashing and stops launching later chunks', async () => {
+    const { res, http } = listener();
+    const first = new PassThrough();
+    const second = new PassThrough();
+    const requested: string[] = [];
+    const error = jest.spyOn(logger, 'error').mockImplementation(() => logger);
+
+    try {
+      const run = streamSpeechChunks({
+        res: http,
+        chunks: makeChunks(['one', 'two', 'three']),
+        signal: new AbortController().signal,
+        prefetchChunks: 2,
+        synthesize: async (text) => {
+          requested.push(text);
+          return text === 'one' ? first : second;
+        },
+      });
+
+      await new Promise((r) => setImmediate(r));
+      /** Emit an error on chunk 2 while chunk 1 is still streaming. */
+      second.destroy(new Error('upstream reset'));
+      first.end('<one>');
+      await run;
+
+      expect(requested).toEqual(['one', 'two']);
+      expect(res.audio).toBe('<one>');
+      expect(res.destroyed).toBe(true);
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it('surfaces a premature close on a buffered stream instead of hanging', async () => {
+    const { res, http } = listener();
+    const first = new PassThrough();
+    const second = new PassThrough();
+    const error = jest.spyOn(logger, 'error').mockImplementation(() => logger);
+
+    try {
+      const run = streamSpeechChunks({
+        res: http,
+        chunks: makeChunks(['one', 'two']),
+        signal: new AbortController().signal,
+        prefetchChunks: 2,
+        synthesize: async (text) => (text === 'one' ? first : second),
+      });
+
+      await new Promise((r) => setImmediate(r));
+      second.destroy();
+      first.end('<one>');
+      await run;
+
+      expect(res.audio).toBe('<one>');
+      expect(res.destroyed).toBe(true);
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it('aborts all prefetched requests with the disconnect signal when the client leaves mid-stream', async () => {
+    const { res, http } = listener();
+    const disconnect = new AbortController();
+    const first = new PassThrough();
+    const signals: AbortSignal[] = [];
+    const second = deferred<Readable>();
+    const error = jest.spyOn(logger, 'error').mockImplementation(() => logger);
+
+    try {
+      const run = streamSpeechChunks({
+        res: http,
+        chunks: makeChunks(['one', 'two', 'three']),
+        signal: disconnect.signal,
+        prefetchChunks: 2,
+        synthesize: (text, reqSignal) => {
+          signals.push(reqSignal);
+          return text === 'one' ? Promise.resolve(first) : second.promise;
+        },
+      });
+
+      await new Promise((r) => setImmediate(r));
+      disconnect.abort(new ClientDisconnectedError());
+      res.destroy();
+      await run;
+
+      expect(signals[1].aborted).toBe(true);
+      expect(isPrefetchCancel(signals[1].reason)).toBe(false);
+      expect(isClientDisconnect(signals[1].reason)).toBe(true);
+      expect(error).not.toHaveBeenCalled();
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it('never prefetches chunks past the first isFinished chunk', async () => {
+    const { res, http } = listener();
+    const requested: string[] = [];
+
+    await streamSpeechChunks({
+      res: http,
+      chunks: [
+        { text: 'one', isFinished: false },
+        { text: 'two', isFinished: true },
+        { text: 'unreachable', isFinished: true },
+      ],
+      signal: new AbortController().signal,
+      prefetchChunks: 4,
+      synthesize: async (text) => {
+        requested.push(text);
+        return Readable.from([`<${text}>`]);
+      },
+    });
+
+    expect(requested).toEqual(['one', 'two']);
+    expect(res.audio).toBe('<one><two>');
+    expect(res.writableEnded).toBe(true);
+  });
+
+  it('ends the response cleanly when chunks is empty or no chunk marks isFinished', async () => {
+    const empty = listener();
+    const synthesize = jest.fn();
+    await streamSpeechChunks({
+      res: empty.http,
+      chunks: [],
+      signal: new AbortController().signal,
+      synthesize,
+    });
+    expect(synthesize).not.toHaveBeenCalled();
+    expect(empty.res.writableEnded).toBe(true);
+
+    const open = listener();
+    await streamSpeechChunks({
+      res: open.http,
+      chunks: [
+        { text: 'one', isFinished: false },
+        { text: 'two', isFinished: false },
+      ],
+      signal: new AbortController().signal,
+      synthesize: async (text) => Readable.from([`<${text}>`]),
+    });
+    expect(open.res.audio).toBe('<one><two>');
+    expect(open.res.writableEnded).toBe(true);
+  });
+
+  it.each([
+    ['zero', 0, 1],
+    ['negative', -5, 1],
+    ['NaN', Number.NaN, DEFAULT_TTS_PREFETCH_CHUNKS],
+    ['Infinity', Number.POSITIVE_INFINITY, DEFAULT_TTS_PREFETCH_CHUNKS],
+  ])(
+    'clamps invalid prefetchChunks (%s) safely',
+    async (_label, prefetchChunks, expectedInitial) => {
+      const { http } = listener();
+      const gates: Array<ReturnType<typeof deferred<Readable>>> = [];
+      const requested: string[] = [];
+
+      const run = streamSpeechChunks({
+        res: http,
+        chunks: makeChunks(['c1', 'c2', 'c3', 'c4', 'c5']),
+        signal: new AbortController().signal,
+        prefetchChunks,
+        synthesize: (text) => {
+          requested.push(text);
+          const gate = deferred<Readable>();
+          gates.push(gate);
+          return gate.promise;
+        },
+      });
+
+      expect(requested).toHaveLength(expectedInitial);
+      for (let i = 0; i < 5; i++) {
+        while (!gates[i]) {
+          await new Promise((r) => setImmediate(r));
+        }
+        gates[i].resolve(Readable.from([`<c${i + 1}>`]));
+      }
+      await run;
+    },
+  );
+
+  it('destroys pending prefetched streams if the response closes mid-pipe without aborting signal', async () => {
+    const { res, http } = listener();
+    const first = new PassThrough();
+    const buffered = new PassThrough();
+    const error = jest.spyOn(logger, 'error').mockImplementation(() => logger);
+
+    try {
+      const run = streamSpeechChunks({
+        res: http,
+        chunks: makeChunks(['one', 'two']),
+        signal: new AbortController().signal,
+        prefetchChunks: 2,
+        synthesize: async (text) => (text === 'one' ? first : buffered),
+      });
+
+      await new Promise((r) => setImmediate(r));
+      res.destroy();
+      await run;
+
+      expect(buffered.destroyed).toBe(true);
+      expect(error).not.toHaveBeenCalled();
     } finally {
       error.mockRestore();
     }

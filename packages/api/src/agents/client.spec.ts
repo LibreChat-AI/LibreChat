@@ -1,5 +1,5 @@
 import { Tokenizer as AiTokenizer } from 'ai-tokenizer';
-import { Providers, StandardGraph } from '@librechat/agents';
+import { Providers, TitleMethod, StandardGraph } from '@librechat/agents';
 import { AIMessage, HumanMessage, SystemMessage } from '@librechat/agents/langchain/messages';
 import { ContentTypes, DEFAULT_MAX_RETAINED_TOOL_COUNT_CHARS } from 'librechat-data-provider';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
@@ -14,6 +14,7 @@ import {
   createCachedTokenCounter,
   countFormattedMessageTokens,
   payloadParser,
+  prepareTitleClientOptions,
   prependQuotes,
   prependFileContext,
   applyAttachmentOnlyText,
@@ -380,8 +381,47 @@ describe('createCachedTokenCounter', () => {
     ).rejects.toThrow('empty_messages');
   });
 
+  it('reuses text when a provider projection rebuilds structured messages', async () => {
+    const tokenCounter = await createCachedTokenCounter('o200k_base');
+    const count = jest.spyOn(AiTokenizer.prototype, 'encode');
+    const text = 'structured context '.repeat(1024);
+    try {
+      const expected = tokenCounter(new HumanMessage([{ type: 'text', text }]));
+      expect(count.mock.calls.length).toBeGreaterThan(0);
+      count.mockClear();
+      expect(tokenCounter(new HumanMessage([{ type: 'text', text }]))).toBe(expected);
+      expect(count).not.toHaveBeenCalled();
+      expect(
+        tokenCounter(new HumanMessage([{ type: 'text', text: `${text} changed` }])),
+      ).toBeGreaterThan(expected);
+      expect(count.mock.calls.length).toBeGreaterThan(0);
+    } finally {
+      count.mockRestore();
+    }
+  });
+
+  it('retries tokenization after estimating a failed count', async () => {
+    const tokenCounter = await createCachedTokenCounter('o200k_base');
+    const encode = jest.spyOn(AiTokenizer.prototype, 'encode').mockImplementationOnce(() => {
+      throw new Error('encoder failed');
+    });
+    const text = 'structured context '.repeat(1024);
+    const message = () => new HumanMessage([{ type: 'text', text }]);
+    try {
+      const estimated = tokenCounter(message());
+      await Tokenizer.initEncoding('o200k_base');
+      const measured = tokenCounter(message());
+      expect(measured).toBeLessThan(estimated);
+      encode.mockClear();
+      expect(tokenCounter(message())).toBe(measured);
+      expect(encode).not.toHaveBeenCalled();
+    } finally {
+      encode.mockRestore();
+    }
+  });
+
   it('enables stable-message reuse in the agents runtime', async () => {
-    const getTokenCount = jest.spyOn(AiTokenizer.prototype, 'count');
+    const getTokenCount = jest.spyOn(AiTokenizer.prototype, 'encode');
     try {
       const tokenCounter = await createCachedTokenCounter('o200k_base');
       const graph = new StandardGraph({
@@ -863,5 +903,79 @@ describe('applyAttachmentOnlyText', () => {
     applyAttachmentOnlyText(message, withFiles);
 
     expect(message.content).toBe('');
+  });
+});
+
+describe('prepareTitleClientOptions', () => {
+  it('strips Responses modelKwargs.text for structured titles without mutating the source config', () => {
+    const sourceKwargs = {
+      max_output_tokens: 1024,
+      text: { format: { type: 'text' } },
+      store: false,
+    };
+    const llmConfig = {
+      model: 'gpt-5.6',
+      streaming: true,
+      maxTokens: 512,
+      useResponsesApi: true,
+      modelKwargs: sourceKwargs,
+    };
+
+    const prepared = prepareTitleClientOptions({
+      llmConfig,
+      configOptions: { baseURL: 'https://api.openai.com/v1' },
+      titleMethod: TitleMethod.STRUCTURED,
+    });
+
+    expect(prepared).toEqual({
+      model: 'gpt-5.6',
+      useResponsesApi: true,
+      modelKwargs: { store: false },
+      configuration: { baseURL: 'https://api.openai.com/v1' },
+    });
+    expect(sourceKwargs).toEqual({
+      max_output_tokens: 1024,
+      text: { format: { type: 'text' } },
+      store: false,
+    });
+  });
+
+  it('keeps Responses modelKwargs.text for completion titles (e.g. LM Studio)', () => {
+    const prepared = prepareTitleClientOptions({
+      llmConfig: {
+        model: 'qwen2.5-7b',
+        useResponsesApi: true,
+        modelKwargs: { text: { format: { type: 'text' } } },
+      },
+      titleMethod: TitleMethod.COMPLETION,
+    });
+
+    expect(prepared.modelKwargs).toEqual({ text: { format: { type: 'text' } } });
+  });
+
+  it('drops empty modelKwargs when only Responses text and output caps were present', () => {
+    const prepared = prepareTitleClientOptions({
+      llmConfig: {
+        model: 'gpt-5.6',
+        useResponsesApi: true,
+        modelKwargs: { max_output_tokens: 512, text: { format: { type: 'text' } } },
+      },
+    });
+
+    expect(prepared.modelKwargs).toBeUndefined();
+  });
+
+  it('preserves the original Anthropic clientOptions reference when it carries defaultHeaders', () => {
+    const anthropicCarrier = { defaultHeaders: { 'X-Custom': '1' } };
+    const prepared = prepareTitleClientOptions({
+      llmConfig: {
+        model: 'claude-sonnet-4-5',
+        streaming: true,
+        clientOptions: anthropicCarrier,
+      },
+      titleMethod: TitleMethod.STRUCTURED,
+    });
+
+    expect(prepared.clientOptions).toBe(anthropicCarrier);
   });
 });

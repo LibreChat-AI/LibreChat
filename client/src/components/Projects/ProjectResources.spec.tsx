@@ -7,9 +7,11 @@ import type { TChatProjectFile, TFile, TFileUpload } from 'librechat-data-provid
 import type * as ClientModule from '@librechat/client';
 import type * as ReactModule from 'react';
 import type { ReactNode } from 'react';
+import { installSentinelObserver, reachListEnd } from 'test/sentinel';
 import ProjectResources from './ProjectResources';
 
 const mockUploadMutateAsync = jest.fn();
+let mockStartupConfig: unknown = undefined;
 const mockCanUseFileSearch = jest.fn(() => true);
 const mockAddMutateAsync = jest.fn();
 const mockRemoveMutateAsync = jest.fn();
@@ -79,7 +81,7 @@ jest.mock('~/data-provider', () => ({
   useUploadFileMutation: () => ({ mutateAsync: mockUploadMutateAsync, isLoading: false }),
   useAddProjectFileMutation: () => ({ mutateAsync: mockAddMutateAsync, isLoading: false }),
   useRemoveProjectFileMutation: () => ({ mutateAsync: mockRemoveMutateAsync, isLoading: false }),
-  useGetStartupConfig: () => ({ data: undefined }),
+  useGetStartupConfig: () => ({ data: mockStartupConfig }),
 }));
 
 jest.mock('~/hooks', () => ({
@@ -148,6 +150,7 @@ function renderResources() {
 
 describe('ProjectResources', () => {
   beforeEach(() => {
+    installSentinelObserver();
     jest.clearAllMocks();
     projectFilesState = [];
     mockProjectQueryState = {
@@ -218,6 +221,83 @@ describe('ProjectResources', () => {
     expect(screen.queryByText('unsafe internal upload detail')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Dismiss failed.txt upload' })).toBeInTheDocument();
   });
+  it('refuses a file over the project size or type limits before uploading it', async () => {
+    mockStartupConfig = {
+      projects: { files: { fileSizeLimit: 1, supportedMimeTypes: ['^text/plain$'] } },
+    };
+    try {
+      renderResources();
+      const input = screen.getByTestId('project-upload-input');
+      const big = new File(['x'], 'big.txt', { type: 'text/plain' });
+      Object.defineProperty(big, 'size', { value: 2 * 1024 * 1024 });
+      fireEvent.change(input, {
+        target: { files: [big, new File(['y'], 'sheet.csv', { type: 'text/csv' })] },
+      });
+
+      expect(await screen.findByText('com_ui_project_file_too_large')).toBeInTheDocument();
+      expect(screen.getByText('com_ui_project_file_type')).toBeInTheDocument();
+      expect(mockUploadMutateAsync).not.toHaveBeenCalled();
+      expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+      expect(screen.getByRole('button', { name: 'Dismiss big.txt upload' })).toBeInTheDocument();
+    } finally {
+      mockStartupConfig = undefined;
+    }
+  });
+
+  it('says the project changed, not that it is full, when the attach lost a revision race', async () => {
+    mockUploadMutateAsync.mockResolvedValue(uploadedFile);
+    mockAddMutateAsync.mockRejectedValueOnce({
+      isAxiosError: true,
+      response: { status: 409, data: { code: 'CHAT_PROJECT_CONFLICT' } },
+    });
+    renderResources();
+    fireEvent.change(screen.getByTestId('project-upload-input'), {
+      target: { files: [new File(['x'], 'notes.txt')] },
+    });
+
+    expect(await screen.findByText('com_ui_project_file_conflict')).toBeInTheDocument();
+  });
+
+  it('reads the MIME type from the extension when the browser reports none', async () => {
+    mockStartupConfig = { projects: { files: { supportedMimeTypes: ['^text/markdown$'] } } };
+    mockUploadMutateAsync.mockResolvedValue(uploadedFile);
+    try {
+      renderResources();
+      fireEvent.change(screen.getByTestId('project-upload-input'), {
+        target: { files: [new File(['# Notes'], 'notes.md', { type: '' })] },
+      });
+
+      await waitFor(() => expect(mockUploadMutateAsync).toHaveBeenCalledTimes(1));
+      expect(screen.queryByText('com_ui_project_file_type')).toBeNull();
+    } finally {
+      mockStartupConfig = undefined;
+    }
+  });
+
+  it('leaves the last place to a valid file selected after a refused one', async () => {
+    mockStartupConfig = {
+      projects: { maxFiles: 1, files: { supportedMimeTypes: ['^text/plain$'] } },
+    };
+    mockUploadMutateAsync.mockResolvedValue(uploadedFile);
+    try {
+      renderResources();
+      fireEvent.change(screen.getByTestId('project-upload-input'), {
+        target: {
+          files: [
+            new File(['y'], 'sheet.csv', { type: 'text/csv' }),
+            new File(['x'], 'notes.txt', { type: 'text/plain' }),
+          ],
+        },
+      });
+
+      await waitFor(() => expect(mockUploadMutateAsync).toHaveBeenCalledTimes(1));
+      const formData = mockUploadMutateAsync.mock.calls[0][0] as FormData;
+      expect((formData.get('file') as File).name).toBe('notes.txt');
+    } finally {
+      mockStartupConfig = undefined;
+    }
+  });
+
   it('reserves remaining capacity across overlapping multi-file selections', async () => {
     let finishFirstUpload!: (file: TFileUpload) => void;
     mockProjectQueryState = { ...mockProjectQueryState, data: undefined, isLoading: true };
@@ -370,7 +450,8 @@ describe('ProjectResources', () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole('button', { name: 'Add files' }));
     await user.click(screen.getByRole('menuitem', { name: 'Choose an existing file' }));
-    await user.click(await screen.findByRole('button', { name: 'Load more' }));
+    await screen.findByRole('button', { name: /first.txt/ });
+    await reachListEnd();
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not load project files');
     expect(screen.getByRole('button', { name: /first.txt/ })).toBeInTheDocument();
@@ -401,13 +482,14 @@ describe('ProjectResources', () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole('button', { name: 'Add files' }));
     await user.click(screen.getByRole('menuitem', { name: 'Choose an existing file' }));
-    await user.click(await screen.findByRole('button', { name: 'Load more' }));
+    await screen.findByRole('button', { name: /first.txt/ });
+    await reachListEnd();
     expect(await screen.findByRole('alert')).toBeInTheDocument();
 
     /* The query recovers, then a refresh of the listed files fails. */
     mockAvailableFilesState = { ...mockAvailableFilesState, isError: false };
     view.rerender(<ProjectResources project={project} />);
-    await screen.findByRole('button', { name: 'Load more' });
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
     mockAvailableFilesState = { ...mockAvailableFilesState, isError: true };
     view.rerender(<ProjectResources project={project} />);
 
@@ -441,9 +523,10 @@ describe('ProjectResources', () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole('button', { name: 'Add files' }));
     await user.click(screen.getByRole('menuitem', { name: 'Choose an existing file' }));
-    await user.click(await screen.findByRole('button', { name: 'Load more' }));
+    await screen.findByRole('button', { name: /first.txt/ });
+    await reachListEnd();
     await user.type(screen.getByRole('searchbox', { name: 'Search files' }), 'first');
-    await user.click(screen.getByRole('button', { name: 'Load more' }));
+    await reachListEnd();
     expect(fetchNextPage).toHaveBeenCalledTimes(2);
 
     /* The current search's page fails, then the earlier search's request succeeds. */
@@ -481,7 +564,8 @@ describe('ProjectResources', () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole('button', { name: 'Add files' }));
     await user.click(screen.getByRole('menuitem', { name: 'Choose an existing file' }));
-    await user.click(await screen.findByRole('button', { name: 'Load more' }));
+    await screen.findByRole('button', { name: /first.txt/ });
+    await reachListEnd();
     expect(await screen.findByRole('alert')).toBeInTheDocument();
 
     /* Another search loads fine; coming back finds the first search's page still missing. */

@@ -24,6 +24,7 @@ import type {
   SlackWorkspace,
 } from 'librechat-data-provider';
 import type { ReactNode, ChangeEvent } from 'react';
+import { ScrollSentinel, ErrorCard } from '~/components/ui';
 import { channelErrorLabel } from '~/utils/channelErrors';
 import { useAuthContext, useLocalize } from '~/hooks';
 import Configuration from './Configuration';
@@ -183,22 +184,18 @@ export default function Apps({
       </div>
       {apps.isInitialLoading && <Loading />}
       {apps.isError && (
-        <div className="flex flex-col items-start gap-2">
-          <Alert variant="error">
-            {localize(channelErrorLabel(apps.error, 'com_ui_slack_apps_error'))}
-          </Alert>
-          <Button
-            variant="outline"
-            disabled={disabled}
-            onClick={() => {
+        <ErrorCard
+          message={localize(channelErrorLabel(apps.error, 'com_ui_slack_apps_error'))}
+          action={{
+            label: localize('com_ui_retry'),
+            disabled,
+            onClick: () => {
               save.reset();
               remove.reset();
               void apps.refetch();
-            }}
-          >
-            {localize('com_ui_retry')}
-          </Button>
-        </div>
+            },
+          }}
+        />
       )}
       {saved && (
         <Alert variant="success" role="status">
@@ -475,15 +472,12 @@ export default function Apps({
       {(apps.hasNextPage || hasMoreWorkspaces) && (
         <p className="text-text-secondary text-xs">{localize('com_ui_slack_search_loaded')}</p>
       )}
-      {apps.hasNextPage && (
-        <Button
-          variant="outline"
-          disabled={apps.isFetchingNextPage}
-          onClick={() => void apps.fetchNextPage()}
-        >
-          {localize('com_ui_slack_workspaces_more')}
-        </Button>
-      )}
+      <ScrollSentinel
+        hasMore={apps.hasNextPage === true}
+        loading={apps.isFetchingNextPage}
+        disabled={apps.isError}
+        onReach={() => void apps.fetchNextPage({ cancelRefetch: false })}
+      />
       <OGDialog
         open={confirm !== null && canManage && configured}
         triggerRef={actionRef}

@@ -22,6 +22,7 @@ import type {
 } from '~/mcp/types';
 import type { ScheduleMCPFailureInput, ScheduleMCPSettlementBoundary } from './types';
 import type { RunGrantTargetResolver } from '~/agents/authority/service';
+import type { ExecutionPrincipal } from '~/agents/authority/principal';
 import type { ExecutionContext } from '~/agents/authority/context';
 import {
   getMCPRequestContext,
@@ -36,6 +37,7 @@ import {
 } from '~/mcp/errors';
 import { getScheduleSource, toScheduledTokenContext } from '~/agents/authority/context';
 import { getRunGrantConfigurationRevision } from '~/agents/authority/configuration';
+import { owns, actingPrincipal } from '~/agents/authority/principal';
 import { usesDirectOpenIDBearerRecovery } from '~/mcp/openid';
 import { scheduleExecution } from './authorization/subject';
 import { RunGrantError } from '~/agents/authority/service';
@@ -76,7 +78,8 @@ export interface ScheduledMCPBearerHost {
   ) => ScheduledBearerScope;
 }
 interface BearerInput {
-  user?: { id: string; tenantId?: string };
+  /** Whom the connection or call is for. Compared by id with the scope's principal. */
+  user?: { id: string };
   serverName: string;
   config: ParsedServerConfig;
   signal?: AbortSignal;
@@ -84,12 +87,19 @@ interface BearerInput {
   /** Registers a typed denial before waiter cancellation can detach its propagation. */
   onFailure?: (error: ScheduledMCPBearerError) => void;
 }
+/** What a scope is asked: the caller's input and the principal the scope was attached for. */
+interface ScopeInput extends BearerInput {
+  /** Set by this module from the request the scope belongs to, never by a caller. */
+  principal?: ExecutionPrincipal;
+}
 interface ScheduledBearerScope {
   readonly identity: ScheduledMCPIdentity;
-  resolve: (input: BearerInput) => Promise<ParsedServerConfig>;
+  resolve: (input: ScopeInput) => Promise<ParsedServerConfig>;
   reject: (serverName: string, reason?: RunGrantFailure['reason']) => void;
 }
 const scopes = new WeakMap<RequestScopedMCPConnectionStore, ScheduledBearerScope>();
+/** The user each scope's request authenticated. A bearer is minted for nobody else. */
+const principals = new WeakMap<RequestScopedMCPConnectionStore, ExecutionPrincipal>();
 const scopeSignals = new WeakMap<RequestScopedMCPConnectionStore, AbortSignal>();
 type BearerFailureRecorder = (error: ScheduledMCPBearerError) => Promise<boolean>;
 const failureRecorders = new WeakMap<RequestScopedMCPConnectionStore, BearerFailureRecorder>();
@@ -220,7 +230,7 @@ export function createScheduledMCPBearerHost(deps: {
           rejected.set(server, reason);
           cached.clear();
         },
-        async resolve({ user, serverName, config, signal, selection, onFailure }) {
+        async resolve({ user, principal, serverName, config, signal, selection, onFailure }) {
           const deny: (reason: RunGrantFailure['reason'], server: string) => never = (
             reason,
             server,
@@ -231,7 +241,8 @@ export function createScheduledMCPBearerHost(deps: {
           if (!usesDirectOpenIDBearerRecovery(effective)) return config;
           if (!('headers' in effective)) return deny('unsupported_mode', serverName);
           try {
-            if (user?.id !== captured.ownerId || (user.tenantId ?? null) !== captured.tenantId)
+            // The tenant is the principal's: the user a caller passes carries none.
+            if (!owns(principal, captured) || user?.id !== principal.userId)
               deny('binding_mismatch', serverName);
             if (rejected.has(serverName)) deny(rejected.get(serverName)!, serverName);
             const targets = await awaitOboOperation(
@@ -383,9 +394,15 @@ export function attachScheduledMCPBearer(
   host?: ScheduledMCPBearerHost,
   stage: 'activation' | 'invoke' | 'resume' = 'invoke',
   signal?: AbortSignal,
-  options?: { manual?: boolean; onFailure?: BearerFailureRecorder },
+  options?: {
+    manual?: boolean;
+    onFailure?: BearerFailureRecorder;
+    /** The user the request authenticated, or the owner a readiness check loaded. */
+    principal?: ExecutionPrincipal;
+  },
 ): void {
   if (scopes.has(context)) throw new ScheduledMCPBearerError('binding_mismatch', '');
+  if (options?.principal) principals.set(context, Object.freeze({ ...options.principal }));
   const requestSignal = getMCPRequestSignal(context);
   signal = signal ? AbortSignal.any([signal, requestSignal]) : requestSignal;
   scopeSignals.set(context, signal);
@@ -414,7 +431,7 @@ export function createScheduledMCPBearerHeaderResolver(
 ): MCPRequestHeaderResolver | undefined {
   if (!input.context || !requiresScheduledMCPBearerConnection(input.context, input.config)) return;
   const { context, config, serverName } = input;
-  const user = input.user && Object.freeze({ id: input.user.id, tenantId: input.user.tenantId });
+  const user = input.user && Object.freeze({ id: input.user.id });
   const onFailure = failureRecorders.get(context);
 
   const assertOpen = () => {
@@ -517,7 +534,9 @@ export async function resolveScheduledMCPBearerConfig(
     holdMCPRequestFailure(failure);
   };
   // Observe before any outer waiter detaches; receipt admission has a separate lifetime.
-  const operation = scope.resolve({ ...input, signal, onFailure: observe }).catch((error) => {
+  const principal = principals.get(context);
+  const asked = { ...input, principal, signal, onFailure: observe };
+  const operation = scope.resolve(asked).catch((error) => {
     if (error instanceof ScheduledMCPBearerError) observe(error);
     throw error;
   });
@@ -609,6 +628,7 @@ export function prepareScheduledMCPBearer(input: {
         execution?.manual === true ||
         (!execution && schedule?.resumed === false && schedule.manual),
       onFailure,
+      principal: actingPrincipal(input.req.user),
     },
   );
 }

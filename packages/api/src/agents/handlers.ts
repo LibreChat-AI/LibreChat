@@ -25,7 +25,6 @@ import type {
   ToolExecuteBatchRequest,
   SubagentTaskConfig,
   SubagentExecutionContext,
-  CallerCapabilityProjectionSnapshot,
   StreamEventData,
   ToolEndCallback as SdkToolEndCallback,
 } from '@librechat/agents';
@@ -46,6 +45,7 @@ import type {
   WorkspaceReadResult,
   WorkspaceSearchResult,
   WorkspaceWriteResult,
+  ToolErrorKind,
 } from '~/code/workspace';
 import type {
   BackgroundToolDeadClaimRecovery,
@@ -57,6 +57,7 @@ import type { SkillFileRecord, PrimeSkillFilesResult } from './skillFiles';
 import type { RunGrantExecution } from '~/agents/authority/execution';
 import type { InterruptibleToolBatchRequest } from './steering/tools';
 import type { ToolExecutionIdentity } from '~/telemetry/tools';
+import type { ToolBatchLoader } from '~/protection/calculator';
 import type { RunContext } from '~/agents/authority/trigger';
 import type { ArtifactDeliveryFailure } from '~/files/code';
 import type { BackgroundToolResultState } from './harvest';
@@ -75,6 +76,7 @@ import {
   claimBackgroundArtifact,
   restoreBackgroundArtifact,
   getBackgroundCodeDelivery,
+  backgroundTaskSettledAt,
   isBackgroundRequested,
   hasRunInBackgroundArg,
   stripRunInBackgroundArg,
@@ -86,6 +88,19 @@ import {
   CHECK_BACKGROUND_TASK_NAME,
   RUN_IN_BACKGROUND_ARG,
 } from './background';
+import {
+  CREATE_FILE_TOOL_NAME,
+  EDIT_FILE_TOOL_NAME,
+  HOST_FILE_AUTHORING_ARTIFACT_KEY,
+  workspaceFileOperation,
+  LIST_WORKSPACE_FILES_TOOL_NAME,
+  MODEL_ONLY_ARTIFACT_KEY,
+  SEARCH_WORKSPACE_TOOL_NAME,
+  isCodeFileToolName,
+  isCodeSessionToolName,
+  isFileResourceToolName,
+  unknownFileToolArguments,
+} from './tools';
 import {
   contentFilterUninspectableResponse,
   extractFileContent,
@@ -99,18 +114,9 @@ import {
   isContentTraversalProtected,
 } from '~/protection';
 import {
-  CREATE_FILE_TOOL_NAME,
-  EDIT_FILE_TOOL_NAME,
-  HOST_FILE_AUTHORING_ARTIFACT_KEY,
-  LIST_WORKSPACE_FILES_TOOL_NAME,
-  SEARCH_WORKSPACE_TOOL_NAME,
-  isCodeFileToolName,
-  isCodeSessionToolName,
-  isFileResourceToolName,
-} from './tools';
-import {
   resolveAttachedWorkspaceReadFileLines,
   WorkspaceToolHttpError,
+  workspaceErrorKind,
   resolveAttachedWorkspaceAdmissionOptions,
   WORKSPACE_EDIT_MAX_COUNT,
   WORKSPACE_WRITE_MAX_BYTES,
@@ -151,21 +157,27 @@ import {
   INTENT_ARG,
 } from './intent';
 import { editConflictExcerptText, formatEditConflict, parseEditConflict } from '~/code/edits';
+import { runWithDetachedTelemetry, withDetachedTelemetry } from '~/protection/detached';
 import { buildSkillPrimeMessage, isSkillFilePath, SKILL_FILE_PREFIX } from './skills';
+import { CODE_FILE_CONTEXT_ROOTS, getCodeFileLocation } from '~/files/code/priming';
 import { resolveCallerCapabilityProjectionSnapshot } from './callerCapabilities';
 import { SteerToolInterrupt, interruptedToolResult } from './steering/tools';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from './invocation';
+import { bindCalculatorLoader } from '~/protection/calculator';
 import { mergeCodeFilesIntoContext } from './codeFilesSession';
 import { toolValidationFeedback } from './validationFeedback';
 import { explainWorkspacePathRejection } from '~/code/paths';
 import { captureTrigger } from '~/agents/authority/trigger';
+import { unknownArgumentsMessage } from '~/code/arguments';
 import { createSkillContentDigest } from './compatibility';
 import { isMissingSandboxPathError } from '~/files/code';
 import { observeToolExecution } from '~/telemetry/tools';
 import { applyHostTextEdits } from './files/processing';
 import { deleteSkillWithRetry } from '~/skills/cleanup';
+import { checkBackgroundTask } from './backgroundWait';
 import { resolveDownloadPath } from '~/storage/path';
 import { parseFrontmatter } from '../skills/import';
+import { getShutdownSignal } from '~/app/shutdown';
 import { HostEditError } from './files/matching';
 import { AuthoredSkillState } from './authored';
 import { cleanCodeToolOutput } from './cleanup';
@@ -312,22 +324,7 @@ export interface ToolExecuteOptions {
   /** Run id owned by `runSignal`; detached child runs carry a different id. */
   foregroundRunId?: string;
   /** Loads tools by name, using agentId to look up agent-specific context */
-  loadTools: (
-    toolNames: string[],
-    agentId?: string,
-    /** Immutable run configuration available before deferred tools connect. */
-    configurable?: Record<string, unknown>,
-    /** SDK-owned live caller capability projection for this agent context. */
-    callerCapabilityProjection?: CallerCapabilityProjectionSnapshot,
-    /** Effective cancellation signal for this tool-execute batch. */
-    signal?: AbortSignal,
-    /** SDK-authored lineage; never derive child identity from saved agent IDs. */
-    executionContext?: SubagentExecutionContext,
-  ) => Promise<{
-    loadedTools: StructuredToolInterface[];
-    /** Additional configurable properties to merge (e.g., userMCPAuthMap) */
-    configurable?: Record<string, unknown>;
-  }>;
+  loadTools: ToolBatchLoader;
   /** Trusted detached-subagent task scope for polling and parent controls. */
   subagentTasks?: SubagentTaskConfig;
   /** Shared-file grants and tool contexts scoped to the executing run instance. */
@@ -929,6 +926,26 @@ function getThrownValueMessage(error: unknown): string {
   }
 
   return stringifyThrownValue(error);
+}
+
+/**
+ * The result of a failed tool call. An environment failure is marked so the SDK does not tell the
+ * model to fix a call that was fine; older SDKs ignore the mark.
+ */
+function toolFailureResult(
+  tc: ToolCallRequest,
+  errorMessage: string,
+  error: unknown,
+): ToolExecuteResult {
+  const result: ToolExecuteResult & { errorKind?: ToolErrorKind } = {
+    toolCallId: tc.id,
+    status: 'error',
+    content: '',
+    errorMessage,
+  };
+  const kind = workspaceErrorKind(error);
+  if (kind != null) result.errorKind = kind;
+  return result;
 }
 
 function getSafeToolError(
@@ -1867,6 +1884,8 @@ const BINARY_EXTENSIONS_NEVER_READABLE = new Set([
   '.docx',
   '.xls',
   '.xlsx',
+  '.xlsm',
+  '.xlsb',
   '.ppt',
   '.pptx',
   '.potx',
@@ -2057,8 +2076,9 @@ function isCompleteImage(buffer: Buffer, mime: string): boolean {
  * Builds the `read_file` success result for an image: a short text line the
  * model reads plus the `image_url` block in `artifact.content`. The SDK
  * folds `artifact.content` into what the model sees (Anthropic tool_result
- * or a trailing Human message for OpenAI/Google), and the host tool-end
- * callback saves the same data URL as a viewable attachment. Shared by the
+ * or a trailing Human message for OpenAI/Google). The model-only marker keeps
+ * the host tool-end callback from attaching every read to the chat: a read
+ * loop over one file would otherwise show it once per call. Shared by the
  * skill-file and sandbox read paths so both surface images identically.
  */
 function buildImageArtifactResult(
@@ -2073,6 +2093,7 @@ function buildImageArtifactResult(
     status: 'success',
     content: `Image: ${displayPath} (${bytes} bytes, ${mimeType})`,
     artifact: {
+      [MODEL_ONLY_ARTIFACT_KEY]: true,
       content: [{ type: 'image_url', image_url: { url: `data:${mimeType};base64,${base64}` } }],
     },
   };
@@ -2744,13 +2765,16 @@ function mergeSandboxSessionArtifact(
       continue;
     }
     /* Carry the ref whole: the Code API reads fields this host never
-     * inspects, so a copy is a downgrade. Only the storage session is
-     * defaulted, and it resolves exactly as `getPreparedCodeOutputBuffer`
-     * resolves it — the legacy per-file `session_id` outranks the execution
-     * session, or an older Code API response would be remounted against the
-     * bucket that merely produced it. */
+     * inspects, so a copy is a downgrade. The storage session resolves
+     * exactly as `getPreparedCodeOutputBuffer` resolves it: the legacy
+     * per-file `session_id` outranks the execution session, or an older Code
+     * API response would be remounted against the bucket that merely
+     * produced it. */
     const merged: SandboxFileRef = { ...ref };
-    merged.storage_session_id ??= ref.session_id ?? execSessionId;
+    const storageSessionId = ref.storage_session_id ?? ref.session_id ?? execSessionId;
+    if (storageSessionId !== undefined) {
+      merged.storage_session_id = storageSessionId;
+    }
 
     /* One artifact can name the same stored file twice. Fold the repeat into
      * the entry already collected rather than mounting it again: codeapi
@@ -2779,6 +2803,17 @@ function mergeSandboxSessionArtifact(
     }
     if (!incomingNames.has(existing.name)) {
       retained.push(existing);
+    }
+  }
+  /* Default resource identity after folding repeats and existing refs so an
+   * echoed skill or agent ref without `kind`/`resource_id` preserves its own
+   * identity instead of being rewritten as a user ref. For `kind: 'user'`,
+   * codeapi only requires a non-empty `resource_id` to be present, so the
+   * storage id stands in, matching ToolNode before a code call mounts refs. */
+  for (const entry of incoming) {
+    entry.kind ??= 'user';
+    if (entry.kind === 'user' && (entry.resource_id == null || entry.resource_id === '')) {
+      entry.resource_id = entry.id;
     }
   }
   context.files = [...retained, ...incoming];
@@ -3709,6 +3744,9 @@ async function writeSkillMd({
   if (editDenied) {
     return editDenied;
   }
+  if (skill.source != null && skill.source !== 'inline') {
+    return errorResult(tc, 'Externally managed skills are read-only.');
+  }
   if (!options.updateSkill) {
     return errorResult(tc, 'Skill updating is not configured.');
   }
@@ -3990,7 +4028,11 @@ async function handleAttachedWorkspaceCreateFileCall({
     });
   } catch (error) {
     if (error instanceof WorkspaceToolHttpError) {
-      if (error.upstreamStatus === 409 && !overwrite) {
+      if (
+        error.upstreamStatus === 409 &&
+        (error.upstreamCode == null || error.upstreamCode === 'FILE_EXISTS') &&
+        !overwrite
+      ) {
         error.message += '. File already exists. Pass overwrite: true to replace.';
       }
       throw explainWorkspacePathRejection(error, 'write', `workspace/${path.filePath}`);
@@ -4035,19 +4077,14 @@ class AttachedEditRejectionError extends WorkspaceToolHttpError {
 }
 
 /**
- * Any other 409, such as a quarantined workspace, is not a text mismatch the model can fix by
- * re-reading. Only its validated code is kept, in host words.
+ * Other conflicts are not text mismatches. Only the validated code is kept, in host words.
  */
 function attachedEditRejection(
   filePath: string,
   error: WorkspaceToolHttpError,
   code: string,
 ): AttachedEditRejectionError {
-  const guidance =
-    code === 'WORKSPACE_QUARANTINED'
-      ? ' The workspace is quarantined after an earlier operation did not finish; it must be reset on its machine before edits can apply, so retrying will not help.'
-      : '';
-  const message = `The edit to "workspace/${filePath}" was rejected by the code environment (${code}), so nothing was written.${guidance}`;
+  const message = `The edit to "workspace/${filePath}" was rejected by the code environment (${code}), so nothing was written.`;
   return new AttachedEditRejectionError(error.reason, message, message, code);
 }
 
@@ -4217,6 +4254,7 @@ async function handleAttachedWorkspaceEditFileCall({
         throw explainWorkspacePathRejection(error, 'edit', `workspace/${path.filePath}`);
       }
       const code = error.upstreamCode;
+      if (code === 'WORKSPACE_QUARANTINED') throw error;
       throw code == null || code === 'EDIT_CONFLICT'
         ? attachedEditConflict(
             tc,
@@ -5327,7 +5365,12 @@ async function handleSkillToolCall(
     return filtered;
   }
 
-  const injectedMessages: InjectedMessage[] = [buildSkillPrimeMessage({ name: skill.name, body })];
+  const codeEnvAvailable = mergedConfigurable?.codeEnvAvailable === true;
+  const codeExecutionContext = getCodeExecutionContext(mergedConfigurable);
+  const codeFileLocation = getCodeFileLocation(codeExecutionContext);
+  const injectedMessages: InjectedMessage[] = [
+    buildSkillPrimeMessage({ name: skill.name, body }, codeFileLocation),
+  ];
 
   let contentText = `Skill "${args.skillName}" loaded. Follow the instructions below.`;
   let artifact:
@@ -5349,8 +5392,6 @@ async function handleSkillToolCall(
   // Prime skill files to code env — only when the `execute_code` capability
   // is enabled for this run. The flag is threaded via configurable upstream
   // so this gate cannot be bypassed.
-  const codeEnvAvailable = mergedConfigurable?.codeEnvAvailable === true;
-  const codeExecutionContext = getCodeExecutionContext(mergedConfigurable);
   if (
     codeEnvAvailable &&
     skill.fileCount > 0 &&
@@ -5419,7 +5460,7 @@ async function handleSkillToolCall(
        * and burns turns on missing-path errors. */
       contentText +=
         `\n\nNote: this skill's bundled files could not be loaded into the code environment ` +
-        `(upload failed or was rate-limited). Paths under /mnt/data/${SKILL_FILE_PREFIX}${skill.name}/ ` +
+        `(upload failed or was rate-limited). Paths under ${CODE_FILE_CONTEXT_ROOTS[codeFileLocation]}/${SKILL_FILE_PREFIX}${skill.name}/ ` +
         `are NOT available to bash or code execution this turn. Use the read_file tool to view bundled files instead.`;
     }
   }
@@ -6269,7 +6310,6 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                 const writeDurableReceipt = (receipt: {
                   status: 'completed' | 'error' | 'cancelled';
                   output?: string;
-                  settledAt: Date;
                 }): Promise<boolean> => {
                   if (durableReceiptWrite != null) {
                     return durableReceiptWrite;
@@ -6285,7 +6325,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                           receipt.output ?? '',
                           backgroundCompletionResultMaxChars,
                         ),
-                        settledAt: receipt.settledAt,
+                        settledAt: new Date(backgroundTaskSettledAt(task)),
                       });
                     } catch (receiptError) {
                       durableReceiptAmbiguous = true;
@@ -6344,7 +6384,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       toolName: tc.name,
                       status: params.status === 'cancelled' ? 'error' : params.status,
                       ...(params.status === 'cancelled' ? { cancelled: true } : {}),
-                      settledAt: new Date(current?.updatedAt ?? Date.now()),
+                      settledAt: new Date(backgroundTaskSettledAt(task)),
                       ...(completionPreregistered ? { completionWakeup: true } : {}),
                       ...(completionAdmission?.persistResult != null
                         ? { completionReceipt: true }
@@ -6373,11 +6413,6 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                   );
                   const backgroundTask = resolveBackgroundTask();
                   let durableReceiptReady = false;
-                  const persistDurableReceipt = (receipt: {
-                    status: 'completed' | 'error' | 'cancelled';
-                    output?: string;
-                  }): Promise<boolean> =>
-                    writeDurableReceipt({ ...receipt, settledAt: backgroundTask.settledAt });
                   const retireFailedPersistence = async (
                     reason: string,
                     certainty: 'definite' | 'ambiguous',
@@ -6441,7 +6476,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     }
                   };
                   if (!harvestEnabled || !persistBackgroundCodeResult) {
-                    durableReceiptReady = await persistDurableReceipt({
+                    durableReceiptReady = await writeDurableReceipt({
                       status: params.status,
                       output: params.output ?? localTask?.result,
                     });
@@ -6536,7 +6571,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       return;
                     }
                     if (persisted.deliveryReady !== false) {
-                      durableReceiptReady = await persistDurableReceipt({
+                      durableReceiptReady = await writeDurableReceipt({
                         status: params.status,
                         output: params.output ?? localTask?.result,
                       });
@@ -6568,7 +6603,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                         task.id,
                         blockedMessage,
                       );
-                      durableReceiptReady = await persistDurableReceipt({
+                      durableReceiptReady = await writeDurableReceipt({
                         status: 'error',
                         output: blockedMessage,
                       });
@@ -7006,12 +7041,12 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     backgroundAbortSource = 'shutdown';
                     backgroundAbortController.abort(new DOMException(reason, 'AbortError'));
                   },
-                  flush: async (reason) => {
+                  flush: withDetachedTelemetry(async (reason: string) => {
                     await stopProducerHeartbeat();
                     if (durableReceiptWrite != null) {
                       await durableReceiptWrite;
                     } else if (settledReceipt != null) {
-                      await writeDurableReceipt({ ...settledReceipt, settledAt: new Date() });
+                      await writeDurableReceipt(settledReceipt);
                     } else {
                       forcedShutdownResult = true;
                       const failure = toBackgroundToolFailure(tc.name, reason);
@@ -7034,7 +7069,6 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                         await writeDurableReceipt({
                           status: 'error',
                           output: failure,
-                          settledAt: new Date(),
                         });
                       } else if (completionAdmission != null) {
                         await persistSettledBackgroundResult(
@@ -7055,7 +7089,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     if (completionPreregistered) {
                       throw new Error(`Background task ${task.id} has no durable shutdown result`);
                     }
-                  },
+                  }, 'tool'),
                 });
                 if (
                   detachedReservation?.status === 'reserved' &&
@@ -7109,11 +7143,13 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                   if (runSignal?.reason instanceof SteerToolInterrupt) {
                     return reportResult(interruptedToolResult(tc.id));
                   }
-                  onResultAdmissionStart?.(tc.id);
-                  const pollContent = await observeToolExecution(
+                  /** A `wait_s` hold is admitted only once it ends, so a steer can
+                   *  interrupt it; an aborted wait claims nothing. */
+                  const check = await observeToolExecution(
                     toolTelemetryIdentity(tc, 'foreground'),
                     () =>
-                      runCheckBackgroundTask({
+                      checkBackgroundTask({
+                        registry: backgroundTaskRegistry,
                         userId: backgroundUserId,
                         conversationId: backgroundConversationId,
                         args: tc.args,
@@ -7126,9 +7162,21 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                         recoverDeadBackgroundToolClaim: backgroundToolCompletion?.recoverDeadClaim,
                         pendingCompletions: backgroundToolCompletion?.pending,
                         ordinaryToolCancellation,
+                        maxWaitMs: req?.config?.endpoints?.agents?.backgroundTasks?.maxWaitMs,
+                        signal: runSignal,
+                        shutdownSignal: getShutdownSignal(),
+                        admit: () => onResultAdmissionStart?.(tc.id),
                       }),
                     { signal: runSignal },
                   );
+                  if (check.aborted) {
+                    return reportResult(
+                      runSignal?.reason instanceof SteerToolInterrupt
+                        ? interruptedToolResult(tc.id)
+                        : errorResult(tc, 'This operation was aborted'),
+                    );
+                  }
+                  const pollContent = check.content;
                   const taskSnapshot = getBackgroundTaskSnapshot({
                     userId: backgroundUserId,
                     conversationId: backgroundConversationId,
@@ -7360,6 +7408,13 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                 }
 
                 if (
+                  /** Only the root run detaches. A subagent's batch (the SDK sets
+                   *  `executionContext` on child batches only) inherits the agent's
+                   *  background set, but no message row holds its tool calls as parts,
+                   *  and inside a background task its run id is the synthetic
+                   *  `<parent>:subagent-task:<id>`: the result could never anchor and
+                   *  the child never polls. The call runs in the foreground instead. */
+                  executionContext == null &&
                   // A run under a grant goes to the background only where its completion
                   // turn can resolve that grant again: a schedule's can.
                   !(
@@ -7382,7 +7437,9 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     return reportResult(interruptedToolResult(tc.id));
                   }
                   onResultAdmissionStart?.(tc.id);
-                  return reportResult(await dispatchBackgroundToolCall(tc));
+                  return reportResult(
+                    await runWithDetachedTelemetry(() => dispatchBackgroundToolCall(tc), 'tool'),
+                  );
                 }
 
                 const execute = async (
@@ -7412,6 +7469,37 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     if (filtered != null) {
                       return filtered;
                     }
+                    const unknown = unknownFileToolArguments(tc.name, tc.args);
+                    if (unknown.length > 0) {
+                      return errorResult(tc, unknownArgumentsMessage(tc.name, unknown));
+                    }
+                    let fileConfigurable = mergedConfigurable;
+                    const args = tc.args as { workspace?: unknown; path?: unknown };
+                    if (args?.workspace !== undefined && workspaceFileOperation(tc.name)) {
+                      const scope = getCodeExecutionContext(mergedConfigurable);
+                      const workspace =
+                        scope?.codeWorkspace?.workspaceId === args.workspace
+                          ? scope?.codeWorkspace
+                          : scope?.additionalCodeWorkspaces?.find(
+                              ({ workspaceId }) => workspaceId === args.workspace,
+                            );
+                      const hostPath =
+                        tc.name === SEARCH_WORKSPACE_TOOL_NAME ||
+                        tc.name === LIST_WORKSPACE_FILES_TOOL_NAME ||
+                        (typeof args.path === 'string' && args.path.startsWith('workspace/'));
+                      if (!workspace || !hostPath) {
+                        return errorResult(
+                          tc,
+                          'Choose an attached workspace and use a workspace/ path.',
+                        );
+                      }
+                      if (workspace !== scope?.codeWorkspace) {
+                        fileConfigurable = {
+                          ...mergedConfigurable,
+                          codeExecutionContext: { ...scope, codeWorkspace: workspace },
+                        };
+                      }
+                    }
                     let handlerResult: ToolExecuteResult;
                     try {
                       handlerResult = await observeToolExecution(
@@ -7430,7 +7518,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                           } else if (tc.name === Constants.READ_FILE) {
                             return handleReadFileCall(
                               tc,
-                              mergedConfigurable,
+                              fileConfigurable,
                               options,
                               req,
                               () => {
@@ -7441,7 +7529,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                           } else if (tc.name === SEARCH_WORKSPACE_TOOL_NAME) {
                             return handleWorkspaceSearchCall(
                               tc,
-                              mergedConfigurable,
+                              fileConfigurable,
                               options,
                               req,
                               runSignal,
@@ -7449,7 +7537,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                           } else if (tc.name === LIST_WORKSPACE_FILES_TOOL_NAME) {
                             return handleWorkspaceListCall(
                               tc,
-                              mergedConfigurable,
+                              fileConfigurable,
                               options,
                               req,
                               runSignal,
@@ -7457,7 +7545,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                           } else if (tc.name === CREATE_FILE_TOOL_NAME && isFileAuthoringCall) {
                             return handleCreateFileCall(
                               tc,
-                              mergedConfigurable,
+                              fileConfigurable,
                               options,
                               req,
                               sourceConfigurable,
@@ -7467,7 +7555,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                           } else if (tc.name === EDIT_FILE_TOOL_NAME && isFileAuthoringCall) {
                             return handleEditFileCall(
                               tc,
-                              mergedConfigurable,
+                              fileConfigurable,
                               options,
                               req,
                               sandboxContext,
@@ -7516,12 +7604,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       } else {
                         logger.error(`[ON_TOOL_EXECUTE] Tool ${tc.name} error`, context);
                       }
-                      return {
-                        toolCallId: tc.id,
-                        status: 'error' as const,
-                        content: '',
-                        errorMessage: message,
-                      };
+                      return toolFailureResult(tc, message, toolError);
                     }
 
                     if (runSignal?.reason instanceof SteerToolInterrupt) {
@@ -7955,12 +8038,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       toolCallArgsShape: getValueShape(tc.args),
                       toolInputSchemaKind: getToolInputSchemaKind(tool),
                     });
-                    return {
-                      toolCallId: tc.id,
-                      status: 'error' as const,
-                      content: '',
-                      errorMessage: message,
-                    };
+                    return toolFailureResult(tc, message, toolError);
                   }
                 };
 
@@ -8013,5 +8091,10 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
     },
   };
   authoredSkills.bind(handler);
+  bindCalculatorLoader(handler, loadTools, (call, req, content) =>
+    content === undefined
+      ? filteredToolArgumentsResult(call, req, call.args) != null
+      : filteredToolOutputResult(call, req, { content }) != null,
+  );
   return handler;
 }

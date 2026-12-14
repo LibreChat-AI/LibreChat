@@ -1,5 +1,5 @@
 import { useCallback } from 'react';
-import { QueryKeys, Constants, isAssistantsEndpoint } from 'librechat-data-provider';
+import { QueryKeys, Constants } from 'librechat-data-provider';
 import type { TMessage, TConversation, EventSubmission } from 'librechat-data-provider';
 import type { EventHandlerContext } from './context';
 import type { TFinalResData } from '../../../core';
@@ -26,14 +26,7 @@ const firstTextValue = (message?: Partial<TMessage> | null): string | undefined 
 const firstToolAuth = (message?: Partial<TMessage> | null): string | undefined =>
   (message?.content?.[0] as FirstPart | undefined)?.tool_call?.auth;
 
-const targetFields = [
-  'endpoint',
-  'endpointType',
-  'model',
-  'spec',
-  'agent_id',
-  'assistant_id',
-] as const;
+const targetFields = ['endpoint', 'endpointType', 'model', 'spec', 'agent_id'] as const;
 
 /** Fields the completed run may settle without changing the next turn's preset. */
 const settledFields = [
@@ -172,6 +165,16 @@ export default function useFinalHandler(ctx: EventHandlerContext): FinalHandler 
           return;
         }
 
+        if (
+          drafts.settleApproval &&
+          !isTemporary &&
+          isAddedRequest !== true &&
+          isInitialNewConversationSubmission(submission) &&
+          serverConversation?.lastResponseMessageId != null &&
+          serverConversation.lastResponseMessageId === responseMessage?.messageId
+        ) {
+          drafts.settleApproval(submission, serverConversation);
+        }
         if (serverConversation?.isTemporary === true && conversation.conversationId) {
           conversations.remove(conversation.conversationId);
         }
@@ -246,7 +249,7 @@ export default function useFinalHandler(ctx: EventHandlerContext): FinalHandler 
           return;
         }
 
-        /* Update messages; if assistants endpoint, client doesn't receive responseMessage */
+        /* Reconcile the stream's final messages. */
         let finalMessages: TMessage[] = [];
         if (runMessages) {
           finalMessages = [...runMessages];
@@ -288,15 +291,6 @@ export default function useFinalHandler(ctx: EventHandlerContext): FinalHandler 
 
         if (finalMessages.length > 0) {
           setFinalMessages(conversation.conversationId, finalMessages);
-        } else if (
-          isAssistantsEndpoint(submissionConvo.endpoint) &&
-          (!submissionConvo.conversationId ||
-            submissionConvo.conversationId === Constants.NEW_CONVO)
-        ) {
-          queryClient.setQueryData<TMessage[]>(
-            [QueryKeys.messages, conversation.conversationId],
-            [...currentMessages],
-          );
         }
 
         if (isNewConvo && submissionConvo.conversationId) {

@@ -2,15 +2,18 @@ import axios from 'axios';
 import { MemoryRouter } from 'react-router-dom';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { ToastContext } from '@librechat/client';
-import { RecoilRoot, useSetRecoilState } from 'recoil';
 import { act, renderHook } from '@testing-library/react';
 import { filesFamily, presetFamily } from '@librechat/chat/react';
+import { EModelEndpoint, QueryKeys } from 'librechat-data-provider';
+import { RecoilRoot, useRecoilValue, useSetRecoilState } from 'recoil';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { TConversation, TPreset } from 'librechat-data-provider';
+import type { TConversation, TPreset, TStartupConfig } from 'librechat-data-provider';
+import type { MutableSnapshot } from 'recoil';
 import type { ReactNode } from 'react';
 import type { ExtendedFile } from '~/common';
 import translationEn from '~/locales/en/translation.json';
 import { AuthContextProvider } from '~/hooks/AuthContext';
+import { startupConfigKey } from '~/data-provider';
 import usePresets from '../usePresets';
 import store from '~/store';
 
@@ -27,12 +30,16 @@ jest.mock('export-from-json', () => {
 const preset = { title: 'My preset', endpoint: 'openAI', model: 'gpt-4o' } as TPreset;
 
 /** The hook runs on the real providers, stores and data layer; only the HTTP client is faked. */
-function wrapper() {
+function wrapper(
+  seed?: (client: QueryClient) => void,
+  initRecoil?: (snap: MutableSnapshot) => void,
+) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  seed?.(client);
   return function Wrapper({ children }: { children: ReactNode }) {
     return (
       <QueryClientProvider client={client}>
-        <RecoilRoot>
+        <RecoilRoot initializeState={initRecoil}>
           <MemoryRouter>
             <AuthContextProvider authConfig={{ loginRedirect: '', test: true }}>
               <ToastContext.Provider value={{ showToast: mockShowToast }}>
@@ -151,5 +158,162 @@ describe('onSelectPreset', () => {
     );
 
     expect(Array.from(result.current.files.keys())).toEqual(['client-kept-upload']);
+  });
+
+  it('keeps the preset model spec when it still matches a configured spec and clears stale ones', async () => {
+    const startupConfig = {
+      modelSpecs: {
+        list: [
+          {
+            name: 'local-chat',
+            label: 'Local Chat',
+            preset: { endpoint: 'openAI', model: 'gpt-4o' },
+          },
+        ],
+      },
+    } as TStartupConfig;
+    const { result } = renderHook(
+      () => ({
+        presets: usePresets(),
+        conversation: useRecoilValue(store.conversationByIndex(0)),
+      }),
+      {
+        wrapper: wrapper((client) => {
+          client.setQueryData(startupConfigKey(false), startupConfig);
+          client.setQueryData(startupConfigKey(true), startupConfig);
+          client.setQueryData([QueryKeys.endpoints], { openAI: { order: 0 } });
+        }),
+      },
+    );
+
+    await act(async () => {
+      result.current.presets.onSelectPreset({
+        presetId: 'p-valid',
+        title: 'Valid spec preset',
+        endpoint: 'openAI',
+        model: 'gpt-4o',
+        spec: 'local-chat',
+      } as TPreset);
+    });
+    expect(result.current.conversation?.spec).toBe('local-chat');
+
+    await act(async () => {
+      result.current.presets.onSelectPreset({
+        presetId: 'p-stale',
+        title: 'Stale spec preset',
+        endpoint: 'openAI',
+        model: 'gpt-4o-mini',
+        spec: 'local-chat',
+      } as TPreset);
+    });
+    expect(result.current.conversation?.spec).toBeUndefined();
+  });
+
+  it('clears a previous model spec greeting when switching an existing conversation to a plain preset', async () => {
+    const { result } = renderHook(
+      () => ({
+        presets: usePresets(),
+        conversation: useRecoilValue(store.conversationByIndex(0)),
+        setConversation: useSetRecoilState(store.conversationByIndex(0)),
+      }),
+      {
+        wrapper: wrapper((client) => {
+          client.setQueryData([QueryKeys.endpoints], { [EModelEndpoint.openAI]: { order: 0 } });
+        }),
+      },
+    );
+
+    act(() => {
+      result.current.setConversation({
+        conversationId: 'convo-1',
+        endpoint: EModelEndpoint.openAI,
+        model: 'gpt-4o',
+        spec: 'greeting-spec',
+        iconURL: '/spec.png',
+        modelLabel: 'Greeting Spec',
+        greeting: 'This greeting belongs to Greeting Spec only.',
+      } as TConversation);
+    });
+
+    await act(async () => {
+      result.current.presets.onSelectPreset({
+        title: 'Plain preset',
+        endpoint: EModelEndpoint.openAI,
+        model: 'gpt-4o',
+      } as TPreset);
+    });
+
+    expect(result.current.conversation?.spec).toBeNull();
+    expect(result.current.conversation?.greeting).toBeUndefined();
+  });
+
+  it('replaces a previous model spec greeting with the selected preset greeting', async () => {
+    const { result } = renderHook(
+      () => ({
+        presets: usePresets(),
+        conversation: useRecoilValue(store.conversationByIndex(0)),
+        setConversation: useSetRecoilState(store.conversationByIndex(0)),
+      }),
+      {
+        wrapper: wrapper((client) => {
+          client.setQueryData([QueryKeys.endpoints], { [EModelEndpoint.openAI]: { order: 0 } });
+        }),
+      },
+    );
+
+    act(() => {
+      result.current.setConversation({
+        conversationId: 'convo-1',
+        endpoint: EModelEndpoint.openAI,
+        model: 'gpt-4o',
+        spec: 'greeting-spec',
+        greeting: 'Old spec greeting',
+      } as TConversation);
+    });
+
+    await act(async () => {
+      result.current.presets.onSelectPreset({
+        title: 'Greeting preset',
+        endpoint: EModelEndpoint.openAI,
+        model: 'gpt-4o',
+        greeting: 'Welcome from preset!',
+      } as TPreset);
+    });
+
+    expect(result.current.conversation?.spec).toBeNull();
+    expect(result.current.conversation?.greeting).toBe('Welcome from preset!');
+  });
+
+  it('loads a pinned preset even when defaultPreset already holds a default model spec', () => {
+    const pinned = {
+      presetId: 'p-pinned',
+      title: 'Large notes',
+      defaultPreset: true,
+      endpoint: 'openAI',
+      model: 'gpt-4o',
+      spec: 'local-chat',
+    } as TPreset;
+    const { result } = renderHook(
+      () => ({
+        presets: usePresets(),
+        defaultPreset: useRecoilValue(store.defaultPreset),
+      }),
+      {
+        wrapper: wrapper(
+          (client) => {
+            client.setQueryData([QueryKeys.presets], [pinned]);
+          },
+          ({ set }) => {
+            set(store.defaultPreset, {
+              endpoint: 'openAI',
+              model: 'gpt-4o-mini',
+              spec: 'default-spec',
+            } as TPreset);
+          },
+        ),
+      },
+    );
+
+    expect(result.current.defaultPreset).toEqual(pinned);
   });
 });

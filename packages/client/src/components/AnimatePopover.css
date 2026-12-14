@@ -1,70 +1,45 @@
-.animate-popover {
-  transform-origin: top;
+.animate-popover,
+.animate-popover-left,
+.animate-popover-bottom {
   opacity: 0;
+  transform: scale(0.95);
   transition:
-    opacity 150ms cubic-bezier(0.4, 0, 0.2, 1),
-    transform 150ms cubic-bezier(0.4, 0, 0.2, 1);
-  transform: scale(0.95) translateY(-0.5rem);
+    opacity 150ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
-.animate-popover[data-enter] {
-  opacity: 1;
-  transform: scale(1) translateY(0);
+.animate-popover {
+  transform-origin: var(--popover-transform-origin, top);
 }
 
 .animate-popover-left {
-  transform-origin: left;
-  opacity: 0;
-  transition:
-    opacity 150ms cubic-bezier(0.4, 0, 0.2, 1),
-    transform 150ms cubic-bezier(0.4, 0, 0.2, 1);
-  transform: scale(0.95) translateX(-0.5rem);
-}
-
-.animate-popover-left[data-enter] {
-  opacity: 1;
-  transform: scale(1) translateX(0);
+  transform-origin: var(--popover-transform-origin, left);
 }
 
 /* For a popover placed above its trigger, so it grows out of the trigger edge. */
 .animate-popover-bottom {
-  transform-origin: bottom left;
-  opacity: 0;
-  transition:
-    opacity 220ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
-  transform: translateY(0.5rem) scale(0.96);
+  transform-origin: var(--popover-transform-origin, bottom left);
 }
 
+.animate-popover[data-enter],
+.animate-popover-left[data-enter],
 .animate-popover-bottom[data-enter] {
   opacity: 1;
-  transform: translateY(0) scale(1);
+  transform: scale(1);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .animate-popover-bottom {
-    transition: none;
-    transform: none;
-  }
+.animate-popover[data-leave],
+.animate-popover-left[data-leave],
+.animate-popover-bottom[data-leave] {
+  transition-duration: 100ms;
 }
 
 .animate-popover-left:dir(rtl) {
-  transform-origin: right;
-  transform: scale(0.95) translateX(0.5rem);
-}
-
-.animate-popover-left:dir(rtl)[data-enter] {
-  transform: scale(1) translateX(0);
+  transform-origin: var(--popover-transform-origin, right);
 }
 
 .animate-popover-bottom:dir(rtl) {
-  transform-origin: bottom right;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .animate-popover-bottom:dir(rtl) {
-    transform: none;
-  }
+  transform-origin: var(--popover-transform-origin, bottom right);
 }
 
 /* Chrome and Edge before 120 drop the `:dir()` rules; they read the nearest direction from the
@@ -72,22 +47,30 @@
 @supports not selector(:dir(rtl)) {
   @container style(--dir-fallback: rtl) {
     .animate-popover-left:not([dir='ltr']) {
-      transform-origin: right;
-      transform: scale(0.95) translateX(0.5rem);
-    }
-
-    .animate-popover-left:not([dir='ltr'])[data-enter] {
-      transform: scale(1) translateX(0);
+      transform-origin: var(--popover-transform-origin, right);
     }
 
     .animate-popover-bottom:not([dir='ltr']) {
-      transform-origin: bottom right;
+      transform-origin: var(--popover-transform-origin, bottom right);
     }
+  }
+}
 
-    @media (prefers-reduced-motion: reduce) {
-      .animate-popover-bottom:not([dir='ltr']) {
-        transform: none;
-      }
-    }
+html[data-input-modality='keyboard'] .animate-popover,
+html[data-input-modality='keyboard'] .animate-popover-left,
+html[data-input-modality='keyboard'] .animate-popover-bottom {
+  transition: none;
+  transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-popover,
+  .animate-popover[data-leave],
+  .animate-popover-left,
+  .animate-popover-left[data-leave],
+  .animate-popover-bottom,
+  .animate-popover-bottom[data-leave] {
+    transition: none;
+    transform: none;
   }
 }

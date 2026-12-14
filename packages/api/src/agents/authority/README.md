@@ -249,15 +249,16 @@ endpoints:
   agents:
     remoteApi:
       integrations:
-        mode: delegated # default `owner`: every server the key's owner can use
+        mode: delegated # optional when resources are declared
         maxLifetimeHours: 168
         resources: # the servers a key may be granted, as for schedules
           warehouse: { url: ..., credentialMode: ..., issuer: ..., audience: ..., scopes: [] }
 ```
 
-`owner` is the default: a key run can use every MCP server its owner can, and nothing here
-applies. Under `delegated` with no `resources` declared there is nothing an owner can grant, so
-every key run's MCP tools are refused; the config loader warns about that configuration.
+With no explicit mode, a nonempty `resources` map selects `delegated` so existing grants
+continue to apply. With no resources, the default is `owner`: a key run can use every MCP server
+its owner can. Either mode can be set explicitly. Under explicit `delegated` with no resources,
+there is nothing an owner can grant, so every key run's MCP tools are refused and the loader warns.
 
 Under `delegated`, a run started with a personal key is put under that key's grant for the
 agent before any tool is loaded. A key with no grant for the agent may not use MCP tools at all

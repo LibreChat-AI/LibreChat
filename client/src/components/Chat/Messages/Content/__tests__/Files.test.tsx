@@ -1,11 +1,13 @@
 /* eslint-disable i18next/no-literal-string */
 import React from 'react';
+import { MessageFiles } from '@librechat/chat/components';
 import { fireEvent, render, screen } from '@testing-library/react';
 import type { TMessage } from 'librechat-data-provider';
 import { setAppPartRenderers } from '../Parts/slots';
 import FilePreviewDialog from '../FilePreviewDialog';
 import Image from '../Image';
-import Files from '../Files';
+/** Registers the app's host, which the files read their image and preview renderers from. */
+import '~/Providers/MessagePartsHostContext';
 
 jest.mock('~/Providers', () => ({
   useFileMapContext: () => ({}),
@@ -40,19 +42,17 @@ setAppPartRenderers({
 
 it('exposes extracted image text without changing ordinary image previews', () => {
   render(
-    <Files
-      message={
-        {
-          files: [
-            {
-              file_id: 'text-image',
-              filename: 'extracted.png',
-              type: 'image/png',
-              llmDeliveryPath: 'text',
-            },
-            { file_id: 'image', type: 'image/png' },
-          ],
-        } as TMessage
+    <MessageFiles
+      files={
+        [
+          {
+            file_id: 'text-image',
+            filename: 'extracted.png',
+            type: 'image/png',
+            llmDeliveryPath: 'text',
+          },
+          { file_id: 'image', type: 'image/png' },
+        ] as TMessage['files']
       }
     />,
   );
@@ -85,6 +85,6 @@ it('shows the persisted snippet after reload without the owner file cache', () =
       ],
     }),
   ) as TMessage;
-  render(<Files message={saved} />);
+  render(<MessageFiles files={saved.files} />);
   expect(screen.getByText('An excerpt retained on the saved message.')).toBeInTheDocument();
 });

@@ -228,6 +228,8 @@ export type SummaryContentPart = {
   /** Set when the user compacted the context manually rather than the
    *  automatic detour firing on context pressure. */
   initiatedBy?: 'user';
+  /** This compaction is part of an ordinary assistant reply. */
+  inline?: true;
   summaryVersion?: number;
   model?: string;
   provider?: string;
@@ -362,12 +364,4 @@ export type StreamContentData = TMessageContentParts & {
   index: number;
   /** The current text content was already served but edited to replace elements therein */
   edited?: boolean;
-};
-
-export type TContentData = StreamContentData & {
-  messageId: string;
-  conversationId: string;
-  userMessageId: string;
-  thread_id: string;
-  stream?: boolean;
 };

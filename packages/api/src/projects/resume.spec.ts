@@ -142,6 +142,23 @@ describe('rejectChangedResumeProjectContext', () => {
     expect(deps.finalizeJob).not.toHaveBeenCalled();
   });
 
+  it('refuses a legacy subscription pause with no persisted conversation or project key', async () => {
+    const deps = createDeps();
+    deps.getConvo.mockResolvedValue(null);
+    await expect(
+      rejectChangedResumeProjectContext(
+        {
+          req: createReq({ resolvedConversation: conversation }),
+          conversationId: 'conversation-a',
+          expectedKey: undefined,
+          job: { trigger: { subject: { kind: 'subscription', id: 'sub' } } },
+        },
+        deps,
+      ),
+    ).resolves.toBe(true);
+    expect(deps.finalizeJob).toHaveBeenCalledWith(PROJECT_CONTEXT_CHANGED_REASON);
+  });
+
   it('finalizes and prunes a changed resume', async () => {
     const deps = createDeps(null);
     await expect(

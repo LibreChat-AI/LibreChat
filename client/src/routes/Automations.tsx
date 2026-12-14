@@ -1,0 +1,154 @@
+import { useEffect } from 'react';
+import { Alert } from '@librechat/client';
+import { Navigate, useLocation, useSearchParams } from 'react-router-dom';
+import { useOpenEventConnections } from '~/components/Events/state';
+import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
+import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
+import { activityHref } from '~/components/Workspace/paths';
+import Schedule from '~/components/Automations/Schedule';
+import Activity from '~/components/Automations/Activity';
+import { useGetStartupConfig } from '~/data-provider';
+import Event from '~/components/Automations/Event';
+import { useLocalize } from '~/hooks';
+
+function rewriteLegacyActivityParams(params: URLSearchParams, scopeEveryone: boolean) {
+  const next = new URLSearchParams(params);
+  next.delete('tab');
+  const subscription = next.get('subscription');
+  if (subscription != null && subscription !== '') {
+    next.delete('subscription');
+    if (!scopeEveryone && !next.has('automation')) {
+      next.set('automation', `event:${subscription}`);
+    }
+  }
+  if (scopeEveryone) {
+    next.set('scope', 'everyone');
+  }
+  return next;
+}
+
+/**
+ * Automations page: `/workspace/automations/activity` is Activity, `?schedule=` opens the
+ * full-page schedule editor, `?subscription=` opens the full-page event trigger editor, and
+ * legacy tab URLs redirect cleanly (`?tab=connections` opens Settings > Account > Connected
+ * accounts).
+ */
+export default function Automations() {
+  const { data: config, isSuccess, isError } = useGetStartupConfig();
+  const localize = useLocalize();
+  const mobile = useDrawerViewport();
+  if (isSuccess && config.automationsUnavailable !== 'clustered') {
+    return <AvailableAutomations />;
+  }
+  return (
+    <main className="bg-surface-primary-alt text-text-primary flex h-full flex-col gap-4 p-4 md:p-6">
+      <header className="flex items-center gap-3">
+        {mobile && <OpenSidebar className="size-9 shrink-0" />}
+        <h1 className="text-base font-semibold">{localize('com_ui_automations')}</h1>
+      </header>
+      {isSuccess || isError ? (
+        <Alert variant={isSuccess ? 'warning' : 'error'}>
+          {localize(
+            isSuccess ? 'com_ui_automations_unavailable_clustered' : 'com_ui_error_connection',
+          )}
+        </Alert>
+      ) : (
+        <p role="status" className="text-text-secondary text-sm">
+          {localize('com_ui_loading')}
+        </p>
+      )}
+    </main>
+  );
+}
+
+function AvailableAutomations() {
+  const [params, setParams] = useSearchParams();
+  const openEventConnections = useOpenEventConnections();
+  const schedule = params.get('schedule');
+  const subscription = params.get('subscription');
+  const tab = params.get('tab');
+
+  useEffect(() => {
+    if (tab !== 'connections') {
+      return;
+    }
+    openEventConnections({ openDialog: true });
+    setParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        next.delete('tab');
+        return next;
+      },
+      { replace: true },
+    );
+  }, [tab, openEventConnections, setParams]);
+
+  if (tab === 'activity') {
+    const next = rewriteLegacyActivityParams(params, false);
+    const query = next.toString();
+    return <Navigate to={activityHref(query)} replace />;
+  }
+
+  if (tab === 'all') {
+    const next = rewriteLegacyActivityParams(params, true);
+    return <Navigate to={activityHref(next.toString())} replace />;
+  }
+
+  if (schedule != null && schedule !== '') {
+    return (
+      <Schedule
+        id={schedule}
+        agentId={params.get('agent') || undefined}
+        onLeave={() =>
+          setParams((prev) => {
+            const next = new URLSearchParams(prev);
+            next.delete('schedule');
+            next.delete('agent');
+            return next;
+          })
+        }
+      />
+    );
+  }
+
+  if (subscription != null && subscription !== '') {
+    return (
+      <Event
+        id={subscription}
+        provider={params.get('provider')}
+        agentId={params.get('agent')}
+        onLeave={() =>
+          setParams((prev) => {
+            const next = new URLSearchParams(prev);
+            next.delete('subscription');
+            next.delete('provider');
+            next.delete('agent');
+            return next;
+          })
+        }
+      />
+    );
+  }
+
+  return <Activity />;
+}
+
+/**
+ * The address the Events page had: kept so links to it and its tabs land on the matching
+ * Automations route.
+ */
+export function EventsRedirect() {
+  const { search } = useLocation();
+  const params = new URLSearchParams(search);
+  const tab = params.get('tab');
+  let target = params;
+  if (tab === 'activity') {
+    target = rewriteLegacyActivityParams(params, false);
+  } else if (tab === 'all') {
+    target = rewriteLegacyActivityParams(params, true);
+  } else if (tab === 'subscriptions') {
+    params.delete('tab');
+  }
+  const query = target.toString();
+  return <Navigate to={activityHref(query)} replace />;
+}

@@ -1,15 +1,15 @@
-import { useMemo } from 'react';
+import { memo, useMemo, useRef } from 'react';
 import { atom, useAtom } from 'jotai';
 import { useTranslation } from 'react-i18next';
 import { FileIcon, Checkbox, TooltipAnchor } from '@librechat/client';
 import { ImagePreview, getFileType } from '@librechat/chat/components';
 import type { ColumnDef } from '@tanstack/react-table';
 import type { TFile } from 'librechat-data-provider';
-import { formatFileSize } from '~/utils';
+import { formatFileSize, showTooltipOnOverflow, suppressUnclippedFocusTooltip } from '~/utils';
 import { useLocalize } from '~/hooks';
 import { fileLabel } from './labels';
 
-function Filename({ file, detail }: { file: TFile; detail: string }) {
+const Filename = memo(function Filename({ file, detail }: { file: TFile; detail: string }) {
   const image = file.type?.startsWith('image/') ? file.preview || file.filepath : undefined;
   const failure = useMemo(() => atom<string | undefined>(undefined), []);
   const [failedImage, setFailedImage] = useAtom(failure);
@@ -17,25 +17,34 @@ function Filename({ file, detail }: { file: TFile; detail: string }) {
   const extension = index > 0 && index < file.filename.length - 1 ? file.filename.slice(index) : '';
   const stem = extension ? file.filename.slice(0, index) : file.filename;
   return (
-    <div className="flex min-w-0 items-center gap-3">
+    <div className="flex min-w-0 items-center gap-2 sm:gap-3">
       {image && image !== failedImage ? (
         <span className="shrink-0" onErrorCapture={() => setFailedImage(image)}>
-          <ImagePreview url={image} alt={file.filename} className="size-9 shrink-0" />
+          <ImagePreview url={image} alt={file.filename} className="size-7 shrink-0 sm:size-9" />
         </span>
       ) : (
-        <FileIcon fileType={getFileType(file.type || 'application/octet-stream')} />
+        <span className="shrink-0 max-sm:[&_svg]:size-7">
+          <FileIcon fileType={getFileType(file.type || 'application/octet-stream')} />
+        </span>
       )}
-      <div className="min-w-0">
+      <div className="min-w-0 flex-1">
         <TooltipAnchor
           description={file.filename}
+          showOnHover={showTooltipOnOverflow}
+          onFocusVisible={suppressUnclippedFocusTooltip}
           render={
             <span
               tabIndex={0}
               aria-label={file.filename}
-              className="flex max-w-full items-baseline"
+              dir="auto"
+              className="flex w-fit max-w-full items-baseline"
             >
-              <span className="truncate">{stem}</span>
-              <span className="max-w-[45%] shrink-0 truncate">{extension}</span>
+              <span className="truncate [unicode-bidi:isolate]">{stem}</span>
+              {extension && (
+                <span className="max-w-[45%] shrink-0 truncate [unicode-bidi:isolate]">
+                  {extension}
+                </span>
+              )}
             </span>
           }
         />
@@ -43,11 +52,24 @@ function Filename({ file, detail }: { file: TFile; detail: string }) {
       </div>
     </div>
   );
-}
+});
 
-export function useColumns(narrow: boolean): ColumnDef<TFile>[] {
+export type RowToggleHandler = (
+  rowIndex: number,
+  fileId: string,
+  nextChecked: boolean,
+  shiftKey: boolean,
+) => void;
+
+export function useColumns(
+  narrow: boolean,
+  onToggleRow?: RowToggleHandler,
+  onToggleAll?: (checked: boolean) => void,
+  hasNextPage = false,
+): ColumnDef<TFile>[] {
   const localize = useLocalize();
   const { i18n } = useTranslation();
+  const shiftKeyRef = useRef(false);
   return useMemo(() => {
     const formatter = new Intl.DateTimeFormat(i18n.language, {
       day: 'numeric',
@@ -61,23 +83,53 @@ export function useColumns(narrow: boolean): ColumnDef<TFile>[] {
     return [
       {
         id: 'select',
-        size: 44,
+        size: narrow ? 32 : 44,
         enableSorting: false,
-        header: ({ table }) => (
-          <Checkbox
-            aria-label={localize('com_ui_select_all')}
-            checked={
-              table.getIsAllPageRowsSelected() ||
-              (table.getIsSomePageRowsSelected() && 'indeterminate')
-            }
-            onCheckedChange={(value) => table.toggleAllPageRowsSelected(!!value)}
-          />
-        ),
+        header: ({ table }) => {
+          const hasRows = table.getRowModel().rows.length > 0;
+          return (
+            <Checkbox
+              aria-label={
+                hasNextPage
+                  ? localize('com_files_select_all_loaded')
+                  : localize('com_ui_select_all')
+              }
+              disabled={!hasRows}
+              checked={
+                hasRows &&
+                (table.getIsAllRowsSelected() || (table.getIsSomeRowsSelected() && 'indeterminate'))
+              }
+              onCheckedChange={(value) => {
+                if (onToggleAll) {
+                  onToggleAll(!!value);
+                } else {
+                  table.toggleAllRowsSelected(!!value);
+                }
+              }}
+            />
+          );
+        },
         cell: ({ row }) => (
           <Checkbox
             aria-label={localize('com_files_select_named', { 0: row.original.filename })}
             checked={row.getIsSelected()}
-            onCheckedChange={(value) => row.toggleSelected(!!value)}
+            onClick={(event) => {
+              shiftKeyRef.current = event.shiftKey;
+            }}
+            onKeyDown={(event) => {
+              if (event.key === ' ') {
+                shiftKeyRef.current = event.shiftKey;
+              }
+            }}
+            onCheckedChange={(value) => {
+              const isShift = shiftKeyRef.current;
+              shiftKeyRef.current = false;
+              if (onToggleRow) {
+                onToggleRow(row.index, row.id, !!value, isShift);
+              } else {
+                row.toggleSelected(!!value);
+              }
+            }}
           />
         ),
       },
@@ -113,9 +165,7 @@ export function useColumns(narrow: boolean): ColumnDef<TFile>[] {
         id: 'actions',
         enableSorting: false,
         header: () => (
-          <span className={narrow ? 'sr-only' : undefined}>
-            {localize('com_assistants_actions')}
-          </span>
+          <span className={narrow ? 'sr-only' : undefined}>{localize('com_files_actions')}</span>
         ),
       },
       {
@@ -129,5 +179,5 @@ export function useColumns(narrow: boolean): ColumnDef<TFile>[] {
         filterFn: 'equalsString',
       },
     ];
-  }, [localize, i18n.language, narrow]);
+  }, [localize, i18n.language, narrow, onToggleRow, onToggleAll, hasNextPage]);
 }

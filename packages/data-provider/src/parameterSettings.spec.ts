@@ -1,5 +1,6 @@
 import type { TModelReasoning, TReasoningCapabilityMap } from './types';
 import type { SettingDefinition } from './generate';
+import type { ResponsesApiRouting } from './types';
 import {
   paramSettings,
   agentParamSettings,
@@ -27,6 +28,60 @@ const thinkingBudget = (params: SettingDefinition[]) =>
   params.find((p) => p.key === 'thinkingBudget');
 const hasSetting = (params: SettingDefinition[], key: string) =>
   params.some((param) => param.key === key);
+
+describe('Responses API settings routing', () => {
+  it.each([
+    [EModelEndpoint.openAI, 'gpt-6-cyber'],
+    [EModelEndpoint.openAI, 'gpt-6-sol'],
+    [EModelEndpoint.openAI, 'gpt-6.2-sol'],
+    [EModelEndpoint.openAI, 'gpt-6-terra'],
+    [EModelEndpoint.azureOpenAI, 'gpt-6-luna'],
+  ])('selects the web-search policy for %s %s only when enabled', (endpoint, model) => {
+    const base = { default: false, on: true, off: false };
+    const search = { default: true, on: false, off: true };
+    const routing = { [model]: { ...base, withWebSearch: search } };
+    const setting = (webSearch?: boolean, policy: ResponsesApiRouting = routing) =>
+      applyModelAwareDefaults(
+        paramSettings[endpoint]!,
+        endpoint,
+        model,
+        policy,
+        undefined,
+        webSearch,
+      ).find(({ key }) => key === 'useResponsesApi');
+
+    expect(setting(true)).toMatchObject({
+      default: search.default,
+      enumMappings: { true: search.on, false: search.off },
+    });
+    for (const webSearch of [false, undefined]) {
+      expect(setting(webSearch)).toMatchObject({
+        default: base.default,
+        enumMappings: { true: base.on, false: base.off },
+      });
+    }
+    expect(setting(true, { [model]: base })).toEqual(setting(false));
+  });
+
+  it.each([
+    [EModelEndpoint.openAI, 'gpt-5.6'],
+    [EModelEndpoint.azureOpenAI, 'gpt-6-cyber'],
+    [EModelEndpoint.custom, 'gpt-6-sol'],
+  ])('does not enable routing for unsupported %s %s settings', (endpoint, model) => {
+    const routing = {
+      '*': {
+        default: false,
+        on: true,
+        off: false,
+        withWebSearch: { default: true, on: true, off: true },
+      },
+    };
+    const settings = paramSettings[EModelEndpoint.openAI]!;
+    expect(applyModelAwareDefaults(settings, endpoint, model, routing, undefined, true)).toEqual(
+      applyModelAwareDefaults(settings, endpoint, model),
+    );
+  });
+});
 
 describe('applyModelAwareDefaults', () => {
   it.each([[googleParams], [agentParamSettings[EModelEndpoint.google] as SettingDefinition[]]])(

@@ -1,6 +1,7 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { createCodeWorkerSetupCommand, isCodeWorkerShell } from 'librechat-data-provider';
 import {
+  cn,
   Button,
   Chip,
   Input,
@@ -212,8 +213,41 @@ export default function CodeEnvironments() {
   const [name, setName] = useState('');
   const [controlPlaneId, setControlPlaneId] = useState('');
   const [pairing, setPairing] = useState<CodeEnvironmentPairingResponse['pairing']>();
+  const [removingId, setRemovingId] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const pairButtonRef = useRef<HTMLButtonElement>(null);
+  const restorePairFocusRef = useRef(false);
+  const removeConfirmRef = useRef<HTMLButtonElement>(null);
+  const restoreRemoveFocusRef = useRef(false);
   const controlPlanes = query.data?.controlPlanes ?? [];
   const selectedControlPlane = controlPlaneId || controlPlanes[0]?.id || '';
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!pairMutation.isLoading && restorePairFocusRef.current) {
+      restorePairFocusRef.current = false;
+      if (document.activeElement == null || document.activeElement === document.body) {
+        pairButtonRef.current?.focus();
+      }
+    }
+  }, [pairMutation.isLoading]);
+
+  useEffect(() => {
+    if (removingId == null) {
+      restoreRemoveFocusRef.current = false;
+      return;
+    }
+    if (!deleteMutation.isLoading && restoreRemoveFocusRef.current) {
+      restoreRemoveFocusRef.current = false;
+      removeConfirmRef.current?.focus();
+    }
+  }, [deleteMutation.isLoading, removingId]);
 
   useEffect(() => {
     if (pairing == null) return;
@@ -225,13 +259,17 @@ export default function CodeEnvironments() {
 
   const pair = () => {
     const trimmedName = name.trim();
-    if (!trimmedName || !selectedControlPlane) return;
+    if (!trimmedName || !selectedControlPlane || pairMutation.isLoading) return;
+    restorePairFocusRef.current = document.activeElement === pairButtonRef.current;
     pairMutation.mutate(
       { name: trimmedName, controlPlaneId: selectedControlPlane },
       {
         onSuccess: (result) => {
-          setName('');
-          setPairing(result.pairing);
+          restorePairFocusRef.current = false;
+          if (mountedRef.current) {
+            setName('');
+            setPairing(result.pairing);
+          }
           showToast({
             message: localize('com_ui_code_environment_pairing_created'),
             status: 'success',
@@ -246,12 +284,51 @@ export default function CodeEnvironments() {
     );
   };
 
+  const handleRemoveOpenChange = (environmentId: string, nextOpen: boolean) => {
+    if (deleteMutation.isLoading) {
+      return;
+    }
+    setRemovingId(nextOpen ? environmentId : null);
+  };
+
+  const confirmRemove = (environmentId: string) => {
+    if (deleteMutation.isLoading) {
+      return;
+    }
+    restoreRemoveFocusRef.current = false;
+    deleteMutation.mutate(environmentId, {
+      onSuccess: () => {
+        if (mountedRef.current) {
+          setRemovingId(null);
+        }
+        showToast({
+          message: localize('com_ui_code_environment_removed'),
+          status: 'success',
+        });
+      },
+      onError: () => {
+        restoreRemoveFocusRef.current = true;
+        showToast({
+          message: localize('com_ui_code_environment_remove_error'),
+          status: 'error',
+        });
+        if (mountedRef.current && removeConfirmRef.current && !removeConfirmRef.current.disabled) {
+          restoreRemoveFocusRef.current = false;
+          removeConfirmRef.current.focus();
+        }
+      },
+    });
+  };
+
+  const pairLabel = localize('com_ui_code_environment_pair');
+  const deleteLabel = localize('com_ui_delete');
+
   let pairingControls = (
     <p className="text-text-secondary text-sm">{localize('com_ui_code_environment_unavailable')}</p>
   );
   if (query.isLoading) {
     pairingControls = (
-      <div className="text-text-secondary flex items-center gap-2 text-sm">
+      <div role="status" className="text-text-secondary flex items-center gap-2 text-sm">
         <Spinner />
         {localize('com_ui_loading')}
       </div>
@@ -298,8 +375,24 @@ export default function CodeEnvironments() {
             minWidth="12rem"
           />
         </div>
-        <Button type="submit" disabled={!name.trim() || pairMutation.isLoading}>
-          {pairMutation.isLoading ? <Spinner /> : localize('com_ui_code_environment_pair')}
+        <Button
+          ref={pairButtonRef}
+          type="submit"
+          disabled={!name.trim() || pairMutation.isLoading}
+          aria-busy={pairMutation.isLoading || undefined}
+          aria-label={pairLabel}
+        >
+          <span className="inline-grid place-items-center">
+            <span
+              aria-hidden={pairMutation.isLoading || undefined}
+              className={cn('col-start-1 row-start-1', pairMutation.isLoading && 'opacity-0')}
+            >
+              {pairLabel}
+            </span>
+            {pairMutation.isLoading && (
+              <Spinner size={16} className="col-start-1 row-start-1 size-4" />
+            )}
+          </span>
         </Button>
       </form>
     );
@@ -330,48 +423,79 @@ export default function CodeEnvironments() {
               </div>
               <div className="flex shrink-0 items-center gap-2">
                 <EnvironmentStatus environmentId={environment.id} />
-                {environment.canDelete && (
-                  <OGDialog>
-                    <OGDialogTrigger asChild>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        aria-label={localize('com_ui_delete_var', { 0: environment.name })}
+                {environment.canDelete &&
+                  (() => {
+                    const isRemoveOpen = removingId === environment.id;
+                    const isDeleting = deleteMutation.isLoading && isRemoveOpen;
+                    return (
+                      <OGDialog
+                        open={isRemoveOpen}
+                        onOpenChange={(nextOpen) =>
+                          handleRemoveOpenChange(environment.id, nextOpen)
+                        }
                       >
-                        {localize('com_ui_delete')}
-                      </Button>
-                    </OGDialogTrigger>
-                    <OGDialogTemplate
-                      className="max-w-md"
-                      showCloseButton={false}
-                      title={localize('com_ui_code_environment_remove_title')}
-                      main={
-                        <p className="text-text-secondary text-sm">
-                          {localize('com_ui_code_environment_remove_description')}
-                        </p>
-                      }
-                      selection={{
-                        selectHandler: () =>
-                          deleteMutation.mutate(environment.id, {
-                            onSuccess: () =>
-                              showToast({
-                                message: localize('com_ui_code_environment_removed'),
-                                status: 'success',
-                              }),
-                            onError: () =>
-                              showToast({
-                                message: localize('com_ui_code_environment_remove_error'),
-                                status: 'error',
-                              }),
-                          }),
-                        selectClasses:
-                          'bg-surface-destructive text-text-on-status transition-all duration-200 hover:bg-surface-destructive-hover',
-                        selectText: localize('com_ui_delete'),
-                      }}
-                    />
-                  </OGDialog>
-                )}
+                        <OGDialogTrigger asChild>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={deleteMutation.isLoading}
+                            aria-label={localize('com_ui_delete_var', { 0: environment.name })}
+                          >
+                            {deleteLabel}
+                          </Button>
+                        </OGDialogTrigger>
+                        <OGDialogTemplate
+                          className="max-w-md grid-cols-1"
+                          footerClassName="sm:flex-wrap"
+                          showCloseButton={false}
+                          cancelDisabled={isDeleting}
+                          onEscapeKeyDown={(event) => {
+                            if (isDeleting) {
+                              event.preventDefault();
+                            }
+                          }}
+                          onInteractOutside={(event) => {
+                            if (isDeleting) {
+                              event.preventDefault();
+                            }
+                          }}
+                          title={localize('com_ui_code_environment_remove_title')}
+                          main={
+                            <p className="text-text-secondary text-sm">
+                              {localize('com_ui_code_environment_remove_description')}
+                            </p>
+                          }
+                          selection={
+                            <Button
+                              ref={isRemoveOpen ? removeConfirmRef : undefined}
+                              type="button"
+                              variant="destructive"
+                              onClick={() => confirmRemove(environment.id)}
+                              disabled={isDeleting}
+                              aria-busy={isDeleting || undefined}
+                              aria-label={deleteLabel}
+                            >
+                              <span className="inline-grid place-items-center">
+                                <span
+                                  aria-hidden={isDeleting || undefined}
+                                  className={cn(
+                                    'col-start-1 row-start-1',
+                                    isDeleting && 'opacity-0',
+                                  )}
+                                >
+                                  {deleteLabel}
+                                </span>
+                                {isDeleting && (
+                                  <Spinner size={16} className="col-start-1 row-start-1 size-4" />
+                                )}
+                              </span>
+                            </Button>
+                          }
+                        />
+                      </OGDialog>
+                    );
+                  })()}
               </div>
             </div>
             <EnvironmentPermissions environment={environment} />

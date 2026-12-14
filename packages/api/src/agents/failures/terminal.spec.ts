@@ -286,6 +286,161 @@ describe('terminal agent-run error logging', () => {
     );
   });
 
+  /** A parser reading `parts` off a Vertex candidate that omitted them, as in #18910. */
+  const parserFault = () => new TypeError("Cannot read properties of undefined (reading 'length')");
+
+  it('logs our own runtime fault as a host failure with its call sites and no message', () => {
+    const logger = { error: jest.fn() };
+    const observer = createTerminalRunErrorObserver({
+      logger,
+      responseMessageId: '78847296-b174-4127-a342-78efa427d4a5',
+      source: '[Agent API]',
+      protectionEnabled: true,
+    });
+    const fault = parserFault();
+    observer.modelCallback.handleLLMError(fault);
+
+    observer.log(new Error('graph failed', { cause: fault }));
+
+    expect(logger.error).toHaveBeenCalledTimes(1);
+    const [message, metadata] = logger.error.mock.calls[0];
+    expect(message).toBe('[Agent API] Model call failed in host code');
+    expect(metadata).toEqual({
+      type: 'Error',
+      errorCode: 'MODEL_CALL_INTERNAL_ERROR',
+      errorOrigin: 'host',
+      errorType: 'TypeError',
+      frames: expect.any(Array),
+      traceId: expect.any(String),
+    });
+    expect(metadata.frames.length).toBeGreaterThan(0);
+    expect(metadata.frames.every((frame: string) => frame.startsWith('at '))).toBe(true);
+    expect(metadata.frames[0]).toContain('terminal.spec.ts');
+    expect(JSON.stringify(metadata)).not.toContain('reading');
+  });
+
+  it('keeps a value the fault message quotes out of its logged frames', () => {
+    const logger = { error: jest.fn() };
+    const observer = createTerminalRunErrorObserver({
+      logger,
+      source: '[Agent API]',
+      protectionEnabled: true,
+    });
+    const fault = new TypeError(
+      "Cannot create property 'x' on string 'PRIVATE-VALUE\n    at forged (private.js:1:1)'",
+    );
+    observer.modelCallback.handleLLMError(fault);
+
+    observer.log(fault);
+
+    const [, metadata] = logger.error.mock.calls[0];
+    expect(metadata.errorCode).toBe('MODEL_CALL_INTERNAL_ERROR');
+    expect(JSON.stringify(metadata)).not.toMatch(/PRIVATE-VALUE|forged/);
+    expect(metadata.frames[0]).toContain('terminal.spec.ts');
+  });
+
+  it('logs no frames from a stack that was rewritten', () => {
+    const logger = { error: jest.fn() };
+    const observer = createTerminalRunErrorObserver({
+      logger,
+      source: '[Agent API]',
+      protectionEnabled: true,
+    });
+    const fault = parserFault();
+    fault.stack = 'PRIVATE-VALUE\n    at forged (private.js:1:1)';
+    observer.modelCallback.handleLLMError(fault);
+
+    observer.log(fault);
+
+    const [, metadata] = logger.error.mock.calls[0];
+    expect(metadata).toMatchObject({ errorCode: 'MODEL_CALL_INTERNAL_ERROR', frames: [] });
+  });
+
+  it.each([
+    ['a runtime fault with a status', () => Object.assign(parserFault(), { status: 500 }), '500'],
+    [
+      'a transport failure',
+      () => new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } }),
+      '_OTHER',
+    ],
+  ])('still logs %s as an upstream model error', (_label, make, errorType) => {
+    const logger = { error: jest.fn() };
+    const observer = createTerminalRunErrorObserver({
+      logger,
+      source: '[Agent API]',
+      protectionEnabled: true,
+    });
+    const failure = make();
+    observer.modelCallback.handleLLMError(failure);
+
+    observer.log(failure);
+
+    expect(logger.error).toHaveBeenCalledWith(
+      '[Agent API] Upstream model error',
+      expect.objectContaining({ errorCode: 'UPSTREAM_MODEL_ERROR', errorType }),
+    );
+  });
+
+  it.each([
+    [true, { type: 'upstream_model_error', internal: true }],
+    [
+      false,
+      {
+        type: 'upstream_model_error',
+        internal: true,
+        message: "Cannot read properties of undefined (reading 'length')",
+      },
+    ],
+  ])('marks our own runtime fault internal with protection=%s', (protectionEnabled, payload) => {
+    const observer = createTerminalRunErrorObserver({
+      logger: { error: jest.fn() },
+      source: '[Agent API]',
+      protectionEnabled,
+    });
+    const fault = parserFault();
+    observer.modelCallback.handleLLMError(fault);
+
+    expect(observer.getUserFacingError(fault, () => 'fallback')).toBe(
+      'The model provider could not complete this request.\n' + JSON.stringify(payload),
+    );
+  });
+
+  it.each([
+    ['a RangeError', new RangeError('Invalid array length'), { internal: true }],
+    [
+      'a runtime fault with a status',
+      Object.assign(parserFault(), { status: 500 }),
+      { status: 500 },
+    ],
+    ['a bare terminated TypeError', new TypeError('terminated'), {}],
+    [
+      'a connect failure coded in its cause',
+      new TypeError('connect failed', { cause: { code: 'ECONNREFUSED' } }),
+      {},
+    ],
+    [
+      'an AWS SDK rejection without a status',
+      Object.assign(new Error('Duplicate document names'), {
+        name: 'ValidationException',
+        $metadata: { httpStatusCode: 400 },
+      }),
+      {},
+    ],
+    ['a plain provider error', new Error('Something failed upstream'), {}],
+  ])('classifies %s', (_label, failure, fields) => {
+    const observer = createTerminalRunErrorObserver({
+      logger: { error: jest.fn() },
+      source: '[Agent API]',
+      protectionEnabled: true,
+    });
+    observer.modelCallback.handleLLMError(failure);
+
+    expect(observer.getUserFacingError(failure, () => 'fallback')).toBe(
+      'The model provider could not complete this request.\n' +
+        JSON.stringify({ type: 'upstream_model_error', ...fields }),
+    );
+  });
+
   it.each([
     [200, 'stream_stalled', 'model_stream_stalled'],
     [502, '502', 'upstream_model_error'],

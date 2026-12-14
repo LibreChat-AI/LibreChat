@@ -1,4 +1,4 @@
-import { MAX_FILE_TEXT_PREVIEW_LENGTH } from 'librechat-data-provider';
+import { isSvgMimeType, MAX_FILE_TEXT_PREVIEW_LENGTH } from 'librechat-data-provider';
 import type { FileSources, TFile, TMessage, TAttachment } from 'librechat-data-provider';
 
 /** A file attached to a chat pane's composer, from local pick through upload. */
@@ -158,9 +158,13 @@ export function hydrateFileDeliveryMetadata(
   return changed ? hydrated : persistedFiles;
 }
 
-/** Text-routed images use the file action so their extracted preview is reachable. */
+/** Text-routed images and unconverted SVGs use the file action so their preview is reachable. */
 export function usesImagePreview(file: Partial<Pick<TFile, 'type' | 'llmDeliveryPath'>>): boolean {
-  return file.type?.startsWith('image/') === true && file.llmDeliveryPath !== 'text';
+  return (
+    file.type?.startsWith('image/') === true &&
+    !isSvgMimeType(file.type) &&
+    file.llmDeliveryPath !== 'text'
+  );
 }
 
 /**

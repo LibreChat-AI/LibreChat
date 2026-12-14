@@ -3,7 +3,7 @@ module.exports = {
   theme: {
     extend: {
       fontFamily: {
-        'theme-ui': ['var(--theme-font-family, Inter, sans-serif)'],
+        'theme-ui': ["var(--theme-font-family, Inter, 'Inter Fallback', sans-serif)"],
         /** A dialog title's family, the display family unless a theme names its own. */
         'theme-dialog-title': [
           'var(--theme-dialog-title-font-family, var(--theme-display-font-family, inherit))',
@@ -84,6 +84,7 @@ module.exports = {
         /** Square sizes: icon buttons as wide as their row is tall (never under the 24px target
          *  floor, like the height they follow), the checkbox, and icons. */
         'theme-button': 'max(var(--theme-button-height, 2.5rem), 24px)',
+        'theme-button-sm': 'max(var(--theme-button-height-sm, 2.25rem), 24px)',
         'theme-button-xs': 'max(var(--theme-button-height-xs, 1.75rem), 24px)',
         'theme-icon-button-sm': 'max(var(--theme-icon-button-size-sm, 2rem), 24px)',
         'theme-checkbox': 'var(--theme-checkbox-size, 1rem)',
@@ -152,9 +153,8 @@ module.exports = {
         },
         /** Radix Collapsible exposes its own height variable, not the accordion one. Lives in
          *  the preset because chat components that ship from @librechat/chat animate with it.
-         *  The fade rides along so the rows dissolve instead of squashing. Opening
-         *  decelerates into place; closing accelerates away, because a decelerating
-         *  close stalls over its final pixels before the unmount. */
+         *  The fade rides along so the rows dissolve instead of squashing. Both open and close
+         *  decelerate smoothly with ease-out so dismissals respond immediately on input. */
         'collapsible-down': {
           from: { height: 0, opacity: 0 },
           to: { height: 'var(--radix-collapsible-content-height)', opacity: 1 },
@@ -180,7 +180,7 @@ module.exports = {
         'collapsible-down':
           'collapsible-down var(--collapsible-duration, 0.3s) var(--collapsible-ease, cubic-bezier(0, 0, 0.2, 1))',
         'collapsible-up':
-          'collapsible-up var(--collapsible-duration, 0.2s) var(--collapsible-ease, cubic-bezier(0.4, 0, 1, 1))',
+          'collapsible-up var(--collapsible-duration, 0.2s) var(--collapsible-ease, cubic-bezier(0.23, 1, 0.32, 1))',
         'hold-width': 'hold-width 0.3s',
       },
       /**
@@ -229,6 +229,18 @@ module.exports = {
         'stroke-dashoffset': 'stroke-dashoffset',
         /** A card that widens or narrows as a panel inside it opens or closes. */
         width: 'width',
+        /** A container easing only its measured height (e.g. `AutoHeight`). */
+        height: 'height',
+        /** A disclosure grid easing only its track height (`0fr` <-> `1fr`). */
+        'grid-rows': 'grid-template-rows',
+        /** A disclosure chevron fading in on hover and rotating when expanded. */
+        chevron: 'opacity, transform, rotate',
+        /** A compact control easing only its horizontal label track (`0fr` <-> `1fr`). */
+        'grid-cols': 'grid-template-columns',
+        /** Stacked status labels swapping vertically via opacity and translate. */
+        slide: 'opacity, translate',
+        /** A visibility-gated overlay easing opacity and transform before hiding. */
+        overlay: 'opacity, transform, visibility',
       },
       blur: {
         /** The soft blur a crossfading label passes through on its way out or in. */

@@ -237,7 +237,8 @@ export default function MessagesView({
   const nav = renderNav?.({ conversationId: treeConversationId, scrollableRef });
   return (
     <div className="relative flex-1 overflow-hidden overflow-y-auto">
-      {/* `NAV_CLEARANCE` keys off this mark, so controls give way only where a rail is drawn. */}
+      {/* `NAV_CLEARANCE` keys off this mark, so controls give way only where a rail is drawn and
+          its box reaches the column. */}
       <div className="relative h-full" data-message-nav={nav == null ? undefined : ''}>
         {/* While the mount hook pins the anchor row itself (document-space measurement), the
             browser's scroll anchoring is off: the two reacting to the same insertions would

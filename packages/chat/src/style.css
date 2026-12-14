@@ -55,7 +55,7 @@
 }
 
 .fade-in {
-  animation: fadeInWithOutTranslate 0.3s ease-in-out;
+  animation: fadeInWithOutTranslate 200ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 @keyframes fadeInWithOutTranslate {
@@ -64,6 +64,12 @@
   }
   to {
     opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fade-in {
+    animation-name: none;
   }
 }
 
@@ -98,8 +104,8 @@
   opacity: 0;
   transform: translateY(8px);
   transition:
-    opacity 180ms cubic-bezier(0.4, 0, 1, 1),
-    transform 180ms cubic-bezier(0.4, 0, 1, 1);
+    opacity 180ms var(--resize-ease, cubic-bezier(0.22, 1, 0.36, 1)),
+    transform 180ms var(--resize-ease, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .scroll-animation-exit-done {
@@ -235,11 +241,64 @@
   }
 }
 
+/**
+ * Keep long agent/model placeholders on a single truncated line so an empty
+ * composer never expands vertically or exposes the multiline collapse button.
+ */
+[data-composer-field] textarea:placeholder-shown {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-composer-field] textarea::placeholder {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/**
+ * Reserves one line box inside the pre-endpoint draft placeholder, matching
+ * `<textarea variant="composer">`'s height and coarse-pointer 16px floor.
+ */
+[data-composer-field-placeholder]::before {
+  content: '\200b';
+}
+
+@media (any-pointer: coarse) {
+  [data-composer-field-placeholder] {
+    font-size: max(16px, var(--markdown-font-size, var(--font-size-base, 1rem)));
+  }
+}
+
 /** Note: ensure KaTeX can spread across visible space */
 .message-content pre:has(> span.katex) {
   overflow: visible !important;
   height: auto !important;
   max-height: none !important;
+}
+
+/**
+ * Reserve display-math block geometry while KaTeX loads lazily so following paragraphs do not jump.
+ * Only unrendered remark-math display blocks strip their <code> child (or keep an unrendered
+ * `code.math-display`), so fenced/indented code blocks and rendered KaTeX output stay unaffected.
+ */
+.markdown pre:not([class]):not(:has(*)) {
+  box-sizing: border-box;
+  direction: ltr;
+  min-height: 4.5em;
+  padding-block: 1em;
+  text-align: center;
+  font-family: var(--theme-font-family, Inter, sans-serif);
+}
+
+.markdown pre > code.math-display:not(:has(*)) {
+  display: block;
+  box-sizing: border-box;
+  direction: ltr;
+  min-height: 4.5em;
+  padding-block: 1em;
+  text-align: center;
+  font-family: var(--theme-font-family, Inter, sans-serif);
 }
 
 /**
@@ -279,8 +338,8 @@
   grid-template-rows: 0fr;
   opacity: 0;
   transition:
-    grid-template-rows 0.3s cubic-bezier(0.16, 1, 0.3, 1),
-    opacity 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+    grid-template-rows 0.01ms linear,
+    opacity 0.16s cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 [data-background-task-fold][data-expanded='true'] {
@@ -326,4 +385,41 @@
 
 .message-content pre {
   font-size: var(--markdown-font-size, var(--font-size-base, 1rem));
+}
+
+/* Steering queue rail and newly appended rows: compositor-only entrance without
+   auto-height or layout projection while a response streams above the composer. */
+@keyframes composer-queue-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes composer-queue-row-enter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+[data-queue-enter='true'] {
+  animation: composer-queue-enter 140ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+[data-queue-row-enter='true'] {
+  animation: composer-queue-row-enter 140ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-queue-enter='true'],
+  [data-queue-row-enter='true'] {
+    animation-name: none;
+  }
 }

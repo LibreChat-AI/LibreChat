@@ -4,7 +4,6 @@ import type {
   AgentDisplay,
   TFile,
   TMessage,
-  Assistant,
   TAttachment,
   TConversation,
   SearchResultData,
@@ -14,7 +13,9 @@ import type {
   TUpdateFeedbackResponse,
 } from 'librechat-data-provider';
 import type {
+  Context,
   Dispatch,
+  Provider,
   ReactNode,
   MouseEvent,
   RefObject,
@@ -44,6 +45,14 @@ export type MessageBodySlotProps = {
 export type WakeupSlotProps = {
   display: WakeupDisplay;
   conversationId?: string | null;
+};
+
+/** What the subscription line of an event turn renders from. */
+export type EventSubscriptionSlotProps = {
+  /** The subscription the turn ran under. */
+  subscription: string;
+  /** The conversation's agent, whose Events section holds the subscription. */
+  agentId?: string | null;
 };
 
 /** The message a row hands a slot that draws one piece of it. */
@@ -160,7 +169,6 @@ export type MessageIconData = { endpoint?: string | null; isCreatedByUser?: bool
 /** The props the app's message icon renders from. */
 export type MessageIconProps = {
   iconData?: MessageIconData;
-  assistant?: Assistant;
   agent?: AgentDisplay;
 };
 
@@ -193,6 +201,7 @@ export type MessageAudioProps = {
  * object may be a frame behind.
  */
 export type MessageUsageProps = {
+  children?: ReactNode;
   message: TMessage;
   conversationId?: string;
   isLast?: boolean;
@@ -207,10 +216,20 @@ export type MessageUsageProps = {
  * yet, by augmenting `@librechat/chat/react`.
  */
 export interface MessagesHost {
+  renderDeleteDialog?: (props: {
+    conversation: TConversation;
+    messageId: string;
+    onClose: () => void;
+    triggerRef: RefObject<HTMLButtonElement | null>;
+  }) => ReactNode;
   /** The viewer's clock preference as `hour12`; `undefined` follows the locale's convention. */
   useHour12: () => boolean | undefined;
-  /** Renders the files attached to a user message, above its text. */
-  renderFiles: (message: TMessage) => ReactNode;
+  /**
+   * Renders the files attached to a user message, above its text, for a host with a renderer of
+   * its own. Without it a row draws the package's `MessageFiles`: images inline, other files as
+   * cards that open the parts host's `renderFilePreview`.
+   */
+  renderFiles?: (message: TMessage) => ReactNode;
   /** The viewer's fork defaults. */
   useForkPreferences: () => ForkPreferences;
   /** Forks a conversation and opens the copy; `null` where forking is unavailable. */
@@ -231,16 +250,15 @@ export interface MessagesHost {
   /** The read-state storage the list marks a conversation seen through. */
   useSeenSource: () => ConversationSeenSource;
   /** The conversation's cached messages, refreshed as they stream when isStreaming is set; undefined until loaded or without a conversation. */
+  useIsCompactionCovered?: (
+    conversationId: string | null | undefined,
+    messageId: string,
+  ) => boolean;
   useConversationMessages: (
     conversationId: string | null | undefined,
     isStreaming: boolean,
   ) => TMessage[] | undefined;
 
-  /** The assistant a reply on an assistants endpoint came from, by endpoint and assistant id. */
-  useAssistant: (
-    endpoint: string | null | undefined,
-    model: string | null | undefined,
-  ) => Assistant | undefined;
   /**
    * Reads the second pane's conversation at call time, without subscribing to it, so a row does
    * not re-render when that conversation changes. `null` where there is no second pane.
@@ -286,10 +304,18 @@ export interface MessagesHost {
    * asked to edit reads as it is.
    */
   renderMessageEditor?: (props: MessageBodySlotProps) => ReactNode;
-  /** Renders the card of a wake-up turn a background task posted. */
-  renderWakeup: (props: WakeupSlotProps) => ReactNode;
+  /**
+   * Renders the card of a wake-up turn a background task or subagent posted, for a host with a
+   * card of its own. Without it a row draws the package's `Wakeup`.
+   */
+  renderWakeup?: (props: WakeupSlotProps) => ReactNode;
   /** Renders the owner's original text of a message stored with a privacy revision. */
   renderPrivateText: (props: MessageSlotProps) => ReactNode;
+  /**
+   * Renders the way to the subscription an event turn ran under, such as a button that opens
+   * it. A host without one shows the event alone.
+   */
+  renderEventSubscription?: (props: EventSubscriptionSlotProps) => ReactNode;
   /** Renders the background activity (subagent runs) launched from a row. */
   renderActivity: (props: ActivitySlotProps) => ReactNode;
   /** The conversation's files by id, which hydrate the files of a thread row. */
@@ -328,7 +354,6 @@ const noMessages = (): TMessage[] | undefined => undefined;
  *  no forking, no copying, no thread, no queued turn, no read-aloud, no read state. */
 const fallbackHost: MessagesHost = {
   useHour12: () => undefined,
-  renderFiles: () => null,
   useForkPreferences: () => fallbackForkPreferences,
   useForkConversation: () => null,
   useMessageCopy: () => fallbackMessageCopy,
@@ -338,8 +363,8 @@ const fallbackHost: MessagesHost = {
   useScreenshotTarget: () => useRef<HTMLDivElement>(null),
   useAutoScroll: () => false,
   useSeenSource: () => inertSeenSource,
+  useIsCompactionCovered: () => false,
   useConversationMessages: () => undefined,
-  useAssistant: () => undefined,
   useGetAddedConvo: () => noAddedConvo,
   useStreamedAttachments: () => undefined,
   useMessageFeedback: () => noFeedback,
@@ -348,7 +373,6 @@ const fallbackHost: MessagesHost = {
   useHideSelectedAuthor: () => false,
   useSelectedSender: () => undefined,
   useAgentsMap: () => undefined,
-  renderWakeup: () => null,
   renderPrivateText: () => null,
   renderActivity: () => null,
   useFileMap: () => undefined,
@@ -374,6 +398,15 @@ let defaultMessageIcon: ((props: MessageIconProps) => ReactNode) | null = null;
  */
 export function setDefaultMessageIcon(render: (props: MessageIconProps) => ReactNode): void {
   defaultMessageIcon = render;
+}
+
+export const PlaygroundEditingContext: Context<boolean> = createContext(false);
+type PlaygroundGap = (message: TMessage) => ReactNode;
+const PlaygroundContext = createContext<PlaygroundGap | undefined>(undefined);
+export const PlaygroundGapProvider: Provider<PlaygroundGap | undefined> =
+  PlaygroundContext.Provider;
+export function usePlaygroundGap(): PlaygroundGap | undefined {
+  return useContext(PlaygroundContext);
 }
 
 let defaultHost: MessagesHost = fallbackHost;
@@ -408,8 +441,9 @@ export function MessageAudioSlot(props: MessageAudioProps): ReactNode {
 }
 
 /** Whether two renders of the usage control are for the same response with the same usage. */
-function isSameUsage(prev: MessageUsageProps, next: MessageUsageProps): boolean {
+export function isSameUsage(prev: MessageUsageProps, next: MessageUsageProps): boolean {
   return (
+    prev.children === next.children &&
     prev.isLast === next.isLast &&
     prev.conversationId === next.conversationId &&
     prev.message.messageId === next.message.messageId &&

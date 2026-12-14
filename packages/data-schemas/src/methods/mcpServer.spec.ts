@@ -945,6 +945,20 @@ describe('tenant-scoped durable name reservations', () => {
     });
   });
 
+  it('keeps large tenantless reservations retired without exhausting the numeric range', async () => {
+    const collection = mongoose.models.MCPName.collection;
+    await collection.insertMany([
+      { name: 'shared-9007199254740991' },
+      { name: 'shared-9007199254740992' },
+      { name: 'shared-2' },
+    ]);
+    for (const tenantId of ['a', 'b']) {
+      expect(
+        await run(tenantId, async () => methods.createMCPServer({ config, author })),
+      ).toMatchObject({ serverName: 'shared-3' });
+    }
+  });
+
   it('migrates the global index while preserving unattributable retired names', async () => {
     const collection = mongoose.models.MCPName.collection;
     await collection.dropIndex('name_1_tenantId_1');

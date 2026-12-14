@@ -11,6 +11,11 @@ import { projectStoredResponseMessage } from './foreground';
 import { projectResponseInputContent } from './persistence';
 import { convertInputToMessages } from './service';
 
+function isServerNameMap(value: unknown): value is Record<string, string> {
+  if (value == null || typeof value !== 'object' || Array.isArray(value)) return false;
+  return Object.values(value).every((entry) => typeof entry === 'string');
+}
+
 /** Rebuild canonical writes from immutable request/receipt bytes, without a live request closure. */
 export function projectCanonicalResponseTurn(
   record: StoredResponseRecord,
@@ -19,16 +24,17 @@ export function projectCanonicalResponseTurn(
   if (!receipt.turnJSON) return undefined; // Failures before turn preparation have no history to materialize.
   const intent = JSON.parse(receipt.turnJSON) as ResponseTurnIntent;
   if (
-    intent.version !== 1 ||
+    (intent.version !== 1 && intent.version !== 2) ||
     intent.context.userId !== record.userId ||
     intent.conversation.conversationId !== record.conversationId ||
     intent.conversation.agent_id !== record.agentId ||
     !Array.isArray(intent.inputs) ||
-    typeof intent.parentMessageId !== 'string'
+    typeof intent.parentMessageId !== 'string' ||
+    (intent.mcpServerNames !== undefined && !isServerNameMap(intent.mcpServerNames))
   )
     throw new Error('Response turn projection identity changed');
   const request = JSON.parse(record.requestJSON);
-  const inputs = convertInputToMessages(request.input);
+  const inputs = convertInputToMessages(request.input, intent.version);
   if (
     (!record.resume && inputs.length !== intent.inputs.length) ||
     (record.resume && intent.inputs.length !== 0)
@@ -40,7 +46,8 @@ export function projectCanonicalResponseTurn(
       layout.index !== index ||
       !layout.messageId ||
       !layout.parentMessageId ||
-      (index > 0 && layout.parentMessageId !== intent.inputs[index - 1].messageId)
+      (index > 0 && layout.parentMessageId !== intent.inputs[index - 1].messageId) ||
+      (layout.mcpServerNames !== undefined && !isServerNameMap(layout.mcpServerNames))
     )
       throw new Error('Response input ancestry changed');
     const message: InternalMessage = inputs[index];
@@ -66,7 +73,7 @@ export function projectCanonicalResponseTurn(
       content:
         typeof message.content === 'string'
           ? [{ type: ContentTypes.TEXT, text: message.content }]
-          : projectResponseInputContent(message.content, origin),
+          : projectResponseInputContent(message.content, origin, layout.mcpServerNames),
       sender: { user: 'User', system: 'System', assistant: 'Agent' }[message.role],
       endpoint: EModelEndpoint.agents,
       model: record.agentId,
@@ -90,7 +97,7 @@ export function projectCanonicalResponseTurn(
       {
         messageId: record.responseId,
         conversationId: record.conversationId,
-        ...projectStoredResponseMessage(response, intent.parentMessageId),
+        ...projectStoredResponseMessage(response, intent.parentMessageId, intent.mcpServerNames),
         ...intent.trace,
         isCreatedByUser: false,
         sender: 'Agent',

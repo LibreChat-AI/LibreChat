@@ -12,8 +12,8 @@ import type { ServerRequest, GetUserKeyValuesFunction, UserKeyValues } from '~/t
 import type { CatalogDiscoveryOptions, FetchModelsParams } from '~/endpoints/models';
 import type { ServedCustomEndpoint } from '~/endpoints/custom/config';
 import type { GetAppConfigOptions } from '~/app/service';
+import { fetchModels as defaultFetchModels, resolveModelFetchTimeout } from '~/endpoints/models';
 import { isServedCustomEndpoint, resolveServedCustomEndpoints } from '~/endpoints/custom/config';
-import { fetchModels as defaultFetchModels } from '~/endpoints/models';
 import { getTokenConfigKey } from '~/endpoints/custom/initialize';
 import { getAppConfigOptionsFromUser } from '~/app/service';
 
@@ -121,14 +121,6 @@ export function createLoadConfigModels(deps: LoadConfigModelsDeps) {
       modelsConfig[EModelEndpoint.azureOpenAI] = modelNames;
     }
 
-    if (
-      azureConfig?.assistants &&
-      azureConfig.assistantModels &&
-      (requestedEndpoint == null || requestedEndpoint === EModelEndpoint.azureAssistants)
-    ) {
-      modelsConfig[EModelEndpoint.azureAssistants] = azureConfig.assistantModels;
-    }
-
     for (const endpoint of CONFIGURED_MODEL_LIST_ENDPOINTS) {
       if (requestedEndpoint != null && requestedEndpoint !== endpoint) {
         continue;
@@ -230,10 +222,10 @@ export function createLoadConfigModels(deps: LoadConfigModelsDeps) {
       baseURLIsUserProvided,
     } of resolved) {
       const { models, headers: endpointHeaders } = endpoint;
-      // Include the provider and a fingerprint of the headers so two admin-trusted
-      // endpoints that happen to share the same baseURL+apiKey but configure
-      // different (potentially user-bound) headers don't reuse each other's
-      // fetched model list within the same request.
+      const fetchTimeout = resolveModelFetchTimeout(models?.fetchTimeoutMs);
+      // Include the provider, header fingerprint, and effective fetch timeout so two
+      // admin-trusted endpoints that share the same baseURL+apiKey do not reuse each
+      // other's filtered list or starve a longer timeout budget within the same request.
       const uniqueKey = crypto
         .createHash('sha256')
         .update(
@@ -242,13 +234,14 @@ export function createLoadConfigModels(deps: LoadConfigModelsDeps) {
             API_KEY,
             endpoint.provider ?? '',
             headersFingerprint(endpointHeaders),
+            fetchTimeout,
           ]),
         )
         .digest('hex');
 
       if (models?.fetch && !apiKeyIsUserProvided && !baseURLIsUserProvided) {
         if (!fetchPromisesMap[uniqueKey]) {
-          /** User-scoped when configured headers resolve per user — the
+          /** User-scoped when configured headers resolve per user - the
            *  derived token config must not be cached under the shared name */
           const tokenKey = getTokenConfigKey(endpoint, name, req.user?.id ?? '', tenantId);
           uniqueKeyToTokenKey[uniqueKey] = tokenKey;
@@ -265,6 +258,7 @@ export function createLoadConfigModels(deps: LoadConfigModelsDeps) {
             direct: endpoint.directEndpoint,
             userIdQuery: models.userIdQuery,
             tokenKey,
+            timeout: models.fetchTimeoutMs,
             ...options,
           });
         }
@@ -310,8 +304,9 @@ export function createLoadConfigModels(deps: LoadConfigModelsDeps) {
                 direct: endpoint.directEndpoint,
                 userIdQuery: models.userIdQuery,
                 skipCache: true,
-                /** Fetched with the user's key/URL — always user-scoped */
+                /** Fetched with the user's key/URL - always user-scoped */
                 tokenKey: getTokenConfigKey(endpoint, name, req.user?.id ?? '', tenantId),
+                timeout: models.fetchTimeoutMs,
                 ...options,
               });
             })();

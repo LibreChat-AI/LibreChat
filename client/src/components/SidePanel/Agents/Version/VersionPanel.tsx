@@ -6,6 +6,7 @@ import {
   useRevertAgentVersionMutation,
   useGetExpandedAgentByIdQuery,
 } from '~/data-provider';
+import { useWorkspace } from '~/components/Workspace/presentation';
 import BackButton from '~/components/SidePanel/BackButton';
 import { isActiveVersion } from './isActiveVersion';
 import { useAgentPanelContext } from '~/Providers';
@@ -15,6 +16,7 @@ import { Panel } from '~/common';
 
 export default function VersionPanel() {
   const localize = useLocalize();
+  const workspace = useWorkspace();
   const { showToast } = useToastContext();
   const { agent_id, setActivePanel } = useAgentPanelContext();
 
@@ -141,25 +143,40 @@ export default function VersionPanel() {
       : null;
 
   return (
-    <div className="h-full min-h-[40vh] scrollbar-gutter-stable overflow-auto pb-12 text-sm">
-      <header className="grid grid-cols-[auto_1fr_auto] items-center gap-2 px-2 pt-1 pb-2">
-        <BackButton onClick={() => setActivePanel(Panel.builder)} />
-        <div className="flex flex-col items-center">
-          <h2 className="text-text-primary text-base font-semibold">
-            {localize('com_ui_agent_version_history')}
-          </h2>
-          {countLabel && (
-            <p className="text-text-secondary text-xs" aria-live="polite">
-              {countLabel}
-            </p>
-          )}
-        </div>
-        <span
-          aria-hidden="true"
-          className="size-theme-button min-h-theme-target min-w-theme-target"
-        />
-      </header>
-      <div className="flex flex-col px-2 pt-2">
+    <div
+      className={
+        workspace
+          ? 'text-sm'
+          : 'h-full min-h-[40vh] scrollbar-gutter-stable overflow-auto pb-12 text-sm'
+      }
+    >
+      {/* A page shows this view as a tab; it keeps only the count the header carried. */}
+      {workspace ? (
+        countLabel && (
+          <p className="text-text-secondary pb-2 text-xs" aria-live="polite">
+            {countLabel}
+          </p>
+        )
+      ) : (
+        <header className="grid grid-cols-[auto_1fr_auto] items-center gap-2 px-2 pt-1 pb-2">
+          <BackButton onClick={() => setActivePanel(Panel.builder)} />
+          <div className="flex flex-col items-center">
+            <h2 className="text-text-primary text-base font-semibold">
+              {localize('com_ui_agent_version_history')}
+            </h2>
+            {countLabel && (
+              <p className="text-text-secondary text-xs" aria-live="polite">
+                {countLabel}
+              </p>
+            )}
+          </div>
+          <span
+            aria-hidden="true"
+            className="size-theme-button min-h-theme-target min-w-theme-target"
+          />
+        </header>
+      )}
+      <div className={workspace ? 'flex flex-col' : 'flex flex-col px-2 pt-2'}>
         <VersionContent
           selectedAgentId={selectedAgentId}
           isLoading={isLoading}

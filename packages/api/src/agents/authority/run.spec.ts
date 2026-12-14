@@ -412,7 +412,7 @@ describe('a grant that limits MCP tools only', () => {
     const { fixture, policy, record } = await limited();
     const call = (selection: string) =>
       fixture.invocation('root', selection).authorize({
-        user: fixture.user,
+        user: fixture.caller,
         serverName: 'warehouse',
         serverConfig: fixture.config,
         toolName: selection,

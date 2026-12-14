@@ -30,7 +30,14 @@ const file: TFile = {
 test('file thumbnails omit the provider badge and Details names the provider @scenario:library-provider-in-details', async ({
   page,
 }) => {
-  await page.route('**/api/files', (route) => route.fulfill({ json: [file] }));
+  await page.route('**/api/files*', (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname !== '/api/files') return route.fallback();
+    if (url.searchParams.get('paged') === 'true') {
+      return route.fulfill({ json: { files: [file], nextCursor: null, total: 1 } });
+    }
+    return route.fulfill({ json: [file] });
+  });
   await page.route(`**${IMAGE_PATH}`, (route) =>
     route.fulfill({ contentType: 'image/svg+xml', body: STRIPES }),
   );

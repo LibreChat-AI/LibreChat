@@ -1,5 +1,5 @@
 const { logger } = require('@librechat/data-schemas');
-const { isAssistantsEndpoint, ErrorTypes } = require('librechat-data-provider');
+const { ErrorTypes } = require('librechat-data-provider');
 const {
   isEnabled,
   sendEvent,
@@ -14,12 +14,7 @@ const {
 const { truncateText, smartTruncateText } = require('~/app/clients/prompts');
 const clearPendingReq = require('~/cache/clearPendingReq');
 const { sendError } = require('~/server/middleware/error');
-const enrollAssistantRun = require('~/server/middleware/assistants/run');
-const { abortRun } = require('./abortRun');
 const db = require('~/models');
-
-/** The stop request writes usage and messages, so the account drain waits for it too. */
-const abortAssistantRun = enrollAssistantRun(abortRun);
 
 /**
  * Abort an active message generation.
@@ -27,11 +22,7 @@ const abortAssistantRun = enrollAssistantRun(abortRun);
  * Since streamId === conversationId, we can directly abort by conversationId.
  */
 async function abortMessage(req, res) {
-  const { abortKey, endpoint } = req.body;
-
-  if (isAssistantsEndpoint(endpoint)) {
-    return await abortAssistantRun(req, res);
-  }
+  const { abortKey } = req.body;
 
   const conversationId = abortKey?.split(':')?.[0] ?? req.user.id;
   const userId = req.user.id;
@@ -87,6 +78,7 @@ async function abortMessage(req, res) {
   const savedMessage = await db.saveMessage(
     {
       userId: req?.user?.id,
+      messageHistoryRevision: jobData?.messageHistoryRevision,
       isTemporary: req?.resolvedConversation?.isTemporary ?? req?.body?.isTemporary,
       expiredAt: req?.resolvedConversation?.expiredAt,
       interfaceConfig: req?.config?.interfaceConfig,
@@ -97,11 +89,10 @@ async function abortMessage(req, res) {
 
   /* Mirrors the agents abort route: when Stop wins the terminal claim, the request controller
      can return before its own save, making this direct write the only one that could reach
-     the unseen-reply indicator. The assistants path stamps inside `syncMessages`; this one
-     saves the message directly, so the stamp rides along here. Best-effort: the row is
+     the unseen-reply indicator. Best-effort: the row is
      already durable, and a missed stamp must not suppress the final event.
      The temporary flag comes from the job: the client's abort request carries only the abort
-     key and endpoint, so the request body alone would stamp a stopped temporary chat.
+     key, so the request body alone would stamp a stopped temporary chat.
      An interrupt before the first real token still persists the unfinished assistant row, but
      that row renders nothing: stamping it would raise a dot for a reply with nothing to read,
      and opening the conversation could never clear it. */

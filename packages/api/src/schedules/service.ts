@@ -1,5 +1,11 @@
-import { isBalanceRefillDue, Permissions, PermissionTypes } from 'librechat-data-provider';
-import { logger, runAsSystem, tenantStorage, isRuntimeDisabled } from '@librechat/data-schemas';
+import { Permissions, PermissionTypes } from 'librechat-data-provider';
+import {
+  logger,
+  runAsSystem,
+  tenantStorage,
+  isRuntimeDisabled,
+  fixedOccurrenceToken,
+} from '@librechat/data-schemas';
 import {
   DEFAULT_RUN_GRANT_LIFETIME_HOURS,
   isScheduleMCPAuthorizationFailure,
@@ -9,7 +15,15 @@ import {
   readScheduleMCPReceipts,
   mergeScheduleMCPReceipts,
 } from 'librechat-data-provider';
-import type { ScheduleMethods, AppConfig, IBalance, IChatProject } from '@librechat/data-schemas';
+import type {
+  FixedScheduleResume,
+  FixedScheduleDrain,
+  FixedScheduleStop,
+  ScheduleMethods,
+  IScheduleRun,
+  AppConfig,
+  IChatProject,
+} from '@librechat/data-schemas';
 import type { TCheckpointerConfig } from 'librechat-data-provider';
 import type { ScheduleMCPOutcome } from 'librechat-data-provider';
 import type { Types } from 'mongoose';
@@ -26,13 +40,22 @@ import type {
   ScheduleMCPFailureInput,
   ScheduleMCPSettlementBoundary,
 } from './types';
+import type {
+  RecordScheduleOutcomeInput,
+  ScheduleExecutionMethods,
+  ScheduleLiveOptions,
+  ScheduleResumeClaimResult,
+  ScheduleResumeOptions,
+  ScheduleRunOutcomeStatus,
+} from './contracts';
 import type { SerializableJobData, ScheduleProviderOwner } from '../stream/interfaces/IJobStore';
 import type { AgentCheckpointGeneration } from '../agents/checkpointer';
 import type { RunGrantExecution } from '~/agents/authority/execution';
-import type { BalanceUpdateFields } from '../types/balance';
+import type { RunBalanceStore } from '../middleware/runBalance';
 import type { GetAppConfigOptions } from '../app/service';
 import {
   resolveScheduleProjectId,
+  DEFAULT_RUN_HISTORY_PAGE,
   DEFAULT_SCHEDULE_LIMITS,
   SCHEDULE_FILE_HOLD,
   hasResumeHandoffInFlight,
@@ -40,31 +63,41 @@ import {
   hasAbortInFlight,
 } from './types';
 import {
+  cancelUnstartedFixedOccurrence,
+  fixedOccurrenceDrained,
+  fixedTerminalExecution,
+  getFixedDrainJob,
+  privateTerminalExecution,
+} from './occurrence';
+import {
   deleteAgentCheckpoint,
   captureAgentCheckpointGeneration,
   checkpointStorageConfigs,
 } from '../agents/checkpointer';
-import { isStopConfirmed, PROVIDER_DRAIN_TIMEOUT_MS } from '../stream/interfaces/IJobStore';
+import {
+  isStopConfirmed,
+  PROVIDER_DRAIN_TIMEOUT_MS,
+  APPROVAL_EXPIRED_ERROR,
+} from '../stream/interfaces/IJobStore';
 import { isShutdownInProgress, getShutdownSignal } from '../app/shutdown';
 import { scheduleMCPFailurePriority } from '~/stream/scheduleFailure';
 import { fireSchedule, BALANCE_SKIP_DISABLE_THRESHOLD } from './fire';
 import { GenerationJobManager } from '../stream/GenerationJobManager';
-import { buildBalanceUpdateFields } from '../middleware/balance';
+import { createRunBalanceCheck } from '../middleware/runBalance';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { getAppConfigOptionsFromUser } from '../app/service';
 import { createTermsBlockCheck } from '../middleware/terms';
 import { OboTokenResolutionError } from '../mcp/oauth/obo';
 import { ScheduledMCPBearerError } from '../mcp/errors';
 import { startScheduleErasureSweep } from './erasure';
-import { getBalanceConfig } from '../app/config';
+import { isPrivateScheduleStream } from './private';
 import { isTopologySafeToArm } from './topology';
 import { waitUntilDeadline } from '~/mcp/utils';
 import { startScheduleEngine } from './engine';
 import { withCapacitySlot } from './capacity';
 import { isEnabled } from '../utils/common';
 
-/** Recordable terminal/paused run outcome, as accepted by `recordRunOutcome`. */
-type ScheduleRunOutcomeStatus = Parameters<ScheduleMethods['recordRunOutcome']>[0]['status'];
+export type { RecordScheduleOutcomeInput, ScheduleResumeClaimResult } from './contracts';
 
 /** How a TERMINAL job status projects onto its run row. Mirrors the reconciler's
  *  mapping, so a run settled from a retained job reads the same either way. */
@@ -98,23 +131,29 @@ function jobMatchesIdentity(
   return new Date(job.scheduledFor).getTime() === new Date(identity.scheduledFor).getTime();
 }
 
-export interface RecordScheduleOutcomeInput {
-  scheduleId?: string;
-  scheduledFor?: string | Date;
-  /** Exact generation whose terminal evidence is being persisted. */
-  streamId?: string;
-  jobCreatedAt?: number;
-  status: ScheduleRunOutcomeStatus;
-  conversationId?: string;
-  checkpointNamespace?: string;
-  /** Erase the row's reserved conversationId (pre-start abort: no conversation exists). */
-  clearConversationId?: boolean;
-  error?: string;
+/** Keep the generation runtime independent of the schedule service and resolve it only for schedules. */
+export async function recordExpiredScheduleApproval(
+  streamId: string,
+  job: SerializableJobData,
+  getService: () => Pick<SchedulesService, 'recordScheduleOutcome' | 'recordFixedApprovalExpiry'>,
+): Promise<void> {
+  if (!job.scheduleId || !job.scheduledFor) return;
+  const input: RecordScheduleOutcomeInput = {
+    scheduleId: job.scheduleId,
+    scheduledFor: job.scheduledFor,
+    streamId,
+    jobCreatedAt: job.createdAt,
+    ...(isPrivateScheduleStream(streamId) && { providerExecutionId: job.providerExecutionId }),
+    status: 'interrupted',
+    conversationId: job.conversationId ?? streamId,
+    error: 'Approval expired before a decision was made',
+  };
+  const service = getService();
+  const recorded = job.fixedScheduleToken
+    ? await service.recordFixedApprovalExpiry(input, job)
+    : await service.recordScheduleOutcome(input);
+  if (!recorded) throw new Error('Failed to settle expired scheduled approval');
 }
-
-export type ScheduleResumeClaimResult =
-  | { capacitySlot: number; claimToken: string; leaseBy: string }
-  | { conflict: 'capacity' | 'overlap' | 'not-paused' | 'inactive' };
 
 /**
  * Api-side dependencies the schedules service needs injected: model methods,
@@ -122,7 +161,7 @@ export type ScheduleResumeClaimResult =
  * else (job store and tenant context) lives in `@librechat/api` and is imported
  * directly.
  */
-export interface SchedulesServiceDeps {
+export interface SchedulesServiceDeps extends RunBalanceStore {
   preflightMCP: ScheduleMCPPreflight;
   methods: ScheduleMethods & {
     getRoleByName: (
@@ -155,29 +194,6 @@ export interface SchedulesServiceDeps {
     role?: string;
     termsAccepted?: boolean;
   } | null>;
-  /** Reads the balance record together with the credits unexpired in-flight reservations hold. */
-  findBalance: (userId: string, options?: { applyReset?: boolean }) => Promise<IBalance | null>;
-  /**
-   * Upserts a balance record. `setOnInsert` carries fields that must ONLY apply to a
-   * document this call creates — chiefly the starting credit — so a record created by a
-   * concurrent charge is never overwritten with a fresh balance.
-   */
-  upsertBalance: (
-    userId: string,
-    update: { set: Partial<BalanceUpdateFields>; setOnInsert: Partial<BalanceUpdateFields> },
-  ) => Promise<IBalance | null>;
-  /**
-   * Compare-and-set initialization for an EXISTING balance whose `tokenCredits` is still
-   * null. Writes the starting credit (and any refill-config sync) only while
-   * `{ user, tokenCredits: null }` still matches — never an upsert — so a concurrent
-   * initializer/charge that already set credits between the read and this write is not
-   * clobbered. Returns the winning document, or `null` when the CAS did not match (the
-   * caller re-reads the winner rather than restoring credits).
-   */
-  initializeNullBalance: (
-    userId: string,
-    update: { tokenCredits: number; sync: Partial<BalanceUpdateFields> },
-  ) => Promise<IBalance | null>;
   resolveAgentFireAccess: (
     agentId: string,
     user: ScheduleUserContext,
@@ -200,7 +216,7 @@ export interface SchedulesServiceDeps {
   getTriggerDelivery: ScheduleEngineDeps['getTriggerDelivery'];
 }
 
-export interface SchedulesService {
+export interface SchedulesService extends ScheduleExecutionMethods {
   getLimits: (user?: ScheduleUserContext) => Promise<ScheduleLimits>;
   engineDeps: ScheduleEngineDeps;
   fireScheduleNow: (
@@ -208,7 +224,10 @@ export interface SchedulesService {
     limits: ScheduleLimits,
     options?: { signal?: AbortSignal },
   ) => Promise<FireResult | null>;
-  recordScheduleOutcome: (input: RecordScheduleOutcomeInput) => Promise<boolean>;
+  recordFixedApprovalExpiry: (
+    input: RecordScheduleOutcomeInput,
+    job: SerializableJobData,
+  ) => Promise<boolean>;
   recordMCPToolAuthFailure: (input: ScheduleMCPFailureInput) => Promise<boolean>;
   getMCPReceiptRetryPolicy: (
     input: ScheduleMCPFailureInput,
@@ -237,18 +256,23 @@ export interface SchedulesService {
      *  owner deferred past its poll budget still converges where no reconciler is armed. */
     settle?: { status: ScheduleRunOutcomeStatus; conversationId?: string; error?: string };
   }) => Promise<void>;
+  beginFixedScheduleStop: ScheduleMethods['beginFixedScheduleStop'];
+  releaseFixedScheduleStop: ScheduleMethods['releaseFixedScheduleStop'];
+  bindFixedScheduleStop: (ref: FixedScheduleStop) => Promise<boolean>;
+  acknowledgeFixedScheduleStop: (ref: FixedScheduleStop) => Promise<boolean>;
   /** Re-enters a paused occurrence into the DB-enforced global/same-schedule
    * capacity set before its approval job is allowed to resume. */
   claimScheduleResume: (
     scheduleId: string,
     scheduledFor: string | Date,
-    options?: { expectedConfigRevision?: number; automatic?: boolean },
+    options?: ScheduleResumeOptions,
   ) => Promise<ScheduleResumeClaimResult>;
   /** Guarded rollback when the approval CAS did not consume the paused action. */
   releaseScheduleResumeClaim: (
     scheduleId: string,
     scheduledFor: string | Date,
     capacitySlot: number,
+    fixed?: FixedScheduleResume,
   ) => Promise<boolean>;
   /** Atomically validates the live schedule generation after the approval CAS and
    * releases its short-lived document fence. This is the resume linearization point. */
@@ -260,19 +284,6 @@ export interface SchedulesService {
   ) => Promise<boolean>;
   /** Releases only the schedule-document fence after an unconsumed/ambiguous approval CAS. */
   releaseScheduleResumeFence: (scheduleId: string, leaseBy: string) => Promise<void>;
-  /**
-   * Whether a schedule is still live (exists and not soft-deleted). The loopback
-   * chat controller calls this right after creating the generation job to re-fence
-   * a fire against a delete/quiesce that landed in the claim -> POST window (when
-   * the reservation row exists but the job did not yet, so the deletion's abort
-   * missed it) — aborting before any messages are persisted.
-   */
-  isScheduleLive: (
-    scheduleId: string,
-    expectedConfigRevision?: number,
-    options?: { automatic?: boolean; policy?: boolean; scheduledFor?: string | Date },
-  ) => Promise<boolean>;
-  /** Soft-deletes an owner's schedule: stop claims, abort active runs, drain, erase. */
   deleteScheduleForOwner: (scheduleId: string, userId: string) => Promise<ScheduleDeleteResult>;
   /**
    * Quiesces all of a user's schedules ahead of account deletion (reversible suspension +
@@ -543,9 +554,14 @@ export function createScheduleLimitsResolver(
     const projectId = config.projectId?.trim() || undefined;
     return {
       enabled: config.use !== false,
+      ...(config.fixed === true && { fixed: true }),
+      ...(config.fixedDispatch === true && { fixedDispatch: true }),
       ...(config.mcpConsent && {
         mcpConsent: {
           enabled: config.mcpConsent.enabled === true,
+          ...(config.mcpConsent.resources && {
+            declaredServers: Object.keys(config.mcpConsent.resources),
+          }),
           maxLifetimeHours: config.mcpConsent.maxLifetimeHours ?? DEFAULT_RUN_GRANT_LIFETIME_HOURS,
           ...(config.mcpConsent.requireAfter != null && {
             requireAfterMs: Date.parse(config.mcpConsent.requireAfter),
@@ -565,8 +581,18 @@ export function createScheduleLimitsResolver(
         config.mcpPreflightTimeoutMs ?? DEFAULT_SCHEDULE_LIMITS.mcpPreflightTimeoutMs,
       requireProject: config.requireProject === true || projectId != null,
       ...(projectId != null && { projectId }),
+      history: runHistoryPage(config.history),
     };
   };
+}
+
+/** The history page sizes a deployment set, with the default never above the maximum. */
+export function runHistoryPage(
+  configured: { pageSize?: number; maxPageSize?: number } | undefined,
+): { pageSize: number; maxPageSize: number } {
+  const maxPageSize = configured?.maxPageSize ?? DEFAULT_RUN_HISTORY_PAGE.maxPageSize;
+  const pageSize = Math.min(configured?.pageSize ?? DEFAULT_RUN_HISTORY_PAGE.pageSize, maxPageSize);
+  return { pageSize, maxPageSize };
 }
 
 export function createSchedulesService(
@@ -669,16 +695,9 @@ export function createSchedulesService(
   const STOP_BARRIER_TIMEOUT_MS = timings?.stopBarrierTimeoutMs ?? 5 * 1000;
   const STOP_BARRIER_POLL_MS = timings?.stopBarrierPollMs ?? 100;
 
-  /**
-   * Whether a refill would top up this zero-credit balance record right now,
-   * mirroring the chat balance check's auto-refill eligibility (record-based).
-   */
-  function isRefillEligible(record: IBalance | null | undefined): boolean {
-    return record != null && isBalanceRefillDue(record, new Date());
-  }
-
   const engineDeps: ScheduleEngineDeps = {
     reconcileRetainedJobs,
+    drainFixedRun,
     eraseSettledSchedule,
     preflightMCP: deps.preflightMCP,
     methods,
@@ -703,91 +722,7 @@ export function createSchedulesService(
       const role = await methods.getRoleByName(user.role);
       return role?.permissions?.[PermissionTypes.SCHEDULES]?.[Permissions.USE] === true;
     },
-    isOutOfBalance: async (user) => {
-      const appConfig = await deps.getAppConfig(getAppConfigOptionsFromUser(user));
-      const balanceConfig = getBalanceConfig(appConfig);
-      if (balanceConfig?.enabled !== true) {
-        return false;
-      }
-      let record = await deps.findBalance(user.id, { applyReset: false });
-      // Credits in-flight requests hold are unavailable to this fire as well: the chat
-      // balance check admits against the unreserved amount. Taken from this read because
-      // the initialization/sync writes below return the record without the total.
-      let reservedCredits = record?.reservedCredits ?? 0;
-      // Initialize/sync the record exactly as the chat's balance middleware would,
-      // so a new user's startBalance is applied before we read it (avoids skipping
-      // a schedule that an interactive chat would have allowed).
-      if (balanceConfig.startBalance != null) {
-        const updateFields = buildBalanceUpdateFields(balanceConfig, record, user.id);
-        if (Object.keys(updateFields).length > 0) {
-          // The read above and every write below are separate statements, and the credit
-          // field is an INITIALIZATION value: a concurrent charge that set-and-spent the
-          // record in between must never be handed back its starting balance. Each case
-          // fences the credit write so it can only create, never restore, credits. The
-          // refill-config fields are a genuine sync and never carry a credit.
-          const {
-            user: initUser,
-            tokenCredits,
-            allotment,
-            allottedAt,
-            lastRefill,
-            ...syncFields
-          } = updateFields;
-          // The grant tuple is written only with the credit, so a racing creator keeps its period.
-          const grant = { allotment, allottedAt, lastRefill };
-          if (record == null) {
-            // ABSENT record: upsert. The credit rides `$setOnInsert` so a document created
-            // by a concurrent charge keeps its charged balance; the refill-config sync is
-            // a legitimate `$set`.
-            record = await deps.upsertBalance(user.id, {
-              set: syncFields,
-              setOnInsert: {
-                ...(initUser != null ? { user: initUser } : {}),
-                ...(tokenCredits != null ? { tokenCredits, ...grant } : {}),
-              },
-            });
-          } else if (tokenCredits != null) {
-            // EXISTING record with a null credit: a blind `$set` would restore credits a
-            // concurrent initializer/charge already set and spent between the read and
-            // here. Initialize under a `{ tokenCredits: null }` CAS; on a miss re-read the
-            // winner's balance instead of overwriting it.
-            // The allotment rides the CAS so it is written only with the credit it describes.
-            const initialized = await deps.initializeNullBalance(user.id, {
-              tokenCredits,
-              sync: { ...syncFields, ...grant },
-            });
-            record =
-              initialized ?? (await deps.findBalance(user.id, { applyReset: false })) ?? record;
-          } else if (Object.keys(syncFields).length > 0) {
-            // EXISTING record with a real credit: only refill-config sync remains, which
-            // never touches `tokenCredits` and is safe to `$set` directly.
-            record = await deps.upsertBalance(user.id, { set: syncFields, setOnInsert: {} });
-          }
-        }
-      }
-      if (
-        balanceConfig.autoRefillEnabled === true &&
-        record?.refillMode === 'reset' &&
-        isBalanceRefillDue(record, new Date())
-      ) {
-        record = await deps.findBalance(user.id, { applyReset: true });
-        reservedCredits = record?.reservedCredits ?? 0;
-      }
-      const credits = (record?.tokenCredits ?? 0) - reservedCredits;
-      if (credits > 0) {
-        return false;
-      }
-      // At/below zero: an auto-refill user is only spared a pre-skip when a refill
-      // would actually fire now (mirrors the chat balance check's eligibility). If
-      // they aren't eligible yet, or the refill settings are incomplete, pre-skip as
-      // a balance skip — otherwise the zero-credit fire reaches the chat, is rejected
-      // there, and records a generic error that walks the schedule toward
-      // too_many_failures instead of skipped_balance/insufficient_balance.
-      if (balanceConfig.autoRefillEnabled === true && isRefillEligible(record)) {
-        return false;
-      }
-      return true;
-    },
+    isOutOfBalance: createRunBalanceCheck(deps),
     // Mirrors the loopback chat route's authorization (role AGENTS:USE + resource
     // VIEW with the manage:agents bypass); shared with the create/update precheck
     // so the two never diverge.
@@ -837,8 +772,10 @@ export function createSchedulesService(
         (job.tenantId ?? null) === pending.identity.tenantId
           ? pending.outcomes.reduce(preferFailure, job.scheduleMCPFailure ?? pending.outcomes[0])
           : job.scheduleMCPFailure;
+      const fixedTerminal = fixedTerminalExecution(job);
       return {
         status: job.status,
+        ...(fixedTerminal && { fixedTerminal }),
         createdAt: job.createdAt,
         checkpointNamespace: job.checkpointNamespace,
         scheduleId: job.scheduleId,
@@ -929,15 +866,82 @@ export function createSchedulesService(
         });
       return true;
     },
+    reconcileFixedHolds: async (olderThan, limit) => {
+      const runs = await methods.getScheduleHoldsForRelease(olderThan, limit);
+      for (const run of runs) {
+        if (!run.fixedScheduleTarget) continue;
+        try {
+          if (run.fixedScheduleAdmission === 'never_started' && run.deliveryKey) {
+            await methods.releaseDeclinedScheduleHold({
+              scheduleId: run.scheduleId,
+              scheduledFor: run.scheduledFor,
+              userId: String(run.user),
+              tenantId: run.tenantId,
+              conversationId: run.fixedScheduleTarget,
+              deliveryKey: run.deliveryKey,
+            });
+            continue;
+          }
+          if (!run.jobCreatedAt) continue;
+          if (run.fixedJob) {
+            const job = run.fixedJob;
+            if (!run.fixedDrainExecution || job.createdAt !== run.jobCreatedAt.getTime()) continue;
+            const proof = {
+              scheduleId: run.scheduleId,
+              scheduledFor: run.scheduledFor,
+              userId: String(run.user),
+              tenantId: run.tenantId,
+              conversationId: run.fixedScheduleTarget,
+              streamId: job.streamId,
+              checkpointNamespace: job.checkpointNamespace,
+              createdAt: job.createdAt,
+              providerExecutionId: run.fixedDrainExecution,
+            };
+            await tenantStorage.run({ tenantId: proof.tenantId, userId: proof.userId }, () =>
+              methods.releaseSettledScheduleHold(proof, fixedOccurrenceToken(proof)),
+            );
+            continue;
+          }
+          await engineDeps.clearReconciledJob(run.fixedScheduleTarget, {
+            scheduleId: run.scheduleId,
+            scheduledFor: run.scheduledFor,
+            createdAt: run.jobCreatedAt.getTime(),
+            fixedSchedule: true,
+            ...(run.fixedDrainExecution && {
+              fixedDrain: {
+                scheduleId: run.scheduleId,
+                scheduledFor: run.scheduledFor,
+                userId: String(run.user),
+                tenantId: run.tenantId,
+                conversationId: run.fixedScheduleTarget,
+                createdAt: run.jobCreatedAt.getTime(),
+                providerExecutionId: run.fixedDrainExecution,
+              },
+            }),
+          });
+        } catch {
+          logger.warn('[schedules] fixed hold release deferred for a run');
+        }
+      }
+      await methods.markRunsReconciled(runs);
+    },
     clearReconciledJob: async (conversationId, identity) => {
       const store = GenerationJobManager.getJobStore();
-      if (store == null) {
+      const job = await store?.getJob(conversationId);
+      const drain = identity.fixedDrain;
+      if (drain && (!job || job.createdAt !== drain.createdAt)) {
+        // The terminal owner's receipt survives job loss. Never delete a successor.
+        await methods.releaseSettledScheduleHold(drain, fixedOccurrenceToken(drain));
         return;
       }
-      const job = await store.getJob(conversationId);
       // Only delete when the job still carries THIS run's identity, so a
       // replacement generation occupying the same conversationId is never destroyed.
-      if (job == null || !jobMatchesIdentity(job, identity)) {
+      if (
+        store == null ||
+        job == null ||
+        (identity.fixedSchedule && !job.fixedScheduleToken) ||
+        !jobMatchesIdentity(job, identity)
+      ) {
         return;
       }
       if (
@@ -948,6 +952,46 @@ export function createSchedulesService(
         job.status === 'requires_action'
       )
         return;
+      if (job.fixedScheduleToken) {
+        const ref = {
+          scheduleId: identity.scheduleId,
+          scheduledFor: new Date(identity.scheduledFor),
+          userId: job.userId,
+          tenantId: job.tenantId,
+          conversationId,
+        };
+        if (
+          !fixedOccurrenceDrained(job, ref) ||
+          !job.providerExecutionId ||
+          (drain &&
+            (drain.providerExecutionId !== job.providerExecutionId ||
+              fixedOccurrenceToken(drain) !== job.fixedScheduleToken))
+        )
+          return;
+        const execution = {
+          ...ref,
+          createdAt: job.createdAt,
+          providerExecutionId: job.providerExecutionId,
+        };
+        // Older owners can still supply exact live proof. A staged pause is not terminal proof.
+        if (
+          !drain &&
+          !(await GenerationJobManager.hasProviderDrainReceipt(
+            conversationId,
+            job.createdAt,
+            job.providerExecutionId,
+          ))
+        )
+          return;
+        if (
+          !(await methods.releaseSettledScheduleHold(
+            execution,
+            job.fixedScheduleToken,
+            drain ? undefined : true,
+          ))
+        )
+          return;
+      }
       if (job.preserveForScheduleReconcile === true)
         await GenerationJobManager.updateMetadata(
           conversationId,
@@ -1020,6 +1064,8 @@ export function createSchedulesService(
       clearReconciledJob: engineDeps.clearReconciledJob,
       abortScheduledJob: engineDeps.abortScheduledJob,
       reconcileRetainedJobs,
+      drainFixedRun,
+      reconcileFixedHolds: engineDeps.reconcileFixedHolds,
       eraseSettledSchedule,
       // If topology itself prevented arming, this process's missing job says
       // nothing about peer liveness. If only index creation failed, the topology
@@ -1301,6 +1347,31 @@ export function createSchedulesService(
     });
   }
 
+  async function recoverPrivateStop(job: SerializableJobData): Promise<void> {
+    if (job.status !== 'aborted' || !job.finalEvent) return;
+    const proof = privateTerminalExecution(job, false);
+    if (!proof) return;
+    // Only abortJob's normal FINAL follows a successful beforePublish. A terminal
+    // status or stale-owner reconciliation frame does not certify the Stop writes.
+    const frame = JSON.parse(job.finalEvent) as {
+      final?: boolean;
+      aborted?: boolean;
+      reconcile?: boolean;
+    } | null;
+    if (frame?.final !== true || frame.aborted !== true || frame.reconcile === true) return;
+    if (
+      !(await GenerationJobManager.hasProviderDrainReceipt(
+        proof.streamId,
+        proof.createdAt,
+        proof.providerExecutionId,
+      ))
+    )
+      return;
+    await tenantStorage.run({ tenantId: proof.tenantId, userId: proof.userId }, () =>
+      methods.recoverFixedScheduleStop(proof),
+    );
+  }
+
   /** The job outbox survives both owner death and a crash after Mongo bookkeeping. Resolves how many
    *  retained jobs it examined, so the fallback sweep can tell an empty outbox from a busy one. */
   async function reconcileRetainedJobs(): Promise<number> {
@@ -1379,11 +1450,15 @@ export function createSchedulesService(
           ? { status: 'interrupted' as const, error: undefined }
           : retainedOutcome(job, job.status === 'complete' ? 'success' : 'error');
       try {
+        if (isPrivateScheduleStream(job.streamId)) await recoverPrivateStop(job);
         await recordScheduleOutcome({
           scheduleId: job.scheduleId,
           scheduledFor: job.scheduledFor,
           streamId: job.streamId,
           jobCreatedAt: job.createdAt,
+          ...(isPrivateScheduleStream(job.streamId) && {
+            providerExecutionId: job.providerExecutionId,
+          }),
           conversationId: job.conversationId,
           status: intended.status,
           error: intended.error,
@@ -1449,17 +1524,137 @@ export function createSchedulesService(
     }
   }
 
-  async function recordScheduleOutcome({
-    scheduleId,
-    scheduledFor,
-    streamId,
-    jobCreatedAt,
-    status,
-    conversationId,
-    checkpointNamespace,
-    clearConversationId,
-    error,
-  }: RecordScheduleOutcomeInput): Promise<boolean> {
+  /** The live private job and its exact owner receipt certify the Mongo transition.
+   * A durable terminal row takes over hold recovery only after bookkeeping commits. */
+  async function recordPrivateOutcome(
+    input: RecordScheduleOutcomeInput,
+    expiry?: SerializableJobData,
+  ): Promise<boolean> {
+    const { streamId, jobCreatedAt, providerExecutionId, scheduleId, scheduledFor, status } = input;
+    if (
+      !streamId ||
+      !jobCreatedAt ||
+      !providerExecutionId ||
+      !scheduleId ||
+      !scheduledFor ||
+      status === 'requires_action'
+    )
+      return false;
+    const store = GenerationJobManager.getJobStore();
+    for (let attempt = 0; attempt < OUTCOME_RETRY_ATTEMPTS; attempt++) {
+      try {
+        const job = await store.getJob(streamId);
+        if (
+          !job ||
+          job.streamId !== streamId ||
+          job.createdAt !== jobCreatedAt ||
+          job.providerExecutionId !== providerExecutionId ||
+          job.scheduleId !== scheduleId ||
+          new Date(job.scheduledFor ?? '').getTime() !== new Date(scheduledFor).getTime() ||
+          (input.conversationId != null && input.conversationId !== job.conversationId) ||
+          (expiry && (job.status !== 'aborted' || job.error !== APPROVAL_EXPIRED_ERROR))
+        )
+          return false;
+        const proof = privateTerminalExecution(job, expiry != null);
+        if (
+          !proof ||
+          (!(job.status === 'error' && job.providerOwnerLossExecutionId === providerExecutionId) &&
+            !(await GenerationJobManager.hasProviderDrainReceipt(
+              streamId,
+              jobCreatedAt,
+              providerExecutionId,
+            )))
+        )
+          return false;
+        return await tenantStorage.run(
+          { tenantId: proof.tenantId, userId: proof.userId },
+          async () => {
+            const key = receiptKey(streamId, jobCreatedAt);
+            const boundary = mcpBoundaries.get(key);
+            if (boundary?.scheduleId === scheduleId) {
+              boundary.flight ??= boundary.quiesce();
+              await boundary.flight;
+              if (mcpBoundaries.get(key) === boundary) mcpBoundaries.delete(key);
+            }
+            let pending = pendingBearerFailures.get(key);
+            if (
+              pending?.identity?.scheduleId === scheduleId &&
+              !pending.admitted &&
+              !(await recordMCPToolAuthFailure(pending))
+            )
+              return false;
+            pending = pendingBearerFailures.get(key);
+            if (pending?.identity?.scheduleId === scheduleId && !pending.admitted) return false;
+            const mcp = mergeReceipts(
+              readScheduleMCPReceipts(job.scheduleOutcomeError),
+              job.scheduleMCPFailure ? [job.scheduleMCPFailure] : [],
+              pending?.identity?.scheduleId === scheduleId ? pending.outcomes : [],
+            );
+            const owner = await engineDeps.getUserContext(proof.userId);
+            if (job.status === 'aborted' && job.pendingActionId != null && !expiry) {
+              const cfg = owner
+                ? (await deps.getAppConfig(getAppConfigOptionsFromUser(owner)))?.endpoints?.agents
+                    ?.checkpointer
+                : undefined;
+              const stores = await checkpointStorageConfigs(proof.userId, proof.tenantId, cfg);
+              for (const storage of stores) {
+                await deleteAgentCheckpoint(proof.conversationId, storage, undefined, {
+                  checkpointNamespace: proof.checkpointNamespace,
+                  throwOnError: true,
+                });
+              }
+            }
+            const limits = await getLimits(owner ?? undefined);
+            if (
+              !(await methods.recordPrivateFixedOutcome({
+                scheduleId,
+                scheduledFor: proof.scheduledFor,
+                status: job.status === 'aborted' && !expiry ? 'interrupted' : status,
+                error:
+                  job.status === 'aborted' && !expiry && status !== 'interrupted'
+                    ? undefined
+                    : input.error,
+                mcp,
+                fixedTerminal: proof,
+                autoDisableAfterFailures: limits.autoDisableAfterFailures,
+                balanceSkipDisableThreshold: BALANCE_SKIP_DISABLE_THRESHOLD,
+              }))
+            )
+              return false;
+            if (!(await methods.releaseSettledScheduleHold(proof, fixedOccurrenceToken(proof))))
+              return false;
+            if (pendingBearerFailures.get(key) === pending) pendingBearerFailures.delete(key);
+            if (job.terminalHostActionPending !== true)
+              await store.deleteJob(streamId, jobCreatedAt);
+            await eraseSettledSchedule(scheduleId).catch((err) => {
+              logger.warn(`[schedules] erase-on-settle failed for ${scheduleId}:`, err);
+            });
+            return true;
+          },
+        );
+      } catch (error) {
+        logger.warn('[schedules] private terminal settlement deferred:', error);
+      }
+    }
+    return false;
+  }
+
+  async function recordScheduleOutcome(
+    input: RecordScheduleOutcomeInput,
+    expiry?: SerializableJobData,
+  ): Promise<boolean> {
+    const {
+      scheduleId,
+      scheduledFor,
+      streamId,
+      jobCreatedAt,
+      status,
+      conversationId,
+      checkpointNamespace,
+      clearConversationId,
+      error,
+    } = input;
+    if (isPrivateScheduleStream(streamId)) return recordPrivateOutcome(input, expiry);
     if (!scheduleId || !scheduledFor) {
       return true;
     }
@@ -1516,14 +1711,18 @@ export function createSchedulesService(
       if (!acknowledged?.admitted) return false;
       mcp = mergeReceipts(mcp, acknowledged.outcomes);
     }
+    let fixedTerminal: FixedScheduleDrain | undefined;
     if (streamId && jobCreatedAt != null) {
       try {
-        const job = await GenerationJobManager.getJobStore()?.getJob(streamId);
+        // The expiry CAS already selected this segment. A store reread can lose it.
+        const job = expiry ?? (await GenerationJobManager.getJobStore()?.getJob(streamId));
         if (
           job?.createdAt === jobCreatedAt &&
+          (!expiry || (job.streamId === streamId && job.error === APPROVAL_EXPIRED_ERROR)) &&
           job.scheduleId === scheduleId &&
           new Date(job.scheduledFor ?? '').getTime() === new Date(scheduledFor).getTime()
         ) {
+          if (terminal) fixedTerminal = fixedTerminalExecution(job, true);
           mcp = mergeReceipts(
             mcp,
             readScheduleMCPReceipts(job.scheduleOutcomeError),
@@ -1534,6 +1733,8 @@ export function createSchedulesService(
         return false;
       }
     }
+
+    if (expiry && !fixedTerminal) return false;
 
     let pauseState: Awaited<ReturnType<ScheduleMethods['getScheduleRunAbortState']>> | undefined;
     if (!terminal && !pending && mcp.length === 0) {
@@ -1571,7 +1772,7 @@ export function createSchedulesService(
       effectiveError = mcp.some((item) => item.reason)
         ? encodeReceipts(mcp)
         : 'MCP unattended authorization unavailable';
-    if (terminal && streamId && jobCreatedAt != null && !retiredPolicyGeneration) {
+    if (terminal && streamId && jobCreatedAt != null && !retiredPolicyGeneration && !expiry) {
       try {
         await GenerationJobManager.updateMetadata(
           streamId,
@@ -1596,7 +1797,7 @@ export function createSchedulesService(
     }
     if (missingAuth && status === 'requires_action' && (!streamId || jobCreatedAt == null))
       return false;
-    if (missingAuth && streamId && jobCreatedAt != null && !retiredPolicyGeneration) {
+    if (missingAuth && streamId && jobCreatedAt != null && !retiredPolicyGeneration && !expiry) {
       try {
         const live = await GenerationJobManager.getJobStore()?.getJob(streamId);
         if (
@@ -1627,7 +1828,7 @@ export function createSchedulesService(
         const schedule = await methods.getScheduleById(scheduleId);
         const owner = schedule ? await engineDeps.getUserContext(schedule.user) : null;
         const limits = await getLimits(owner ?? undefined);
-        await methods.recordRunOutcome({
+        const outcome = {
           scheduleId,
           scheduledFor: new Date(scheduledFor),
           status: effectiveStatus,
@@ -1638,10 +1839,17 @@ export function createSchedulesService(
             : {}),
           error: effectiveError,
           ...(mcp.length > 0 ? { mcp } : {}),
+          ...(fixedTerminal && { fixedTerminal }),
           autoDisableAfterFailures: limits.autoDisableAfterFailures,
           balanceSkipDisableThreshold: BALANCE_SKIP_DISABLE_THRESHOLD,
-        });
-        if (terminal && streamId && jobCreatedAt != null && !retiredPolicyGeneration) {
+        };
+        if (expiry && fixedTerminal) {
+          if (!(await methods.recordFixedExpiryOutcome({ ...outcome, fixedTerminal })))
+            return false;
+        } else {
+          await methods.recordRunOutcome(outcome);
+        }
+        if (terminal && streamId && jobCreatedAt != null && !retiredPolicyGeneration && !expiry) {
           try {
             const current = await GenerationJobManager.getJobStore()?.getJob(streamId);
             if (
@@ -1659,11 +1867,19 @@ export function createSchedulesService(
               (!latest.admitted || mergeReceipts(mcp, latest.outcomes).length !== mcp.length)
             )
               return false;
-            await GenerationJobManager.updateMetadata(
-              streamId,
-              { preserveForScheduleReconcile: false },
-              jobCreatedAt,
-            );
+            if (current?.createdAt === jobCreatedAt && current.fixedScheduleToken) {
+              await engineDeps.clearReconciledJob(streamId, {
+                scheduleId,
+                scheduledFor,
+                createdAt: jobCreatedAt,
+              });
+            } else {
+              await GenerationJobManager.updateMetadata(
+                streamId,
+                { preserveForScheduleReconcile: false },
+                jobCreatedAt,
+              );
+            }
           } catch (error) {
             logger.warn('[schedules] failed to release terminal outcome evidence:', error);
             return false;
@@ -1759,15 +1975,27 @@ export function createSchedulesService(
   async function isScheduleLive(
     scheduleId: string,
     expectedConfigRevision?: number,
-    options?: { automatic?: boolean; policy?: boolean; scheduledFor?: string | Date },
+    options?: ScheduleLiveOptions,
   ): Promise<boolean> {
     if (!scheduleId) {
       return false;
     }
-    const schedule = await methods.getScheduleById(scheduleId);
+    const fixed = options?.fixed;
+    const schedule = await methods.getScheduleById(scheduleId, ...(fixed ? [fixed.userId] : []));
     if (schedule == null) {
       return false;
     }
+    if (
+      fixed &&
+      (schedule.tenantId !== fixed.tenantId ||
+        schedule.target !== 'fixed' ||
+        schedule.targetConversationId !== fixed.conversationId ||
+        schedule.agent_id !== fixed.agentId ||
+        schedule.erased === true ||
+        schedule.deletionSuspension != null ||
+        schedule.configRevision !== expectedConfigRevision)
+    )
+      return false;
     // An AUTOMATIC fire must still be wanted. A policy auto-disable (too many failures,
     // insufficient balance) flips `enabled` WITHOUT touching configRevision, so the
     // revision fence below cannot see it — an occurrence already in the claim-to-
@@ -1797,7 +2025,7 @@ export function createSchedulesService(
     // checks above can see it, and approving the pause would start a fresh billed
     // continuation the operator believes is stopped. Applies to manual runs too: an
     // emergency stop must stop those approvals as well.
-    if (options?.policy === true) {
+    if (options?.policy === true || fixed) {
       if (await engineDeps.isGloballyDisabled()) {
         return false;
       }
@@ -1805,11 +2033,25 @@ export function createSchedulesService(
       if (owner == null) {
         return false;
       }
-      const limits = await engineDeps.runInTenantContext(owner, () => getLimits(owner));
-      if (!limits.enabled) {
-        return false;
-      }
-      if (!(await engineDeps.hasScheduleAccess(owner))) {
+      if (fixed && (owner.id !== fixed.userId || owner.tenantId !== fixed.tenantId)) return false;
+      const [limits, hasAccess, deleting, agentAccess, deployment] = await Promise.all([
+        engineDeps.runInTenantContext(owner, () => getLimits(owner)),
+        engineDeps.hasScheduleAccess(owner),
+        fixed ? deps.isUserDeleting(owner.id) : false,
+        fixed ? engineDeps.agentAccess(fixed.agentId, owner) : 'ok',
+        fixed?.dispatch ? getLimits() : undefined,
+      ]);
+      if (
+        !limits.enabled ||
+        !hasAccess ||
+        (fixed && limits.fixed !== true) ||
+        (fixed?.dispatch &&
+          (limits.fixedDispatch !== true ||
+            deployment?.fixedDispatch !== true ||
+            !deployment.enabled)) ||
+        deleting ||
+        agentAccess !== 'ok'
+      ) {
         return false;
       }
       // Project policy belongs HERE rather than in the resume claim: this branch's
@@ -1860,7 +2102,7 @@ export function createSchedulesService(
   async function claimScheduleResume(
     scheduleId: string,
     scheduledFor: string | Date,
-    options?: { expectedConfigRevision?: number; automatic?: boolean },
+    options?: ScheduleResumeOptions,
   ): Promise<ScheduleResumeClaimResult> {
     const schedule = await methods.getScheduleById(scheduleId);
     if (schedule == null) {
@@ -1916,6 +2158,7 @@ export function createSchedulesService(
               scheduleId,
               new Date(scheduledFor),
               capacitySlot,
+              ...(options?.fixed ? ([options.fixed] as const) : []),
             );
             return 'conflict' in attempt && attempt.conflict === 'slot-taken'
               ? 'slot-taken'
@@ -1952,8 +2195,14 @@ export function createSchedulesService(
     scheduleId: string,
     scheduledFor: string | Date,
     capacitySlot: number,
+    fixed?: FixedScheduleResume,
   ): Promise<boolean> {
-    return methods.releaseRunResumeClaim(scheduleId, new Date(scheduledFor), capacitySlot);
+    return methods.releaseRunResumeClaim(
+      scheduleId,
+      new Date(scheduledFor),
+      capacitySlot,
+      ...(fixed ? ([fixed] as const) : []),
+    );
   }
 
   async function finalizeScheduleResumeClaim(
@@ -2054,6 +2303,92 @@ export function createSchedulesService(
     return true;
   }
 
+  /** Fixed occurrences never borrow the public conversation's job or its absence. */
+  async function drainFixedRun(run: IScheduleRun, userId: string): Promise<boolean> {
+    if (String(run.user) !== userId || !run.fixedScheduleTarget || !run.deliveryKey) return false;
+    const ref = {
+      scheduleId: run.scheduleId,
+      scheduledFor: run.scheduledFor,
+      conversationId: run.fixedScheduleTarget,
+      deliveryKey: run.deliveryKey,
+      tenantId: run.tenantId,
+      userId,
+    };
+    try {
+      return await tenantStorage.run({ tenantId: ref.tenantId, userId }, async () => {
+        if (!run.fixedJob) {
+          if (!(await cancelUnstartedFixedOccurrence(run, methods.cancelFixedScheduleRun)))
+            return false;
+          await methods.recordRunOutcome({
+            scheduleId: ref.scheduleId,
+            scheduledFor: ref.scheduledFor,
+            status: 'interrupted',
+            error: 'Schedule stopped before the run started',
+            autoDisableAfterFailures: DEFAULT_SCHEDULE_LIMITS.autoDisableAfterFailures,
+          });
+          return true;
+        }
+        const store = GenerationJobManager.getJobStore();
+        if (!store) return false;
+        let job = await getFixedDrainJob(ref, methods, store);
+        if (!job?.providerExecutionId) return false;
+        const { streamId, createdAt, providerExecutionId } = job;
+        if (job.status === 'running' || job.status === 'requires_action') {
+          // Do not interrupt pause persistence or a hand-off to another provider.
+          if (job.status === 'requires_action') {
+            const { pendingActionId: actionId, checkpointNamespace } = job;
+            if (
+              !actionId ||
+              !checkpointNamespace ||
+              job.terminalPersistencePending !== false ||
+              job.providerDrained !== true ||
+              !(await GenerationJobManager.hasProviderDrainReceipt(
+                streamId,
+                createdAt,
+                providerExecutionId,
+              )) ||
+              !(await methods.fenceFixedSchedulePauseForDeletion({
+                ...ref,
+                streamId,
+                createdAt,
+                providerExecutionId,
+                checkpointNamespace,
+                actionId,
+              }))
+            )
+              return false;
+          }
+          const result = await GenerationJobManager.abortJob(streamId, {
+            expectedCreatedAt: createdAt,
+            expectedProviderExecutionId: providerExecutionId,
+            expectedActiveStatus: job.status,
+            awaitProviderDrain: true,
+          });
+          if (!isStopConfirmed(result) || result.persistenceFailed) return false;
+          job = await getFixedDrainJob(ref, methods, store);
+          if (job?.createdAt !== createdAt || job.providerExecutionId !== providerExecutionId)
+            return false;
+        }
+        const outcome =
+          job.status === 'aborted'
+            ? { status: 'interrupted' as const, error: 'Schedule stopped' }
+            : retainedOutcome(job, job.status === 'complete' ? 'success' : 'error');
+        return recordPrivateOutcome({
+          ...outcome,
+          scheduleId: ref.scheduleId,
+          scheduledFor: ref.scheduledFor,
+          conversationId: ref.conversationId,
+          streamId,
+          jobCreatedAt: createdAt,
+          providerExecutionId,
+        });
+      });
+    } catch (error) {
+      logger.warn('[schedules] fixed occurrence drain deferred:', error);
+      return false;
+    }
+  }
+
   /** Resolve the owner's durable-checkpointer config (in their tenant context) so a
    *  paused-run checkpoint can be pruned on delete, mirroring the interactive abort. */
   async function resolveOwnerCheckpointer(
@@ -2116,7 +2451,11 @@ export function createSchedulesService(
     // Resolve the checkpointer config once (only when a paused run needs pruning) in
     // the owner's tenant context, matching the interactive abort endpoint's prune.
     const hasPausedRun = active.some(
-      (run) => run.status === 'requires_action' && run.conversationId != null,
+      (run) =>
+        !run.fixedJob &&
+        !run.fixedScheduleTarget &&
+        run.status === 'requires_action' &&
+        run.conversationId != null,
     );
     // BEST-EFFORT: the prune this feeds is itself best-effort, and a lookup failure
     // must not cost the aborts below.
@@ -2138,6 +2477,10 @@ export function createSchedulesService(
     let unconfirmed = 0;
     const cleanupPending: typeof active = [];
     for (const run of active) {
+      if (run.fixedJob || run.fixedScheduleTarget) {
+        if (!(await drainFixedRun(run, userId))) unconfirmed += 1;
+        continue;
+      }
       // UNKNOWN is not ABSENT — the same distinction the quiesce path draws. A lookup
       // that succeeded and returned null is positive evidence no generation holds this
       // conversation; a lookup that THREW is evidence of nothing.
@@ -2342,6 +2685,10 @@ export function createSchedulesService(
     const unconfirmed: string[] = [];
     const cleanupPending: typeof active = [];
     for (const run of active) {
+      if (run.fixedJob || run.fixedScheduleTarget) {
+        if (!(await drainFixedRun(run, userId))) unconfirmed.push(run.scheduleId);
+        continue;
+      }
       // Current resumes promote the row back to `started` with a capacity slot, but a
       // rolling deploy or crash-era row may still be `requires_action` while its job is
       // already `running`. So the row status alone cannot prove a genuine pause. Read
@@ -2469,7 +2816,8 @@ export function createSchedulesService(
     const confirmed =
       remaining === 0 &&
       !(await cleanupStillPending(cleanupPending)) &&
-      !(await hasScheduleCleanupObligation({ userId }));
+      !(await hasScheduleCleanupObligation({ userId })) &&
+      !(await methods.hasFixedScheduleHoldForUser(userId));
     if (confirmed && unconfirmed.length > 0) {
       logger.info(
         `[schedules] ${unconfirmed.length} abort(s) were not confirmed delivered but their ` +
@@ -2502,9 +2850,17 @@ export function createSchedulesService(
     engineDeps,
     fireScheduleNow,
     recordScheduleOutcome,
+    recordFixedApprovalExpiry: (input, job) =>
+      tenantStorage.run({ tenantId: job.tenantId, userId: job.userId }, () =>
+        recordScheduleOutcome(input, job),
+      ),
     recordMCPToolAuthFailure,
     getMCPReceiptRetryPolicy,
     registerMCPSettlement,
+    beginFixedScheduleStop: methods.beginFixedScheduleStop,
+    releaseFixedScheduleStop: methods.releaseFixedScheduleStop,
+    bindFixedScheduleStop: methods.bindFixedScheduleStop,
+    acknowledgeFixedScheduleStop: methods.acknowledgeFixedScheduleStop,
     beginScheduledStop,
     acknowledgeScheduledStopPersistence,
     claimScheduleResume,

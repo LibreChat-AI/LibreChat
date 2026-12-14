@@ -9,7 +9,9 @@ import type {
   TConversation,
 } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
-import { CodeWorkspaceSelectionError } from './capabilities';
+import type { RunGrantExecution } from '~/agents/authority/execution';
+import { CodeWorkspaceSelectionError, validateScheduleWorkspaceSources } from './capabilities';
+import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { resolveCodeEnvironmentMoveVersion } from './config';
 
 export interface ConversationCodeEnvironmentDecision {
@@ -79,11 +81,14 @@ export function resolveConversationCodeEnvironmentDecision({
   conversationId,
   requestedMode,
   requestedSelections,
+  defaultSelections,
   conversation,
 }: {
   conversationId: string;
   requestedMode?: unknown;
   requestedSelections?: unknown;
+  /** Set by trusted admission, never by a request body. */
+  defaultSelections?: CodeWorkspaceSelection[];
   conversation?: StoredConversationDecision | null;
 }): ConversationCodeEnvironmentDecision {
   if (
@@ -116,12 +121,16 @@ export function resolveConversationCodeEnvironmentDecision({
   if (requestedMode !== undefined && !isCodeEnvironmentMode(requestedMode)) {
     throw new CodeWorkspaceSelectionError('invalid');
   }
+  const selections =
+    requestedMode === undefined && requestedSelections === undefined
+      ? defaultSelections
+      : requestedSelections;
   const mode =
     requestedMode ??
-    (isCodeWorkspaceSelections(requestedSelections) && requestedSelections.length > 0
+    (isCodeWorkspaceSelections(selections) && selections.length > 0
       ? 'attached'
       : 'without_attached');
-  return validateDecision(mode, requestedSelections);
+  return validateDecision(mode, selections);
 }
 
 export interface ConversationCodeEnvironmentMove {
@@ -226,20 +235,59 @@ export function resolvePersistableCodeEnvironmentDecision({
 export async function resolveAdmittedCodeEnvironmentDecision({
   appConfig,
   readDecision,
+  schedule,
   ...request
 }: Parameters<typeof resolveConversationCodeEnvironmentDecision>[0] & {
   appConfig: Pick<AppConfig, 'endpoints'> | undefined;
+  schedule?: Omit<
+    Parameters<typeof validateScheduleWorkspaceSources>[0],
+    'selections' | 'appConfig' | 'conversationId'
+  > & {
+    workspace?: RunGrantExecution['scheduleWorkspace'];
+    expectsDefaults?: boolean;
+    retryConversationId?: string;
+    readRetryDecision?: (conversationId: string) => Promise<StoredConversationDecision | null>;
+  };
   readDecision: (conversationId: string) => Promise<StoredConversationDecision | null | undefined>;
 }): Promise<{
   decision: ConversationCodeEnvironmentDecision;
   conversation: StoredConversationDecision | null | undefined;
 }> {
-  const conversation =
-    resolveCodeEnvironmentMoveVersion(appConfig) != null
-      ? await readDecision(request.conversationId)
-      : request.conversation;
+  let conversation = request.conversation;
+  if (resolveCodeEnvironmentMoveVersion(appConfig) != null) {
+    conversation = await readDecision(request.conversationId);
+  } else if (conversation == null && schedule?.retryConversationId === request.conversationId) {
+    // A replay arrives in new-chat form, so ingress has no loaded conversation to reuse.
+    if (!schedule.readRetryDecision) throw new RunGrantPolicyError('binding_mismatch', '');
+    conversation = await schedule.readRetryDecision(request.conversationId);
+  }
+  // A scheduled occurrence takes roots only from its sealed chat or trusted schedule defaults.
+  const defaults = schedule?.workspace?.defaults;
+  const sealed =
+    conversation?.conversationId === request.conversationId && holdsDecision(conversation);
+  if (!sealed && schedule?.expectsDefaults && defaults == null)
+    throw new RunGrantPolicyError('binding_mismatch', '');
+  const decision = resolveConversationCodeEnvironmentDecision({
+    ...request,
+    conversation,
+    ...(schedule && {
+      requestedMode: !sealed && defaults != null ? 'attached' : undefined,
+      requestedSelections: !sealed ? (defaults ?? undefined) : undefined,
+      defaultSelections: undefined,
+    }),
+  });
+  if (schedule && decision.codeWorkspaces?.length) {
+    if (!schedule.workspace) throw new RunGrantPolicyError('binding_mismatch', '');
+    schedule.workspace.check();
+    await validateScheduleWorkspaceSources({
+      ...schedule,
+      appConfig,
+      conversationId: request.conversationId,
+      selections: decision.codeWorkspaces,
+    });
+  }
   return {
-    decision: resolveConversationCodeEnvironmentDecision({ ...request, conversation }),
+    decision,
     // Keep owner-loaded metadata, but never the pre-admission environment fields. An absent
     // stored decision must remain absent; the submitted first choice is not persisted yet.
     conversation:

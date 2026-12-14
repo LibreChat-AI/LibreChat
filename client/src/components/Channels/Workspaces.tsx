@@ -16,6 +16,7 @@ import {
 import type { SlackWorkspace } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import { watchOAuthSettlements } from '~/data-provider/PullRequest/signIn';
+import { ScrollSentinel, ErrorCard } from '~/components/ui';
 import { useSlackWorkspaces } from './useSlackWorkspaces';
 import { channelErrorLabel } from '~/utils/channelErrors';
 import { useAuthContext, useLocalize } from '~/hooks';
@@ -388,12 +389,10 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
         </Button>
       </div>
       {status.isError && (
-        <Alert variant="error">
-          <p>{localize('com_ui_slack_workspaces_error')}</p>
-          <Button variant="outline" onClick={() => void status.refetch()}>
-            {localize('com_ui_retry')}
-          </Button>
-        </Alert>
+        <ErrorCard
+          message={localize('com_ui_slack_workspaces_error')}
+          action={{ label: localize('com_ui_retry'), onClick: () => void status.refetch() }}
+        />
       )}
       <OGDialog open={open} onOpenChange={setOpen} triggerRef={manageRef}>
         <OGDialogTemplate
@@ -413,25 +412,21 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
             <div className="space-y-4">
               {status.isLoading && <Loading />}
               {(status.isError || retire.isError) && (
-                <div className="flex flex-col items-start gap-2">
-                  <Alert variant="error">
-                    {localize(
-                      channelErrorLabel(
-                        retire.error ?? status.error,
-                        'com_ui_slack_workspaces_error',
-                      ),
-                    )}
-                  </Alert>
-                  <Button
-                    variant="outline"
-                    onClick={() => {
+                <ErrorCard
+                  message={localize(
+                    channelErrorLabel(
+                      retire.error ?? status.error,
+                      'com_ui_slack_workspaces_error',
+                    ),
+                  )}
+                  action={{
+                    label: localize('com_ui_retry'),
+                    onClick: () => {
                       retire.reset();
                       void status.refetch();
-                    }}
-                  >
-                    {localize('com_ui_retry')}
-                  </Button>
-                </div>
+                    },
+                  }}
+                />
               )}
               {first && (
                 <Apps
@@ -450,20 +445,12 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
                   {localize('com_ui_slack_workspaces_admin')}
                 </p>
               )}
-              {status.hasNextPage && (
-                <p className="text-text-secondary text-xs">
-                  {localize('com_ui_slack_more_description')}
-                </p>
-              )}
-              {status.hasNextPage && (
-                <Button
-                  variant="outline"
-                  disabled={status.isFetchingNextPage}
-                  onClick={() => void status.fetchNextPage()}
-                >
-                  {localize('com_ui_slack_workspaces_more')}
-                </Button>
-              )}
+              <ScrollSentinel
+                hasMore={status.hasNextPage === true}
+                loading={status.isFetchingNextPage}
+                disabled={status.isError}
+                onReach={() => void status.fetchNextPage({ cancelRefetch: false })}
+              />
             </div>
           }
         />

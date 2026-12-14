@@ -6,12 +6,7 @@ const {
   DEFAULT_SESSION_EXPIRY,
   DEFAULT_REFRESH_TOKEN_EXPIRY,
 } = require('@librechat/data-schemas');
-const {
-  ErrorTypes,
-  SystemRoles,
-  errorsToString,
-  SESSION_HINT_COOKIE,
-} = require('librechat-data-provider');
+const { ErrorTypes, errorsToString, SESSION_HINT_COOKIE } = require('librechat-data-provider');
 const {
   math,
   isEnabled,
@@ -41,13 +36,15 @@ const {
   getOpenIDAppAccessToken,
   getOpenIDBearerAudiences,
   createLogoutUser,
+  createLocalRegistration,
 } = require('@librechat/api');
 const {
   findUser,
   findToken,
   createUser,
   updateUser,
-  countUsers,
+  countUsersForBootstrap,
+  withUserBootstrapLock,
   getUserById,
   findSession,
   createToken,
@@ -355,114 +352,27 @@ const verifyEmail = async (req) => {
   return { message: 'Email verification was successful', status: 'success' };
 };
 
-/**
- * Register a new user.
- *
- * The email domain is checked against the pre-auth config (librechat.yaml plus the
- * `__base__` override), then against the config of the role the account would be
- * created with (ADMIN for the deployment's first user, otherwise USER), both before
- * the email-in-use answer so neither reveals whether an account exists.
- *
- * @param {IUser} user <email, password, name, username>
- * @param {Partial<IUser>} [additionalData={}] Trusted server-provided fields, such as CLI overrides.
- * @returns {Promise<{status: number, message: string, user?: IUser}>}
- */
-const registerUser = async (user, additionalData = {}) => {
-  const result = registerSchema.safeParse(user);
-  if (!result.success) {
-    const errorMessage = errorsToString(result.error.issues);
-    logger.info('Route: register - Validation Error', {
-      name: 'Validation error:',
-      value: errorMessage,
-    });
-
-    return { status: 404, message: errorMessage };
-  }
-
-  const { email, password, name, username } = result.data;
-  const { provider, ...trustedAdditionalData } = additionalData ?? {};
-
-  let newUserId;
-  try {
-    const tenantId = getTenantId();
-    const preAuthConfig = await resolvePreAuthAppConfig(getAppConfig);
-    if (!isEmailDomainAllowed(email, preAuthConfig?.registration?.allowedDomains)) {
-      logger.error('[registerUser] [Registration not allowed]');
-      return { status: 403, message: domainNotAllowedMessage };
-    }
-
-    // Only the first user in the unscoped, single-tenant deployment bootstraps ADMIN.
-    // Tenant administrators must be provisioned through a trusted administrative flow.
-    const [existingUser, userCount] = await Promise.all([
-      findUser({ email }, 'email _id'),
-      tenantId ? null : countUsers(),
-    ]);
-    const role =
-      trustedAdditionalData.role ?? (userCount === 0 ? SystemRoles.ADMIN : SystemRoles.USER);
-
-    /** Checked before the email-in-use answer, which it must not depend on. */
-    const appConfig = await resolveAppConfigForUser(getAppConfig, { role });
-    if (!isEmailDomainAllowed(email, appConfig?.registration?.allowedDomains)) {
-      logger.error(`[registerUser] [Registration not allowed for a new ${role} account]`);
-      return { status: 403, message: domainNotAllowedMessage };
-    }
-
-    if (existingUser) {
-      logger.info(`[registerUser] Email in use [User ID: ${existingUser._id}]`);
-
-      // Sleep for 1 second
-      await new Promise((resolve) => setTimeout(resolve, 1000));
-      return { status: 200, message: genericVerificationMessage };
-    }
-
-    const newUserData = {
-      provider: provider ?? 'local',
-      email,
-      username,
-      name,
-      avatar: null,
-      role,
-      password: await hashSecret(password),
-      ...trustedAdditionalData,
-    };
-
-    const emailEnabled = checkEmailConfig();
-    const disableTTL = isEnabled(process.env.ALLOW_UNVERIFIED_EMAIL_LOGIN);
-
-    const newUser = await createUser(newUserData, appConfig.balance, disableTTL, true);
-    newUserId = newUser._id;
-    if (emailEnabled && !newUser.emailVerified) {
-      await sendVerificationEmail({
-        _id: newUserId,
-        email,
-        name,
-      });
-    } else {
-      await updateUser(newUserId, { emailVerified: true });
-    }
-
-    /** `userCreated` separates this from the identical 200 returned when the email is
-     * already in use, so a caller can act on an account having actually been created
-     * without the response body revealing which of the two happened. */
-    return { status: 200, message: genericVerificationMessage, userCreated: true };
-  } catch (err) {
-    logger.error('[registerUser] Error in registering user:', getSafeErrorMetadata(err));
-    if (newUserId) {
-      try {
-        const result = await deleteUserById(newUserId);
-        logger.warn(
-          `[registerUser] [User ID: ${newUserId}] [Temporary User deleted: ${JSON.stringify(result)}]`,
-        );
-      } catch (cleanupError) {
-        logger.error(
-          `[registerUser] [User ID: ${newUserId}] Failed to delete temporary user`,
-          getSafeErrorMetadata(cleanupError),
-        );
-      }
-    }
-    return { status: 500, message: 'Something went wrong' };
-  }
-};
+const registerUser = createLocalRegistration({
+  validate: (input) => registerSchema.safeParse(input),
+  formatIssues: errorsToString,
+  tenant: getTenantId,
+  getPreAuthConfig: () => resolvePreAuthAppConfig(getAppConfig),
+  getRoleConfig: (role) => resolveAppConfigForUser(getAppConfig, { role }),
+  isAllowedDomain: isEmailDomainAllowed,
+  find: (email) => findUser({ email }, 'email _id'),
+  count: countUsersForBootstrap,
+  lock: withUserBootstrapLock,
+  hash: hashSecret,
+  disableTTL: () => isEnabled(process.env.ALLOW_UNVERIFIED_EMAIL_LOGIN),
+  create: (user, balance, disableTTL) => createUser(user, balance, disableTTL, true),
+  emailEnabled: checkEmailConfig,
+  verifyEmail: sendVerificationEmail,
+  markVerified: (id) => updateUser(id, { emailVerified: true }),
+  remove: deleteUserById,
+  logger,
+  domainMessage: domainNotAllowedMessage,
+  verificationMessage: genericVerificationMessage,
+});
 
 /**
  * Request password reset.
@@ -643,9 +553,11 @@ const setCloudFrontAuthCookies = (req, res, user, options = {}) => {
  * @param {ServerResponse} res
  * @param {ISession | null} [_session=null]
  * @param {ServerRequest | null} [req=null]
+ * @param {Object} [options={}] - `authMethod` applies only when a new Session doc is created.
+ * @param {import('@librechat/data-schemas').AuthMethod} [options.authMethod]
  * @returns
  */
-const setAuthTokens = async (userId, res, _session = null, req = null) => {
+const setAuthTokens = async (userId, res, _session = null, req = null, options = {}) => {
   try {
     let session = _session;
     let refreshToken;
@@ -656,7 +568,7 @@ const setAuthTokens = async (userId, res, _session = null, req = null) => {
       refreshTokenExpires = session.expiration.getTime();
       refreshToken = await generateRefreshToken(session);
     } else {
-      const result = await createSession(userId, { expiresIn });
+      const result = await createSession(userId, { expiresIn, authMethod: options.authMethod });
       session = result.session;
       refreshToken = result.refreshToken;
       refreshTokenExpires = session.expiration.getTime();

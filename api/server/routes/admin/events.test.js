@@ -35,6 +35,7 @@ const mockFetch = jest.fn();
 const mockGetAppConfig = jest.fn();
 const mockLetters = { list: jest.fn(), get: jest.fn(), requeue: jest.fn(), dismiss: jest.fn() };
 const mockRecordAuditEntry = jest.fn();
+const mockWithdraw = jest.fn();
 
 jest.mock('@librechat/data-schemas', () => ({
   SystemCapabilities: {
@@ -70,6 +71,10 @@ jest.mock('~/server/services/Agents/triggers', () => ({
 
 jest.mock('~/models', () => ({
   recordAuditEntry: mockRecordAuditEntry,
+}));
+
+jest.mock('~/server/services/Events/tokens', () => ({
+  withdraw: (...args) => mockWithdraw(...args),
 }));
 
 function createApp() {
@@ -111,7 +116,17 @@ describe('admin event routes', () => {
       fetch: mockFetch,
       recordAuditEntry: mockRecordAuditEntry,
       auditFailClosed: true,
+      sharing: {
+        welcome: expect.any(Function),
+        forget: expect.any(Function),
+        describe: expect.any(Function),
+      },
+      withdraw: expect.any(Function),
     });
+    // A token connection removed here is withdrawn through the reconcile job's wiring.
+    mockWithdraw.mockResolvedValue({ id: 'conn_1' });
+    await expect(rest.withdraw({ id: 'conn_1' })).resolves.toEqual({ id: 'conn_1' });
+    expect(mockWithdraw).toHaveBeenCalledWith({ id: 'conn_1' });
     mockGetAppConfig.mockResolvedValue({ endpoints: {} });
     await expect(getAppConfig()).resolves.toEqual({ endpoints: {} });
     expect(mockGetAppConfig).toHaveBeenCalledWith();

@@ -16,6 +16,8 @@ const BACKGROUND_PATCH_RETRY_DELAYS_MS = [
 /** Bounded final attempts after the dispatch epoch has finished or disappeared.
  * Live terminal persistence is waited for explicitly, not inferred from this delay. */
 const SETTLED_PATCH_RETRY_DELAYS_MS = [1_000, 5_000, 15_000, 30_000];
+/** Marks the SDK's run id for a background subagent task (`<parent>:subagent-task:<id>`). */
+const SUBAGENT_TASK_RUN_ID = ':subagent-task:';
 interface HarvestFileRef {
   id: string;
   name: string;
@@ -209,6 +211,11 @@ async function persistBackgroundToolResultRow(
   waitForGenerationSettled?: CodeHarvestDeps['waitForGenerationSettled'],
   generationCreatedAt?: number,
 ): Promise<boolean> {
+  /** No message row is ever saved under a subagent task's run id: retrying for
+   *  minutes could only end in the same miss. */
+  if (params.messageId.includes(SUBAGENT_TASK_RUN_ID)) {
+    return false;
+  }
   if (waitForGenerationSettled == null) {
     return anchorBackgroundToolResultRow(
       updateToolCallResult,

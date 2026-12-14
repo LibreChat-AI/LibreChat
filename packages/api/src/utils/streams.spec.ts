@@ -5,7 +5,14 @@ import { logger } from '@librechat/data-schemas';
 import { PassThrough, Readable } from 'node:stream';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
-import { pipeSegment, abortOnClose, pipeToResponse, isClientDisconnect } from './streams';
+import {
+  pipeSegment,
+  abortOnClose,
+  pipeToResponse,
+  isPrefetchCancel,
+  isClientDisconnect,
+  PrefetchCanceledError,
+} from './streams';
 import { isAbortError } from './errors';
 import { logAxiosError } from './axios';
 
@@ -253,5 +260,29 @@ describe('isClientDisconnect with a provider request', () => {
     expect(isClientDisconnect(expired)).toBe(false);
     expect(isClientDisconnect(new Error('socket hang up'))).toBe(false);
     expect(isClientDisconnect(undefined)).toBe(false);
+  });
+
+  it('recognizes a canceled prefetch separately from a client disconnect and logs it at debug level', async () => {
+    const debug = jest.spyOn(logger, 'debug').mockImplementation(() => logger);
+    const error = jest.spyOn(logger, 'error').mockImplementation(() => logger);
+    const controller = new AbortController();
+    const pending = axios.get(url, { signal: controller.signal }).catch((e: unknown) => e);
+    await once(server, 'request');
+
+    try {
+      controller.abort(new PrefetchCanceledError());
+      const canceled = await pending;
+
+      expect(axios.isCancel(canceled)).toBe(true);
+      expect(isPrefetchCancel(canceled)).toBe(true);
+      expect(isClientDisconnect(canceled)).toBe(false);
+
+      logAxiosError({ message: '[TTS] prefetch:', error: canceled });
+      expect(debug).toHaveBeenCalledWith('[TTS] prefetch: Prefetch canceled');
+      expect(error).not.toHaveBeenCalled();
+    } finally {
+      debug.mockRestore();
+      error.mockRestore();
+    }
   });
 });

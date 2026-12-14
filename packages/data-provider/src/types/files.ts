@@ -26,10 +26,12 @@ export enum FileContext {
   avatar = 'avatar',
   unknown = 'unknown',
   agents = 'agents',
+  /** Stored file context; no new uploads use it. */
   assistants = 'assistants',
   execute_code = 'execute_code',
   execute_code_snapshot = 'execute_code_snapshot',
   image_generation = 'image_generation',
+  /** Stored file context; no new output uses it. */
   assistants_output = 'assistants_output',
   message_attachment = 'message_attachment',
   run_artifact = 'run_artifact',
@@ -58,6 +60,21 @@ export type EndpointFileConfig = {
   textFallbackWithoutTools?: boolean;
 };
 
+/** Conversion and resource bounds for server-side PPTX EMF/WMF metafile previews. */
+export type PptxMetafileConfig = {
+  maxEntries?: number;
+  maxEntryBytes?: number;
+  maxTotalBytes?: number;
+  maxRecords?: number;
+  maxCanvasDimension?: number;
+  maxSvgBytes?: number;
+  maxTotalSvgBytes?: number;
+  maxConvertMs?: number;
+  maxStartupMs?: number;
+  maxIdleWorkers?: number;
+  idleWorkerMs?: number;
+};
+
 export type FileConfig = {
   /** Enable after all replicas and rollback targets support retained file destinations. */
   retainedFileCleanup?: boolean;
@@ -74,6 +91,7 @@ export type FileConfig = {
     deletionCleanupConcurrency?: number;
     fileSizeLimit?: number;
   };
+  pptxMetafile?: PptxMetafileConfig;
   fileTokenLimit?: number;
   /** Maximum aggregate model-bound attachment bytes admitted into one agent turn. */
   fileContextSizeLimit?: number;
@@ -122,6 +140,7 @@ export type FileConfigInput = {
     deletionCleanupConcurrency?: number;
     fileSizeLimit?: number;
   };
+  pptxMetafile?: PptxMetafileConfig;
   serverFileSizeLimit?: number;
   avatarSizeLimit?: number;
   fileContextSizeLimit?: number;
@@ -362,8 +381,41 @@ export type TFilesUsageResponse = {
 
 export type FileCatalogView = 'all' | 'images' | 'documents';
 export type FileCatalogFilter = { search: string; view: FileCatalogView };
+export type FileListSortBy = 'updatedAt' | 'filename' | 'bytes';
+export type FileListSortOrder = 'asc' | 'desc';
+export type TrashSortBy = 'trashedAt';
+export type FileListFilter = {
+  search?: string;
+  source?: string;
+  context?: string;
+  sortBy?: FileListSortBy;
+  sortOrder?: FileListSortOrder;
+};
+export type FileListQueryParams = FileListFilter & {
+  cursor?: string;
+  limit?: number;
+};
+export type FileListFacets = {
+  sources: Array<string | null>;
+  contexts: Array<string | null>;
+};
 export type FilePageOptions = { limit?: number; before?: { time: number; id: string } };
 export type FilePage<T> = { files: T[]; nextCursor: string | null };
+export type FileListPage = FilePage<TFile> & {
+  total?: number;
+  facets?: FileListFacets;
+};
+export type TrashListQueryParams = {
+  cursor?: string;
+  limit?: number;
+  search?: string;
+  sortOrder?: FileListSortOrder;
+  /** Opts into opaque base64url cursor emission on GET /api/files/trash. */
+  paged?: boolean;
+};
+export type TrashPage = FilePage<TrashedFile> & {
+  total?: number;
+};
 
 export type TrashedFile = Pick<
   TFile,
@@ -393,7 +445,6 @@ export type BatchFile = {
 export type DeleteFilesBody = {
   files: BatchFile[];
   agent_id?: string;
-  assistant_id?: string;
   tool_resource?: EToolResources;
 };
 

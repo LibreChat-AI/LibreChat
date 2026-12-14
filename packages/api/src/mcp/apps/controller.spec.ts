@@ -247,7 +247,7 @@ describe('createMCPAppsController', () => {
         allowlists: {
           allowedDomains: ['mcp.example.com'],
           allowedAddresses: ['10.0.0.0/8'],
-          useSSRFProtection: false,
+          useSSRFProtection: true,
         },
         signal: expect.any(AbortSignal),
       }),

@@ -1,16 +1,15 @@
 import { useEffect, useId, useRef } from 'react';
-import { Info } from 'lucide-react';
 import { useForm } from 'react-hook-form';
 import { useQueryClient } from '@tanstack/react-query';
 import { MAX_CHAT_PROJECT_INSTRUCTIONS_LENGTH, QueryKeys } from 'librechat-data-provider';
 import {
   Button,
+  InfoHoverCard,
   Label,
   OGDialog,
   OGDialogTemplate,
   Spinner,
   Textarea,
-  TooltipAnchor,
   useToastContext,
 } from '@librechat/client';
 import type { TChatProject } from 'librechat-data-provider';
@@ -160,20 +159,10 @@ export default function ProjectInstructionsDialog({
                 <Label htmlFor={`${formId}-instructions`} className="text-sm font-medium">
                   {localize('com_ui_project_instructions_label')}
                 </Label>
-                <TooltipAnchor
-                  description={localize('com_ui_project_instructions_help')}
-                  render={
-                    <Button
-                      type="button"
-                      variant="section-action"
-                      size="icon-xs"
-                      className="relative after:absolute after:-inset-1.5"
-                      aria-label={localize('com_ui_project_instructions_info')}
-                      disabled={isBusy}
-                    >
-                      <Info className="size-3.5" aria-hidden="true" />
-                    </Button>
-                  }
+                <InfoHoverCard
+                  text={localize('com_ui_project_instructions_help')}
+                  label={localize('com_ui_project_instructions_info')}
+                  disabled={isBusy}
                 />
               </div>
               <Textarea

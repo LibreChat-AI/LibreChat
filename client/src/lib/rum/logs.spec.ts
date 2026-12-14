@@ -361,6 +361,9 @@ describe('client log lifecycle', () => {
       assetPath: '/assets/SubagentThreadPanel-x.js',
       clientBuildId: 'index-Old1.js',
     });
+    recordClientEvent('chunk-reference-error', {
+      clientBuildId: 'index-Old1.js',
+    });
     recordClientEvent('spa-route-change', { assetPath: '/c/new' });
     await flushInterval();
 
@@ -368,6 +371,7 @@ describe('client log lifecycle', () => {
     expect(records.map((record) => attributesOf(record.attributes)['log.source'])).toEqual([
       'logger',
       'boundary',
+      'asset',
       'asset',
     ]);
     expect(attributesOf(records[1].attributes)).toEqual(
@@ -378,6 +382,12 @@ describe('client log lifecycle', () => {
       expect.objectContaining({
         'event.name': 'stale_asset.recovery_declined',
         'asset.path': '/assets/SubagentThreadPanel-x.js',
+        'event.build_id': 'index-Old1.js',
+      }),
+    );
+    expect(attributesOf(records[3].attributes)).toEqual(
+      expect.objectContaining({
+        'event.name': 'asset.chunk_reference_error',
         'event.build_id': 'index-Old1.js',
       }),
     );

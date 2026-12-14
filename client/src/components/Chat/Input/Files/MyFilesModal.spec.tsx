@@ -7,7 +7,8 @@ import { Button as MockButton } from '@librechat/client';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render as mount, screen, waitFor } from '@testing-library/react';
-import type { TFile } from 'librechat-data-provider';
+import type { FileListPage, TFile } from 'librechat-data-provider';
+import type { InfiniteData } from '@tanstack/react-query';
 import type { ReactElement } from 'react';
 import type { OnTrashed } from '~/hooks/Files/useDeleteFilesFromTable';
 import type { CaptureAttachments } from '~/hooks/Files/useDraftUndo';
@@ -15,12 +16,30 @@ import useDraftUndo, { DraftUndoContext } from '~/hooks/Files/useDraftUndo';
 import useDeleteFilesFromTable from '~/hooks/Files/useDeleteFilesFromTable';
 import { MyFilesModal } from './MyFilesModal';
 
-const mockGetFiles = jest.fn((): { data?: TFile[]; isError?: boolean; refetch?: () => void } => ({
-  data: [],
-}));
+const mockFilesInfinite = jest.fn(
+  (): {
+    data?: InfiniteData<FileListPage>;
+    isLoading?: boolean;
+    isFetching?: boolean;
+    isFetchingNextPage?: boolean;
+    isError?: boolean;
+    hasNextPage?: boolean;
+    fetchNextPage: jest.Mock;
+    refetch: jest.Mock;
+  } => ({
+    data: { pages: [{ files: [], nextCursor: null, total: 0 }], pageParams: [undefined] },
+    isLoading: false,
+    isFetching: false,
+    isFetchingNextPage: false,
+    isError: false,
+    hasNextPage: false,
+    fetchNextPage: jest.fn(),
+    refetch: jest.fn(),
+  }),
+);
 
 jest.mock('~/data-provider', () => ({
-  useGetFiles: () => mockGetFiles(),
+  useFilesInfiniteQuery: (...args: unknown[]) => mockFilesInfinite(...(args as [])),
 }));
 
 jest.mock('~/hooks', () => ({
@@ -101,9 +120,18 @@ describe('MyFilesModal focus restoration', () => {
   });
 });
 
-describe('MyFilesModal query states', () => {
+describe('MyFilesModal query states and Radio switch', () => {
   it('shows loading before the first file list arrives', () => {
-    mockGetFiles.mockReturnValue({});
+    mockFilesInfinite.mockReturnValue({
+      data: undefined,
+      isLoading: true,
+      isFetching: true,
+      isFetchingNextPage: false,
+      isError: false,
+      hasNextPage: false,
+      fetchNextPage: jest.fn(),
+      refetch: jest.fn(),
+    });
     render(<MyFilesModal open onOpenChange={jest.fn()} />);
     expect(screen.getByRole('status')).toHaveTextContent('com_ui_loading');
     expect(screen.queryByTestId('files-table')).toBeNull();
@@ -111,11 +139,49 @@ describe('MyFilesModal query states', () => {
 
   it('offers a retry after an initial error', async () => {
     const refetch = jest.fn();
-    mockGetFiles.mockReturnValue({ isError: true, refetch });
+    mockFilesInfinite.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isFetching: false,
+      isFetchingNextPage: false,
+      isError: true,
+      hasNextPage: false,
+      fetchNextPage: jest.fn(),
+      refetch,
+    });
     render(<MyFilesModal open onOpenChange={jest.fn()} />);
     expect(screen.getByRole('alert')).toHaveTextContent('com_files_load_error');
     await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
     expect(refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('switches between Files and Trash via the animated Radio control with keyboard support', async () => {
+    const user = userEvent.setup();
+    mockFilesInfinite.mockReturnValue({
+      data: { pages: [{ files: [], nextCursor: null, total: 0 }], pageParams: [undefined] },
+      isLoading: false,
+      isFetching: false,
+      isFetchingNextPage: false,
+      isError: false,
+      hasNextPage: false,
+      fetchNextPage: jest.fn(),
+      refetch: jest.fn(),
+    });
+    render(<MyFilesModal open onOpenChange={jest.fn()} />);
+
+    expect(screen.queryByRole('tablist')).toBeNull();
+    const group = screen.getByRole('radiogroup', { name: 'com_nav_my_files' });
+    const filesRadio = screen.getByRole('radio', { name: 'com_files_tab_files' });
+    const trashRadio = screen.getByRole('radio', { name: 'com_files_trash' });
+    expect(group).toContainElement(filesRadio);
+    expect(filesRadio).toHaveAttribute('aria-checked', 'true');
+    expect(trashRadio).toHaveAttribute('aria-checked', 'false');
+
+    filesRadio.focus();
+    await user.keyboard('{ArrowRight}');
+    expect(trashRadio).toHaveFocus();
+    expect(trashRadio).toHaveAttribute('aria-checked', 'true');
+    expect(filesRadio).toHaveAttribute('aria-checked', 'false');
   });
 });
 
@@ -133,7 +199,16 @@ it.each([true, false])(
       usage: 0,
       embedded: false,
     }));
-    mockGetFiles.mockReturnValue({ data: records });
+    mockFilesInfinite.mockReturnValue({
+      data: { pages: [{ files: records, nextCursor: null, total: 2 }], pageParams: [undefined] },
+      isLoading: false,
+      isFetching: false,
+      isFetchingNextPage: false,
+      isError: false,
+      hasNextPage: false,
+      fetchNextPage: jest.fn(),
+      refetch: jest.fn(),
+    });
     const store = createStore();
     const pane = filesFamily(0);
     store.set(

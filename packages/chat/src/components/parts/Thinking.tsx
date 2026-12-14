@@ -144,7 +144,7 @@ export const ThinkingButton: NamedExoticComponent<ThinkingButtonProps> = memo(
             />
             <ChevronDown
               className={classes(
-                'icon-sm text-text-primary absolute transform-gpu opacity-0 transition-all duration-300 group-hover/button:opacity-100',
+                'icon-sm text-text-primary transition-chevron absolute transform-gpu opacity-0 duration-200 ease-out group-hover/button:opacity-100 motion-reduce:transition-none',
                 isExpanded && 'rotate-180',
               )}
               aria-hidden="true"
@@ -313,7 +313,7 @@ export const FloatingThinkingBar: NamedExoticComponent<FloatingThinkingBarProps>
  * - Legacy message format compatibility
  * - User messages when manually adding thinking content
  *
- * For modern structured content (agents/assistants), see Reasoning.tsx component.
+ * For modern structured content, see Reasoning.tsx component.
  */
 const Thinking: React.ElementType = memo(({ children }: { children: React.ReactNode }) => {
   const localize = useLocalize();

@@ -4,7 +4,6 @@ import { useQueryClient } from '@tanstack/react-query';
 import { submissionByIndex } from '@librechat/chat/react';
 import { useRecoilCallback, useRecoilValue } from 'recoil';
 import { Button, Spinner, useToastContext } from '@librechat/client';
-import { Constants, isForcedTemporaryRetention } from 'librechat-data-provider';
 import {
   useParams,
   useLocation,
@@ -12,10 +11,17 @@ import {
   useSearchParams,
   useNavigationType,
 } from 'react-router-dom';
+import {
+  Constants,
+  isAgentsEndpoint,
+  isEphemeralAgentId,
+  isForcedTemporaryRetention,
+} from 'librechat-data-provider';
 import type { TPreset, TAgentsMap, TSubmission } from 'librechat-data-provider';
 import {
   defaultSpecAwaitsAgents,
   mergeQuerySettingsWithSpec,
+  getPinnedNewChatPreset,
   processValidSettings,
   getDefaultModelSpec,
   getModelSpecPreset,
@@ -35,7 +41,15 @@ import {
   useGetPresetsQuery,
   useProjectQuery,
 } from '~/data-provider';
-import { useIdChangeEffect, useAppStartup, useNewConvo, useLocalize } from '~/hooks';
+import {
+  useNewConvo,
+  useLocalize,
+  useAppStartup,
+  useIdChangeEffect,
+  useProjectsAccess,
+} from '~/hooks';
+import { getCachedVisibleAgentMap, isUnavailableAgentError } from '~/hooks/Agents/specs';
+import { applyDraftApproval } from '~/utils/draftApproval';
 import { hasRetiredSavedSpec } from '~/utils/convos';
 import { ToolCallsMapProvider } from '~/Providers';
 import ChatView from '~/components/Chat/ChatView';
@@ -67,18 +81,16 @@ export default function ChatRoute() {
   const { key } = useLocation();
   const navigationType = useNavigationType();
   const projectIdParam = searchParams.get('projectId');
-  const chatProjectId = isValidChatProjectId(projectIdParam) ? projectIdParam : null;
+  const projectsAccess = useProjectsAccess();
+  /** A role without Chat Projects starts every chat outside one, whatever the link says. */
+  const projectsOff = projectsAccess.loaded && !projectsAccess.canUse;
+  const chatProjectId =
+    !projectsOff && isValidChatProjectId(projectIdParam) ? projectIdParam : null;
   useIdChangeEffect(conversationId);
   usePrefetchConversationMessages(conversationId, isAuthenticated);
   const { hasSetConversation, conversation } = store.useCreateConversationAtom(index);
   const [submission, setSubmission] = useAtom(submissionByIndex(index));
   const started = submission != null && Object.keys(submission).length > 0;
-  const [routeState, setRouteState] = useState({
-    key,
-    conversationId,
-    pending:
-      conversationId !== Constants.NEW_CONVO && conversation?.conversationId !== conversationId,
-  });
   /** History navigation changes the route without running the sidebar's conversation setter.
    * Only a route change may request reconciliation: a newly submitted conversation can acquire
    * its server id before the URL catches up, and must not be reset to a new chat. Back and
@@ -88,6 +100,11 @@ export default function ChatRoute() {
   const holds =
     conversation?.conversationId === conversationId &&
     (conversationId !== Constants.NEW_CONVO || !started);
+  const [routeState, setRouteState] = useState({
+    key,
+    conversationId,
+    pending: (conversationId !== Constants.NEW_CONVO || conversation != null) && !holds,
+  });
   if (routeState.conversationId !== conversationId || routeState.key !== key) {
     const moved =
       routeState.conversationId !== conversationId || navigationType === NavigationType.Pop;
@@ -139,9 +156,10 @@ export default function ChatRoute() {
    * stale chip lingers and sends target a dead project.
    */
   const projectScopeMissing =
-    Boolean(chatProjectId) &&
     conversationId === Constants.NEW_CONVO &&
-    (projectNotFound || (projectQuery.isSuccess && projectQuery.data?._id !== chatProjectId));
+    ((projectsOff && projectIdParam != null) ||
+      (Boolean(chatProjectId) &&
+        (projectNotFound || (projectQuery.isSuccess && projectQuery.data?._id !== chatProjectId))));
 
   useEffect(() => {
     if (!projectScopeMissing) {
@@ -179,7 +197,28 @@ export default function ChatRoute() {
     if (storedAgentQuery.data) return { [storedAgentQuery.data.id]: storedAgentQuery.data };
     return storedAgentGone ? {} : undefined;
   }, [storedAgentQuery.data, storedAgentGone]);
-  const presetsQuery = useGetPresetsQuery({ enabled: isAuthenticated });
+  /** Presets can only be pinned where the header shows the presets menu. Start the query
+   * while startupConfig is still loading so cold loads do not pay a serial round trip. */
+  const pinsEnabled =
+    startupConfig?.interface?.presets === true && startupConfig.interface.modelSelect === true;
+  const presetsQuery = useGetPresetsQuery({
+    enabled: isAuthenticated && (startupConfig == null || pinsEnabled),
+  });
+  const rawPinnedPreset = pinsEnabled
+    ? presetsQuery.data?.find((preset) => preset.defaultPreset === true)
+    : undefined;
+  const pinnedAgentId =
+    rawPinnedPreset?.presetId &&
+    isAgentsEndpoint(rawPinnedPreset.endpoint ?? '') &&
+    rawPinnedPreset.agent_id &&
+    !isEphemeralAgentId(rawPinnedPreset.agent_id)
+      ? rawPinnedPreset.agent_id
+      : undefined;
+  const pinnedAgentQuery = useGetAgentByIdQuery(pinnedAgentId, {
+    enabled: isAuthenticated && pinsEnabled && Boolean(pinnedAgentId),
+  });
+  const pinnedAgentUnavailable =
+    pinnedAgentQuery.isError && isUnavailableAgentError(pinnedAgentQuery.error);
 
   const isTemporaryChat = isTemporaryConversation(conversation);
   const forceTemporaryChat = isForcedTemporaryRetention(startupConfig?.interface?.retentionMode);
@@ -243,7 +282,50 @@ export default function ChatRoute() {
       return;
     }
 
+    /** A bare new chat (or not-found fallback) starts from the user's pinned preset before any
+     * spec default, so it waits for the presets list; a URL naming its own settings never does. */
+    const bareSettings = Object.keys(querySettings).length === 0;
+    const bareNewConvo = isNewConvo && bareSettings;
+    const presetsPending =
+      presetsQuery.data == null && !presetsQuery.isFetched && !presetsQuery.isError;
+    const pinnedAgentPending =
+      Boolean(pinnedAgentId) &&
+      pinnedAgentQuery.data == null &&
+      !pinnedAgentQuery.isFetched &&
+      !pinnedAgentQuery.isError;
+    if (
+      (bareNewConvo || (notFoundConvo && bareSettings)) &&
+      pinsEnabled &&
+      (presetsPending || pinnedAgentPending)
+    ) {
+      return;
+    }
+    const pinnedAgentsMap: TAgentsMap | undefined = (() => {
+      if (!pinnedAgentId) {
+        return undefined;
+      }
+      if (pinnedAgentUnavailable) {
+        return {};
+      }
+      const cached = getCachedVisibleAgentMap(queryClient, pinnedAgentId);
+      if (cached != null) {
+        return cached;
+      }
+      if (pinnedAgentQuery.data) {
+        return { [pinnedAgentQuery.data.id]: pinnedAgentQuery.data };
+      }
+      return undefined;
+    })();
+    const pinnedPreset =
+      pinsEnabled && bareSettings
+        ? getPinnedNewChatPreset(rawPinnedPreset, startupConfig, pinnedAgentsMap)
+        : undefined;
+    const newConvoPinnedPreset = isNewConvo ? pinnedPreset : undefined;
+
     const getNewConvoPreset = () => {
+      if (newConvoPinnedPreset) {
+        return newConvoPinnedPreset;
+      }
       /** A spec named in the URL is an explicit selection: it must resolve to its own
        * full preset, or stale last-selection state (endpoint/agent) fills the gaps.
        * Names absent from the client config (e.g. `showInMenu: false`) stay in the
@@ -264,15 +346,8 @@ export default function ChatRoute() {
       if (specPreset) {
         return specPreset;
       }
-      return presetsQuery.data?.find((preset) => preset.defaultPreset) ?? storedSelection;
+      return storedSelection;
     };
-
-    const hasPresetSelection =
-      hasModelSelection(querySettings) ||
-      getDefaultModelSpec(startupConfig, endpointsQuery.data, agentsMap) != null;
-    if (isNewConvo && !hasPresetSelection && !presetsQuery.isFetched) {
-      return;
-    }
 
     if (isNewConvo && endpointsQuery.data) {
       const preset = getNewConvoPreset();
@@ -283,11 +358,13 @@ export default function ChatRoute() {
         keepComposerState: true,
         template: projectTemplate,
         ...(preset ? { preset } : {}),
+        ...(newConvoPinnedPreset ? { disableParams: true } : {}),
       });
 
       hasSetConversation.current = true;
     } else if (initialConvoQuery.data && endpointsQuery.data) {
-      const record = initialConvoQuery.data;
+      // Warm history can project the current pick, but cached fields cannot acknowledge it.
+      const record = applyDraftApproval(queryClient, initialConvoQuery.data);
       const unresolvedTarget =
         'targetResolutionFailed' in record &&
         record.targetResolutionFailed === true &&
@@ -319,9 +396,11 @@ export default function ChatRoute() {
         'ChatRoute initialConvoQuery isNotFoundError',
         initialConvoQuery.error,
       );
+      const fallbackPreset = pinnedPreset ?? (spec ? getModelSpecPreset(spec) : undefined);
       newConversation({
         keepComposerState: true,
-        ...(spec ? { preset: getModelSpecPreset(spec) } : {}),
+        ...(fallbackPreset ? { preset: fallbackPreset } : {}),
+        ...(pinnedPreset ? { disableParams: true } : {}),
       });
       hasSetConversation.current = true;
     }
@@ -337,8 +416,15 @@ export default function ChatRoute() {
     storedAgentQuery.isFetched,
     storedAgentQuery.isError,
     awaitsStoredAgent,
+    pinsEnabled,
     presetsQuery.data,
     presetsQuery.isFetched,
+    presetsQuery.isError,
+    pinnedAgentId,
+    pinnedAgentUnavailable,
+    pinnedAgentQuery.data,
+    pinnedAgentQuery.isFetched,
+    pinnedAgentQuery.isError,
     startupConfig,
     initialConvoQuery.data,
     initialConvoQuery.isError,

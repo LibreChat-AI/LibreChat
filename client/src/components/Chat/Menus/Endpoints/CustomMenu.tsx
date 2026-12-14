@@ -1,5 +1,6 @@
 import * as React from 'react';
 import * as Ariakit from '@ariakit/react';
+import { useMenuEscape } from '@librechat/client';
 import useDirection, { inlineSide } from '~/hooks/Nav/useDirection';
 import { cn } from '~/utils';
 
@@ -14,7 +15,12 @@ export interface CustomMenuProps extends Ariakit.MenuButtonProps<'div'> {
   trigger?: Ariakit.MenuButtonProps['render'];
   defaultOpen?: boolean;
   onOpenChange?: (open: boolean) => void;
+  /** Extra classes for the popover panel. Given on the root menu, it reaches the
+   *  submenus opened from it too, so a host styles both panels with one opt-in. */
+  popoverClassName?: string;
 }
+
+const PopoverClassContext = React.createContext<string | undefined>(undefined);
 
 export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(function CustomMenu(
   {
@@ -29,11 +35,14 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
     trigger,
     defaultOpen,
     onOpenChange,
+    popoverClassName,
     ...props
   },
   ref,
 ) {
   const parent = Ariakit.useMenuContext();
+  const inheritedPopoverClass = React.useContext(PopoverClassContext);
+  const popoverClass = popoverClassName ?? inheritedPopoverClass;
   const searchable = searchValue != null || !!onSearch || !!combobox;
   /** Submenus open toward the inline end, away from the sidebar, in either direction;
    *  Ariakit also derives the open/close arrow keys from this physical side. */
@@ -46,6 +55,7 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
     setOpen: onOpenChange,
   });
   const isOpen = menuStore.useState('open');
+  const handleEscape = useMenuEscape(menuStore);
   const rootMenuStateClass = isOpen
     ? 'bg-surface-active-alt hover:bg-surface-active-alt'
     : 'bg-presentation hover:bg-surface-active-alt';
@@ -74,6 +84,7 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
       </Ariakit.MenuButton>
       <Ariakit.Menu
         open={isOpen}
+        hideOnEscape={handleEscape}
         portal
         overlap
         unmountOnHide
@@ -86,35 +97,38 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
           parent ? 'px-0.5 py-0.5' : 'px-3 py-2',
           'max-w-[calc(100vw-4rem)] sm:max-h-[calc(65vh)] sm:max-w-[25rem]',
           searchable && 'p-0',
+          popoverClass,
         )}
       >
-        <SearchableContext.Provider value={searchable}>
-          {searchable ? (
-            <>
-              <div className="sticky top-0 z-10 bg-inherit p-1">
-                <div className="relative">
-                  <Ariakit.Combobox
-                    autoSelect
-                    render={combobox}
-                    className={cn(
-                      'peer flex h-10 w-full items-center justify-center rounded-lg border-none bg-transparent px-2 text-base',
-                      'sm:h-8 sm:text-sm',
-                      'focus-visible:ring-focus-control focus:ring-0 focus:outline-hidden focus-visible:ring-2',
+        <PopoverClassContext.Provider value={popoverClass}>
+          <SearchableContext.Provider value={searchable}>
+            {searchable ? (
+              <>
+                <div className="sticky top-0 z-10 bg-inherit p-1">
+                  <div className="relative">
+                    <Ariakit.Combobox
+                      autoSelect
+                      render={combobox}
+                      className={cn(
+                        'peer flex h-10 w-full items-center justify-center rounded-lg border-none bg-transparent px-2 text-base',
+                        'sm:h-8 sm:text-sm',
+                        'focus-visible:ring-focus-control focus:ring-0 focus:outline-hidden focus-visible:ring-2',
+                      )}
+                    />
+                    {comboboxLabel && (
+                      <label className="text-text-secondary peer-[:not(:placeholder-shown)]:bg-surface-menu dir-rtl:origin-top-right duration-theme-fast dir-rtl:peer-[:not(:placeholder-shown)]:translate-x-1 pointer-events-none absolute inset-s-2.5 top-2.5 origin-top-left text-sm transition-transform ease-out peer-[:not(:placeholder-shown)]:-translate-x-1 peer-[:not(:placeholder-shown)]:-translate-y-4 peer-[:not(:placeholder-shown)]:scale-[0.857] motion-reduce:transition-none sm:top-1.5 sm:peer-[:not(:placeholder-shown)]:-translate-y-3">
+                        {comboboxLabel}
+                      </label>
                     )}
-                  />
-                  {comboboxLabel && (
-                    <label className="text-text-secondary peer-[:not(:placeholder-shown)]:bg-surface-menu pointer-events-none absolute inset-s-2.5 top-2.5 text-sm transition-all duration-200 peer-[:not(:placeholder-shown)]:inset-s-1.5 peer-[:not(:placeholder-shown)]:-top-1.5 peer-[:not(:placeholder-shown)]:text-xs sm:top-1.5">
-                      {comboboxLabel}
-                    </label>
-                  )}
+                  </div>
                 </div>
-              </div>
-              <Ariakit.ComboboxList className="p-0.5 pt-0">{children}</Ariakit.ComboboxList>
-            </>
-          ) : (
-            children
-          )}
-        </SearchableContext.Provider>
+                <Ariakit.ComboboxList className="p-0.5 pt-0">{children}</Ariakit.ComboboxList>
+              </>
+            ) : (
+              children
+            )}
+          </SearchableContext.Provider>
+        </PopoverClassContext.Provider>
       </Ariakit.Menu>
     </Ariakit.MenuProvider>
   );

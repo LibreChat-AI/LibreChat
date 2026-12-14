@@ -591,6 +591,24 @@ export const themeOwnerKey = (userId: string, tenantId?: string | null): string 
 /** `<expiry epoch ms>~<owner key>`; the expiry never contains the separator, the owner may. */
 export const formatSessionHint = ({ expires, owner }: SessionHint): string => `${expires}~${owner}`;
 
+const sessionHintPattern = new RegExp(`(?:^|;\\s*)${SESSION_HINT_COOKIE}=([^;]*)`);
+
+/**
+ * The decoded session hint value in a `document.cookie` string, or `undefined` when it is absent
+ * or its percent-encoding is malformed.
+ */
+export function readSessionHint(cookie: string): string | undefined {
+  const value = sessionHintPattern.exec(cookie)?.[1];
+  if (!value) {
+    return undefined;
+  }
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return undefined;
+  }
+}
+
 /** Reads a decoded session hint value, or `undefined` when it is malformed. */
 export function parseSessionHint(value: string): SessionHint | undefined {
   const separator = value.indexOf('~');
@@ -605,7 +623,7 @@ export function parseSessionHint(value: string): SessionHint | undefined {
  * Bumped by hand when a release changes what resolving a theme emits without changing its roles
  * (a palette value, a fallback derivation, an emitted attribute), so cached entries are rebuilt.
  */
-export const THEME_CACHE_EPOCH = 7 as const;
+export const THEME_CACHE_EPOCH = 8 as const;
 
 /**
  * Names the role set a stored resolved theme was built against: any color, brand or appearance

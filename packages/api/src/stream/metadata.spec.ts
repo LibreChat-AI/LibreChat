@@ -80,3 +80,8 @@ it.each([null, 'key-1', { subject: { kind: 'user', id: 'owner' } }, { delivery: 
     expect(() => sanitizeJobMetadata({ trigger: value } as never)).toThrow('run_trigger_invalid');
   },
 );
+
+it('keeps the exact prompt anchor on the job', () => {
+  const conversationCreatedAt = '2026-03-09T20:00:00.000Z';
+  expect(sanitizeJobMetadata({ conversationCreatedAt })).toEqual({ conversationCreatedAt });
+});

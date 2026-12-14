@@ -6,6 +6,7 @@ import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTr
 import { createChildGenerationHost, mergeDeltaFrames } from './subagentGeneration';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
+import * as memory from '~/telemetry/memory';
 
 jest.spyOn(console, 'log').mockImplementation();
 
@@ -127,6 +128,8 @@ describe('child generation host', () => {
   });
 
   it('merges deltas that queue behind a slow write and loses none of the text', async () => {
+    const backlog = jest.spyOn(memory, 'recordChildBacklog');
+    jest.spyOn(memory, 'isMemoryTelemetryActive').mockReturnValue(true);
     let release: (() => void) | undefined;
     const written: ServerSentEvent[] = [];
     const slow: ChildGenerationManager = {
@@ -150,6 +153,19 @@ describe('child generation host', () => {
 
     generation?.emit(runStep('s1', 0));
     for (const word of ['a', 'b', 'c', 'd']) generation?.emit(text('s1', word));
+    const large = 'é'.repeat(32 * 1024);
+    generation?.emit({
+      event: StepEvents.ON_REASONING_DELTA,
+      data: {
+        id: 's1',
+        delta: {
+          content: [
+            { type: 'think', think: large, index: 0 },
+            { type: 'think', think: '🙂', index: 1 },
+          ],
+        },
+      },
+    } as SubagentContentFrame);
     release?.();
     await flush();
     release?.();
@@ -161,6 +177,12 @@ describe('child generation host', () => {
     expect(deltas).toHaveLength(1);
     expect(JSON.stringify(deltas[0])).toContain('abcd');
     expect(JSON.stringify(generation?.content())).toContain('abcd');
+    release?.();
+    await flush();
+    await generation?.settle(false, async () => final);
+    const bytes = Buffer.byteLength(large) + 8;
+    expect(backlog).toHaveBeenCalledWith(bytes, 2, 'growth');
+    expect(backlog).toHaveBeenCalledWith(bytes, 2, 'settlement');
   });
 
   it('publishes the final event only after the caller has persisted', async () => {

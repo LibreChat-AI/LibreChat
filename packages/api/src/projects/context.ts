@@ -1,5 +1,6 @@
+import { projectFilesEnabled } from 'librechat-data-provider';
+import type { TEndpointOption, TChatProjectsConfig } from 'librechat-data-provider';
 import type { IChatProject, IConversation } from '@librechat/data-schemas';
-import type { TEndpointOption } from 'librechat-data-provider';
 import type { CanonicalProjectResource, GetProjectFiles } from './resources';
 import { PARTIAL_RESOLVED_CONVERSATION } from '../agents/conversationSymbols';
 import { resolveChatProjectResources } from './resources';
@@ -37,6 +38,18 @@ export interface ResolveChatProjectContextDeps {
   getConvo: (userId: string, conversationId: string) => Promise<ConversationSnapshot | null>;
   getChatProject: (userId: string, projectId: string) => Promise<ProjectSnapshot | null>;
   getProjectFiles: GetProjectFiles;
+  /**
+   * Whether the requester's role may use Chat Projects (`projectsAccessFor`). When it answers
+   * false the turn runs outside any project: neither the conversation's nor the requested
+   * project is read, so its instructions and files never reach the model.
+   */
+  canUseProjects?: () => Promise<boolean>;
+  /** The deployment's `projects` limits. `maxInstructionsLength: 0` keeps stored instructions
+   *  out of every turn, however long ago they were saved; project files turned off
+   *  (`files.enabled: false` or `maxFiles: 0`) keep attached files out the same way. */
+  projectsConfig?: Partial<
+    Pick<TChatProjectsConfig, 'maxInstructionsLength' | 'maxFiles' | 'files'>
+  >;
 }
 
 export const CHAT_PROJECT_CONTEXT_UNAVAILABLE = 'Project context unavailable';
@@ -108,6 +121,8 @@ export function startAgentProjectContextResolution({
   getConvo,
   getChatProject,
   getProjectFiles,
+  canUseProjects,
+  projectsConfig,
 }: {
   req: AgentProjectContextRequest;
   endpointOption?: Partial<TEndpointOption>;
@@ -119,6 +134,8 @@ export function startAgentProjectContextResolution({
   getConvo: ResolveChatProjectContextDeps['getConvo'];
   getChatProject: ResolveChatProjectContextDeps['getChatProject'];
   getProjectFiles: GetProjectFiles;
+  canUseProjects?: ResolveChatProjectContextDeps['canUseProjects'];
+  projectsConfig?: ResolveChatProjectContextDeps['projectsConfig'];
 }): Promise<ResolvedChatProjectContext | null> {
   if (req.chatProjectContext !== undefined) {
     return Promise.resolve(req.chatProjectContext);
@@ -156,6 +173,8 @@ export function startAgentProjectContextResolution({
           },
           getChatProject,
           getProjectFiles,
+          canUseProjects,
+          projectsConfig,
         },
       );
     })
@@ -232,6 +251,9 @@ export async function resolveChatProjectContext(
   if (projectId == null) {
     return null;
   }
+  if (deps.canUseProjects != null && !(await deps.canUseProjects())) {
+    return null;
+  }
 
   const project = await deps.getChatProject(userId, projectId);
   if (project == null || !isSameChatProjectTenant(project.tenantId, tenantId)) {
@@ -245,9 +267,10 @@ export async function resolveChatProjectContext(
     typeof project._id === 'string' && project._id !== ''
       ? project._id
       : (project._id?.toString() ?? projectId);
-  const file_ids = Array.isArray(project.file_ids)
-    ? project.file_ids.filter((fileId): fileId is string => typeof fileId === 'string')
-    : [];
+  const file_ids =
+    projectFilesEnabled(deps.projectsConfig) && Array.isArray(project.file_ids)
+      ? project.file_ids.filter((fileId): fileId is string => typeof fileId === 'string')
+      : [];
   const resources =
     includeResources === false
       ? []
@@ -263,7 +286,10 @@ export async function resolveChatProjectContext(
       typeof project.contextRevision === 'number' && Number.isSafeInteger(project.contextRevision)
         ? project.contextRevision
         : 0,
-    instructions: typeof project.instructions === 'string' ? project.instructions : '',
+    instructions:
+      deps.projectsConfig?.maxInstructionsLength !== 0 && typeof project.instructions === 'string'
+        ? project.instructions
+        : '',
     file_ids,
     resources,
   };

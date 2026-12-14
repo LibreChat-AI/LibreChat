@@ -8,6 +8,7 @@ import {
   createMethods,
   createWatches,
   createTriggerRuns,
+  createEventLogs,
   createConnections,
   createSubscriptions,
   createSubscriptionGrantStorage,
@@ -28,6 +29,7 @@ import type {
 } from '~/agents/triggers/service';
 import type { AgentTriggerEnvelope } from '~/agents/triggers/envelope';
 import type { AgentTriggerFetch } from '~/agents/triggers/host';
+import type { EventProjectRequest } from './project';
 import type { Delivery, RouteDeps } from './route';
 import type { SubscriptionHost } from './subject';
 import type { WindowSettings } from './settings';
@@ -38,9 +40,11 @@ import {
   REPOSITORY_ID,
   INSTALLATION_ID,
   reviewSubmitted,
+  pullRequestClosed,
   issueCommentCreated,
   reviewCommentCreated,
 } from './fixtures.helper';
+import { getConversationWriteContext, saveTurnConversation } from '~/conversations/save';
 import { createSubscriptionHost, subscriptionSubject, RunRefusal } from './subject';
 import { createAgentContinuationResolver } from '~/agents/triggers/continuation';
 import { createTriggerExecutionContext } from '~/agents/authority/context';
@@ -51,6 +55,7 @@ import { createDeadLetters } from '~/agents/triggers/dead';
 import { createWatchContinueResolver } from './watch';
 import { getMCPRequestContext } from '~/mcp/request';
 import { placeRun } from '~/agents/authority/host';
+import { describeEvent, toDetail } from './turn';
 import { createRoute } from './route';
 import { normalize } from './catalog';
 import { itemKey } from './item';
@@ -62,6 +67,9 @@ import { itemKey } from './item';
  * host are the real ones. Only the chat route is played here, by a function that does what
  * the route does with a trigger's request: answer that the generation started, then put the
  * run under its subscription.
+ *
+ * The date is held still, so a window closes when a test moves it on and never because a slow
+ * host let its length pass between two events of a burst.
  */
 
 const DB_SETUP_TIMEOUT_MS = 60_000;
@@ -71,8 +79,8 @@ const REVIEW = 'github.pull_request_review.submitted';
 const REVIEW_COMMENT = 'github.pull_request_review_comment.created';
 const COMMENT = 'github.issue_comment.created';
 const MINUTE = 60_000;
-/** Long enough for a burst to be stored, short enough to wait out. */
-const SHORT: WindowSettings = { defaultMs: 300, maxMs: MINUTE };
+/** The window a burst is gathered over; `close` moves the held date on by its length. */
+const WINDOW: WindowSettings = { defaultMs: 300, maxMs: MINUTE };
 const WATCHING = 'convo_watching';
 
 interface Row {
@@ -80,6 +88,7 @@ interface Row {
   deliveryKey: string;
   status: string;
   attempts: number;
+  availableAt: Date;
   batchRootId?: mongoose.Types.ObjectId;
   batchMemberIds?: mongoose.Types.ObjectId[];
   lastError?: { code?: string };
@@ -95,6 +104,7 @@ interface Sent {
     agent_id: string;
     clientRequestId: string;
     conversationId?: string;
+    newConversationId?: string;
     parentMessageId?: string;
     agentTrigger?: { detail?: Told };
     agentEvent?: { detail?: Told };
@@ -120,6 +130,7 @@ let sent: Sent[];
 let answer: (request: Sent) => Response | undefined;
 /** What became of each run the chat route tried to put under its subscription. */
 let placed: Array<Promise<string>>;
+let writeConversation: boolean;
 let digests = 0;
 
 const json = (status: number, body: unknown) =>
@@ -129,14 +140,30 @@ const json = (status: number, body: unknown) =>
   });
 
 /** Puts a request's run under its subscription, as the chat route does once it has answered. */
-async function place(request: Sent): Promise<string> {
-  const req = { user: request.user, _isAgentTrigger: true as const, body: request.body };
+async function place(request: Sent, conversationId: string): Promise<string> {
+  const req: EventProjectRequest & {
+    user: Sent['user'];
+    body: Sent['body'] & { conversationId: string };
+  } = {
+    user: request.user,
+    _isAgentTrigger: true,
+    body: { ...request.body, conversationId },
+  };
   try {
     await placeRun([subscriptionSubject(() => host)], {
       req,
       context: getMCPRequestContext(req),
       executionContext: createTriggerExecutionContext(req),
     });
+    if (writeConversation) {
+      await saveTurnConversation(methods, {
+        req,
+        ctx: getConversationWriteContext(req),
+        conversationId,
+        endpoint: 'agents',
+        context: 'gathered event project regression',
+      });
+    }
     return 'placed';
   } catch (error) {
     if (error instanceof RunRefusal) return error.refusal;
@@ -154,11 +181,13 @@ const chat: AgentTriggerFetch = async (url, init) => {
   sent.push(request);
   const refused = answer(request);
   if (refused) return refused;
-  placed.push(place(request));
+  const conversationId =
+    request.body.conversationId ?? request.body.newConversationId ?? randomUUID();
+  placed.push(place(request, conversationId));
   return json(200, {
     status: 'started',
     streamId: randomUUID(),
-    conversationId: request.body.conversationId ?? randomUUID(),
+    conversationId,
     generationCreatedAt: Date.now(),
   });
 };
@@ -174,7 +203,10 @@ async function run(overrides: Partial<AgentTriggerServiceDeps> = {}): Promise<Ag
         id: principal.userId,
         ...(principal.tenantId != null && { tenantId: principal.tenantId }),
       }),
-    deliveryOptions: { concurrency: 4, tickMs: 5, retryBaseMs: 5 },
+    // The held date gives the engine nothing to claim until a test moves it, and the engine backs
+    // off while it finds nothing. Capping the backoff keeps a date moved on seen within 20 ms,
+    // however long the host took before the test moved it.
+    deliveryOptions: { concurrency: 4, tickMs: 5, maxIdleTickMs: 20, retryBaseMs: 5 },
     ...overrides,
   });
   await started.initialize({ address: { address: '127.0.0.1', family: 'IPv4', port: 3080 } });
@@ -193,6 +225,23 @@ const route = (running: AgentTriggerService) =>
     },
   } satisfies RouteDeps);
 
+/** The router as ingress wires it for a subscription that groups: claims and the join-only enqueue. */
+const grouping = (running: AgentTriggerService, join = true, log?: RouteDeps['log']) =>
+  createRoute({
+    match: subscriptions.match,
+    enqueue: (envelope, options) => running.enqueue(envelope, options),
+    ...(join && { join: (envelope, options) => running.join(envelope, options) }),
+    ...(log && { log }),
+    access: async () => 'write',
+    watches: {
+      following: watches.following,
+      subscription: (id) => runAsSystem(() => subscriptions.get(id)),
+      claim: watches.claim,
+      publish: watches.publish,
+      release: watches.release,
+    },
+  } satisfies RouteDeps);
+
 async function rows(): Promise<Row[]> {
   return mongoose.models.AgentTriggerDelivery.find({}).sort({ _id: 1 }).lean<Row[]>();
 }
@@ -202,10 +251,11 @@ const SETTLED = new Set(['succeeded', 'dead']);
 /**
  * Waits until every delivery in the store has ended, and returns them. A root is settled in
  * one write and the events gathered under it in the next, so the root alone is not waited on.
+ * The date is held, so the wait is bounded on the clock that keeps running.
  */
 async function ended(): Promise<Row[]> {
-  const deadline = Date.now() + 10_000;
-  while (Date.now() < deadline) {
+  const deadline = performance.now() + 10_000;
+  while (performance.now() < deadline) {
     const all = await rows();
     if (all.length > 0 && all.every((row) => SETTLED.has(row.status))) {
       await Promise.all(placed);
@@ -213,11 +263,17 @@ async function ended(): Promise<Row[]> {
     }
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
-  throw new Error('the queued deliveries did not end');
+  throw new Error('the queued deliveries did not end (is every window closed?)');
 }
 
 /** Gives the engine time to run anything it still would, which should be nothing. */
 const idle = () => new Promise((resolve) => setTimeout(resolve, 150));
+
+/**
+ * Closes the window a burst is gathered over: the held date moves on by its length, so the batch
+ * is due and the engine's next poll claims it.
+ */
+const close = () => jest.advanceTimersByTime(WINDOW.defaultMs);
 
 async function bind(): Promise<Connection> {
   const bound = await connections.bind({
@@ -283,7 +339,7 @@ async function burst(
       verified: { digest: (++digests).toString(16).padStart(64, '0') },
       occurrences,
       connection,
-      window: SHORT,
+      window: WINDOW,
     });
   // The review first, so it is the batch's root; the comments then join it in either order.
   await send(review(second));
@@ -333,6 +389,23 @@ afterAll(async () => {
 }, DB_SETUP_TIMEOUT_MS);
 
 beforeEach(async () => {
+  // Only the date is held still: the driver, the engine and the waits below keep their real
+  // timers. It starts at the present, because the store dates a record's expiry from it and the
+  // database expires records by its own clock.
+  jest.useFakeTimers({
+    doNotFake: [
+      'hrtime',
+      'nextTick',
+      'performance',
+      'queueMicrotask',
+      'setImmediate',
+      'clearImmediate',
+      'setInterval',
+      'clearInterval',
+      'setTimeout',
+      'clearTimeout',
+    ],
+  });
   subscriptions = createSubscriptions(mongoose);
   connections = createConnections(mongoose);
   watches = createWatches(mongoose);
@@ -341,14 +414,18 @@ beforeEach(async () => {
       'AgentEventWatch',
       'AgentEventSubscription',
       'AgentEventConnection',
+      'AgentEventLog',
       'AgentTriggerDelivery',
       'AgentTriggerLaneSequence',
       'ScheduleRun',
       'Message',
+      'Conversation',
+      'ChatProject',
     ].map((name) => mongoose.models[name]?.deleteMany({})),
   );
   sent = [];
   placed = [];
+  writeConversation = false;
   answer = () => undefined;
   const unused = async (): Promise<never> => {
     throw new Error('not read by a run that calls no tool');
@@ -360,9 +437,13 @@ beforeEach(async () => {
     findUser: async (id) => ({ id, role: 'USER' }) as IUser,
     getRoleByName: async () =>
       ({
-        permissions: { [PermissionTypes.AGENT_EVENTS]: { [Permissions.USE]: true } },
+        permissions: {
+          [PermissionTypes.AGENT_EVENTS]: { [Permissions.USE]: true },
+          [PermissionTypes.PROJECTS]: { [Permissions.USE]: true },
+        },
       }) as IRole,
     access: async () => 'ok',
+    projects: methods,
     runs: createTriggerRuns(mongoose),
     usage: subscriptions,
     jobs: { getJobStore: () => ({ getJob: async () => null }) },
@@ -382,6 +463,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await service?.stop();
   service = undefined;
+  jest.useRealTimers();
   __resetShutdownStateForTests();
 });
 
@@ -393,12 +475,14 @@ describe('the hourly cap', () => {
 
     // Six events in two bursts are two runs: both fit a cap of two.
     const first = await burst(running, connection, 1);
+    close();
     await ended();
     expect(sent).toHaveLength(1);
     expect(carried(sent[0])).toEqual([...first].sort());
     expect(await hourly(subscription.id)).toBe(1);
 
     await burst(running, connection, 11);
+    close();
     await ended();
     expect(sent).toHaveLength(2);
     expect(await Promise.all(placed)).toEqual(['placed', 'placed']);
@@ -406,6 +490,7 @@ describe('the hourly cap', () => {
 
     // The third burst is one run too many: it is refused once, as one run.
     const third = await burst(running, connection, 21);
+    close();
     const all = await ended();
     expect(sent).toHaveLength(3);
     expect(carried(sent[2])).toEqual([...third].sort());
@@ -436,6 +521,145 @@ describe('the hourly cap', () => {
   });
 });
 
+describe('the first burst of a grouped conversation', () => {
+  /** A review that starts the conversation, then two more events about the same pull request. */
+  async function first(running: AgentTriggerService, connection: Connection, join = true) {
+    const send = (occurrences: Occurrence[]) =>
+      grouping(
+        running,
+        join,
+      )({
+        verified: { digest: (++digests).toString(16).padStart(64, '0') },
+        occurrences,
+        connection,
+        window: WINDOW,
+        watch: { ttlMs: MINUTE * 60 },
+      });
+    await send(review(1));
+    await Promise.all([send(comment(2)), send(note(3))]);
+  }
+
+  it('arrives as the one turn that starts the conversation', async () => {
+    const running = await run();
+    const connection = await bind();
+    await subscribe(connection, { group: { by: 'item' } });
+
+    await first(running, connection);
+    close();
+    const all = await ended();
+
+    // One request, the start, carrying every event of the burst; the other two rode along.
+    expect(sent).toHaveLength(1);
+    expect(carried(sent[0])).toEqual(['comment at 2', 'note at 3', 'review at 1']);
+    const roots = all.filter((row) => row.batchRootId == null);
+    expect(roots).toHaveLength(1);
+    expect(all.every((row) => row.envelope.mode === 'fire')).toBe(true);
+    // The start runs into the conversation its claim reserved.
+    const [claim] = await mongoose.models.AgentEventWatch.find({}).lean<Watch[]>();
+    const [root] = roots;
+    expect(root.envelope.mode === 'fire' && root.envelope.run?.conversationId).toBe(
+      claim.conversationId,
+    );
+    await idle();
+    expect(sent).toHaveLength(1);
+  });
+
+  it.each(['single', 'repository'] as const)(
+    'runs three dev merges once when gathering by %s',
+    async (by) => {
+      const running = await run();
+      const connection = await bind();
+      const project = await mongoose.models.ChatProject.create({ user: OWNER, name: 'Dev syncs' });
+      const chatProjectId = project._id.toString();
+      writeConversation = true;
+      const subscription = await subscribe(connection, {
+        chatProjectId,
+        events: ['github.pull_request.closed'],
+        group: { by },
+        window: { ms: WINDOW.defaultMs, scope: 'group' },
+        prompt: 'Sync after PRs {{number}}.',
+        when: {
+          match: 'all',
+          rules: [
+            { field: 'base', op: 'is', value: 'dev' },
+            { field: 'outcome', op: 'is', value: 'merged' },
+          ],
+        },
+      });
+      const send = grouping(running, true, createEventLogs(mongoose));
+      const merge = (number: number) => {
+        const body = set(pullRequestClosed(), 'pull_request.number', number);
+        set(body, 'pull_request.base.ref', 'dev');
+        set(body, 'pull_request.closed_at', at(number - 40));
+        return send({
+          verified: { digest: number.toString(16).padStart(64, '0') },
+          occurrences: read('pull_request', body),
+          connection,
+          window: WINDOW,
+          watch: { ttlMs: MINUTE * 60 },
+        });
+      };
+      for (const number of [41, 42, 43]) {
+        expect((await merge(number)).enqueued).toBe(1);
+      }
+      close();
+      const all = await ended();
+      expect(await merge(42)).toMatchObject({ enqueued: 0, duplicates: 1 });
+      expect(all).toHaveLength(3);
+      expect(all.filter((row) => row.batchRootId == null)).toHaveLength(1);
+      expect(sent).toHaveLength(1);
+      expect(await recorded()).toHaveLength(1);
+      expect(await hourly(subscription.id)).toBe(1);
+      expect(await Promise.all(placed)).toEqual(['placed']);
+      expect(await methods.getConvo(OWNER, sent[0].body.newConversationId!)).toMatchObject({
+        chatProjectId,
+      });
+      expect(sent[0].body.text).toBe('Sync after PRs 41, 42, 43.');
+      const detail = toDetail(sent[0].body.agentTrigger?.detail);
+      const block = describeEvent({
+        event: { type: 'github.pull_request.closed', occurredAt: at(0) },
+        detail,
+      });
+      expect(block).toContain('sent about several items');
+      const data = JSON.parse(block!.split('Event data (JSON):\n')[1]);
+      expect(
+        data.events.map((event: { pull_request: number }) => event.pull_request).sort(),
+      ).toEqual([41, 42, 43]);
+      expect(data.events).toEqual(
+        Array(3).fill(
+          expect.objectContaining({
+            repository: 'example-org/widgets',
+            state: 'merged',
+          }),
+        ),
+      );
+    },
+  );
+
+  it('continues the conversation in a turn of its own where the join-only enqueue is absent', async () => {
+    const running = await run();
+    const connection = await bind();
+    await subscribe(connection, { group: { by: 'item' } });
+
+    await first(running, connection, false);
+    close();
+    await ended();
+
+    // The start alone, then the two later events gathered into one turn that continues it. They
+    // run on lanes of their own, and the resolver that holds a continuation until its
+    // conversation has a reply is not wired here, so either request can reach the chat route
+    // first: each is told by its kind, not by its place in `sent`.
+    expect(sent).toHaveLength(2);
+    const starts = sent.filter((request) => request.body.agentTrigger != null);
+    const turns = sent.filter((request) => request.body.agentEvent != null);
+    expect(starts.map(carried)).toEqual([['review at 1']]);
+    expect(turns.map(carried)).toEqual([['comment at 2', 'note at 3']]);
+    const [claim] = await mongoose.models.AgentEventWatch.find({}).lean<Watch[]>();
+    expect(starts[0].body.newConversationId).toBe(claim.conversationId);
+    expect(turns[0].body.conversationId).toBe(claim.conversationId);
+  });
+});
+
 describe('a batch that continues a watching conversation', () => {
   const ITEM = itemKey({ provider: 'github', kind: 'pr', repo: REPOSITORY_ID, number: 42 });
   let reads: {
@@ -444,8 +668,13 @@ describe('a batch that continues a watching conversation', () => {
     messages: jest.Mock;
   };
 
+  /** How the conversation's generation reads when a turn asks whether it is still answering. */
+  type Answering = NonNullable<
+    Parameters<typeof createWatchContinueResolver>[0]['getGenerationJob']
+  >;
+
   /** The service with the watch resolver wired as production wires it. */
-  function watching(): Promise<AgentTriggerService> {
+  function watching(answering: Answering = async () => null): Promise<AgentTriggerService> {
     // Real reads; the mocks only count them.
     reads = {
       watch: jest.fn(watches.get),
@@ -462,10 +691,10 @@ describe('a batch that continues a watching conversation', () => {
           [
             SUBSCRIPTION_SOURCE,
             createWatchContinueResolver({
-              watches: { get: reads.watch },
+              watches: { get: reads.watch, remove: watches.remove },
               subscriptions: { get: reads.subscription },
               getMessages: reads.messages,
-              getGenerationJob: async () => null,
+              getGenerationJob: answering,
             }),
           ],
         ]),
@@ -510,6 +739,7 @@ describe('a batch that continues a watching conversation', () => {
     const events = await burst(running, connection, 1);
     // A reply written while the window is open: the parent is chosen when the turn runs.
     await reply('reply-2', 2);
+    close();
     const all = await ended();
 
     expect(sent).toHaveLength(1);
@@ -521,7 +751,10 @@ describe('a batch that continues a watching conversation', () => {
       conversationId: WATCHING,
       parentMessageId: 'reply-2',
     });
-    expect(request.body.agentEvent?.detail?.watch).toBe(watch.id);
+    expect(request.body.agentEvent?.detail).toMatchObject({
+      watch: watch.id,
+      subscriptionRevision: subscription.revision,
+    });
     expect(carried(request)).toEqual([...events].sort());
     const [root] = all.filter((row) => row.batchRootId == null);
     expect(request.body.clientRequestId).toBe(root.deliveryKey);
@@ -538,6 +771,65 @@ describe('a batch that continues a watching conversation', () => {
     expect(sent).toHaveLength(1);
   });
 
+  it('waits while the conversation is still answering, then runs once, whole', async () => {
+    // The earlier turn is still being answered when the window closes, and for a while after.
+    let busy = true;
+    const answering = jest.fn<ReturnType<Answering>, Parameters<Answering>>(async () =>
+      busy ? { status: 'running' } : null,
+    );
+    const running = await watching(answering);
+    const connection = await bind();
+    const subscription = await subscribe(connection, { watch: true });
+    const watch = await follow(subscription);
+    await reply('reply-1', 1);
+
+    const events = await burst(running, connection, 1);
+    // The window closes, the batch's turn is asked for, and it is put off.
+    close();
+    const deadline = performance.now() + 10_000;
+    while (answering.mock.calls.length === 0 && performance.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    await idle();
+    expect(answering).toHaveBeenCalledTimes(1);
+    expect(answering).toHaveBeenCalledWith(WATCHING);
+
+    // Put off whole: nothing was sent, no event ended or ran by itself, and no attempt is spent.
+    expect(sent).toHaveLength(0);
+    const waiting = await rows();
+    expect(waiting).toHaveLength(3);
+    const [held] = waiting.filter((row) => row.batchRootId == null);
+    expect(waiting.filter((row) => row.batchRootId != null)).toHaveLength(2);
+    expect(waiting.some((row) => SETTLED.has(row.status))).toBe(false);
+    expect(held.attempts).toBe(0);
+    expect(held.status).toBe('pending');
+    // It is put off to a later date, which the date held here has not reached.
+    expect(held.availableAt.getTime()).toBeGreaterThan(Date.now());
+
+    // The earlier turn ends and its reply is written: once the date reaches the moment the
+    // batch was put off until, it runs below that reply.
+    await reply('reply-2', 2);
+    busy = false;
+    jest.setSystemTime(held.availableAt);
+    const all = await ended();
+
+    expect(sent).toHaveLength(1);
+    const [request] = sent;
+    expect(request.body).toMatchObject({
+      conversationId: WATCHING,
+      parentMessageId: 'reply-2',
+    });
+    expect(request.body.agentEvent?.detail?.watch).toBe(watch.id);
+    expect(carried(request)).toEqual([...events].sort());
+    expect(request.body.clientRequestId).toBe(held.deliveryKey);
+    expect(all.map((row) => row.status)).toEqual(['succeeded', 'succeeded', 'succeeded']);
+    // Asked again once it was due, and the turn it then ran cost the one attempt.
+    expect(answering).toHaveBeenCalledTimes(2);
+    expect(all.find((row) => row.batchRootId == null)?.attempts).toBe(1);
+    await idle();
+    expect(sent).toHaveLength(1);
+  });
+
   /** How a gathered batch ends when its turn is refused for good while the window is open. */
   async function refusedBy(change: (subscription: Subscription, watch: Watch) => Promise<unknown>) {
     const running = await watching();
@@ -547,6 +839,7 @@ describe('a batch that continues a watching conversation', () => {
     await reply('reply-1', 1);
     await burst(running, connection, 1);
     await change(subscription, watch);
+    close();
     const all = await ended();
     await idle();
     const [root, ...members] = await rows();
@@ -559,6 +852,12 @@ describe('a batch that continues a watching conversation', () => {
       'WATCH_GONE',
       'the watch was stopped',
       (_subscription: Subscription, watch: Watch) => watches.remove(watch.id, OWNER),
+    ],
+    [
+      'WATCH_STALE',
+      'the subscription prompt changed',
+      (subscription: Subscription) =>
+        subscriptions.update(subscription.id, OWNER, { prompt: 'New instructions.' }),
     ],
     [
       'WATCH_NOT_ALLOWED',
@@ -602,6 +901,7 @@ describe('a gathered batch that became a dead letter', () => {
     // The chat route refuses the turn outright, before any run exists.
     answer = () => json(400, { error: { code: 'BAD_REQUEST', message: 'refused' } });
     const events = await burst(running, connection, 1);
+    close();
     await ended();
     const [root, ...members] = await rows();
     expect(sent).toHaveLength(1);

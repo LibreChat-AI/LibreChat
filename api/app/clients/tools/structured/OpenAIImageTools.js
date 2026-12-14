@@ -8,11 +8,16 @@ const { ContentTypes, EImageOutputType } = require('librechat-data-provider');
 const {
   formatToolError,
   oaiToolkit,
+  assertImagePrompt,
   getImageData,
   extractBaseURL,
-  getProxyDispatcher,
   EMPTY_IMAGE_MESSAGE,
   applyAxiosProxyConfig,
+  getOutboundDispatcher,
+  configuredRequestBudget,
+  getImageGenClientOptions,
+  appendImageEditOptions,
+  resolveImageOutputFormat,
 } = require('@librechat/api');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { getFiles } = require('~/models');
@@ -125,30 +130,17 @@ function createOpenAIImageTools(fields = {}) {
       },
       runnableConfig,
     ) => {
-      if (!prompt) {
-        throw new Error('Missing required field: prompt');
-      }
-      const clientConfig = { ...closureConfig };
-      const proxyDispatcher = getProxyDispatcher();
-      if (proxyDispatcher) {
-        clientConfig.fetchOptions = {
-          dispatcher: proxyDispatcher,
-        };
-      }
-
+      assertImagePrompt(prompt);
       /** @type {OpenAI} */
-      const openai = new OpenAI(clientConfig);
-      let output_format = imageOutputType;
-      if (
-        background === 'transparent' &&
-        output_format !== EImageOutputType.PNG &&
-        output_format !== EImageOutputType.WEBP
-      ) {
+      const openai = new OpenAI({
+        ...closureConfig,
+        ...getImageGenClientOptions(req?.config, getOutboundDispatcher),
+      });
+      const output_format = resolveImageOutputFormat(background, imageOutputType, () => {
         logger.warn(
           '[ImageGenOAI] Transparent background requires PNG or WebP format, defaulting to PNG',
         );
-        output_format = EImageOutputType.PNG;
-      }
+      });
 
       let resp;
       /** @type {AbortSignal} */
@@ -228,18 +220,11 @@ function createOpenAIImageTools(fields = {}) {
    * Image Editing Tool
    */
   const imageEditTool = tool(
-    async ({ prompt, image_ids, quality = 'auto', size = 'auto' }, runnableConfig) => {
-      if (!prompt) {
-        throw new Error('Missing required field: prompt');
-      }
-
-      const clientConfig = { ...closureConfig };
-      const proxyDispatcher = getProxyDispatcher();
-      if (proxyDispatcher) {
-        clientConfig.fetchOptions = {
-          dispatcher: proxyDispatcher,
-        };
-      }
+    async (
+      { prompt, image_ids, background = 'auto', quality = 'auto', size = 'auto' },
+      runnableConfig,
+    ) => {
+      assertImagePrompt(prompt);
 
       const formData = new FormData();
       formData.append('model', imageModel);
@@ -247,8 +232,17 @@ function createOpenAIImageTools(fields = {}) {
       // TODO: `mask` support
       // TODO: more than 1 image support
       // formData.append('n', n.toString());
-      formData.append('quality', quality);
-      formData.append('size', size);
+      const output_format = appendImageEditOptions(formData, {
+        background,
+        configuredOutputFormat: imageOutputType,
+        quality,
+        size,
+        onFallback: () => {
+          logger.warn(
+            '[ImageEditOAI] Transparent background requires PNG or WebP format, defaulting to PNG',
+          );
+        },
+      });
 
       /** @type {Record<FileSources, undefined | NodeStreamDownloader<File>>} */
       const streamMethods = {};
@@ -330,8 +324,8 @@ function createOpenAIImageTools(fields = {}) {
         headers['Authorization'] = `Bearer ${apiKey}`;
       }
 
-      /** @type {AbortSignal} */
-      let derivedSignal = null;
+      /** @type {AbortSignal | undefined} */
+      let derivedSignal;
       /** @type {() => void} */
       let abortHandler = null;
 
@@ -345,8 +339,8 @@ function createOpenAIImageTools(fields = {}) {
         /** @type {import('axios').AxiosRequestConfig} */
         const axiosConfig = {
           headers,
-          ...clientConfig,
-          signal: derivedSignal,
+          ...closureConfig,
+          ...configuredRequestBudget(req?.config, 'imageGenerationMs', derivedSignal),
           baseURL,
         };
 
@@ -369,7 +363,7 @@ function createOpenAIImageTools(fields = {}) {
           {
             type: ContentTypes.IMAGE_URL,
             image_url: {
-              url: `data:image/${imageOutputType};base64,${base64Image}`,
+              url: `data:image/${output_format};base64,${base64Image}`,
             },
           },
         ];

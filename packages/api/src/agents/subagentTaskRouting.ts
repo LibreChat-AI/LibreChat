@@ -9,6 +9,7 @@ import type {
 import type { Cluster, Redis } from 'ioredis';
 import type { ActivitySnapshot } from './digest';
 import { snapshotActivity, snapshotActivitySummary } from './digest';
+import { withDetachedTelemetry } from '~/protection/detached';
 import { createConcurrencyLimiter } from '~/utils/promise';
 
 const PROTOCOL_VERSION = 1;
@@ -820,6 +821,9 @@ export class RedisSubagentTaskControlTransport implements SubagentTaskControlTra
         this.lifecycle.signal,
       );
       await this.requireReady();
+      /** Arm this at startup, not on the first child registration. A Node timer
+       * otherwise keeps that generation’s async context alive until shutdown. */
+      this.ensureRegistrationHeartbeat();
     } catch (error) {
       await this.destroy();
       throw error;
@@ -834,7 +838,6 @@ export class RedisSubagentTaskControlTransport implements SubagentTaskControlTra
       ttlMs: positiveInteger(ttlMs, 1),
     };
     this.ownedTasks.set(this.registrationKey(scopeId, taskId), registration);
-    this.ensureRegistrationHeartbeat();
     await this.publishRegistration(registration);
   }
 
@@ -1037,7 +1040,7 @@ export class RedisSubagentTaskControlTransport implements SubagentTaskControlTra
     this.subscriber.disconnect();
   }
 
-  private readonly onMessage = (channel: string, message: string): void => {
+  private readonly onMessage = withDetachedTelemetry((channel: string, message: string): void => {
     if (
       this.destroyed ||
       channel !== this.channel(this.instanceId) ||
@@ -1067,7 +1070,7 @@ export class RedisSubagentTaskControlTransport implements SubagentTaskControlTra
         logger.warn('[subagentTaskRouting] Failed to answer a routed command', error);
       });
     }
-  };
+  }, 'subagent');
 
   private handleResponse(response: RoutedResponse): void {
     const pending = this.pending.get(response.requestId);

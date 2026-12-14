@@ -9,6 +9,8 @@ import type {
   CreateUserIfAbsent,
   LoginUserResolution,
 } from './provision';
+import { resolvePreAuthAppConfig, resolveAppConfigForUser } from '~/app/resolve';
+import { EMAIL_DOMAIN_NOT_ALLOWED, isEmailDomainAllowed } from './domain';
 import { createUserOnce } from './provision';
 
 export type SocialUserLookup = {
@@ -16,37 +18,173 @@ export type SocialUserLookup = {
   provider: string;
   providerId?: string;
   email?: string;
+  emailVerified?: boolean;
 };
 
-/** Finds a social login's account by provider id, then by email, whichever provider owns it. */
-export async function findSocialUser({
-  findUser,
-  provider,
-  providerId,
-  email,
-}: SocialUserLookup): Promise<UserRecord | null> {
-  const providerKey = `${provider}Id`;
-  if (providerId && typeof providerId === 'string') {
-    const user = await findUser({ [providerKey]: providerId });
-    if (user) return user;
-  }
-
-  const user = await findUser({ email: email?.trim() });
-  if (user) {
-    logger.warn(`[${provider}Login] User found by email: ${email} but not by ${providerKey}`);
-  }
-  return user;
+/** Facebook provides no address-verification claim. Its signup can only use open registration. */
+function isSocialRegistrationEmailAllowed({ provider, emailVerified }: SocialUserLookup): boolean {
+  return provider === 'facebook' || emailVerified === true;
 }
 
-/** The account a social first login recovers: an account owned by another provider fails it. */
-export async function resolveSocialUser(lookup: SocialUserLookup): Promise<LoginUserResolution> {
-  const user = await findSocialUser(lookup);
-  if (!user || user.provider === lookup.provider) return { user, error: null };
+/** An unverified profile address cannot satisfy an account's domain restriction. */
+function getSocialLoginEmail(
+  { email, emailVerified }: SocialUserLookup,
+  user?: UserRecord | null,
+): string {
+  return emailVerified === true ? (email ?? '') : (user?.email ?? '');
+}
 
-  logger.info(
-    `[${lookup.provider}Login] User ${lookup.email} already exists with provider ${user.provider}`,
-  );
+type SocialUserResolution = LoginUserResolution & { conflictingProvider?: string };
+
+/** Resolve by the provider subject. A verified email can locate a legacy unbound account. */
+export async function resolveSocialUser(
+  { findUser, provider, providerId, email, emailVerified }: SocialUserLookup,
+  allowLegacyBinding = false,
+): Promise<SocialUserResolution> {
+  const key = `${provider}Id`;
+  if (!providerId || typeof providerId !== 'string') {
+    return { user: null, error: ErrorTypes.AUTH_FAILED };
+  }
+  const bound = await findUser({ [key]: providerId });
+  if (bound?.provider === provider) {
+    return { user: bound, error: null };
+  }
+
+  const address = email?.trim();
+  const user =
+    bound ?? (address && emailVerified === true ? await findUser({ email: address }) : null);
+  if (!user) {
+    return { user: null, error: null };
+  }
+  if (user.provider !== provider) {
+    return { user: null, error: ErrorTypes.AUTH_FAILED, conflictingProvider: user.provider };
+  }
+  const storedSubject = user[key as keyof UserRecord];
+  if (storedSubject === providerId || (allowLegacyBinding && !storedSubject && !user.tenantId)) {
+    return { user, error: null };
+  }
+  logger.warn(`[${provider}Login] Rejected email fallback for an incompatible provider binding`);
   return { user: null, error: ErrorTypes.AUTH_FAILED };
+}
+
+type BindSocialSubject = (
+  userId: string,
+  update: Record<string, string>,
+  expected: Record<string, string | null | { $in: Array<string | null> }>,
+) => Promise<UserRecord | null>;
+
+/** Bind an admitted legacy account only if its email, provider, and tenant are still unchanged. */
+export async function bindSocialSubject(
+  user: UserRecord,
+  { provider, providerId }: SocialUserLookup,
+  updateUser: BindSocialSubject,
+): Promise<UserRecord | null> {
+  const key = `${provider}Id`;
+  if (!providerId || user[key as keyof UserRecord] === providerId) {
+    return user;
+  }
+  return updateUser(
+    user._id.toString(),
+    { [key]: providerId },
+    { provider, email: user.email, tenantId: null, [key]: { $in: [null, '', providerId] } },
+  );
+}
+
+type SocialProfile = {
+  email: string;
+  id: string;
+  avatarUrl?: string;
+  username: string;
+  name?: string;
+  emailVerified?: boolean;
+};
+
+type SocialLoginDeps = {
+  findUser: FindUserByFields;
+  updateUser: BindSocialSubject;
+  getAppConfig: GetAppConfig;
+  handleExistingUser: (
+    user: UserRecord,
+    avatar: string | undefined,
+    config: AppConfig,
+    email?: string,
+  ) => Promise<void>;
+  createSocialUser: (
+    profile: Omit<SocialProfile, 'id'> & {
+      provider: string;
+      providerKey: string;
+      providerId: string;
+      lookup: SocialUserLookup;
+    },
+  ) => Promise<UserRecord>;
+};
+
+function socialLoginError(message: string = ErrorTypes.AUTH_FAILED, provider?: string): Error {
+  return Object.assign(new Error(message), {
+    code: ErrorTypes.AUTH_FAILED,
+    ...(provider ? { provider } : {}),
+  });
+}
+
+/** Authenticate a provider profile and conditionally bind or provision the admitted account. */
+export async function authenticateSocialUser(
+  { findUser, updateUser, getAppConfig, handleExistingUser, createSocialUser }: SocialLoginDeps,
+  provider: string,
+  { email, id, avatarUrl, username, name, emailVerified }: SocialProfile,
+  {
+    existingUsersOnly,
+    allowRegistration,
+  }: { existingUsersOnly?: boolean; allowRegistration: boolean },
+): Promise<UserRecord | null> {
+  const base = await resolvePreAuthAppConfig(getAppConfig);
+  if (emailVerified === true && !isEmailDomainAllowed(email, base?.registration?.allowedDomains)) {
+    throw socialLoginError(EMAIL_DOMAIN_NOT_ALLOWED);
+  }
+
+  const lookup = { findUser, provider, providerId: id, email, emailVerified };
+  const result = await resolveSocialUser(lookup, true);
+  if (result.error) {
+    throw socialLoginError(result.error, result.conflictingProvider);
+  }
+  const existing = result.user;
+  const config = existing ? await resolveAppConfigForUser(getAppConfig, existing) : base;
+  const admittedEmail = getSocialLoginEmail(lookup, existing);
+  if (
+    (emailVerified !== true &&
+      !isEmailDomainAllowed(admittedEmail, base?.registration?.allowedDomains)) ||
+    !isEmailDomainAllowed(admittedEmail, config?.registration?.allowedDomains)
+  ) {
+    throw socialLoginError(EMAIL_DOMAIN_NOT_ALLOWED);
+  }
+
+  if (existing) {
+    const user = await bindSocialSubject(existing, lookup, updateUser);
+    if (!user) {
+      throw socialLoginError();
+    }
+    await handleExistingUser(user, avatarUrl, config, emailVerified === true ? email : undefined);
+    return user;
+  }
+  if (existingUsersOnly) {
+    return null;
+  }
+  if (!allowRegistration) {
+    throw socialLoginError('Social registration is disabled');
+  }
+  if (!isSocialRegistrationEmailAllowed(lookup)) {
+    throw socialLoginError();
+  }
+  return createSocialUser({
+    email,
+    avatarUrl,
+    provider,
+    providerKey: `${provider}Id`,
+    providerId: id,
+    username,
+    name,
+    emailVerified,
+    lookup,
+  });
 }
 
 /**
@@ -78,11 +216,14 @@ export async function provisionSocialUser({
 }): Promise<UserRecord> {
   const result = await createUserOnce({
     newUser,
-    email: newUser.email,
+    email: newUser.emailVerified === true ? newUser.email : '',
     getAppConfig,
     getBalanceConfig,
     strategyName: `${lookup.provider}Login`,
-    lookup: () => resolveSocialUser(lookup),
+    lookup: async () => {
+      const result = await resolveSocialUser(lookup);
+      return result.user ? result : { user: null, error: ErrorTypes.AUTH_FAILED };
+    },
     createUserIfAbsent,
     findBalanceByUser,
   });

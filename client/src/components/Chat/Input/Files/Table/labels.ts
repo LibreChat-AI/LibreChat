@@ -6,9 +6,7 @@ const contexts: Partial<Record<string, TranslationKeys>> = {
   [FileContext.skill_file]: 'com_ui_skills',
   [FileContext.avatar]: 'com_ui_avatar',
   [FileContext.unknown]: 'com_ui_unknown',
-  [FileContext.assistants]: 'com_ui_assistants',
   [FileContext.image_generation]: 'com_ui_image_gen',
-  [FileContext.assistants_output]: 'com_ui_assistants_output',
   [FileContext.message_attachment]: 'com_ui_attachment',
   [FileContext.run_artifact]: 'com_ui_published_file',
   [FileContext.execute_code]: 'com_files_code_workspace',
@@ -38,4 +36,13 @@ export function fileLabel(group: 'source' | 'context', value?: string | null): T
   return value && Object.hasOwn(labels, value)
     ? (labels[value] ?? 'com_ui_unknown')
     : 'com_ui_unknown';
+}
+
+/** Normalizes a raw source/context value to the canonical filter value expected by GET /api/files. */
+export function fileFilterValue(group: 'source' | 'context', value?: string | null): string {
+  const labels: Partial<Record<string, TranslationKeys>> = group === 'source' ? sources : contexts;
+  if (value && Object.hasOwn(labels, value)) {
+    return value;
+  }
+  return group === 'context' ? FileContext.unknown : 'unknown';
 }

@@ -1,7 +1,15 @@
 import { useMemo } from 'react';
 import { GitBranchPlus } from 'lucide-react';
 import { cn, useLocalize, disabledInkClasses } from '@librechat/client';
-import { EModelEndpoint, parseEphemeralAgentId, stripAgentIdSuffix } from 'librechat-data-provider';
+import {
+  getModelLabel,
+  EModelEndpoint,
+  getEndpointField,
+  isAgentsEndpoint,
+  stripAgentIdSuffix,
+  isRetiredEndpoint,
+  parseEphemeralAgentId,
+} from 'librechat-data-provider';
 import type { Agent } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import MessageEndpointIcon from './icons/MessageEndpointIcon';
@@ -85,6 +93,8 @@ function BranchButton({
   );
 }
 
+const noEndpointsConfig = () => undefined;
+
 /**
  * The header of one column where agents ran side by side: the agent's icon and name, the time of
  * the message, and a button that branches the conversation from that agent's reply when the host
@@ -99,7 +109,9 @@ export default function ColumnHeader({
   useBranch,
 }: ParallelColumnHeaderProps & { useBranch?: UseColumnBranch }): ReactNode {
   const localize = useLocalize();
-  const agentsMap = useMessagesHost().useAgentsMap();
+  const { useAgentsMap, useEndpointsConfig = noEndpointsConfig } = useMessagesHost();
+  const agentsMap = useAgentsMap();
+  const endpointsConfig = useEndpointsConfig() ?? undefined;
 
   const author = useMemo<Author>(() => {
     if (!agentId) {
@@ -114,14 +126,19 @@ export default function ColumnHeader({
     /** A column of a model picked for the turn names its endpoint, model and sender in its id. */
     const ephemeral = parseEphemeralAgentId(agentId);
     if (ephemeral) {
+      const modelLabels =
+        !isAgentsEndpoint(ephemeral.endpoint) && !isRetiredEndpoint(ephemeral.endpoint)
+          ? getEndpointField(endpointsConfig, ephemeral.endpoint, 'modelLabels')
+          : undefined;
+      const modelDisplayName = getModelLabel(modelLabels, ephemeral.model) ?? ephemeral.model;
       return {
-        name: ephemeral.sender || ephemeral.model || localize('com_endpoint_ai'),
+        name: ephemeral.sender || modelDisplayName || localize('com_endpoint_ai'),
         endpoint: ephemeral.endpoint,
         model: ephemeral.model,
       };
     }
     return { name: id, endpoint: EModelEndpoint.agents };
-  }, [agentId, agentsMap, localize]);
+  }, [agentId, agentsMap, endpointsConfig, localize]);
 
   return (
     <div
@@ -137,7 +154,6 @@ export default function ColumnHeader({
             model={author.model}
             isCreatedByUser={false}
             iconURL={author.agent?.avatar?.filepath ?? ''}
-            assistantName=""
             agentName={author.agent?.name ?? ''}
             size={28.8}
           />

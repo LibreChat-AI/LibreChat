@@ -35,6 +35,21 @@ export function waitsUnattended(req?: TriggerRequest): boolean {
 }
 
 /**
+ * Whether a person follows this request's run and sees its approval cards as it asks: a chat
+ * turn, or its resume, with no trigger, schedule or grant behind it. A trigger's, a
+ * schedule's or a subscription's run waits for an owner who is not watching, so it is not.
+ */
+export function showsApprovalCard(req?: TriggerRequest): boolean {
+  return (
+    req != null &&
+    req._isAgentTrigger !== true &&
+    !waitsUnattended(req) &&
+    subscribed(req) == null &&
+    grantExecution(findMCPRequestContext(req)) == null
+  );
+}
+
+/**
  * Whether a run may pause for its owner, from the request it runs in. A schedule's run and an
  * event subscription's are asked the same: each waits for its owner on another day and,
  * often, another replica, so each keeps its pause only where the deployment has a shared

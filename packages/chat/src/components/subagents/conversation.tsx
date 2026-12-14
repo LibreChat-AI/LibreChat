@@ -176,7 +176,7 @@ function TriggerMessage({
   }
   const briefing = turn.briefing === true;
   const writing = localize('com_ui_subagent_briefing');
-  let footer: ReactNode = <MinimalHoverButtons message={message} />;
+  let footer: ReactNode = <MinimalHoverButtons message={message} agentThread />;
   if (briefing) {
     /** The brief is still being written: nothing to copy yet, and the sweep says so. */
     footer =
@@ -342,7 +342,7 @@ function ChildMessage({
     <div className={cn('mt-1 flex justify-start gap-3', messageFooterClasses)}>
       {footerContent}
       {!isLiveSubagentStatus(activity.status) && (
-        <MinimalHoverButtons message={message} searchResults={searchResults} />
+        <MinimalHoverButtons message={message} searchResults={searchResults} agentThread />
       )}
     </div>
   );

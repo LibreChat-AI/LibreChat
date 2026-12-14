@@ -5,6 +5,7 @@ import {
   DEFAULT_MAX_RETAINED_TOOL_COUNT_CHARS,
 } from 'librechat-data-provider';
 import {
+  TitleMethod,
   labelContentByAgent,
   extractImageDimensions,
   getTokenCountForMessage,
@@ -19,6 +20,7 @@ import type { Agent, TMessage } from 'librechat-data-provider';
 import type { ServerRequest } from '~/types';
 import { getSafeErrorMetadata, mergeQuotedText, formatQuotesAsMarkdown } from '~/utils';
 import Tokenizer, { getExactCountWork } from '~/utils/tokenizer';
+import { cacheTokenCounts } from '~/utils/tokenCountCache';
 import { ATTACHMENT_ONLY_TEXT } from '~/files/context';
 import { describeEvent } from './events/turn';
 
@@ -33,6 +35,66 @@ export const omitTitleOptions: Set<string> = new Set([
   'maxOutputTokens',
   'additionalModelRequestFields',
 ]);
+
+/**
+ * Sanitizes resolved LLM options for conversation title generation: strips
+ * streaming/thinking/output-cap fields, preserves Anthropic header carriers,
+ * and removes Responses `modelKwargs.text` on structured title calls so
+ * `@langchain/openai`'s last-spread `modelKwargs` does not overwrite the
+ * `json_schema` `response_format` attached by `withStructuredOutput`.
+ */
+export function prepareTitleClientOptions({
+  llmConfig,
+  configOptions,
+  titleMethod,
+}: {
+  llmConfig?: Record<string, unknown> | null;
+  configOptions?: Record<string, unknown> | null;
+  titleMethod?: string;
+}): Record<string, unknown> {
+  const source: Record<string, unknown> = { ...(llmConfig ?? {}) };
+  if (configOptions) {
+    source.configuration = configOptions;
+  }
+
+  if (source.maxTokens != null) {
+    delete source.maxTokens;
+  }
+
+  const rawKwargs = source.modelKwargs;
+  if (rawKwargs != null && typeof rawKwargs === 'object' && !Array.isArray(rawKwargs)) {
+    const kwargs = { ...(rawKwargs as Record<string, unknown>) };
+    delete kwargs.max_completion_tokens;
+    delete kwargs.max_output_tokens;
+    if (source.useResponsesApi === true && titleMethod !== TitleMethod.COMPLETION) {
+      delete kwargs.text;
+    }
+    if (Object.keys(kwargs).length > 0) {
+      source.modelKwargs = kwargs;
+    } else {
+      delete source.modelKwargs;
+    }
+  }
+
+  /** `omitTitleOptions` drops the Anthropic `clientOptions` carrier (thinking,
+   *  streaming, etc.), which would also drop its `defaultHeaders`; preserve the
+   *  original `clientOptions` object so gateway/reverse-proxy metadata still
+   *  reaches title requests (the proxy may require it for auth/routing). Restore
+   *  the SAME object reference, not a copy: the Vertex `createClient` closure from
+   *  `getLLMConfig` closes over this object, so `resolveConfigHeaders` must mutate
+   *  the very object the client is built from. */
+  const anthropicClientOptions = source.clientOptions as { defaultHeaders?: unknown } | undefined;
+
+  const prepared: Record<string, unknown> = Object.fromEntries(
+    Object.entries(source).filter(([key]) => !omitTitleOptions.has(key)),
+  );
+
+  if (anthropicClientOptions?.defaultHeaders != null && prepared.clientOptions == null) {
+    prepared.clientOptions = anthropicClientOptions;
+  }
+
+  return prepared;
+}
 
 export function payloadParser({
   req,
@@ -655,8 +717,11 @@ function createMessageTokenCounter(
 
 export async function createCachedTokenCounter(
   encoding: Parameters<typeof Tokenizer.getTokenCount>[1],
+  cache?: Parameters<typeof cacheTokenCounts>[1],
 ): Promise<TokenCounter> {
-  const countTokens = await Tokenizer.createExactTokenCounter(encoding ?? 'o200k_base');
+  const countTokens = await Tokenizer.createBudgetTokenCounter(encoding ?? 'o200k_base', (count) =>
+    cacheTokenCounts(count, cache),
+  );
   return markTokenCounterCacheCompatible(createMessageTokenCounter(encoding, countTokens));
 }
 

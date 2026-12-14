@@ -1,6 +1,8 @@
 import { createVerify, generateKeyPairSync } from 'node:crypto';
 import type { EventConfig } from './settings';
 import {
+  renewSettings,
+  redeliverSettings,
   MAX_BODY_BYTES,
   eventSettings,
   windowSettings,
@@ -48,7 +50,7 @@ describe('eventSettings', () => {
     };
     expect(
       eventSettings({ enabled: true, github: { ...github, ...client } }, withClient)?.github?.app
-        .client,
+        ?.client,
     ).toEqual({ id: 'Iv23.client', secret: 'cs' });
     // Deliveries are verified without the client; only binding needs it.
     const partial = eventSettings(
@@ -66,22 +68,52 @@ describe('eventSettings', () => {
     expect(eventSettings({ enabled: true }, env)).toEqual({
       limits: LIMITS,
       maxBodyBytes: MAX_BODY_BYTES,
-      github: null,
+      // With no app, GitHub still serves token connections; new ones are not offered.
+      github: {
+        accessTtlMs: 300_000,
+        host: 'github.com',
+        timeoutMs: 10_000,
+        tokens: false,
+        hookPages: 10,
+      },
+      // Webhook sources hold their own secrets, so their block resolves with events on.
+      webhook: { toleranceMs: 300_000, maxBodyBytes: 262_144, maxSources: 50 },
+      linear: null,
       window: { defaultMs: 0, maxMs: 300_000 },
+      // How long a group's conversation holds its claim, as a watch from a chat lasts.
+      watch: { max: 5, ttlMs: 14 * 24 * 60 * 60 * 1000 },
+      // How long the log keeps what each event did: 30 days.
+      keepMs: 30 * 24 * 60 * 60 * 1000,
     });
+  });
+
+  it('takes the webhook bounds that are set and keeps the default for the others', () => {
+    expect(
+      eventSettings({ enabled: true, webhook: { toleranceSeconds: 60, maxSources: 3 } }, env)
+        ?.webhook,
+    ).toEqual({ toleranceMs: 60_000, maxBodyBytes: 262_144, maxSources: 3 });
+    expect(
+      eventSettings({ enabled: true, webhook: { maxBodyBytes: 4096 } }, env)?.webhook?.maxBodyBytes,
+    ).toBe(4096);
   });
 
   it('takes the body limit that is set', () => {
     expect(eventSettings({ enabled: true, maxBodyBytes: 65_536 }, env)?.maxBodyBytes).toBe(65_536);
   });
 
-  it('takes each bound that is set and keeps the default for the other', () => {
-    expect(eventSettings({ enabled: true, limits: { excerpt: 500 } }, env)?.limits).toEqual({
+  it('honors the general excerpt limit unless the Linear session limit is set separately', () => {
+    const config = { enabled: true, limits: { excerpt: 500 } };
+    expect(eventSettings(config, env)?.limits).toEqual({
+      ...LIMITS,
       excerpt: 500,
-      fanout: LIMITS.fanout,
+      linearSessionPrompt: 500,
     });
+    expect(
+      eventSettings({ ...config, limits: { ...config.limits, linearSessionPrompt: 7500 } }, env)
+        ?.limits,
+    ).toEqual({ ...LIMITS, excerpt: 500, linearSessionPrompt: 7500 });
     expect(eventSettings({ enabled: true, limits: { fanout: 3 } }, env)?.limits).toEqual({
-      excerpt: LIMITS.excerpt,
+      ...LIMITS,
       fanout: 3,
     });
   });
@@ -91,7 +123,41 @@ describe('eventSettings', () => {
       app: { id: '123456', key: PEM.trim(), host: 'github.com', timeoutMs: 10_000 },
       secret: 'whsec-example-0123456789abcdef',
       accessTtlMs: 300_000,
+      host: 'github.com',
+      timeoutMs: 10_000,
+      tokens: false,
+      hookPages: 10,
     });
+  });
+
+  it('resolves no app, only token connections, offered where the deployment lists the kind', () => {
+    // Taking the kind off the list keeps existing token connections working.
+    expect(eventSettings({ enabled: true }, env)?.github).toEqual({
+      accessTtlMs: 300_000,
+      host: 'github.com',
+      timeoutMs: 10_000,
+      tokens: false,
+      hookPages: 10,
+    });
+    expect(
+      eventSettings({ enabled: true, connections: { kinds: ['github_token'] } }, env)?.github,
+    ).toEqual({
+      accessTtlMs: 300_000,
+      host: 'github.com',
+      timeoutMs: 10_000,
+      tokens: true,
+      hookPages: 10,
+    });
+    expect(
+      eventSettings({ enabled: true, github, connections: { kinds: ['github_token'] } }, env)
+        ?.github?.tokens,
+    ).toBe(true);
+  });
+
+  it('reads as many pages of webhooks per target as the deployment sets, with or without an app', () => {
+    const connections = { kinds: ['github_token' as const], hookPages: 25 };
+    expect(eventSettings({ enabled: true, connections }, env)?.github?.hookPages).toBe(25);
+    expect(eventSettings({ enabled: true, github, connections }, env)?.github?.hookPages).toBe(25);
   });
 
   it.each([
@@ -142,8 +208,8 @@ describe('eventSettings', () => {
       { enabled: true, github },
       { ...env, GITHUB_APP_PRIVATE_KEY: escaped },
     );
-    expect(settings?.github?.app.key).toBe(PEM.trim());
-    if (settings?.github == null) {
+    expect(settings?.github?.app?.key).toBe(PEM.trim());
+    if (settings?.github?.app == null) {
       throw new Error('expected a resolved app');
     }
     let token = '';
@@ -200,5 +266,51 @@ describe('windowOf', () => {
   it("holds a longer window to the deployment's longest", () => {
     expect(windowOf({ window: { ms: 3_600_000 } }, settings)).toBe(60_000);
     expect(windowOf({ window: { ms: 30_000 } }, { defaultMs: 0, maxMs: 0 })).toBe(0);
+  });
+});
+
+describe('redeliverSettings', () => {
+  it("is on, every fifteen minutes, over GitHub's three days, unless set otherwise", () => {
+    const defaults = {
+      enabled: true,
+      intervalMs: 900_000,
+      lookbackMs: 259_200_000,
+      perPass: 100,
+      attempts: 3,
+    };
+    expect(redeliverSettings(undefined)).toEqual(defaults);
+    expect(redeliverSettings(null)).toEqual(defaults);
+    expect(redeliverSettings({ enabled: true, redeliver: {} })).toEqual(defaults);
+  });
+
+  it('reads what the operator set, in the units the job uses', () => {
+    expect(
+      redeliverSettings({
+        redeliver: {
+          enabled: false,
+          intervalMinutes: 60,
+          lookbackHours: 168,
+          maxPerPass: 5,
+          maxAttempts: 1,
+        },
+      }),
+    ).toEqual({
+      enabled: false,
+      intervalMs: 3_600_000,
+      lookbackMs: 604_800_000,
+      perPass: 5,
+      attempts: 1,
+    });
+  });
+});
+
+describe('renewSettings', () => {
+  it('renews up to 50 installs every 15 minutes unless the deployment sets otherwise', () => {
+    expect(renewSettings(undefined)).toEqual({ intervalMs: 900_000, perPass: 50 });
+    expect(renewSettings({ renew: {} })).toEqual({ intervalMs: 900_000, perPass: 50 });
+    expect(renewSettings({ renew: { intervalMinutes: 30, maxPerPass: 5 } })).toEqual({
+      intervalMs: 1_800_000,
+      perPass: 5,
+    });
   });
 });

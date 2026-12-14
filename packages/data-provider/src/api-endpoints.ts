@@ -1,6 +1,5 @@
 import type { StartupConfigContext } from './config';
 import type { DeadLetterParams } from './types/dead';
-import type { AssistantsEndpoint } from './schemas';
 import type * as t from './types';
 import { ResourceType } from './accessPermissions';
 import * as q from './types/queries';
@@ -22,10 +21,31 @@ if (BASE_URL && BASE_URL.endsWith('/')) {
 }
 
 export const apiBaseUrl = () => BASE_URL;
+const handoff = () => `${BASE_URL}/api/agents/session-handoff`;
+export const handoffProposals = () => `${handoff()}/proposals`;
+export const handoffConfirmations = () => `${handoff()}/confirmations`;
+export const handoffReceipt = (id: string) => `${handoff()}/receipts/${encodeURIComponent(id)}`;
 export const responseReview = (responseId: string): string =>
   `${BASE_URL}/api/agents/responses/${encodeURIComponent(responseId)}/review`;
 export const responseCancel = (responseId: string): string =>
   `${BASE_URL}/api/agents/responses/${encodeURIComponent(responseId)}/cancel`;
+
+export const discordApplications = (): string => `${apiBaseUrl()}/api/channels/discord/apps`;
+export const discordCommands = (applicationId: string): string =>
+  discordApplications() + '/' + encodeURIComponent(applicationId) + '/commands';
+export const discordGuilds = (installationId?: string): string =>
+  `${apiBaseUrl()}/api/channels/discord/guilds${installationId ? '/' + encodeURIComponent(installationId) : ''}`;
+
+export const discordAgentBindings = (agentId: string): string =>
+  `${apiBaseUrl()}/api/channels/discord/agents/${encodeURIComponent(agentId)}/bindings`;
+export const discordBinding = (agentId: string): string =>
+  `${apiBaseUrl()}/api/channels/discord/agents/${encodeURIComponent(agentId)}/binding`;
+
+export const discordConnect = (): string => `${apiBaseUrl()}/api/channels/discord/connect`;
+
+export const channelLinksSummary = (): string => `${apiBaseUrl()}/api/channels/links/summary`;
+export const channelProviderLinks = (provider: string, linkId?: string): string =>
+  `${apiBaseUrl()}/api/channels/links/${encodeURIComponent(provider)}${linkId ? '/' + encodeURIComponent(linkId) : ''}`;
 
 export const slackWorkspaces = (workspaceId?: string): string =>
   `${apiBaseUrl()}/api/channels/workspaces${workspaceId ? `/${encodeURIComponent(workspaceId)}` : ''}`;
@@ -56,6 +76,7 @@ const buildQuery = (params: Record<string, unknown>): string => {
 
 export const health = () => `${BASE_URL}/health`;
 export const user = () => `${BASE_URL}/api/user`;
+export const userName = () => `${user()}/name`;
 export const userPreferences = () => `${user()}/preferences`;
 
 export const balance = () => `${BASE_URL}/api/balance`;
@@ -119,11 +140,14 @@ const withToolCallIdentity = (
   return query === '' ? path : `${path}?${query}`;
 };
 
-export const messageToolCallPart = (params: q.ToolCallPartParams) =>
+export const messageToolCallPart = (params: q.ToolCallPartParams, baseUrl = BASE_URL) =>
   withToolCallIdentity(
-    `${messagesRoot}/${encodeURIComponent(params.conversationId)}/${encodeURIComponent(params.messageId)}/parts/${params.partIndex}`,
+    `${baseUrl}/api/messages/${encodeURIComponent(params.conversationId)}/${encodeURIComponent(params.messageId)}/parts/${params.partIndex}`,
     params,
   );
+
+export const playground = (conversationId: string) =>
+  `${messagesRoot}/playground/${encodeURIComponent(conversationId)}`;
 
 export const messagesBranch = () => `${messagesRoot}/branch`;
 
@@ -179,6 +203,9 @@ export const conversations = (params: q.ConversationListParams) => {
 };
 
 export const conversationById = (id: string) => `${conversationsRoot}/${id}`;
+
+/** The conversation, answered 204 rather than 404 when there is nothing to show yet. */
+export const conversationIfFound = (id: string) => `${conversationsRoot}/${id}?missing=empty`;
 
 export const parentSubagents = (parentConversationId: string) =>
   `${conversationsRoot}/${encodeURIComponent(parentConversationId)}/subagents`;
@@ -252,6 +279,9 @@ export const backgroundTasksCancel = (conversationId: string) =>
 
 export const fileExclusion = (conversationId: string) =>
   `${conversationsRoot}/${encodeURIComponent(conversationId)}/files/exclusion`;
+
+export const codeApprovalMode = (conversationId: string) =>
+  `${conversationsRoot}/${encodeURIComponent(conversationId)}/code-approval-mode`;
 
 export const conversationPullRequest = (conversationId: string) =>
   `${conversationsRoot}/${encodeURIComponent(conversationId)}/pull-request`;
@@ -405,40 +435,6 @@ export const prompts = () => `${BASE_URL}/api/prompts`;
 export const addPromptToGroup = (groupId: string) =>
   `${BASE_URL}/api/prompts/groups/${groupId}/prompts`;
 
-export const assistants = ({
-  path = '',
-  options,
-  version,
-  endpoint,
-  isAvatar,
-}: {
-  path?: string;
-  options?: object;
-  endpoint?: AssistantsEndpoint;
-  version: number | string;
-  isAvatar?: boolean;
-}) => {
-  let url = isAvatar === true ? `${images()}/assistants` : `${BASE_URL}/api/assistants/v${version}`;
-
-  if (path && path !== '') {
-    url += `/${path}`;
-  }
-
-  if (endpoint) {
-    options = {
-      ...(options ?? {}),
-      endpoint,
-    };
-  }
-
-  if (options && Object.keys(options).length > 0) {
-    const queryParams = new URLSearchParams(options as Record<string, string>).toString();
-    url += `?${queryParams}`;
-  }
-
-  return url;
-};
-
 export const agents = ({ path = '', options }: { path?: string; options?: object }) => {
   let url = `${BASE_URL}/api/agents`;
 
@@ -453,6 +449,14 @@ export const agents = ({ path = '', options }: { path?: string; options?: object
 
   return url;
 };
+
+export const chatResume = (base = BASE_URL) => `${base}/api/agents/chat/resume`;
+export const fixedScheduleRunStream = (runId: string) =>
+  `${BASE_URL}/api/schedules/runs/${encodeURIComponent(runId)}/stream`;
+export const fixedScheduleStream = (conversationId: string) =>
+  `${BASE_URL}/api/agents/chat/fixed/stream/${encodeURIComponent(conversationId)}`;
+
+export const liveCompaction = () => `${BASE_URL}/api/agents/chat/compact`;
 
 export const activeJobs = () => `${BASE_URL}/api/agents/chat/active`;
 
@@ -490,13 +494,23 @@ export const restoreTrashedFiles = () => `${fileTrash()}/actions/restore`;
 export const restoreFile = (id: string) => `${trashedFile(id)}/restore`;
 export const fileUpload = () => `${BASE_URL}/api/files`;
 export const fileDelete = () => `${BASE_URL}/api/files`;
-export const fileDownload = (userId: string, fileId: string) =>
-  `${BASE_URL}/api/files/download/${userId}/${fileId}`;
+/** Resolve only server-authored, backend-relative code output download routes. */
+export function codeOutputDownload(target: string, base: string): string | undefined {
+  const prefix = new URL(base || '/', 'https://relative.invalid').pathname.replace(/\/+$/, '');
+  const path = prefix && target.startsWith(`${prefix}/`) ? target.slice(prefix.length) : target;
+  if (!/^\/api\/files\/code\/download\/[\w-]{21}\/[\w-]{21}(?:\?[^#\s]*)?$/.test(path)) {
+    return undefined;
+  }
+  return `${base}${path}`;
+}
+
+export const fileDownload = (userId: string, fileId: string, base = BASE_URL) =>
+  `${base}/api/files/download/${encodeURIComponent(userId)}/${encodeURIComponent(fileId)}`;
 /* Deferred-preview lifecycle endpoint. Returns
  * `{ status, text?, textFormat?, previewError? }` so the frontend can
  * poll while background HTML extraction is in flight. See PR #12957. */
-export const filePreview = (fileId: string) =>
-  `${BASE_URL}/api/files/${encodeURIComponent(fileId)}/preview`;
+export const filePreview = (fileId: string, base = BASE_URL) =>
+  `${base}/api/files/${encodeURIComponent(fileId)}/preview`;
 export const fileConfig = () => `${BASE_URL}/api/files/config`;
 /** Owner-scoped usage touch so queued attachments outlive the upload-window TTL. */
 export const fileUsage = () => `${BASE_URL}/api/files/usage`;
@@ -582,6 +596,13 @@ export const getAllPromptGroups = () => `${prompts()}/all`;
 /* Scheduled chats */
 export const schedules = () => `${BASE_URL}/api/schedules`;
 export const schedule = (id: string) => `${schedules()}/${encodeURIComponent(id)}`;
+/** One page of the caller's runs across their schedules, newest first. */
+export const scheduleRuns = (params: { before?: string; limit?: number } = {}) =>
+  `${schedules()}/runs${buildQuery(params)}`;
+export const fixedSchedulePause = (runId: string) =>
+  `${schedules()}/runs/${encodeURIComponent(runId)}/pause`;
+export const fixedScheduleStop = (runId: string) =>
+  `${schedules()}/runs/${encodeURIComponent(runId)}/stop`;
 export const scheduleMCPConsent = (id: string) => `${schedule(id)}/mcp-consent`;
 /** What a schedule of an agent could be allowed, asked before the schedule exists. */
 export const scheduleMCPOffer = () => `${schedules()}/mcp-consent/offer`;
@@ -595,11 +616,42 @@ export const agentEventSubscriptions = (agentId?: string) =>
 export const agentEventSubscription = (id: string) =>
   `${agentEvents()}/subscriptions/${encodeURIComponent(id)}`;
 export const agentEventSubscriptionGrant = (id: string) => `${agentEventSubscription(id)}/grant`;
+export const agentEventSubscriptionGrants = () => `${agentEvents()}/subscriptions/grants`;
 export const agentEventWatches = (conversationId: string) =>
   `${agentEvents()}/watches${buildQuery({ conversationId })}`;
 export const agentEventWatch = (id: string) => `${agentEvents()}/watches/${encodeURIComponent(id)}`;
 export const agentEventSubscriptionRuns = (id: string, limit?: number) =>
   `${agentEventSubscription(id)}/runs${buildQuery({ limit })}`;
+export const agentEventSubscriptionReceipt = (id: string, key: string) =>
+  `${agentEventSubscription(id)}/runs/${encodeURIComponent(key)}`;
+export const agentEventSubscriptionActivity = (id: string, before?: string) =>
+  `${agentEventSubscription(id)}/activity${buildQuery({ before })}`;
+export const agentEventSubscriptionRun = (id: string) => `${agentEventSubscription(id)}/run`;
+export const agentEventSubscriptionTest = (id: string) => `${agentEventSubscription(id)}/test`;
+export const agentEventActivity = (before?: string) =>
+  `${agentEvents()}/activity${buildQuery({ before })}`;
+export const agentEventSetupActivity = (before?: string) =>
+  `${agentEvents()}/setup/activity${buildQuery({ before })}`;
+export const agentEventSetup = () => `${agentEvents()}/setup`;
+export const agentEventSetupAccess = () => `${agentEventSetup()}/access`;
+export const agentEventSetupConnections = () => `${agentEventSetup()}/connections`;
+export const agentEventSetupInstall = () => `${agentEventSetupConnections()}/install`;
+export const agentEventSetupConnection = (id: string) =>
+  `${agentEventSetupConnections()}/${encodeURIComponent(id)}`;
+export const agentEventSetupUsage = (id: string) => `${agentEventSetupConnection(id)}/usage`;
+export const agentEventSetupSources = () => `${agentEventSetup()}/sources`;
+export const agentEventSetupTokens = () => `${agentEventSetup()}/tokens`;
+export const agentEventSetupToken = (id: string) =>
+  `${agentEventSetupTokens()}/${encodeURIComponent(id)}`;
+export const agentEventSetupSource = (id: string) =>
+  `${agentEventSetupSources()}/${encodeURIComponent(id)}`;
+export const agentEventSetupSourceRotate = (id: string) => `${agentEventSetupSource(id)}/rotate`;
+export const agentEventSetupSourceRetire = (id: string) => `${agentEventSetupSource(id)}/retire`;
+export const agentEventDeadLetters = (params: DeadLetterParams = {}) =>
+  `${agentEventSetup()}/dead${buildQuery({ ...params })}`;
+export const agentEventDeadLetter = (id: string) =>
+  `${agentEventSetup()}/dead/${encodeURIComponent(id)}`;
+export const agentEventDeadLetterRequeue = (id: string) => `${agentEventDeadLetter(id)}/requeue`;
 
 /* Skills */
 export const skills = () => `${BASE_URL}/api/skills`;
@@ -631,6 +683,7 @@ export const skillFile = (id: string, relativePath: string) =>
 
 export const insights = () => `${BASE_URL}/api/insights`;
 export const insightsAccess = () => `${insights()}/access`;
+export const insightsConversations = () => `${insights()}/conversations`;
 
 /* Conversation traces */
 export const conversationTrace = (conversationId: string) =>
@@ -797,8 +850,11 @@ export const getEffectivePermissions = (resourceType: ResourceType, resourceId: 
 export const getAllEffectivePermissions = (resourceType: ResourceType) =>
   `${BASE_URL}/api/permissions/${resourceType}/effective/all`;
 
-// SharePoint Graph API Token
+// SharePoint picker and file download
 export const graphToken = (scopes: string) =>
   `${BASE_URL}/api/auth/graph-token?scopes=${encodeURIComponent(scopes)}`;
+
+export const sharePointDownload = (driveId: string, itemId: string) =>
+  `${BASE_URL}/api/auth/sharepoint-download?${new URLSearchParams({ driveId, itemId })}`;
 
 export const resetToolApprovalGrants = (): string => `${BASE_URL}/api/agents/tools/approvals/reset`;

@@ -283,6 +283,22 @@ function resolveVertexModelLocation(model: string, location: string): string {
 }
 
 /**
+ * Caps a numeric `maxOutputTokens` at the model's output limit so Google/Vertex AI
+ * does not reject requests with HTTP 400 (e.g. a Claude-sized 128000 kept when a
+ * conversation switches models). Legacy and unrecognized names (aliases like
+ * `gemini-flash-latest`) both resolve to the 8K legacy default, so cap those only
+ * at the API-wide maximum.
+ */
+export function capGoogleMaxOutputTokens(maxOutputTokens: number, model: string): number {
+  const modelLimit = googleSettings.maxOutputTokens.reset(model);
+  const limit =
+    modelLimit > googleSettings.maxOutputTokens.default
+      ? modelLimit
+      : googleSettings.maxOutputTokens.max;
+  return maxOutputTokens > limit ? limit : maxOutputTokens;
+}
+
+/**
  * Removes the parameters a Gemini Flash model rejects (see
  * {@link geminiFlashLegacyParams}) from a params object. Used by the
  * Google-compatible custom-endpoint path (`getOpenAIConfig`), where `addParams`
@@ -794,19 +810,22 @@ export function getGoogleConfig(
    */
   const maxOutputDropped =
     Array.isArray(options.dropParams) && options.dropParams.includes('maxOutputTokens');
+  const resolvedModel = (llmConfig as { model?: string }).model || modelName;
   if (
     !maxOutputDropped &&
     modelOptions?.maxOutputTokens == null &&
     (llmConfig as Record<string, unknown>).maxOutputTokens == null
   ) {
-    const resolvedModel = (llmConfig as { model?: string }).model || modelName;
     (llmConfig as GoogleClientOptions).maxOutputTokens =
       googleSettings.maxOutputTokens.reset(resolvedModel);
   }
 
-  const limits = getGeminiForegroundLimits(llmConfig.model);
-  if (limits && typeof llmConfig.maxOutputTokens === 'number') {
-    llmConfig.maxOutputTokens = Math.min(llmConfig.maxOutputTokens, limits.output);
+  const maxOutputTokens = (llmConfig as GoogleClientOptions).maxOutputTokens;
+  if (typeof maxOutputTokens === 'number') {
+    (llmConfig as GoogleClientOptions).maxOutputTokens = capGoogleMaxOutputTokens(
+      maxOutputTokens,
+      resolvedModel,
+    );
   }
 
   applyGeminiFlashOverrides({

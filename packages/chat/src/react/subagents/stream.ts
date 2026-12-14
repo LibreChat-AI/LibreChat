@@ -16,7 +16,7 @@ import {
   registerSubagentProgressKey,
   subagentParentStreamOpenByToolCallId,
   subagentProgressByToolCallId,
-  subagentProgressKey,
+  subagentSelectionProgressKey,
 } from './state';
 import { useStreamHost } from '../stream/host';
 
@@ -71,11 +71,7 @@ export function useSubagentActivityStream(
 ): { isReady: boolean } {
   const transport = useStreamHost().useTransport();
   const queryClient = useQueryClient();
-  const key = subagentProgressKey(
-    selection.parentMessageId,
-    selection.event?.progressKey ?? selection.toolCallId,
-    selection.partIndex,
-  );
+  const key = subagentSelectionProgressKey(selection);
   const readyKey = JSON.stringify([
     selection.parentConversationId,
     selection.durable?.threadId,
@@ -315,7 +311,6 @@ export function useSubagentActivityStream(
     selection.event,
     selection.parentConversationId,
     selection.parentMessageId,
-    selection.partIndex,
     selection.toolCallId,
     setProgress,
     setReady,

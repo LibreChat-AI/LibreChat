@@ -1,22 +1,11 @@
-import { memo, useRef, useMemo, useEffect, useState, Suspense, useCallback } from 'react';
-import { useRecoilValue } from 'recoil';
-import { useWatch } from 'react-hook-form';
+import { memo, Fragment, useRef, useMemo, useEffect, useState, Suspense, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { useAtom, useAtomValue } from 'jotai';
-import { useNavigate } from 'react-router-dom';
+import { Button, DialogLayer } from '@librechat/client';
 import { isInlineablePastedText } from '@librechat/chat';
-import { useDirection } from '@radix-ui/react-direction';
-import {
-  submitFromComposer,
-  composerClearance,
-  ComposerField,
-  ComposerFrame,
-} from '@librechat/chat/components';
-import {
-  PastedTextDialog,
-  QuoteButton,
-  composerHintId,
-  ComposerHints as Hints,
-} from '@librechat/chat/components';
+import { useNavigate, useParams } from 'react-router-dom';
+import { PastedTextDialog, QuoteButton, composerHintId } from '@librechat/chat/components';
+import { Constants, Permissions, PermissionTypes, isAgentsEndpoint } from 'librechat-data-provider';
 import {
   useSteering,
   useComposerItems,
@@ -24,12 +13,11 @@ import {
   useComposerRestoreHost,
 } from '@librechat/chat/react';
 import {
-  Constants,
-  Permissions,
-  PermissionTypes,
-  isAgentsEndpoint,
-  isAssistantsEndpoint,
-} from 'librechat-data-provider';
+  submitFromComposer,
+  composerClearance,
+  ComposerFrame,
+  ComposerFieldPlaceholder,
+} from '@librechat/chat/components';
 import type { TChatProject, TMessage, TConversation } from 'librechat-data-provider';
 import type { QueuedMessageContext } from '@librechat/chat';
 import type { SetterOrUpdater } from 'recoil';
@@ -66,6 +54,7 @@ import {
   PendingToolApprovalPanel,
 } from '~/components/Chat/approval/Review';
 import { onGreetingSettled, canClaimWelcomeFocus, isTouchFirst } from '../welcome';
+import { useComposerPreferences } from '~/Providers/ComposerPreferencesContext';
 import { useFileExclusionPending, useGetStartupConfig } from '~/data-provider';
 import useDiscardPastedFiles from '~/hooks/Files/useDiscardPastedFiles';
 import useComposerRestore from '~/hooks/Input/useComposerRestore';
@@ -76,10 +65,14 @@ import { useTargetContext } from '~/Providers/TargetContext';
 import useAttachTarget from '~/hooks/Input/useAttachTarget';
 import { handedComposerFilesFamily } from '~/store/handoff';
 import { chatDirectionAtom } from '~/store/chatDirection';
+import { DraftField, DraftHints } from './Composer/Draft';
+import { sessionWorkspaceSlot } from '../Session/state';
+import { activePlayground } from '../Playground/state';
 import ProjectLandingChip from '../ProjectLandingChip';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
 import useDictation from '~/hooks/Input/useDictation';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
+import PlaygroundChip from '../Playground/Bar';
 import TextareaHeader from './TextareaHeader';
 import { composerTextareaId } from '~/common';
 import AutoPlayAudio from './AutoPlayAudio';
@@ -133,6 +126,18 @@ interface ChatFormProps {
   /** Owned by the host: the app-level preference for where the welcome-screen
    *  composer sits. The chat feature only consumes it. */
   centerFormOnLanding: boolean;
+  /** Owned by the host: the Speech to Text preference; shows the dictation control. */
+  speechToText: boolean;
+  /** Owned by the host: the Text to Speech preference; with automatic playback, reads replies aloud. */
+  textToSpeech: boolean;
+  /** Owned by the host: the Automatic Playback preference. */
+  automaticPlayback: boolean;
+  /** Owned by the host: the Maximize Chat Space preference; widens the composer. */
+  maximizeChatSpace: boolean;
+  /** Owned by the host: the `/` prompts command preference. */
+  slashCommand: boolean;
+  /** Owned by the host: the `@` mentions command preference. */
+  atCommand: boolean;
   /** Owned by ChatView: whether a footer bar renders under this band. It is an
    *  absolutely positioned bar in a zero-height wrapper, so the clearance here
    *  is the only thing keeping it off the composer. True on the welcome screen,
@@ -168,6 +173,12 @@ const ChatForm = memo(function ChatForm({
   speechSettingsInitialized,
   footerBelow,
   centerFormOnLanding,
+  speechToText,
+  textToSpeech,
+  automaticPlayback,
+  maximizeChatSpace,
+  slashCommand,
+  atCommand,
   files,
   setFiles,
   conversation,
@@ -198,11 +209,7 @@ const ChatForm = memo(function ChatForm({
   const [, setIsScrollable] = useState(false);
   const [isTextAreaFocused, setIsTextAreaFocused] = useState(false);
 
-  const SpeechToText = useRecoilValue(store.speechToText);
-  const TextToSpeech = useRecoilValue(store.textToSpeech);
   const chatDirection = useAtomValue(chatDirectionAtom);
-  const automaticPlayback = useRecoilValue(store.automaticPlayback);
-  const maximizeChatSpace = useRecoilValue(store.maximizeChatSpace);
   const { isTemporary } = useChatSettings();
 
   const [showStopButton, setShowStopButton] = useAtom(showStopButtonByIndex(index));
@@ -228,34 +235,27 @@ const ChatForm = memo(function ChatForm({
     [conversation?.spec, startupConfig],
   );
   const filesLoading = useMemo(() => hasIncompleteFiles(files), [files]);
-  /** Agents and assistants carry their own tool configuration, so the composer's
+  /** Agents carry their own tool configuration, so the composer's
    *  ephemeral tool controls only apply elsewhere, and a spec can suppress them
    *  outright. Same gate the old `showEphemeralBadges` prop applied. */
   const showTools = useMemo(
-    () =>
-      !!endpoint &&
-      modelSpec?.hideBadgeRow !== true &&
-      !isAgentsEndpoint(endpoint) &&
-      !isAssistantsEndpoint(endpoint),
+    () => !!endpoint && modelSpec?.hideBadgeRow !== true && !isAgentsEndpoint(endpoint),
     [endpoint, modelSpec?.hideBadgeRow],
   );
   const conversationId = useMemo(
     () => conversation?.conversationId ?? Constants.NEW_CONVO,
     [conversation?.conversationId],
   );
+  const { conversationId: routeId } = useParams();
+  const slot = useAtomValue(sessionWorkspaceSlot);
   const isNewConversation = conversationId === '' || conversationId === Constants.NEW_CONVO;
   /** A file switched off in the session rail is left out once that is saved, and a turn sent
    *  before then would still carry it, so sending waits for the save as it does for an upload. */
   const savingFileChoice = useFileExclusionPending(conversationId);
   const filesBusy = filesLoading || savingFileChoice;
-  /**
-   * The quote feature merges excerpts server-side in `BaseClient.sendMessage`,
-   * which the Assistants endpoints bypass, so hide the UI there rather than
-   * letting users queue quotes the assistant never receives.
-   */
-  const quotesEnabled = useMemo(() => !isAssistantsEndpoint(endpoint), [endpoint]);
-
-  const disableInputs = !!requiresKey;
+  const playgroundId = useAtomValue(activePlayground);
+  const playground = !!conversationId && conversationId === playgroundId;
+  const disableInputs = !!requiresKey || playground;
 
   /** Skipped on touchscreens so a tap does not raise the keyboard. */
   const focusTextArea = useCallback(() => {
@@ -264,6 +264,19 @@ const ChatForm = memo(function ChatForm({
     }
     textAreaRef.current?.focus();
   }, []);
+
+  const previousPlayground = useRef(playgroundId);
+  useEffect(() => {
+    if (
+      previousPlayground.current &&
+      previousPlayground.current === conversationId &&
+      !playground &&
+      document.activeElement === document.body
+    ) {
+      focusTextArea();
+    }
+    previousPlayground.current = playgroundId;
+  }, [playground, playgroundId, conversationId, focusTextArea]);
 
   /** The welcome screen hands the composer its focus once the greeting has finished
    * landing, so the caret arrives as the screen settles rather than before it. The cue
@@ -303,7 +316,6 @@ const ChatForm = memo(function ChatForm({
    *  answer box, or is locked behind the batch card that owns the answer. A
    *  collapsed batch is neither, it hands the composer back to the thread. */
   const composerReserved = answerMode.composerAnswers || answerMode.composerLocked;
-  const textValue = useWatch({ control: methods.control, name: 'text' });
 
   const { consumeDraft, preserveText, settleText } = useAutoSave({
     index,
@@ -365,14 +377,18 @@ const ChatForm = memo(function ChatForm({
   );
   /** The chip's actions hide while a replacement upload or inline move is in flight, so the
    * same original cannot be acted on twice. */
-  const { isActionPending } = pastedTextEdit;
-  const isPasteActionPending = useCallback(
-    (file: ExtendedFile) => isActionPending(file),
-    [isActionPending],
-  );
+  const isPasteActionPending = pastedTextEdit.isActionPending;
 
   const { submitMessage, submitPrompt } = useSubmitMessage();
   const codeWorkspace = useCodeWorkspace(conversation, addedConvo);
+  const workspaceInSession =
+    routed &&
+    !isNewConversation &&
+    (conversationId === routeId ||
+      ((routeId == null || routeId === Constants.NEW_CONVO) && conversationId === slot?.id)) &&
+    startupConfig?.interface?.sessionRail !== false;
+  const composerWorkspace = !workspaceInSession && codeWorkspace.visible;
+  const WorkspaceLayer = slot?.sheet ? DialogLayer : Fragment;
 
   /** Queued/steered sends carry their FULL submission context: explicit
    *  (possibly empty) overrides stop `ask` from vacuuming quotes or skill
@@ -449,9 +465,7 @@ const ChatForm = memo(function ChatForm({
     (kind: 'other' | 'interrupt' | 'preempt') => {
       const text = methods.getValues('text');
       let consumed = false;
-      if (kind === 'interrupt') {
-        consumed = steering.interruptSteer(text);
-      } else if (kind === 'preempt') {
+      if (kind === 'interrupt' || kind === 'preempt') {
         consumed = steering.interruptSteer(text);
       } else if (steering.effectiveAction !== 'queue') {
         consumed = steering.queueFromComposer(text);
@@ -480,7 +494,8 @@ const ChatForm = memo(function ChatForm({
     submitButtonRef,
     setIsScrollable,
     /* Only picks the missing-key placeholder; preparation and answer holds live on the textarea. */
-    disabled: disableInputs,
+    disabled: !!requiresKey,
+    playground,
     // The composer IS the free-form answer box while a question pause is live.
     placeholder: composerReserved ? answerPlaceholder : placeholder,
     // Enter stays live during a run when it can steer/queue instead of send.
@@ -510,55 +525,41 @@ const ChatForm = memo(function ChatForm({
     ),
   });
 
-  const interfaceDirection = useDirection();
-  /** An empty `dir="auto"` field resolves to LTR, which would park an RTL interface's placeholder on
-   *  the wrong edge, so the empty field follows the interface until text gives it a direction. */
-  const autoDirection = textValue ? 'auto' : interfaceDirection;
-  const textDirection = chatDirection === 'auto' ? autoDirection : chatDirection;
-
-  const composerItems = useComposerItems(conversationId, quotesEnabled);
+  const composerItems = useComposerItems(conversationId, true);
   const attachTarget = useAttachTarget(conversation, disableInputs);
   const hasPromptsAccess = useHasAccess({
     permissionType: PermissionTypes.PROMPTS,
     permission: Permissions.USE,
   });
-  const slashCommandEnabled = useRecoilValue(store.slashCommand);
-  const atCommandEnabled = useRecoilValue(store.atCommand);
   const idleActions = useMemo(
     () => ({
-      prompts: hasPromptsAccess && slashCommandEnabled,
+      prompts: hasPromptsAccess && slashCommand,
       /* A mention picks the conversation's model: main chat's, or one that is changed in place. */
-      mentions: atCommandEnabled && (routed || retargets),
+      mentions: atCommand && (routed || retargets),
       attach: attachTarget.canAttach,
     }),
-    [
-      routed,
-      retargets,
-      hasPromptsAccess,
-      atCommandEnabled,
-      slashCommandEnabled,
-      attachTarget.canAttach,
-    ],
+    [routed, retargets, hasPromptsAccess, atCommand, slashCommand, attachTarget.canAttach],
   );
   const { submitText: submitAnswerText } = answerMode;
   const dictationAnswerModeActive = answerMode.composerAnswers;
-  const speechDisabled =
-    !speechSettingsInitialized ||
-    disableInputs ||
-    isNotAppendable ||
-    answerMode.composerLocked ||
-    isPreparingFromUrl;
+  /** The draft cannot be edited: no key, a non-appendable conversation, a question card holding
+   *  the answer, or a URL prompt still being prepared. Typing, dictation and sending all stop here;
+   *  sending has further gates of its own. */
+  const draftBlocked =
+    disableInputs || isNotAppendable || answerMode.composerLocked || isPreparingFromUrl;
+  const speechDisabled = !speechSettingsInitialized || draftBlocked;
   /** The same gate `onSubmit` applies: while a question pause is live the
    * composer IS the answer box, so a dictated turn has to answer it rather
    * than start a turn the paused run would drop. */
   const dictationAsk = useCallback<TAskFunction>(
     (props) => {
+      if (playground) return;
       if (dictationAnswerModeActive && submitAnswerText(props.text)) {
         return;
       }
       return submitMessage({ text: props.text });
     },
-    [dictationAnswerModeActive, submitAnswerText, submitMessage],
+    [dictationAnswerModeActive, submitAnswerText, submitMessage, playground],
   );
   const dictation = useDictation({
     ask: dictationAsk,
@@ -574,12 +575,9 @@ const ChatForm = memo(function ChatForm({
     deferComposerReset: dictationAnswerModeActive,
     disabled: speechDisabled,
     autoSendText,
-    speechToText: SpeechToText,
+    speechToText,
     index,
   });
-  /** The waveform stands in for the placeholder until words arrive, and is
-   *  then the only thing drawn on that line. */
-  const listening = dictation.active && (textValue?.trim() ?? '') === '';
   const uploadingCount = useMemo(() => {
     let count = 0;
     for (const file of files.values()) {
@@ -591,8 +589,8 @@ const ChatForm = memo(function ChatForm({
   }, [files]);
 
   /* The abort is generation-scoped and inert until the start POST installs the
-     epoch; assistants abort through their own path and need no epoch. */
-  const canStop = stopsUnnamed || steering.canControlGeneration || isAssistantsEndpoint(endpoint);
+     epoch. */
+  const canStop = stopsUnnamed || steering.canControlGeneration;
 
   /* Memoized for `memo(Bar)`: an inline element is a new identity every render,
      and this component re-renders on every keystroke. `Actions` reads the draft
@@ -612,14 +610,7 @@ const ChatForm = memo(function ChatForm({
         fileCount={submittableFileCount}
         hasInlinePaste={hasInlinePaste}
         sendDisabled={
-          filesBusy ||
-          isPreparingFromUrl ||
-          disableInputs ||
-          !target.ready ||
-          routePending ||
-          !codeWorkspace.canSubmit ||
-          isNotAppendable ||
-          answerMode.composerLocked
+          draftBlocked || filesBusy || !target.ready || routePending || !codeWorkspace.canSubmit
         }
         duringRunDisabled={filesBusy || isPreparingFromUrl}
         showStopButton={showStopButton}
@@ -632,7 +623,6 @@ const ChatForm = memo(function ChatForm({
     [
       isSubmitting,
       answerMode.composerAnswers,
-      answerMode.composerLocked,
       endpoint,
       steering,
       isNewConversation,
@@ -643,11 +633,10 @@ const ChatForm = memo(function ChatForm({
       hasInlinePaste,
       filesBusy,
       isPreparingFromUrl,
-      disableInputs,
+      draftBlocked,
       target.ready,
       routePending,
       codeWorkspace.canSubmit,
-      isNotAppendable,
       showStopButton,
       setShowStopButton,
       handleStopGenerating,
@@ -661,6 +650,7 @@ const ChatForm = memo(function ChatForm({
         <Suspense fallback={null}>
           <CodeApprovalMenu
             conversation={conversation}
+            index={index}
             addedConversation={addedConvo}
             codeEnvironmentMode={codeWorkspace.mode}
             setConversation={setConversation}
@@ -697,7 +687,7 @@ const ChatForm = memo(function ChatForm({
    *  for typed, dictated, and shortcut-bound submissions. */
   const submitComposerText = useCallback(
     (data: { text: string }): false | void =>
-      !target.ready || routePending
+      playground || !target.ready || routePending
         ? false
         : submitFromComposer(
             {
@@ -714,7 +704,7 @@ const ChatForm = memo(function ChatForm({
             },
             data,
           ),
-    [answerMode, steering, submitMessage, methods, index, target.ready, routePending],
+    [answerMode, steering, submitMessage, methods, index, target.ready, routePending, playground],
   );
 
   return (
@@ -732,23 +722,22 @@ const ChatForm = memo(function ChatForm({
       surfaceRef={composerBoxRef}
       onFocusDraft={focusTextArea}
       /* Primary composer owns the selection popup so split-view doesn't double it. */
-      quote={index === 0 && quotesEnabled && <QuoteButton conversationId={conversationId} />}
+      quote={index === 0 && <QuoteButton conversationId={conversationId} />}
       queue={
-        steering.enabled && (
-          <Queue
-            steering={steering}
-            conversationId={conversationId}
-            onRestoreToComposer={restoreReclaimedSteer}
-            canRestoreToComposer={canRestoreToComposer}
-            onStartNewChat={startQueuedInNewChat}
-          />
-        )
+        <Queue
+          steering={steering}
+          conversationId={conversationId}
+          isSubmitting={isSubmitting}
+          onRestoreToComposer={restoreReclaimedSteer}
+          canRestoreToComposer={canRestoreToComposer}
+          onStartNewChat={startQueuedInNewChat}
+        />
       }
       contextRail={
-        project || codeWorkspace.visible ? (
+        project || composerWorkspace ? (
           <>
             {project ? <ProjectLandingChip project={project} /> : null}
-            {codeWorkspace.visible ? (
+            {composerWorkspace ? (
               <div className="min-w-0">
                 <Suspense fallback={null}>
                   <CodeWorkspaceMenu
@@ -764,6 +753,22 @@ const ChatForm = memo(function ChatForm({
       }
       popovers={
         <>
+          {workspaceInSession &&
+            slot?.id === conversationId &&
+            (codeWorkspace.visible || !!conversation?.codeWorkspaces?.length) &&
+            createPortal(
+              <WorkspaceLayer>
+                <Suspense fallback={null}>
+                  <CodeWorkspaceMenu
+                    setConversation={setConversation}
+                    workspace={codeWorkspace}
+                    disabled={disableInputs || isSubmitting}
+                    session={conversation?.codeWorkspaces ?? []}
+                  />
+                </Suspense>
+              </WorkspaceLayer>,
+              slot.element,
+            )}
           {routed && (
             <Suspense fallback={null}>
               <Mention
@@ -773,7 +778,6 @@ const ChatForm = memo(function ChatForm({
                 textAreaRef={textAreaRef}
                 commandChar="+"
                 placeholder="com_ui_add_model_preset"
-                includeAssistants={false}
               />
             </Suspense>
           )}
@@ -813,10 +817,10 @@ const ChatForm = memo(function ChatForm({
         </>
       }
       hints={
-        <Hints
+        <DraftHints
+          control={methods.control}
           index={index}
           enterToSend={enterToSend}
-          hasText={(textValue?.trim() ?? '') !== ''}
           isSubmitting={isSubmitting}
           duringRunActive={steering.duringRunActive}
           canControlGeneration={steering.canControlGeneration}
@@ -830,7 +834,9 @@ const ChatForm = memo(function ChatForm({
         />
       }
     >
-      <TextareaHeader addedConvo={addedConvo} setAddedConvo={setAddedConvo} />
+      <TextareaHeader addedConvo={addedConvo} setAddedConvo={setAddedConvo}>
+        {playground && <PlaygroundChip conversationId={conversationId} />}
+      </TextareaHeader>
       <Tray
         items={composerItems}
         focusComposer={focusTextArea}
@@ -849,20 +855,18 @@ const ChatForm = memo(function ChatForm({
         onClose={pastedTextEdit.closeEditor}
         onSave={pastedTextEdit.saveEdit}
       />
-      {endpoint && (
-        <ComposerField
+      {endpoint ? (
+        <DraftField
+          control={methods.control}
+          chatDirection={chatDirection}
           textAreaRef={textAreaRef as React.MutableRefObject<HTMLTextAreaElement | null>}
           inputRef={ref}
-          value={textValue ?? ''}
-          listening={listening}
           dictationActive={dictation.active}
           locked={answerMode.composerLocked}
           ariaLabel={localize('com_ui_message_input')}
           textareaProps={{
             ...registerProps,
-            dir: textDirection,
-            disabled:
-              disableInputs || isNotAppendable || answerMode.composerLocked || isPreparingFromUrl,
+            disabled: draftBlocked,
             onPaste: handlePaste,
             onKeyDown: (e) => {
               // Answer mode consumes option-navigation keys from the
@@ -887,29 +891,41 @@ const ChatForm = memo(function ChatForm({
             ),
           }}
         />
+      ) : (
+        <ComposerFieldPlaceholder />
       )}
       {target.failed && (
         <p role="alert" className="text-text-secondary px-5 pb-2 text-sm">
           {localize(targetFailureKey(target))}{' '}
-          <button type="button" className="underline" onClick={target.retry}>
+          <Button
+            type="button"
+            variant="hyperlink"
+            size="bare"
+            className="inline"
+            onClick={target.retry}
+          >
             {localize('com_ui_retry')}
-          </button>
+          </Button>
         </p>
       )}
-      {(isPreparingFromUrl || urlSettingsError) && (
-        <p role="status" className="text-text-secondary px-5 pb-2 text-sm">
-          {localize(urlSettingsError ? 'com_ui_url_settings_failed' : 'com_ui_sending')}
-        </p>
-      )}
-      {(codeWorkspace.state === 'choose' || codeWorkspace.state === 'missing') && (
-        <p
-          id={`code-workspace-hint-${index}`}
-          role="status"
-          className="text-text-secondary px-5 pb-2 text-sm"
-        >
-          {localize('com_error_code_workspace_required')}
-        </p>
-      )}
+      {/* Mounted for the composer's lifetime: a live region that appears with its text already
+          in it is often not announced. */}
+      <div role="status" className="text-text-secondary text-sm">
+        {(isPreparingFromUrl || urlSettingsError) && (
+          <p className="px-5 pb-2">
+            {localize(urlSettingsError ? 'com_ui_url_settings_failed' : 'com_ui_sending')}
+          </p>
+        )}
+        {(codeWorkspace.state === 'choose' || codeWorkspace.state === 'missing') && (
+          <p id={`code-workspace-hint-${index}`} className="px-5 pb-2">
+            {localize(
+              workspaceInSession
+                ? 'com_ui_session_workspace_required'
+                : 'com_error_code_workspace_required',
+            )}
+          </p>
+        )}
+      </div>
       {/* The composer is what keeps MCP connection and authorization state
           current wherever its ephemeral tools apply; the Agent Builder's
           tool library reads the same cache, so without this a server it
@@ -942,7 +958,7 @@ const ChatForm = memo(function ChatForm({
           anchorRef={composerBoxRef}
           showTools={showTools}
           isSubmitting={isSubmitting}
-          showSpeech={SpeechToText}
+          showSpeech={speechToText}
           speechDisabled={speechDisabled}
           dictation={dictation}
           approvalSlot={approvalSlot}
@@ -954,7 +970,7 @@ const ChatForm = memo(function ChatForm({
         </Suspense>
       </BadgeRowProvider>
       {/* Reads main chat's run and owns the page's one audio element. */}
-      {routed && TextToSpeech && automaticPlayback && <AutoPlayAudio index={index} />}
+      {routed && textToSpeech && automaticPlayback && <AutoPlayAudio index={index} />}
     </ComposerFrame>
   );
 });
@@ -993,6 +1009,16 @@ function ChatFormWrapper({
   footerBelow: boolean;
   centerFormOnLanding: boolean;
 }) {
+  /** The app's preferences, from the chat view that hosts this composer (main chat's or a side
+   *  chat's), or their defaults outside one. */
+  const {
+    speechToText,
+    textToSpeech,
+    automaticPlayback,
+    maximizeChatSpace,
+    slashCommand,
+    atCommand,
+  } = useComposerPreferences();
   const {
     files,
     setFiles,
@@ -1021,7 +1047,6 @@ function ChatFormWrapper({
       conversation?.endpoint,
       conversation?.endpointType,
       conversation?.agent_id,
-      conversation?.assistant_id,
       conversation?.spec,
       conversation?.useResponsesApi,
       conversation?.model,
@@ -1077,6 +1102,12 @@ function ChatFormWrapper({
       isLandingPage={isLandingPage}
       footerBelow={footerBelow}
       centerFormOnLanding={centerFormOnLanding}
+      speechToText={speechToText}
+      textToSpeech={textToSpeech}
+      automaticPlayback={automaticPlayback}
+      maximizeChatSpace={maximizeChatSpace}
+      slashCommand={slashCommand}
+      atCommand={atCommand}
       files={files}
       setFiles={setFiles}
       conversation={stableConversation}

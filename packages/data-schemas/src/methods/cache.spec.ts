@@ -19,8 +19,8 @@ const { spendStructuredTokens } = createSpendTokensMethods(mongoose, methods);
 beforeAll(async () => {
   server = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
   await mongoose.connect(server.getUri());
-  Balance = mongoose.model('Balance', balanceSchema);
-  Transaction = mongoose.model('Transaction', transactionSchema);
+  Balance = mongoose.model<IBalance>('Balance', balanceSchema);
+  Transaction = mongoose.model<ITransaction>('Transaction', transactionSchema);
 }, 60000);
 
 afterAll(async () => {

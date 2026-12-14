@@ -3,10 +3,15 @@ import { getDefaultStore } from 'jotai';
 import '@testing-library/jest-dom/extend-expect';
 import { MemoryRouter } from 'react-router-dom';
 import { MessagesSquare, NotebookPen } from 'lucide-react';
-import { cleanup, render, fireEvent, screen, within } from '@testing-library/react';
+import { QueryKeys, SystemRoles, roleDefaults } from 'librechat-data-provider';
+import { act, cleanup, render, fireEvent, screen, within, waitFor } from '@testing-library/react';
+import type { TUser } from 'librechat-data-provider';
+import type { TAuthContext } from '~/common';
 import type { NavLink } from '~/common';
 import { ActivePanelProvider, DEFAULT_PANEL, activePanelAtom } from '~/Providers';
+import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import { createBalanceTestHarness } from 'test/balance';
+import { AuthContext } from '~/hooks/AuthContext';
 
 const mockNewConversation = jest.fn();
 const mockClearMessagesCache = jest.fn();
@@ -46,6 +51,13 @@ jest.mock('~/components/Chat/Menus/OpenSidebar', () => ({
   CLOSE_SIDEBAR_ID: 'close-sidebar',
 }));
 
+jest.mock('~/components/Workspace/Toggle', () => ({
+  __esModule: true,
+  default: function WorkspaceToggle() {
+    return <button type="button" data-testid="workspace-navigation-toggle" />;
+  },
+}));
+
 jest.mock('~/components/Nav/AccountSettings', () => ({
   __esModule: true,
   default: () => <div data-testid="account-settings" />,
@@ -55,7 +67,7 @@ import ExpandedPanel from '../ExpandedPanel';
 
 const createLinks = (): NavLink[] => [
   {
-    title: 'com_ui_chat_history' as const,
+    title: 'com_ui_chats' as const,
     icon: MessagesSquare,
     id: DEFAULT_PANEL,
   },
@@ -76,6 +88,8 @@ function renderPanel({
   onNavigate,
   initialPanel = DEFAULT_PANEL,
   switchToHistory = true,
+  showLabels = false,
+  workspace = false,
 }: {
   expanded?: boolean;
   links?: NavLink[];
@@ -84,6 +98,8 @@ function renderPanel({
   onNavigate?: jest.Mock;
   initialPanel?: string;
   switchToHistory?: boolean;
+  showLabels?: boolean;
+  workspace?: boolean;
 } = {}) {
   getDefaultStore().set(activePanelAtom, initialPanel);
 
@@ -98,6 +114,8 @@ function renderPanel({
             onExpand={onExpand}
             onNavigate={onNavigate}
             switchToHistory={switchToHistory}
+            showLabels={showLabels}
+            workspace={workspace}
           />
         </ActivePanelProvider>
       </harness.Wrapper>
@@ -116,17 +134,94 @@ describe('ExpandedPanel', () => {
   afterEach(() => {
     cleanup();
     harness.client.clear();
+    document.querySelector('base')?.remove();
   });
 
   it.each([true, false])('renders account usage when expanded=%s', async (expanded) => {
     renderPanel({ expanded });
-    fireEvent.click(await screen.findByRole('button', { name: 'Account usage' }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Usage/ }));
     const card = await screen.findByRole('dialog', { name: 'Account usage' });
-    expect(await within(card).findByTestId('balance-value')).toHaveTextContent('3,100,000 credits');
+    expect(await within(card).findByTestId('balance-value')).toHaveTextContent(
+      '1,900,000 credits used',
+    );
     expect(harness.getBalance).toHaveBeenCalledTimes(1);
   });
 
+  describe('workspace navigation toggle', () => {
+    it('puts the workspace toggle under the header ahead of new chat', () => {
+      renderPanel({ workspace: true });
+      const panel = screen.getByTestId('new-chat-button').closest('[data-sidebar-labels]');
+      const buttons = panel?.querySelectorAll('button, a') ?? [];
+      const order = Array.from(buttons).map((node) => node.getAttribute('data-testid'));
+      expect(order.indexOf('workspace-navigation-toggle')).toBe(0);
+      expect(order.indexOf('new-chat-button')).toBeGreaterThan(0);
+      expect(screen.queryByTestId('close-sidebar-button')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('open-sidebar-button')).not.toBeInTheDocument();
+    });
+
+    it('disables rail transitions while animateLayout is false', () => {
+      const { rerender } = render(
+        <MemoryRouter>
+          <harness.Wrapper>
+            <ActivePanelProvider>
+              <ExpandedPanel
+                links={createLinks()}
+                expanded={false}
+                switchToHistory={true}
+                showLabels={false}
+                animateLayout={false}
+              />
+            </ActivePanelProvider>
+          </harness.Wrapper>
+        </MemoryRouter>,
+      );
+
+      const rail = screen.getByTestId('new-chat-button').closest('[data-sidebar-labels]');
+      expect(rail).toHaveAttribute('data-sidebar-transition', 'none');
+
+      rerender(
+        <MemoryRouter>
+          <harness.Wrapper>
+            <ActivePanelProvider>
+              <ExpandedPanel
+                links={createLinks()}
+                expanded={false}
+                switchToHistory={true}
+                showLabels={true}
+                animateLayout={true}
+              />
+            </ActivePanelProvider>
+          </harness.Wrapper>
+        </MemoryRouter>,
+      );
+      expect(rail).not.toHaveAttribute('data-sidebar-transition');
+    });
+  });
+
   describe('sidebar toggle button', () => {
+    it('keeps focus on the toggle when the labels flip and it changes place', () => {
+      const props = {
+        links: createLinks(),
+        expanded: true,
+        onCollapse: jest.fn(),
+        onExpand: jest.fn(),
+        switchToHistory: true,
+      };
+      const tree = (showLabels: boolean) => (
+        <MemoryRouter>
+          <harness.Wrapper>
+            <ActivePanelProvider>
+              <ExpandedPanel {...props} showLabels={showLabels} />
+            </ActivePanelProvider>
+          </harness.Wrapper>
+        </MemoryRouter>
+      );
+      const { rerender } = render(tree(false));
+      screen.getByTestId('close-sidebar-button').focus();
+      rerender(tree(true));
+      expect(screen.getByTestId('close-sidebar-button')).toHaveFocus();
+    });
+
     it('collapses without forwarding the click event as an afterSlide callback', () => {
       const { onCollapse } = renderPanel({ expanded: true });
       fireEvent.click(screen.getByTestId('close-sidebar-button'));
@@ -142,10 +237,39 @@ describe('ExpandedPanel', () => {
     });
   });
 
+  describe.each([false, true])('navigation with showLabels=%s', (showLabels) => {
+    it('keeps the same accessible actions and panel switching', () => {
+      const { onCollapse } = renderPanel({ showLabels });
+      const history = screen.getByRole('button', { name: 'com_ui_chats' });
+      const prompts = screen.getByRole('button', { name: 'com_ui_prompts' });
+      for (const button of [history, prompts, screen.getByTestId('new-chat-button')]) {
+        expect(button.querySelector('[data-sidebar-navigation-label]')).toHaveAttribute(
+          'aria-hidden',
+          String(!showLabels),
+        );
+      }
+      fireEvent.click(prompts);
+      expect(prompts).toHaveAttribute('aria-pressed', 'true');
+      expect(getDefaultStore().get(activePanelAtom)).toBe('prompts');
+      fireEvent.click(prompts);
+      expect(onCollapse).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps unavailable options disabled', () => {
+      const links = createLinks();
+      links[1].disabled = true;
+      renderPanel({ showLabels, links });
+      const prompts = screen.getByRole('button', { name: 'com_ui_prompts' });
+      expect(prompts).toBeDisabled();
+      fireEvent.click(prompts);
+      expect(getDefaultStore().get(activePanelAtom)).toBe(DEFAULT_PANEL);
+    });
+  });
+
   describe('NavIconButton collapse toggle', () => {
     it('collapses sidebar when clicking the active icon while expanded', () => {
       const { onCollapse } = renderPanel({ expanded: true });
-      const activeButton = screen.getByRole('button', { name: 'com_ui_chat_history' });
+      const activeButton = screen.getByRole('button', { name: 'com_ui_chats' });
       fireEvent.click(activeButton);
       expect(onCollapse).toHaveBeenCalledTimes(1);
     });
@@ -160,7 +284,7 @@ describe('ExpandedPanel', () => {
 
     it('expands sidebar when clicking any icon while collapsed', () => {
       const { onExpand } = renderPanel({ expanded: false });
-      const activeButton = screen.getByRole('button', { name: 'com_ui_chat_history' });
+      const activeButton = screen.getByRole('button', { name: 'com_ui_chats' });
       fireEvent.click(activeButton);
       expect(onExpand).toHaveBeenCalledTimes(1);
     });
@@ -195,7 +319,7 @@ describe('ExpandedPanel', () => {
 
     it('marks only the current panel pressed and paints it with the navigation roles', () => {
       renderPanel({ expanded: true });
-      const active = screen.getByRole('button', { name: 'com_ui_chat_history' });
+      const active = screen.getByRole('button', { name: 'com_ui_chats' });
       const idle = screen.getByRole('button', { name: 'com_ui_prompts' });
 
       expect(active).toHaveAttribute('aria-pressed', 'true');
@@ -233,6 +357,32 @@ describe('ExpandedPanel', () => {
       expect(getDefaultStore().get(activePanelAtom)).toBe(DEFAULT_PANEL);
     });
 
+    it('asks an editor with unsaved edits before a new chat leaves it', () => {
+      const asked: Array<() => void> = [];
+      getDefaultStore().set(leaveGuardAtom, () => (go: () => void) => asked.push(go));
+      try {
+        renderPanel({ expanded: true, initialPanel: 'prompts' });
+        fireEvent.click(screen.getByTestId('new-chat-button'));
+        expect(mockNewConversation).not.toHaveBeenCalled();
+        expect(asked).toHaveLength(1);
+        act(() => asked[0]());
+        expect(mockNewConversation).toHaveBeenCalledTimes(1);
+      } finally {
+        getDefaultStore().set(leaveGuardAtom, null);
+      }
+    });
+
+    /** A new tab follows the href, not the router, so a bare `/c/new` leaves a sub-path deployment. */
+    it('keeps the deployment base path in the href', () => {
+      const base = document.createElement('base');
+      base.setAttribute('href', '/chat/');
+      document.head.appendChild(base);
+
+      renderPanel({ expanded: true });
+
+      expect(screen.getByTestId('new-chat-button')).toHaveAttribute('href', '/chat/c/new');
+    });
+
     it('does not switch panel on new chat click when setting is disabled', () => {
       renderPanel({
         expanded: true,
@@ -245,6 +395,81 @@ describe('ExpandedPanel', () => {
 
       expect(mockNewConversation).toHaveBeenCalledTimes(1);
       expect(getDefaultStore().get(activePanelAtom)).toBe('prompts');
+    });
+  });
+
+  describe('loading stability and footer layout', () => {
+    it('holds capability-gated rail links while initial session queries are pending, then commits them together', async () => {
+      let resolveRole!: (value: unknown) => void;
+      const rolePromise = harness.client.fetchQuery(
+        [QueryKeys.roles, SystemRoles.ADMIN],
+        () => new Promise((resolve) => (resolveRole = resolve)),
+      );
+
+      let authValue: TAuthContext = {
+        user: { id: 'u1', role: SystemRoles.ADMIN } as TUser,
+        token: 'tok',
+        isAuthenticated: true,
+        roles: {},
+      } as unknown as TAuthContext;
+
+      const links: NavLink[] = [
+        ...createLinks(),
+        { title: 'com_ui_mcp_servers' as const, icon: NotebookPen, id: 'mcp-builder' },
+        { title: 'com_insights_navigation' as const, icon: NotebookPen, id: 'insights' },
+      ];
+
+      const renderWithAuth = () => (
+        <harness.Wrapper>
+          <AuthContext.Provider value={authValue}>
+            <MemoryRouter initialEntries={['/workspace/insights']}>
+              <ActivePanelProvider>
+                <ExpandedPanel
+                  links={links}
+                  expanded={true}
+                  onCollapse={jest.fn()}
+                  onExpand={jest.fn()}
+                  switchToHistory={true}
+                />
+              </ActivePanelProvider>
+            </MemoryRouter>
+          </AuthContext.Provider>
+        </harness.Wrapper>
+      );
+
+      const { rerender } = render(renderWithAuth());
+
+      expect(screen.getByTestId('close-sidebar-button')).toBeInTheDocument();
+      expect(screen.getByTestId('new-chat-button')).toBeInTheDocument();
+      expect(screen.getByTestId('sidebar-rail-loading')).toHaveAttribute('aria-busy', 'true');
+      expect(screen.queryByTestId('nav-panel-conversations')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('nav-panel-insights')).not.toBeInTheDocument();
+
+      resolveRole(roleDefaults[SystemRoles.ADMIN]);
+      await rolePromise;
+
+      authValue = {
+        ...authValue,
+        roles: { [SystemRoles.ADMIN]: roleDefaults[SystemRoles.ADMIN] },
+      } as unknown as TAuthContext;
+      rerender(renderWithAuth());
+
+      await waitFor(() => {
+        expect(screen.queryByTestId('sidebar-rail-loading')).not.toBeInTheDocument();
+        expect(screen.getByTestId('nav-panel-conversations')).toBeInTheDocument();
+        expect(screen.getByTestId('nav-panel-prompts')).toBeInTheDocument();
+        expect(screen.getByTestId('nav-panel-mcp-builder')).toBeInTheDocument();
+        expect(screen.getByTestId('nav-panel-insights')).toBeInTheDocument();
+      });
+    });
+
+    it('keeps Credits and AccountSettings as sibling flex items rather than inside a shared mt-auto wrapper', async () => {
+      renderPanel({ expanded: true });
+      const accountSettings = await screen.findByTestId('account-settings');
+      const accountWrapper = accountSettings.parentElement;
+      expect(accountWrapper).toHaveClass('shrink-0');
+      expect(accountWrapper).not.toHaveClass('mt-auto');
+      expect(accountWrapper?.previousElementSibling).toHaveClass('shrink-0', 'empty:hidden');
     });
   });
 });

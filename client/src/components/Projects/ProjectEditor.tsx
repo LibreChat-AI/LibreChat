@@ -1,5 +1,4 @@
 import { useEffect, useRef } from 'react';
-import { Folder } from 'lucide-react';
 import { useForm } from 'react-hook-form';
 import { Button, Input, Label, Spinner, Textarea, useToastContext } from '@librechat/client';
 import {
@@ -11,6 +10,7 @@ import type { TChatProject } from 'librechat-data-provider';
 import { useUpdateProjectMutation, useGetStartupConfig } from '~/data-provider';
 import { NotificationSeverity } from '~/common';
 import { useLocalize } from '~/hooks';
+import { ProjectIcon } from './icon';
 import { cn } from '~/utils';
 
 export const workspaceFocusEvent = 'focus-project-name';
@@ -54,6 +54,8 @@ export default function ProjectEditor({
   const { data: startupConfig } = useGetStartupConfig();
   const descriptionLimit =
     startupConfig?.projects?.maxDescriptionLength ?? MAX_CHAT_PROJECT_DESCRIPTION_LENGTH;
+  /** `maxDescriptionLength: 0` turns descriptions off: the field is gone and saves leave it be. */
+  const hasDescription = descriptionLimit > 0;
   const { showToast } = useToastContext();
   const ownSavingRef = useRef(false);
   const isSavingRef = savingRef ?? ownSavingRef;
@@ -79,7 +81,9 @@ export default function ProjectEditor({
       }),
     },
   });
+  /* A hidden description keeps its stored value out of validation, so the name can still change. */
   const descriptionRegistration = register('description', {
+    disabled: !hasDescription,
     maxLength: {
       value: descriptionLimit,
       message: localize('com_ui_field_max_length', {
@@ -142,13 +146,14 @@ export default function ProjectEditor({
     }
 
     const trimmedName = name.trim();
-    const trimmedDescription = description.trim();
+    const trimmedDescription = (description ?? '').trim();
     if (!trimmedName) {
       return;
     }
 
     const isUnchanged =
-      trimmedName === project.name && trimmedDescription === (project.description ?? '').trim();
+      trimmedName === project.name &&
+      (!hasDescription || trimmedDescription === (project.description ?? '').trim());
     if (isUnchanged) {
       onDone();
       return;
@@ -159,7 +164,7 @@ export default function ProjectEditor({
       {
         projectId: project._id,
         name: trimmedName,
-        description: trimmedDescription,
+        ...(hasDescription && { description: trimmedDescription }),
       },
       {
         onSuccess: () => {
@@ -208,7 +213,7 @@ export default function ProjectEditor({
             className="bg-surface-secondary text-text-secondary flex size-12 shrink-0 items-center justify-center rounded-2xl"
             aria-hidden="true"
           >
-            <Folder className="size-6" aria-hidden="true" />
+            <ProjectIcon className="size-6" aria-hidden="true" />
           </span>
         ) : null}
         <div className={cn('w-full min-w-0', !isWorkspace && 'space-y-2')}>
@@ -233,7 +238,10 @@ export default function ProjectEditor({
             </p>
           ) : null}
         </div>
-        <div className={cn('w-full min-w-0', isWorkspace ? 'col-span-2' : 'space-y-2')}>
+        <div
+          className={cn('w-full min-w-0', isWorkspace ? 'col-span-2' : 'space-y-2')}
+          hidden={!hasDescription}
+        >
           <Label htmlFor={descriptionId} className={labelClassName}>
             {localize('com_ui_description')}{' '}
             <span className={cn(!isWorkspace && 'text-text-secondary font-normal')}>

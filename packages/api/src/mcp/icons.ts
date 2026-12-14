@@ -52,7 +52,11 @@ function decodeSvgDataUri(iconPath: string): string | null {
  */
 export function sanitizeMcpIconPath(iconPath: string): string {
   /* Strip what the browser's URL parser strips, so `\n data:...` cannot dodge the check. */
-  const normalized = iconPath.replace(/^[\0-\x20]+|[\0-\x20]+$/g, '').replace(/[\t\n\r]/g, '');
+  let start = 0;
+  let end = iconPath.length;
+  while (start < end && iconPath.charCodeAt(start) <= 0x20) start++;
+  while (end > start && iconPath.charCodeAt(end - 1) <= 0x20) end--;
+  const normalized = iconPath.slice(start, end).replace(/[\t\n\r]/g, '');
   if (!SVG_DATA_URI.test(normalized)) {
     return iconPath.length > MAX_MCP_ICON_PATH_LENGTH ? '' : iconPath;
   }

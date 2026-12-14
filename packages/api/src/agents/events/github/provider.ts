@@ -1,7 +1,13 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type { Inbound, Lifecycle, Provider, Rejected, Verdict, Verified } from '../provider';
-import type { Limits, Outcome } from '../catalog';
-import { normalize } from '../catalog';
+import type { Limits, Occurrence, Outcome } from '../occurrence';
+import type { GitHubSettings } from './settings';
+import { entries, read as readEvent } from './catalog';
+import { gitHubKey, resolveGitHub } from './settings';
+import { CONNECTION_ID, openGitHub } from './source';
+import { isId, parseItemKey } from '../item';
+import { pullRequestLabel } from './watch';
+import { gitHubCallback } from './setup';
 
 /** `sha256=` and the 64 hex digits of an HMAC-SHA256, which is all GitHub sends there. */
 const SIGNATURE = /^sha256=([0-9a-f]{64})$/i;
@@ -134,7 +140,65 @@ function parse(verified: Verified, limits?: Limits): Outcome {
   if (json === undefined) {
     return malformed('body');
   }
-  return normalize('github', verified.event, json, limits);
+  return readEvent(verified.event, json, limits);
 }
 
-export const github: Provider = { name: 'github', verify, parse, lifecycle };
+/** A delivery's install: every tenant shares the app, so the events it carries must agree. */
+function installationOf(occurrences: readonly Occurrence[]): string | null {
+  const ids = new Set(occurrences.map((occurrence) => occurrence.installation));
+  if (ids.size !== 1) return null;
+  const [id] = ids;
+  return id == null ? null : String(id);
+}
+
+/**
+ * An installation id as GitHub's API takes it, a positive integer; or a token connection's own
+ * id, which is asked about with its token. `null` for anything else.
+ */
+function installation(stored: string): number | string | null {
+  if (CONNECTION_ID.test(stored)) return stored;
+  const id = Number(stored);
+  return isId(id) ? id : null;
+}
+
+/**
+ * GitHub has installs, so what a provider with none leaves out is always there; and its events
+ * are listed by exactly its own stored ids, so the registry can hold every provider's together
+ * to the full list.
+ */
+type GitHub = Provider<GitHubSettings> &
+  Required<Pick<Provider, 'lifecycle' | 'installs'>> & { entries: typeof entries };
+
+export const github: GitHub = {
+  name: 'github',
+  title: 'GitHub',
+  entries,
+  /** A check suite reports on a commit, whoever pushed it. */
+  actorless: ['github.check_suite.completed'],
+  /** A repository by GitHub's numeric id, which survives a rename; its name is the label. */
+  group: (occurrence, by) =>
+    by === 'repository' && occurrence.repo != null
+      ? { key: `github:repo:${occurrence.repo.id}`, label: occurrence.repo.name }
+      : null,
+  replyDestination: ({ item, thread }) => {
+    const target = parseItemKey(item);
+    if (target == null || (thread != null && !isId(Number(thread)))) return;
+    if (target.kind === 'issue') {
+      return thread == null ? 'a comment on the GitHub issue that triggered this run' : undefined;
+    }
+    return thread == null
+      ? 'a comment on the GitHub pull request that triggered this run'
+      : 'a reply in the GitHub pull request review thread that triggered this run';
+  },
+  installs: { of: installationOf, read: installation },
+  addressed: true,
+  verify,
+  read: readEvent,
+  parse,
+  lifecycle,
+  callback: gitHubCallback,
+  reference: (input, settings) => pullRequestLabel(input, settings?.host),
+  settings: resolveGitHub,
+  key: gitHubKey,
+  open: openGitHub,
+};

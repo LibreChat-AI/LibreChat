@@ -11,13 +11,12 @@ import {
   googleSchema,
   EModelEndpoint,
   isAgentsEndpoint,
-  isAssistantsEndpoint,
+  isRetiredEndpoint,
   Providers,
   anthropicSchema,
-  assistantSchema,
   compactAgentsSchema,
   compactGoogleSchema,
-  compactAssistantSchema,
+  resolveLocalizedString,
 } from './schemas';
 import { bedrockInputSchema } from './bedrock';
 import { ContentTypes } from './types/runs';
@@ -31,7 +30,6 @@ type EndpointSchema =
   | typeof openRouterSchema
   | typeof googleSchema
   | typeof anthropicSchema
-  | typeof assistantSchema
   | typeof compactAgentsSchema
   | typeof bedrockInputSchema;
 
@@ -45,8 +43,6 @@ const endpointSchemas: Record<EndpointSchemaLookupKey, EndpointSchema> = {
   [Providers.OPENROUTER]: openRouterSchema,
   [EModelEndpoint.google]: googleSchema,
   [EModelEndpoint.anthropic]: anthropicSchema,
-  [EModelEndpoint.assistants]: assistantSchema,
-  [EModelEndpoint.azureAssistants]: assistantSchema,
   [EModelEndpoint.agents]: compactAgentsSchema,
   [EModelEndpoint.bedrock]: bedrockInputSchema,
 };
@@ -74,8 +70,6 @@ export function getEnabledEndpoints() {
   const defaultEndpoints: string[] = [
     EModelEndpoint.openAI,
     EModelEndpoint.agents,
-    EModelEndpoint.assistants,
-    EModelEndpoint.azureAssistants,
     EModelEndpoint.azureOpenAI,
     EModelEndpoint.google,
     EModelEndpoint.anthropic,
@@ -87,8 +81,8 @@ export function getEnabledEndpoints() {
   if (endpointsEnv) {
     enabledEndpoints = endpointsEnv
       .split(',')
-      .filter((endpoint) => endpoint.trim())
-      .map((endpoint) => endpoint.trim());
+      .map((endpoint) => endpoint.trim())
+      .filter((endpoint) => endpoint !== '' && !isRetiredEndpoint(endpoint));
   }
   return enabledEndpoints;
 }
@@ -103,6 +97,9 @@ export function orderEndpointsConfig(endpointsConfig: t.TEndpointsConfig) {
   const defaultCustomIndex = enabledEndpoints.indexOf(EModelEndpoint.custom);
   return endpointKeys.reduce(
     (accumulatedConfig: Record<string, t.TConfig | null | undefined>, currentEndpointKey) => {
+      if (isRetiredEndpoint(currentEndpointKey)) {
+        return accumulatedConfig;
+      }
       const isCustom = !(currentEndpointKey in EModelEndpoint);
       const isEnabled = enabledEndpoints.includes(currentEndpointKey);
       if (!isEnabled && !isCustom) {
@@ -309,7 +306,6 @@ export const getResponseSender = (endpointOption: Partial<t.TEndpointOption>): s
 
 type CompactEndpointSchema =
   | typeof openAISchema
-  | typeof compactAssistantSchema
   | typeof compactAgentsSchema
   | typeof compactGoogleSchema
   | typeof openRouterSchema
@@ -321,8 +317,6 @@ const compactEndpointSchemas: Record<EndpointSchemaLookupKey, CompactEndpointSch
   [EModelEndpoint.azureOpenAI]: openAISchema,
   [EModelEndpoint.custom]: openAISchema,
   [Providers.OPENROUTER]: openRouterSchema,
-  [EModelEndpoint.assistants]: compactAssistantSchema,
-  [EModelEndpoint.azureAssistants]: compactAssistantSchema,
   [EModelEndpoint.agents]: compactAgentsSchema,
   [EModelEndpoint.google]: compactGoogleSchema,
   [EModelEndpoint.bedrock]: bedrockInputSchema,
@@ -475,6 +469,103 @@ function applyTimezone(value: dayjs.Dayjs, timezone?: string): dayjs.Dayjs {
   }
 }
 
+/**
+ * Fields on the user object that may be expanded via
+ * `{{LIBRECHAT_USER_<FIELD>}}` placeholders inside a prompt template
+ * (e.g. modelSpecs `promptPrefix`, agent instructions, prompts).
+ *
+ * The set is intentionally limited to non-sensitive identity fields and
+ * mirrors the core identity allowlist used by MCP/header placeholder
+ * resolution in `@librechat/api`. Placeholders for fields that are missing
+ * on the user object are left intact (matching the existing
+ * `{{current_user}}` contract).
+ */
+export const librechatUserFields = ['id', 'name', 'username', 'email', 'provider', 'role'] as const;
+
+export type LibreChatUserField = (typeof librechatUserFields)[number];
+
+export type SpecialVarsUser = Partial<t.TUser> & {
+  _id?: string | { toString?: () => string };
+};
+
+const LIBRECHAT_USER_PREFIX = 'librechat_user_';
+const LIBRECHAT_USER_FIELD_SET = new Set<string>(librechatUserFields);
+const SPECIAL_VAR_PATTERN =
+  /{{\s*(current_date|current_datetime|iso_datetime|current_user|librechat_user_[a-z]+)\s*}}/gi;
+const USER_VAR_PATTERN = /{{\s*(current_user|librechat_user_[a-z]+)\s*}}/gi;
+
+/**
+ * Returns true when `variable` (case-insensitive, trimmed) names an allowlisted
+ * `LIBRECHAT_USER_<FIELD>` prompt placeholder.
+ */
+export function isLibreChatUserVar(variable: string): boolean {
+  const normalized = variable.trim().toLowerCase();
+  if (!normalized.startsWith(LIBRECHAT_USER_PREFIX)) {
+    return false;
+  }
+  return LIBRECHAT_USER_FIELD_SET.has(normalized.slice(LIBRECHAT_USER_PREFIX.length));
+}
+
+function readUserField(user: SpecialVarsUser, field: LibreChatUserField): string | undefined {
+  const raw = user[field];
+  if (typeof raw === 'string' && raw !== '') {
+    return raw;
+  }
+  if (field === 'id') {
+    const rawId = raw !== undefined && raw !== null && raw !== '' ? raw : user._id;
+    if (typeof rawId === 'string' && rawId !== '') {
+      return rawId;
+    }
+    if (rawId != null && typeof rawId === 'object' && typeof rawId.toString === 'function') {
+      const value = rawId.toString();
+      if (value && value !== '[object Object]') {
+        return value;
+      }
+    }
+  }
+  return undefined;
+}
+
+function resolveUserVarValue(user: SpecialVarsUser, normalizedName: string): string | undefined {
+  if (normalizedName === 'current_user') {
+    return readUserField(user, 'name');
+  }
+  if (!normalizedName.startsWith(LIBRECHAT_USER_PREFIX)) {
+    return undefined;
+  }
+  const field = normalizedName.slice(LIBRECHAT_USER_PREFIX.length);
+  if (!LIBRECHAT_USER_FIELD_SET.has(field)) {
+    return undefined;
+  }
+  return readUserField(user, field as LibreChatUserField);
+}
+
+/**
+ * Returns the distinct user-sourced values that `replaceSpecialVars` substitutes
+ * into `text` for `{{current_user}}` and `{{LIBRECHAT_USER_<FIELD>}}`.
+ */
+export function extractResolvedUserVarValues({
+  text,
+  user,
+}: {
+  text: string;
+  user?: SpecialVarsUser | null;
+}): string[] {
+  if (!text || !user || !text.includes('{{')) {
+    return [];
+  }
+  const values: string[] = [];
+  const seen = new Set<string>();
+  for (const match of text.matchAll(USER_VAR_PATTERN)) {
+    const value = resolveUserVarValue(user, match[1].toLowerCase());
+    if (value != null && !seen.has(value)) {
+      seen.add(value);
+      values.push(value);
+    }
+  }
+  return values;
+}
+
 export function replaceSpecialVars({
   text,
   user,
@@ -482,32 +573,42 @@ export function replaceSpecialVars({
   timezone,
 }: {
   text: string;
-  user?: t.TUser | null;
+  user?: SpecialVarsUser | null;
   now?: string | number | Date;
   timezone?: string;
 }) {
-  let result = text;
-  if (!result) {
-    return result;
+  if (!text || !text.includes('{{')) {
+    return text;
   }
 
-  const now = applyTimezone(inputNow != null ? dayjs(inputNow) : dayjs(), timezone);
-  const weekdayName = now.format('dddd');
+  let cachedNow: dayjs.Dayjs | undefined;
+  const getNow = () => {
+    if (!cachedNow) {
+      cachedNow = applyTimezone(inputNow != null ? dayjs(inputNow) : dayjs(), timezone);
+    }
+    return cachedNow;
+  };
 
-  const currentDate = now.format('YYYY-MM-DD');
-  result = result.replace(/{{\s*current_date\s*}}/gi, `${currentDate} (${weekdayName})`);
-
-  const currentDatetime = now.format('YYYY-MM-DD HH:mm:ss Z');
-  result = result.replace(/{{\s*current_datetime\s*}}/gi, `${currentDatetime} (${weekdayName})`);
-
-  const isoDatetime = now.toISOString();
-  result = result.replace(/{{\s*iso_datetime\s*}}/gi, isoDatetime);
-
-  if (user && user.name) {
-    result = result.replace(/{{\s*current_user\s*}}/gi, user.name);
-  }
-
-  return result;
+  return text.replace(SPECIAL_VAR_PATTERN, (match, rawName: string) => {
+    const name = rawName.toLowerCase();
+    switch (name) {
+      case 'current_date': {
+        const now = getNow();
+        return `${now.format('YYYY-MM-DD')} (${now.format('dddd')})`;
+      }
+      case 'current_datetime': {
+        const now = getNow();
+        return `${now.format('YYYY-MM-DD HH:mm:ss Z')} (${now.format('dddd')})`;
+      }
+      case 'iso_datetime':
+        return getNow().toISOString();
+      default:
+        if (!user) {
+          return match;
+        }
+        return resolveUserVarValue(user, name) ?? match;
+    }
+  });
 }
 
 /**
@@ -529,12 +630,20 @@ export function getEphemeralSender({
   modelLabel,
   specLabel,
   modelDisplayLabel,
+  lang,
 }: {
   modelLabel?: string | null;
-  specLabel?: string | null;
+  specLabel?: s.LocalizedStringInput | null;
   modelDisplayLabel?: string | null;
+  lang?: s.LocalizedLocaleInput;
 }): string {
-  return modelLabel ?? specLabel ?? modelDisplayLabel ?? '';
+  let resolvedSpecLabel: string | undefined;
+  if (typeof specLabel === 'string') {
+    resolvedSpecLabel = specLabel;
+  } else if (specLabel != null) {
+    resolvedSpecLabel = resolveLocalizedString(specLabel, lang) || undefined;
+  }
+  return modelLabel ?? resolvedSpecLabel ?? modelDisplayLabel ?? '';
 }
 
 /** Built-in endpoints; anything else in `endpoint` is a custom endpoint's own name. */
@@ -575,10 +684,8 @@ export const isConfiguredSender = ({
   if (isCreatedByUser === true) {
     return false;
   }
-  /** Agents and assistants are named by whoever authored them: the header shows that
-   *  name whether or not the response stored a sender, and `getResponseSender` has no
-   *  branch to derive one. */
-  if (isAgentsEndpoint(endpoint) || isAssistantsEndpoint(endpoint)) {
+  /** Agent and retired endpoint replies use the authored sender, not a model label. */
+  if (isAgentsEndpoint(endpoint) || isRetiredEndpoint(endpoint)) {
     return true;
   }
   if (sender == null || sender === '') {

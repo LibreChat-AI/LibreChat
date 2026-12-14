@@ -32,7 +32,7 @@ beforeEach(() => {
   mockGutters.clear();
 });
 
-const renderWithSubmenu = async () => {
+const renderWithSubmenu = async (subMenuGutter?: number) => {
   const user = userEvent.setup();
   render(
     <DropdownPopup
@@ -40,7 +40,7 @@ const renderWithSubmenu = async () => {
       isOpen={true}
       setIsOpen={jest.fn()}
       trigger={<Ariakit.MenuButton>trigger</Ariakit.MenuButton>}
-      items={[{ label: 'Move', subItems: [{ label: 'Alpha', onClick: jest.fn() }] }]}
+      items={[{ label: 'Move', subMenuGutter, subItems: [{ label: 'Alpha', onClick: jest.fn() }] }]}
     />,
   );
   await act(async () => {
@@ -58,5 +58,11 @@ describe('DropdownPopup submenu gutter', () => {
     mockRemScale = 1.5;
     await renderWithSubmenu();
     expect(mockGutters.get('gutter-test-0')).toBe(21);
+  });
+
+  it('scales an item-specific gutter with the UI scale', async () => {
+    mockRemScale = 1.5;
+    await renderWithSubmenu(11);
+    expect(mockGutters.get('gutter-test-0')).toBe(16.5);
   });
 });

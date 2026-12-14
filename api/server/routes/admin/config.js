@@ -6,6 +6,8 @@ const {
   allowBeforeTermsAcceptance,
   createAdminConfigReadHandlers,
   createAdminConfigCatalogHandlers,
+  isLangfusePromptSyncAvailable,
+  createInterfacePermissionSync,
 } = require('@librechat/api');
 const { SystemCapabilities } = require('@librechat/data-schemas');
 const {
@@ -51,11 +53,19 @@ const handlers = createAdminConfigHandlers({
   getAppConfig,
   invalidateConfigCaches,
   reloadConfigCaches,
+  syncInterfacePermissions: createInterfacePermissionSync({
+    getAppConfig,
+    getRoleByName: db.getRoleByName,
+    setRolePermissions: db.setRolePermissions,
+    recordAuditEntry: db.recordAuditEntry,
+    getPartitionRole: db.getPartitionRole,
+  }),
   recordAuditEntry: db.recordAuditEntry,
   auditFailClosed: isAuditFailClosed(process.env, false),
   overrideCacheTtlMs: overrideCacheTtl,
   overrideEnvAllowlist: process.env.CONFIG_OVERRIDE_ENV_ALLOWLIST,
   rederiveEndpoints,
+  isLangfusePromptSyncAvailable,
 });
 
 const readHandlers = createAdminConfigReadHandlers({

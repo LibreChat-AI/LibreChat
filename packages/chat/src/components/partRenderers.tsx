@@ -1,9 +1,15 @@
+import { useLocalize } from '@librechat/client';
 import {
   Tools,
   Constants,
   ContentTypes,
   ToolCallTypes,
+  WORKSPACE_INTERRUPTED_NOTICE,
+  WORKSPACE_QUARANTINED_NOTICE,
+  isActionTool,
   imageGenTools,
+  hasToolCallErrorPrefix,
+  stripToolCallErrorPrefix,
   isOpaqueReasoning,
   isImageVisionTool,
   hasToolCallPreview,
@@ -28,6 +34,7 @@ import BackgroundTaskCall from './parts/BackgroundTaskCall';
 import FileAuthoringCall from './parts/FileAuthoringCall';
 import { getCachedPreview } from '../core/previewCache';
 import { ToolPreparation } from './parts/preparation';
+import { AttachmentGroup } from './parts/Attachment';
 import AskUserQuestionCall from './parts/ask/Call';
 import { getPartKeyIndex } from '../core/content';
 import { WebSearchCall } from './parts/WebSearch';
@@ -374,11 +381,13 @@ const renderDefaultTool: ToolRenderer = ({
   isLast,
   hideAttachments,
   onToolExpand,
+  info,
 }) => (
   <ToolCall
     stepId={toolCall.stepId}
     args={toolCall.args ?? ''}
     name={toolCall.name || ''}
+    info={info}
     toolCallId={toolCallId}
     output={toolCall.clientToolCall ? toolCall.output : (toolCall.output ?? '')}
     clientToolCall={toolCall.clientToolCall}
@@ -423,12 +432,53 @@ const claim: PartRenderer = ({ part }) => {
   );
 };
 
+type NoticeLabel = 'com_ui_code_workspace_quarantined' | 'com_ui_code_workspace_interrupted';
+
+const WORKSPACE_NOTICES: ReadonlyMap<string, NoticeLabel> = new Map([
+  [WORKSPACE_QUARANTINED_NOTICE, 'com_ui_code_workspace_quarantined'],
+  [WORKSPACE_INTERRUPTED_NOTICE, 'com_ui_code_workspace_interrupted'],
+]);
+const FEEDBACK_SUFFIX = '\n Please fix your mistakes.';
+
+/**
+ * A host notice is the whole message of a failed host tool call, in either envelope the call can
+ * persist: the SDK's `Error: …` feedback, or `Error: [tool] tool call failed: …` from a background
+ * run. MCP, action and client tools never carry one, so their output cannot impersonate it.
+ */
+function workspaceNotice({ name, output, clientToolCall }: AgentToolCall): NoticeLabel | undefined {
+  if (clientToolCall || output == null || name == null) return undefined;
+  if (name.includes(Constants.mcp_delimiter) || isActionTool(name)) return undefined;
+  if (hasToolCallErrorPrefix(output))
+    return WORKSPACE_NOTICES.get(stripToolCallErrorPrefix(output));
+  if (!output.startsWith('Error: ') || !output.endsWith(FEEDBACK_SUFFIX)) return undefined;
+  return WORKSPACE_NOTICES.get(output.slice('Error: '.length, -FEEDBACK_SUFFIX.length));
+}
+
+function WorkspaceNotice({ label }: { label: NoticeLabel }) {
+  const localize = useLocalize();
+  return <p className="text-text-secondary text-sm">{localize(label)}</p>;
+}
+
 /**
  * Every agent tool call's card sits in its preparation frame, which shows what the tool is doing
  * before it has anything to report. A call paused for approval also gets the controls, whatever
  * card draws it, while it has nothing to show yet.
  */
-const wrapTool = (card: ReactNode, { toolCall, isSubmitting }: ToolRenderProps): ReactNode => {
+const wrapTool = (
+  card: ReactNode,
+  { toolCall, isSubmitting, attachments, hideAttachments }: ToolRenderProps,
+): ReactNode => {
+  const notice = toolCall.runStepStatus !== 'cancelled' ? workspaceNotice(toolCall) : undefined;
+  if (notice != null) {
+    card = (
+      <>
+        <WorkspaceNotice label={notice} />
+        {!hideAttachments && attachments && attachments.length > 0 && (
+          <AttachmentGroup attachments={attachments} />
+        )}
+      </>
+    );
+  }
   const framed = (
     <ToolPreparation call={toolCall} isSubmitting={isSubmitting}>
       {card}
@@ -446,8 +496,8 @@ const wrapTool = (card: ReactNode, { toolCall, isSubmitting }: ToolRenderProps):
   );
 };
 
-/** The Assistants tool call shapes: code interpreter, retrieval, and function calls. */
-const renderAssistantsToolCall: PartRenderers['parts'][ContentTypes.TOOL_CALL] = ({
+/** Historical tool call shapes: code interpreter, retrieval, and function calls. */
+const renderHistoricalToolCall: PartRenderers['parts'][ContentTypes.TOOL_CALL] = ({
   part,
   attachments,
   isSubmitting,
@@ -673,7 +723,7 @@ const build = (): PartRenderers => ({
         </div>
       );
     },
-    [ContentTypes.TOOL_CALL]: renderAssistantsToolCall,
+    [ContentTypes.TOOL_CALL]: renderHistoricalToolCall,
     [ContentTypes.IMAGE_FILE]: ({ part, isCreatedByUser }) => {
       const imageFile = part[ContentTypes.IMAGE_FILE];
       const cached = imageFile.file_id ? getCachedPreview(imageFile.file_id) : undefined;
@@ -711,7 +761,7 @@ export function partRenderers(): PartRenderers {
 }
 
 /**
- * `base` with a host's own renderers laid over it: `parts` and `tools` are merged entry by
+ * `base` with a host's own renderers laid over it: `parts`, `tools` and `toolInfo` are merged entry by
  * entry, and every other member replaces the base's. A `wrapTool` that only adds to the base's
  * calls it: `(card, props) => <>{partRenderers().wrapTool?.(card, props)}<Approval /></>`.
  */
@@ -724,5 +774,7 @@ export function extendPartRenderers(
     ...overrides,
     parts: { ...base.parts, ...overrides.parts },
     tools: { ...base.tools, ...overrides.tools },
+    toolInfo:
+      base.toolInfo || overrides.toolInfo ? { ...base.toolInfo, ...overrides.toolInfo } : undefined,
   };
 }

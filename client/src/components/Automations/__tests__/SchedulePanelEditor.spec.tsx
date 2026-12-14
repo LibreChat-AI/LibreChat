@@ -1,0 +1,885 @@
+import { useRef } from 'react';
+import { RecoilRoot } from 'recoil';
+import { MemoryRouter } from 'react-router-dom';
+import { ToastProvider } from '@librechat/client';
+import userEvent from '@testing-library/user-event';
+import { createStore, Provider as JotaiProvider } from 'jotai';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import {
+  dataService,
+  EModelEndpoint,
+  Permissions,
+  PermissionTypes,
+  QueryKeys,
+} from 'librechat-data-provider';
+import type { RunGrantView, TSchedule, TUser } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
+import {
+  leaveGuardAtom,
+  useRegisterLeaveGuard,
+  useSaveShortcut,
+} from '~/components/Workspace/Page/guard';
+import SchedulePanelEditor from '../SchedulePanelEditor';
+import { AuthContext } from '~/hooks/AuthContext';
+
+const mockNavigate = jest.fn();
+
+jest.mock('react-router-dom', () => ({
+  ...jest.requireActual('react-router-dom'),
+  useNavigate: () => mockNavigate,
+}));
+
+jest.mock('react-i18next', () => ({
+  Trans: ({ children }: { children?: ReactNode }) => children ?? null,
+  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en-US' } }),
+}));
+
+jest.mock('~/Providers', () => ({
+  useAgentsMapContext: () => ({ 'agent-1': { name: 'Daily Digest' } }),
+  useLiveAnnouncer: () => ({
+    announcePolite: jest.fn(),
+    announceAssertive: jest.fn(),
+  }),
+}));
+
+jest.mock('~/hooks/useLocalize', () => ({
+  __esModule: true,
+  default: () => (key: string, values?: Record<string, string | number>) => {
+    const map: Record<string, string> = {
+      com_ui_schedule_new: 'New schedule',
+      com_ui_schedule_edit: 'Edit schedule',
+      com_ui_schedule_back: 'Back to automations',
+      com_ui_automations_open_full_page: 'Open in full page',
+      com_ui_name: 'Name',
+      com_ui_automations_trigger: 'Trigger',
+      com_ui_agent: 'Agent',
+      com_ui_prompt: 'Prompt',
+      com_ui_automations_delivery: 'Results go to',
+      com_ui_automations_active: 'Active',
+      com_ui_automations_recent_runs: 'Recent runs',
+      com_ui_automations_view_all: 'View all',
+      com_ui_automations_no_runs_yet: 'No runs yet',
+      com_ui_automations_next_run_in: `Next run ${values?.[0] ?? ''}`,
+      com_ui_schedule_paused: 'Paused',
+      com_ui_schedule_run_now: 'Run now',
+      com_ui_schedule_run_now_started: 'Run started.',
+      com_ui_schedule_enable_blocked: 'Schedule could not be turned on.',
+      com_ui_schedule_delete: 'Delete schedule',
+      com_ui_schedule_consent_title: 'Tool access',
+      com_ui_schedule_mcp_strict: 'Require ready MCP servers',
+      com_ui_schedule_mcp_strict_note: 'Skip run if an MCP server is unavailable.',
+      com_ui_schedule_time: 'Time',
+      com_ui_schedule_timezone: 'Timezone',
+      com_ui_schedule_daily: 'Daily',
+      com_ui_schedule_weekdays: 'Weekdays',
+      com_ui_schedule_hourly: 'Hourly',
+      com_ui_schedule_weekly: 'Weekly',
+      com_ui_schedule_custom: 'Custom',
+      com_ui_save: 'Save',
+      com_ui_create: 'Create',
+      com_ui_delete: 'Delete',
+      com_ui_cancel: 'Cancel',
+      com_ui_close: 'Close',
+      com_ui_open: 'Open',
+      com_ui_error: 'Something went wrong.',
+      com_ui_events_activity_run_success: 'Ran',
+      com_agents_editor_leave_title: 'Leave without saving?',
+      com_agents_editor_leave_discard: 'Discard',
+      com_agents_editor_leave_keep: 'Keep editing',
+      com_agents_editor_leave_save: 'Save and leave',
+      com_agents_editor_view_only: 'View only',
+      com_ui_field_required: 'Required',
+    };
+    return map[key] ?? key;
+  },
+}));
+
+jest.mock('librechat-data-provider', () => ({
+  ...jest.requireActual('librechat-data-provider'),
+  dataService: {
+    ...jest.requireActual('librechat-data-provider').dataService,
+    getSchedules: jest.fn(),
+    getScheduleRunHistory: jest.fn(),
+    createSchedule: jest.fn(),
+    updateSchedule: jest.fn(),
+    deleteSchedule: jest.fn(),
+    runScheduleNow: jest.fn(),
+    listAgents: jest.fn(),
+    listConversations: jest.fn(),
+    getAgentById: jest.fn(),
+    listProjects: jest.fn(),
+    getStartupConfig: jest.fn(),
+    getScheduleMCPConsent: jest.fn(),
+    getScheduleMCPOffer: jest.fn(),
+  },
+}));
+
+const service = jest.mocked(dataService);
+
+const sampleSchedule: TSchedule = {
+  id: 'sched-1',
+  user: 'user-1',
+  name: 'Morning briefing',
+  prompt: 'Summarize overnight updates',
+  agent_id: 'agent-1',
+  cadence: { frequency: 'daily', hour: 8, minute: 0 },
+  timezone: 'UTC',
+  target: 'new',
+  enabled: true,
+  configRevision: 2,
+  runCount: 5,
+  failureCount: 0,
+  createdAt: '2026-12-01T00:00:00Z',
+  updatedAt: '2026-12-01T00:00:00Z',
+};
+
+function makeAuth(canWrite: boolean) {
+  return {
+    isAuthenticated: true,
+    user: { id: 'user-1', role: 'USER' } as TUser,
+    roles: {
+      USER: {
+        name: 'USER',
+        permissions: {
+          [PermissionTypes.SCHEDULES]: {
+            [Permissions.USE]: true,
+            [Permissions.CREATE]: canWrite,
+          },
+        },
+      },
+    },
+  };
+}
+
+function createQueryClient() {
+  return new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    logger: { log: () => {}, warn: () => {}, error: () => {} },
+  });
+}
+
+function renderEditor(
+  props: Partial<Parameters<typeof SchedulePanelEditor>[0]> = {},
+  {
+    canWrite = true,
+    agentsEndpoint = false,
+  }: { canWrite?: boolean; agentsEndpoint?: boolean } = {},
+) {
+  const queryClient = createQueryClient();
+  if (agentsEndpoint) {
+    queryClient.setQueryData([QueryKeys.endpoints], { [EModelEndpoint.agents]: {} });
+  }
+  const jotaiStore = createStore();
+  const onBack = jest.fn();
+  const onDeleted = jest.fn();
+  const Wrapper = ({ children }: { children: ReactNode }) => (
+    <RecoilRoot>
+      <AuthContext.Provider value={makeAuth(canWrite) as never}>
+        <QueryClientProvider client={queryClient}>
+          <JotaiProvider store={jotaiStore}>
+            <ToastProvider>
+              <MemoryRouter>{children}</MemoryRouter>
+            </ToastProvider>
+          </JotaiProvider>
+        </QueryClientProvider>
+      </AuthContext.Provider>
+    </RecoilRoot>
+  );
+  const result = render(
+    <SchedulePanelEditor
+      schedule={sampleSchedule}
+      consentEnabled={false}
+      onBack={onBack}
+      onDeleted={onDeleted}
+      {...props}
+    />,
+    { wrapper: Wrapper },
+  );
+  return { ...result, onBack, onDeleted, jotaiStore, queryClient };
+}
+
+describe('SchedulePanelEditor', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    service.listAgents.mockResolvedValue({
+      data: [{ id: 'agent-1', name: 'Daily Digest' }],
+    } as never);
+    service.listProjects.mockResolvedValue({ projects: [] } as never);
+    service.getStartupConfig.mockResolvedValue({} as never);
+    service.getSchedules.mockResolvedValue({
+      schedules: [sampleSchedule],
+      limits: { maxPerUser: 10, minIntervalMinutes: 5, requireProject: false, placeholders: false },
+    } as never);
+    service.getScheduleRunHistory.mockResolvedValue({
+      runs: [
+        {
+          id: 'run-1',
+          scheduleId: 'sched-1',
+          scheduledFor: '2026-12-05T08:00:00Z',
+          firedAt: '2026-12-05T08:00:02Z',
+          status: 'success',
+          conversationId: 'convo-1',
+        },
+      ],
+    } as never);
+    service.updateSchedule.mockImplementation(async (_id, payload) => ({
+      ...sampleSchedule,
+      ...(payload.name !== undefined && { name: payload.name }),
+      ...(payload.enabled !== undefined && { enabled: payload.enabled }),
+      configRevision: (sampleSchedule.configRevision ?? 0) + 1,
+    }));
+    service.runScheduleNow.mockResolvedValue({ started: true } as never);
+    service.deleteSchedule.mockResolvedValue(undefined as never);
+  });
+
+  it('lets the owner opt into an eligible existing chat only on create', async () => {
+    const targetConversationId = '32c4f299-95af-45be-83ed-564370b6c036';
+    service.getSchedules.mockResolvedValue({
+      schedules: [],
+      limits: { maxPerUser: 10, minIntervalMinutes: 5, requireProject: false, fixed: true },
+    });
+    service.listConversations.mockResolvedValue({
+      conversations: [
+        { conversationId: targetConversationId, title: 'Weekly planning', agent_id: 'agent-1' },
+        {
+          conversationId: 'expiring',
+          title: 'Expiring',
+          agent_id: 'agent-1',
+          retentionDeadline: '2030-01-01',
+        },
+        { conversationId: 'other', title: 'Other agent', agent_id: 'agent-2' },
+      ] as Awaited<ReturnType<typeof service.listConversations>>['conversations'],
+      nextCursor: null,
+    });
+    service.createSchedule.mockResolvedValueOnce({
+      ...sampleSchedule,
+      target: 'fixed',
+      targetConversationId,
+    });
+    renderEditor({ schedule: undefined, agentId: 'agent-1' });
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: 'Briefing' } });
+    fireEvent.change(screen.getByLabelText(/^Prompt/), { target: { value: 'Summarize' } });
+    fireEvent.click(await screen.findByRole('combobox', { name: 'com_ui_schedule_destination' }));
+    const option = await screen.findByRole('option', { name: 'Weekly planning' });
+    expect(screen.queryByRole('option', { name: 'Expiring' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'Other agent' })).not.toBeInTheDocument();
+    fireEvent.click(option);
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    await waitFor(() =>
+      expect(service.createSchedule).toHaveBeenCalledWith(
+        expect.objectContaining({ target: 'fixed', targetConversationId }),
+      ),
+    );
+    expect(screen.queryByLabelText('com_ui_schedule_destination')).not.toBeInTheDocument();
+    expect(screen.getByText('com_ui_schedule_target_locked')).toBeInTheDocument();
+  });
+
+  it('auto-focuses name, expands, runs real toggle/runNow/save-revision/delete mutations, and shows Recent runs', async () => {
+    let stored: TSchedule = { ...sampleSchedule, configRevision: 2 };
+    service.getSchedules.mockImplementation(
+      async () =>
+        ({
+          schedules: [stored],
+          limits: {
+            maxPerUser: 10,
+            minIntervalMinutes: 5,
+            requireProject: false,
+            placeholders: false,
+          },
+        }) as never,
+    );
+    service.updateSchedule.mockImplementation(async (_id, payload) => {
+      stored = {
+        ...stored,
+        ...(payload.name !== undefined && { name: payload.name }),
+        ...(payload.enabled !== undefined && { enabled: payload.enabled }),
+        configRevision: (stored.configRevision ?? 0) + 1,
+      };
+      return stored;
+    });
+
+    renderEditor({ schedule: stored });
+
+    const nameInput = screen.getByLabelText(/Name/i);
+    expect(nameInput).toHaveFocus();
+    expect(nameInput).toHaveValue('Morning briefing');
+
+    expect(await screen.findByRole('button', { name: 'Open' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open in full page' }));
+    expect(mockNavigate).toHaveBeenCalledWith('/workspace/automations/activity?schedule=sched-1');
+
+    fireEvent.click(screen.getByRole('button', { name: 'View all' }));
+    expect(mockNavigate).toHaveBeenCalledWith(
+      '/workspace/automations/activity?automation=schedule:sched-1',
+    );
+
+    // Real Active switch mutation through useScheduleActions -> useUpdateScheduleMutation
+    fireEvent.click(screen.getByRole('switch', { name: 'Active' }));
+    await waitFor(() =>
+      expect(service.updateSchedule).toHaveBeenCalledWith('sched-1', { enabled: false }),
+    );
+
+    // Subsequent edit & Save adopts the revision returned by the Active toggle (revision 3)
+    fireEvent.change(nameInput, { target: { value: 'Evening briefing' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(service.updateSchedule).toHaveBeenCalledWith(
+        'sched-1',
+        expect.objectContaining({
+          name: 'Evening briefing',
+          expectedConfigRevision: 3,
+        }),
+      ),
+    );
+
+    // Real Run now mutation through useScheduleActions -> useRunScheduleNowMutation
+    fireEvent.click(screen.getByRole('button', { name: 'Run now' }));
+    await waitFor(() => expect(service.runScheduleNow).toHaveBeenCalledWith('sched-1'));
+
+    // Real Delete mutation via AlertDialog
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(service.deleteSchedule).toHaveBeenCalledWith('sched-1'));
+  });
+
+  it('prompts before discarding unsaved edits on Back and displays real inline toggle errors', async () => {
+    service.updateSchedule.mockRejectedValueOnce({ response: { status: 400 } });
+    const { onBack } = renderEditor({ schedule: { ...sampleSchedule, enabled: false } });
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Active' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Schedule could not be turned on.');
+
+    fireEvent.change(screen.getByLabelText(/Name/i), { target: { value: 'Updated briefing' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Back to automations' }));
+    expect(screen.getByRole('dialog', { name: 'Leave without saving?' })).toBeInTheDocument();
+    expect(onBack).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+    expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders read-only controls via real useHasAccess when CREATE permission is absent', () => {
+    renderEditor({}, { canWrite: false });
+    expect(screen.getAllByText('View only').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Run now' })).not.toBeInTheDocument();
+    expect(screen.getByRole('switch', { name: 'Active' })).toBeDisabled();
+  });
+
+  it('registers with leaveGuardAtom when dirty so external panel switches ask before discarding', () => {
+    const { jotaiStore, unmount } = renderEditor();
+    expect(jotaiStore.get(leaveGuardAtom)).toBeNull();
+
+    fireEvent.change(screen.getByLabelText(/Name/i), { target: { value: 'Dirty briefing' } });
+    const guard = jotaiStore.get(leaveGuardAtom);
+    expect(guard).not.toBeNull();
+
+    const switchPanel = jest.fn();
+    act(() => {
+      guard?.(switchPanel);
+    });
+    expect(screen.getByRole('dialog', { name: 'Leave without saving?' })).toBeInTheDocument();
+    expect(switchPanel).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+    expect(switchPanel).toHaveBeenCalledTimes(1);
+
+    unmount();
+    expect(jotaiStore.get(leaveGuardAtom)).toBeNull();
+  });
+
+  it('scopes Ctrl/Cmd+S to the focused editor and composes stacked leave guards without clobbering', () => {
+    const pageSubmit = jest.fn((event: React.FormEvent) => event.preventDefault());
+    const panelSubmit = jest.fn((event: React.FormEvent) => event.preventDefault());
+    const pageAsked = jest.fn((go: () => void) => go());
+    const panelAsked = jest.fn((go: () => void) => go());
+
+    function DualEditors({ showPanel }: { showPanel: boolean }) {
+      const pageFormRef = useRef<HTMLFormElement>(null);
+      const panelFormRef = useRef<HTMLFormElement>(null);
+      useSaveShortcut(pageFormRef, true, false);
+      useSaveShortcut(panelFormRef, showPanel, false);
+      useRegisterLeaveGuard(true, pageAsked);
+      useRegisterLeaveGuard(showPanel, panelAsked);
+      return (
+        <>
+          <form ref={pageFormRef} onSubmit={pageSubmit}>
+            <input aria-label="Page field" />
+          </form>
+          {showPanel && (
+            <form ref={panelFormRef} onSubmit={panelSubmit}>
+              <input aria-label="Panel field" />
+            </form>
+          )}
+        </>
+      );
+    }
+
+    const jotaiStore = createStore();
+    const { rerender } = render(
+      <JotaiProvider store={jotaiStore}>
+        <DualEditors showPanel={true} />
+      </JotaiProvider>,
+    );
+
+    screen.getByLabelText('Panel field').focus();
+    fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+    expect(panelSubmit).toHaveBeenCalledTimes(1);
+    expect(pageSubmit).not.toHaveBeenCalled();
+
+    screen.getByLabelText('Page field').focus();
+    fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+    expect(pageSubmit).toHaveBeenCalledTimes(1);
+    expect(panelSubmit).toHaveBeenCalledTimes(1);
+
+    const finalMove = jest.fn();
+    jotaiStore.get(leaveGuardAtom)?.(finalMove);
+    expect(panelAsked).toHaveBeenCalledTimes(1);
+    expect(pageAsked).toHaveBeenCalledTimes(1);
+    expect(finalMove).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <JotaiProvider store={jotaiStore}>
+        <DualEditors showPanel={false} />
+      </JotaiProvider>,
+    );
+    expect(jotaiStore.get(leaveGuardAtom)).toBe(pageAsked);
+  });
+
+  it('asks a dirty sibling editor before navigating via Expand, View all, or recent run links', async () => {
+    const siblingGuard = jest.fn((go: () => void) => {
+      pendingGo = go;
+    });
+    let pendingGo: (() => void) | null = null;
+
+    function SiblingDirtyEditor() {
+      useRegisterLeaveGuard(true, siblingGuard);
+      return null;
+    }
+
+    const queryClient = createQueryClient();
+    const jotaiStore = createStore();
+    const onBack = jest.fn();
+    render(
+      <RecoilRoot>
+        <AuthContext.Provider value={makeAuth(true) as never}>
+          <QueryClientProvider client={queryClient}>
+            <JotaiProvider store={jotaiStore}>
+              <ToastProvider>
+                <MemoryRouter>
+                  <SiblingDirtyEditor />
+                  <SchedulePanelEditor
+                    schedule={sampleSchedule}
+                    consentEnabled={false}
+                    onBack={onBack}
+                    onDeleted={jest.fn()}
+                  />
+                </MemoryRouter>
+              </ToastProvider>
+            </JotaiProvider>
+          </QueryClientProvider>
+        </AuthContext.Provider>
+      </RecoilRoot>,
+    );
+
+    expect(await screen.findByRole('button', { name: 'Open' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open in full page' }));
+    expect(siblingGuard).toHaveBeenCalledTimes(1);
+    expect(onBack).not.toHaveBeenCalled();
+    expect(mockNavigate).not.toHaveBeenCalled();
+
+    act(() => {
+      pendingGo?.();
+    });
+    expect(onBack).toHaveBeenCalledTimes(1);
+    expect(mockNavigate).toHaveBeenCalledWith('/workspace/automations/activity?schedule=sched-1');
+
+    mockNavigate.mockClear();
+    pendingGo = null;
+    fireEvent.click(screen.getByRole('button', { name: 'View all' }));
+    expect(siblingGuard).toHaveBeenCalledTimes(2);
+    expect(mockNavigate).not.toHaveBeenCalled();
+
+    act(() => {
+      pendingGo?.();
+    });
+    expect(mockNavigate).toHaveBeenCalledWith(
+      '/workspace/automations/activity?automation=schedule:sched-1',
+    );
+
+    mockNavigate.mockClear();
+    pendingGo = null;
+    fireEvent.click(screen.getByRole('button', { name: 'Open' }));
+    expect(siblingGuard).toHaveBeenCalledTimes(3);
+    expect(mockNavigate).not.toHaveBeenCalled();
+
+    act(() => {
+      pendingGo?.();
+    });
+    expect(mockNavigate).toHaveBeenCalledWith('/c/convo-1');
+  });
+
+  it('clears the panel draft and leave guard when Discard confirms route navigation', async () => {
+    const { jotaiStore } = renderEditor({ schedule: sampleSchedule });
+
+    const nameInput = screen.getByLabelText(/^Name/);
+    fireEvent.change(nameInput, { target: { value: 'Discarded draft title' } });
+    expect(screen.getByRole('button', { name: 'Save' })).not.toBeDisabled();
+    expect(jotaiStore.get(leaveGuardAtom)).not.toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'View all' }));
+    const leaveDialog = await screen.findByRole('dialog');
+    fireEvent.click(within(leaveDialog).getByRole('button', { name: 'Discard' }));
+
+    await waitFor(() => {
+      expect(mockNavigate).toHaveBeenCalledWith(
+        '/workspace/automations/activity?automation=schedule:sched-1',
+      );
+    });
+    expect(screen.getByLabelText(/^Name/)).toHaveValue('Morning briefing');
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    expect(jotaiStore.get(leaveGuardAtom)).toBeNull();
+  });
+
+  it('adopts a newly created schedule before resuming guarded navigation on Save and leave', async () => {
+    const createdSchedule: TSchedule = {
+      ...sampleSchedule,
+      id: 'sched-created',
+      name: 'Release digest',
+      prompt: 'Summarize release changes',
+    };
+    const scheduleLimits = {
+      maxPerUser: 10,
+      minIntervalMinutes: 15,
+      requireProject: false,
+      mcpConsent: false,
+      placeholders: false,
+    };
+    service.createSchedule.mockImplementationOnce(async () => {
+      service.getSchedules.mockResolvedValue({
+        schedules: [createdSchedule],
+        limits: scheduleLimits,
+      });
+      return createdSchedule;
+    });
+
+    const { jotaiStore } = renderEditor({ schedule: undefined, agentId: 'agent-1' });
+    expect(screen.queryByLabelText('com_ui_schedule_destination')).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: 'Release digest' } });
+    fireEvent.change(screen.getByLabelText(/^Prompt/), {
+      target: { value: 'Summarize release changes' },
+    });
+
+    const navigateAway = jest.fn();
+    const guard = jotaiStore.get(leaveGuardAtom);
+    expect(guard).not.toBeNull();
+    act(() => {
+      guard?.(navigateAway);
+    });
+
+    const leaveDialog = await screen.findByRole('dialog');
+    fireEvent.click(within(leaveDialog).getByRole('button', { name: 'Save and leave' }));
+
+    await waitFor(() => {
+      expect(service.createSchedule).toHaveBeenCalledTimes(1);
+      expect(service.createSchedule).toHaveBeenCalledWith(
+        expect.objectContaining({ target: 'new' }),
+      );
+      expect(service.createSchedule.mock.calls[0][0]).not.toHaveProperty('targetConversationId');
+      expect(navigateAway).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.queryByRole('button', { name: 'Create' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    expect(jotaiStore.get(leaveGuardAtom)).toBeNull();
+
+    const pausedSchedule: TSchedule = { ...createdSchedule, enabled: false };
+    service.updateSchedule.mockResolvedValueOnce(pausedSchedule);
+    service.getSchedules.mockResolvedValue({
+      schedules: [pausedSchedule],
+      limits: scheduleLimits,
+    });
+
+    const activeSwitch = screen.getByRole('switch', { name: 'Active' });
+    expect(activeSwitch).toBeChecked();
+    fireEvent.click(activeSwitch);
+
+    await waitFor(() => {
+      expect(service.updateSchedule).toHaveBeenCalledWith('sched-created', { enabled: false });
+      expect(activeSwitch).not.toBeChecked();
+    });
+
+    service.updateSchedule.mockResolvedValueOnce(createdSchedule);
+    service.getSchedules.mockResolvedValue({
+      schedules: [createdSchedule],
+      limits: scheduleLimits,
+    });
+
+    fireEvent.click(activeSwitch);
+
+    await waitFor(() => {
+      expect(service.updateSchedule).toHaveBeenCalledWith('sched-created', { enabled: true });
+      expect(activeSwitch).toBeChecked();
+    });
+  });
+
+  it('disables concurrent revision-mutating controls while a save or toggle is in flight', async () => {
+    let resolveSave!: (value: TSchedule) => void;
+    let resolveToggle!: (value: TSchedule) => void;
+    service.updateSchedule
+      .mockImplementationOnce(
+        () =>
+          new Promise<TSchedule>((resolve) => {
+            resolveSave = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<TSchedule>((resolve) => {
+            resolveToggle = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({
+        ...sampleSchedule,
+        name: 'Third briefing',
+        enabled: false,
+        configRevision: 5,
+      });
+
+    renderEditor({ schedule: sampleSchedule, consentEnabled: true });
+
+    const nameInput = screen.getByLabelText(/^Name/);
+    fireEvent.change(nameInput, { target: { value: 'Second briefing' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(service.updateSchedule).toHaveBeenCalledTimes(1));
+
+    const activeSwitch = screen.getByRole('switch', { name: 'Active' });
+    const deleteButton = screen.getByRole('button', { name: 'Delete' });
+    const runNowButton = screen.getByRole('button', { name: 'Run now' });
+    const consentButton = screen.getByRole('button', { name: 'Tool access' });
+
+    expect(activeSwitch).toBeDisabled();
+    expect(deleteButton).toBeDisabled();
+    expect(runNowButton).toBeDisabled();
+    expect(consentButton).toBeDisabled();
+
+    fireEvent.click(activeSwitch);
+    expect(service.updateSchedule).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveSave({
+        ...sampleSchedule,
+        name: 'Second briefing',
+        configRevision: 3,
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole('switch', { name: 'Active' })).not.toBeDisabled();
+    });
+    expect(screen.getByRole('button', { name: 'Delete' })).not.toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Run now' })).not.toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Tool access' })).not.toBeDisabled();
+
+    // Symmetric race: toggling Active while editing must block Save until the toggle's revision lands
+    const remountedName = screen.getByLabelText(/^Name/);
+    fireEvent.change(remountedName, { target: { value: 'Third briefing' } });
+    fireEvent.click(screen.getByRole('switch', { name: 'Active' }));
+
+    await waitFor(() => expect(service.updateSchedule).toHaveBeenCalledTimes(2));
+
+    expect(screen.getByRole('switch', { name: 'Active' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Delete' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Run now' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Tool access' })).toBeDisabled();
+
+    remountedName.focus();
+    fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+    expect(service.updateSchedule).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      resolveToggle({
+        ...sampleSchedule,
+        name: 'Second briefing',
+        enabled: false,
+        configRevision: 4,
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Save' })).not.toBeDisabled();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(service.updateSchedule).toHaveBeenLastCalledWith(
+        'sched-1',
+        expect.objectContaining({
+          name: 'Third briefing',
+          expectedConfigRevision: 4,
+        }),
+      ),
+    );
+  });
+
+  describe('workspace roots under tool consent', () => {
+    const storedRoots = [{ environmentId: 'worker', workspaceId: 'notes' }];
+    const withRoots: TSchedule = { ...sampleSchedule, codeWorkspaces: storedRoots };
+    const consentLimits = {
+      maxPerUser: 10,
+      minIntervalMinutes: 5,
+      requireProject: false,
+      placeholders: false,
+      mcpConsent: true,
+      codeWorkspaces: true,
+    };
+
+    const grantView = (overrides: Partial<RunGrantView> = {}): RunGrantView => ({
+      state: 'active',
+      revision: 'grant-1',
+      expiresAtMs: Date.now() + 60_000,
+      targets: [],
+      allowed: {},
+      changed: {},
+      asking: {},
+      tools: { offered: [], allowed: [] },
+      everything: true,
+      approval: false,
+      required: false,
+      requireAfterMs: null,
+      offer: { digest: 'offer-stored', maxLifetimeHours: 168, everything: true },
+      codeWorkspaces: storedRoots,
+      ...overrides,
+    });
+
+    beforeEach(() => {
+      service.getSchedules.mockResolvedValue({
+        schedules: [withRoots],
+        limits: consentLimits,
+      } as never);
+      service.getScheduleMCPConsent.mockResolvedValue(grantView());
+      service.getScheduleMCPOffer.mockResolvedValue(
+        grantView({
+          state: 'missing',
+          revision: null,
+          everything: false,
+          codeWorkspaces: null,
+          offer: {
+            digest: 'offer-proposed',
+            workspaceDigest: 'roots-proposed',
+            maxLifetimeHours: 168,
+            everything: true,
+          },
+        }),
+      );
+    });
+
+    const confirmBox = () =>
+      screen.queryByRole('checkbox', { name: 'com_ui_schedule_workspaces_confirm' });
+
+    it('asks to confirm cleared roots, then saves them with the tool choice for them', async () => {
+      renderEditor({ schedule: withRoots, consentEnabled: true });
+      expect(await screen.findByText('notes')).toBeInTheDocument();
+      expect(confirmBox()).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'com_ui_clear' }));
+
+      await waitFor(() =>
+        expect(service.getScheduleMCPOffer).toHaveBeenCalledWith('agent-1', {
+          scheduleId: 'sched-1',
+          codeWorkspaces: null,
+        }),
+      );
+      const confirm = await screen.findByRole('checkbox', {
+        name: 'com_ui_schedule_workspaces_confirm',
+      });
+      expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+
+      fireEvent.click(confirm);
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+      await waitFor(() =>
+        expect(service.updateSchedule).toHaveBeenCalledWith('sched-1', {
+          codeWorkspaces: null,
+          authorization: expect.objectContaining({
+            offerDigest: 'offer-proposed',
+            workspaceDigest: 'roots-proposed',
+            everything: true,
+          }),
+          expectedConfigRevision: 2,
+        }),
+      );
+    });
+
+    it('asks to confirm the roots when the agent changes, and saves the new agent with them', async () => {
+      const user = userEvent.setup();
+      service.listAgents.mockResolvedValue({
+        data: [
+          { id: 'agent-1', name: 'Daily Digest' },
+          { id: 'agent-2', name: 'Release Notes' },
+        ],
+      } as never);
+      renderEditor({ schedule: withRoots, consentEnabled: true }, { agentsEndpoint: true });
+      expect(await screen.findByText('notes')).toBeInTheDocument();
+      expect(confirmBox()).not.toBeInTheDocument();
+
+      const agentPicker = screen.getByRole('combobox', { name: 'Agent' });
+      await waitFor(() => expect(agentPicker).toHaveTextContent('Daily Digest'));
+      await user.click(agentPicker);
+      await user.keyboard('Release');
+      await user.click(await screen.findByRole('option', { name: 'Release Notes' }));
+
+      await waitFor(() =>
+        expect(service.getScheduleMCPOffer).toHaveBeenCalledWith('agent-2', {
+          scheduleId: undefined,
+          codeWorkspaces: null,
+        }),
+      );
+      const confirm = await screen.findByRole('checkbox', {
+        name: 'com_ui_schedule_workspaces_confirm',
+      });
+      expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+
+      await user.click(confirm);
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+
+      await waitFor(() =>
+        expect(service.updateSchedule).toHaveBeenCalledWith('sched-1', {
+          agent_id: 'agent-2',
+          codeWorkspaces: null,
+          authorization: expect.objectContaining({
+            offerDigest: 'offer-proposed',
+            workspaceDigest: 'roots-proposed',
+          }),
+          expectedConfigRevision: 2,
+        }),
+      );
+    });
+
+    it('saves an edit that keeps the roots without asking to confirm them', async () => {
+      renderEditor({ schedule: withRoots, consentEnabled: true });
+      expect(await screen.findByText('notes')).toBeInTheDocument();
+      await waitFor(() => expect(service.getScheduleMCPConsent).toHaveBeenCalledWith('sched-1'));
+
+      fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: 'Evening briefing' } });
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
+      expect(confirmBox()).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+      await waitFor(() => expect(service.updateSchedule).toHaveBeenCalledTimes(1));
+      const [, payload] = service.updateSchedule.mock.calls[0];
+      expect(payload).toEqual(
+        expect.objectContaining({ name: 'Evening briefing', expectedConfigRevision: 2 }),
+      );
+      expect(payload).not.toHaveProperty('codeWorkspaces');
+      expect(service.getScheduleMCPOffer).not.toHaveBeenCalled();
+    });
+  });
+});

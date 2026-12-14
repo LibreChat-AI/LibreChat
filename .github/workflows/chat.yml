@@ -1,0 +1,107 @@
+name: Publish `@librechat/chat` to NPM
+
+on:
+  push:
+    branches: [main]
+    paths: ['packages/chat/package.json']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-chat
+
+jobs:
+  pack:
+    if: github.repository == 'LibreChat-AI/LibreChat' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.version.outputs.ready }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24.24.0'
+          cache: npm
+      - id: version
+        name: Check for an unpublished prerelease of an existing package
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./packages/chat/package.json').version")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-next\.[0-9]+$ ]] || exit 0
+          if [[ -n "$BEFORE" ]]; then
+            previous=$(git show "$BEFORE:packages/chat/package.json" | jq -er '.version')
+            [[ "$version" != "$previous" ]] || exit 0
+          fi
+          metadata="$RUNNER_TEMP/chat-versions.json"
+          if ! npm view @librechat/chat@next versions --json > "$metadata"; then
+            if jq -e '.error.code == "E404"' "$metadata" >/dev/null; then
+              echo 'The first publish must be done by a maintainer.'
+              exit 0
+            fi
+            exit 1
+          fi
+          jq -e 'type == "array" and length > 0' "$metadata" >/dev/null
+          if jq -e --arg v "$version" 'index($v) != null' "$metadata" >/dev/null; then
+            exit 0
+          fi
+          echo 'ready=true' >> "$GITHUB_OUTPUT"
+      - if: steps.version.outputs.ready == 'true'
+        run: npm ci --no-audit --no-fund
+      - if: steps.version.outputs.ready == 'true'
+        run: npm run build:data-provider && npm run build:client-package
+      - if: steps.version.outputs.ready == 'true'
+        working-directory: packages/chat
+        run: npm pack --pack-destination "$RUNNER_TEMP"
+      - if: steps.version.outputs.ready == 'true'
+        run: npx playwright install --with-deps chromium
+      - if: steps.version.outputs.ready == 'true'
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22.23.4
+      - if: steps.version.outputs.ready == 'true'
+        name: Verify upgrade from the previous next release
+        run: |
+          set -euo pipefail
+          previous="$RUNNER_TEMP/previous-chat"
+          mkdir "$previous"
+          (cd "$RUNNER_TEMP" && npm pack @librechat/chat@next --ignore-scripts --pack-destination "$previous")
+          node e2e/packed-chat/run.mjs "$RUNNER_TEMP" "$previous"
+      - if: steps.version.outputs.ready == 'true'
+        name: Generate release notes
+        run: |
+          node scripts/chat-release-notes.mjs > "$RUNNER_TEMP/chat-release-notes.md"
+          cat "$RUNNER_TEMP/chat-release-notes.md" >> "$GITHUB_STEP_SUMMARY"
+      - if: steps.version.outputs.ready == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: librechat-chat-next
+          path: |
+            ${{ runner.temp }}/librechat-chat-*-next.*.tgz
+            ${{ runner.temp }}/chat-release-notes.md
+          if-no-files-found: error
+
+  publish-npm:
+    needs: pack
+    if: needs.pack.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    environment: publish
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24.24.0'
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@v7
+        with:
+          name: librechat-chat-next
+      - name: Publish on next
+        run: npm publish librechat-chat-*-next.*.tgz --access public --tag next --provenance

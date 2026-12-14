@@ -1,5 +1,10 @@
 import type { TCheckpointerConfig } from 'librechat-data-provider';
-import type { UserErasureDeps, MCPOAuthErasureHooks, ErasureFile } from './erasure';
+import type {
+  UserErasureDeps,
+  MCPOAuthErasureHooks,
+  ErasureFile,
+  UserErasureParams,
+} from './erasure';
 import type { AdminErasureContext, AdminErasureTarget } from '~/admin/users';
 import type { FileDeletionOutcome } from '../files/deletion';
 import type { MCPServerLookupOptions } from '~/mcp/types';
@@ -46,7 +51,14 @@ export interface ErasureResolverDeps {
     tenantId?: string;
     idOnTheSource?: string | null;
     failClosed?: boolean;
-  }) => Promise<{ endpoints?: { agents?: { checkpointer?: TCheckpointerConfig } } } | undefined>;
+  }) => Promise<
+    | {
+        endpoints?: { agents?: { checkpointer?: TCheckpointerConfig } };
+        fileConfig?: UserErasureParams['fileConfig'];
+      }
+    | undefined
+  >;
+  isRagEnabled: () => boolean;
   processDeleteRequest: (params: {
     req: Record<string, unknown>;
     files: ErasureFile[];
@@ -90,14 +102,12 @@ export function createErasureResolver(deps: ErasureResolverDeps) {
     const oauth = deps.mcpOAuth;
     const fileRequest = {
       user: { ...profile, id, _id: id, role, tenantId },
-      /** Assistants client setup reads these Express request fields. */
-      baseUrl: '',
-      query: {},
-      body: {},
       config: appConfig,
     };
     return {
       checkpointer: appConfig?.endpoints?.agents?.checkpointer,
+      fileConfig: appConfig?.fileConfig,
+      ragEnabled: deps.isRagEnabled(),
       deps: {
         ...deps.db,
         openCheckpointDeletion: deps.openCheckpointDeletion,
@@ -114,6 +124,8 @@ export function createErasureResolver(deps: ErasureResolverDeps) {
           inTargetTenant(async () =>
             deps.db.cancelUserToolFavoriteDeletion?.(userId, deletionAttemptId),
           ),
+        deleteLegacyAssistants: (userId) =>
+          inTargetTenant(async () => deps.db.deleteLegacyAssistants(userId)),
         deleteUserAgents: (userId) => inTargetTenant(async () => deps.db.deleteUserAgents(userId)),
         findMCPServerOAuthTokenUserIds: (serverName) =>
           inTargetTenant(async () => deps.db.findMCPServerOAuthTokenUserIds(serverName)),

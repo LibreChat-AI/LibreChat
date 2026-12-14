@@ -37,14 +37,6 @@ describe('TimePicker', () => {
     expect(screen.getByRole('radiogroup', { name: 'AM or PM' })).toBeInTheDocument();
   });
 
-  it('inks its value in the field role like every other field', () => {
-    render(<Harness />);
-
-    const trigger = screen.getByRole('button', { name: 'Time 9:00 AM' });
-    expect(trigger).toHaveClass('text-field-text');
-    expect(trigger).not.toHaveClass('text-text-primary');
-  });
-
   it('announces the selected time, not just the field label', () => {
     // `aria-labelledby` REPLACES a button's child text, so pointing it at the field
     // label alone announced "Time" and left the selected value unreadable without
@@ -189,5 +181,36 @@ describe('MinutePicker', () => {
     } finally {
       document.documentElement.removeAttribute('dir');
     }
+  });
+});
+
+describe('TimePicker placement', () => {
+  const noop = () => undefined;
+
+  it('keeps the columns beside the trigger by default, for a dialog to host them', async () => {
+    const user = userEvent.setup();
+    const { container } = render(
+      <TimePicker hour={9} minute={0} hour12={true} labels={LABELS} onChange={noop} />,
+    );
+    await user.click(screen.getByRole('button'));
+    expect(container).toContainElement(screen.getByRole('radiogroup', { name: 'Hour' }));
+  });
+
+  it('renders the columns on the body when asked, out of any containing block', async () => {
+    const user = userEvent.setup();
+    const { container } = render(
+      <TimePicker
+        hour={9}
+        minute={0}
+        hour12={true}
+        labels={LABELS}
+        onChange={noop}
+        portal={true}
+      />,
+    );
+    await user.click(screen.getByRole('button'));
+    const column = screen.getByRole('radiogroup', { name: 'Hour' });
+    expect(container).not.toContainElement(column);
+    expect(document.body).toContainElement(column);
   });
 });

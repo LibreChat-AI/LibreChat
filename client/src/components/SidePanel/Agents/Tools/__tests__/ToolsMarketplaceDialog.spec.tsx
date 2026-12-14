@@ -107,7 +107,14 @@ jest.mock('../hooks', () => {
         mcpServersMap: mcpServersMap ?? new Map(),
         skills: [],
         actions: agentActions,
-        permissions: { mcp: true, skills: false, webSearch: true, runCode: true, fileSearch: true },
+        permissions: {
+          mcp: true,
+          skills: false,
+          webSearch: true,
+          runCode: true,
+          fileSearch: true,
+          agentBuilder: true,
+        },
       });
       const selected = deriveSelectedItems(
         {
@@ -160,7 +167,10 @@ jest.mock('@librechat/client', () => {
       asChild
         ? React.createElement(React.Fragment, null, children)
         : React.createElement('button', { type: 'button' }, children),
-    VerifiedIcon: (props: SVGProps<SVGSVGElement>) => React.createElement('svg', props),
+    VerifiedIcon: ({
+      monochrome: _monochrome,
+      ...props
+    }: SVGProps<SVGSVGElement> & { monochrome?: boolean }) => React.createElement('svg', props),
     useMediaQuery: () => mockIsDesktop,
     useToastContext: () => ({ showToast: jest.fn() }),
   };

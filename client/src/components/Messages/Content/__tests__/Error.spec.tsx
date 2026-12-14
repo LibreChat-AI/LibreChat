@@ -1047,6 +1047,20 @@ describe('Error: output budget exhausted', () => {
   });
 });
 
+describe('Error: model stopped without an answer', () => {
+  it.each([
+    [ErrorTypes.MODEL_TOOL_CALL_FAILED, catalog.com_error_model_tool_call_failed],
+    [ErrorTypes.MODEL_NO_ANSWER, catalog.com_error_model_no_answer],
+  ])('renders the localized notice for %s', (type, copy) => {
+    renderError(JSON.stringify({ type }), {
+      endpoint: EModelEndpoint.google,
+      model: 'gemini-3-pro',
+    } as TMessage);
+
+    expect(screen.getByText(copy)).toBeInTheDocument();
+  });
+});
+
 describe('Error — identity of the row an error part belongs to', () => {
   const failedTurn = { endpoint: EModelEndpoint.anthropic, model: 'claude-sonnet-4-5' } as TMessage;
 

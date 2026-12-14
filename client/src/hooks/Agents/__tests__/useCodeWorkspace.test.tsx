@@ -1140,6 +1140,43 @@ describe('useCodeWorkspace', () => {
     expect(result.current.canSubmit).toBe(true);
   });
 
+  it('seeds only new chats with the primary agent’s available additional workspaces', () => {
+    const agent = mockAgentPermissions().agent;
+    agent.code_workspace_id = 'project-a';
+    agent.code_additional_workspace_ids = ['project-b', 'missing'];
+    const environment = mockAgentsConfig().agentsConfig.statefulCodeSessions.environments[0];
+    environment.configSchema = { workspaces: { allowAdditionalWorkspaces: true } };
+    mockStatus()[0].data.workspaces.push({ id: 'project-b', name: 'Project B' });
+    const primary = { environmentId: 'personal-vm', workspaceId: 'project-a' };
+
+    const { result, rerender } = renderHook(({ chat }) => useCodeWorkspace(chat), {
+      initialProps: { chat: conversation() },
+    });
+    expect(result.current.resolveSubmission()?.codeWorkspaces).toEqual([
+      { ...primary, additionalWorkspaceIds: ['project-b'] },
+    ]);
+    rerender({ chat: { ...conversation(), conversationId: 'old-undecided' } });
+    expect(result.current.selections).toEqual([primary]);
+    rerender({
+      chat: {
+        ...conversation([primary]),
+        conversationId: 'saved',
+        codeEnvironmentMode: 'attached',
+      },
+    });
+    expect(result.current.resolveSubmission()?.codeWorkspaces).toEqual([primary]);
+    rerender({
+      chat: conversation([{ environmentId: 'personal-vm', workspaceId: 'project-b' }]),
+    });
+    expect(result.current.resolveSubmission()?.codeWorkspaces).toEqual([
+      { environmentId: 'personal-vm', workspaceId: 'project-b' },
+    ]);
+
+    environment.configSchema.workspaces.allowAdditionalWorkspaces = false;
+    rerender({ chat: conversation() });
+    expect(result.current.resolveSubmission()?.codeWorkspaces).toEqual([primary]);
+  });
+
   it('uses a valid last choice and preserves an explicit conversation binding', () => {
     mockStatus()[0].data.workspaces.push({ id: 'project-b', name: 'Project B' });
     mockPreference.mockReturnValue('project-b');

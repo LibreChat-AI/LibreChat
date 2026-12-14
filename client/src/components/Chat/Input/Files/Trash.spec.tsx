@@ -50,13 +50,25 @@ it('restores from Trash without adding the file to the current composer', async 
         </QueryClientProvider>
       </Provider>,
     );
-    await userEvent.click(
-      await screen.findByRole('button', { name: 'com_assistants_actions: ' + file.filename }),
+    const actionsButton = await screen.findByRole('button', {
+      name: 'com_files_actions: ' + file.filename,
+    });
+    expect(document.getElementById('my-files-trash-list')?.previousElementSibling).toHaveAttribute(
+      'aria-hidden',
+      'true',
     );
+    await userEvent.click(actionsButton);
     await userEvent.click(await screen.findByRole('menuitem', { name: 'com_files_restore' }));
     await waitFor(() => expect(restore).toHaveBeenCalledWith([file.file_id]));
     await screen.findByText('com_files_trash_empty');
     expect(store.get(filesFamily(0)).size).toBe(0);
+    const trashSection = document.getElementById('my-files-trash-list');
+    expect(trashSection).toHaveClass('flex', 'flex-col');
+    expect(trashSection).not.toHaveClass('hover:bg-surface-hover');
+    expect(trashSection?.previousElementSibling).toBeNull();
+    const emptyState = trashSection?.querySelector('[data-empty-state]');
+    expect(emptyState).toHaveClass('flex-1');
+    expect(emptyState).not.toHaveClass('hover:bg-surface-hover');
   } finally {
     list.mockRestore();
     restore.mockRestore();

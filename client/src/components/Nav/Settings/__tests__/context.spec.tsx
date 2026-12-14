@@ -1,7 +1,15 @@
 import { RecoilRoot } from 'recoil';
 import { renderHook } from '@testing-library/react';
-import type { TPullRequestConnection, TStartupConfig, TUser } from 'librechat-data-provider';
+import { createStore, Provider as JotaiProvider } from 'jotai';
+import type {
+  EventSetupAccess,
+  TPullRequestConnection,
+  TStartupConfig,
+  TUser,
+} from 'librechat-data-provider';
 import type { PropsWithChildren } from 'react';
+import { eventConnectionsDialogAtom } from '~/components/Events/state';
+import { settingsOpenAtom } from '../../Settings';
 import { useSettingsContext } from '../context';
 
 type LegacyProviderUser = Omit<TUser, 'provider'> & { provider?: string | null };
@@ -9,11 +17,20 @@ type LegacyProviderUser = Omit<TUser, 'provider'> & { provider?: string | null }
 let mockUser: LegacyProviderUser | undefined;
 let mockStartup: Partial<TStartupConfig> | undefined;
 let mockConnection: TPullRequestConnection | undefined;
+let mockEventSetup: { data?: EventSetupAccess; isError?: boolean } = {};
+let mockAgentsConfig:
+  | { capabilities: string[]; channels?: { enabled?: boolean; discord?: { enabled?: boolean } } }
+  | undefined;
+let mockDiscordApps = { available: false, hasApplications: false };
+
+jest.mock('~/components/Channels/discord/queries', () => ({
+  useDiscordApplications: () => mockDiscordApps,
+}));
 
 jest.mock('~/hooks', () => ({
   useAuthContext: () => ({ user: mockUser }),
   useHasAccess: () => false,
-  useGetAgentsConfig: () => ({ agentsConfig: undefined }),
+  useGetAgentsConfig: () => ({ agentsConfig: mockAgentsConfig }),
 }));
 
 jest.mock('~/hooks/usePersonalizationAccess', () => () => ({
@@ -24,6 +41,10 @@ jest.mock('~/hooks/usePersonalizationAccess', () => () => ({
 jest.mock('~/data-provider', () => ({
   useGetStartupConfig: () => ({ data: mockStartup }),
   usePullRequestConnectionStatus: () => mockConnection,
+}));
+
+jest.mock('~/data-provider/Events', () => ({
+  useEventSetupAccess: (enabled: boolean) => (enabled ? mockEventSetup : {}),
 }));
 
 jest.mock('../../SettingsTabs/ProviderKeys/useProviderKeys', () => () => []);
@@ -118,6 +139,56 @@ describe('useSettingsContext connected accounts', () => {
   });
 });
 
+describe('useSettingsContext event connections', () => {
+  afterEach(() => {
+    mockStartup = undefined;
+    mockEventSetup = {};
+  });
+
+  const hasEventConnections = () =>
+    renderHook(() => useSettingsContext(), { wrapper }).result.current.hasEventConnections;
+
+  it('hides event connections when agentEventsEnabled is off', () => {
+    mockStartup = { agentEventsEnabled: false };
+    mockEventSetup = { data: { read: true, manage: true } };
+    expect(hasEventConnections()).toBe(false);
+  });
+
+  it('shows event connections for read, manage, use, or access-read errors when enabled', () => {
+    mockStartup = { agentEventsEnabled: true };
+    mockEventSetup = { data: { read: false, manage: false } };
+    expect(hasEventConnections()).toBe(false);
+
+    mockEventSetup = { data: { read: true, manage: false } };
+    expect(hasEventConnections()).toBe(true);
+
+    mockEventSetup = { data: { read: false, manage: false, use: true } };
+    expect(hasEventConnections()).toBe(true);
+
+    mockEventSetup = { isError: true };
+    expect(hasEventConnections()).toBe(true);
+  });
+
+  it('keeps pending event connections dialog requests while Settings is open and clears when closed', () => {
+    const store = createStore();
+    store.set(settingsOpenAtom, true);
+    store.set(eventConnectionsDialogAtom, { nonce: 7, provider: 'github' });
+    const wrap = ({ children }: PropsWithChildren) => (
+      <RecoilRoot>
+        <JotaiProvider store={store}>{children}</JotaiProvider>
+      </RecoilRoot>
+    );
+    const { unmount } = renderHook(() => useSettingsContext(), { wrapper: wrap });
+    expect(store.get(eventConnectionsDialogAtom)).toEqual({ nonce: 7, provider: 'github' });
+    unmount();
+    expect(store.get(eventConnectionsDialogAtom)).toEqual({ nonce: 7, provider: 'github' });
+
+    store.set(settingsOpenAtom, false);
+    renderHook(() => useSettingsContext(), { wrapper: wrap });
+    expect(store.get(eventConnectionsDialogAtom)).toBeNull();
+  });
+});
+
 describe('useSettingsContext session rail auto-open', () => {
   afterEach(() => {
     mockStartup = undefined;
@@ -143,4 +214,60 @@ describe('useSettingsContext session rail auto-open', () => {
       expect(allowed()).toBe(false);
     },
   );
+});
+
+it('offers Provider API keys when only the archive credential slot is configured', () => {
+  mockStartup = { archiveFileKeys: [{ name: 'assistants', userProvideURL: false }] };
+  try {
+    const { result } = renderHook(() => useSettingsContext(), { wrapper });
+    expect(result.current.hasUserProvidedEndpoints).toBe(true);
+  } finally {
+    mockStartup = undefined;
+  }
+});
+
+describe('useSettingsContext discord management', () => {
+  afterEach(() => {
+    mockAgentsConfig = undefined;
+    mockDiscordApps = { available: false, hasApplications: false };
+  });
+
+  const canManage = (): boolean =>
+    renderHook(() => useSettingsContext(), { wrapper }).result.current.discordManagement === true;
+
+  it('shows management when Discord is enabled and the applications lookup is authorized', () => {
+    mockAgentsConfig = {
+      capabilities: [],
+      channels: { enabled: true, discord: { enabled: true } },
+    };
+    mockDiscordApps = { available: true, hasApplications: false };
+    expect(canManage()).toBe(true);
+  });
+
+  it('keeps management visible for cleanup when Discord is disabled but stored applications exist', () => {
+    mockAgentsConfig = {
+      capabilities: [],
+      channels: { enabled: false, discord: { enabled: false } },
+    };
+    mockDiscordApps = { available: true, hasApplications: true };
+    expect(canManage()).toBe(true);
+  });
+
+  it('hides management when Discord is disabled and no stored applications exist', () => {
+    mockAgentsConfig = {
+      capabilities: [],
+      channels: { enabled: false, discord: { enabled: false } },
+    };
+    mockDiscordApps = { available: true, hasApplications: false };
+    expect(canManage()).toBe(false);
+  });
+
+  it('hides management when the applications lookup is unauthorized', () => {
+    mockAgentsConfig = {
+      capabilities: [],
+      channels: { enabled: true, discord: { enabled: true } },
+    };
+    mockDiscordApps = { available: false, hasApplications: true };
+    expect(canManage()).toBe(false);
+  });
 });

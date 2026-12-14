@@ -1,17 +1,9 @@
 import { useState } from 'react';
 import { CopyButton } from '@librechat/chat/components';
-import { Info, ChevronDown, ExternalLink } from 'lucide-react';
-import {
-  Alert,
-  Button,
-  Input,
-  Label,
-  Textarea,
-  SecretInput,
-  InfoHoverCard,
-} from '@librechat/client';
+import { ChevronDown, ExternalLink } from 'lucide-react';
+import { Button, Input, Label, Textarea, SecretInput, InfoHoverCard } from '@librechat/client';
 import type { TranslationKeys } from '~/hooks';
-import { AutoHeight, Collapse } from '~/components/ui';
+import { AutoHeight, Collapse, ErrorCard } from '~/components/ui';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
@@ -80,12 +72,10 @@ export function ManifestView({
     <>
       {loading && <p role="status">{localize('com_ui_channels_loading')}</p>}
       {failed && (
-        <div className="flex flex-col items-start gap-2">
-          <Alert variant="error">{localize('com_ui_channels_manifest_error')}</Alert>
-          <Button type="button" variant="outline" onClick={onRetry}>
-            {localize('com_ui_channels_retry')}
-          </Button>
-        </div>
+        <ErrorCard
+          message={localize('com_ui_channels_manifest_error')}
+          action={{ label: localize('com_ui_retry'), onClick: onRetry }}
+        />
       )}
       {text !== '' && (
         <div className="text-sm">
@@ -98,7 +88,10 @@ export function ManifestView({
               onClick={() => setOpen((value) => !value)}
             >
               <ChevronDown
-                className={cn('size-4 transition-transform duration-200', !open && '-rotate-90')}
+                className={cn(
+                  'size-4 transition-transform duration-200 ease-(--resize-ease) motion-reduce:transition-none',
+                  !open && '-rotate-90',
+                )}
                 aria-hidden="true"
               />
               {localize(
@@ -174,8 +167,8 @@ export default function ChannelSetup({
           className="bg-surface-tertiary h-1.5 overflow-hidden rounded-full"
         >
           <div
-            className="bg-surface-inverted h-full rounded-full transition-all duration-500 ease-out motion-reduce:transition-none"
-            style={{ width: `${progress}%` }}
+            className="bg-surface-inverted dir-rtl:origin-right h-full w-full origin-left rounded-full transition-transform duration-250 ease-(--resize-ease) motion-reduce:transition-none"
+            style={{ transform: `scaleX(${progress / 100})` }}
           />
         </div>
         <ol className="flex justify-between text-xs">
@@ -224,9 +217,7 @@ export default function ChannelSetup({
                   <h4 className="text-sm font-medium">
                     {localize('com_ui_channels_credentials_step')}
                   </h4>
-                  <InfoHoverCard text={localize('com_ui_channels_credentials_where')}>
-                    <Info className="text-text-tertiary size-3.5" aria-hidden="true" />
-                  </InfoHoverCard>
+                  <InfoHoverCard text={localize('com_ui_channels_credentials_where')} />
                 </div>
                 <Button asChild variant="inline-link">
                   <a href="https://api.slack.com/apps" target="_blank" rel="noopener noreferrer">
@@ -283,9 +274,7 @@ export default function ChannelSetup({
                 <div className="flex items-center gap-1.5">
                   <h4 className="text-sm font-medium">{localize('com_ui_channels_review_step')}</h4>
                   {isAdmin && (
-                    <InfoHoverCard text={localize('com_ui_channels_gateway_admin_note')}>
-                      <Info className="text-text-tertiary size-3.5" aria-hidden="true" />
-                    </InfoHoverCard>
+                    <InfoHoverCard text={localize('com_ui_channels_gateway_admin_note')} />
                   )}
                 </div>
                 <p className="text-text-secondary text-sm">

@@ -61,6 +61,7 @@ export type AgentForm = {
   code_environment_id?: string | null;
   code_environment_ids?: string[];
   code_workspace_id?: string;
+  code_additional_workspace_ids?: string[];
   repositoryInstructions?: 'prefer' | 'defer' | 'off';
   /** Git authorship applied to sandboxed commands for this agent. */
   git_identity?: Agent['git_identity'];
@@ -69,7 +70,7 @@ export type AgentForm = {
   agent_ids?: string[];
   edges?: GraphEdge[];
   subagents?: AgentSubagentsConfig;
-  [AgentCapabilities.artifacts]?: ArtifactModes | string;
+  [AgentCapabilities.artifacts]?: ArtifactModes | '';
   recursion_limit?: number;
   support_contact?: SupportContact;
   conversation_starters?: string[];

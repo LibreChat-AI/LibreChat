@@ -12,16 +12,7 @@ function mockOptionalModule(moduleName, factory) {
 
 function mockDependencies() {
   mockOptionalModule('librechat-data-provider', () => ({
-    EModelEndpoint: {
-      agents: 'agents',
-      anthropic: 'anthropic',
-      assistants: 'assistants',
-      azureAssistants: 'azureAssistants',
-      azureOpenAI: 'azureOpenAI',
-      bedrock: 'bedrock',
-      google: 'google',
-      openAI: 'openAI',
-    },
+    ...jest.requireActual('librechat-data-provider'),
     getEnabledEndpoints: mockGetEnabledEndpoints,
   }));
 
@@ -31,8 +22,6 @@ function mockDependencies() {
     config: {
       agents: { userProvide: false },
       anthropic: false,
-      assistants: false,
-      azureAssistants: false,
       azureOpenAI: false,
       bedrock: false,
       openAI: { userProvide: false },
@@ -70,5 +59,27 @@ describe('loadDefaultEndpointsConfig', () => {
     expect(result).toEqual({
       google: { userProvide: false, order: 0 },
     });
+  });
+  it.each(['openAI', 'vertexai', 'CustomGoogle'])('does not probe Google for %s', async (name) => {
+    mockGetEnabledEndpoints.mockReturnValue(['google', 'openAI', 'custom']);
+    const loadDefaultEndpointsConfig = require('./loadDefaultEConfig');
+
+    const result = await loadDefaultEndpointsConfig({}, name);
+
+    expect(mockLoadAsyncEndpoints).not.toHaveBeenCalled();
+    expect(result).toEqual(name === 'openAI' ? { openAI: { userProvide: false, order: 1 } } : {});
+  });
+
+  it('retains the Google availability and user-provided credential result when selected', async () => {
+    mockGetEnabledEndpoints.mockReturnValue(['openAI', 'google']);
+    mockLoadAsyncEndpoints.mockResolvedValue({ google: { userProvide: true } });
+    const loadDefaultEndpointsConfig = require('./loadDefaultEConfig');
+
+    expect(await loadDefaultEndpointsConfig({}, 'google')).toEqual({
+      google: { userProvide: true, order: 1 },
+    });
+    mockLoadAsyncEndpoints.mockResolvedValue({ google: false });
+    expect(await loadDefaultEndpointsConfig({}, 'google')).toEqual({});
+    expect(mockLoadAsyncEndpoints).toHaveBeenCalledTimes(2);
   });
 });

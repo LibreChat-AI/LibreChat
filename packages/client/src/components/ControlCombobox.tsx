@@ -13,6 +13,7 @@ import { Search, ChevronDown } from 'lucide-react';
 import { SelectRenderer } from '@ariakit/react-components/select/select-renderer';
 import type { OptionWithIcon } from '~/common';
 import { usePopoverZIndex } from './OriginalDialog';
+import useHeldEscape from '~/hooks/useHeldEscape';
 import useRemScale from '~/hooks/useRemScale';
 import { fieldControl } from './Field';
 import './AnimatePopover.css';
@@ -47,6 +48,9 @@ interface ControlComboboxProps {
   selectId?: string;
   placement?: Ariakit.SelectStoreProps['placement'];
   popoverClassName?: string;
+  /** The list's edge. `medium` is for a list opening over a surface the default light edge
+   *  matches, such as inside a dialog. */
+  popoverEdge?: 'light' | 'medium';
   matchTriggerWidth?: boolean;
   /** Caps the entire popover, search field included, at this pixel height;
    * the option list becomes the scrolling region. Unset keeps the default
@@ -100,6 +104,7 @@ function ControlCombobox({
   selectId,
   placement,
   popoverClassName,
+  popoverEdge = 'light',
   matchTriggerWidth = true,
   popoverMaxHeight,
   unsearchedLimit,
@@ -141,6 +146,8 @@ function ControlCombobox({
     setOpen: onOpenChange,
     placement: resolvedPlacement,
   });
+  /** Inside an `OGDialog`, the first Escape closes the list and the dialog stays open. */
+  useHeldEscape(select);
 
   const selectOpen = select.useState('open');
   const selectAnchor = select.useState('anchorElement');
@@ -269,7 +276,8 @@ function ControlCombobox({
         portal={portal}
         portalElement={portalElement}
         className={cn(
-          'border-border-light bg-surface-secondary rounded-theme-menu-panel overflow-hidden border shadow-lg',
+          'bg-surface-secondary rounded-theme-menu-panel overflow-hidden border shadow-lg',
+          popoverEdge === 'medium' ? 'border-border-medium' : 'border-border-light',
           popoverMaxHeight != null && 'flex flex-col',
           popoverClassName ?? 'animate-popover',
         )}

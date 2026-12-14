@@ -1,3 +1,2 @@
-export { usePeoplePickerPermissions } from './usePeoplePickerPermissions';
+export { default as useShareScopes } from './useShareScopes';
 export { useResourcePermissionState } from './useResourcePermissionState';
-export { useCanSharePublic } from './useCanSharePublic';

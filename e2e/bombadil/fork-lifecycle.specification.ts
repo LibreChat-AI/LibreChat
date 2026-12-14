@@ -114,7 +114,14 @@ const ui = extract((state: State) => ({
   loginPassword: target(state, '#password', 'Login password'),
   loginSubmit: target(state, '[data-testid="login-button"]', 'Login'),
   composer: target(state, '#prompt-textarea', 'Message input'),
-  forkMenu: target(state, 'button[aria-label="Open Fork Menu"]', 'Open fork menu', undefined, true),
+  options: target(
+    state,
+    '.message-render button[aria-label="More options"]',
+    'Open message options',
+    undefined,
+    true,
+  ),
+  forkMenu: target(state, '[role="menuitem"]', 'Open fork menu', 'Fork'),
   forkVisible: target(state, 'button', 'Fork visible messages', 'Visible messages only', true),
 }));
 
@@ -164,7 +171,7 @@ export const forkLifecycleActions = actions((): Action[] => {
   if (state.forkVisible) {
     return clickOrWait(state.forkVisible);
   }
-  return clickOrWait(state.forkMenu);
+  return clickOrWait(state.forkMenu ?? state.options);
 });
 
 export const forkSetupEventuallyReachesChoice = eventually(

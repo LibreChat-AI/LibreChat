@@ -1,0 +1,95 @@
+import { useRef, useState } from 'react';
+import { RotateCcw, Trash2, History } from 'lucide-react';
+import type { TPromptGroup } from 'librechat-data-provider';
+import type { MenuItemProps } from '~/common/menus';
+import DeletePrompt from '~/components/Prompts/dialogs/DeletePrompt';
+import DeleteGroup from '~/components/Prompts/dialogs/DeleteGroup';
+import SharePrompt from '~/components/Prompts/dialogs/SharePrompt';
+import More, { hasItems } from '~/components/Workspace/Page/More';
+import { useLocalize } from '~/hooks';
+
+/** What can be done to a prompt besides editing it. Share sits in the bar as its own
+ *  button; the menu holds the rest: deleting one version, discarding edits, deleting it. */
+export default function Menu({
+  group,
+  versionId,
+  canDelete,
+  dirty,
+  onDiscard,
+  onDeleted,
+  onVersionDeleted,
+}: {
+  group: TPromptGroup;
+  /** The version picked in the history, when it can be deleted on its own. */
+  versionId?: string;
+  canDelete: boolean;
+  /** Whether the form holds edits the stored prompt does not have. */
+  dirty: boolean;
+  onDiscard: () => void;
+  onDeleted: () => void;
+  onVersionDeleted: () => void;
+}) {
+  const localize = useLocalize();
+  const [deleting, setDeleting] = useState(false);
+  const [deletingVersion, setDeletingVersion] = useState(false);
+  const deleteRef = useRef<HTMLButtonElement>(null);
+  const versionRef = useRef<HTMLButtonElement>(null);
+
+  const items: MenuItemProps[] = [
+    {
+      label: localize('com_ui_prompt_delete_version'),
+      icon: <History className="text-text-secondary size-4" aria-hidden="true" />,
+      show: canDelete && versionId != null,
+      hideOnClick: false,
+      ref: versionRef,
+      onClick: () => setDeletingVersion(true),
+    },
+    {
+      label: localize('com_agents_editor_leave_discard'),
+      icon: <RotateCcw className="text-text-secondary size-4" aria-hidden="true" />,
+      show: dirty,
+      onClick: onDiscard,
+    },
+    {
+      separate: true,
+      show: canDelete && (versionId != null || dirty),
+    },
+    {
+      label: localize('com_ui_prompt_delete'),
+      icon: <Trash2 className="text-text-destructive size-4" aria-hidden="true" />,
+      show: canDelete,
+      /** Opens a dialog, so the menu stays mounted and hands it this item to return focus to. */
+      hideOnClick: false,
+      ref: deleteRef,
+      onClick: () => setDeleting(true),
+    },
+  ];
+
+  return (
+    <>
+      {hasItems(items) && <More items={items} />}
+      {canDelete && (
+        <>
+          <DeleteGroup
+            open={deleting}
+            onOpenChange={setDeleting}
+            triggerRef={deleteRef}
+            groupId={group._id ?? ''}
+            groupName={group.name}
+            onDelete={onDeleted}
+          />
+          <DeletePrompt
+            open={deletingVersion}
+            onOpenChange={setDeletingVersion}
+            triggerRef={versionRef}
+            promptId={versionId}
+            groupId={group._id ?? ''}
+            promptName={group.name}
+            onDelete={onVersionDeleted}
+          />
+        </>
+      )}
+      <SharePrompt group={group} disabled={false} compact={true} />
+    </>
+  );
+}

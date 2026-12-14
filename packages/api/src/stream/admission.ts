@@ -66,7 +66,7 @@ const REFUSAL = /^[a-z_]{1,32}$/;
  * its connection is not active, its owner lost the agent). Undefined for anything else,
  * including the same grant failure raised for a schedule or an MCP server.
  */
-function getRunRefusal(error: unknown): string | undefined {
+export function getRunRefusal(error: unknown): string | undefined {
   if (error == null || typeof error !== 'object') return undefined;
   if (!('name' in error) || error.name !== 'RunRefusal' || !('refusal' in error)) return undefined;
   const { refusal } = error;

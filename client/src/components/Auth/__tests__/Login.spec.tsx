@@ -7,7 +7,9 @@ import * as miscDataProvider from '~/data-provider/Misc/queries';
 import * as authMutations from '~/data-provider/Auth/mutations';
 import * as authQueries from '~/data-provider/Auth/queries';
 import AuthLayout from '~/components/Auth/AuthLayout';
+import * as authContext from '~/hooks/AuthContext';
 import Login from '~/components/Auth/Login';
+import { retryLogout } from '~/utils';
 
 jest.mock('librechat-data-provider/react-query');
 
@@ -213,6 +215,37 @@ test('Navigates to / on successful login', async () => {
   waitFor(() => expect(window.location.pathname).toBe('/'));
 });
 
+test('keeps the form submitting while a logout retry is in flight, and sends one login', async () => {
+  let answer: () => void = () => undefined;
+  retryLogout(
+    () =>
+      new Promise((resolve) => {
+        answer = () => resolve({});
+      }),
+  );
+  const mutate = jest.fn();
+  const { getByLabelText } = setup({
+    // @ts-ignore - we don't need all parameters of the QueryObserverResult
+    useLoginUserReturnValue: { isLoading: false, mutate, isError: false },
+  });
+
+  const passwordInput = getByLabelText(/password/i);
+  const submitButton = getByTestId(document.body, 'login-button');
+  await userEvent.type(getByLabelText(/email/i), 'test@test.com');
+  await userEvent.type(passwordInput, 'password');
+  await userEvent.click(submitButton);
+  await waitFor(() => expect(submitButton).toBeDisabled());
+
+  await userEvent.click(submitButton);
+  await userEvent.type(passwordInput, '{Enter}');
+  expect(submitButton).toBeDisabled();
+  expect(mutate).not.toHaveBeenCalled();
+
+  answer();
+  await waitFor(() => expect(submitButton).toBeEnabled());
+  expect(mutate).toHaveBeenCalledTimes(1);
+});
+
 describe('OAuth rejection redirects', () => {
   const enterAt = (search: string) => {
     window.history.pushState({}, '', `/login${search}`);
@@ -251,4 +284,25 @@ describe('OAuth rejection redirects', () => {
       expect(mockShowToast).not.toHaveBeenCalled();
     },
   );
+});
+
+test('renders login error alert below the login form so inputs stay stationary', () => {
+  const spy = jest.spyOn(authContext, 'useAuthContext').mockReturnValue({
+    error: 'com_auth_error_login',
+    setError: jest.fn(),
+    login: jest.fn(),
+  } as unknown as ReturnType<typeof authContext.useAuthContext>);
+
+  const { getByRole, getByText } = setup();
+  const form = getByRole('form', { name: /Login form/i });
+  const alert = getByText(/Unable to login with the information provided/i).closest(
+    '[role="alert"]',
+  );
+
+  expect(alert).toBeInTheDocument();
+  expect(
+    form.compareDocumentPosition(alert as Node) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+
+  spy.mockRestore();
 });

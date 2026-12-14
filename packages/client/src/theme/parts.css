@@ -220,28 +220,51 @@
 }
 
 /**
- * Entrance of a message attachment. `will-change` has no static utility that
- * names both opacity and transform, and an inline style for it is rejected
- * on package components.
+ * Entrance of a message attachment. Keeps the top-edge transform origin and
+ * transitions only opacity and transform during the transient settle phase,
+ * avoiding permanent `will-change` layer hints or `transition: all` on settled
+ * attachments.
  */
 .attachment-settle {
   transform-origin: center top;
-  will-change: opacity, transform;
+}
+
+.attachment-settle[data-settle='entering'] {
+  opacity: 0;
+  transform: translateY(0.5rem);
+}
+
+.attachment-settle[data-settle='settling'] {
+  opacity: 1;
+  transform: translateY(0);
+  transition:
+    opacity 200ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 200ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .attachment-settle[data-settle='entering'],
+  .attachment-settle[data-settle='settling'] {
+    opacity: 1;
+    transform: none;
+    transition: none;
+  }
 }
 
 /**
- * Disclosure grid shared by message part rows. The open and closed sizes are
- * animated numbers, and `prefers-reduced-motion` has to shorten that
- * transition without dropping it: a closed panel waits on `transitionend`
- * before it unmounts, and `transition: none` never fires.
+ * Disclosure grid shared by message part rows. The row track snaps immediately
+ * while opacity eases in on the compositor, avoiding multi-frame layout reflow
+ * across sibling messages. Keeping a 0.01ms `grid-template-rows` transition
+ * (including under `prefers-reduced-motion`) ensures `transitionend` still
+ * fires so collapsed bodies unmount cleanly.
  */
 .part-fold {
   display: grid;
   grid-template-rows: 0fr;
   opacity: 0;
   transition:
-    grid-template-rows 0.3s cubic-bezier(0.16, 1, 0.3, 1),
-    opacity 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+    grid-template-rows 0.01ms linear,
+    opacity 0.16s cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .part-fold[data-open='true'] {
@@ -296,17 +319,11 @@
 }
 
 /**
- * The palette growing or shrinking as its list rearranges. Rows are moved by the palette itself,
- * which plays each one back to where it was after the list has been redrawn; a re-inserted node
- * drops any transition it was about to run. The panel's own height has no such problem.
+ * Composer palette row fade animations. Row repositioning is handled on the
+ * compositor via WAAPI `translateY` transforms in `Palette.tsx`, while the
+ * virtualized grid updates its height in one layout pass without animating
+ * `height` across frames.
  */
-.composer-palette-rows .ReactVirtualized__Grid {
-  transition: height 260ms cubic-bezier(0.32, 0.72, 0, 1);
-}
-/* Held for the frame a search redraws in, so the panel does not lag behind the typing. */
-.composer-palette-instant .ReactVirtualized__Grid {
-  transition-duration: 0s;
-}
 @keyframes composer-palette-row {
   from {
     opacity: 0;
@@ -326,16 +343,11 @@
     opacity: 0;
   }
 }
-/* Accelerating away: the shared decelerating curve would spend this beat almost entirely at
-   zero, leaving the rows gone well before the list starts closing over them. */
 .animate-composer-palette-row-out {
-  animation: composer-palette-row-out 110ms cubic-bezier(0.4, 0, 1, 1) both;
+  animation: composer-palette-row-out 110ms cubic-bezier(0.23, 1, 0.32, 1) both;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .composer-palette-rows .ReactVirtualized__Grid {
-    transition-duration: 1ms;
-  }
   .animate-composer-palette-row,
   .animate-composer-palette-row-out {
     animation-duration: 1ms;
@@ -361,10 +373,6 @@
     opacity 190ms cubic-bezier(0.32, 0.72, 0, 1),
     transform 260ms cubic-bezier(0.32, 0.72, 0, 1);
   will-change: transform, opacity;
-}
-/* Resizable anchored panels share the composer entrance and exit clock. */
-.animate-composer-popover-resize {
-  transition-property: opacity, transform, width, max-height;
 }
 .animate-composer-popover[data-enter] {
   opacity: 1;
@@ -411,16 +419,17 @@
 
 /**
  * Disclosure body that opens and closes on grid rows. `data-expanded="true"`
- * opens it. Reduced motion keeps a 0.01ms transition so `transitionend` still
- * fires and a collapsed body can unmount.
+ * opens it. `grid-template-rows` completes in 0.01ms to avoid per-frame layout
+ * reflow while still emitting `transitionend` so collapsed bodies unmount,
+ * while `opacity` eases on the compositor (0.01ms under reduced motion).
  */
 .part-expand {
   display: grid;
   grid-template-rows: 0fr;
   opacity: 0;
   transition:
-    grid-template-rows 0.3s cubic-bezier(0.16, 1, 0.3, 1),
-    opacity 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+    grid-template-rows 0.01ms linear,
+    opacity 0.16s cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .part-expand[data-expanded='true'] {
@@ -647,84 +656,44 @@
   }
 }
 
-/* Ariakit owns presence and interrupts transitions on reopen. Keep every child
- * exit shorter than the shell: only its duration determines when to unmount. */
+/* Ariakit owns presence and interrupts transitions on reopen. Animate the
+ * usage popover as one cohesive compositor surface without stacked inner
+ * blur/stagger or scaleX(0) meter distortion. */
 [data-usage-popover] {
-  --usage-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --usage-ease: cubic-bezier(0.23, 1, 0.32, 1);
   transform-origin: var(--popover-transform-origin, bottom);
-  transform: translateY(6px) scale(0.97);
+  transform: scale(0.97);
   opacity: 0;
   transition:
-    transform 360ms var(--usage-ease),
-    opacity 360ms var(--usage-ease);
+    transform 180ms var(--usage-ease),
+    opacity 180ms var(--usage-ease);
 }
 
 [data-usage-popover][data-enter] {
-  transform: translateY(0) scale(1);
+  transform: scale(1);
   opacity: 1;
 }
 
 [data-usage-popover][data-leave] {
-  transform: translateY(4px) scale(0.985);
-  transition-duration: 180ms;
+  transform: scale(0.97);
+  transition-duration: 130ms;
   pointer-events: none;
 }
 
-[data-usage-popover] [data-usage-stage] {
-  opacity: 0;
-  filter: blur(3px);
-  transform: translateY(4px);
+[data-usage-gauge-fill] {
   transition:
-    opacity 220ms var(--usage-ease),
-    filter 220ms var(--usage-ease),
-    transform 220ms var(--usage-ease);
-}
-
-[data-usage-popover] [data-usage-stage='details'] {
-  --usage-delay: 85ms;
-}
-
-[data-usage-popover] [data-usage-stage='footer'] {
-  --usage-delay: 140ms;
-}
-
-[data-usage-popover] [data-usage-stage='meter'] {
-  --usage-delay: 45ms;
-  filter: none;
-  transform: translateY(0) scaleX(0);
-  transform-origin: left;
-  transition-property: opacity, transform;
-  transition-duration: 300ms;
-}
-
-[data-usage-popover] [data-usage-stage='meter']:dir(rtl) {
-  transform-origin: right;
-}
-
-[data-usage-popover][data-enter] [data-usage-stage] {
-  opacity: 1;
-  filter: blur(0);
-  transform: translateY(0) scaleX(1);
-  transition-delay: var(--usage-delay, 0ms);
-}
-
-[data-usage-popover][data-leave] [data-usage-stage] {
-  transform: translateY(2px);
-  transition-delay: 0ms;
-  transition-duration: 120ms;
+    stroke-dashoffset 200ms cubic-bezier(0.23, 1, 0.32, 1),
+    stroke 200ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 @media (prefers-reduced-motion: reduce) {
   [data-usage-popover],
-  [data-usage-popover]:is([data-enter], [data-leave]),
-  [data-usage-popover] [data-usage-stage],
-  [data-usage-popover]:is([data-enter], [data-leave]) [data-usage-stage] {
+  [data-usage-popover]:is([data-enter], [data-leave]) {
     transition: none;
     transform: none;
-    filter: none;
   }
 
-  [data-usage-popover] [data-usage-stage] {
-    opacity: 1;
+  [data-usage-gauge-fill] {
+    transition: none;
   }
 }

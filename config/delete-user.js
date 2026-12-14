@@ -14,6 +14,7 @@ const { User } = createModels(mongoose);
 require('module-alias')({ base: path.resolve(__dirname, '..', 'api') });
 const {
   eraseAccountData,
+  isRagEnabled,
   createUserDeletionAttempt,
   GenerationJobManager,
   createStreamServices,
@@ -213,9 +214,6 @@ async function gracefulExit(code = 0) {
     initializeFileStorage(userAppConfig);
     const fileRequest = {
       user: { id: uid, _id: user._id, role: user.role, tenantId: user.tenantId },
-      /** Assistants client setup reads these Express request fields. */
-      baseUrl: '',
-      query: {},
       body: {},
       config: userAppConfig,
     };
@@ -231,6 +229,8 @@ async function gracefulExit(code = 0) {
           deletionAttemptId: deletionAttempt.id,
           tenantId: user.tenantId,
           checkpointer: userAppConfig?.endpoints?.agents?.checkpointer,
+          fileConfig: userAppConfig?.fileConfig,
+          ragEnabled: isRagEnabled(process.env.RAG_API_URL),
           keepTransactions: !deleteTx,
         },
         {

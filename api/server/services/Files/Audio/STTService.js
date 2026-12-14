@@ -12,6 +12,8 @@ const {
   configuredRequestBudget,
   applyAxiosProxyConfig,
   resolveConfigSecret,
+  getValidatedLanguageCode,
+  prepareOpenAISTTRequest,
   applySSRFSafeAgentIfDirect,
   contentFilterBlockResponse,
   contentFilterUninspectableResponse,
@@ -50,34 +52,6 @@ const MIME_TO_EXTENSION_MAP = {
   'audio/flac': 'flac',
   'audio/x-flac': 'flac',
 };
-
-/**
- * Validates and extracts ISO-639-1 language code from a locale string.
- * @param {string} language - The language/locale string (e.g., "en-US", "en", "zh-CN")
- * @returns {string|null} The ISO-639-1 language code (e.g., "en") or null if invalid
- */
-function getValidatedLanguageCode(language) {
-  try {
-    if (!language) {
-      return null;
-    }
-
-    const normalizedLanguage = language.toLowerCase();
-    const isValidLocaleCode = /^[a-z]{2}(-[a-z]{2})?$/.test(normalizedLanguage);
-
-    if (isValidLocaleCode) {
-      return normalizedLanguage.split('-')[0];
-    }
-
-    logger.warn(
-      '[STT] Invalid language format. Expected ISO-639-1 locale code like "en-US" or "en". Skipping language parameter.',
-    );
-    return null;
-  } catch (error) {
-    logger.error('[STT] Error validating language code:', getSafeErrorMetadata(error));
-    return null;
-  }
-}
 
 /**
  * Gets the file extension from the MIME type.
@@ -202,33 +176,14 @@ class STTService {
 
   /**
    * Prepares the request for the OpenAI STT provider.
-   * @param {Object} sttSchema - The STT schema for OpenAI.
+   * @param {Object} sttSchema - The STT schema for OpenAI (includes optional language and extraParams).
    * @param {Stream} audioReadStream - The audio data to be transcribed.
    * @param {Object} audioFile - The audio file object (unused in OpenAI provider).
    * @param {string} language - The language code for the transcription.
    * @returns {Array} An array containing the URL, data, and headers for the request.
    */
   openAIProvider(sttSchema, audioReadStream, audioFile, language) {
-    const url = sttSchema?.url || 'https://api.openai.com/v1/audio/transcriptions';
-    const apiKey = resolveConfigSecret(sttSchema.apiKey) || '';
-
-    const data = {
-      file: audioReadStream,
-      model: sttSchema.model,
-    };
-
-    const validLanguage = getValidatedLanguageCode(language);
-    if (validLanguage) {
-      data.language = validLanguage;
-    }
-
-    const headers = {
-      'Content-Type': 'multipart/form-data',
-      ...(apiKey && { Authorization: `Bearer ${apiKey}` }),
-    };
-    [headers].forEach(this.removeUndefined);
-
-    return [url, data, headers];
+    return prepareOpenAISTTRequest(sttSchema, audioReadStream, language);
   }
 
   /**

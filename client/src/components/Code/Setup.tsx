@@ -10,6 +10,7 @@ import TermsAndConditionsModal from '~/components/ui/TermsAndConditionsModal';
 import { useUserTermsQuery, useGetStartupConfig } from '~/data-provider';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { getResponseStatus } from '~/utils/errors';
+import { ErrorCard } from '~/components/ui';
 import { useLocalize } from '~/hooks';
 
 const statusKeys: Record<CodeSetupStatus, TranslationKeys> = {
@@ -103,21 +104,19 @@ function Review({ attemptId, userId }: { attemptId: string; userId: string }) {
   let content: ReactNode;
   if (configQuery.isError || (requiresTerms && termsQuery.isError)) {
     content = (
-      <Alert variant="error">
-        <p>{localize('com_ui_code_setup_load_failed')}</p>
-        <Button
-          variant="outline"
-          onClick={() => {
+      <ErrorCard
+        message={localize('com_ui_code_setup_load_failed')}
+        action={{
+          label: localize('com_ui_retry'),
+          onClick: () => {
             if (configQuery.isError) {
               void configQuery.refetch();
             } else {
               void termsQuery.refetch();
             }
-          }}
-        >
-          {localize('com_ui_retry')}
-        </Button>
-      </Alert>
+          },
+        }}
+      />
     );
   } else if (!termsReady) {
     content =
@@ -128,22 +127,20 @@ function Review({ attemptId, userId }: { attemptId: string; userId: string }) {
       );
   } else if (query.isError) {
     content = (
-      <Alert variant="error">
-        <p>
-          {localize(
-            unavailable ? 'com_ui_code_setup_unavailable' : 'com_ui_code_setup_load_failed',
-          )}
-        </p>
-        {!unavailable && (
-          <Button
-            variant="outline"
-            onClick={() => void query.refetch()}
-            disabled={query.isFetching}
-          >
-            {localize('com_ui_retry')}
-          </Button>
+      <ErrorCard
+        message={localize(
+          unavailable ? 'com_ui_code_setup_unavailable' : 'com_ui_code_setup_load_failed',
         )}
-      </Alert>
+        action={
+          unavailable
+            ? undefined
+            : {
+                label: localize('com_ui_retry'),
+                onClick: () => void query.refetch(),
+                disabled: query.isFetching,
+              }
+        }
+      />
     );
   } else if (attempt == null || status == null) {
     content = <Loading />;

@@ -1,4 +1,5 @@
 import jwt from 'jsonwebtoken';
+import { createHmac } from 'node:crypto';
 
 export const AGENT_TRIGGER_SCOPE = 'agent_trigger';
 
@@ -49,3 +50,83 @@ export const isAgentTriggerRequest = (req?: AgentTriggerRequest): boolean => {
 /** Skip the shared loopback IP bucket while retaining per-user and concurrency limits. */
 export const exemptAgentTriggerFromIpLimiter = (req?: AgentTriggerRequest): boolean =>
   typeof req?._isAgentTrigger === 'boolean' ? req._isAgentTrigger : isAgentTriggerRequest(req);
+
+export const FIXED_SCHEDULE_SCOPE = 'fixed_schedule_v1';
+export const FIXED_SCHEDULE_DISPATCH_PATH = '/api/agents/chat/fixed/dispatch';
+
+function fixedScheduleKey(secret: string): string {
+  return createHmac('sha256', secret).update('librechat:fixed-schedule-dispatch:v1').digest('hex');
+}
+
+export function selectTriggerJwtKey(
+  req: AgentTriggerRequest & { method?: string; originalUrl?: string; url?: string },
+  secret: string | undefined,
+): string | undefined {
+  return secret && allowsTriggerBearer(FIXED_SCHEDULE_SCOPE, req)
+    ? fixedScheduleKey(secret)
+    : secret;
+}
+
+/** A fixed bearer is restricted to one body and cannot authorize a legacy chat POST. */
+export function generateFixedScheduleToken(
+  principal: { userId: string; tenantId?: string },
+  digest: string,
+  expiresIn = '60s',
+): string {
+  return jwt.sign(
+    {
+      id: principal.userId,
+      tenantId: principal.tenantId ?? null,
+      scope: FIXED_SCHEDULE_SCOPE,
+      digest,
+    },
+    fixedScheduleKey(process.env.JWT_SECRET!),
+    { expiresIn, algorithm: 'HS256' },
+  );
+}
+
+export function verifyFixedScheduleToken(
+  req: AgentTriggerRequest,
+  principal: { id: string; tenantId?: string },
+  digest: string,
+): boolean {
+  if (req.headers?.['x-lc-agent-trigger'] !== '1') return false;
+  const auth = req.headers.authorization;
+  if (typeof auth !== 'string' || !auth.startsWith('Bearer ')) return false;
+  try {
+    const payload = jwt.verify(auth.slice(7), fixedScheduleKey(process.env.JWT_SECRET!), {
+      algorithms: ['HS256'],
+    });
+    return (
+      typeof payload === 'object' &&
+      payload.scope === FIXED_SCHEDULE_SCOPE &&
+      payload.id === principal.id &&
+      payload.tenantId === (principal.tenantId ?? null) &&
+      payload.digest === digest
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Trigger bearers have disjoint route allowlists. */
+export function allowsTriggerBearer(
+  scope: unknown,
+  req: AgentTriggerRequest & { method?: string; originalUrl?: string; url?: string },
+): boolean {
+  if (scope !== AGENT_TRIGGER_SCOPE && scope !== FIXED_SCHEDULE_SCOPE) return true;
+  if (req.method !== 'POST' || req.headers?.['x-lc-agent-trigger'] !== '1') return false;
+  try {
+    const path = new URL(req.originalUrl ?? req.url ?? '', 'http://localhost').pathname.replace(
+      /\/$/,
+      '',
+    );
+    return scope === FIXED_SCHEDULE_SCOPE
+      ? path.endsWith(FIXED_SCHEDULE_DISPATCH_PATH)
+      : ['/api/agents/chat/agents', '/api/agents/chat/steer/deliver'].some((suffix) =>
+          path.endsWith(suffix),
+        );
+  } catch {
+    return false;
+  }
+}

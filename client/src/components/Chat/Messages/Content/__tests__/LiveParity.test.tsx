@@ -1674,7 +1674,7 @@ describe('preparation labels across rendered tool cards', () => {
       (key) => key,
       [],
     );
-    expect(dispatched.text).toBe('com_assistants_running_var');
+    expect(dispatched.text).toBe('com_ui_running_var');
   });
 });
 

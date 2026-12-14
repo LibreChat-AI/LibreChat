@@ -17,6 +17,32 @@ import { encodeAndFormatDocuments } from './document';
 import { encodeAndFormatAudios } from './audio';
 import { encodeAndFormatVideos } from './video';
 
+/** Builds a minimal valid PDF with `pages` real pages so the production parser counts them. */
+function createValidPdf(pages: number): Buffer {
+  const objects = ['', '<< /Type /Catalog /Pages 2 0 R >>', ''];
+  const kids: string[] = [];
+  for (let page = 1; page <= pages; page++) {
+    const index = objects.length;
+    kids.push(`${index} 0 R`);
+    objects.push('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>');
+  }
+  objects[2] = `<< /Type /Pages /Kids [${kids.join(' ')}] /Count ${pages} >>`;
+  let pdf = '%PDF-1.7\n';
+  const offsets = [0];
+  for (let i = 1; i < objects.length; i++) {
+    offsets.push(pdf.length);
+    pdf += `${i} 0 obj\n${objects[i]}\nendobj\n`;
+  }
+  const startXref = pdf.length;
+  pdf += `xref\n0 ${objects.length}\n0000000000 65535 f \n`;
+  pdf += offsets
+    .slice(1)
+    .map((offset) => `${String(offset).padStart(10, '0')} 00000 n \n`)
+    .join('');
+  pdf += `trailer\n<< /Size ${objects.length} /Root 1 0 R >>\nstartxref\n${startXref}\n%%EOF\n`;
+  return Buffer.from(pdf, 'ascii');
+}
+
 /** An agent reading the conversation, with the parameters its initialization resolved. */
 interface Agent {
   provider: Providers;
@@ -54,7 +80,7 @@ const gateway: Agent = {
   model_parameters: { model: 'voxtral-small' },
 };
 
-const PDF = Buffer.from('%PDF-1.4\n1 0 obj << /Type /Page >> endobj\ntrailer << >>\n%%EOF\n');
+const PDF = createValidPdf(1);
 const pdfData = PDF.toString('base64');
 
 function createFile(type: string, filename: string, bytes: number): IMongoFile {
@@ -266,13 +292,26 @@ describe('documents in a history that agents on different providers read', () =>
   });
 
   it("refuses a PDF that another agent's provider would reject, with that provider's reason", async () => {
-    const pages = '1 0 obj << /Type /Page >> endobj\n'.repeat(101);
-    const content = Buffer.from(`%PDF-1.4\n${pages}%%EOF\n`);
+    const content = createValidPdf(101);
     const file = createFile('application/pdf', 'scans.pdf', content.length);
 
     await expect(encode(gpt, [], file, content)).resolves.toBeDefined();
     await expect(encode(gpt, [claude], file, content)).rejects.toThrow(
-      "PDF validation failed: PDF has approximately 101 pages, exceeding Anthropic's 100-page limit",
+      "PDF validation failed: PDF has 101 pages, exceeding Anthropic's 100-page limit",
+    );
+  });
+
+  it("refuses a PDF over a 200k Anthropic reader's limit when the primary is a 1M Anthropic model", async () => {
+    const opus1m: Agent = {
+      provider: Providers.ANTHROPIC,
+      model_parameters: { model: 'claude-opus-5-5' },
+    };
+    const content = createValidPdf(150);
+    const file = createFile('application/pdf', 'report.pdf', content.length);
+
+    await expect(encode(opus1m, [], file, content)).resolves.toBeDefined();
+    await expect(encode(opus1m, [claude], file, content)).rejects.toThrow(
+      "PDF validation failed: PDF has 150 pages, exceeding Anthropic's 100-page limit",
     );
   });
 

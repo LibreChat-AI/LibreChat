@@ -11,6 +11,7 @@ import { getAccessToken, requestJson, uniqueName } from '../helpers';
 import { expect, test, unroute } from '../fixtures';
 import { cleanupAgent } from '../agents.helpers';
 import { openPanel } from './panels';
+import { newAutomation, openAutomations } from '../automations.helpers';
 
 async function seedSchedules(page: Page, count: number) {
   const token = await getAccessToken(page);
@@ -119,7 +120,7 @@ function syntheticSchedule(
 }
 
 test.describe('quieter management panels', () => {
-  test('filtering preserves capacity and usable row controls @scenario:schedule-filter-keeps-quota-and-actions', async ({
+  test('filtering Automations by name keeps the schedule quota and usable row controls @scenario:schedule-filter-keeps-quota-and-actions', async ({
     page,
   }) => {
     test.setTimeout(120_000);
@@ -130,94 +131,55 @@ test.describe('quieter management panels', () => {
     const fixture = await seedSchedules(page, initial.limits.maxPerUser);
 
     try {
-      await openPanel(page, 'schedules', 'Scheduled chats');
-      const panel = page.getByRole('region', { name: 'Scheduled chats', exact: true });
+      const panel = await openAutomations(page);
       const count = fixture.schedules.length;
-      const quota = panel.getByText(`${count} of ${initial.limits.maxPerUser} schedules used`);
-      const create = panel.getByRole('button', { name: 'New schedule', exact: true });
-      const filter = panel.getByRole('textbox', { name: 'Filter schedules...' });
-      const fade = panel.locator('[aria-hidden="true"].pointer-events-none');
+      const filter = panel.getByRole('textbox', { name: 'Search automations' });
       const schedule = fixture.schedules[0];
+      /** At the limit New automation still opens, but its Schedule entry cannot be chosen. */
+      const expectScheduleHeldBack = async () => {
+        await newAutomation(page).click();
+        await expect(
+          page.getByRole('menuitem', { name: 'Schedule (at your schedule limit)', exact: true }),
+        ).toHaveAttribute('aria-disabled', 'true');
+        await page.keyboard.press('Escape');
+      };
 
-      await expect(panel.getByTestId('schedule-card')).toHaveCount(count);
-      await expect(fade).toHaveCSS('opacity', '1');
-      const announcement = panel.locator('[aria-live="polite"]');
+      await expect(panel.getByTestId('automation-row')).toHaveCount(count);
+      await expectScheduleHeldBack();
+
       await filter.fill(schedule.name);
-      await expect(panel.getByTestId('schedule-card')).toHaveCount(1);
-      await expect(announcement).toHaveText('1 result found');
-      await expect(fade).toHaveCSS('opacity', '0');
-      await expect(quota).toBeVisible();
-      await expect(create).toBeDisabled();
+      await expect(panel.getByTestId('automation-row')).toHaveCount(1);
+      await expectScheduleHeldBack();
 
       await filter.fill('no matching schedule');
-      await expect(panel.getByText('No schedules match your search')).toBeVisible();
-      await expect(announcement).toHaveText('0 results found');
-      await expect(quota).toBeVisible();
-      await expect(create).toBeDisabled();
+      await expect(panel.getByText('No automation matches these filters.')).toBeVisible();
+      await expectScheduleHeldBack();
       await filter.clear();
-      await expect(fade).toHaveCSS('opacity', '1');
+      await expect(panel.getByTestId('automation-row')).toHaveCount(count);
 
-      const card = panel.getByTestId('schedule-card').filter({ hasText: schedule.name });
-      const toggle = card.getByRole('switch', { name: `Enabled: ${schedule.name}`, exact: true });
-      await expect(toggle).toBeChecked();
-      await toggle.click();
-      await expect(toggle).not.toBeChecked();
-      await toggle.press('Tab');
-      const menu = card.getByRole('button', {
-        name: `Schedule options: ${schedule.name}`,
+      const row = panel.locator(`[data-automation-id="${schedule.id}"]`);
+      // No inline switch per row: turning off happens through the More menu.
+      await expect(row.getByRole('switch')).toHaveCount(0);
+      await row.hover();
+      const menu = row.getByRole('button', {
+        name: `More options: ${schedule.name}`,
         exact: true,
       });
-      await expect(menu).toBeFocused();
-      await menu.press('Enter');
+      await menu.click();
+      await page.getByRole('menuitem', { name: 'Turn off', exact: true }).click();
+      await expect(row).toContainText('Off');
+
+      await row.hover();
+      await menu.click();
       await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
-      await expect(page.getByRole('dialog', { name: 'Edit schedule' })).toBeVisible();
-      await page.keyboard.press('Escape');
-      await expect(page.getByRole('dialog', { name: 'Edit schedule' })).toBeHidden();
+      await expect(page.getByRole('form', { name: 'Edit schedule' })).toBeVisible();
+      await page.getByRole('button', { name: 'Back to automations' }).click();
+      await expect(page.getByRole('form', { name: 'Edit schedule' })).toBeHidden();
 
       await page.reload();
-      await openPanel(page, 'schedules', 'Scheduled chats');
-      await expect(toggle).not.toBeChecked();
-
-      // Supply the historical run variant without starting the scheduling engine.
-      await page.route('**/api/schedules', async (route) => {
-        if (route.request().method() !== 'GET') {
-          await route.continue();
-          return;
-        }
-        const response = await route.fetch();
-        const data = (await response.json()) as TSchedulesResponse;
-        await route.fulfill({
-          response,
-          json: {
-            ...data,
-            schedules: data.schedules.map((item) =>
-              item.id === schedule.id
-                ? {
-                    ...item,
-                    lastRun: {
-                      status: 'success',
-                      firedAt: '2026-09-01T00:00:00.000Z',
-                      conversationId: 'historical-schedule-run',
-                    },
-                  }
-                : item,
-            ),
-          },
-        });
-      });
-      await page.reload();
-      await openPanel(page, 'schedules', 'Scheduled chats');
-      const lastRun = card.getByRole('button', { name: 'Paused: Last run', exact: true });
-      await expect(lastRun).toBeVisible();
-      await expect(lastRun).toHaveText('Paused');
-
-      await toggle.click();
-      await expect(toggle).toBeChecked();
-      const historyLink = card.getByRole('link', {
-        name: `Last run: ${schedule.name}`,
-        exact: true,
-      });
-      await expect(historyLink).toHaveAttribute('href', '/c/historical-schedule-run');
+      const reloaded = await openAutomations(page);
+      const reloadedRow = reloaded.locator(`[data-automation-id="${schedule.id}"]`);
+      await expect(reloadedRow).toContainText('Off');
 
       // Keep the panel visible while removing schedule-writing controls.
       await page.route('**/api/roles/*', async (route) => {
@@ -235,10 +197,12 @@ test.describe('quieter management panels', () => {
         });
       });
       await page.reload();
-      await openPanel(page, 'schedules', 'Scheduled chats');
-      await expect(card.getByRole('switch')).toHaveCount(0);
-      await expect(historyLink).toBeVisible();
-      await expect(historyLink).toHaveAttribute('href', '/c/historical-schedule-run');
+      const readOnlyPanel = await openAutomations(page);
+      const readOnlyRow = readOnlyPanel.locator(`[data-automation-id="${schedule.id}"]`);
+      await expect(readOnlyRow.getByRole('switch')).toHaveCount(0);
+      await expect(
+        readOnlyRow.getByRole('button', { name: `More options: ${schedule.name}` }),
+      ).toHaveCount(0);
     } finally {
       await unroute(page, '**/api/schedules');
       await unroute(page, '**/api/roles/*');
@@ -246,17 +210,35 @@ test.describe('quieter management panels', () => {
     }
   });
 
-  test('loading rows keep their height and failed lists offer retry @scenario:schedule-loading-and-error-preserve-panel-usability', async ({
+  test('Automations says it is loading, and a failed schedule list offers retry @scenario:schedule-loading-and-error-preserve-panel-usability', async ({
     page,
   }) => {
     test.setTimeout(120_000);
     await page.goto('/c/new');
     const fixture = await seedSchedules(page, 5);
+    let holdLoading = true;
     let releaseLoading = () => {};
     const loading = new Promise<void>((resolve) => {
-      releaseLoading = resolve;
+      releaseLoading = () => {
+        holdLoading = false;
+        resolve();
+      };
     });
     let failRequests = false;
+    // Keep the sidebar conversation list loading alongside schedules so both status indicators overlap.
+    await page.route('**/api/convos*', async (route) => {
+      if (
+        !holdLoading ||
+        route.request().method() !== 'GET' ||
+        new URL(route.request().url()).pathname !== '/api/convos'
+      ) {
+        await route.continue();
+        return;
+      }
+      const response = await route.fetch();
+      await loading;
+      await route.fulfill({ response });
+    });
     await page.route('**/api/schedules', async (route) => {
       if (route.request().method() !== 'GET') {
         await route.continue();
@@ -272,37 +254,31 @@ test.describe('quieter management panels', () => {
     });
 
     try {
-      await openPanel(page, 'schedules', 'Scheduled chats');
-      const panel = page.getByRole('region', { name: 'Scheduled chats', exact: true });
-      const create = panel.getByRole('button', { name: 'New schedule', exact: true });
-      const busy = panel.locator('[aria-busy="true"]');
-      const placeholders = busy.locator(':scope > [aria-hidden="true"] > div');
-      await expect(placeholders).toHaveCount(5);
-      await expect(create).toBeDisabled();
-      const loadingHeight = await placeholders
-        .first()
-        .evaluate((row) => row.getBoundingClientRect().height);
+      await page.goto('/c/new', { timeout: 15_000 });
+      await openPanel(page, 'automations', 'Automations');
+      const panel = page.getByTestId('automations-panel');
+      await expect(panel.locator('[aria-busy="true"]')).toBeVisible();
+      await expect(panel.getByText('Loading...')).toBeAttached();
+      // New automation stays usable while the list loads, and while it fails to.
+      await expect(newAutomation(page)).toBeVisible();
       releaseLoading();
 
-      const rows = panel.getByTestId('schedule-card');
+      const rows = panel.getByTestId('automation-row');
       await expect(rows).toHaveCount(5);
-      const loadedHeight = await rows.first().evaluate((row) => row.getBoundingClientRect().height);
-      expect(Math.abs(loadedHeight - loadingHeight)).toBeLessThanOrEqual(1);
-      await expect(create).toBeEnabled();
+      await expect(newAutomation(page)).toBeEnabled();
 
       failRequests = true;
       await page.reload();
-      await openPanel(page, 'schedules', 'Scheduled chats');
-      await expect(panel.getByText("Couldn't load your scheduled chats")).toBeVisible({
-        timeout: 20_000,
-      });
-      await expect(create).toBeDisabled();
+      await openPanel(page, 'automations', 'Automations');
+      await expect(panel.getByText('This could not be loaded.')).toBeVisible({ timeout: 20_000 });
+      await expect(rows).toHaveCount(0);
+      await expect(newAutomation(page)).toBeVisible();
       failRequests = false;
       await panel.getByRole('button', { name: 'Retry', exact: true }).click();
       await expect(rows).toHaveCount(5);
-      await expect(create).toBeEnabled();
     } finally {
       releaseLoading();
+      await unroute(page, '**/api/convos*');
       await unroute(page, '**/api/schedules');
       await cleanupSchedules(page, fixture);
     }
@@ -328,7 +304,7 @@ test.describe('quieter management panels', () => {
     await expect(file).toHaveCount(0);
     await disclosure.press('Enter');
     await file.click();
-    await expect(page).toHaveURL(/\/skills\/[^?]+\?file=guide.txt$/);
+    await expect(page).toHaveURL(/[?&]skill=[^&]+&file=guide\.txt$/);
     await expect(page.getByText('deployment skill file fixture', { exact: true })).toBeVisible();
   });
 
@@ -350,7 +326,14 @@ test.describe('quieter management panels', () => {
       createdAt: '2026-09-01T00:00:00.000Z',
       updatedAt: '2026-09-01T00:00:00.000Z',
     }));
-    await page.route('**/api/files', (route) => route.fulfill({ json: files }));
+    await page.route('**/api/files*', (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname !== '/api/files') return route.fallback();
+      if (url.searchParams.get('paged') === 'true') {
+        return route.fulfill({ json: { files, nextCursor: null, total: files.length } });
+      }
+      return route.fulfill({ json: files });
+    });
     await page.goto('/c/new');
     await page.getByTestId('nav-user').click();
     await page
@@ -421,17 +404,16 @@ test.describe('quieter management panels', () => {
 
     try {
       await page.goto('/c/new');
-      await openPanel(page, 'schedules', 'Scheduled chats');
-      const panel = page.getByRole('region', { name: 'Scheduled chats', exact: true });
-      const balanceCard = panel.getByTestId('schedule-card').filter({ hasText: balance.name });
-      const overlapCard = panel.getByTestId('schedule-card').filter({ hasText: overlap.name });
-      await expect(balanceCard).toBeVisible();
-      await expect(overlapCard).toBeVisible();
+      const panel = await openAutomations(page);
+      const attention = panel.getByRole('region', { name: 'Needs attention' });
+      const schedules = panel.getByRole('region', { name: 'Schedules' });
+      const balanceRow = attention.getByTestId('automation-row').filter({ hasText: balance.name });
+      const overlapRow = schedules.getByTestId('automation-row').filter({ hasText: overlap.name });
+      await expect(balanceRow).toBeVisible();
+      await expect(overlapRow).toBeVisible();
 
-      await expect(balanceCard.getByText('Skipped', { exact: true })).toBeVisible();
-      await expect(overlapCard.getByText('Skipped', { exact: true })).toHaveCount(0);
-      await expect(balanceCard.locator('svg.text-status-warning')).toHaveCount(1);
-      await expect(overlapCard.locator('svg.text-status-warning')).toHaveCount(0);
+      await expect(balanceRow.getByText('Attention', { exact: true })).toBeVisible();
+      await expect(overlapRow.getByText('Attention', { exact: true })).toHaveCount(0);
     } finally {
       await unroute(page, '**/api/schedules');
     }

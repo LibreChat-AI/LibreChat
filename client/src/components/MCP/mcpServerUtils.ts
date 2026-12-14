@@ -229,3 +229,8 @@ export function getMCPServerAction({
 export function shouldShowActionButton(statusIconProps?: MCPServerStatusIconProps | null): boolean {
   return statusIconProps != null && getMCPServerAction(statusIconProps) != null;
 }
+
+/** True when clipped text overflows its box either horizontally (`truncate`) or vertically (`line-clamp-*`). */
+export function isTextTruncated(element: HTMLElement): boolean {
+  return element.scrollWidth > element.clientWidth || element.scrollHeight > element.clientHeight;
+}

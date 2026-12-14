@@ -8,20 +8,15 @@ import {
   megabyte,
   QueryKeys,
   Constants,
-  EToolResources,
   FileSources,
+  inferMimeType,
+  isSvgMimeType,
+  EToolResources,
   mergeFileConfig,
-  isAssistantsEndpoint,
   isEphemeralAgentId,
   getEndpointFileConfig,
-  defaultAssistantsVersion,
 } from 'librechat-data-provider';
-import type {
-  TError,
-  EModelEndpoint,
-  TEndpointsConfig,
-  EndpointFileConfig,
-} from 'librechat-data-provider';
+import type { TError, EModelEndpoint, EndpointFileConfig } from 'librechat-data-provider';
 import type { TConversation } from 'librechat-data-provider';
 import type { SkippedUpload, UploadPartition } from '~/utils';
 import type { ExtendedFile, FileSetter } from '~/common';
@@ -317,9 +312,14 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
     }
     const duplicates: string[] = [];
     const oversized: string[] = [];
+    const unsupported: string[] = [];
     for (const { file, reason } of skipped) {
       if (reason === 'duplicate') {
         duplicates.push(file.name);
+        continue;
+      }
+      if (reason === 'unsupportedType') {
+        unsupported.push(file.name);
         continue;
       }
       oversized.push(file.name);
@@ -335,13 +335,15 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
         }),
       );
     }
+    if (unsupported.length > 0) {
+      setError(localize('com_error_files_skipped_type', { 0: unsupported.join(', ') }));
+    }
   };
   const { addFile, replaceFile, updateFileById, deleteFileById } = useUpdateFiles(fileSetter);
   const { isConfigPending, waitForConfig, resizeImageIfNeeded } = useClientResize();
 
   const agent_id = params?.additionalMetadata?.agent_id ?? '';
-  const assistant_id = params?.additionalMetadata?.assistant_id ?? '';
-  const isConversationUpload = !agent_id && !assistant_id;
+  const isConversationUpload = !agent_id;
   const endpointOverride = params?.endpointOverride;
   const endpointTypeOverride = params?.endpointTypeOverride;
   const endpointType = useMemo(
@@ -454,7 +456,7 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
             llmDeliveryPath: data.llmDeliveryPath,
             text: data.text,
           },
-          assistant_id ? true : false,
+          false,
           recovery.isCurrent,
         );
       },
@@ -521,7 +523,6 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
     if (
       lifecycle?.fileSearch ||
       !isConversationUpload ||
-      isAssistantsEndpoint(endpointType ?? endpoint) ||
       toolResource !== EToolResources.file_search ||
       !isEphemeralAgentId(conversation?.agent_id)
     ) {
@@ -638,48 +639,15 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
       }
     }
 
-    if (!isAssistantsEndpoint(endpointType ?? endpoint)) {
-      if (!agent_id) {
-        formData.append('message_file', 'true');
-      }
-      const tool_resource = extendedFile.tool_resource;
-      if (tool_resource != null) {
-        formData.append('tool_resource', tool_resource);
-      }
-      if (conversation?.agent_id != null && formData.get('agent_id') == null) {
-        formData.append('agent_id', conversation.agent_id);
-      }
-
-      uploadWithRecovery(formData, extendedFile, uploadLifecycle);
-      return;
-    }
-
-    const convoModel = conversation?.model ?? '';
-    const convoAssistantId = conversation?.assistant_id ?? '';
-
-    if (!assistant_id) {
+    if (!agent_id) {
       formData.append('message_file', 'true');
     }
-
-    const endpointsConfig = queryClient.getQueryData<TEndpointsConfig>([QueryKeys.endpoints]);
-    const version = endpointsConfig?.[endpoint]?.version ?? defaultAssistantsVersion[endpoint];
-
-    if (!assistant_id && convoAssistantId) {
-      formData.append('version', version);
-      formData.append('model', convoModel);
-      formData.append('assistant_id', convoAssistantId);
+    if (extendedFile.tool_resource != null) {
+      formData.append('tool_resource', extendedFile.tool_resource);
     }
-
-    const formVersion = (formData.get('version') ?? '') as string;
-    if (!formVersion) {
-      formData.append('version', version);
+    if (conversation?.agent_id != null && formData.get('agent_id') == null) {
+      formData.append('agent_id', conversation.agent_id);
     }
-
-    const formModel = (formData.get('model') ?? '') as string;
-    if (!formModel) {
-      formData.append('model', convoModel);
-    }
-
     uploadWithRecovery(formData, extendedFile, uploadLifecycle);
   };
 
@@ -769,14 +737,17 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
       return withoutSource;
     })();
 
-    /** Drop duplicates one by one rather than rejecting everything picked alongside them, and hand
-     * the survivors to `validateFiles`. Sizes wait for the partition below, once processing has
-     * settled each file's final bytes, which is also where the file count is finally applied: a
-     * file still headed for the discard pile must not spend a `fileLimit` slot. */
+    /** Drop duplicates and unsupported types one by one rather than rejecting everything picked
+     * alongside them, and hand the survivors to `validateFiles`. Sizes wait for the partition
+     * below, once processing has settled each file's final bytes, which is also where the file
+     * count is finally applied: a file still headed for the discard pile must not spend a
+     * `fileLimit` slot. */
     const selection = partitionUploads({
       files: filesForValidation,
       fileList,
       endpointFileConfig,
+      fileConfig: currentFileConfig,
+      toolResource: _toolResource,
       skipSizeValidation: true,
     });
     /** Nothing survived, so the whole selection is rejected and the untouched list reports it
@@ -1018,6 +989,8 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
         files: filesForValidation,
         fileList: processedFileList,
         endpointFileConfig,
+        fileConfig: currentFileConfig,
+        toolResource: _toolResource,
       });
       acceptedUploads = batch.keptIndices.map((index) => eligibleUploads[index]);
       const acceptedFiles = acceptedUploads.map(({ extendedFile }) => extendedFile.file as File);
@@ -1040,19 +1013,30 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
       if (!batchIsValid) {
         /** Nothing is left to upload, so this is the pre-existing all-or-nothing rejection and it
          * keeps reporting itself that way instead of as per-file skip notices. */
-        if (acceptedUploads.length === 0) {
+        if (acceptedUploads.length === 0 && processedFileList.length > 0) {
           const noDuplicates = validateFileDuplicates({
             files: filesForValidation,
             fileList: processedFileList,
             setError,
           });
           if (noDuplicates) {
-            validateFileSizes({
+            const sizesValid = validateFileSizes({
               files: filesForValidation,
               fileList: processedFileList,
               setError,
               endpointFileConfig,
             });
+            if (sizesValid) {
+              const unsupported = batch.skipped.find(({ reason }) => reason === 'unsupportedType');
+              if (unsupported) {
+                const fileType = inferMimeType(unsupported.file.name, unsupported.file.type);
+                setError(
+                  fileType
+                    ? localize('com_error_files_unsupported_type', { 0: fileType })
+                    : localize('com_error_files_type_unknown', { 0: unsupported.file.name }),
+                );
+              }
+            }
           }
         }
         discardProcessedUploads();
@@ -1097,7 +1081,15 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
         });
       }
 
-      if (extendedFile.file?.type.startsWith('image/') === true) {
+      const targetToolResource =
+        extendedFile.tool_resource ?? params?.additionalMetadata?.tool_resource;
+      if (
+        extendedFile.file?.type.startsWith('image/') === true &&
+        !(
+          targetToolResource === EToolResources.execute_code &&
+          isSvgMimeType(extendedFile.file.type)
+        )
+      ) {
         loadImage(extendedFile, preview, recovery);
         continue;
       }

@@ -5,7 +5,7 @@ import React from 'react';
 import { DndProvider } from 'react-dnd';
 import { getDefaultStore, useSetAtom } from 'jotai';
 import { HTML5Backend } from 'react-dnd-html5-backend';
-import { ReasoningEffort } from 'librechat-data-provider';
+import { ReasoningEffort, getPromotedSteerRequestId } from 'librechat-data-provider';
 import { act, render, screen, within, waitFor, fireEvent } from '@testing-library/react';
 import type { SteeringControls } from '../../../../react/steering/useSteering';
 import type { QueuedMessage } from '../../../../core/steer/types';
@@ -95,7 +95,10 @@ jest.mock('@librechat/client', () => {
       render
         ? ReactActual.cloneElement(render, props)
         : ReactActual.createElement('span', props, children),
-    useMediaQuery: () => true,
+    useMediaQuery: (query: string) =>
+      query === '(prefers-reduced-motion: reduce)'
+        ? Boolean(globalThis.matchMedia?.(query)?.matches)
+        : true,
     useToastContext: () => ({ showToast: mockShowToast }),
   };
 });
@@ -116,6 +119,7 @@ const mockEnqueue = jest.fn();
  *  the contract breaks compilation rather than passing quietly. */
 const steeringWith = (over: Partial<SteeringControls> = {}): SteeringControls =>
   ({
+    enabled: true,
     queueKey: CONVO_ID,
     duringRunActive: true,
     canSteer: true,
@@ -176,6 +180,7 @@ function renderQueue(
     canRestoreToComposer?: jest.Mock;
     onStartNewChat?: jest.Mock;
     portalRequestId?: string;
+    compactionQueued?: boolean;
   } = {},
 ) {
   return render(
@@ -186,6 +191,7 @@ function renderQueue(
           <Queue
             steering={steeringOverride}
             conversationId={CONVO_ID}
+            compactionQueued={handlers.compactionQueued}
             onRestoreToComposer={
               handlers.onRestoreToComposer ?? handlers.onEditToComposer ?? jest.fn()
             }
@@ -209,9 +215,26 @@ beforeEach(() => {
 describe('Queue', () => {
   beforeEach(() => jest.clearAllMocks());
 
-  it('renders nothing when the queue is empty', () => {
-    const { container } = renderQueue([]);
-    expect(container).toBeEmptyDOMElement();
+  it('renders no visible rail when nothing is queued', () => {
+    renderQueue([]);
+    expect(screen.queryByTestId('composer-queue')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('queued-compaction-row')).not.toBeInTheDocument();
+  });
+
+  it('renders the compaction notice on its own when steering is disabled', () => {
+    renderQueue([queued()], steeringWith({ enabled: false }), { compactionQueued: true });
+    expect(screen.getByTestId('queued-compaction-row')).toBeVisible();
+    expect(screen.getByText('Compaction queued', { selector: '[aria-live]' })).toBeInTheDocument();
+    expect(screen.queryByTestId('queued-message-row')).not.toBeInTheDocument();
+  });
+
+  it('keeps the status separate from actionable queued messages', () => {
+    renderQueue([queued()], steering, { compactionQueued: true });
+    const notice = screen.getByTestId('queued-compaction-row');
+    const messages = screen.getByRole('list', { name: 'Queued messages' });
+    expect(notice.parentElement).toBe(messages.parentElement);
+    expect(notice).not.toContainElement(screen.getByRole('button', { name: 'Send now' }));
+    expect(within(messages).getAllByRole('listitem')).toHaveLength(1);
   });
 
   it('renders a row per queued message with send now, remove and one options menu', () => {
@@ -290,7 +313,23 @@ describe('Queue', () => {
     expect(mockSendQueuedNow).not.toHaveBeenCalled();
   });
 
-  /* Answer mode (and Assistants still generating) leave duringRunActive false
+  it('holds send now until a stopped run has released, without promising a send at its end', () => {
+    renderQueue(
+      [queued()],
+      steeringWith({ stopping: true, canSteer: false, canSendQueuedNow: false }),
+    );
+    const sendButton = screen.getByRole('button', { name: 'Send now' });
+    expect(sendButton).toBeDisabled();
+    expect(sendButton).toHaveAttribute('title', 'Available once the response has stopped');
+    expect(
+      screen.queryByRole('img', { name: 'Sends when this response finishes' }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(sendButton);
+    expect(mockSendQueuedNow).not.toHaveBeenCalled();
+  });
+
+  /* Answer mode can leave duringRunActive false
      while isSubmitting is true; sendQueuedNow would no-op, so the control must
      not look actionable. */
   it('disables send now when no immediate send route exists', () => {
@@ -1045,9 +1084,59 @@ describe('Queue', () => {
       renderQueue([queued({ server: { id: 'server-q1', status: 'indeterminate' } })]);
 
       expect(screen.getByText('Awaiting reconciliation')).toBeInTheDocument();
+      expect(screen.getByText('Awaiting reconciliation')).toHaveAttribute(
+        'title',
+        expect.stringContaining('could not yet confirm whether this message reached the agent'),
+      );
       expect(screen.getByRole('button', { name: 'Send now' })).toBeDisabled();
       expect(screen.getByLabelText('Edit message')).toBeDisabled();
       expect(screen.getByLabelText('Remove message')).toBeDisabled();
+    });
+
+    it('lets the owner remove an admission the server gave up confirming', () => {
+      renderQueue([
+        queued({
+          server: { id: 'server-q1', status: 'rejected', errorCode: 'ADMISSION_UNCONFIRMED' },
+        }),
+      ]);
+
+      expect(screen.getByText('Delivery unconfirmed')).toHaveAttribute(
+        'title',
+        expect.stringContaining('Check the conversation before sending it again'),
+      );
+      expect(screen.queryByText('Awaiting reconciliation')).not.toBeInTheDocument();
+      expect(screen.getByLabelText('Remove message')).toBeEnabled();
+    });
+
+    it.each(['PARENT_NOT_FOUND', 'PREDECESSOR_ABORTED', 'PREDECESSOR_FAILED'])(
+      'explains a promoted steer held after its run was interrupted (%s)',
+      (errorCode) => {
+        renderQueue([
+          queued({
+            clientRequestId: getPromotedSteerRequestId('client-steer-1'),
+            server: { id: 'server-q1', status: 'rejected', errorCode },
+          }),
+        ]);
+
+        const label = screen.getByText('Interrupted, not sent');
+        expect(label).toHaveAttribute('title', expect.stringContaining('server restarted'));
+        expect(label).toHaveTextContent('Send it now, edit it, or remove it.');
+        expect(screen.queryByText('Queued message failed')).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Send now' })).toBeEnabled();
+        expect(screen.getByLabelText('Remove message')).toBeEnabled();
+      },
+    );
+
+    it('keeps the generic failure for a directly queued turn whose branch is gone', () => {
+      renderQueue([
+        queued({
+          clientRequestId: 'client-request-1',
+          server: { id: 'server-q1', status: 'rejected', errorCode: 'PARENT_NOT_FOUND' },
+        }),
+      ]);
+
+      expect(screen.getByText('Queued message failed')).toBeInTheDocument();
+      expect(screen.queryByText('Interrupted, not sent')).not.toBeInTheDocument();
     });
 
     it('dismisses an expired uncertain row without discarding or restoring it', () => {
@@ -1119,6 +1208,177 @@ describe('Queue', () => {
     it('offers nothing on a recovered row', () => {
       renderQueue([queued({ recoverySteerId: 'srv-1' })]);
       expect(screen.queryByTestId('queued-interrupt-now')).not.toBeInTheDocument();
+    });
+  });
+
+  describe('compositor-only queue motion', () => {
+    const realMatchMedia = window.matchMedia;
+    const mockMatchMedia = (reduced: boolean) => {
+      window.matchMedia = ((query: string) =>
+        ({
+          matches:
+            query === '(prefers-reduced-motion: reduce)' ? reduced : query === '(hover: hover)',
+          media: query,
+          onchange: null,
+          addListener: jest.fn(),
+          removeListener: jest.fn(),
+          addEventListener: jest.fn(),
+          removeEventListener: jest.fn(),
+          dispatchEvent: jest.fn(),
+        }) as unknown as MediaQueryList) as typeof window.matchMedia;
+    };
+
+    afterEach(() => {
+      window.matchMedia = realMatchMedia;
+      jest.useRealTimers();
+    });
+
+    it('animates only the mounting rail once, then animates newly appended rows without inline height/transform styles', () => {
+      mockMatchMedia(false);
+      let setQueue: (items: QueuedMessage[]) => void = () => undefined;
+      const Driver = () => {
+        setQueue = useSetAtom(queuedMessagesByConvoId(CONVO_ID));
+        return null;
+      };
+      const { container } = render(
+        <SeedStore
+          init={() =>
+            getDefaultStore().set(queuedMessagesByConvoId(CONVO_ID), [queued({ id: 'q1' })])
+          }
+        >
+          <Driver />
+          <DndProvider backend={HTML5Backend}>
+            <Queue
+              steering={steering}
+              conversationId={CONVO_ID}
+              onRestoreToComposer={jest.fn()}
+              canRestoreToComposer={() => true}
+              onStartNewChat={jest.fn()}
+            />
+          </DndProvider>
+        </SeedStore>,
+      );
+
+      const rail = container.querySelector('[data-queue-rail="true"]') as HTMLElement;
+      expect(rail).toHaveAttribute('data-queue-enter', 'true');
+      expect(rail.style.height).toBe('');
+
+      const initialRow = screen.getByTestId('queued-message-row');
+      expect(initialRow).not.toHaveAttribute('data-queue-row-enter');
+      expect(initialRow.style.height).toBe('');
+      expect(initialRow.style.transform).toBe('');
+
+      const dispatchAnimEnd = (target: HTMLElement, animationName: string) => {
+        const event = Object.assign(new Event('animationend', { bubbles: true }), {
+          animationName,
+        });
+        fireEvent(target, event);
+      };
+
+      // Child animationend must not prematurely clear the rail entrance.
+      dispatchAnimEnd(initialRow, 'composer-queue-enter');
+      expect(rail).toHaveAttribute('data-queue-enter', 'true');
+
+      // Wrong animationName on rail itself must not clear it either.
+      dispatchAnimEnd(rail, 'other-animation');
+      expect(rail).toHaveAttribute('data-queue-enter', 'true');
+
+      // Guarded own animationend clears data-queue-enter cleanly.
+      dispatchAnimEnd(rail, 'composer-queue-enter');
+      expect(rail).not.toHaveAttribute('data-queue-enter');
+
+      // Appending a second row while the rail is open plays a one-shot row entrance.
+      act(() => setQueue([queued({ id: 'q1' }), queued({ id: 'q2', text: 'second' })]));
+      const rows = screen.getAllByTestId('queued-message-row');
+      expect(rows[0]).not.toHaveAttribute('data-queue-row-enter');
+      expect(rows[1]).toHaveAttribute('data-queue-row-enter', 'true');
+
+      // Reordering cancels an in-flight row entrance immediately so moved DOM nodes never replay it.
+      act(() => setQueue([queued({ id: 'q2', text: 'second' }), queued({ id: 'q1' })]));
+      const reordered = screen.getAllByTestId('queued-message-row');
+      expect(reordered[0]).not.toHaveAttribute('data-queue-row-enter');
+      expect(reordered[1]).not.toHaveAttribute('data-queue-row-enter');
+    });
+
+    it('clears one-shot entrance on animationcancel or bounded fallback timer and cleans up on unmount', () => {
+      jest.useFakeTimers();
+      mockMatchMedia(false);
+      let setQueue: (items: QueuedMessage[]) => void = () => undefined;
+      const Driver = () => {
+        setQueue = useSetAtom(queuedMessagesByConvoId(CONVO_ID));
+        return null;
+      };
+      const { container, unmount } = render(
+        <SeedStore
+          init={() =>
+            getDefaultStore().set(queuedMessagesByConvoId(CONVO_ID), [queued({ id: 'q1' })])
+          }
+        >
+          <Driver />
+          <DndProvider backend={HTML5Backend}>
+            <Queue
+              steering={steering}
+              conversationId={CONVO_ID}
+              onRestoreToComposer={jest.fn()}
+              canRestoreToComposer={() => true}
+              onStartNewChat={jest.fn()}
+            />
+          </DndProvider>
+        </SeedStore>,
+      );
+
+      const rail = container.querySelector('[data-queue-rail="true"]') as HTMLElement;
+      expect(rail).toHaveAttribute('data-queue-enter', 'true');
+      fireEvent(rail, new Event('animationcancel', { bubbles: false }));
+      expect(rail).not.toHaveAttribute('data-queue-enter');
+
+      act(() => setQueue([queued({ id: 'q1' }), queued({ id: 'q2', text: 'second' })]));
+      const appended = screen.getAllByTestId('queued-message-row')[1];
+      expect(appended).toHaveAttribute('data-queue-row-enter', 'true');
+
+      act(() => {
+        jest.advanceTimersByTime(250);
+      });
+      expect(appended).not.toHaveAttribute('data-queue-row-enter');
+
+      // Unmounting with an active entrance cleans up timers cleanly.
+      act(() => setQueue([queued({ id: 'q1' }), queued({ id: 'q2' }), queued({ id: 'q3' })]));
+      unmount();
+      expect(() => jest.advanceTimersByTime(500)).not.toThrow();
+    });
+
+    it('skips entrance motion on first render when prefers-reduced-motion is enabled', () => {
+      mockMatchMedia(true);
+      let setQueue: (items: QueuedMessage[]) => void = () => undefined;
+      const Driver = () => {
+        setQueue = useSetAtom(queuedMessagesByConvoId(CONVO_ID));
+        return null;
+      };
+      const { container } = render(
+        <SeedStore
+          init={() =>
+            getDefaultStore().set(queuedMessagesByConvoId(CONVO_ID), [queued({ id: 'q1' })])
+          }
+        >
+          <Driver />
+          <DndProvider backend={HTML5Backend}>
+            <Queue
+              steering={steering}
+              conversationId={CONVO_ID}
+              onRestoreToComposer={jest.fn()}
+              canRestoreToComposer={() => true}
+              onStartNewChat={jest.fn()}
+            />
+          </DndProvider>
+        </SeedStore>,
+      );
+
+      const rail = container.querySelector('[data-queue-rail="true"]');
+      expect(rail).not.toHaveAttribute('data-queue-enter');
+      act(() => setQueue([queued({ id: 'q1' }), queued({ id: 'q2', text: 'second' })]));
+      for (const row of screen.getAllByTestId('queued-message-row')) {
+        expect(row).not.toHaveAttribute('data-queue-row-enter');
+      }
     });
   });
 });

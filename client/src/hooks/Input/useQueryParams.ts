@@ -1,6 +1,7 @@
 import { useEffect, useCallback, useRef, useState, useMemo } from 'react';
 import isEqual from 'lodash/isEqual';
 import { useRecoilValue } from 'recoil';
+import { isRetiredEndpoint } from 'librechat-data-provider';
 import { useLocation, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -38,6 +39,7 @@ import {
   setAgentListQueryData,
 } from '~/data-provider';
 import { useAuthContext, useAgentsMap, useDefaultConvo, useSubmitMessage } from '~/hooks';
+import { EDITOR_PARAMS } from '~/components/Workspace/Editor/params';
 import { useChatContext, useChatFormContext } from '~/Providers';
 import { isHistoryRevalidating } from '~/hooks/Chat/ask/guards';
 import { consumeComposerQuery } from '~/utils/drafts';
@@ -174,6 +176,14 @@ export default function useQueryParams({
     const projectId = routeRef.current.projectId;
     if (projectId) {
       preservedParams.set(PROJECT_ID_SEARCH_PARAM, projectId);
+    }
+    /* The editor dialog is not a chat setting: consuming the chat's query must not close it. */
+    const current = new URLSearchParams(window.location.search);
+    for (const key of EDITOR_PARAMS) {
+      const value = current.get(key);
+      if (value != null) {
+        preservedParams.set(key, value);
+      }
     }
     return preservedParams;
   }, []);
@@ -323,14 +333,15 @@ export default function useQueryParams({
 
   const areSettingsApplied = useCallback(() => {
     const convo = conversationRef.current;
-    if (!convo) return false;
+    if (!convo || isRetiredEndpoint(convo.endpoint) || isRetiredEndpoint(convo.endpointType))
+      return false;
     if (!validSettingsRef.current) return true;
 
     const endpointsConfig = queryClient.getQueryData<TEndpointsConfig>([QueryKeys.endpoints]) ?? {};
     const normalizedSettings = convo.endpoint
       ? parseConvo({
-          endpoint: convo.endpoint,
-          endpointType: convo.endpointType,
+          endpoint: convo.endpoint as EModelEndpoint,
+          endpointType: convo.endpointType as EModelEndpoint | null | undefined,
           conversation: validSettingsRef.current,
           defaultParamsEndpoint: getDefaultParamsEndpoint(endpointsConfig, convo.endpoint),
         })

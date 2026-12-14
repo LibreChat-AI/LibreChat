@@ -13,19 +13,18 @@ import {
   resolveCodeWorkspaceEnvironments,
 } from '@librechat/chat';
 import type {
-  CodeWorkspaceState,
-  CodeWorkspaceSubmission,
-  CodeWorkspaceTransition,
-  CodeWorkspaceEnvironmentResult,
-} from '@librechat/chat';
-import type {
   TConfig,
   TConversation,
   CodeEnvironmentMode,
   CodeWorkspaceSelection,
   TPublicCodeEnvironment,
 } from 'librechat-data-provider';
-import type { CodeWorkspaceInputs } from '@librechat/chat';
+import type {
+  CodeWorkspaceInputs,
+  CodeWorkspaceStatus,
+  CodeWorkspaceSubmission,
+  CodeWorkspaceEnvironmentResult,
+} from '@librechat/chat';
 import type { CodeEnvironmentReconciliation } from '~/store/codeEnvironmentReconciliation';
 import {
   useGetStartupConfig,
@@ -45,17 +44,13 @@ export type {
   CodeWorkspaceEnvironmentResult,
 } from '@librechat/chat';
 
-export interface CodeWorkspaceResult {
+export interface CodeWorkspaceResult extends CodeWorkspaceStatus {
   recovery?: CodeEnvironmentReconciliation;
   required: boolean;
   supportsEnvironmentDecisions: boolean;
   locked: boolean;
   mode?: CodeEnvironmentMode;
-  state: CodeWorkspaceState;
   canSubmit: boolean;
-  /** Whether the composer shows the workspace control. A chat running without an attached
-   *  environment keeps it, so the state it is in stays visible and reversible. */
-  visible: boolean;
   environments: CodeWorkspaceEnvironmentResult[];
   /** Alternative machines are discovered on demand; an idle machine never blocks this chat. */
   machineOptions?: TPublicCodeEnvironment[];
@@ -64,7 +59,6 @@ export interface CodeWorkspaceResult {
   machineChoiceOwners?: Array<{ agentId: string; environmentIds: string[] }>;
   /** Fixed graph targets must survive an alternative pick for a different agent. */
   fixedMachineIds?: string[];
-  transition?: CodeWorkspaceTransition;
   selections?: CodeWorkspaceSelection[];
   resolveSelections: (
     selections?: CodeWorkspaceSelection[],
@@ -183,6 +177,7 @@ export default function useCodeWorkspace(
   } = resolveCodeWorkspaceEnvironments({
     conversation,
     metadata: workspaceMetadata,
+    primaryAgent,
     statuses,
     attachedEnvironmentIds,
     undecided,
@@ -264,7 +259,7 @@ export default function useCodeWorkspace(
     ],
   );
   const canSubmit = resolveSubmission(storedSelections, conversation?.codeEnvironmentMode) != null;
-  const { state, transition, visible } = resolveCodeWorkspaceStatus({
+  const status = resolveCodeWorkspaceStatus({
     conversation,
     protocol,
     locked,
@@ -286,20 +281,18 @@ export default function useCodeWorkspace(
     [preferences, workspaceMetadata.preferenceAgentIds],
   );
   return {
+    ...status,
     recovery,
     required,
     supportsEnvironmentDecisions,
     locked,
     mode: inferredMode,
-    state,
     canSubmit,
-    visible,
     environments: environmentResults,
     machineOptions,
     machineOptionGroups,
     machineChoiceOwners,
     fixedMachineIds,
-    transition,
     selections,
     resolveSelections,
     resolveSubmission,

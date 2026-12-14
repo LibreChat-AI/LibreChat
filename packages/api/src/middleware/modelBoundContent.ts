@@ -13,8 +13,7 @@ import type {
 } from 'librechat-data-provider';
 import type {
   AgentContentInput,
-  AssistantActionContentInput,
-  AssistantContentInput,
+  ActionContentInput,
   FileContentInput,
   MemoryContentInput,
   SkillContentInput,
@@ -51,21 +50,20 @@ import {
   UninspectableFileError,
 } from '../protection/files';
 import {
-  extractAgentContent,
-  extractAssistantActionContent,
-  extractAssistantContent,
-  extractFileContent,
-  extractMemoryContent,
-  extractSkillContent,
-  extractStoredMessageContent,
-} from '../protection/adapters/submissions';
-import {
   MAX_USER_SUBMITTED_PATHS,
   getCapturedUserSubmittedPathMetadata,
   getSafeUserSubmittedPathSegments,
   getUserSubmittedMessageFieldPathState,
   getUserSubmittedPathState,
 } from '../protection/provenance';
+import {
+  extractAgentContent,
+  extractActionContent,
+  extractFileContent,
+  extractMemoryContent,
+  extractSkillContent,
+  extractStoredMessageContent,
+} from '../protection/adapters/submissions';
 import { projectAgentFileInspection, visitAgentFileInspectionUnits } from '../protection/metadata';
 import { extractMessageContent, snapshotExternalMessages } from '../protection/adapters/messages';
 import { ContentTraversalLimitError } from '../protection/adapters/nested';
@@ -742,8 +740,7 @@ export interface ModelBoundContentInput {
   /** Persisted chat history: user rows plus structured tool fragments are re-inspected. */
   readonly storedMessages?: readonly StoredModelBoundMessage[];
   readonly agents?: readonly (AgentContentInput | null | undefined)[];
-  readonly assistants?: readonly (AssistantContentInput | null | undefined)[];
-  readonly actions?: readonly (AssistantActionContentInput | null | undefined)[];
+  readonly actions?: readonly (ActionContentInput | null | undefined)[];
   readonly skills?: readonly (SkillContentInput | null | undefined)[];
   readonly memories?: readonly (MemoryContentInput | string | null | undefined)[];
   readonly files?: readonly (FileContentInput | string | null | undefined)[];
@@ -3902,12 +3899,8 @@ function inspectModelBoundContent(
     }
     appendExtractedContent(() => extractAgentContent(agent, inspector?.shouldInspect));
   }
-  for (const assistant of input.assistants ?? []) {
-    assertInspectableFileInput(input.filters, assistant);
-    appendExtractedContent(() => extractAssistantContent(assistant, inspector?.shouldInspect));
-  }
   for (const action of input.actions ?? []) {
-    appendExtractedContent(() => extractAssistantActionContent(action, inspector?.shouldInspect));
+    appendExtractedContent(() => extractActionContent(action, inspector?.shouldInspect));
   }
   for (const skill of input.skills ?? []) {
     appendExtractedContent(() => extractSkillContent(skill));

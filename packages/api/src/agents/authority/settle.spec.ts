@@ -1,5 +1,5 @@
 import type { SubjectAdapter } from './subject';
-import { createRunSettler } from './settle';
+import { createRunSettler, settleStoppedTurn } from './settle';
 
 type Adapter = Pick<SubjectAdapter, 'claims' | 'settle'>;
 
@@ -81,5 +81,66 @@ describe('createRunSettler', () => {
       createRunSettler([silent, mine])(subscription, { status: 'success' }),
     ).resolves.toBe(true);
     expect(mine.settle).toHaveBeenCalled();
+  });
+});
+
+describe('settleStoppedTurn', () => {
+  const stopped = async () => ({ createdAt: 1000, status: 'aborted' });
+
+  it('settles a generation its Stop ended as stopped, for that generation', async () => {
+    const settle = jest.fn(async () => true);
+    const turn = { aborted: true, current: stopped, conversationId: 'convo-1', jobCreatedAt: 1000 };
+    await expect(settleStoppedTurn(settle, subscription, turn)).resolves.toBe(true);
+    expect(settle).toHaveBeenCalledWith(subscription, {
+      status: 'interrupted',
+      error: 'Scheduled run was stopped',
+      conversationId: 'convo-1',
+      jobCreatedAt: 1000,
+    });
+  });
+
+  it.each([
+    [
+      'a newer generation holds the conversation',
+      async () => ({ createdAt: 2000, status: 'running' }),
+    ],
+    ['the job is gone', async () => undefined],
+    ['its own job did not end aborted', async () => ({ createdAt: 1000, status: 'complete' })],
+  ])('leaves an aborted turn alone when %s', async (_name, current) => {
+    const settle = jest.fn(async () => true);
+    const turn = { aborted: true, current, jobCreatedAt: 1000 };
+    await expect(settleStoppedTurn(settle, subscription, turn)).resolves.toBe(true);
+    expect(settle).not.toHaveBeenCalled();
+  });
+
+  it('reads nothing for a turn whose signal never fired', async () => {
+    const settle = jest.fn(async () => true);
+    const current = jest.fn(stopped);
+    await settleStoppedTurn(settle, subscription, { aborted: false, current, jobCreatedAt: 1000 });
+    expect(current).not.toHaveBeenCalled();
+    expect(settle).not.toHaveBeenCalled();
+  });
+
+  it('answers false, without throwing, when the job cannot be read', async () => {
+    const settle = jest.fn(async () => true);
+    const current = async () => {
+      throw new Error('store down');
+    };
+    const turn = { aborted: true, current, jobCreatedAt: 1000 };
+    await expect(settleStoppedTurn(settle, subscription, turn)).resolves.toBe(false);
+    expect(settle).not.toHaveBeenCalled();
+  });
+
+  it("records a stopped subscription run through the subject's own settle", async () => {
+    const mine = adapter('subscription');
+    const settle = createRunSettler([mine]);
+    await settleStoppedTurn(settle, subscription, {
+      aborted: true,
+      current: stopped,
+      jobCreatedAt: 1000,
+    });
+    expect(mine.settle).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'interrupted', error: 'Scheduled run was stopped' }),
+    );
   });
 });

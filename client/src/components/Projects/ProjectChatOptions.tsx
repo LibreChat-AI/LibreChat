@@ -52,6 +52,7 @@ function ProjectChatOptions({ conversation, isMenuOpen, setIsMenuOpen }: Project
   return (
     <>
       <DropdownPopup
+        data-icon-motion="off"
         portal={true}
         focusLoop={true}
         unmountOnHide={true}

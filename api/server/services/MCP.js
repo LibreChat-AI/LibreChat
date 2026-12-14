@@ -11,13 +11,9 @@ const {
   isMCPDomainAllowed,
   splitMCPToolKey,
   normalizeServerName,
-  normalizeMCPToolKey,
   stripServerNamePrefix,
   stripServerNamePrefixes,
   buildServerNameAliases,
-  findShadowedServerNames,
-  getAssistantToolDefinitions: loadAssistantToolDefinitions,
-  toProviderToolDefinition,
   resolveMCPServerContext,
   normalizeJsonSchema,
   GenerationJobManager,
@@ -37,12 +33,10 @@ const {
   hasCustomUserVars,
   checkAccessWithRequestCache,
   getMissingCustomUserVars,
-  getUserMCPAuthMap,
   getServerCustomUserVars,
   requiresEphemeralUserConnection,
   requiresOAuthMachinery,
   containsGraphTokenPlaceholder,
-  createAuthIdentityContext,
   isOAuthServer,
   isAbortError,
   isDirectOpenIDBearerRecoveryEnabled,
@@ -54,7 +48,7 @@ const {
   MCPAuthenticationRefreshError,
   MCPAuthenticationRejectedError,
   ScheduledMCPBearerError,
-  prepareMCPAuthorizationMutation,
+  createMCPOAuthCredentialsChanging,
   resolveMCPClientCapabilityProfile,
   getMCPConnectionPoolKey,
   getMCPUserConnectionPoolKey,
@@ -76,19 +70,12 @@ const {
   getMCPManager,
 } = require('~/config');
 const db = require('~/models');
-const { findToken, createToken, updateToken, deleteTokens, findPluginAuthsByKeys } = db;
+const { findToken, createToken, updateToken, deleteTokens } = db;
 const { getGraphApiToken } = require('./GraphTokenService');
 const { exchangeOboToken } = require('./OboTokenService');
 const { createOboTrustChecker } = require('./OboPolicyService');
-const { createOpenIDSessionTokenProvider } = require('./OpenIDSessionRefresh');
 const { reinitMCPServer } = require('./Tools/mcp');
-const {
-  getAppConfig,
-  getCachedTools,
-  getMCPServerTools,
-  cacheMCPServerTools,
-  invalidateCachedTools,
-} = require('./Config');
+const { getAppConfig, invalidateCachedTools } = require('./Config');
 const { getLogStores } = require('~/cache');
 const {
   clearMCPAuthorizationFenceRetry,
@@ -244,9 +231,7 @@ async function resolveMcpServerContext(req) {
 /**
  * Names of every MCP server the user can reach (operator config + user DB),
  * for legacy-key healing: collision detection in `initializeAgent` (consulted
- * when a configured server name needs normalization) and the assistants heal
- * in `healMcpToolNames` (always, since assistants reference user-owned
- * servers too).
+ * when a configured server name needs normalization).
  * @param {string} [userId]
  * @param {string} [role]
  * @returns {Promise<string[]>}
@@ -257,212 +242,6 @@ async function getAccessibleMcpServerNames(userId, role) {
     role != null ? { id: userId, role } : { id: userId },
   );
   return Object.keys(configs ?? {});
-}
-
-/**
- * Heals legacy raw-keyed MCP tool names in an assistant payload to the
- * current normalized cache keys. Cached tool definitions are keyed
- * `${toolName}${mcp_delimiter}${normalizeServerName(server)}`, while an
- * assistant saved before that convention resubmits the raw-suffixed string
- * on every edit — the controllers' exact-only lookup would then silently
- * drop the tool from the assistant. SHADOWED raw names (normalized slot
- * claimed by another configured server) stay raw and fail closed, mirroring
- * the runtime heal, with the shadow set built from the FULL accessible
- * audit (cross-tier collisions included) and healing skipped outright when
- * that audit cannot complete. Config names are read only when a
- * delimiter-bearing name actually misses the cache; config-read failures
- * propagate (write path) rather than silently dropping the tool. Healed
- * string entries dedupe order-preserving so a payload carrying both
- * spellings can't submit duplicate function names.
- * @param {object} params
- * @param {ServerRequest} params.req
- * @param {Array<string | object>} [params.tools]
- * @param {Record<string, unknown>} params.toolDefinitions
- * @returns {Promise<Array<string | object>>}
- */
-async function healMcpToolNames({ req, tools, toolDefinitions, accessibleServerNames }) {
-  const list = tools ?? [];
-  const needsHeal = list.some(
-    (tool) =>
-      typeof tool === 'string' &&
-      tool.includes(Constants.mcp_delimiter) &&
-      toolDefinitions[tool] == null,
-  );
-  if (!needsHeal) {
-    return list;
-  }
-  /** Cross-tier shadowing (DB `foo` vs operator `foo!`) is invisible to
-   *  operator names alone — the shadow set must come from the FULL
-   *  accessible audit: assistants reference user-owned servers too (the
-   *  definitions loader resolves them), so their pre-strip keys must heal
-   *  against the same catalog. Callers holding the loader's snapshot pass
-   *  it to avoid repeating the app-config and registry reads on the write
-   *  path; without one, the audit is fetched here, and when it cannot
-   *  complete healing is skipped entirely (the raw key stays raw and fails
-   *  closed). */
-  let auditNames = accessibleServerNames;
-  if (auditNames == null) {
-    const rawServerNames = await resolveMcpConfigNames(req);
-    try {
-      const accessible = await getAccessibleMcpServerNames(req.user?.id, req.user?.role);
-      auditNames = [...new Set([...accessible, ...rawServerNames])];
-    } catch (error) {
-      logger.warn(
-        '[healMcpToolNames] Accessible-server audit unavailable; skipping legacy-key healing:',
-        error,
-      );
-      return list;
-    }
-  }
-  const shadowed = findShadowedServerNames(auditNames);
-  /** A pre-strip key persisted AFTER server-name normalization carries the
-   *  NORMALIZED suffix, which the raw config names cannot match — the
-   *  boundary must resolve against both spellings and map back to the raw
-   *  name for the shadow and membership guards. */
-  const serverNameAliases = buildServerNameAliases(auditNames);
-  const boundaryNames = [...new Set([...auditNames, ...serverNameAliases.keys()])];
-  const seen = new Set();
-  const healedList = [];
-  for (const tool of list) {
-    let healedTool = tool;
-    if (
-      typeof tool === 'string' &&
-      tool.includes(Constants.mcp_delimiter) &&
-      toolDefinitions[tool] == null
-    ) {
-      const [, parsedServerName] = splitMCPToolKey(tool, boundaryNames);
-      let rawServerName;
-      if (parsedServerName != null && auditNames.includes(parsedServerName)) {
-        rawServerName = parsedServerName;
-      } else if (parsedServerName != null) {
-        const aliased = serverNameAliases.get(parsedServerName);
-        /** A normalized spelling on a CONTESTED slot is ambiguous between the
-         *  tie-break winner and its shadowed rivals — rewriting persisted
-         *  data must fail closed here, mirroring the raw-spelling shadow
-         *  guard, rather than bind the reference to the winner. */
-        const contested =
-          aliased != null &&
-          auditNames.some(
-            (name) => name !== aliased && normalizeServerName(name) === parsedServerName,
-          );
-        rawServerName = contested ? undefined : aliased;
-      }
-      if (rawServerName != null && !shadowed.has(rawServerName)) {
-        const healed = normalizeMCPToolKey(tool, auditNames);
-        if (toolDefinitions[healed] != null) {
-          healedTool = healed;
-        } else {
-          /** Catalog keys built after redundant-prefix stripping no longer
-           *  match a pre-strip persisted key — without this second candidate
-           *  the exact-lookup below silently drops the tool from the
-           *  assistant. The rewrite only lands when the stripped key actually
-           *  exists in the loaded definitions, so an unstripped catalog
-           *  (collision guard kept the raw name) never heals into a phantom. */
-          const keyServerName = normalizeServerName(rawServerName);
-          const [healedToolName] = splitMCPToolKey(healed, [keyServerName]);
-          const strippedName = stripServerNamePrefix(healedToolName, keyServerName);
-          const strippedKey = `${strippedName}${Constants.mcp_delimiter}${keyServerName}`;
-          /** Rewrite only when the stripped entry PROVES the same upstream
-           *  identity — a stale key for a removed tool must not be healed
-           *  onto a different sibling that kept its raw name. */
-          if (
-            strippedName !== healedToolName &&
-            toolDefinitions[strippedKey]?.serverToolName === healedToolName
-          ) {
-            healedTool = strippedKey;
-          }
-        }
-      }
-    }
-    /** A payload carrying both spellings collapses to one entry after the
-     *  heal — duplicate function names make providers reject the save. */
-    if (typeof healedTool === 'string') {
-      if (seen.has(healedTool)) {
-        continue;
-      }
-      seen.add(healedTool);
-    }
-    healedList.push(healedTool);
-  }
-  return healedList;
-}
-
-/**
- * Loads static and MCP function definitions used by assistant create/update writes. MCP catalogs
- * are stored per server and effective config, so assistant writers must resolve the referenced
- * server slices instead of relying on the static aggregate cache.
- * @param {object} params
- * @param {ServerRequest} params.req
- * @param {ServerResponse} [params.res]
- * @param {Array<string | object>} [params.tools]
- * @returns {Promise<object>}
- */
-async function getAssistantToolDefinitions({ req, res, tools }) {
-  const registry = getMCPServersRegistry();
-  const appConfig = await getAppConfigForRequest(req);
-  const mcpApps = resolveMCPAppsPolicy(
-    appConfig?.mcpSettings?.apps,
-    undefined,
-    appConfig?.mcpAppSandbox?.maxPersistedAppBytes,
-    appConfig?.mcpAppSandbox?.maxAdmissionRequestsPerMinute,
-    appConfig?.mcpAppSandbox?.url,
-    appConfig?.mcpAppSandbox?.maxActiveViews,
-    appConfig?.mcpAppSandbox?.maxActionPreviewChars,
-    appConfig?.mcpAppSandbox?.operationLimits,
-  );
-  const capabilityProfile = resolveMCPClientCapabilityProfile(mcpApps);
-  const oboIdentityContext = createAuthIdentityContext({
-    user: req.user,
-    tenantId: getTenantId(),
-  });
-  const upstreamTokenProvider = createOpenIDSessionTokenProvider({
-    req,
-    res: res ?? req.res,
-    user: req.user,
-    identityContext: oboIdentityContext,
-    tokenPreference: 'access_token',
-  });
-  return await loadAssistantToolDefinitions(
-    {
-      user: req.user,
-      tools,
-      staticTools: (await getCachedTools()) ?? {},
-      mcpConfig: appConfig?.mcpConfig ?? {},
-    },
-    {
-      ensureConfigServers: (mcpConfig) => registry.ensureConfigServers(mcpConfig),
-      getAllServerConfigs: (userId, configServers, role) =>
-        registry.getAllServerConfigs(userId, configServers, role),
-      getMCPServerTools: (userId, serverName, serverConfig) =>
-        getMCPServerTools(userId, serverName, serverConfig, capabilityProfile),
-      getServerToolFunctionsSnapshot: async (userId, serverName, serverConfig, options) =>
-        (await getMCPManager()?.getServerToolFunctionsSnapshot(userId, serverName, serverConfig, {
-          ...options,
-          capabilityProfile,
-        })) ?? {
-          tools: null,
-        },
-      recoverServerTools: async (serverName, serverConfig) => {
-        const userMCPAuthMap = await getUserMCPAuthMap({
-          userId: req.user.id,
-          servers: [serverName],
-          findPluginAuthsByKeys,
-        });
-        const result = await reinitMCPServer({
-          user: req.user,
-          serverName,
-          serverConfig,
-          userMCPAuthMap,
-          upstreamTokenProvider,
-          oboIdentityContext,
-          recoveryPolicy: appConfig?.mcpSettings?.catalogRecovery,
-          mcpApps,
-        });
-        return result?.availableTools ?? null;
-      },
-      cacheMCPServerTools: (params) => cacheMCPServerTools({ ...params, capabilityProfile }),
-    },
-  );
 }
 
 /**
@@ -848,6 +627,7 @@ async function reconnectServer({
  * @param {import('@librechat/api').UpstreamTokenProviderResolver} [params.upstreamTokenProviderResolver]
  * @param {import('@librechat/api').AuthIdentityContext} [params.oboIdentityContext] - Non-template-visible OBO identity context built from the real request user.
  * @param {import('librechat-data-provider').TMCPAppsPolicy} [params.mcpApps] - Request-admitted MCP Apps policy.
+ * @param {readonly string[]} [params.imageInputMimeTypes] - Image MIME types the request's endpoint accepts as input.
  * @returns { Promise<Array<typeof tool | { _call: (toolInput: Object | string) => unknown}>> } An object with `_call` method to execute the tool input.
  */
 function createMCPTools(params) {
@@ -872,6 +652,7 @@ async function createMCPToolsImpl({
   upstreamTokenProviderResolver,
   oboIdentityContext,
   mcpApps,
+  imageInputMimeTypes,
   streamId = null,
   jobCreatedAt,
   unattended,
@@ -973,6 +754,7 @@ async function createMCPToolsImpl({
       upstreamTokenProviderResolver,
       oboIdentityContext,
       mcpApps,
+      imageInputMimeTypes,
       config: serverConfig,
     });
     if (toolInstance) {
@@ -1004,6 +786,7 @@ async function createMCPToolsImpl({
  * @param {import('@librechat/api').UpstreamTokenProviderResolver} [params.upstreamTokenProviderResolver]
  * @param {import('@librechat/api').AuthIdentityContext} [params.oboIdentityContext] - Non-template-visible OBO identity context built from the real request user.
  * @param {import('librechat-data-provider').TMCPAppsPolicy} [params.mcpApps] - Request-admitted MCP Apps policy.
+ * @param {readonly string[]} [params.imageInputMimeTypes] - Image MIME types the request's endpoint accepts as input.
  * @param {string} [params.serverName] - Resolved raw MCP server name from tool loading.
  * @param {(availableTools: LCAvailableTools) => void} [params.onAvailableTools]
  * @param {number} [params.jobCreatedAt] - The generation epoch that owns emitted events.
@@ -1117,7 +900,7 @@ async function createMCPToolImpl({
     }
   }
 
-  /** Legacy keys persisted pre-normalization (assistants, direct tool
+  /** Legacy keys persisted pre-normalization (direct tool
    *  calls) carry the RAW server name, while `availableTools` is keyed by
    *  the canonical normalized key — look up both spellings. Keys are also
    *  built after redundant server-name-prefix stripping now, so a persisted
@@ -1401,16 +1184,13 @@ function createToolInstance({
             updateToken,
             deleteTokens,
           },
-          onOAuthCredentialsChanging: (scope) =>
-            prepareMCPAuthorizationMutation(scope, {
-              invalidateRecoveryGeneration: invalidateCachedTools,
-              persistPublicationRetry: persistMCPAuthorizationFenceRetry,
-              clearPublicationRetry: clearMCPAuthorizationFenceRetry,
-              clearLocalRecovery: (userId, changedServerName) =>
-                mcpManager.clearCatalogRecoveryState?.(userId, changedServerName),
-              retryDelaysMs: recoveryPolicy?.authorizationFenceRetryMs,
-              attemptTimeoutMs: recoveryPolicy?.authorizationFenceTimeoutMs,
-            }),
+          onOAuthCredentialsChanging: createMCPOAuthCredentialsChanging(mcpManager, {
+            invalidateRecoveryGeneration: invalidateCachedTools,
+            persistPublicationRetry: persistMCPAuthorizationFenceRetry,
+            clearPublicationRetry: clearMCPAuthorizationFenceRetry,
+            retryDelaysMs: recoveryPolicy?.authorizationFenceRetryMs,
+            attemptTimeoutMs: recoveryPolicy?.authorizationFenceTimeoutMs,
+          }),
           oauthStart,
           oauthEnd: oauthPrompt.end,
           unattended,
@@ -1760,7 +1540,6 @@ function getServerConnectionStatus(
 module.exports = {
   createMCPTool,
   createMCPTools,
-  toProviderToolDefinition,
   createMCPPermissionContext,
   userCanUseMCPServers,
   getMCPSetupData,
@@ -1768,8 +1547,6 @@ module.exports = {
   resolveMcpServerNames,
   resolveMcpServerContext,
   getAccessibleMcpServerNames,
-  healMcpToolNames,
-  getAssistantToolDefinitions,
   resolveCollisionAuditNames,
   resolveMcpConfigNames,
   resolveAllMcpConfigs,

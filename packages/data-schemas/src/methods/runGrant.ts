@@ -9,6 +9,7 @@ import {
   grantLifetime,
 } from 'librechat-data-provider';
 import type {
+  CodeWorkspaceSelection,
   RunGrantIdentity,
   RunGrant,
   AgentKeyMCPIdentity,
@@ -25,6 +26,7 @@ export interface RunGrantSnapshot<Identity extends RunGrantIdentity = ScheduledM
   enrollment: RunGrant<Identity> | null;
   /** The owner edited this schedule without ever authorizing it. */
   required?: boolean;
+  codeWorkspaces?: CodeWorkspaceSelection[] | null;
 }
 export type ScheduleConsentSnapshot = RunGrantSnapshot<ScheduledMCPIdentity>;
 
@@ -92,9 +94,13 @@ interface GrantHolder<Identity extends RunGrantIdentity> {
     input: { expectedConfigRevision?: number; requireEnabled?: boolean },
   ) => Filter;
   select: string;
+  versions?: number[];
   parse: (value: unknown) => RunGrant<Identity> | undefined;
   sameIdentity: (stored: Identity, expected: Identity) => boolean;
-  describe: (row: Row) => Pick<RunGrantSnapshot, 'enabled' | 'configRevision' | 'required'> & {
+  describe: (row: Row) => Pick<
+    RunGrantSnapshot,
+    'enabled' | 'configRevision' | 'required' | 'codeWorkspaces'
+  > & {
     agentId?: string;
   };
   /** Whether the holder's schema validates the grant on write. */
@@ -135,7 +141,7 @@ function untouchedSince(
 export function unchangedRunGrant(basis: RunGrant<RunGrantIdentity> | null): Filter {
   if (basis == null) return { mcpConsent: { $exists: false } };
   return {
-    'mcpConsent.version': 1,
+    'mcpConsent.version': basis.version,
     'mcpConsent.revision': basis.revision,
     ...untouchedSince('mcpConsent', basis),
   };
@@ -153,6 +159,35 @@ function unchangedDefinitions(definitions: Readonly<Record<string, string>> | un
   };
 }
 
+/** Reads a path such as `mcpConsent` or `grants.<agentId>` out of a lean document. */
+function stored(row: Row, path: string): unknown {
+  return path
+    .split('.')
+    .reduce<unknown>(
+      (value, key) =>
+        value != null && typeof value === 'object' ? (value as Row)[key] : undefined,
+      row,
+    );
+}
+
+/** The grant a holder's document carries, as `identity` reads it. */
+function snapshotOf<Identity extends RunGrantIdentity>(
+  holder: GrantHolder<Identity>,
+  row: Row,
+  identity: Identity,
+): RunGrantSnapshot<Identity> {
+  const grant = stored(row, holder.path(identity));
+  const enrollment = holder.parse(grant);
+  const { agentId, required, ...described } = holder.describe(row);
+  return {
+    ...described,
+    agentId: agentId ?? identity.agentId,
+    enrollment: enrollment ?? null,
+    compatible: grant === undefined || enrollment !== undefined,
+    ...(required === true && { required: true }),
+  };
+}
+
 function createEmbeddedGrantStorage<Identity extends RunGrantIdentity>(
   holder: GrantHolder<Identity>,
   now: () => number,
@@ -160,16 +195,10 @@ function createEmbeddedGrantStorage<Identity extends RunGrantIdentity>(
   const revisionFilter = (path: string, revision: string | null): Filter =>
     revision == null
       ? { [path]: { $exists: false } }
-      : { [`${path}.version`]: 1, [`${path}.revision`]: revision };
-  const stored = (row: Row, path: string): unknown =>
-    path
-      .split('.')
-      .reduce<unknown>(
-        (value, key) =>
-          value != null && typeof value === 'object' ? (value as Row)[key] : undefined,
-        row,
-      );
-
+      : {
+          [`${path}.version`]: holder.versions ? { $in: holder.versions } : 1,
+          [`${path}.revision`]: revision,
+        };
   return {
     async readRunGrant(identity) {
       const row = await holder
@@ -178,17 +207,7 @@ function createEmbeddedGrantStorage<Identity extends RunGrantIdentity>(
         .select(holder.select)
         .read('primary')
         .lean<Row>();
-      if (!row) return null;
-      const grant = stored(row, holder.path(identity));
-      const enrollment = holder.parse(grant);
-      const { agentId, required, ...described } = holder.describe(row);
-      return {
-        ...described,
-        agentId: agentId ?? identity.agentId,
-        enrollment: enrollment ?? null,
-        compatible: grant === undefined || enrollment !== undefined,
-        ...(required === true && { required: true }),
-      };
+      return row ? snapshotOf(holder, row, identity) : null;
     },
     async confirmRunGrant(input) {
       const enrollment = holder.parse(input.enrollment);
@@ -364,7 +383,8 @@ export function createScheduleMCPConsentStorage(
         agent_id: identity.agentId,
         ...(requireEnabled === true && { enabled: true }),
       }),
-      select: 'agent_id enabled configRevision mcpConsent mcpConsentRequired',
+      select: 'agent_id enabled configRevision mcpConsent mcpConsentRequired codeWorkspaces',
+      versions: [1, 2],
       parse: (value) => {
         const parsed = scheduledMCPEnrollmentSchema.safeParse(value);
         return parsed.success ? parsed.data : undefined;
@@ -379,6 +399,9 @@ export function createScheduleMCPConsentStorage(
         enabled: row.enabled as boolean,
         configRevision: (row.configRevision as number | undefined) ?? 0,
         required: row.mcpConsentRequired === true,
+        ...(row.codeWorkspaces !== undefined && {
+          codeWorkspaces: row.codeWorkspaces as ScheduleConsentSnapshot['codeWorkspaces'],
+        }),
       }),
       runValidators: true,
     },
@@ -434,43 +457,78 @@ export function createAgentKeyMCPConsentStorage(
  * for one agent, so it holds one. A grant dies with its subscription, and is made for one
  * revision of it: an edit moves the revision, and the grant made before it allows nothing.
  */
+/** A grant on one of an owner's subscriptions, with who it is read as. */
+export interface OwnedRunGrant {
+  identity: SubscriptionIdentity;
+  snapshot: RunGrantSnapshot<SubscriptionIdentity>;
+}
+
+export interface SubscriptionGrantStorage extends RunGrantStorage<SubscriptionIdentity> {
+  /**
+   * The grant every subscription of one owner holds, in one read: the same documents
+   * `readRunGrant` would find one by one, as their owner within their tenant reads them.
+   */
+  readOwnedRunGrants: (owner: {
+    ownerId: string;
+    tenantId: string | null;
+  }) => Promise<OwnedRunGrant[]>;
+}
+
 export function createSubscriptionGrantStorage(
   mongoose: typeof import('mongoose'),
   options: { now?: () => number } = {},
-): RunGrantStorage<SubscriptionIdentity> {
-  return createEmbeddedGrantStorage<SubscriptionIdentity>(
-    {
-      model: () => mongoose.models.AgentEventSubscription as unknown as Model<Row>,
-      path: () => 'grant',
-      scope: (identity) => ({
-        id: identity.subscriptionId,
-        user: identity.ownerId,
-        tenantId: identity.tenantId,
-      }),
-      fence: (identity, { expectedConfigRevision, requireEnabled }) => ({
-        ...(expectedConfigRevision != null && { revision: expectedConfigRevision }),
-        agentId: identity.agentId,
-        ...(requireEnabled === true && { enabled: true }),
-      }),
-      select: 'agentId enabled revision grant',
-      parse: (value) => {
-        const parsed = subscriptionEnrollmentSchema.safeParse(value);
-        return parsed.success ? parsed.data : undefined;
-      },
-      sameIdentity: (stored, expected) =>
-        stored.subscriptionId === expected.subscriptionId &&
-        stored.ownerId === expected.ownerId &&
-        stored.tenantId === expected.tenantId &&
-        stored.agentId === expected.agentId,
-      describe: (row) => ({
-        agentId: row.agentId as string,
-        enabled: row.enabled as boolean,
-        configRevision: row.revision as number,
-      }),
-      runValidators: true,
+): SubscriptionGrantStorage {
+  const model = () => mongoose.models.AgentEventSubscription as unknown as Model<Row>;
+  const holder: GrantHolder<SubscriptionIdentity> = {
+    model,
+    path: () => 'grant',
+    scope: (identity) => ({
+      id: identity.subscriptionId,
+      user: identity.ownerId,
+      tenantId: identity.tenantId,
+    }),
+    fence: (identity, { expectedConfigRevision, requireEnabled }) => ({
+      ...(expectedConfigRevision != null && { revision: expectedConfigRevision }),
+      agentId: identity.agentId,
+      ...(requireEnabled === true && { enabled: true }),
+    }),
+    select: 'agentId enabled revision grant',
+    parse: (value) => {
+      const parsed = subscriptionEnrollmentSchema.safeParse(value);
+      return parsed.success ? parsed.data : undefined;
     },
-    options.now ?? Date.now,
-  );
+    sameIdentity: (stored, expected) =>
+      stored.subscriptionId === expected.subscriptionId &&
+      stored.ownerId === expected.ownerId &&
+      stored.tenantId === expected.tenantId &&
+      stored.agentId === expected.agentId,
+    describe: (row) => ({
+      agentId: row.agentId as string,
+      enabled: row.enabled as boolean,
+      configRevision: row.revision as number,
+    }),
+    runValidators: true,
+  };
+  return {
+    ...createEmbeddedGrantStorage<SubscriptionIdentity>(holder, options.now ?? Date.now),
+    async readOwnedRunGrants({ ownerId, tenantId }) {
+      const rows = await model()
+        .find({ user: ownerId, tenantId })
+        .select(`id ${holder.select}`)
+        .read('primary')
+        .lean<Row[]>();
+      return rows.map((row) => {
+        const identity: SubscriptionIdentity = {
+          subscriptionId: row.id as string,
+          ownerId,
+          tenantId,
+          agentId: row.agentId as string,
+          invocationMode: 'delegated',
+        };
+        return { identity, snapshot: snapshotOf(holder, row, identity) };
+      });
+    },
+  };
 }
 
 /** Agent ids are generated from this alphabet. Anything else cannot name a grant. */

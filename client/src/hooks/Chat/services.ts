@@ -16,6 +16,7 @@ import {
 } from '~/utils';
 import useGetConversation from '~/hooks/Conversations/useGetConversation';
 import useDiscardPastedFiles from '~/hooks/Files/useDiscardPastedFiles';
+import { activePlayground } from '~/components/Chat/Playground/state';
 import useCodeApprovalMode from '~/hooks/Agents/useCodeApprovalMode';
 import useSetFilesToDelete from '~/hooks/Files/useSetFilesToDelete';
 import { useAgentsMapContext } from '~/Providers/AgentsMapContext';
@@ -96,6 +97,8 @@ export default function useTurnServices({
     getUserKey: getExpiry,
     getRouteProjectId: getRouteChatProjectId,
     canSubmit: (submitted) => {
+      const active = store.get(activePlayground);
+      if (active && active === submitted?.conversationId) return false;
       const { config, addedConversation } = readiness.current;
       return (
         config.loaded !== false &&

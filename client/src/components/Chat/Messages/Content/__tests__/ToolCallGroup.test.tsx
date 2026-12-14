@@ -1,11 +1,12 @@
 import React from 'react';
 import { RecoilRoot } from 'recoil';
-import { foldHolds } from '@librechat/chat/components';
 import { ContentTypes } from 'librechat-data-provider';
+import { foldHolds, ToolCallGroup } from '@librechat/chat/components';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { TMessageContentParts } from 'librechat-data-provider';
 import { visitTaskTarget } from '~/components/Chat/BackgroundTasks/jump';
-import ToolCallGroup from '../ToolCallGroup';
+/** Registers the app's host, which the group reads its settings and MCP catalog from. */
+import '~/Providers/MessagePartsHostContext';
 
 /** The package's parts read the localizer from the client package. */
 jest.mock('@librechat/client', () => ({

@@ -4,12 +4,14 @@ import {
   Time,
   getSpeechText,
   findLastSeparatorIndex,
+  MAX_TTS_PREFETCH_CHUNKS,
   isSpeechProviderConfigured,
+  DEFAULT_TTS_PREFETCH_CHUNKS,
 } from 'librechat-data-provider';
 import type { TMessage, TCustomConfig } from 'librechat-data-provider';
 import type { Readable } from 'node:stream';
 import type { Response } from 'express';
-import { logAxiosError, pipeSegment } from '~/utils';
+import { isClientDisconnect, logAxiosError, pipeSegment, PrefetchCanceledError } from '~/utils';
 
 const MAX_NOT_FOUND_COUNT = 6;
 const MAX_NO_CHANGE_COUNT = 10;
@@ -30,14 +32,20 @@ export function getPublicTTSSettings(tts: NonNullable<TCustomConfig['speech']>['
   ttsExternal: boolean;
   cacheMaxEntries?: number;
 } {
+  const hasNonProviderSetting =
+    tts?.cacheMaxEntries != null ||
+    tts?.prefetchChunks != null ||
+    tts?.maxInputChars != null ||
+    tts?.allowedAddresses != null;
   return {
-    ttsExternal: tts?.cacheMaxEntries == null ? !!tts : isSpeechProviderConfigured(tts),
+    ttsExternal: hasNonProviderSetting ? isSpeechProviderConfigured(tts) : !!tts,
     cacheMaxEntries: tts?.cacheMaxEntries,
   };
 }
 
 /** Default cap on the text one text-to-speech request may synthesize. */
 export const DEFAULT_TTS_MAX_INPUT_CHARS = 20_000;
+export { DEFAULT_TTS_PREFETCH_CHUNKS, MAX_TTS_PREFETCH_CHUNKS };
 
 /** Lengths only: the text itself may be private. */
 function warnSpeechCapped(length: number, maxInputChars: number): void {
@@ -200,6 +208,231 @@ export async function streamSpeech({
     if (!res.headersSent) {
       res.status(500).end();
     }
+  }
+}
+
+type PrefetchedChunk = {
+  promise: Promise<Readable>;
+  stream?: Readable;
+  streamError?: Error;
+  closedPrematurely?: boolean;
+  detach?: () => void;
+};
+
+function resolvePrefetchChunks(prefetchChunks?: number): number {
+  if (typeof prefetchChunks !== 'number' || !Number.isFinite(prefetchChunks)) {
+    return DEFAULT_TTS_PREFETCH_CHUNKS;
+  }
+  return Math.min(MAX_TTS_PREFETCH_CHUNKS, Math.max(1, Math.trunc(prefetchChunks)));
+}
+
+function destroyBufferedStream(stream?: Readable): void {
+  if (!stream) {
+    return;
+  }
+  if (typeof stream.on === 'function') {
+    stream.on('error', () => undefined);
+  }
+  if (typeof stream.destroy === 'function' && !stream.destroyed) {
+    stream.destroy();
+  }
+}
+
+/**
+ * Synthesizes pre-split read-aloud `chunks` with bounded concurrency and streams their audio into
+ * `res` in chunk order. At most `prefetchChunks` provider requests stay in flight at once; each
+ * request follows `signal` (client disconnect) and an internal run signal that cancels remaining
+ * prefetches and tears down buffered streams if any earlier chunk fails.
+ */
+export async function streamSpeechChunks({
+  res,
+  chunks,
+  signal,
+  synthesize,
+  prefetchChunks,
+  userId,
+}: {
+  res: Response;
+  chunks: SpeechChunk[];
+  /** Aborts when the client leaves, as the one from `abortOnClose(res)` does. */
+  signal: AbortSignal;
+  /** One provider request for `text`, resolving to its audio stream. */
+  synthesize: (text: string, requestSignal: AbortSignal) => Promise<Readable>;
+  /** Maximum concurrent provider requests in flight; defaults to `DEFAULT_TTS_PREFETCH_CHUNKS`. */
+  prefetchChunks?: number;
+  /** Optional user identifier for debug logging. */
+  userId?: string;
+}): Promise<void> {
+  if (signal.aborted) {
+    return;
+  }
+
+  const endIndex = chunks.findIndex((chunk) => chunk.isFinished);
+  const activeChunks = endIndex === -1 ? chunks : chunks.slice(0, endIndex + 1);
+  if (activeChunks.length === 0) {
+    if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+      res.end();
+    }
+    return;
+  }
+
+  const concurrency = resolvePrefetchChunks(prefetchChunks);
+  const runController = new AbortController();
+  const runSignal = AbortSignal.any([signal, runController.signal]);
+  const pending = new Map<number, PrefetchedChunk>();
+  let stopped = false;
+  let completed = false;
+  let anyPrefetchFailed = false;
+
+  const startChunk = (index: number): void => {
+    const chunk = activeChunks[index];
+    if (!chunk || stopped || anyPrefetchFailed || runSignal.aborted) {
+      return;
+    }
+
+    let promise: Promise<Readable>;
+    try {
+      promise = Promise.resolve(synthesize(chunk.text, runSignal));
+    } catch (error) {
+      promise = Promise.reject(error);
+    }
+
+    const entry: PrefetchedChunk = { promise };
+    pending.set(index, entry);
+
+    /**
+     * Attach settlement and stream listeners right away so a rejected prefetch never becomes an
+     * unhandled rejection and a buffered stream that errors or closes while waiting behind earlier
+     * chunks cannot crash the process or hang `pipeSegment`.
+     */
+    promise.then(
+      (stream) => {
+        try {
+          if (stopped || runSignal.aborted) {
+            destroyBufferedStream(stream);
+            return;
+          }
+          entry.stream = stream;
+          if (stream == null || typeof stream.on !== 'function') {
+            return;
+          }
+          if (stream.errored) {
+            entry.streamError = stream.errored;
+            anyPrefetchFailed = true;
+            return;
+          }
+          if (stream.destroyed && !stream.readableEnded) {
+            entry.closedPrematurely = true;
+            anyPrefetchFailed = true;
+            return;
+          }
+          const onError = (error: Error): void => {
+            entry.streamError = error;
+            anyPrefetchFailed = true;
+          };
+          const onClose = (): void => {
+            if (!stream.readableEnded && !entry.streamError) {
+              entry.closedPrematurely = true;
+              anyPrefetchFailed = true;
+            }
+          };
+          stream.on('error', onError);
+          stream.on('close', onClose);
+          entry.detach = () => {
+            stream.off('error', onError);
+            stream.off('close', onClose);
+          };
+        } catch (error) {
+          entry.streamError = error instanceof Error ? error : new Error(String(error));
+          anyPrefetchFailed = true;
+        }
+      },
+      () => {
+        anyPrefetchFailed = true;
+      },
+    );
+  };
+
+  try {
+    const initialCount = Math.min(concurrency, activeChunks.length);
+    for (let i = 0; i < initialCount; i++) {
+      startChunk(i);
+    }
+
+    for (let index = 0; index < activeChunks.length; index++) {
+      if (signal.aborted) {
+        return;
+      }
+
+      const chunk = activeChunks[index];
+      const entry = pending.get(index);
+      pending.delete(index);
+
+      try {
+        if (!entry) {
+          throw new Error('Missing prefetched speech chunk');
+        }
+        const audio = await entry.promise;
+        entry.detach?.();
+
+        if (signal.aborted) {
+          destroyBufferedStream(audio);
+          return;
+        }
+        if (entry.streamError) {
+          destroyBufferedStream(audio);
+          throw entry.streamError;
+        }
+        if (entry.closedPrematurely || (audio != null && audio.destroyed && !audio.readableEnded)) {
+          destroyBufferedStream(audio);
+          throw new Error('Audio stream closed before playback');
+        }
+
+        logger.debug(`[textToSpeech] user: ${userId} | writing audio stream`);
+        if (audio != null && audio.readableEnded) {
+          if (chunk.isFinished && !res.writableEnded && !res.destroyed) {
+            res.end();
+          }
+        } else {
+          await pipeSegment(audio, res, { end: chunk.isFinished });
+        }
+
+        if (chunk.isFinished) {
+          completed = true;
+          return;
+        }
+
+        startChunk(index + concurrency);
+      } catch (innerError) {
+        logAxiosError({
+          message: `[TTS] Error processing manual update of ${chunk.text.length} characters:`,
+          error: innerError,
+        });
+        if (!signal.aborted && !isClientDisconnect(innerError)) {
+          if (!res.headersSent) {
+            res.status(500).end();
+          } else if (!res.destroyed) {
+            res.destroy();
+          }
+        }
+        return;
+      }
+    }
+
+    completed = true;
+    if (!signal.aborted && !res.writableEnded && !res.destroyed) {
+      res.end();
+    }
+  } finally {
+    stopped = true;
+    if (!completed && !signal.aborted) {
+      runController.abort(new PrefetchCanceledError());
+    }
+    for (const entry of pending.values()) {
+      entry.detach?.();
+      destroyBufferedStream(entry.stream);
+    }
+    pending.clear();
   }
 }
 

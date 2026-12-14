@@ -25,6 +25,7 @@ const accessRoleSchema: Schema<IAccessRole> = new Schema<IAccessRole>(
         'remoteAgent',
         'skill',
         'sharedLink',
+        'eventConnection',
       ],
       required: true,
       default: 'agent',

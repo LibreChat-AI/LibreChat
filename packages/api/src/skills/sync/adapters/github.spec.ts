@@ -329,4 +329,71 @@ describe('createGitHubRepoAdapter', () => {
       });
     });
   });
+
+  describe('custom apiUrl', () => {
+    it('routes commit, tree, and blob requests to a custom apiUrl and strips trailing slashes', async () => {
+      const fetchFn = jest.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/commits/')) {
+          return response({ sha: 'commit-sha', commit: { tree: { sha: 'tree-sha' } } });
+        }
+        if (url.includes('/git/trees/')) {
+          return response({ sha: 'tree-sha', truncated: false, tree: [treeEntry()] });
+        }
+        return response({
+          sha: 'blob-sha',
+          encoding: 'base64',
+          size: 5,
+          content: Buffer.from('hello').toString('base64'),
+        });
+      }) as unknown as typeof fetch;
+
+      const adapter = createAdapter(
+        fetchFn,
+        createSource({ apiUrl: 'https://github.enterprise.example.com/api/v3/' }),
+      );
+      const resolvedCommit = await adapter.resolveCommit();
+      await adapter.fetchTreeEntries(resolvedCommit, {
+        pathPrefix: '',
+        assertNotCancelled: () => undefined,
+      });
+      await adapter.fetchFileContent(resolvedCommit, {
+        path: 'SKILL.md',
+        type: 'blob',
+        id: 'blob-sha',
+      });
+
+      const urls = (fetchFn as unknown as jest.Mock).mock.calls.map(([input]) => String(input));
+      expect(urls).toEqual([
+        'https://github.enterprise.example.com/api/v3/repos/LibreChat/skills/commits/main',
+        'https://github.enterprise.example.com/api/v3/repos/LibreChat/skills/git/trees/tree-sha?recursive=1',
+        'https://github.enterprise.example.com/api/v3/repos/LibreChat/skills/git/blobs/blob-sha',
+      ]);
+    });
+
+    it.each([
+      'http://github.enterprise.example.com/api/v3',
+      'https://user:secret-token@github.enterprise.example.com/api/v3',
+      'https://github.enterprise.example.com/api/v3?token=secret-token',
+      'https://github.enterprise.example.com/api/v3#frag',
+      'not-a-url',
+      '   ',
+    ])('rejects invalid apiUrl %j without issuing requests or leaking input', (badApiUrl) => {
+      const fetchFn = jest.fn() as unknown as typeof fetch;
+
+      let thrown: unknown;
+      try {
+        createAdapter(fetchFn, createSource({ apiUrl: badApiUrl }));
+      } catch (error) {
+        thrown = error;
+      }
+
+      expect(thrown).toMatchObject({
+        name: 'SkillSyncError',
+        code: 'GITHUB_INVALID_API_URL',
+      });
+      expect((thrown as Error).message).not.toContain('secret-token');
+      expect(fetchFn).not.toHaveBeenCalled();
+    });
+  });
 });

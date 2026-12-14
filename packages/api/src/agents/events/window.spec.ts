@@ -791,13 +791,17 @@ describe('through the running engine', () => {
   afterEach(async () => {
     await service?.stop();
     service = undefined;
+    jest.useRealTimers();
     __resetShutdownStateForTests();
   });
 
-  /** Waits until every stored delivery has been settled by a run. */
+  /**
+   * Waits until every stored delivery has been settled by a run. The wait is bounded on the
+   * clock that keeps running, because a test may hold the date.
+   */
   async function settled(): Promise<Row[]> {
-    const deadline = Date.now() + 10_000;
-    while (Date.now() < deadline) {
+    const deadline = performance.now() + 10_000;
+    while (performance.now() < deadline) {
       const all = await rows();
       if (all.length > 0 && all.every((row) => row.status === 'succeeded')) return all;
       await new Promise((resolve) => setTimeout(resolve, 10));
@@ -818,6 +822,24 @@ describe('through the running engine', () => {
   }
 
   it('starts one run for a burst: one request, one delivery key, every receipt settled', async () => {
+    // The date is held still, so the window closes when the test moves it on and never because a
+    // slow host let its length pass between two of the three writes. Only the date is held: the
+    // driver, the engine and the waits keep their real timers. It starts at the present, because
+    // the store dates a record's expiry from it and the database expires records by its own clock.
+    jest.useFakeTimers({
+      doNotFake: [
+        'hrtime',
+        'nextTick',
+        'performance',
+        'queueMicrotask',
+        'setImmediate',
+        'clearImmediate',
+        'setInterval',
+        'clearInterval',
+        'setTimeout',
+        'clearTimeout',
+      ],
+    });
     const connection = await bind();
     const subscription = await subscribe(connection);
     const short: WindowSettings = { defaultMs: 250, maxMs: MINUTE };
@@ -826,6 +848,8 @@ describe('through the running engine', () => {
       deliver(connection, comment(2), short),
       deliver(connection, note(3), short),
     ]);
+    // Every event is stored: the window closes as the held date reaches its end.
+    jest.advanceTimersByTime(short.defaultMs);
     const all = await settled();
     expect(all).toHaveLength(3);
     // One run is what the hourly cap counts, and one key is what the run is recorded under.

@@ -88,7 +88,6 @@ const ContentRender: NamedExoticComponent<ContentRenderProps> = memo(function Co
     edit,
     index,
     agent,
-    assistant,
     enterEdit,
     conversation,
     messageLabel,
@@ -151,7 +150,6 @@ const ContentRender: NamedExoticComponent<ContentRenderProps> = memo(function Co
       label={messageLabel ?? ''}
       iconData={iconData}
       agent={agent}
-      assistant={assistant}
       hasConfiguredSender={hasConfiguredSender}
       hideSelectedAuthor={hideSelectedAuthor}
       selectedSender={selectedSender}

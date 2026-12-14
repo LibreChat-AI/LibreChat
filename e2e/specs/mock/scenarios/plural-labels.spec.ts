@@ -78,8 +78,13 @@ test.describe('plural labels', () => {
     await sendMessageAndWaitForCompletion(page, 'Plural label feedback fixture');
     await expect(mockReply(page)).toBeVisible();
 
-    await page.getByRole('button', { name: 'Needs improvement' }).last().click();
-    const other = page.getByRole('button', { name: 'Other issue', exact: true });
+    await page
+      .locator('.message-render')
+      .last()
+      .getByRole('button', { name: 'More options' })
+      .click();
+    await page.getByRole('menuitem', { name: 'Needs improvement' }).click();
+    const other = page.getByRole('menuitem', { name: 'Other issue', exact: true });
     await expect(other).toBeVisible();
     await expect(page.getByText(/com_ui_feedback_tag/)).toHaveCount(0);
 

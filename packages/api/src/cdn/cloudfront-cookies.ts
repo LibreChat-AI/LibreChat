@@ -40,8 +40,10 @@ type CloudFrontCookieRequest = {
   user?: CloudFrontScopeUser | null;
 };
 
-type CloudFrontAuthCookieRefreshRequest = CloudFrontCookieRequest & {
+export type CloudFrontAuthCookieRefreshRequest = CloudFrontCookieRequest & {
   cloudFrontAuthCookieRefreshResult?: CloudFrontAuthCookieRefreshResult;
+  /** Set when this response clears the CDN cookies, so the refresh must not set them again. */
+  cloudFrontCookiesWithdrawn?: boolean;
 };
 
 export type CloudFrontAuthCookieRefreshResult = {
@@ -644,6 +646,16 @@ export function maybeRefreshCloudFrontAuthCookiesMiddleware(
   res: Response,
   next: NextFunction,
 ): void {
+  if (req.cloudFrontCookiesWithdrawn === true) {
+    req.cloudFrontAuthCookieRefreshResult = {
+      enabled: false,
+      attempted: false,
+      refreshed: false,
+      reason: 'withdrawn',
+    };
+    next();
+    return;
+  }
   req.cloudFrontAuthCookieRefreshResult = maybeRefreshCloudFrontAuthCookies(req, res, req.user);
   next();
 }

@@ -3798,3 +3798,167 @@ describe('primeResources snapshot upload receipts', () => {
     expect(result.provisionState?.codeEnvFiles.map((f) => f.file_id)).toEqual(['snapshot']);
   });
 });
+
+describe('primeResources: conversation image fallback for image-edit', () => {
+  const mockAppConfig = {
+    endpoints: {
+      agents: {
+        capabilities: [AgentCapabilities.context],
+      },
+    },
+  } as AppConfig;
+
+  const principal = { id: 'user1', role: 'USER' };
+
+  const imageFile: TFile = {
+    user: 'user1',
+    file_id: 'conv-image',
+    filename: 'conv.png',
+    filepath: '/uploads/conv.png',
+    object: 'file',
+    type: 'image/png',
+    bytes: 2048,
+    embedded: false,
+    usage: 0,
+    height: 800,
+    width: 600,
+  };
+
+  const documentFile: TFile = {
+    ...imageFile,
+    file_id: 'conv-doc',
+    filename: 'conv.pdf',
+    filepath: '/uploads/conv.pdf',
+    type: 'application/pdf',
+  };
+
+  let mockGetFiles: jest.Mock;
+  let mockFilterFiles: jest.Mock;
+
+  beforeEach(() => {
+    mockGetFiles = jest.fn().mockResolvedValue([]);
+    mockFilterFiles = jest.fn().mockImplementation(async ({ files }) => files);
+  });
+
+  it('primes conversation images when no image is primed yet without re-attaching them', async () => {
+    const result = await primeResources({
+      principal,
+      appConfig: mockAppConfig,
+      getFiles: mockGetFiles,
+      filterFiles: mockFilterFiles,
+      requestFileSet: new Set(),
+      attachments: undefined,
+      tool_resources: {},
+      agentId: 'agent_edit',
+      conversationImageFiles: [imageFile, documentFile],
+    });
+
+    expect(mockFilterFiles).toHaveBeenCalledWith({
+      files: [imageFile],
+      userId: 'user1',
+      role: 'USER',
+      agentId: 'agent_edit',
+    });
+    expect(result.tool_resources?.[EToolResources.image_edit]?.files).toEqual([imageFile]);
+    expect(result.attachments).toBeUndefined();
+    expect(result.requestAttachments).toBeUndefined();
+  });
+
+  it('still primes conversation images when the current turn attaches a non-image file', async () => {
+    const result = await primeResources({
+      principal,
+      appConfig: mockAppConfig,
+      getFiles: mockGetFiles,
+      filterFiles: mockFilterFiles,
+      requestFileSet: new Set([documentFile.file_id]),
+      attachments: Promise.resolve([documentFile]),
+      tool_resources: {},
+      agentId: 'agent_edit',
+      conversationImageFiles: [imageFile],
+    });
+
+    expect(result.attachments).toEqual([documentFile]);
+    expect(result.tool_resources?.[EToolResources.image_edit]?.files).toEqual([imageFile]);
+  });
+
+  it('drops conversation images the requesting user cannot access', async () => {
+    mockFilterFiles.mockResolvedValue([]);
+
+    const result = await primeResources({
+      principal,
+      appConfig: mockAppConfig,
+      getFiles: mockGetFiles,
+      filterFiles: mockFilterFiles,
+      requestFileSet: new Set(),
+      attachments: undefined,
+      tool_resources: {},
+      agentId: 'agent_edit',
+      conversationImageFiles: [imageFile],
+    });
+
+    expect(result.tool_resources?.[EToolResources.image_edit]).toBeUndefined();
+  });
+
+  it('leaves an already primed image_edit resource untouched', async () => {
+    const existing: TFile = { ...imageFile, file_id: 'existing-image' };
+    mockGetFiles.mockResolvedValue([existing]);
+    mockFilterFiles.mockResolvedValue([existing]);
+
+    const result = await primeResources({
+      principal,
+      appConfig: mockAppConfig,
+      getFiles: mockGetFiles,
+      filterFiles: mockFilterFiles,
+      requestFileSet: new Set(),
+      attachments: undefined,
+      tool_resources: { [EToolResources.image_edit]: { file_ids: ['existing-image'] } },
+      agentId: 'agent_edit',
+      conversationImageFiles: [imageFile],
+    });
+
+    expect(result.tool_resources?.[EToolResources.image_edit]?.files).toEqual([existing]);
+  });
+
+  it('ignores conversation images missing dimensions', async () => {
+    const noDimensions: TFile = { ...imageFile, file_id: 'no-dimensions' };
+    delete (noDimensions as { height?: number }).height;
+    delete (noDimensions as { width?: number }).width;
+
+    const result = await primeResources({
+      principal,
+      appConfig: mockAppConfig,
+      getFiles: mockGetFiles,
+      filterFiles: mockFilterFiles,
+      requestFileSet: new Set(),
+      attachments: undefined,
+      tool_resources: {},
+      agentId: 'agent_edit',
+      conversationImageFiles: [noDimensions],
+    });
+
+    expect(result.tool_resources?.[EToolResources.image_edit]).toBeUndefined();
+  });
+
+  it('screens accessible conversation images through screenConversationImageFiles before priming', async () => {
+    const blocked: TFile = { ...imageFile, file_id: 'blocked-image' };
+    const screenConversationImageFiles = jest.fn((files: TFile[]) =>
+      files.filter((file) => file.file_id !== blocked.file_id),
+    );
+
+    const result = await primeResources({
+      principal,
+      appConfig: mockAppConfig,
+      getFiles: mockGetFiles,
+      filterFiles: mockFilterFiles,
+      requestFileSet: new Set(),
+      attachments: undefined,
+      tool_resources: {},
+      agentId: 'agent_edit',
+      conversationImageFiles: [blocked, imageFile],
+      screenConversationImageFiles,
+    });
+
+    expect(screenConversationImageFiles).toHaveBeenCalledWith([blocked, imageFile]);
+    expect(result.tool_resources?.[EToolResources.image_edit]?.files).toEqual([imageFile]);
+  });
+});

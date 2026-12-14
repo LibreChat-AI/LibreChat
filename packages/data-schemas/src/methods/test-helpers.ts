@@ -1,4 +1,4 @@
-import { gptPointReleaseFamily } from 'librechat-data-provider';
+import { gptVariantBase, gptPointReleaseFamily } from 'librechat-data-provider';
 
 /** Fail promptly if an operation settles without reaching the expected pause. */
 export function waitForPause<T>(pause: Promise<void>, operation: Promise<T>): Promise<void> {
@@ -63,7 +63,12 @@ export function findMatchingPattern(
   if (direct != null) {
     return direct;
   }
-  const family = gptPointReleaseFamily(modelName);
+  const base = gptVariantBase(modelName);
+  const release = base == null ? undefined : findVendorAwarePattern(base, tokensMap);
+  if (release != null) {
+    return release;
+  }
+  const family = gptPointReleaseFamily(base ?? modelName);
   return family == null ? undefined : findVendorAwarePattern(family, tokensMap);
 }
 

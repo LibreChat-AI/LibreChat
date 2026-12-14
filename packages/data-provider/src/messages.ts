@@ -219,7 +219,8 @@ export function isUserInitiatedCompaction(message?: Pick<TMessage, 'content'> | 
   }
   return content.some(
     (part) =>
-      (part?.type === ContentTypes.SUMMARY || part?.type === ContentTypes.ERROR) &&
+      (part?.type === ContentTypes.ERROR ||
+        (part?.type === ContentTypes.SUMMARY && part.inline !== true)) &&
       part.initiatedBy === 'user',
   );
 }
@@ -235,6 +236,7 @@ export function endedWithoutSummary(content?: readonly unknown[]): boolean {
       typeof part !== 'object' ||
       !('initiatedBy' in part) ||
       part.initiatedBy !== 'user' ||
+      ('inline' in part && part.inline === true) ||
       !('type' in part)
     )
       continue;
@@ -261,7 +263,7 @@ export function isCompactedLeaf(message?: Pick<TMessage, 'content'> | null): boo
   }
   let usable = false;
   for (const part of content) {
-    if (part?.type !== ContentTypes.SUMMARY) {
+    if (part?.type !== ContentTypes.SUMMARY || part.inline === true) {
       return false;
     }
     /** No `boundary` means the round never completed: only the final summary

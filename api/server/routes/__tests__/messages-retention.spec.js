@@ -7,6 +7,7 @@ jest.mock('@librechat/agents', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  ...jest.requireActual('../__test-utils__/playground'),
   handleArtifactEdit: jest.requireActual('../../../../packages/api/src/artifacts/edit')
     .handleArtifactEdit,
   prepareToolCallPreviews: jest.fn(() => (messages) => Promise.resolve(messages)),
@@ -21,8 +22,7 @@ jest.mock('@librechat/api', () => ({
   unescapeLaTeX: jest.fn((value) => value),
   countTokens: jest.fn().mockResolvedValue(10),
   createContentFilter: jest.fn(() => (_req, _res, next) => next()),
-  sendFeedbackScore: jest.fn().mockResolvedValue(undefined),
-  traceIdForMessage: jest.fn((messageId) => `trace-${messageId}`),
+  exportBrowserFeedback: jest.fn().mockResolvedValue(undefined),
   mergeQuotedTextForCount: jest.fn((text) => text),
   assertStoredMessageMutationAllowed: jest.fn(),
   assertChatMutationAllowed: jest.fn(),
@@ -30,8 +30,7 @@ jest.mock('@librechat/api', () => ({
   mergeUserSubmittedPaths: (...lists) => [...new Set(lists.flat().filter(Boolean))],
   mergeUserSubmittedMessageFieldPaths: (...lists) => lists.flat().filter(Boolean),
   isContentFilterError: jest.fn(() => false),
-  CHILD_THREAD_READ_ONLY_ERROR: 'Child thread is view-only.',
-  isSubagentThreadWriteBlocked: jest.fn().mockResolvedValue(false),
+  createConversationWriteGuard: () => jest.fn().mockResolvedValue(false),
   requireFeedbackEnabled: (req, res, next) => next(),
   applyForcedRetention: jest.fn(),
 }));
@@ -86,7 +85,7 @@ describe('message writes that bypass conversation retention', () => {
   let app;
   const { configMiddleware } = require('~/server/middleware');
   const { getMessage, saveMessage, stampForcedRetention } = require('~/models');
-  const { applyForcedRetention } = require('@librechat/api');
+  const { applyForcedRetention, exportBrowserFeedback } = require('@librechat/api');
   const {
     findAllArtifacts,
     replaceArtifactContent,
@@ -184,6 +183,9 @@ describe('message writes that bypass conversation retention', () => {
         feedback: { rating: 'thumbsDown', tag: 'inaccurate' },
       });
 
+      const deadline = new Date('2030-01-01T00:00:00Z');
+      applyForcedRetention.mockResolvedValueOnce(deadline);
+
       const response = await request(app)
         .put(`/api/messages/${conversationId}/${messageId}/feedback`)
         .send({ feedback: { rating: 'thumbsDown', tag: 'inaccurate' } });
@@ -196,6 +198,12 @@ describe('message writes that bypass conversation retention', () => {
           conversationId,
           messageId,
         },
+      );
+      expect(exportBrowserFeedback).toHaveBeenCalledWith(
+        expect.objectContaining({ user: { id: userId } }),
+        expect.objectContaining({ messageId, conversationId }),
+        expect.any(Function),
+        deadline,
       );
     });
 

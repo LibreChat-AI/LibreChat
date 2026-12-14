@@ -39,7 +39,7 @@ function SourceItem({ source, expanded = false }: SourceItemProps) {
         href={source.link}
         target="_blank"
         rel="noopener noreferrer"
-        className="bg-surface-primary-contrast hover:bg-surface-tertiary flex w-full flex-col rounded-lg px-3 py-2 text-sm transition-all duration-300"
+        className="bg-surface-primary-contrast hover:bg-surface-tertiary duration-theme-fast flex w-full flex-col rounded-lg px-3 py-2 text-sm transition-colors ease-out motion-reduce:transition-none"
       >
         <div className="flex items-center gap-2">
           <FaviconImage domain={domain} />
@@ -69,7 +69,7 @@ function SourceItem({ source, expanded = false }: SourceItemProps) {
                 href={source.link}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="bg-surface-primary-contrast hover:bg-surface-tertiary flex h-full w-full flex-col rounded-lg px-3 py-2 text-sm transition-all duration-300"
+                className="bg-surface-primary-contrast hover:bg-surface-tertiary duration-theme-fast flex h-full w-full flex-col rounded-lg px-3 py-2 text-sm transition-colors ease-out motion-reduce:transition-none"
               >
                 <div className="flex items-center gap-2">
                   <FaviconImage domain={domain} />
@@ -147,7 +147,7 @@ function ImageItem({ image }: { image: ImageResult }) {
       href={image.imageUrl}
       target="_blank"
       rel="noopener noreferrer"
-      className="group bg-surface-secondary hover:bg-surface-tertiary overflow-hidden rounded-lg transition-all duration-300"
+      className="group bg-surface-secondary hover:bg-surface-tertiary duration-theme-fast overflow-hidden rounded-lg transition-colors ease-out motion-reduce:transition-none"
     >
       {image.imageUrl && (
         <div className="relative aspect-square w-full overflow-hidden">
@@ -291,7 +291,7 @@ const FileItem = React.memo(function FileItem({
       <button
         onClick={isLocalFile ? undefined : handleDownload}
         disabled={isLoading}
-        className={`bg-surface-primary-contrast flex w-full flex-col rounded-lg px-3 py-2 text-sm transition-all duration-300 disabled:opacity-50 ${
+        className={`bg-surface-primary-contrast duration-theme-fast transition-reveal flex w-full flex-col rounded-lg px-3 py-2 text-sm ease-out disabled:opacity-50 motion-reduce:transition-none ${
           isLocalFile ? 'cursor-default' : 'hover:bg-surface-tertiary'
         }`}
         aria-label={
@@ -332,7 +332,7 @@ const FileItem = React.memo(function FileItem({
     <button
       onClick={isLocalFile ? undefined : handleDownload}
       disabled={isLoading}
-      className={`bg-surface-primary-contrast flex h-full w-full flex-col rounded-lg px-3 py-2 text-sm transition-all duration-300 disabled:opacity-50 ${
+      className={`bg-surface-primary-contrast duration-theme-fast transition-reveal flex h-full w-full flex-col rounded-lg px-3 py-2 text-sm ease-out disabled:opacity-50 motion-reduce:transition-none ${
         isLocalFile ? 'cursor-default' : 'hover:bg-surface-tertiary'
       }`}
       aria-label={
@@ -391,12 +391,14 @@ const SourcesGroup = React.memo(function SourcesGroup({
           </div>
         ))}
         {hasMoreSources && (
-          <OGDialogTrigger className="bg-surface-primary-contrast hover:bg-surface-tertiary flex flex-col rounded-lg px-3 py-2 text-sm transition-all duration-300">
-            <div className="flex items-center gap-2">
-              <StackedFavicons sources={remainingSources} />
-              <span className="text-text-secondary truncate text-xs font-medium">
-                {localize('com_sources_more_sources', { count: remainingSources.length })}
-              </span>
+          <OGDialogTrigger className="flex">
+            <div className="bg-surface-primary-contrast hover:bg-surface-tertiary duration-theme-fast flex h-full w-full flex-col rounded-lg px-3 py-2 text-sm transition-colors ease-out motion-reduce:transition-none">
+              <div className="flex items-center gap-2">
+                <StackedFavicons sources={remainingSources} />
+                <span className="text-text-secondary truncate text-xs font-medium">
+                  {localize('com_sources_more_sources', { count: remainingSources.length })}
+                </span>
+              </div>
             </div>
           </OGDialogTrigger>
         )}
@@ -480,19 +482,21 @@ function FilesGroup({ files, messageId, conversationId, limit = 3 }: FilesGroupP
           </div>
         ))}
         {hasMoreFiles && (
-          <OGDialogTrigger className="bg-surface-primary-contrast hover:bg-surface-tertiary flex flex-col rounded-lg px-3 py-2 text-sm transition-all duration-300">
-            <div className="flex items-center gap-2">
-              <div className="relative flex">
-                {remainingFiles.slice(0, 3).map((_, i) => (
-                  <File
-                    key={`file-icon-${i}`}
-                    className={`size-4 ${i > 0 ? 'ms-[-0.375rem]' : ''}`}
-                  />
-                ))}
+          <OGDialogTrigger className="flex">
+            <div className="bg-surface-primary-contrast hover:bg-surface-tertiary duration-theme-fast flex h-full w-full flex-col rounded-lg px-3 py-2 text-sm transition-colors ease-out motion-reduce:transition-none">
+              <div className="flex items-center gap-2">
+                <div className="relative flex">
+                  {remainingFiles.slice(0, 3).map((_, i) => (
+                    <File
+                      key={`file-icon-${i}`}
+                      className={`size-4 ${i > 0 ? 'ms-[-0.375rem]' : ''}`}
+                    />
+                  ))}
+                </div>
+                <span className="text-text-secondary truncate text-xs font-medium">
+                  {localize('com_sources_more_files', { count: remainingFiles.length })}
+                </span>
               </div>
-              <span className="text-text-secondary truncate text-xs font-medium">
-                {localize('com_sources_more_files', { count: remainingFiles.length })}
-              </span>
             </div>
           </OGDialogTrigger>
         )}

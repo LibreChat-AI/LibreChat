@@ -29,8 +29,10 @@ export default function ApiKeys() {
   };
 
   return (
-    <div className="flex items-center justify-between">
-      <Label id="agent-api-keys-label">{localize('com_ui_agent_api_keys')}</Label>
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <Label variant="row" id="agent-api-keys-label" className="w-auto min-w-0">
+        {localize('com_ui_agent_api_keys')}
+      </Label>
       <OGDialog open={open} onOpenChange={setOpen}>
         <OGDialogTrigger asChild>
           <Button variant="outline" aria-labelledby="agent-api-keys-label">
@@ -42,21 +44,27 @@ export default function ApiKeys() {
           ref={contentRef}
           tabIndex={-1}
           onOpenAutoFocus={handleOpenAutoFocus}
-          className="text-text-primary w-11/12 max-w-2xl shadow-2xl"
+          className="w-11/12 max-w-2xl grid-cols-1"
           aria-describedby={undefined}
         >
-          <OGDialogHeader className="space-y-0 pe-8 text-start">
-            <div className="flex items-center gap-1.5">
-              <OGDialogTitle>{localize('com_ui_agent_api_keys')}</OGDialogTitle>
+          <OGDialogHeader className="space-y-0 pe-10 text-start">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+              <OGDialogTitle className="min-w-0 wrap-anywhere">
+                {localize('com_ui_agent_api_keys')}
+              </OGDialogTitle>
               <InfoHoverCard text={localize('com_ui_api_keys_description')} />
             </div>
           </OGDialogHeader>
           <List onCreate={() => setCreateOpen(true)} />
-          <div className="flex items-center gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             <Admin />
-            <Button size="sm" className="ms-auto gap-1.5" onClick={() => setCreateOpen(true)}>
-              <Plus className="size-theme-icon" aria-hidden="true" />
-              {localize('com_ui_create_api_key')}
+            <Button
+              size="sm"
+              className="ms-auto h-auto min-h-9 max-w-full text-center whitespace-normal"
+              onClick={() => setCreateOpen(true)}
+            >
+              <Plus className="size-theme-icon shrink-0" aria-hidden="true" />
+              <span className="py-1.5">{localize('com_ui_create_api_key')}</span>
             </Button>
           </div>
           <CreateKeyDialog open={createOpen} onOpenChange={setCreateOpen} />

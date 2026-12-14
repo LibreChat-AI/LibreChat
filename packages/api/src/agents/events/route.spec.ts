@@ -9,8 +9,9 @@ import {
   createConnections,
   createWatches,
   createSubscriptions,
+  createEventLogs,
 } from '@librechat/data-schemas';
-import type { Connections, Subscriptions, Watches } from '@librechat/data-schemas';
+import type { Connections, Subscriptions, Watches, EventLogs } from '@librechat/data-schemas';
 import type { Connection, Subscription } from 'librechat-data-provider';
 import type { AgentTriggerEnvelope } from '~/agents/triggers/envelope';
 import type { Payload } from './fixtures.helper';
@@ -219,7 +220,11 @@ describe('createRoute', () => {
         'labels',
       ].sort(),
     );
-    expect(JSON.stringify(envelope)).not.toContain(String(INSTALLATION_ID));
+    /** Ids and digests are random hex, so the number may occur inside one; only a standalone
+     *  value would mean the installation leaked. */
+    const serialized = JSON.stringify(envelope);
+    expect(serialized).not.toMatch(new RegExp(`(?<![\\w-])${INSTALLATION_ID}(?![\\w-])`));
+    expect(serialized).not.toContain('installation');
   });
 
   describe('a delivery seen again', () => {
@@ -653,6 +658,7 @@ describe('watches', () => {
       type: REVIEW,
       item: { key: ITEM },
       watch: watch.id,
+      subscriptionRevision: subscription.revision,
     });
     expect(envelope.input).toBe(subscription.prompt);
   });
@@ -872,5 +878,362 @@ describe('match', () => {
 
   it('builds the item key every run of one pull request shares', () => {
     expect(itemKey(event.item)).toBe(itemKey(check.item));
+  });
+
+  it("holds an event that names no repository to a repository filter, and one with no sender's type to a types filter", () => {
+    const { repo: _repo, ...bare } = event;
+    expect(match(filtered({ repositories: ['example-org/widgets'] }), bare)).toBe('repository');
+    expect(match(base, bare)).toBeNull();
+    expect(match(filtered({ types: ['invoice.*'] }), event)).toBe('type');
+    expect(
+      match(filtered({ types: ['invoice.*'] }), { ...event, kind: 'invoice.paid' }),
+    ).toBeNull();
+    expect(match(filtered({ types: ['invoice.paid'] }), { ...event, kind: 'invoice.void' })).toBe(
+      'type',
+    );
+  });
+});
+
+describe('conditions', () => {
+  const base: Subscription = {
+    id: 'sub_1',
+    user: OWNER,
+    connection: 'conn_1',
+    agentId: AGENT,
+    events: [REVIEW, COMMENT, SUITE],
+    target: 'new',
+    prompt: 'Act.',
+    actors: 'any',
+    bots: false,
+    enabled: true,
+    watch: false,
+    revision: 0,
+  };
+  const [event] = review();
+  const [check] = suite();
+  const when = (
+    rules: NonNullable<Subscription['when']>['rules'],
+    joined: 'all' | 'any' = 'all',
+  ): Subscription => ({ ...base, when: { match: joined, rules } });
+
+  it('passes an event whose conditions hold, and skips one whose do not as `condition`', () => {
+    expect(match(when([{ field: 'labels', op: 'contains', value: 'Backend' }]), event)).toBeNull();
+    expect(match(when([{ field: 'labels', op: 'contains', value: 'frontend' }]), event)).toBe(
+      'condition',
+    );
+    expect(match(when([{ field: 'review.state', op: 'is', value: 'approved' }]), event)).toBe(
+      'condition',
+    );
+    expect(
+      match(when([{ field: 'review.state', op: 'in', value: ['changes_requested'] }]), event),
+    ).toBeNull();
+  });
+
+  it('reads each field from the event as the catalog normalized it', () => {
+    expect(
+      match(
+        when([
+          { field: 'repo', op: 'is', value: 'Example-Org/Widgets' },
+          { field: 'number', op: 'is', value: 42 },
+          { field: 'actor', op: 'is', value: 'example-reviewer' },
+          { field: 'bot', op: 'is', value: false },
+          { field: 'base', op: 'like', value: 'ma*' },
+          { field: 'title', op: 'contains', value: 'retry' },
+          { field: 'body', op: 'contains', value: 'config' },
+        ]),
+        event,
+      ),
+    ).toBeNull();
+  });
+
+  it('applies a rule only to the event types that carry its field', () => {
+    const passing = when([{ field: 'check.conclusion', op: 'is', value: 'success' }]);
+    expect(check.state).toBe('failure');
+    expect(match(passing, event)).toBeNull();
+    expect(match(passing, check)).toBe('condition');
+    expect(
+      match(when([{ field: 'check.conclusion', op: 'is', value: 'failure' }]), check),
+    ).toBeNull();
+  });
+
+  it('needs one rule to hold with `any`', () => {
+    const rules = [
+      { field: 'labels', op: 'contains', value: 'frontend' },
+      { field: 'actor', op: 'is', value: 'example-reviewer' },
+    ] as const;
+    expect(match(when([...rules], 'any'), event)).toBeNull();
+    expect(match(when([...rules], 'all'), event)).toBe('condition');
+  });
+
+  it('holds an event to its filters before its conditions', () => {
+    const both: Subscription = {
+      ...when([{ field: 'labels', op: 'contains', value: 'frontend' }]),
+      filters: { branches: ['dev'] },
+    };
+    expect(match(both, event)).toBe('branch');
+  });
+});
+
+describe('a delivery held to conditions', () => {
+  it('starts a run for the subscription whose conditions hold and counts the other as skipped', async () => {
+    const connection = await bind();
+    const kept = await subscribe(connection, {
+      events: [REVIEW],
+      when: { match: 'all', rules: [{ field: 'labels', op: 'contains', value: 'backend' }] },
+    });
+    const dropped = await subscribe(connection, {
+      events: [REVIEW],
+      when: { match: 'all', rules: [{ field: 'labels', op: 'contains', value: 'frontend' }] },
+    });
+    expect(dropped.when?.rules).toHaveLength(1);
+    const routed = await route()({
+      verified: { digest: DIGEST },
+      occurrences: review(),
+      connection,
+    });
+    expect(routed).toEqual({ enqueued: 1, duplicates: 0, skipped: { condition: 1 } });
+    const [stored] = await queued();
+    expect(stored.envelope.event.source).toEqual({ type: SUBSCRIPTION_SOURCE, id: kept.id });
+  });
+});
+
+describe('an event that names nobody', () => {
+  it('starts a run only for a subscription that lets anyone in, and asks no one about it', async () => {
+    const connection = await bind();
+    const open = await subscribe(connection, { actors: 'any', events: [REVIEW] });
+    await subscribe(connection, { actors: 'write', events: [REVIEW] });
+    const [named] = review();
+    const { actor: _actor, ...nobody } = named;
+    const routed = await route()({
+      verified: { digest: DIGEST },
+      occurrences: [nobody],
+      connection,
+    });
+    expect(routed).toEqual({ enqueued: 1, duplicates: 0, skipped: { unknown: 1 } });
+    expect(access).not.toHaveBeenCalled();
+    const [{ envelope }] = await queued();
+    expect(envelope.event.source.id).toBe(open.id);
+    expect(envelope.event.payload).not.toHaveProperty('actor');
+  });
+});
+
+describe('the event log', () => {
+  const ITEM = itemKey({ provider: 'github', kind: 'pr', repo: REPOSITORY_ID, number: 42 });
+  const DAY = 24 * 60 * 60 * 1000;
+  let log: EventLogs;
+
+  beforeEach(async () => {
+    log = createEventLogs(mongoose);
+    await mongoose.models.AgentEventLog.deleteMany({});
+  });
+
+  type Row = {
+    subscription: string;
+    outcome: string;
+    mode?: string;
+    reason?: string;
+    delivery?: string;
+    label?: string;
+  };
+  const entries = () =>
+    runAsSystem(async () =>
+      mongoose.models.AgentEventLog.find({}).sort({ outcome: 1 }).lean<Row[]>(),
+    );
+
+  async function follow(subscription: Subscription, conversationId = 'convo_watching') {
+    const added = await watches.add(
+      OWNER,
+      {
+        conversationId,
+        agentId: subscription.agentId,
+        subscription: subscription.id,
+        connection: subscription.connection,
+        item: ITEM,
+        label: 'example-org/widgets#42',
+      },
+      { max: 5, ttlMs: DAY },
+    );
+    if (!added.ok) throw new Error('watch was not added');
+    return added.value;
+  }
+
+  const logged = (overrides: Partial<RouteDeps> = {}) =>
+    route({
+      log,
+      watches: {
+        following: watches.following,
+        subscription: (id) => runAsSystem(() => subscriptions.get(id)),
+      },
+      ...overrides,
+    });
+
+  it('records what each event did for each subscription in one write, with the run it queued', async () => {
+    const connection = await bind();
+    const started = await subscribe(connection);
+    const filtered = await subscribe(connection, { filters: { repositories: ['other/repo'] } });
+    const bulkWrite = jest.spyOn(mongoose.models.AgentEventLog, 'bulkWrite');
+    const routed = await logged()({
+      verified: { digest: DIGEST },
+      occurrences: review(),
+      connection,
+    });
+    expect(routed).toEqual({ enqueued: 1, duplicates: 0, skipped: { repository: 1 } });
+    // One write decides the delivery, one settles what was queued.
+    expect(bulkWrite).toHaveBeenCalledTimes(2);
+    bulkWrite.mockRestore();
+    const [{ deliveryKey }] = await mongoose.models.AgentTriggerDelivery.find({}).lean<
+      Array<{ deliveryKey: string }>
+    >();
+    expect(await entries()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          subscription: started.id,
+          outcome: 'queued',
+          mode: 'start',
+          delivery: deliveryKey,
+          label: 'example-org/widgets#42',
+        }),
+        expect.objectContaining({
+          subscription: filtered.id,
+          outcome: 'skipped',
+          reason: 'repository',
+        }),
+      ]),
+    );
+  });
+
+  it('does not start a chat for an event that continued one, delivered again after the chat stopped following', async () => {
+    const connection = await bind();
+    const subscription = await subscribe(connection, { watch: true });
+    const watch = await follow(subscription);
+    const delivery = { verified: { digest: DIGEST }, occurrences: review(), connection };
+    expect(await logged()(delivery)).toEqual({
+      enqueued: 1,
+      duplicates: 0,
+      skipped: { watched: 1 },
+    });
+
+    await watches.remove(watch.id, OWNER);
+    expect(await logged()(delivery)).toEqual({ enqueued: 0, duplicates: 1, skipped: {} });
+    const stored = await queued();
+    expect(stored).toHaveLength(1);
+    expect(stored[0].envelope.mode).toBe('continue');
+    expect(await entries()).toEqual([
+      expect.objectContaining({ outcome: 'queued', mode: 'continue' }),
+    ]);
+  });
+
+  it('without a log, starts the chat again: the gap the log closes', async () => {
+    const connection = await bind();
+    const subscription = await subscribe(connection, { watch: true });
+    const watch = await follow(subscription);
+    const delivery = { verified: { digest: DIGEST }, occurrences: review(), connection };
+    await logged({ log: undefined })(delivery);
+    await watches.remove(watch.id, OWNER);
+    expect(await logged({ log: undefined })(delivery)).toEqual({
+      enqueued: 1,
+      duplicates: 0,
+      skipped: {},
+    });
+  });
+
+  it('still gives the event to a second chat following the same item under one subscription', async () => {
+    const connection = await bind();
+    const subscription = await subscribe(connection, { watch: true });
+    await follow(subscription, 'convo_a');
+    await follow(subscription, 'convo_b');
+    const routed = await logged()({
+      verified: { digest: DIGEST },
+      occurrences: review(),
+      connection,
+    });
+    expect(routed).toEqual({ enqueued: 2, duplicates: 0, skipped: { watched: 1 } });
+    expect((await entries()).map((row) => row.outcome)).toEqual(['queued', 'queued']);
+  });
+
+  it('retries a chat whose continuation failed, though another chat that took the event stopped following', async () => {
+    const connection = await bind();
+    const subscription = await subscribe(connection, { watch: true });
+    const first = await follow(subscription, 'convo_a');
+    await follow(subscription, 'convo_b');
+    const delivery = { verified: { digest: DIGEST }, occurrences: review(), connection };
+    // The second chat's continuation fails; the first one's is queued.
+    let calls = 0;
+    const flaky: RouteDeps['enqueue'] = async (envelope, options) => {
+      const target = envelope.target as { conversationId?: string };
+      if (target.conversationId === 'convo_b' && calls++ === 0) {
+        throw new Error('queue down');
+      }
+      return store(envelope, options);
+    };
+    await expect(logged({ enqueue: flaky })(delivery)).rejects.toThrow('queue down');
+    await watches.remove(first.id, OWNER);
+    expect(await logged()(delivery)).toEqual({
+      enqueued: 1,
+      duplicates: 0,
+      skipped: { watched: 1 },
+    });
+    const continued = (await queued()).map(
+      ({ envelope }) => (envelope.target as { conversationId?: string }).conversationId,
+    );
+    expect(continued.sort()).toEqual(['convo_a', 'convo_b']);
+  });
+
+  it('does not continue a chat with an event the subscription already started its own chat for', async () => {
+    const connection = await bind();
+    const subscription = await subscribe(connection, { watch: true });
+    const delivery = { verified: { digest: DIGEST }, occurrences: review(), connection };
+    expect(await logged()(delivery)).toEqual({ enqueued: 1, duplicates: 0, skipped: {} });
+    await follow(subscription);
+    expect(await logged()(delivery)).toEqual({
+      enqueued: 0,
+      duplicates: 1,
+      skipped: { watched: 1 },
+    });
+    expect(await queued()).toHaveLength(1);
+  });
+
+  it('keeps the queued run on the entry when the same delivery is routed twice at once', async () => {
+    const connection = await bind();
+    await subscribe(connection);
+    const delivery = { verified: { digest: DIGEST }, occurrences: review(), connection };
+    const both = await Promise.all([logged()(delivery), logged()(delivery)]);
+    expect(both.map((routed) => routed.enqueued + routed.duplicates)).toEqual([1, 1]);
+    const [{ deliveryKey }] = await mongoose.models.AgentTriggerDelivery.find({}).lean<
+      Array<{ deliveryKey: string }>
+    >();
+    expect(await entries()).toEqual([
+      expect.objectContaining({ outcome: 'queued', delivery: deliveryKey }),
+    ]);
+  });
+
+  it('marks an event that could not be queued as failed, so its next delivery claims it again', async () => {
+    const connection = await bind();
+    await subscribe(connection);
+    const delivery = { verified: { digest: DIGEST }, occurrences: review(), connection };
+    const down = jest.fn(async () => {
+      throw new Error('queue down');
+    });
+    await expect(logged({ enqueue: down })(delivery)).rejects.toThrow('queue down');
+    expect(await entries()).toEqual([
+      expect.objectContaining({ outcome: 'failed', reason: 'unavailable' }),
+    ]);
+    expect(await logged()(delivery)).toEqual({ enqueued: 1, duplicates: 0, skipped: {} });
+    expect(await entries()).toEqual([expect.objectContaining({ outcome: 'queued' })]);
+  });
+
+  it('queues the delivery even when the log cannot settle, leaving the entry pending', async () => {
+    const connection = await bind();
+    await subscribe(connection);
+    const settle = jest.fn(async () => {
+      throw new Error('log down');
+    });
+    const routed = await logged({ log: { decide: log.decide, settle } })({
+      verified: { digest: DIGEST },
+      occurrences: review(),
+      connection,
+    });
+    expect(routed).toEqual({ enqueued: 1, duplicates: 0, skipped: {} });
+    expect(await entries()).toEqual([expect.objectContaining({ outcome: 'pending' })]);
   });
 });

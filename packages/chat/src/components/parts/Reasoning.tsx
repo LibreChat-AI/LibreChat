@@ -122,7 +122,7 @@ type ReasoningProps = {
  *
  * Used by:
  * - ContentParts.tsx → Part.tsx for structured messages
- * - Agent/Assistant responses (OpenAI Assistants, custom agents)
+ * - Agent responses
  * - O-series models (o1, o3) with reasoning capabilities
  * - Modern Claude responses with thinking blocks
  *

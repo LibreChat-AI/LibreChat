@@ -69,10 +69,6 @@ jest.mock('~/store', () => ({
   },
 }));
 
-jest.mock('~/Providers/AssistantsMapContext', () => ({
-  useAssistantsMapContext: jest.fn(() => ({})),
-}));
-
 jest.mock('~/hooks/Messages/useLatestMessage', () => ({
   useLatestMessageMeta: jest.fn(() => undefined),
 }));
@@ -508,35 +504,6 @@ describe('useTextarea long-paste fallback', () => {
 
     expect(mockInsertTextAtCursor).toHaveBeenCalledWith(textArea, pastedText);
     expect(insertOffset).toBe('draft at paste time'.length);
-  });
-
-  it('forwards upload recovery through the assistants route', async () => {
-    mockConversation = { endpoint: 'assistants' };
-    let uploadLifecycle: UploadLifecycleCallbacks | undefined;
-    mockRouteFiles.mockImplementationOnce(
-      (
-        _files: File[],
-        _toolResource: EToolResources | undefined,
-        lifecycle?: UploadLifecycleCallbacks,
-      ) => {
-        uploadLifecycle = lifecycle;
-        return Promise.resolve(true);
-      },
-    );
-    const { result, textArea } = renderTextareaHook();
-    const event = createPasteEvent();
-
-    act(() =>
-      result.current.handlePaste(event as unknown as React.ClipboardEvent<HTMLTextAreaElement>),
-    );
-
-    await waitFor(() => expect(uploadLifecycle).toBeDefined());
-    expect(mockRouteFiles).toHaveBeenCalledWith(expect.any(Array), undefined, uploadLifecycle);
-
-    act(() => uploadLifecycle?.onError?.('file-1'));
-
-    expect(mockInsertTextAtCursor).toHaveBeenCalledWith(textArea, pastedText);
-    expect(mockForceResize).toHaveBeenCalledWith(textArea);
   });
 
   it('does not restore a failed paste into a second unsaved draft', async () => {

@@ -4,6 +4,7 @@ import { dataService, QueryKeys } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import type { SlackWorkspaceStatus, SlackWorkspaceConnect } from 'librechat-data-provider';
+import { installSentinelObserver, reachListEnd } from 'test/sentinel';
 import Workspaces from './Workspaces';
 
 jest.mock('librechat-data-provider', () => {
@@ -410,7 +411,6 @@ test('saved workspaces remain disconnectable when the deployment turns off new i
 });
 
 test('pagination does not silently hide additional connected workspaces', async () => {
-  const user = userEvent.setup();
   list.mockImplementation(async (cursor?: string) =>
     cursor
       ? {
@@ -421,9 +421,10 @@ test('pagination does not silently hide additional connected workspaces', async 
         }
       : { ...response, next: 'workspace-1' },
   );
+  installSentinelObserver();
   await page();
   await screen.findByText('Engineering');
-  await user.click(screen.getByRole('button', { name: 'com_ui_slack_workspaces_more' }));
+  await reachListEnd();
   await screen.findByText('Design');
   expect(list).toHaveBeenCalledWith('workspace-1');
 });

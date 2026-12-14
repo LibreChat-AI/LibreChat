@@ -14,6 +14,7 @@ import {
 } from '~/data-provider';
 import { agentQueuedTurnsQueryKey } from '~/data-provider/SSE/queuedTurns';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
+import { staleEventRuns } from '~/data-provider/Events';
 import useTurnServices from '~/hooks/Chat/services';
 import useNewConvo from '~/hooks/useNewConvo';
 
@@ -72,6 +73,8 @@ export function createMessageCache(queryClient: QueryClient): ChatMessageCache {
     },
     invalidateMessages: (conversationId) => {
       queryClient.invalidateQueries({ queryKey: [QueryKeys.messages, conversationId] });
+      // A history read again here is a run this pane did not start: an event's turn among them.
+      staleEventRuns(queryClient);
     },
     messagesUpdatedAt: (conversationId) =>
       queryClient.getQueryCache().get(messagesHash(conversationId))?.state.dataUpdatedAt,

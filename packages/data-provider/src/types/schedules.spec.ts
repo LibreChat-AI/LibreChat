@@ -5,6 +5,8 @@ import {
   projectScheduleMCPReceipt,
   readScheduleMCPOutcomes,
   scheduleMCPOutcomeSchema,
+  createSchedulePayloadSchema,
+  updateSchedulePayloadSchema,
 } from './schedules';
 
 it('preserves the previous wire status while providing an optional unattended-auth diagnosis', () => {
@@ -99,4 +101,33 @@ describe('a server a run was started without', () => {
     expect(settled.status).toBe('error');
     expect(settled.mcp).toEqual([skipped, denied]);
   });
+});
+
+it('accepts fixed destinations on create only and keeps the new-chat default', () => {
+  const input = {
+    name: 'Digest',
+    prompt: 'Summarize',
+    agent_id: 'agent-1',
+    timezone: 'UTC',
+    cadence: { frequency: 'daily', hour: 8, minute: 0 },
+    clientRequestId: 'intent',
+  };
+  const targetConversationId = '32c4f299-95af-45be-83ed-564370b6c036';
+  expect(createSchedulePayloadSchema.parse(input)).toMatchObject({ target: 'new' });
+  expect(createSchedulePayloadSchema.safeParse({ ...input, targetConversationId }).success).toBe(
+    false,
+  );
+  expect(createSchedulePayloadSchema.safeParse({ ...input, target: 'fixed' }).success).toBe(false);
+  expect(
+    createSchedulePayloadSchema.parse({ ...input, target: 'fixed', targetConversationId }),
+  ).toMatchObject({
+    target: 'fixed',
+    targetConversationId,
+  });
+  expect(
+    updateSchedulePayloadSchema.safeParse({ name: 'Edit', targetConversationId }).success,
+  ).toBe(false);
+  expect(updateSchedulePayloadSchema.safeParse({ name: 'Edit', target: 'fixed' }).success).toBe(
+    false,
+  );
 });

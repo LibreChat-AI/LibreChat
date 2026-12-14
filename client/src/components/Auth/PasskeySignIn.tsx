@@ -27,10 +27,12 @@ function PasskeySignIn({ enabled }: { enabled: boolean }) {
         disabled={isSigningIn}
         aria-busy={isSigningIn}
         aria-label={localize('com_auth_passkey_login')}
-        className="border-border-light bg-surface-primary text-text-primary hover:bg-surface-tertiary focus-visible:ring-text-primary flex w-full items-center space-x-3 rounded-2xl border px-5 py-3 transition-colors duration-200 focus-visible:ring-2 focus-visible:outline-none disabled:opacity-60"
+        className="border-border-light bg-surface-primary text-text-primary hover:bg-surface-tertiary focus-visible:ring-text-primary flex w-full items-center gap-3 rounded-2xl border px-5 py-3 transition-colors duration-200 focus-visible:ring-2 focus-visible:outline-hidden disabled:opacity-60"
       >
-        {isSigningIn ? <Spinner className="h-5 w-5" /> : <PasskeyIcon />}
-        <p>{localize('com_auth_passkey_login')}</p>
+        <span className="flex h-5 w-5 shrink-0 items-center justify-center">
+          {isSigningIn ? <Spinner className="h-5 w-5" /> : <PasskeyIcon />}
+        </span>
+        <p className="min-w-0 text-start">{localize('com_auth_passkey_login')}</p>
       </button>
     </div>
   );

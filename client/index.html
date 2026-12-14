@@ -348,6 +348,88 @@
             return false;
           }
         }
+        function getAssetsBase() {
+          try {
+            return new URL('./assets/', document.baseURI || window.location.href).href;
+          } catch (e) {
+            return '';
+          }
+        }
+        function isAppChunkUrl(rawUrl) {
+          if (typeof rawUrl !== 'string' || !rawUrl) {
+            return false;
+          }
+          var assetsBase = getAssetsBase();
+          if (!assetsBase) {
+            return false;
+          }
+          try {
+            var resolved = new URL(rawUrl, document.baseURI || window.location.href);
+            var clean = resolved.origin + resolved.pathname;
+            return (
+              clean.indexOf(assetsBase) === 0 &&
+              /\.js$/i.test(resolved.pathname) &&
+              !/\/assets\/rum[.-][^/]+\.js$/i.test(resolved.pathname)
+            );
+          } catch (e) {
+            return false;
+          }
+        }
+        function firstStackFrameUrl(stack) {
+          if (typeof stack !== 'string') {
+            return '';
+          }
+          var lines = stack.split('\n');
+          for (var i = 0; i < lines.length; i++) {
+            var line = lines[i].trim();
+            if (!line || /^(?:Uncaught\s+)?ReferenceError\b/.test(line)) {
+              continue;
+            }
+            var match = /(?:^|\(|@|\s)((?:https?:\/\/|\/)[^\s()]+?)(?::\d+){1,2}\)?$/i.exec(line);
+            return match ? match[1] : '';
+          }
+          return '';
+        }
+        function isAppChunkSource(filename, stack) {
+          if (typeof filename === 'string' && filename) {
+            return isAppChunkUrl(filename);
+          }
+          return isAppChunkUrl(firstStackFrameUrl(stack));
+        }
+        /* A mismatched chunk can load with HTTP 200 and fail while evaluating because the
+         * live build renamed, removed, or reordered a binding it references. Require both
+         * an engine-generated ReferenceError shape and an application chunk source URL so
+         * unrelated, inline, extension, or third-party errors never trigger reloads. */
+        function isChunkReferenceMessage(text) {
+          return (
+            /^[\w$]+ is not defined$/.test(text) ||
+            /^Can't find variable: [\w$]+$/.test(text) ||
+            /^(?:Cannot access '[\w$]+'|can't access lexical declaration ['`][\w$]+['`]) before initialization\.?$/.test(
+              text,
+            ) ||
+            /^Cannot access uninitialized variable\.?$/.test(text)
+          );
+        }
+        function isChunkReferenceError(error, fallbackMessage, filename) {
+          if (error != null) {
+            if (
+              typeof error !== 'object' ||
+              error.name !== 'ReferenceError' ||
+              typeof error.message !== 'string'
+            ) {
+              return false;
+            }
+            return (
+              isAppChunkSource(filename, error.stack) &&
+              isChunkReferenceMessage(error.message.trim())
+            );
+          }
+          if (typeof fallbackMessage !== 'string' || !isAppChunkSource(filename)) {
+            return false;
+          }
+          var match = /^(?:Uncaught\s+)?ReferenceError:\s*(.+)$/.exec(fallbackMessage.trim());
+          return Boolean(match && isChunkReferenceMessage(match[1]));
+        }
         /* Every caller in this page shares one recovery: once a reload is underway, later
          * chunk failures (Vite preload, unhandled rejection, error boundary) join it instead
          * of tripping the loop guard and painting the error page before the reload lands. */
@@ -402,6 +484,10 @@
           function (event) {
             var el = event.target;
             if (!el || !el.tagName) {
+              if (isChunkReferenceError(event.error, event.message, event.filename)) {
+                window.__lcRumPush('chunk-reference-error');
+                window.__lcRecoverStaleAssets();
+              }
               return;
             }
             var failedScript = el.tagName === 'SCRIPT' && el.src;
@@ -425,13 +511,19 @@
           true,
         );
         window.addEventListener('unhandledrejection', function (event) {
-          var message = event.reason && event.reason.message;
-          if (
+          var reason = event.reason;
+          var message = typeof reason === 'string' ? reason : reason && reason.message;
+          var isDynamicImportError =
             typeof message === 'string' &&
             (message.indexOf('dynamically imported module') !== -1 ||
-              message.indexOf('Importing a module script failed') !== -1)
-          ) {
+              message.indexOf('Importing a module script failed') !== -1);
+          if (isDynamicImportError) {
             window.__lcRumPush('dynamic-import-error');
+            window.__lcRecoverStaleAssets();
+            return;
+          }
+          if (isChunkReferenceError(typeof reason === 'string' ? null : reason, message)) {
+            window.__lcRumPush('chunk-reference-error');
             window.__lcRecoverStaleAssets();
           }
         });

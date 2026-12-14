@@ -9,14 +9,17 @@
  * without a live provider or a standalone HTTP mock server: responses are decided
  * from the conversation and the agents' advertised tools.
  */
+const fs = require('node:fs');
+const path = require('node:path');
 const sharp = require('sharp');
-const { FakeChatModel } = require('@librechat/agents');
+const { Calculator, FakeChatModel } = require('@librechat/agents');
 const { ChatGenerationChunk } = require('@langchain/core/outputs');
 const { AIMessageChunk } = require('@langchain/core/messages');
 const { tryBindReplay } = require('./model-replay');
 const { runFileDeliveryResponses } = require('./run-files-model');
 const { createRunFileLifecycleResponses } = require('./run-files-lifecycle-model');
 const subagentHistory = require('../fixtures/subagent-history.cjs');
+const { calculatorInput } = require('../fixtures/calculator.cjs');
 
 const runFileLifecycle = createRunFileLifecycleResponses({
   findLastToolMessage,
@@ -75,6 +78,9 @@ const EMPTY_REPLY_MARKER = 'E2E_EMPTY_REPLY:';
 const SLOW_COUNTED_REPLY_MARKER = 'E2E_SLOW_COUNTED_REPLY:';
 const STEER_TOOL_REPLY_MARKER = 'E2E_STEER_TOOL_REPLY:';
 const INTERRUPT_TOOL_REPLY_MARKER = 'E2E_INTERRUPT_TOOL_REPLY:';
+/** `E2E_INTERRUPT_SLOW_MS:<ms>` beside the interrupt marker: how long its slow call runs. */
+const INTERRUPT_SLOW_MS_MARKER = 'E2E_INTERRUPT_SLOW_MS:';
+const INTERRUPT_SLOW_DEFAULT_MS = 5000;
 const MCP_APP_MARKER = 'E2E_MCP_APP:';
 const MCP_APP_PHASE_MARKER = 'E2E_MCP_APP_PHASE:';
 /** `E2E_TOOL_LIMIT_PADDED:<spaces>`: call `padded_echo` on every model step, so the
@@ -163,6 +169,11 @@ const FLUX_IMAGE_MARKER = 'E2E_FLUX_IMAGE:';
 const IMAGE_CODE_MARKER = 'E2E_IMAGE_CODE:';
 const FLUX_TOOL_NAME = 'flux';
 const INVALID_TOOL_ARGS_MARKER = 'E2E_INVALID_TOOL_ARGS:';
+/** `E2E_WATCH:<owner/repo#number>` calls the agent events `watch` tool on that pull request and
+ *  `E2E_UNWATCH:<owner/repo#number>` calls `unwatch`. The reply says the tool was not offered
+ *  when the run did not advertise it, so a scenario can tell that from a refused call. */
+const WATCH_MARKER = 'E2E_WATCH:';
+const UNWATCH_MARKER = 'E2E_UNWATCH:';
 const TOOL_APPROVAL_BATCH_MARKER = 'E2E_TOOL_APPROVAL_BATCH:';
 const TOOL_APPROVAL_RESTRICTED_MARKER = 'E2E_TOOL_APPROVAL_RESTRICTED:';
 const TOOL_APPROVAL_REWRITE_MARKER = 'E2E_TOOL_APPROVAL_REWRITE:';
@@ -175,6 +186,7 @@ const SUBAGENT_CHILD_MARKER = 'E2E_SUBAGENT_CHILD:';
 const SUBAGENT_COPY_MARKER = 'E2E_SUBAGENT_COPY:';
 const SUBAGENT_CHAIN_MARKER = 'E2E_SUBAGENT_CHAIN:';
 const SUBAGENT_RELAY_MARKER = 'E2E_SUBAGENT_RELAY:';
+const FOREGROUND_SUBAGENT_ACTIVITY_MARKER = 'E2E_FOREGROUND_SUBAGENT_ACTIVITY:';
 const SUBAGENT_ACTIVITY_MARKER = 'E2E_SUBAGENT_ACTIVITY:';
 const SUBAGENT_ACTIVITY_CHILD_MARKER = 'E2E_SUBAGENT_ACTIVITY_CHILD:';
 const RUN_FILES_MARKER = 'E2E_RUN_FILES:';
@@ -1143,6 +1155,7 @@ class UsageEmittingFakeChatModel extends FakeChatModel {
     toolCalls,
     textDeltaBlocks,
     beforeToolsDelayMs,
+    beforeTools,
     runManager,
   }) {
     if (this.emitCustomEvent) {
@@ -1167,6 +1180,7 @@ class UsageEmittingFakeChatModel extends FakeChatModel {
     }
 
     if (toolCalls?.length) {
+      await beforeTools?.();
       await new Promise((resolve) => setTimeout(resolve, beforeToolsDelayMs ?? this.streamSleep));
       if (!toolCalls.some((toolCall) => toolCall.streamArgs)) {
         const toolCallChunks = toolCalls.map((toolCall, index) => ({
@@ -1248,6 +1262,7 @@ class UsageEmittingFakeChatModel extends FakeChatModel {
         toolCalls: scriptedResponse.toolCalls,
         textDeltaBlocks: scriptedResponse.textDeltaBlocks === true,
         beforeToolsDelayMs: scriptedResponse.beforeToolsDelayMs,
+        beforeTools: scriptedResponse.beforeTools,
         runManager,
       });
     } else if (dynamicResponse) {
@@ -2181,7 +2196,7 @@ function activityProseReplyResponses(label, toolNames) {
   };
 }
 
-function interruptToolReplyResponses(label, toolNames) {
+function interruptToolReplyResponses(label, toolNames, slowMs = INTERRUPT_SLOW_DEFAULT_MS) {
   const remember = Array.from(toolNames).find((name) => name.startsWith(STEER_TOOL_NAME_PREFIX));
   const slow = Array.from(toolNames).find((name) => name.startsWith(SLOW_ECHO_TOOL_NAME_PREFIX));
   if (!remember || !slow) return { responses: ['E2E interrupt tools unavailable'] };
@@ -2203,7 +2218,7 @@ function interruptToolReplyResponses(label, toolNames) {
             {
               id: `call_interrupt_slow_${label}`,
               name: slow,
-              args: { text: `late ${label}`, delay_ms: 5000 },
+              args: { text: `late ${label}`, delay_ms: slowMs },
               type: 'tool_call',
             },
           ],
@@ -2447,7 +2462,7 @@ function subagentResultResponses(text) {
 
       const copies = marker.viaSelf && !task.includes(copyPrompt);
       return {
-        response: '',
+        response: marker.label === 'oauth-reconnect' ? 'Checking specialist access.' : '',
         toolCalls: [
           {
             id: `call_e2e_subagent_${copies ? 'copy_' : ''}${marker.label}`,
@@ -2854,7 +2869,11 @@ function runFileVersionsResponses(text) {
 }
 
 function parseSubagentActivityMarker(text) {
-  const value = getMarkerValue(text, SUBAGENT_ACTIVITY_MARKER);
+  const foreground = text.includes(FOREGROUND_SUBAGENT_ACTIVITY_MARKER);
+  const value = getMarkerValue(
+    text,
+    foreground ? FOREGROUND_SUBAGENT_ACTIVITY_MARKER : SUBAGENT_ACTIVITY_MARKER,
+  );
   const separator = value.indexOf(':');
   if (separator <= 0 || separator === value.length - 1) {
     return null;
@@ -2867,6 +2886,7 @@ function parseSubagentActivityMarker(text) {
 
   return {
     childIds,
+    foreground,
     label: value.slice(separator + 1),
   };
 }
@@ -2877,6 +2897,7 @@ function subagentActivityResponses(text) {
     return null;
   }
 
+  const mode = marker.foreground ? 'foreground' : 'detached';
   return {
     responses: [''],
     sleep: 50,
@@ -2895,7 +2916,7 @@ function subagentActivityResponses(text) {
           (_, phase) => `child-${index + 1}-phase-${phase + 1}`,
         ).join(' ');
         return {
-          response: `E2E detached child ${index + 1} activity ${marker.label} ${progress} E2E detached child ${index + 1} complete ${marker.label}`,
+          response: `E2E ${mode} child ${index + 1} activity ${marker.label} ${progress} E2E ${mode} child ${index + 1} complete ${marker.label}`,
         };
       }
 
@@ -2906,7 +2927,7 @@ function subagentActivityResponses(text) {
           message.tool_call_id.startsWith('call_e2e_subagent_activity_'),
       );
       if (backgroundTaskResults.length >= marker.childIds.length) {
-        return { response: `E2E detached subagents dispatched ${marker.label}` };
+        return { response: `E2E ${mode} subagents dispatched ${marker.label}` };
       }
 
       return {
@@ -2915,9 +2936,10 @@ function subagentActivityResponses(text) {
           id: `call_e2e_subagent_activity_${marker.label}_${index + 1}`,
           name: 'subagent',
           args: {
+            ...(marker.foreground ? { intent: `Inspect child ${index + 1}` } : {}),
             description: `${SUBAGENT_ACTIVITY_CHILD_MARKER}${marker.label}:${index + 1}`,
             subagent_type: childId,
-            run_in_background: true,
+            ...(marker.foreground ? {} : { run_in_background: true }),
           },
           type: 'tool_call',
         })),
@@ -2928,6 +2950,31 @@ function subagentActivityResponses(text) {
 
 /** Calls the work-item tool with a string where the schema declares an object or null,
  *  then reports the tool result verbatim so a test can read what the model was told. */
+function watchResponses(text, graph) {
+  for (const [marker, name] of [
+    [WATCH_MARKER, 'watch'],
+    [UNWATCH_MARKER, 'unwatch'],
+  ]) {
+    const pullRequest = getMarkerValue(text, marker);
+    if (!pullRequest) {
+      continue;
+    }
+    /** The host adds the pair to the conversation's own agent as graph tools, which the
+     *  agents' own tool lists do not hold. */
+    const offered = [...(graph?.agentContexts?.values() ?? [])].some((agentContext) =>
+      getGraphTools(agentContext).has(name),
+    );
+    if (!offered) {
+      return { responses: [`E2E ${name} unavailable: the tool was not advertised.`] };
+    }
+    return {
+      responses: ['', `E2E ${name} called for ${pullRequest}`],
+      toolCalls: [{ id: `call_e2e_${name}`, name, args: { pullRequest }, type: 'tool_call' }],
+    };
+  }
+  return null;
+}
+
 function invalidToolArgsResponses(label, toolNames) {
   if (!toolNames.has(WORK_ITEM_TOOL_NAME)) {
     return {
@@ -4048,7 +4095,88 @@ function codeExecResponses({ filename, toolCallId, finalText, code }, toolNames)
   };
 }
 
+function sessionResponses(text) {
+  if (text.startsWith('E2E_SESSION_TOOL:')) {
+    const { id, tool, args } = JSON.parse(text.slice('E2E_SESSION_TOOL:'.length));
+    return {
+      responses: [''],
+      toolCalls: [{ id: `call_e2e_session_${id}`, name: tool, args, type: 'tool_call' }],
+    };
+  }
+  const id = /^E2E_SESSION_TARGET:([a-f0-9-]{36})$/.exec(text)?.[1];
+  if (!id) return;
+  const release = path.resolve(__dirname, '../.generated', `session-target-${id}.release`);
+  let started = false;
+  return {
+    responses: [''],
+    resolveInvocation: async (messages, options) => {
+      if (started) {
+        return { response: `Session target complete ${id} ${steerEchoSuffix(messages)}` };
+      }
+      started = true;
+      return {
+        response: `Session target ready ${id}`,
+        toolCalls: [
+          { id: `call_e2e_session_boundary_${id}`, name: 'calculator', args: { input: '2+2' } },
+        ],
+        // Keep the provider in flight until the browser has approved and replayed the decision.
+        beforeTools: async () => {
+          const deadline = Date.now() + 90_000;
+          while (!fs.existsSync(release)) {
+            options?.signal?.throwIfAborted();
+            if (Date.now() >= deadline) throw new Error('Session target gate timed out');
+            await new Promise((resolve) => setTimeout(resolve, 100));
+          }
+        },
+      };
+    },
+  };
+}
+
+function sessionOutcome(messages) {
+  for (let index = (messages?.length ?? 0) - 1; index >= 0; index--) {
+    const message = messages[index];
+    const type = messageType(message);
+    if (type === 'human' || type === 'user') return;
+    if (
+      type === 'tool' &&
+      message.tool_call_id?.startsWith('call_e2e_session_') &&
+      !message.tool_call_id.startsWith('call_e2e_session_boundary_')
+    ) {
+      return { responses: [`E2E session outcome: ${getContentText(message.content)}`] };
+    }
+  }
+}
+
+function fixedChatRace(text) {
+  const match = /^E2E_FIXED_CHAT_RACE:([a-f0-9-]{36}):(fixed|ordinary)$/.exec(text);
+  if (!match) return;
+  const [, id, turn] = match;
+  const artifact = (suffix) =>
+    path.resolve(__dirname, '../.generated', `fixed-chat-${id}.${suffix}`);
+  return {
+    responses: [''],
+    resolveInvocation: async (_messages, options) => {
+      fs.appendFileSync(artifact('calls'), `${turn}:${process.env.E2E_REPLICA_INDEX}\n`);
+      if (turn === 'fixed' || fs.existsSync(artifact('hold-both'))) {
+        const deadline = Date.now() + 60_000;
+        while (!fs.existsSync(artifact('release'))) {
+          options?.signal?.throwIfAborted();
+          if (Date.now() >= deadline) throw new Error('Fixed chat race gate timed out');
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+      }
+      return { response: `${turn} race reply ${id}` };
+    },
+  };
+}
+
 function resolveResponses({ graph, messages, text, toolNames }) {
+  const race = fixedChatRace(text);
+  if (race) return race;
+  const session = sessionResponses(text);
+  if (session) return session;
+
   if (text.startsWith('E2E_STORED_CLIENT_TOOLS:')) {
     const results = messages.filter((message) => messageType(message) === 'tool');
     if (results.length) {
@@ -4063,13 +4191,17 @@ function resolveResponses({ graph, messages, text, toolNames }) {
         ],
       };
     }
-    const ids = text.includes(':parallel') ? ['call_a', 'call_b'] : ['call_a'];
+    const parallel = text.includes(':parallel');
+    const ids = parallel ? ['call_a', 'call_b'] : ['call_a'];
     return {
       responses: [''],
       toolCalls: ids.map((id) => ({
         id,
         name: 'client_lookup',
-        args: { key: id },
+        /* A parallel batch streams the way a provider sends it: the arguments are long enough
+           to continue past each call's opening chunk, so every later call opens on its own. */
+        args: parallel ? { key: id, note: 'x'.repeat(100) } : { key: id },
+        streamArgs: parallel,
       })),
     };
   }
@@ -4137,6 +4269,11 @@ function resolveResponses({ graph, messages, text, toolNames }) {
     return approvalToolResponses(rewrittenApprovalLabel, toolNames, 'rewrite');
   }
 
+  const watch = watchResponses(text, graph);
+  if (watch) {
+    return watch;
+  }
+
   const invalidArgsLabel = getMarkerValue(text, INVALID_TOOL_ARGS_MARKER);
   if (invalidArgsLabel) {
     return invalidToolArgsResponses(invalidArgsLabel, toolNames);
@@ -4163,7 +4300,14 @@ function resolveResponses({ graph, messages, text, toolNames }) {
   }
 
   const interruptToolLabel = getMarkerValue(text, INTERRUPT_TOOL_REPLY_MARKER);
-  if (interruptToolLabel) return interruptToolReplyResponses(interruptToolLabel, toolNames);
+  if (interruptToolLabel) {
+    const slowMs = Number(getMarkerValue(text, INTERRUPT_SLOW_MS_MARKER));
+    return interruptToolReplyResponses(
+      interruptToolLabel,
+      toolNames,
+      slowMs > 0 ? slowMs : INTERRUPT_SLOW_DEFAULT_MS,
+    );
+  }
 
   const steerToolLabel = getMarkerValue(text, STEER_TOOL_REPLY_MARKER);
   if (steerToolLabel) {
@@ -4434,6 +4578,21 @@ function resolveResponses({ graph, messages, text, toolNames }) {
   return { responses: [MOCK_REPLY] };
 }
 
+const calculatorAudits = new Map();
+
+function observeCalculator(prompt, input) {
+  if (calculatorAudits.size === 0) {
+    const call = Calculator.prototype._call;
+    Calculator.prototype._call = function (input) {
+      const audit = calculatorAudits.get(input);
+      if (audit) fs.appendFileSync(audit, 'call\n');
+      return call.call(this, input);
+    };
+  }
+  const filename = `${prompt.replaceAll(':', '-')}.calls`;
+  calculatorAudits.set(input, path.resolve(__dirname, '../.generated', filename));
+}
+
 /** @type {import('@librechat/api').TestRunHook} */
 module.exports = function fakeModelHook(run, context) {
   const graph = run?.Graph;
@@ -4443,8 +4602,18 @@ module.exports = function fakeModelHook(run, context) {
   }
 
   const text = getLatestUserText(context?.messages);
-  // This scenario exercises the native provider boundary; its endpoint runs locally.
-  if (graph.providerTextProtection && text?.startsWith('E2E_ASSISTANT_OUTPUT:')) return;
+  // Protection and scheduled-admission fixtures use the loopback provider, even with policy off.
+  if (
+    text?.startsWith('E2E_ASSISTANT_OUTPUT:') &&
+    (graph.providerTextProtection || /^E2E_ASSISTANT_OUTPUT: withhold [a-f0-9-]+$/.test(text))
+  ) {
+    return;
+  }
+  const input = calculatorInput(text);
+  if (input != null) {
+    observeCalculator(text, input);
+    return;
+  }
   /** Recorded-session replay outranks marker routing: a conversation whose
    * prompt matches a fixture's next recorded invocation streams that recording
    * through the real pipeline instead of a scripted mock response. */
@@ -4504,6 +4673,7 @@ module.exports = function fakeModelHook(run, context) {
       resolveInvocation?.(streamMessages, streamOptions, runManager) ??
       null,
     resolveOnStream: (streamMessages, streamOptions, runManager) =>
+      sessionOutcome(streamMessages) ??
       approvalOutcomeResponses(streamMessages) ??
       resolveOnStream?.(streamMessages, streamOptions, runManager) ??
       null,

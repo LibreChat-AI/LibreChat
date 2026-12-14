@@ -5,10 +5,23 @@ import { createPrivateTextCipher } from './crypto';
 import { privateTextBinding } from './submission';
 
 /** Defense in depth for search hits and mutation responses that bypass normal Mongo projections. */
-export function stripPrivateMessageFields<
-  T extends { privateText?: unknown; contextMeta?: unknown },
->(message: T): Omit<T, 'privateText' | 'contextMeta'> {
-  const { privateText: _privateText, contextMeta: _contextMeta, ...publicMessage } = message;
+type PrivateField =
+  | 'privateText'
+  | 'contextMeta'
+  | 'playgroundEdge'
+  | 'playgroundTurn'
+  | 'playgroundSequence';
+export function stripPrivateMessageFields<T extends Partial<Record<PrivateField, unknown>>>(
+  message: T,
+): Omit<T, PrivateField> {
+  const {
+    privateText: _privateText,
+    contextMeta: _contextMeta,
+    playgroundEdge: _playgroundEdge,
+    playgroundTurn: _playgroundTurn,
+    playgroundSequence: _playgroundSequence,
+    ...publicMessage
+  } = message;
   return publicMessage;
 }
 

@@ -30,12 +30,27 @@ jest.mock('~/server/services/Files/Code/process', () => ({
   primeFiles: (...args) => mockPrimeCodeFiles(...args),
 }));
 
-jest.mock('@librechat/api', () => ({
-  ...jest.requireActual('@librechat/api'),
-  loadWebSearchAuth: (...args) => mockLoadWebSearchAuth(...args),
-}));
+let mockAgentBuilderDeps;
+
+jest.mock('@librechat/api', () => {
+  const actual = jest.requireActual('@librechat/api');
+  return {
+    ...actual,
+    loadWebSearchAuth: (...args) => mockLoadWebSearchAuth(...args),
+    createAgentBuilderToolResolver: (deps) => {
+      mockAgentBuilderDeps = deps;
+      return actual.createAgentBuilderToolResolver(deps);
+    },
+  };
+});
 
 jest.mock('~/server/services/PluginService', () => mockPluginService);
+
+/** The image toolkit factory always yields both tools; the loader is expected
+ *  to narrow the result to the tools the agent actually selected. */
+jest.mock('../structured/OpenAIImageTools', () =>
+  jest.fn(async () => [{ name: 'image_gen_oai' }, { name: 'image_edit_oai' }]),
+);
 
 jest.mock('~/server/services/Config', () => ({
   getAppConfig: jest.fn().mockResolvedValue({
@@ -96,7 +111,7 @@ const { Calculator } = require('@librechat/agents');
 const { Tools, Constants } = require('librechat-data-provider');
 const { ASK_USER_QUESTION_TOOL_NAME, STANDARD_MCP_CAPABILITY_PROFILE } = require('@librechat/api');
 
-const { User } = require('~/db/models');
+const { User, Agent } = require('~/db/models');
 const PluginService = require('~/server/services/PluginService');
 const { loadTools, loadToolWithAuth } = require('./handleTools');
 const { StructuredSD, availableTools, FluxAPI } = require('../');
@@ -553,6 +568,55 @@ describe('Tool Handlers', () => {
           jobCreatedAt,
           toolKey,
           config: serverConfig,
+        }),
+      );
+    });
+
+    it('resolves endpoint imageInputMimeTypes preferring agent.endpoint over mutated agent.provider', async () => {
+      const serverName = 'vision-server';
+      const toolKey = `screenshot${Constants.mcp_delimiter}${serverName}`;
+      const serverConfig = {
+        type: 'streamable-http',
+        url: 'https://vision.example.com/mcp',
+        source: 'yaml',
+      };
+      mockGetServerConfig.mockResolvedValue(serverConfig);
+      mockCreateMCPTool.mockResolvedValue({ name: toolKey });
+
+      const req = {
+        user: { id: fakeUser._id.toString(), role: 'USER' },
+        config: {
+          fileConfig: {
+            endpoints: {
+              'My Gateway': { supportedMimeTypes: ['^image\\/(png|webp)$'] },
+            },
+          },
+        },
+      };
+
+      await loadTools({
+        user: fakeUser._id.toString(),
+        agent: { id: 'agent_1', endpoint: 'My Gateway', provider: 'openAI', model: 'vision-v1' },
+        tools: [toolKey],
+        options: { req },
+      });
+
+      expect(mockCreateMCPTool).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          imageInputMimeTypes: ['image/png', 'image/webp'],
+        }),
+      );
+
+      await loadTools({
+        user: fakeUser._id.toString(),
+        agent: { id: 'agent_2', provider: 'My Gateway', model: 'vision-v1' },
+        tools: [toolKey],
+        options: { req },
+      });
+
+      expect(mockCreateMCPTool).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          imageInputMimeTypes: ['image/png', 'image/webp'],
         }),
       );
     });
@@ -1017,6 +1081,56 @@ describe('Tool Handlers', () => {
     });
   });
 
+  describe('image_gen_oai toolkit', () => {
+    const createOpenAIImageTools = require('../structured/OpenAIImageTools');
+
+    beforeEach(() => {
+      process.env.IMAGE_GEN_OAI_API_KEY = 'test-key';
+      createOpenAIImageTools.mockClear();
+    });
+
+    afterEach(() => {
+      delete process.env.IMAGE_GEN_OAI_API_KEY;
+    });
+
+    it('exposes only image_edit_oai for an edit-only agent', async () => {
+      const { loadedTools } = await loadTools({
+        user: fakeUser._id,
+        tools: ['image_edit_oai'],
+        options: { tool_resources: {}, req: { body: {} } },
+      });
+
+      expect(loadedTools.map((tool) => tool.name)).toEqual(['image_edit_oai']);
+    });
+
+    it('keeps both tools when the toolkit is selected', async () => {
+      const { loadedTools } = await loadTools({
+        user: fakeUser._id,
+        tools: ['image_gen_oai'],
+        options: { tool_resources: {}, req: { body: {} } },
+      });
+
+      expect(loadedTools.map((tool) => tool.name).sort()).toEqual([
+        'image_edit_oai',
+        'image_gen_oai',
+      ]);
+    });
+
+    it('deduplicates tools when both toolkit and child are selected', async () => {
+      const { loadedTools } = await loadTools({
+        user: fakeUser._id,
+        tools: ['image_gen_oai', 'image_edit_oai'],
+        options: { tool_resources: {}, req: { body: {} } },
+      });
+
+      expect(createOpenAIImageTools).toHaveBeenCalledTimes(1);
+      expect(loadedTools.map((tool) => tool.name).sort()).toEqual([
+        'image_edit_oai',
+        'image_gen_oai',
+      ]);
+    });
+  });
+
   describe('web_search SSRF-safe agent wiring', () => {
     const buildReq = () => ({
       user: { id: fakeUser._id.toString(), role: 'USER' },
@@ -1084,6 +1198,24 @@ describe('Tool Handlers', () => {
 
       expect(toolMap[Tools.web_search]).toBeUndefined();
       expect(mockCreateSearchTool).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('agent builder resolver', () => {
+    it('loads agents with string ids, as the panel update loader does', async () => {
+      const id = `agent_${new mongoose.Types.ObjectId().toString()}`;
+      const stored = await Agent.create({
+        id,
+        name: 'Agent',
+        provider: 'openai',
+        model: 'gpt-4o',
+        author: fakeUser._id,
+      });
+
+      const agent = await mockAgentBuilderDeps.getAgent({ id });
+
+      expect(agent).toMatchObject({ id, _id: stored._id.toString() });
+      expect(agent.author).toBe(fakeUser._id.toString());
     });
   });
 });

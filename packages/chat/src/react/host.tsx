@@ -12,8 +12,8 @@ import type {
   ToolCallPartResponse,
   StoredContentPart,
 } from 'librechat-data-provider';
+import type { Dispatch, ElementType, ReactNode, RefObject, SetStateAction } from 'react';
 import type { UseQueryOptions, QueryObserverResult } from '@tanstack/react-query';
-import type { Dispatch, ElementType, ReactNode, SetStateAction } from 'react';
 import type { TShowToast } from '@librechat/client';
 import type { PluggableList } from 'unified';
 import type { ErrorEnvironment, ErrorSource } from '../core/errors';
@@ -193,10 +193,21 @@ export type MessagePartsImageProps = {
   height?: number;
 };
 
+/** A link to a file the run produced, which a markdown `/mnt/data/...` reference resolved to. */
+export type MessagePartsFileLinkProps = {
+  href: string;
+  filename: string;
+  file_id?: string;
+  user?: string;
+  source?: string;
+  children: ReactNode;
+};
+
 /** What a part asks the host's file preview dialog to show for an attached file. */
 export type MessagePartsFilePreviewProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  triggerRef?: RefObject<HTMLElement | null>;
   fileName: string;
   fileId?: string;
   filePath?: string;
@@ -361,6 +372,11 @@ export interface MessagePartsHost {
    * nothing when the file could not be fetched. Without it a file link is an ordinary link.
    */
   useFileDownload?: (fileId: string) => () => Promise<string | undefined>;
+  /**
+   * Draws a link to a file the run produced, which downloads it the way the host stores it. Without
+   * it the link is an ordinary anchor to the file's path.
+   */
+  renderFileLink?: (props: MessagePartsFileLinkProps) => ReactNode;
   /**
    * A hook that loads the stored content of one tool call, for a call the server sent as a
    * preview: its arguments or output shortened, or a subagent's activity left out. It runs once

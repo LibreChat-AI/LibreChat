@@ -44,14 +44,14 @@ it.each([
 it.each([
   { endpoint: EModelEndpoint.openAI, modularChat: true, expected: true },
   { endpoint: EModelEndpoint.openAI, modularChat: false, expected: false },
-  { endpoint: EModelEndpoint.assistants, modularChat: true, expected: false },
+  { endpoint: 'assistants', modularChat: true, expected: false },
 ])(
   'respects existing endpoint-switch rules: $endpoint, modular=$modularChat',
   ({ endpoint, modularChat, expected }) => {
     const result = getConvoSwitchLogic({
       conversation: { conversationId: 'saved-chat', endpoint } as TConversation,
       newEndpoint: EModelEndpoint.agents,
-      endpointsConfig: { agents: { order: 0 }, openAI: { order: 1 }, assistants: { order: 2 } },
+      endpointsConfig: { agents: { order: 0 }, openAI: { order: 1 } },
       modularChat,
     });
     expect(result.isCurrentModular && result.isNewModular && result.shouldSwitch).toBe(expected);

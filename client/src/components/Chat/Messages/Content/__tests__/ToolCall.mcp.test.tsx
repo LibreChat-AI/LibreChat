@@ -12,11 +12,11 @@ jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string | number>) => {
     const subject = values?.[0];
     const translations: Record<string, string> = {
-      com_assistants_completed_function: `Completed ${subject}`,
+      com_ui_completed_function: `Completed ${subject}`,
       com_ui_tool_calling: `Calling ${subject}`,
       com_ui_tool_preparing: `Preparing ${subject}`,
-      com_assistants_running_var: `Running ${subject}`,
-      com_assistants_running_action: 'Running action',
+      com_ui_running_var: `Running ${subject}`,
+      com_ui_running_action: 'Running action',
       com_ui_cancelled: 'Cancelled',
       com_ui_tool_failed: 'failed',
     };

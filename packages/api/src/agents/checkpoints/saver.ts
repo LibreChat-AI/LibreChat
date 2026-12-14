@@ -16,15 +16,17 @@ import type {
   SerializedCheckpoint,
   MongoCheckpointRepositoryOptions,
 } from '@librechat/data-schemas';
-import type { MongoDBSaverParams } from '@langchain/langgraph-checkpoint-mongodb';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { LIBRECHAT_CHECKPOINT_STORAGE_OWNER_KEY } from './storage';
 
 export const LIBRECHAT_CHECKPOINT_OWNER_KEY = '__librechat_checkpoint_owner';
 export const LIBRECHAT_LEGACY_CHECKPOINT_KEY = '__librechat_legacy_checkpoint_id';
 
+export type MongoCheckpointSaverOptions = MongoCheckpointRepositoryOptions &
+  Required<Pick<MongoCheckpointRepositoryOptions, 'client'>>;
+
 export type OwnedCheckpointSaverOptions = (
-  | MongoDBSaverParams
+  | MongoCheckpointSaverOptions
   | { repository: CheckpointRepository; client?: never }
 ) & {
   conversationId?: string;
@@ -62,12 +64,7 @@ export class OwnedMongoSaver extends BaseCheckpointSaver {
     super(options.serde);
     this.conversationId = options.conversationId;
     this.repository =
-      'repository' in options
-        ? options.repository
-        : createMongoCheckpointRepository({
-            ...options,
-            client: options.client as unknown as MongoCheckpointRepositoryOptions['client'],
-          });
+      'repository' in options ? options.repository : createMongoCheckpointRepository(options);
   }
 
   setup(): Promise<Error[]> {

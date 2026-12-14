@@ -1,7 +1,7 @@
 import express from 'express';
 import request from 'supertest';
 import { FileSources } from 'librechat-data-provider';
-import { getTenantId, runAsSystem } from '@librechat/data-schemas';
+import { encodeFileCursor, getTenantId, runAsSystem } from '@librechat/data-schemas';
 import type { AppConfig } from '@librechat/data-schemas';
 import { createTrashHandlers, startTrashPurge } from './trash';
 
@@ -9,6 +9,7 @@ function setup(
   user?: { id: string; tenantId: string },
   fileTrashBatchSize = 100,
   fileTrashWriteConcurrency?: number,
+  fileSearchMaxLength?: number,
 ) {
   const deps = {
     trashFile: jest.fn().mockResolvedValue(true),
@@ -23,7 +24,12 @@ function setup(
   app.use((req, _res, next) => {
     Object.assign(req, {
       user,
-      config: { fileTrashRetentionDays: 5, fileTrashBatchSize, fileTrashWriteConcurrency },
+      config: {
+        fileTrashRetentionDays: 5,
+        fileTrashBatchSize,
+        fileTrashWriteConcurrency,
+        fileSearchMaxLength,
+      },
     });
     next();
   });
@@ -169,19 +175,75 @@ it('returns the configured batch limit before performing any write', async () =>
   expect(deps.trashFile).not.toHaveBeenCalled();
 });
 
-it('rejects malformed cursors before querying and scopes a valid cursor to the caller', async () => {
+it('rejects malformed cursors before querying and accepts opaque and legacy cursors', async () => {
   const { app, deps } = setup({ id: 'alice', tenantId: 'tenant' });
   await request(app).get('/trash?cursor=bad').expect(400);
+  await request(app).get('/trash?sortOrder=invalid').expect(400);
+  await request(app).get('/trash?limit=0').expect(400);
   expect(deps.listTrashedFiles).not.toHaveBeenCalled();
+
   const id = '0123456789abcdef01234567';
+  const opaque = encodeFileCursor({
+    sortBy: 'trashedAt',
+    sortOrder: 'desc',
+    value: new Date(1000),
+    id,
+  });
   await request(app)
     .get('/trash')
-    .query({ cursor: '1000.' + id })
+    .query({ cursor: opaque, search: 'notes', limit: '25' })
     .expect(200);
   expect(deps.listTrashedFiles).toHaveBeenCalledWith({
     userId: 'alice',
     tenantId: 'tenant',
-    limit: 100,
-    before: { time: 1000, id },
+    limit: 25,
+    includeTotal: true,
+    cursorFormat: 'opaque',
+    search: 'notes',
+    cursor: opaque,
   });
+
+  // Unnegotiated legacy cursor requests keep emitting legacy cursors for rolling-deployment safety
+  await request(app)
+    .get('/trash')
+    .query({ cursor: '1000.' + id })
+    .expect(200);
+  expect(deps.listTrashedFiles).toHaveBeenLastCalledWith({
+    userId: 'alice',
+    tenantId: 'tenant',
+    limit: 100,
+    includeTotal: true,
+    cursorFormat: 'legacy',
+    cursor: '1000.' + id,
+  });
+
+  // Explicit paged=true negotiates opaque cursors on first page
+  await request(app).get('/trash?paged=true').expect(200);
+  expect(deps.listTrashedFiles).toHaveBeenLastCalledWith({
+    userId: 'alice',
+    tenantId: 'tenant',
+    limit: 100,
+    includeTotal: true,
+    cursorFormat: 'opaque',
+  });
+
+  // Unnegotiated first-page Trash request preserves legacy cursor emission
+  await request(app).get('/trash').expect(200);
+  expect(deps.listTrashedFiles).toHaveBeenLastCalledWith({
+    userId: 'alice',
+    tenantId: 'tenant',
+    limit: 100,
+    includeTotal: true,
+    cursorFormat: 'legacy',
+  });
+
+  const configured = setup({ id: 'alice', tenantId: 'tenant' }, 100, undefined, 600);
+  await request(configured.app)
+    .get('/trash')
+    .query({ search: 'x'.repeat(550) })
+    .expect(200);
+  await request(configured.app)
+    .get('/trash')
+    .query({ search: 'x'.repeat(601) })
+    .expect(400);
 });

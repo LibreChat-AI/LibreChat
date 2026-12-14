@@ -1,14 +1,17 @@
 const express = require('express');
 const request = require('supertest');
 
-const mockIsSubagentThreadWriteBlocked = jest.fn();
-
-jest.mock('@librechat/agents', () => ({ sleep: jest.fn() }));
+jest.mock('@librechat/agents', () => ({
+  ...jest.requireActual('@librechat/agents'),
+  sleep: jest.fn(),
+}));
 
 jest.mock('@librechat/api', () => ({
+  ...jest.requireActual('../__test-utils__/playground'),
   handleArtifactEdit: jest.requireActual('../../../../packages/api/src/artifacts/edit')
     .handleArtifactEdit,
   prepareToolCallPreviews: jest.fn(() => (messages) => Promise.resolve(messages)),
+  handleDeleteMessage: jest.requireActual('@librechat/api').handleDeleteMessage,
   createToolCallPartHandler: jest.fn(() => (_req, res) => res.status(404).end()),
   createSubagentAttachmentCallsHandler: jest.fn(() => (_req, res) => res.status(404).end()),
   rejectToolCallPreviewWrites: (_req, _res, next) => next(),
@@ -27,8 +30,8 @@ jest.mock('@librechat/api', () => ({
   mergeUserSubmittedPaths: (...lists) => [...new Set(lists.flat().filter(Boolean))],
   mergeUserSubmittedMessageFieldPaths: (...lists) => lists.flat().filter(Boolean),
   isContentFilterError: jest.fn(() => false),
-  CHILD_THREAD_READ_ONLY_ERROR: 'This subagent thread is view-only.',
-  isSubagentThreadWriteBlocked: (...args) => mockIsSubagentThreadWriteBlocked(...args),
+  createConversationWriteGuard: jest.requireActual('../../../../packages/api/src/agents/guard')
+    .createConversationWriteGuard,
   requireFeedbackEnabled: (req, res, next) => next(),
 }));
 
@@ -53,7 +56,7 @@ jest.mock('~/models', () => ({
   saveConvo: jest.fn(),
   saveMessage: jest.fn(),
   updateMessage: jest.fn(),
-  deleteMessages: jest.fn(),
+  deleteMessage: jest.fn(),
   getConvosQueried: jest.fn(),
   searchMessages: jest.fn(),
   getMessagesByCursor: jest.fn(),
@@ -95,7 +98,7 @@ describe('message mutation policy for durable subagent threads', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    mockIsSubagentThreadWriteBlocked.mockResolvedValue(true);
+    db.getConvo.mockResolvedValue({ subagentThread: {} });
     db.getMessage.mockResolvedValue({
       messageId: 'message-1',
       conversationId: 'child-conversation',
@@ -133,26 +136,29 @@ describe('message mutation policy for durable subagent threads', () => {
     ]);
 
     expect(responses.map((response) => response.status)).toEqual([409, 409, 409, 409, 409]);
-    for (const response of responses) {
-      expect(response.body).toEqual({ error: 'This subagent thread is view-only.' });
+    const { CHILD_THREAD_READ_ONLY_ERROR } = jest.requireActual('@librechat/api');
+    for (const response of responses.filter((_, index) => index !== 2)) {
+      expect(response.body).toEqual({ error: CHILD_THREAD_READ_ONLY_ERROR });
     }
-    expect(mockIsSubagentThreadWriteBlocked).toHaveBeenCalledTimes(5);
-    expect(mockIsSubagentThreadWriteBlocked).toHaveBeenCalledWith(
-      expect.objectContaining({ getConvo: expect.any(Function) }),
-      {
-        userId: 'owner-user',
-        conversationId: 'child-conversation',
-        tenantId: 'tenant-a',
-      },
+    expect(responses[2].body.code).toBe('agent_history_locked');
+    expect(db.getConvo).toHaveBeenCalledTimes(5);
+    expect(db.getConvo).toHaveBeenCalledWith('owner-user', 'child-conversation', {
+      omitMessages: true,
+    });
+    const store = require('~/server/services/Endpoints/agents/subagentThreadStore');
+    expect(store.isThreadActiveForOwner).toHaveBeenCalledWith(
+      'owner-user',
+      'child-conversation',
+      'tenant-a',
     );
     expect(db.saveMessage).not.toHaveBeenCalled();
     expect(db.saveConvo).not.toHaveBeenCalled();
     expect(db.updateMessage).not.toHaveBeenCalled();
-    expect(db.deleteMessages).not.toHaveBeenCalled();
+    expect(db.deleteMessage).not.toHaveBeenCalled();
   });
 
   it('authorizes edits against the message owner conversation, not a writable URL', async () => {
-    mockIsSubagentThreadWriteBlocked.mockResolvedValue(true);
+    db.getConvo.mockResolvedValue({ subagentThread: {} });
     db.getMessages.mockResolvedValue([
       {
         messageId: 'message-1',
@@ -167,7 +173,7 @@ describe('message mutation policy for durable subagent threads', () => {
       .send({ text: 'forged edit', model: 'gpt-5' });
 
     expect(response.status).toBe(404);
-    expect(mockIsSubagentThreadWriteBlocked).not.toHaveBeenCalled();
+    expect(db.getConvo).not.toHaveBeenCalled();
     expect(db.updateMessage).not.toHaveBeenCalled();
   });
 });

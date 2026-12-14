@@ -46,6 +46,25 @@ export const useGetFiles = <TData = t.TFile[] | boolean>(
   });
 };
 
+export const useFilesInfiniteQuery = (
+  params: t.FileListFilter & { limit?: number },
+  config?: { enabled?: boolean },
+) => {
+  const queriesEnabled = useRecoilValue<boolean>(store.queriesEnabled);
+  return useInfiniteQuery<t.FileListPage>(
+    [QueryKeys.filesPage, params],
+    ({ pageParam, signal }) =>
+      dataService.getFilesPage({ ...params, cursor: pageParam as string | undefined }, signal),
+    {
+      getNextPageParam: (page) => page.nextCursor ?? undefined,
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+      retry: 1,
+      enabled: (config?.enabled ?? true) && queriesEnabled,
+    },
+  );
+};
+
 /**
  * A short, server-sorted page of the user's files for surfaces that only show
  * a handful of recent uploads (composer palette). Kept on a separate query key

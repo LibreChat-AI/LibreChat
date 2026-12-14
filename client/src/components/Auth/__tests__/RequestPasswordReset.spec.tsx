@@ -1,8 +1,9 @@
 import * as router from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useRequestPasswordResetMutation } from 'librechat-data-provider/react-query';
 import RequestPasswordReset from '../RequestPasswordReset';
+import { AUTH_EMAIL_MAX_LENGTH } from '~/utils/email';
 
 jest.mock('librechat-data-provider/react-query');
 jest.mock('react-router-dom', () => ({
@@ -93,5 +94,72 @@ describe('RequestPasswordReset', () => {
   it('disables submission while recovery is pending', () => {
     setup(true, true);
     expect(screen.getByRole('button', { name: 'Continue with password reset' })).toBeDisabled();
+  });
+
+  it('reserves the email field error slot and transitions the floating label without layout properties', async () => {
+    const { container } = setup(true, false);
+    const emailInput = screen.getByRole('textbox', { name: 'Email' });
+    const label = container.querySelector('label[for="email"]');
+    const errorSlot = container.querySelector('#email-error');
+
+    expect(errorSlot).toBeInTheDocument();
+    expect(errorSlot).not.toHaveAttribute('role', 'alert');
+    expect(label).toHaveClass('top-1/2', 'transition-[translate,scale,color]');
+    expect(label?.className).not.toContain('transition-all');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Continue with password reset' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Email is required');
+    expect(emailInput).toHaveAttribute('aria-describedby', 'email-error');
+  });
+
+  function buildResetEmail(totalLength: number): string {
+    const local = 'a'.repeat(Math.min(60, totalLength - 12));
+    let remaining = totalLength - local.length - 1 - 4;
+    const labels: string[] = [];
+    while (remaining > 60) {
+      labels.push('b'.repeat(59));
+      remaining -= 60;
+    }
+    labels.push('c'.repeat(remaining));
+    return `${local}@${labels.join('.')}.com`;
+  }
+
+  it.each([120, 121, AUTH_EMAIL_MAX_LENGTH])(
+    'accepts and submits password reset for valid %i-character emails',
+    async (length) => {
+      const email = buildResetEmail(length);
+      setup();
+      fireEvent.change(screen.getByRole('textbox', { name: 'Email' }), {
+        target: { value: email },
+      });
+      await userEvent.click(screen.getByRole('button', { name: 'Continue with password reset' }));
+
+      await waitFor(() => {
+        expect(mockMutate).toHaveBeenCalledWith({ email }, expect.any(Object));
+      });
+    },
+  );
+
+  it('rejects emails above the supported upper bound and invalid email addresses', async () => {
+    const overLimitEmail = buildResetEmail(AUTH_EMAIL_MAX_LENGTH + 1);
+    setup();
+    const emailInput = screen.getByRole('textbox', { name: 'Email' });
+    const submitButton = screen.getByRole('button', { name: 'Continue with password reset' });
+
+    fireEvent.change(emailInput, { target: { value: overLimitEmail } });
+    await userEvent.click(submitButton);
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      `Email should not be longer than ${AUTH_EMAIL_MAX_LENGTH} characters`,
+    );
+    expect(submitButton).toBeDisabled();
+    expect(mockMutate).not.toHaveBeenCalled();
+
+    fireEvent.change(emailInput, { target: { value: 'invalid@domain' } });
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'You must enter a valid email address',
+    );
+    expect(submitButton).toBeDisabled();
+    expect(mockMutate).not.toHaveBeenCalled();
   });
 });

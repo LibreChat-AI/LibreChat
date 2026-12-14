@@ -111,6 +111,11 @@ export function getPromotedSteerRequestId(clientSteerId: string): string {
   return `${PROMOTED_STEER_REQUEST_PREFIX}${clientSteerId}`;
 }
 
+/** Whether a queued turn is a steer the server promoted when its run ended. */
+export function isPromotedSteerRequestId(clientRequestId?: string): boolean {
+  return clientRequestId?.startsWith(PROMOTED_STEER_REQUEST_PREFIX) === true;
+}
+
 /** An accepted steer the run ended without applying, which the server turned
  * into a durable queued turn. `steerId`/`clientSteerId` name the chip it replaces. */
 export type TPromotedSteer = {

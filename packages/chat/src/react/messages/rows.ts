@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useContext, useEffect, useMemo, useRef } from 'react';
 import { useStore } from 'jotai';
 import type { TFile, TMessage } from 'librechat-data-provider';
 import type { ThreadIndex, ThreadRow } from '../../core/thread';
@@ -7,9 +7,11 @@ import {
   buildThreadIndex,
   changedParentKeys,
   reconcileSiblingIdx,
+  promotedSiblingIndex,
   resolveThreadRows,
 } from '../../core/thread';
 import { siblingIdxFamily, siblingKey, useSiblingIndexes } from '../thread';
+import { PlaygroundEditingContext } from './host';
 
 const EMPTY_KEYS: string[] = [];
 
@@ -29,6 +31,9 @@ export default function useThreadRows(
   fileMap?: Record<string, TFile>,
 ): ThreadRow[] | null {
   const jotaiStore = useStore();
+  /** An open playground draft keeps the branch it sits on while siblings are appended. */
+  const holding = useRef(false);
+  holding.current = useContext(PlaygroundEditingContext);
   const rootSiblingKey = siblingKey(rootKey);
   const index = useMemo(
     () => (messages ? buildThreadIndex(messages, fileMap) : null),
@@ -71,12 +76,35 @@ export default function useThreadRows(
     const previousIndex = previous && previous.rootKey === rootSiblingKey ? previous.index : null;
     for (const key of changedParentKeys(previousIndex, index)) {
       const atom = siblingIdxFamily(key === ROOT_KEY ? rootSiblingKey : key);
-      const nextIdx = reconcileSiblingIdx(
-        previousIndex?.children.get(key),
-        index.children.get(key) ?? [],
-        jotaiStore.get(atom),
-      );
-      if (nextIdx != null) {
+      const prior = previousIndex?.children.get(key);
+      const viewed = prior?.[prior.length - jotaiStore.get(atom) - 1];
+      const restoredParent = viewed && index.messages.get(viewed)?.parentMessageId;
+      if (viewed && restoredParent && index.children.get(key)?.includes(restoredParent)) {
+        const siblings = index.children.get(restoredParent);
+        const childIndex = siblings?.indexOf(viewed) ?? -1;
+        if (siblings && childIndex >= 0) {
+          jotaiStore.set(siblingIdxFamily(restoredParent), siblings.length - childIndex - 1);
+        }
+      }
+      const promoted = viewed
+        ? promotedSiblingIndex(
+            viewed,
+            previousIndex?.children.get(viewed),
+            jotaiStore.get(siblingIdxFamily(viewed)),
+            index.children.get(key) ?? [],
+            restoredParent,
+          )
+        : null;
+      const next = index.children.get(key) ?? [];
+      const held =
+        holding.current && viewed && next.includes(viewed)
+          ? next.length - next.indexOf(viewed) - 1
+          : null;
+      const nextIdx =
+        held ??
+        promoted ??
+        reconcileSiblingIdx(previousIndex?.children.get(key), next, jotaiStore.get(atom));
+      if (nextIdx != null && nextIdx !== jotaiStore.get(atom)) {
         jotaiStore.set(atom, nextIdx);
       }
     }

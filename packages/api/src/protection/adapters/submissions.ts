@@ -64,10 +64,6 @@ interface FunctionToolContentInput extends FunctionDefinitionContentInput {
   readonly function?: FunctionDefinitionContentInput;
 }
 
-export interface AssistantContentInput extends AgentContentInput {
-  readonly tools?: readonly (string | FunctionToolContentInput | null | undefined)[];
-}
-
 interface ActionAuthContentInput {
   readonly authorization_type?: unknown;
   readonly custom_auth_header?: unknown;
@@ -88,7 +84,7 @@ interface ActionMetadataContentInput extends ActionAuthContentInput {
   readonly auth?: ActionAuthContentInput | null;
 }
 
-export interface AssistantActionContentInput {
+export interface ActionContentInput {
   readonly functions?: readonly (FunctionToolContentInput | null | undefined)[];
   readonly metadata?: ActionMetadataContentInput | null;
 }
@@ -828,39 +824,8 @@ function throwCollectedTraversalErrors(
   );
 }
 
-export function extractAssistantContent(
-  input: AssistantContentInput | null | undefined,
-  shouldInspect?: (fragment: TextContentFragment) => boolean,
-): readonly TextContentFragment[] {
-  const fragments: TextContentFragment[] = [];
-  const traversalErrors: ContentTraversalLimitError[] = [];
-  const traversalBudget: VisitNestedStringsBudget = { visitedNodes: 0 };
-  appendAgentDefinitionContent(fragments, input, traversalBudget);
-  appendFunctionToolsContent(
-    fragments,
-    input?.toolDefinitions,
-    '/toolDefinitions',
-    traversalErrors,
-    traversalBudget,
-    shouldInspect,
-  );
-  appendFunctionToolsContent(
-    fragments,
-    input?.tools,
-    '/tools',
-    traversalErrors,
-    traversalBudget,
-    shouldInspect,
-  );
-  collectTraversalAwareContent(fragments, traversalErrors, () =>
-    extractModelParameterContent(input),
-  );
-  throwCollectedTraversalErrors(fragments, traversalErrors);
-  return fragments;
-}
-
-export function extractAssistantActionContent(
-  input: AssistantActionContentInput | null | undefined,
+export function extractActionContent(
+  input: ActionContentInput | null | undefined,
   shouldInspect?: (fragment: TextContentFragment) => boolean,
 ): readonly TextContentFragment[] {
   const fragments: TextContentFragment[] = [];

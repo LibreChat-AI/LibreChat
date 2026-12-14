@@ -34,6 +34,7 @@ module.exports = createChannelApplicationAuthority({
     encrypt: encryptCredential,
     decrypt: decryptCredential,
     responses: createResponseStorage(mongoose, {
+      ...db.fixedScheduleWrites,
       getMCPAppMessageBudget: db.getMCPAppMessageBudget,
     }),
     createKey: db.createAgentApiKey,

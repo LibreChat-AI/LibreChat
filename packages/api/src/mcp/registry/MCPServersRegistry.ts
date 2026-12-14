@@ -143,6 +143,8 @@ const ADMIN_CONFIGURABLE_FIELDS = [
   'iconPath',
   'startup',
   'chatMenu',
+  'toolFilter',
+  'omitEmptyOptionalArgs',
   'serverInstructions',
   'customUserVars',
   'timeout',
@@ -513,11 +515,6 @@ export class MCPServersRegistry {
     return this.resolveHiddenServerNames({ userId, role, idOnTheSource: options?.idOnTheSource });
   }
 
-  /** Returns true when no explicit allowedDomains allowlist is configured, enabling SSRF TOCTOU protection */
-  public shouldEnableSSRFProtection(): boolean {
-    return !Array.isArray(this.allowedDomains) || this.allowedDomains.length === 0;
-  }
-
   /**
    * Resolves the effective domain/address allowlists for the current request.
    *
@@ -557,7 +554,7 @@ export class MCPServersRegistry {
     return {
       allowedDomains,
       allowedAddresses,
-      useSSRFProtection: !Array.isArray(allowedDomains) || allowedDomains.length === 0,
+      useSSRFProtection: true,
       mcpApps,
     };
   }

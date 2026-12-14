@@ -1,8 +1,9 @@
 import { EventEmitter } from 'node:events';
 import { context, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
-import type { Response } from 'express';
 import type { Span, Tracer } from '@opentelemetry/api';
+import type { Response } from 'express';
 import type { ServerRequest } from '~/types';
+import { runWithReplayProtection } from '~/protection/telemetry';
 import { createSseStreamTelemetry } from './stream';
 
 interface MockResponse extends EventEmitter {
@@ -54,6 +55,25 @@ afterEach(() => {
 });
 
 describe('createSseStreamTelemetry', () => {
+  it('does not hand protected stream identity to the tracer or retain lifecycle listeners', () => {
+    const startSpan = mockTracer(createSpan());
+    const res = createResponse();
+    const telemetry = runWithReplayProtection(() =>
+      createSseStreamTelemetry({
+        isResume: true,
+        req: createRequest(),
+        res: res as Response,
+        streamId: 'protected-stream',
+      }),
+    );
+    telemetry.recordWrite('protected payload');
+    telemetry.recordErrorEventEmitted();
+    res.emit('close');
+    expect(startSpan).not.toHaveBeenCalled();
+    expect(res.listenerCount('finish')).toBe(0);
+    expect(res.listenerCount('close')).toBe(0);
+  });
+
   it('records normal stream completion attributes', () => {
     const span = createSpan();
     const startSpan = mockTracer(span);

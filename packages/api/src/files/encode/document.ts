@@ -9,6 +9,7 @@ import {
   isAnthropicTextDocumentType,
 } from 'librechat-data-provider';
 import type { BedrockDocumentFormat } from 'librechat-data-provider';
+import type { PdfPageCountConfig } from 'librechat-data-provider';
 import type { IMongoFile } from '@librechat/data-schemas';
 import type {
   DocumentBlock,
@@ -28,12 +29,17 @@ import {
   ContentTraversalLimitError,
 } from '~/protection/adapters/nested';
 import {
+  validatePdf,
+  validateBedrockDocument,
+  getBedrockDocumentLimit,
+  getAnthropicPdfPageLimit,
+} from '~/files/validation';
+import {
   getFileStream,
   AttachmentSizeError,
   skipMissingAttachment,
   getConfiguredFileSizeLimit,
 } from './utils';
-import { validatePdf, validateBedrockDocument, getBedrockDocumentLimit } from '~/files/validation';
 import { configuredRequestBudget } from '~/utils/timeouts';
 import { someReachableAgent } from '~/agents/traversal';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -350,9 +356,16 @@ interface DocumentCheck {
   fileSizeLimit?: number;
 }
 
-/** Only Bedrock's limits depend on the model, so other providers' checks ignore it. */
-const getCheckKey = ({ provider, model, fileSizeLimit }: DocumentCheck): string =>
-  `${provider}:${provider === Providers.BEDROCK ? (model ?? '') : ''}:${fileSizeLimit ?? ''}`;
+/** Bedrock and Anthropic limits depend on the model, so other providers' checks ignore it. */
+const getCheckKey = ({ provider, model, fileSizeLimit }: DocumentCheck): string => {
+  let modelKey = '';
+  if (provider === Providers.BEDROCK) {
+    modelKey = model ?? '';
+  } else if (provider === Providers.ANTHROPIC) {
+    modelKey = String(getAnthropicPdfPageLimit(model));
+  }
+  return `${provider}:${modelKey}:${fileSizeLimit ?? ''}`;
+};
 
 /**
  * The checks of the other agents reading the history that differ from the primary agent's own. A
@@ -395,12 +408,13 @@ async function validateForReaders(
   mimeType: string,
   size: number,
   buffer?: Buffer,
+  pdfPageCount?: PdfPageCountConfig,
 ): Promise<void> {
   const isPdf = mimeType === 'application/pdf';
   for (const { provider, model, fileSizeLimit } of checks) {
     let validation: ValidationResult | undefined;
     if (isPdf && buffer) {
-      validation = await validatePdf(buffer, size, provider, fileSizeLimit, model);
+      validation = await validatePdf(buffer, size, provider, fileSizeLimit, model, pdfPageCount);
     } else if (provider === Providers.BEDROCK) {
       validation = await validateBedrockDocument(size, mimeType, buffer, fileSizeLimit, model);
     } else if (fileSizeLimit && size > fileSizeLimit) {
@@ -571,6 +585,7 @@ export async function encodeAndFormatDocuments(
     return { documents: [], files: [] };
   }
 
+  const pdfPageCount = req.config?.fileConfig?.pdfPageCount;
   const encodingMethods: Record<string, StrategyFunctions> = {};
   const result: DocumentResult = { documents: [], files: [] };
 
@@ -692,7 +707,7 @@ export async function encodeAndFormatDocuments(
       if (!validation.isValid) {
         throw new Error(`Document validation failed: ${validation.error}`);
       }
-      await validateForReaders(readerChecks, mimeType, fileBuffer.length, fileBuffer);
+      await validateForReaders(readerChecks, mimeType, fileBuffer.length, fileBuffer, pdfPageCount);
 
       /** Raw bytes would serialize as a number array in traces and checkpoints, and a restored
        *  checkpoint would hold a plain object instead of bytes; base64 stays a string. */
@@ -717,12 +732,13 @@ export async function encodeAndFormatDocuments(
         provider,
         configuredFileSizeLimit,
         model,
+        pdfPageCount,
       );
 
       if (!validation.isValid) {
         throw new Error(`PDF validation failed: ${validation.error}`);
       }
-      await validateForReaders(readerChecks, mimeType, pdfBuffer.length, pdfBuffer);
+      await validateForReaders(readerChecks, mimeType, pdfBuffer.length, pdfBuffer, pdfPageCount);
 
       const block = formatBlock(mimeType, content, file.filename);
       if (block) {

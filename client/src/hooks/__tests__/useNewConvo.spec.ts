@@ -3,15 +3,14 @@ import { getDefaultStore, useAtom } from 'jotai';
 import { renderHook, act } from '@testing-library/react';
 import { filesFamily, isSubmittingFamily } from '@librechat/chat/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { StreamHostProvider, useEventHandlers } from '@librechat/chat/react';
-import { Constants, LocalStorageKeys, EModelEndpoint } from 'librechat-data-provider';
-import type {
-  EventSubmission,
-  TConversation,
-  TPreset,
-  TStartupConfig,
+import {
+  Constants,
+  QueryKeys,
+  PermissionBits,
+  LocalStorageKeys,
+  EModelEndpoint,
 } from 'librechat-data-provider';
-import type { StreamHost } from '@librechat/chat/react';
+import type { TConversation, TPreset, TStartupConfig } from 'librechat-data-provider';
 import type { ExtendedFile } from '~/common';
 import {
   setFilesDraft,
@@ -28,7 +27,6 @@ import {
   completeFileSearchUpload,
   transferFileSearchPreference,
 } from '~/hooks/Files/search';
-import { appDraftServices, appTitleServices, createConversationCache } from '~/hooks/SSE/services';
 import { setFileSearchChoice, transferFileSearchChoice } from '~/utils/choices';
 import { supersedeNavigation } from '~/hooks/Conversations/useNavigateToConvo';
 import { clearUploadRecovery } from '~/hooks/Files/useFileHandling';
@@ -125,6 +123,8 @@ jest.mock('~/utils', () => ({
     mockSelectionTests ? jest.requireActual('~/utils/localStorage').getLocalStorageItems() : {},
   getDefaultModelSpec: (...args) =>
     mockSelectionTests ? jest.requireActual('~/utils/endpoints').getDefaultModelSpec(...args) : {},
+  getPinnedNewChatPreset: (...args) =>
+    jest.requireActual('~/utils/endpoints').getPinnedNewChatPreset(...args),
   getDefaultEndpoint: (...args) =>
     mockSelectionTests
       ? jest.requireActual('~/utils/getDefaultEndpoint').default(...args)
@@ -158,8 +158,6 @@ jest.mock('~/data-provider', () => ({
     data: mockSelectionTests
       ? {
           agents: { order: 0 },
-          assistants: { order: 1 },
-          azureAssistants: { order: 2 },
           openAI: { order: 3 },
         }
       : {},
@@ -213,10 +211,6 @@ jest.mock('../Conversations/useNavigateToConvo', () => ({
 jest.mock('../Conversations/useGetConversation', () => ({
   __esModule: true,
   default: () => () => mockPreviousConversation,
-}));
-jest.mock('../Assistants/useAssistantListMap', () => ({
-  __esModule: true,
-  default: () => ({}),
 }));
 jest.mock('../Files/useFileHandling', () => {
   const actual = jest.requireActual('../Files/useFileHandling');
@@ -502,161 +496,6 @@ describe('useNewConvo reset cleanup', () => {
         );
         expect(mockSetEphemeralAgent).not.toHaveBeenCalledWith('new', expect.anything());
       } else expect(mockSetEphemeralAgent).not.toHaveBeenCalled();
-      unmount();
-      client.clear();
-      window.history.replaceState({}, '', '/');
-    },
-  );
-
-  it.each(
-    [EModelEndpoint.assistants, EModelEndpoint.azureAssistants].flatMap((endpoint) =>
-      [false, true].map((reset) => ({ endpoint, reset })),
-    ),
-  )(
-    'keeps only the bound upload through Assistants sync ($endpoint, reset: $reset)',
-    async ({ endpoint, reset }) => {
-      const { useFileHandlingNoChatContext } = await import('../Files/useFileHandling');
-      mockSaveDrafts = false;
-      mockFiles.clear();
-      mockConfigPending = false;
-      mockPreparationGate = undefined;
-      window.history.replaceState({}, '', '/c/new');
-      global.URL.createObjectURL = jest.fn(() => 'blob:assistants-sync');
-      global.URL.revokeObjectURL = jest.fn();
-      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-      const unused = (): never => {
-        throw new Error('not used by the sync handler');
-      };
-      const host: StreamHost = {
-        useResumableServices: unused,
-        useLegacyServices: unused,
-        useTransport: () => null,
-        useQueuedTurnReceipts: unused,
-        useActiveJobs: unused,
-        extendActiveJobsGrace: unused,
-        useStreamStatus: unused,
-        useResumeSettings: unused,
-        useParentSubagentIndex: unused,
-        useEventServices: () => ({
-          conversations: createConversationCache(client),
-          titles: appTitleServices,
-          drafts: appDraftServices,
-          navigation: {
-            pathname: window.location.pathname,
-            navigate: jest.fn(),
-            shows: () => true,
-          },
-          focus: {
-            announce: jest.fn(),
-            showRegenerated: jest.fn(),
-            focusComposer: jest.fn(),
-            scrollToEnd: jest.fn(),
-          },
-          templates: { apply: jest.fn(), reconcileFailedCode: jest.fn() },
-          files: { onAttachment: jest.fn(), onImageFile: jest.fn() },
-          transport: { abortRun: jest.fn() },
-          logger: { log: jest.fn(), dir: jest.fn(), warn: jest.fn() },
-        }),
-      };
-      const wrapper = ({ children }: { children: React.ReactNode }) =>
-        React.createElement(
-          QueryClientProvider,
-          { client },
-          React.createElement(StreamHostProvider, { host }, children),
-        );
-      const { result, rerender, unmount } = renderHook(
-        ({ conversationId }) => {
-          const [files, setFiles] = useAtom(filesFamily(2));
-          useAutoSave({ index: 2, conversationId, isSubmitting: true, files, setFiles });
-          const handlers = useEventHandlers({
-            runIndex: 2,
-            isAddedRequest: false,
-            setMessages: jest.fn(),
-            getMessages: () => [],
-            setCompleted: jest.fn(),
-            setIsSubmitting: jest.fn(),
-            setShowStopButton: jest.fn(),
-          });
-          return {
-            files,
-            handlers,
-            upload: useFileHandlingNoChatContext(undefined, {
-              index: 2,
-              files,
-              setFiles,
-              conversation: {
-                conversationId,
-                endpoint,
-                assistant_id: 'assistant-sync',
-                model: 'gpt-4o',
-              } as TConversation,
-            }),
-          };
-        },
-        { wrapper, initialProps: { conversationId: 'new' } },
-      );
-      const launch = { conversationId: 'new', endpoint };
-      bindComposerLaunch(launch, 2);
-      const owner = captureComposerDraft(2, 'new');
-      await act(async () => {
-        await result.current.upload.handleFiles([
-          new File(['sync'], 'sync.txt', { type: 'text/plain' }),
-        ]);
-      });
-      const body = mockUploadFile.mock.calls[0][0] as FormData;
-      expect(body.get('assistant_id')).toBe('assistant-sync');
-      const options = mockUploadOptions;
-      const next = renderHook(() => useNewConvo(2), { wrapper });
-      if (reset) act(() => next.result.current.newConversation());
-      const submission: EventSubmission = {
-        isTemporary: false,
-        endpointOption: { endpoint },
-        conversation: launch,
-        messages: [],
-        userMessage: {
-          messageId: 'sync-user',
-          conversationId: 'saved-sync',
-          parentMessageId: String(Constants.NO_PARENT),
-          title: 'New Chat',
-          text: 'Hello',
-          isCreatedByUser: true,
-          createdAt: '',
-          updatedAt: '',
-        },
-        initialResponse: {
-          messageId: 'sync-response',
-          conversationId: 'saved-sync',
-          parentMessageId: 'sync-user',
-          title: 'New Chat',
-          text: '',
-          isCreatedByUser: false,
-          createdAt: '',
-          updatedAt: '',
-        },
-      };
-      act(() => {
-        result.current.handlers.syncHandler(
-          {
-            sync: true,
-            conversationId: 'saved-sync',
-            thread_id: 'thread-sync',
-            requestMessage: submission.userMessage,
-            responseMessage: submission.initialResponse,
-          },
-          submission,
-        );
-        window.history.replaceState({}, '', '/c/saved-sync');
-        rerender({ conversationId: 'saved-sync' });
-      });
-      expect(owner()).toBe(!reset);
-      await act(async () => {
-        options.onSuccess?.({ file_id: 'persisted-sync', filepath: '/files/sync.txt' }, body);
-        await new Promise((resolve) => setTimeout(resolve, 320));
-      });
-      if (reset) expect(result.current.files.size).toBe(0);
-      else expect(result.current.files.get(body.get('file_id') as string)?.progress).toBe(1);
-      expect(mockSetEphemeralAgent).not.toHaveBeenCalled();
-      next.unmount();
       unmount();
       client.clear();
       window.history.replaceState({}, '', '/');
@@ -1856,7 +1695,6 @@ describe('useNewConvo reset cleanup', () => {
     it.each([
       [EModelEndpoint.openAI, EModelEndpoint.anthropic, false],
       [EModelEndpoint.openAI, EModelEndpoint.anthropic, true],
-      [EModelEndpoint.assistants, EModelEndpoint.assistants, false],
     ])(
       'keeps its attachments through a switch from %s to %s (draft saving: %s)',
       (from, to, saveDrafts) => {
@@ -1887,20 +1725,6 @@ describe('useNewConvo reset cleanup', () => {
       expect(owner()).toBe(true);
       unmount();
       release();
-    });
-
-    it.each([
-      [EModelEndpoint.openAI, EModelEndpoint.assistants],
-      [EModelEndpoint.assistants, EModelEndpoint.agents],
-      [EModelEndpoint.azureAssistants, EModelEndpoint.assistants],
-    ])('starts over for a switch from %s to %s, which keeps uploads elsewhere', (from, to) => {
-      mockPreviousConversation = { conversationId: 'new', endpoint: from };
-      const { result } = renderHook(() => useNewConvo(2), { wrapper: QueryWrapper });
-
-      act(() => result.current.newConversation(select(to)));
-
-      expect(composerFiles()).toEqual([]);
-      expect(renewNewConversationDraftToken).toHaveBeenCalledWith(2);
     });
 
     it.each(['leaves an open conversation', 'comes during the first run', 'is a New Chat'])(
@@ -2079,62 +1903,6 @@ describe('remembered New Chat identity', () => {
     expect((await open(1)).agent_id).toBe('agent_remembered');
   });
 
-  it.each([EModelEndpoint.assistants, EModelEndpoint.azureAssistants])(
-    'restores the remembered %s and its own model alias',
-    async (endpoint) => {
-      localStorage.setItem(
-        `${LocalStorageKeys.LAST_CONVO_SETUP}_0`,
-        JSON.stringify({
-          endpoint,
-          assistant_id: 'asst_remembered',
-          model: 'public-azure-alias',
-        }),
-      );
-      localStorage.setItem(`${LocalStorageKeys.ASST_ID_PREFIX}0${endpoint}`, 'asst_remembered');
-      localStorage.setItem(
-        `${LocalStorageKeys.LAST_MODEL}`,
-        JSON.stringify({ [endpoint]: 'unrelated-model' }),
-      );
-      const selected = await open();
-      expect(selected.assistant_id).toBe('asst_remembered');
-      expect(selected.model).toBe('public-azure-alias');
-    },
-  );
-
-  it('restores an Azure resource alias when returning from a different endpoint', async () => {
-    localStorage.setItem(
-      `${LocalStorageKeys.LAST_CONVO_SETUP}_0`,
-      JSON.stringify({ endpoint: 'openAI', model: 'gpt-4o' }),
-    );
-    localStorage.setItem(`${LocalStorageKeys.ASST_ID_PREFIX}0azureAssistants`, 'asst_remembered');
-    localStorage.setItem(
-      LocalStorageKeys.LAST_MODEL,
-      JSON.stringify({ openAI: 'gpt-4o', azureAssistants: 'remembered-resource' }),
-    );
-    const selected = await open(0, { template: { endpoint: EModelEndpoint.azureAssistants } });
-    expect(selected.assistant_id).toBe('asst_remembered');
-    expect(selected.model).toBe('remembered-resource');
-  });
-
-  it('does not route a remembered assistant using another assistant’s saved alias', async () => {
-    localStorage.setItem(
-      `${LocalStorageKeys.LAST_CONVO_SETUP}_0`,
-      JSON.stringify({
-        endpoint: 'azureAssistants',
-        assistant_id: 'asst_other',
-        model: 'other-resource',
-      }),
-    );
-    localStorage.setItem(`${LocalStorageKeys.ASST_ID_PREFIX}0azureAssistants`, 'asst_remembered');
-    localStorage.setItem(
-      LocalStorageKeys.LAST_MODEL,
-      JSON.stringify({ azureAssistants: 'other-resource' }),
-    );
-    const selected = await open();
-    expect(selected.assistant_id).toBe('asst_remembered');
-    expect(selected.model).toBeUndefined();
-  });
-
   it.each(['agent_explicit', String(Constants.EPHEMERAL_AGENT_ID)])(
     'preserves explicit agent choice %s',
     async (agent_id) => {
@@ -2144,17 +1912,6 @@ describe('remembered New Chat identity', () => {
     },
   );
 
-  it('preserves an explicit assistant choice', async () => {
-    localStorage.setItem(`${LocalStorageKeys.ASST_ID_PREFIX}0assistants`, 'asst_remembered');
-    expect(
-      (
-        await open(0, {
-          preset: { endpoint: EModelEndpoint.assistants, assistant_id: 'asst_explicit' },
-        })
-      ).assistant_id,
-    ).toBe('asst_explicit');
-  });
-
   it('lets a default preset decide before remembered entity IDs', async () => {
     localStorage.setItem(`${LocalStorageKeys.AGENT_ID_PREFIX}0`, 'agent_remembered');
     mockDefaultPreset = {
@@ -2163,15 +1920,6 @@ describe('remembered New Chat identity', () => {
       agent_id: 'agent_default',
     } as TPreset;
     expect((await open()).agent_id).toBe('agent_default');
-  });
-
-  it('does not restore a remembered assistant belonging to another endpoint', async () => {
-    localStorage.setItem(
-      `${LocalStorageKeys.LAST_CONVO_SETUP}_0`,
-      JSON.stringify({ endpoint: 'assistants' }),
-    );
-    localStorage.setItem(`${LocalStorageKeys.ASST_ID_PREFIX}0azureAssistants`, 'asst_azure');
-    expect((await open()).assistant_id).toBeFalsy();
   });
 
   it('keeps an explicitly chosen model rather than restoring an entity', async () => {
@@ -2232,6 +1980,134 @@ describe('remembered New Chat identity', () => {
       });
       expect(selected.spec).toBeFalsy();
       expect(selected.model).toBe('explicit-model');
+    });
+  });
+
+  describe('pinned preset on new chat', () => {
+    const pinned = {
+      presetId: 'pinned-1',
+      title: 'Pinned',
+      defaultPreset: true,
+      endpoint: EModelEndpoint.openAI,
+      model: 'gpt-large',
+      spec: 'large-chat',
+    } as TPreset;
+
+    beforeEach(() => {
+      mockDefaultPreset = pinned;
+      mockStartup = {
+        interface: { modelSelect: true, presets: true },
+        modelSpecs: {
+          prioritize: true,
+          list: [
+            {
+              name: 'fast-chat',
+              label: 'Fast Chat',
+              default: true,
+              preset: { endpoint: EModelEndpoint.openAI, model: 'gpt-fast' },
+            },
+            {
+              name: 'large-chat',
+              label: 'Large Chat',
+              preset: { endpoint: EModelEndpoint.openAI, model: 'gpt-large' },
+            },
+          ],
+        },
+      } as Partial<TStartupConfig>;
+    });
+
+    it('starts a bare new chat from the pinned preset before a prioritized default spec', async () => {
+      const selected = await open();
+      expect(selected.spec).toBe('large-chat');
+      expect(selected.model).toBe('gpt-large');
+      expect(selected.disableParams).toBe(true);
+    });
+
+    it('keeps an explicit preset over the pin', async () => {
+      const selected = await open(0, {
+        preset: { endpoint: EModelEndpoint.openAI, model: 'gpt-fast', spec: 'fast-chat' },
+      });
+      expect(selected.spec).toBe('fast-chat');
+      expect(selected.model).toBe('gpt-fast');
+    });
+
+    it('keeps a template that names a model on the same endpoint over the pin', async () => {
+      mockStartup = {
+        ...mockStartup,
+        modelSpecs: { ...mockStartup.modelSpecs, prioritize: false },
+      } as Partial<TStartupConfig>;
+      const selected = await open(0, {
+        template: { endpoint: EModelEndpoint.openAI, model: 'explicit-model' },
+      });
+      expect(selected.spec).toBeFalsy();
+      expect(selected.model).toBe('explicit-model');
+    });
+
+    it('does not apply a spec-less pin when specs are enforced without a default spec', async () => {
+      mockDefaultPreset = { ...pinned, spec: null };
+      mockStartup = {
+        interface: { modelSelect: true, presets: true },
+        modelSpecs: {
+          enforce: true,
+          prioritize: false,
+          list: [
+            {
+              name: 'large-chat',
+              label: 'Large Chat',
+              preset: { endpoint: EModelEndpoint.openAI, model: 'gpt-large' },
+            },
+          ],
+        },
+      } as Partial<TStartupConfig>;
+
+      const selected = await open();
+      expect(selected.model).not.toBe('gpt-large');
+      expect(selected.disableParams).not.toBe(true);
+    });
+
+    it('falls back to the default spec when the complete VIEW catalog confirms the pinned agent is unavailable', async () => {
+      const client = new QueryClient();
+      client.setQueryData([QueryKeys.agents, { requiredPermission: PermissionBits.VIEW }], {
+        pages: [{ object: 'list', data: [{ id: 'agent_other' }], has_more: false }],
+        pageParams: [undefined],
+      });
+      mockDefaultPreset = {
+        presetId: 'pinned-agent',
+        title: 'Support Pin',
+        defaultPreset: true,
+        endpoint: EModelEndpoint.agents,
+        agent_id: 'agent_removed',
+        spec: 'support',
+      } as TPreset;
+      mockStartup = {
+        interface: { modelSelect: true, presets: true },
+        modelSpecs: {
+          prioritize: true,
+          list: [
+            {
+              name: 'fast-chat',
+              label: 'Fast Chat',
+              default: true,
+              preset: { endpoint: EModelEndpoint.openAI, model: 'gpt-fast' },
+            },
+            {
+              name: 'support',
+              label: 'Support',
+              preset: { endpoint: EModelEndpoint.agents, agent_id: 'agent_removed' },
+            },
+          ],
+        },
+      } as Partial<TStartupConfig>;
+
+      const wrapper = ({ children }: { children: React.ReactNode }) =>
+        React.createElement(QueryClientProvider, { client }, children);
+      const hook = renderHook(() => useNewConvo(0), { wrapper });
+      await act(async () => hook.result.current.newConversation({ disableFocus: true }));
+      const selected = mockSetConversation.mock.calls.at(-1)?.[0] as TConversation;
+
+      expect(selected.spec).toBe('fast-chat');
+      expect(selected.model).toBe('gpt-fast');
+      expect(selected.disableParams).not.toBe(true);
     });
   });
 });

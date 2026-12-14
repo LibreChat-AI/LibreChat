@@ -73,4 +73,23 @@ describe('ResetPassword', () => {
     );
     expect(screen.queryByText('com_auth_reset_password_incomplete')).not.toBeInTheDocument();
   });
+
+  it('reserves inline validation slots and links aria-describedby on invalid input', async () => {
+    renderWithFailure({ response: { data: {} } });
+    const passwordInput = screen.getByLabelText('com_auth_password');
+    const confirmInput = screen.getByLabelText('com_auth_password_confirm');
+
+    expect(document.getElementById('password-error')).toBeInTheDocument();
+    expect(document.getElementById('confirm_password-error')).toBeInTheDocument();
+
+    const user = userEvent.setup();
+    await user.type(passwordInput, 'short');
+    await user.type(confirmInput, 'different');
+    await user.click(screen.getByRole('button', { name: 'com_auth_submit_registration' }));
+
+    expect(await screen.findByText('com_auth_password_min_length')).toBeInTheDocument();
+    expect(screen.getByText('com_auth_password_not_match')).toBeInTheDocument();
+    expect(passwordInput).toHaveAttribute('aria-describedby', 'password-error');
+    expect(confirmInput).toHaveAttribute('aria-describedby', 'confirm_password-error');
+  });
 });

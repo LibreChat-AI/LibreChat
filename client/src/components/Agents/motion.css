@@ -1,0 +1,162 @@
+/**
+ * Local Marketplace styles for features that cannot be expressed solely through
+ * static utility classes:
+ * - `@starting-style` + per-dialog `--agent-morph-x`/`--agent-morph-y` compositor
+ *   open/close transitions for the agent detail dialog and its sibling scrim.
+ * - Theme-agnostic edge fade masks for horizontally overflowing category tabs.
+ */
+[data-state]:has(+ [data-agent-detail-dialog]) {
+  animation: none;
+}
+
+[data-state]:has(+ [data-agent-detail-dialog='animated']) {
+  opacity: 1;
+  transition: opacity 200ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+@starting-style {
+  [data-state='open']:has(+ [data-agent-detail-dialog='animated']) {
+    opacity: 0;
+  }
+}
+
+[data-state='closed']:has(+ [data-agent-detail-dialog='animated']) {
+  opacity: 0;
+  transition-duration: 150ms;
+}
+
+[data-agent-detail-surface] {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+  transition:
+    transform 200ms cubic-bezier(0.23, 1, 0.32, 1),
+    opacity 200ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+@starting-style {
+  [data-agent-detail-surface='open'] {
+    opacity: 0;
+    transform: translate3d(var(--agent-morph-x, 0px), var(--agent-morph-y, 0px), 0) scale(0.96);
+  }
+}
+
+[data-agent-detail-surface='closing'] {
+  opacity: 0;
+  transform: translate3d(var(--agent-morph-x, 0px), var(--agent-morph-y, 0px), 0) scale(0.96);
+  transition-duration: 150ms;
+}
+
+@keyframes agent-detail-fade-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes agent-detail-fade-out {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+@keyframes agent-scrim-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes agent-scrim-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+[data-agent-detail-dialog='standalone'][data-state='open'] {
+  animation: agent-detail-fade-in 200ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+[data-agent-detail-dialog='standalone'][data-state='closed'] {
+  animation: agent-detail-fade-out 150ms cubic-bezier(0.23, 1, 0.32, 1) forwards;
+}
+
+[data-state='open']:has(+ [data-agent-detail-dialog='standalone']) {
+  animation: agent-scrim-fade-in 200ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+[data-state='closed']:has(+ [data-agent-detail-dialog='standalone']) {
+  animation: agent-scrim-fade-out 150ms cubic-bezier(0.23, 1, 0.32, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-state]:has(+ [data-agent-detail-dialog='animated']),
+  [data-agent-detail-surface] {
+    transition: none;
+  }
+
+  [data-agent-detail-dialog='standalone'],
+  [data-state]:has(+ [data-agent-detail-dialog='standalone']) {
+    animation: none;
+  }
+}
+
+[data-category-tabs-fade='left'] {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent,
+    rgb(var(--black) / 1) min(1.5rem, 12%),
+    rgb(var(--black) / 1) 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    rgb(var(--black) / 1) min(1.5rem, 12%),
+    rgb(var(--black) / 1) 100%
+  );
+}
+
+[data-category-tabs-fade='right'] {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    rgb(var(--black) / 1) 0%,
+    rgb(var(--black) / 1) calc(100% - min(1.5rem, 12%)),
+    transparent
+  );
+  mask-image: linear-gradient(
+    to right,
+    rgb(var(--black) / 1) 0%,
+    rgb(var(--black) / 1) calc(100% - min(1.5rem, 12%)),
+    transparent
+  );
+}
+
+[data-category-tabs-fade='both'] {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent,
+    rgb(var(--black) / 1) min(1.5rem, 12%),
+    rgb(var(--black) / 1) calc(100% - min(1.5rem, 12%)),
+    transparent
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    rgb(var(--black) / 1) min(1.5rem, 12%),
+    rgb(var(--black) / 1) calc(100% - min(1.5rem, 12%)),
+    transparent
+  );
+}

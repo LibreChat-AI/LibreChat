@@ -98,8 +98,10 @@ test('project row actions hold their fill while their menu is open @scenario:pro
   const newChatBox = await boxOf(newChatButton);
   const optionsBox = await boxOf(optionsButton);
   const rowBox = await boxOf(projectRow);
-  expect(Math.abs(optionsBox.left - newChatBox.right - 4)).toBeLessThanOrEqual(0.5);
-  expect(Math.abs(rowBox.right - optionsBox.right - 4)).toBeLessThanOrEqual(0.5);
+  /** The two actions sit side by side, 4px apart, the last 4px in from the row's end. */
+  const [first, last] = [newChatBox, optionsBox].sort((a, b) => a.left - b.left);
+  expect(Math.abs(last.left - first.right - 4)).toBeLessThanOrEqual(0.5);
+  expect(Math.abs(rowBox.right - last.right - 4)).toBeLessThanOrEqual(0.5);
 
   await newChatButton.hover();
   await assertPainted(newChatButton);

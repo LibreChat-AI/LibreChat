@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import type { MessagePartsHost } from '../../react/host';
 import { setDefaultMessagePartsHost } from '../../react/host';
 import { initEnglish } from '../../__fixtures__/i18n';
@@ -51,5 +51,23 @@ describe('Summary', () => {
     const { container } = render(<Summary content={[]} summarizing={false} failed />);
 
     expect(container).toBeEmptyDOMElement();
+  });
+
+  it('uses compositor-only opacity transition without transition-all or margin animation, and marks collapsed content inert', () => {
+    render(<Summary content={partialSummary} summarizing={false} />);
+
+    const toggle = screen.getByRole('button', { name: 'Conversation summarized' });
+    const regionId = toggle.getAttribute('aria-controls');
+    expect(regionId).toBeTruthy();
+    const region = document.getElementById(regionId ?? '') as HTMLElement;
+
+    expect(region).toHaveClass('transition-opacity', 'motion-reduce:transition-none');
+    expect(region).not.toHaveClass('transition-all', 'mb-4');
+    expect(region).toHaveAttribute('inert', '');
+
+    fireEvent.click(toggle);
+    expect(region).not.toHaveAttribute('inert');
+    expect(region).not.toHaveClass('mb-4');
+    expect(region).toHaveClass('grid-rows-[1fr]', 'opacity-100');
   });
 });

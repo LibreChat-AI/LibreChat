@@ -31,6 +31,10 @@ export interface ShardPlan {
   digest: string;
   staticMutants: boolean;
   shards: Shard[];
+  /** Present on a sampled run: how many mutants the change has, and the keys left out of the
+   * sample. A shard still generates a left-out mutant that shares a range with a sampled one;
+   * checker.mts skips it the same way it skips another shard's mutants. */
+  sample?: { total: number; skipped: string[] };
 }
 
 const compare = (a: { line: number; column: number }, b: typeof a) =>
@@ -76,6 +80,38 @@ export function mutationRange(pattern: string): MutationRange {
     start: { line: Number(match[1]) - 1, column: Number(match[2]) },
     end: { line: Number(match[3]) - 1, column: Number(match[4]) },
   };
+}
+
+/** Inverse of `mutationRange`: Stryker's range syntax has one-based lines and zero-based columns. */
+export function rangePattern(file: string, range: MutationRange): string {
+  const { start, end } = range;
+  return `${file}:${start.line + 1}:${start.column}-${end.line + 1}:${end.column}`;
+}
+
+/** Splits one mutate range's mutants into runs whose spans do not overlap, each with the
+ * tightest range around it. Stryker keeps a mutant only when its own node lies inside a mutate
+ * range, so a mutant spanning others (a block or object literal) keeps them in its run, and the
+ * runs together generate exactly the mutants of the whole range. A large new file or a function
+ * list then spreads across shards instead of landing on one. */
+export function clusters(mutants: Mutant[]): { range: MutationRange; mutants: Mutant[] }[] {
+  const sorted = [...mutants].sort(
+    (a, b) =>
+      compare(a.location.start, b.location.start) || compare(b.location.end, a.location.end),
+  );
+  const runs: { range: MutationRange; mutants: Mutant[] }[] = [];
+  for (const mutant of sorted) {
+    const last = runs.at(-1);
+    if (last && compare(mutant.location.start, last.range.end) < 0) {
+      last.mutants.push(mutant);
+      if (compare(mutant.location.end, last.range.end) > 0) last.range.end = mutant.location.end;
+      continue;
+    }
+    runs.push({
+      range: { start: mutant.location.start, end: mutant.location.end },
+      mutants: [mutant],
+    });
+  }
+  return runs;
 }
 
 /** IDs change between Stryker runs. Source locations and replacements identify the mutation. */
@@ -137,6 +173,16 @@ export function assertMutants(expected: string[], actual: string[]) {
   }
 }
 
+/** Up to `size` keys spread evenly over `keys` in their planned order (file, then position), so a
+ * sample reaches every part of the change instead of its first file. Deterministic: every shard
+ * computes the same sample from the same plan. */
+export function sampleKeys(keys: string[], size: number): Set<string> {
+  if (keys.length <= size) return new Set(keys);
+  return new Set(
+    Array.from({ length: size }, (_, index) => keys[Math.floor((index * keys.length) / size)]),
+  );
+}
+
 export async function planShards(
   targets: Target[],
   base: string,
@@ -144,8 +190,11 @@ export async function planShards(
   workspace: string,
   count = 4,
   staticMutants = true,
+  sample?: number,
 ): Promise<ShardPlan> {
   if (!Number.isInteger(count) || count < 1 || count > 4) throw new Error('Expected 1 to 4 shards');
+  if (sample !== undefined && (!Number.isInteger(sample) || sample < 1))
+    throw new Error('Expected a positive sample size');
   const sources = targets.map((target) => ({
     name: resolve(target.file),
     content: readFileSync(target.file, 'utf8'),
@@ -174,37 +223,76 @@ export async function planShards(
     ignorers: [new LoggingIgnorer()],
     excludedMutations: [],
   });
-  const groups = targets.flatMap((target) =>
+  const ranges = targets.flatMap((target) =>
     target.mutate.map((pattern) => ({
       file: target.file,
       pattern,
       range: mutationRange(pattern),
-      expected: [] as string[],
+      mutants: [] as Mutant[],
     })),
   );
   for (const mutant of mutants) {
     const file = relative(process.cwd(), mutant.fileName).replaceAll('\\', '/');
-    const owners = groups.filter(
-      (group) =>
-        group.file === file &&
-        compare(group.range.start, mutant.location.start) <= 0 &&
-        compare(mutant.location.end, group.range.end) <= 0,
+    const owners = ranges.filter(
+      (item) =>
+        item.file === file &&
+        compare(item.range.start, mutant.location.start) <= 0 &&
+        compare(mutant.location.end, item.range.end) <= 0,
     );
     if (owners.length !== 1) throw new Error(`Mutation must belong to exactly one range: ${file}`);
-    // Instrumenter positions are zero-based; JSON report positions are one-based.
-    const location = {
-      start: { line: mutant.location.start.line + 1, column: mutant.location.start.column + 1 },
-      end: { line: mutant.location.end.line + 1, column: mutant.location.end.column + 1 },
-    };
-    owners[0].expected.push(mutantKey(file, { ...mutant, location }));
+    owners[0].mutants.push(mutant);
   }
+  // A range with no mutants stays whole, so its file and functions remain in the plan.
+  const planned = ranges.flatMap(({ file, pattern, mutants: owned }) => {
+    const runs: { range?: MutationRange; mutants: Mutant[] }[] = owned.length
+      ? clusters(owned)
+      : [{ mutants: [] }];
+    return runs.map((cluster) => ({
+      file,
+      pattern: cluster.range ? rangePattern(file, cluster.range) : pattern,
+      // Instrumenter positions are zero-based; JSON report positions are one-based.
+      expected: cluster.mutants.map((mutant) =>
+        mutantKey(file, {
+          ...mutant,
+          location: {
+            start: {
+              line: mutant.location.start.line + 1,
+              column: mutant.location.start.column + 1,
+            },
+            end: { line: mutant.location.end.line + 1, column: mutant.location.end.column + 1 },
+          },
+        }),
+      ),
+    }));
+  });
+  const all = planned.flatMap((group) => group.expected);
+  const kept = sample === undefined ? undefined : sampleKeys(all, sample);
+  // A sampled run drops the clusters with no sampled mutant, so no shard generates them.
+  const groups = kept
+    ? planned
+        .map((group) => ({ ...group, expected: group.expected.filter((key) => kept.has(key)) }))
+        .filter((group) => group.expected.length)
+    : planned;
   const shards: Shard[] = Array.from({ length: count }, (_, index) => ({
     index: index + 1,
     targets: [],
     expected: [],
   }));
-  // Preserve the existing disjoint ranges. Cutting an outer block would lose its mutant.
-  for (const group of groups.sort(
+  // A run can still hold most of a change: a factory function's emptied body spans every method
+  // it defines. Cut a run larger than an even share into chunks that keep its range; each shard
+  // then generates the whole run, and checker.mts skips the mutants planned for another shard.
+  const share = Math.ceil(groups.reduce((sum, group) => sum + group.expected.length, 0) / count);
+  const chunks = groups.flatMap((group) => {
+    if (group.expected.length <= share) return [group];
+    const parts = Math.ceil(group.expected.length / share);
+    const size = Math.ceil(group.expected.length / parts);
+    return Array.from({ length: parts }, (_, index) => ({
+      ...group,
+      expected: group.expected.slice(index * size, (index + 1) * size),
+    }));
+  });
+  // Largest group first, each to the least-loaded shard.
+  for (const group of chunks.sort(
     (a, b) => b.expected.length - a.expected.length || a.pattern.localeCompare(b.pattern, 'en'),
   )) {
     const shard = [...shards].sort(
@@ -215,7 +303,7 @@ export async function planShards(
       target = { ...targets.find((item) => item.file === group.file)!, mutate: [] };
       shard.targets.push(target);
     }
-    target.mutate.push(group.pattern);
+    if (!target.mutate.includes(group.pattern)) target.mutate.push(group.pattern);
     shard.expected.push(...group.expected);
   }
   for (const shard of shards) shard.expected.sort();
@@ -234,11 +322,22 @@ export async function planShards(
         staticMutants,
         targets,
         shards,
+        sample,
         sources: sources.map(({ content }) => content),
         lock: readFileSync('package-lock.json', 'utf8'),
         tooling,
       }),
     )
     .digest('hex');
-  return { base, head, workspace, digest, staticMutants, shards };
+  return {
+    base,
+    head,
+    workspace,
+    digest,
+    staticMutants,
+    shards,
+    ...(kept && {
+      sample: { total: all.length, skipped: all.filter((key) => !kept.has(key)).sort() },
+    }),
+  };
 }

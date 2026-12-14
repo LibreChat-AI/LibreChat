@@ -158,13 +158,90 @@ export function isAccessTokenJwt(
   return claims.scp != null || claims.scope != null;
 }
 
-/** Every audience the OpenID bearer verifier accepts: the client id plus each `OPENID_AUDIENCE` entry. */
-export function getOpenIDBearerAudiences(clientId?: string, audience?: string): string[] {
-  const configured = (audience ?? '')
+/** The entries of a comma-separated `OPENID_AUDIENCE` value, trimmed, without empty ones. */
+function parseOpenIDAudiences(audience?: string): string[] {
+  return (audience ?? '')
     .split(',')
     .map((value) => value.trim())
     .filter(Boolean);
+}
+
+/** Every audience the OpenID bearer verifier accepts: the client id plus each `OPENID_AUDIENCE` entry. */
+export function getOpenIDBearerAudiences(clientId?: string, audience?: string): string[] {
+  const configured = parseOpenIDAudiences(audience);
   return [...new Set([clientId, ...configured].filter((value): value is string => Boolean(value)))];
+}
+
+/** Access-token role claims are trusted only for an explicitly accepted resource audience. */
+export function hasOpenIDRoleAudience(
+  claims: unknown,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const configured = env.OPENID_ROLE_TOKEN_AUDIENCE || env.OPENID_AUDIENCE || env.OPENID_CLIENT_ID;
+  const audiences = parseOpenIDAudiences(configured);
+  if (!audiences.length) {
+    return false;
+  }
+  const aud = claims && typeof claims === 'object' && 'aud' in claims ? claims.aud : undefined;
+  if (typeof aud === 'string') {
+    return audiences.includes(aud);
+  }
+  return (
+    Array.isArray(aud) &&
+    aud.some((value) => typeof value === 'string' && audiences.includes(value))
+  );
+}
+
+/** Decodes a role source, but never exposes claims from an access token for another audience. */
+export function getOpenIDRoleSource(
+  kind: string | undefined,
+  label: string,
+  tokens: { access_token?: string; id_token?: string },
+  userinfo: object,
+  decode: (token: string | undefined) => object | null,
+): object | null {
+  if (kind === 'userinfo') return userinfo;
+  if (kind === 'id') return decode(tokens.id_token);
+  if (kind === 'access') {
+    const claims = decode(tokens.access_token);
+    if (hasOpenIDRoleAudience(claims)) return claims;
+    logger.warn(`[openidStrategy] ${label} access token audience mismatch; skipping role claims`);
+    return null;
+  }
+  logger.error(
+    `[openidStrategy] Invalid ${label} token kind: ${kind}. Must be one of 'access', 'id', or 'userinfo'.`,
+  );
+  throw new Error(`Invalid ${label} token kind`);
+}
+
+/** A mismatched access token cannot enforce a required role or deny login. */
+export function getOpenIDRequiredRoleSource(
+  role: string | undefined,
+  kind: string | undefined,
+  tokens: { access_token?: string; id_token?: string },
+  userinfo: object,
+  decode: (token: string | undefined) => object | null,
+): object | null | undefined {
+  if (!role) return undefined;
+  const source = getOpenIDRoleSource(kind, 'required role', tokens, userinfo, decode);
+  return kind === 'access' && !source ? undefined : source;
+}
+
+/** Only server-side session data may provide an ID token on bearer reuse. */
+export function selectOpenIDSessionTokens(
+  session: { accessToken?: string; idToken?: string; refreshToken?: string } | undefined,
+  cookies: { openid_access_token?: string; refreshToken?: string },
+): { accessToken?: string; idToken?: string; refreshToken?: string } {
+  return {
+    accessToken: session?.accessToken || cookies.openid_access_token,
+    idToken: session?.idToken,
+    refreshToken: session?.refreshToken || cookies.refreshToken,
+  };
+}
+
+/** The `audience` an OpenID authorization request asks for: the first `OPENID_AUDIENCE` entry. */
+export function getOpenIDAuthorizationAudience(audience?: string): string | undefined {
+  return parseOpenIDAudiences(audience)[0];
 }
 
 function decodeJwtClaims(token: string): jwt.JwtPayload | undefined {
@@ -303,10 +380,6 @@ export function extractOpenIDTokenInfo(
         );
         tokenInfo.claims = payload;
 
-        /** Cached profile claims, not an authentication assertion: stale claims stay usable for identity fields even when the ID token itself is expired */
-        if (payload.sub) tokenInfo.userId = payload.sub;
-        if (payload.email) tokenInfo.userEmail = payload.email;
-        if (payload.name) tokenInfo.userName = payload.name;
         if (typeof payload.exp === 'number') {
           tokenInfo.idTokenExpiresAt = payload.exp;
         }
@@ -398,13 +471,16 @@ export function processOpenIDPlaceholders(
         break;
     }
 
-    processedValue = processedValue.replace(new RegExp(placeholder, 'g'), replacementValue);
+    processedValue = processedValue.replace(new RegExp(placeholder, 'g'), () => replacementValue);
   }
 
   const genericPlaceholder = '{{LIBRECHAT_OPENID_TOKEN}}';
   if (fields.includes('ACCESS_TOKEN') && processedValue.includes(genericPlaceholder)) {
     const replacementValue = tokenInfo.accessToken || '';
-    processedValue = processedValue.replace(new RegExp(genericPlaceholder, 'g'), replacementValue);
+    processedValue = processedValue.replace(
+      new RegExp(genericPlaceholder, 'g'),
+      () => replacementValue,
+    );
   }
 
   return processedValue;

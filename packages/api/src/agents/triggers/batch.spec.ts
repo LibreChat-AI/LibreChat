@@ -1,6 +1,7 @@
 import type { AgentTriggerDeliveryRecord } from './engine';
 import { createAgentTriggerBatchEnvelope } from './batch';
 import { createAgentTriggerEnvelope } from './envelope';
+import { replyTarget } from '../events/reply';
 
 const boundEnvelope = (index: number, overrides: { conversationId?: string } = {}) =>
   createAgentTriggerEnvelope({
@@ -182,6 +183,19 @@ describe('createAgentTriggerBatchEnvelope for a subscription window', () => {
     });
     // The prompt is the subscription's alone: nothing an outsider wrote is put into it.
     expect(envelope.input).toBe('Read the event.');
+  });
+
+  it('replies once for the events joined into a start, where the start replies', () => {
+    const threaded = (index: number) => {
+      const envelope = windowed(index);
+      const payload = { ...(envelope.event.payload as object), thread: `${index}00` };
+      return { ...envelope, event: { ...envelope.event, payload } };
+    };
+    const envelope = createAgentTriggerBatchEnvelope(row(1, threaded(1)), [row(2, threaded(2))]);
+    // The joined event rides in the start's turn, whose run is recorded under the start's
+    // delivery alone, so the one reply goes to the start's thread, not the joined event's.
+    expect(replyTarget(envelope.event.payload)).toEqual({ item: 'pr#1', thread: '100' });
+    expect(envelope.event.payload).toMatchObject({ more: [{ thread: '200' }] });
   });
 
   it('gathers a continuation into a watching conversation the same way', () => {

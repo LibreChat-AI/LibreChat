@@ -373,10 +373,13 @@ test.describe('project file workspace UI', () => {
       await expect(results.getByRole('listitem').filter({ hasText: recentName })).toHaveCount(0);
 
       await search.fill('');
-      const loadMore = picker.getByRole('button', { name: 'Load more', exact: true });
-      await expect(loadMore).toBeVisible();
-      await loadMore.click();
-      await expect(results.getByRole('listitem').filter({ hasText: targetName })).toHaveCount(1);
+      /* The next page loads as the end of the list scrolls into reach, with no button. */
+      await expect(async () => {
+        await results.getByRole('listitem').last().scrollIntoViewIfNeeded();
+        await expect(results.getByRole('listitem').filter({ hasText: targetName })).toHaveCount(1, {
+          timeout: 1_000,
+        });
+      }).toPass();
     } finally {
       await cleanupProjectAndFiles(page, request, projectId, fileIds, filenames);
     }

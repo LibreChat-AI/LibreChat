@@ -4,7 +4,7 @@ import {
   isAgentsEndpoint,
   isEphemeralAgentId,
   stripAgentIdSuffix,
-  isAssistantsEndpoint,
+  isRetiredEndpoint,
   parseEphemeralAgentId,
 } from 'librechat-data-provider';
 import type {
@@ -36,12 +36,8 @@ export function isUserProvidedEndpointConfig(config?: TConfig | null): boolean {
   );
 }
 
-/**
- * An Assistants thread lives on the provider, so a summary inserted into the
- * local history would compact nothing. Callers hide the action there.
- */
 export function supportsCompaction(endpoint?: string | null): boolean {
-  return endpoint != null && endpoint !== '' && !isAssistantsEndpoint(endpoint);
+  return endpoint != null && endpoint !== '' && !isRetiredEndpoint(endpoint);
 }
 
 /** Agents by id, as a transcript resolves them: saved agents and the presets a run handed off to. */

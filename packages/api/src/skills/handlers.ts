@@ -555,6 +555,16 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
           .json({ error: 'expectedVersion is required and must be a positive integer' });
       }
 
+      const resolved = (
+        req as ServerRequest & {
+          resourceAccess?: { resourceInfo?: ISkill & { _id: Types.ObjectId } };
+        }
+      ).resourceAccess?.resourceInfo;
+      const current = resolved ?? (await getSkillById(id));
+      if (current && (current.source ?? 'inline') !== 'inline') {
+        return res.status(403).json({ error: 'Externally managed skills are read-only' });
+      }
+
       const update: UpdateSkillInput = {};
       if (rest.name !== undefined) update.name = rest.name;
       if (rest.displayTitle !== undefined) update.displayTitle = rest.displayTitle;

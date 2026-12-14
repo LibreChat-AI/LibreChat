@@ -134,6 +134,34 @@ describe('MCP executing agent context', () => {
     ).toMatchObject({ headers: { 'X-Agent-Id': 'agent_root' } });
   });
 
+  it('forwards bound imageInputMimeTypes to callTool unless overridden on invocation', async () => {
+    const callTool = jest.fn().mockResolvedValue(['ok', null]);
+    const imageInputMimeTypes = ['image/png', 'image/webp'];
+    const invoke = createAgentMCPTool(
+      { agentId: 'agent_root', imageInputMimeTypes },
+      ({ invokeTool }) =>
+        (override?: readonly string[]) =>
+          invokeTool(
+            { callTool },
+            {
+              serverName: 'vision',
+              toolName: 'screenshot',
+              provider: 'my gateway' as Parameters<typeof invokeTool>[1]['provider'],
+              flowManager: {} as Parameters<typeof invokeTool>[1]['flowManager'],
+              ...(override !== undefined ? { imageInputMimeTypes: override } : {}),
+            },
+          ),
+    );
+
+    await invoke();
+    expect(callTool).toHaveBeenLastCalledWith(expect.objectContaining({ imageInputMimeTypes }));
+
+    await invoke(['image/jpeg']);
+    expect(callTool).toHaveBeenLastCalledWith(
+      expect.objectContaining({ imageInputMimeTypes: ['image/jpeg'] }),
+    );
+  });
+
   it('preserves plugin and user-sourced template boundaries', () => {
     for (const source of ['plugin', 'user'] as const) {
       const options = { ...config, source };

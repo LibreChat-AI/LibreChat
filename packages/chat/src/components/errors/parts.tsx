@@ -20,7 +20,7 @@ export type UnclassifiedErrorProps = Omit<ErrorRendererProps, 'json'> & { json?:
 
 /** Stacks an error's sentences, details and actions without inheriting prose spacing. */
 export function ErrorBody({ children }: { children: ReactNode }): ReactNode {
-  return <div className="flex flex-col gap-2">{children}</div>;
+  return <div className="flex max-w-full min-w-0 flex-col gap-2">{children}</div>;
 }
 
 /**
@@ -51,26 +51,26 @@ export function ErrorDetails({
   const { ref: panelRef } = useExpandCollapse(open);
 
   return (
-    <div>
+    <div className="min-w-0">
       <button
         type="button"
         onClick={() => setOpen((expanded) => !expanded)}
         aria-expanded={open}
         aria-controls={panelId}
-        className="text-text-secondary hover:text-text-primary focus-visible:ring-text-primary flex items-center gap-1 rounded-md text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:outline-hidden"
+        className="text-text-secondary hover:text-text-primary focus-visible:ring-text-primary flex max-w-full items-center gap-1 rounded-md text-start text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:outline-hidden"
       >
-        {label}
+        <span className="min-w-0 wrap-anywhere">{label}</span>
         <ChevronRight
           className={cn(
-            'size-3.5 transition-transform duration-300 ease-out motion-reduce:transition-none',
+            'size-3.5 shrink-0 transition-transform duration-300 ease-out motion-reduce:transition-none',
             open ? 'rotate-90' : 'rtl:-scale-x-100',
           )}
           aria-hidden="true"
         />
       </button>
       <div id={panelId} className="part-expand" data-expanded={open} aria-hidden={!open}>
-        <div ref={panelRef} className="overflow-hidden">
-          <div className="text-text-secondary mt-1 text-xs break-words whitespace-pre-wrap">
+        <div ref={panelRef} className="min-w-0 overflow-hidden">
+          <div className="text-text-secondary mt-1 min-w-0 text-xs wrap-anywhere whitespace-pre-wrap">
             {children}
           </div>
         </div>
@@ -105,9 +105,11 @@ export function ErrorWithDetail({
 
   return (
     <ErrorBody>
-      <div>{headline}</div>
+      <div className="min-w-0 wrap-anywhere">{headline}</div>
       {inline || (detail.length <= INLINE_DETAIL_LENGTH && !/[\r\n]/.test(detail)) ? (
-        <div className="text-text-secondary break-words whitespace-pre-wrap">{detail}</div>
+        <div className="text-text-secondary min-w-0 wrap-anywhere whitespace-pre-wrap">
+          {detail}
+        </div>
       ) : (
         <ErrorDetails label={label}>{detail}</ErrorDetails>
       )}
@@ -116,7 +118,7 @@ export function ErrorWithDetail({
 }
 
 export function ErrorActions({ children }: { children: ReactNode }): ReactNode {
-  return <div className="flex flex-wrap items-center gap-2">{children}</div>;
+  return <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">{children}</div>;
 }
 
 /** The one thing a reader can do about the failure, next to the sentence explaining it. */
@@ -142,8 +144,9 @@ export function ErrorAction({
       variant={variant}
       onClick={onClick}
       disabled={disabled}
+      className="h-auto min-h-9 max-w-full text-center whitespace-normal"
     >
-      {children}
+      <span className="py-1.5">{children}</span>
     </Button>
   );
 }

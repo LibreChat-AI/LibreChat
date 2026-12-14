@@ -1,14 +1,21 @@
+import { ErrorTypes } from 'librechat-data-provider';
 import type {
   AssertResumeRuntimeContentAllowedInput,
   ResumeContentProtectionDependencies,
   ResumeRuntimeContentProtectionDependencies,
 } from './protection';
 import {
+  assertResumeContentAllowed,
+  getUserFacingResumeError,
+  assertResumeRuntimeContentAllowed,
+} from './protection';
+import {
   assertAgentAttachmentLimits,
   AgentAttachmentLimitError,
   isModelBoundAttachmentFile,
 } from '../attachments';
-import { assertResumeContentAllowed, assertResumeRuntimeContentAllowed } from './protection';
+import { RunGrantPolicyError } from '~/agents/authority/policy';
+import { RunRefusal } from '~/agents/events/subject';
 
 const user = {
   id: 'user-1',
@@ -348,6 +355,160 @@ describe('assertResumeRuntimeContentAllowed', () => {
     await expect(assertResumeRuntimeContentAllowed(createInput({}), dependencies)).rejects.toThrow(
       'checkpoint source message is no longer available',
     );
+    expect(dependencies.getMessages).toHaveBeenCalledWith({
+      conversationId: 'conversation-1',
+      user: 'user-1',
+    });
+  });
+
+  it('resolves earlier-turn checkpoint sources in a temporary chat', async () => {
+    const dependencies = createDependencies();
+    dependencies.getAgentCheckpointer.mockResolvedValue({
+      getTuple: jest.fn().mockResolvedValue({
+        checkpoint: {
+          channel_values: {
+            messages: [
+              {
+                role: 'human',
+                additional_kwargs: { sourceMessageId: 'earlier-turn' },
+              },
+              {
+                role: 'human',
+                additional_kwargs: { sourceMessageId: 'paused-turn' },
+              },
+            ],
+          },
+        },
+      }),
+    });
+    dependencies.getMessages.mockResolvedValue([
+      { messageId: 'earlier-turn', isCreatedByUser: true, role: 'user', text: 'hi' },
+      { messageId: 'paused-turn', isCreatedByUser: true, role: 'user', text: 'ask me' },
+    ]);
+    const input = {
+      ...createInput({}),
+      isTemporary: true,
+      storedMessages: [{ messageId: 'paused-turn', isCreatedByUser: true, role: 'user' }],
+    };
+
+    await expect(assertResumeRuntimeContentAllowed(input, dependencies)).resolves.toEqual({
+      resolvedFiles: [],
+      checkpointFiles: [],
+    });
+    expect(dependencies.getMessages).toHaveBeenCalledWith({
+      conversationId: 'conversation-1',
+      user: 'user-1',
+    });
+    expect(dependencies.getFiles).not.toHaveBeenCalled();
+  });
+
+  it('hydrates earlier-turn attachment files in a temporary chat', async () => {
+    const dependencies = createDependencies();
+    dependencies.getAgentCheckpointer.mockResolvedValue({
+      getTuple: jest.fn().mockResolvedValue({
+        checkpoint: {
+          channel_values: {
+            messages: [
+              {
+                role: 'human',
+                additional_kwargs: { sourceMessageId: 'earlier-turn' },
+              },
+              {
+                role: 'human',
+                additional_kwargs: { sourceMessageId: 'paused-turn' },
+              },
+            ],
+          },
+        },
+      }),
+    });
+    dependencies.getMessages.mockResolvedValue([
+      {
+        messageId: 'earlier-turn',
+        isCreatedByUser: true,
+        role: 'user',
+        text: 'see attached',
+        files: [{ file_id: 'earlier-file' }],
+      },
+      { messageId: 'paused-turn', isCreatedByUser: true, role: 'user', text: 'ask me' },
+    ]);
+    const resolvedFile = {
+      file_id: 'earlier-file',
+      filename: 'earlier.txt',
+      source: 'text',
+      type: 'text/plain',
+      text: 'earlier context',
+    };
+    dependencies.getFiles.mockResolvedValue([resolvedFile]);
+    const input = {
+      ...createInput({}),
+      isTemporary: true,
+      storedMessages: [{ messageId: 'paused-turn', isCreatedByUser: true, role: 'user' }],
+    };
+
+    await expect(assertResumeRuntimeContentAllowed(input, dependencies)).resolves.toEqual({
+      resolvedFiles: [],
+      checkpointFiles: [resolvedFile],
+    });
+    expect(dependencies.getMessages).toHaveBeenCalledWith({
+      conversationId: 'conversation-1',
+      user: 'user-1',
+    });
+    expect(dependencies.getFiles).toHaveBeenCalledWith(
+      { file_id: { $in: ['earlier-file'] }, user: 'user-1' },
+      {},
+      {},
+    );
+  });
+
+  it('resolves earlier-turn checkpoint sources when only a skill policy is active', async () => {
+    const dependencies = createDependencies();
+    dependencies.getAgentCheckpointer.mockResolvedValue({
+      getTuple: jest.fn().mockResolvedValue({
+        checkpoint: {
+          channel_values: {
+            messages: [
+              {
+                role: 'human',
+                additional_kwargs: { sourceMessageId: 'earlier-turn' },
+              },
+              {
+                role: 'human',
+                additional_kwargs: { sourceMessageId: 'paused-turn' },
+              },
+            ],
+          },
+        },
+      }),
+    });
+    dependencies.getMessages.mockResolvedValue([
+      { messageId: 'earlier-turn', isCreatedByUser: true, role: 'user', text: 'hi' },
+      { messageId: 'paused-turn', isCreatedByUser: true, role: 'user', text: 'ask me' },
+    ]);
+    const input = {
+      ...createInput({
+        filters: {
+          skills: {
+            pii: {
+              starterPatterns: [],
+              customPatterns: [{ id: 'private', label: 'private', regex: 'PRIVATE-[A-Z]+' }],
+            },
+          },
+        },
+      }),
+      isTemporary: true,
+      storedMessages: [{ messageId: 'paused-turn', isCreatedByUser: true, role: 'user' }],
+    };
+
+    await expect(assertResumeRuntimeContentAllowed(input, dependencies)).resolves.toEqual({
+      resolvedFiles: [],
+      checkpointFiles: [],
+    });
+    expect(dependencies.getAgentCheckpointer).toHaveBeenCalledTimes(1);
+    expect(dependencies.getMessages).toHaveBeenCalledWith({
+      conversationId: 'conversation-1',
+      user: 'user-1',
+    });
   });
 
   it('preserves repeated steer file injections in checkpoint projection', async () => {
@@ -856,5 +1017,44 @@ describe('assertResumeRuntimeContentAllowed', () => {
         body: { source: 'agent_instruction', field: 'instructions' },
       });
     });
+  });
+});
+
+describe('getUserFacingResumeError', () => {
+  const open = undefined;
+  const guarded = {
+    filters: { files: { pii: { fields: ['name'], starterPatterns: ['sk_prefix'] } } },
+  } as Parameters<typeof getUserFacingResumeError>[1];
+
+  it('tells an ordinary failure in its own words, and in the generic sentence where text is withheld', () => {
+    const error = new Error('checkpoint could not be read');
+    expect(getUserFacingResumeError(error, open)).toBe('checkpoint could not be read');
+    expect(getUserFacingResumeError(error, guarded)).toBe('Resume failed');
+    expect(getUserFacingResumeError(null, open)).toBe('Resume failed');
+  });
+
+  it.each(['ended', 'binding_mismatch', 'provider_missing', 'rbac_denied', 'blocked'] as const)(
+    'tells a resume its subscription refused (%s) by the code the client has words for',
+    (refusal) => {
+      const error = new RunRefusal(refusal, 'agent_1');
+      const told = JSON.stringify({ type: ErrorTypes.SUBSCRIPTION_RUN_REFUSED });
+      expect(getUserFacingResumeError(error, open)).toBe(told);
+      // The same under a content policy: the code is one fixed word.
+      expect(getUserFacingResumeError(error, guarded)).toBe(told);
+      // Never the refusal's own message, whose code is the run record's, or an MCP status.
+      expect(told).not.toContain(refusal);
+      expect(told).not.toContain('mcp_');
+    },
+  );
+
+  it("tells the same grant failure in its own words when it is a schedule's or an MCP server's", () => {
+    const error = new RunGrantPolicyError('binding_mismatch', 'server-a', 'agent_1');
+    expect(getUserFacingResumeError(error, open)).toBe(error.message);
+    expect(getUserFacingResumeError(error, guarded)).toBe('Resume failed');
+  });
+
+  it('does not take an error that only borrows the name for a refusal', () => {
+    const borrowed = Object.assign(new Error('not a refusal'), { name: 'RunRefusal' });
+    expect(getUserFacingResumeError(borrowed, open)).toBe('not a refusal');
   });
 });

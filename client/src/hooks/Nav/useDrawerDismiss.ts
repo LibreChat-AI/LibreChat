@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { MouseEvent, RefObject } from 'react';
+import {
+  getDrawerAnimationStartedAt,
+  setDrawerCatchListener,
+  setDrawerSlideListener,
+} from './useDrawerSwipe';
 import { MOBILE_DRAWER_ID, TRANSITION_MS } from '~/components/UnifiedSidebar/constants';
-import { getDrawerAnimationStartedAt, setDrawerSlideListener } from './useDrawerSwipe';
 import { OPEN_SIDEBAR_ID } from '~/components/Chat/Menus/OpenSidebar';
 
 /**
@@ -55,6 +59,14 @@ export default function useDrawerDismiss({
       guardTimerRef.current = null;
       setIsSliding(false);
     }, duration);
+  }, []);
+
+  const holdGuard = useCallback(() => {
+    if (guardTimerRef.current != null) {
+      clearTimeout(guardTimerRef.current);
+      guardTimerRef.current = null;
+    }
+    setIsSliding(true);
   }, []);
 
   const disarmGuard = useCallback(() => {
@@ -119,18 +131,23 @@ export default function useDrawerDismiss({
     if (!isSmallScreen || prefersReducedMotion) {
       return;
     }
+    setDrawerCatchListener(holdGuard);
     setDrawerSlideListener((next) => {
       if (expandedRef.current) {
+        if (next) {
+          disarmGuard();
+        }
         return;
       }
       /** Only a close strands focus: an open hands it to the drawer's header. */
       armGuard(TRANSITION_MS, !next);
     });
     return () => {
+      setDrawerCatchListener(null);
       setDrawerSlideListener(null);
       disarmGuard();
     };
-  }, [isSmallScreen, prefersReducedMotion, armGuard, disarmGuard]);
+  }, [isSmallScreen, prefersReducedMotion, armGuard, holdGuard, disarmGuard]);
 
   /** Keyed off the release rather than the close, so a guard cancelled by a
    *  dependency change hands focus over too: its timer is gone, and the effect

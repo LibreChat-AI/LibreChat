@@ -17,6 +17,7 @@ import {
   subagentParentStreamOpenByToolCallId,
   subagentProgressByToolCallId,
   takeRegisteredSubagentProgressKeys,
+  subagentSelectionProgressKey,
 } from '../subagents/state';
 import {
   reduceStep,
@@ -25,7 +26,6 @@ import {
   resetStreamState,
   syncStreamMessage,
   createStreamState,
-  subagentProgressKey,
   MESSAGE_UPDATE_INTERVAL,
 } from '../../core';
 import { ptcTraceByToolCallId, EMPTY_PTC_TRACE, PTC_TRACE_MAX_ENTRIES, ptcTraceKey } from './ptc';
@@ -112,11 +112,7 @@ export function useStepHandler({
       const selected = preserveSelectedTask ? subagentStore.get(activeSubagentPanel) : null;
       const retainedKey =
         selected?.host === 'conversation' && selected.durable != null
-          ? subagentProgressKey(
-              selected.parentMessageId,
-              selected.event?.progressKey ?? selected.toolCallId,
-              selected.partIndex,
-            )
+          ? subagentSelectionProgressKey(selected)
           : null;
       for (const invocationKey of takeRegisteredSubagentProgressKeys()) {
         subagentStore.set(subagentParentStreamOpenByToolCallId(invocationKey), false);

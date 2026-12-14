@@ -29,6 +29,8 @@ export type FileProvisionCommit = {
 
 export type FileStorageDeleteClaim = FileStorageClaim & {
   updatedAt?: Date | string;
+  /** The deadline the deleter saw. An expiry-driven delete only claims a file still dated so. */
+  expiredAt?: Date | string | null;
 };
 
 /** Content snapshot whose primary and secondary storage cleanup must agree. */
@@ -222,6 +224,7 @@ export interface IMongoFile extends Omit<Document, 'model'> {
     provisioning?: string[];
     deleting?: string;
     deletionPending?: boolean;
+    deletionComplete?: boolean;
   };
   object: 'file';
   embedded?: boolean;
@@ -279,6 +282,14 @@ export interface IMongoFile extends Omit<Document, 'model'> {
    * failure; absent until the first one.
    */
   deletionRetryAt?: Date;
+  /**
+   * Set while a permanent holder keeps a file that had a retention deadline:
+   * the file has no `expiredAt`, and this is the latest of the deadline it
+   * had, a dated holder's, and a day after a holder last took it, so it can
+   * be dated again once nothing permanent references it. Not selected by
+   * default; read it with `+retentionHold`.
+   */
+  retentionHold?: Date;
   createdAt?: Date;
   updatedAt?: Date;
   tenantId?: string;

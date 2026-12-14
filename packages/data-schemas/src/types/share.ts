@@ -35,6 +35,7 @@ export interface SharedFileSnapshot {
 }
 
 export interface ISharedLink {
+  __v?: number;
   _id?: Types.ObjectId;
   conversationId: string;
   title?: string;
@@ -43,6 +44,13 @@ export interface ISharedLink {
   messages?: Types.ObjectId[];
   shareId?: string;
   targetMessageId?: string;
+  fixedMessageSet?: boolean;
+  playgroundFence?: number;
+  playgroundSnapshot?: {
+    operation: string;
+    parents: { messageId: string; parentMessageId: string }[];
+  };
+  publicParents?: { messageId: string; parentMessageId: string }[];
   expiredAt?: Date;
   createdAt?: Date;
   updatedAt?: Date;
@@ -88,6 +96,7 @@ export type SharedMessage = Pick<
   | 'iconURL'
   | 'isCreatedByUser'
   | 'isUserSubmitted'
+  | 'playgroundOrigin'
   | 'userSubmittedPaths'
   | 'userSubmittedMessageFieldPaths'
   | 'createdAt'

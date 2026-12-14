@@ -53,6 +53,10 @@ patching thread by thread and read the subsystem by invariant instead: identity,
 persistence, retry, cancellation, cleanup and mixed-version behavior where relevant. Which reviewer
 and what phrase triggers it will change; that the review must cover the exact pushed head will not.
 
+When a job has to run again (a runner failure, or a known flake this change does not touch), re-run
+only the failed jobs: `gh run rerun <run-id> --failed`, or "Re-run failed jobs" in the Actions UI.
+Re-running the whole run repeats every job, about fifty in the Playwright workflow.
+
 A clean review is one completion signal, not the definition of done. Ship the observable experience
 — loading, empty, success, failure, cancellation, retry, restored session — with strings localized,
 accessibility intact, defaults and stored data preserved, and no backend capability left without a

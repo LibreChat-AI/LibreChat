@@ -5,6 +5,7 @@ import { BookmarkFilledIcon, BookmarkIcon } from '@radix-ui/react-icons';
 import { alternateName, PermissionTypes, Permissions } from 'librechat-data-provider';
 import {
   TooltipAnchor,
+  useMenuEscape,
   buttonVariants,
   disabledInkClasses,
   usePopoverZIndex,
@@ -28,7 +29,7 @@ import {
   RotateCcw,
   SlidersHorizontal,
 } from 'lucide-react';
-import type { ReactNode, RefObject } from 'react';
+import type { FocusEvent, ReactNode, RefObject } from 'react';
 import type { ChatFilterStatus, ChatSortDirection, ChatSortField } from './chatFilters';
 import type { TranslationKeys } from '~/hooks';
 import type { DateRange } from './facets';
@@ -58,9 +59,9 @@ import {
   updatedRangeAtom,
 } from './facets';
 import { useGetConversationTags, useGetEndpointsQuery, useGetStartupConfig } from '~/data-provider';
+import { useHasAccess, useLocalize, useProjectsAccess } from '~/hooks';
 import useDirection, { inlineSide } from '~/hooks/Nav/useDirection';
 import MinimalIcon from '~/components/Endpoints/MinimalIcon';
-import { useHasAccess, useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
 const itemClassName =
@@ -143,6 +144,23 @@ type PropertyRowProps = {
 };
 
 /**
+ * Ariakit's non-modal `useMenu` leaves `autoFocusOnShow` enabled while a keyboard-opened
+ * menu stays open and recomputes `initialFocusRef` whenever `renderedItems` changes (such
+ * as `Reset` enabling after choosing a filter in a submenu, or an endpoint re-enabling
+ * below the filter limit). That re-runs `useDialog`'s auto-focus effect and steals focus
+ * back from the active item or open submenu. Clear `autoFocusOnShow` once initial focus
+ * lands on a descendant inside the menu.
+ */
+function clearAutoFocusOnDescendantFocus(
+  store: Ariakit.MenuStore,
+  event: FocusEvent<HTMLDivElement>,
+) {
+  if (event.target !== event.currentTarget && store.getState().autoFocusOnShow) {
+    store.setAutoFocusOnShow(false);
+  }
+}
+
+/**
  * One facet of the list, collapsed to a single row that reads as a sentence:
  * "Sort: Updated". The choices live in the submenu, so the menu opens showing
  * what the list is doing rather than every option it could take.
@@ -158,9 +176,15 @@ const PropertyRow = ({
 }: PropertyRowProps) => {
   const zIndex = usePopoverZIndex();
   const submenuSide = inlineSide(useDirection(), 'end');
+  const submenu = Ariakit.useMenuStore({ placement: `${submenuSide}-start`, focusLoop: true });
+  const handleFocus = useCallback(
+    (event: FocusEvent<HTMLDivElement>) => clearAutoFocusOnDescendantFocus(submenu, event),
+    [submenu],
+  );
+  const handleEscape = useMenuEscape(submenu);
 
   return (
-    <Ariakit.MenuProvider placement={`${submenuSide}-start`} focusLoop={true}>
+    <Ariakit.MenuProvider store={submenu}>
       <Ariakit.MenuButton
         render={<Ariakit.MenuItem />}
         data-testid={testId}
@@ -185,6 +209,8 @@ const PropertyRow = ({
         shift={-8}
         unmountOnHide={true}
         initialFocus={initialFocus}
+        onFocus={handleFocus}
+        hideOnEscape={handleEscape}
         /** Portaled beside modal dialog layers, which disable pointer events on body. */
         className="popover-ui pointer-events-auto max-w-72 min-w-48"
         style={{ zIndex }}
@@ -495,7 +521,7 @@ const FacetSearch = ({
       <label className="sr-only" htmlFor={inputId}>
         {localize('com_ui_search_filters')}
       </label>
-      <div className="text-text-secondary focus-within:text-text-primary flex items-center gap-2 rounded-lg px-1">
+      <div className="text-text-secondary focus-within:text-text-primary flex items-center gap-2 rounded-lg px-1 transition-colors motion-reduce:transition-none">
         <Search className="size-4 shrink-0" aria-hidden="true" />
         <input
           id={inputId}
@@ -845,13 +871,27 @@ const BookmarkFacet = () => {
  * Chats heading: which chats (active or archived), what orders them, and what they
  * must match. Each facet is a row carrying its current value, so the menu is read at
  * a glance and only the facet being changed expands.
+ *
+ * `field` draws the trigger as a bordered square for a search bar, like the Prompts
+ * filter, where the default is the quiet action that appears beside a section heading.
  */
-const ChatFilterMenu = () => {
+const ChatFilterMenu = ({ field = false }: { field?: boolean }) => {
   const localize = useLocalize();
   const menuId = useId();
   const zIndex = usePopoverZIndex();
   const facetSearchRef = useRef<HTMLInputElement>(null);
   const [isOpen, setIsOpen] = useState(false);
+  const menuStore = Ariakit.useMenuStore({
+    open: isOpen,
+    setOpen: setIsOpen,
+    placement: field ? 'bottom-start' : 'bottom-end',
+    focusLoop: true,
+  });
+  const handleMenuFocus = useCallback(
+    (event: FocusEvent<HTMLDivElement>) => clearAutoFocusOnDescendantFocus(menuStore, event),
+    [menuStore],
+  );
+  const handleMenuEscape = useMenuEscape(menuStore);
 
   const status = useAtomValue(chatFilterStatusAtom);
   const sort = useAtomValue(chatSortAtom);
@@ -868,6 +908,8 @@ const ChatFilterMenu = () => {
     permissionType: PermissionTypes.BOOKMARKS,
     permission: Permissions.USE,
   });
+
+  const { canUse: canUseProjects } = useProjectsAccess();
 
   const alphabetical = isAlphabeticalSort(sort.field);
 
@@ -923,7 +965,7 @@ const ChatFilterMenu = () => {
       : localize('com_ui_filter_and_sort_chats');
 
   return (
-    <Ariakit.MenuProvider open={isOpen} setOpen={setIsOpen} placement="bottom-end" focusLoop={true}>
+    <Ariakit.MenuProvider store={menuStore}>
       <TooltipAnchor
         description={localize('com_ui_filter_and_sort_chats')}
         render={
@@ -934,7 +976,11 @@ const ChatFilterMenu = () => {
             data-testid="chat-filter-menu"
             /** Matches the Projects heading's actions — it sits beside a section heading too. */
             className={cn(
-              buttonVariants({ variant: 'section-action', size: 'icon-xs' }),
+              field
+                ? buttonVariants({ variant: 'outline-toggle', size: 'icon' })
+                : buttonVariants({ variant: 'section-action', size: 'icon-xs' }),
+              !field &&
+                'no-touch:opacity-0 no-touch:group-hover/section:opacity-100 no-touch:group-focus-within/section:opacity-100 no-touch:aria-expanded:opacity-100',
               'relative shrink-0',
               (isOpen || totalCount > 0) && 'bg-surface-active-alt text-text-primary',
             )}
@@ -954,6 +1000,8 @@ const ChatFilterMenu = () => {
         portal={true}
         gutter={8}
         unmountOnHide={true}
+        onFocus={handleMenuFocus}
+        hideOnEscape={handleMenuEscape}
         aria-label={localize('com_ui_filter_and_sort_chats')}
         className="popover-ui pointer-events-auto max-w-80 min-w-60"
         /** Portaled beside modal dialog layers, which disable pointer events on body. */
@@ -1056,7 +1104,7 @@ const ChatFilterMenu = () => {
         </PropertyRow>
 
         {/* The archive and search already list every chat, project or not. */}
-        {status === 'active' && (
+        {status === 'active' && canUseProjects && (
           <>
             <Ariakit.MenuSeparator className="border-border-medium my-1 h-px" />
             <Toggle

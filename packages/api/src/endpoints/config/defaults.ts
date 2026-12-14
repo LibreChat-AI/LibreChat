@@ -2,9 +2,10 @@ import { logger } from '@librechat/data-schemas';
 import { EModelEndpoint } from 'librechat-data-provider';
 import type { TModelsConfig } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
-import type { CatalogDiscoveryOptions } from '~/endpoints/models';
+import type { CatalogDiscoveryOptions, FetchModelsParams } from '~/endpoints/models';
 import type { ServerRequest } from '~/types';
 import {
+  fetchModels,
   getOpenAIModels,
   getAnthropicModels,
   getGoogleModels,
@@ -23,7 +24,10 @@ export interface CatalogCredentials {
   getUserKeyValues?: (input: ActiveKey) => Promise<Record<string, string>>;
 }
 
-type DefaultCatalogOptions = CatalogDiscoveryOptions & { credentials?: CatalogCredentials };
+type DefaultCatalogOptions = CatalogDiscoveryOptions & {
+  credentials?: CatalogCredentials;
+  env?: NodeJS.ProcessEnv;
+};
 
 function canUseStoredKey(proxy?: string): boolean {
   if (!proxy) return true;
@@ -36,6 +40,7 @@ export interface DefaultModelLoaders {
   getAnthropicModels: typeof getAnthropicModels;
   getGoogleModels: typeof getGoogleModels;
   getBedrockModels: typeof getBedrockModels;
+  fetchModels?: (params: FetchModelsParams) => Promise<string[]>;
 }
 
 /** Invoke only the requested provider, retaining the existing discovery/cache path. */
@@ -49,8 +54,10 @@ export async function loadDefaultEndpointModels(
     getAnthropicModels,
     getGoogleModels,
     getBedrockModels,
+    fetchModels,
   },
 ): Promise<TModelsConfig> {
+  const env = options?.env ?? process.env;
   const strict = options?.strictDiscovery ? { strictDiscovery: true } : {};
   const userId = req.user?.id;
   const { getUserKey, getUserKeyValues } = options?.credentials ?? {};
@@ -91,9 +98,16 @@ export async function loadDefaultEndpointModels(
       }),
     [EModelEndpoint.azureOpenAI]: () =>
       loaders.getOpenAIModels({ user: req.user?.id, azure: true, ...strict }),
-    [EModelEndpoint.assistants]: () => loaders.getOpenAIModels({ assistants: true, ...strict }),
-    [EModelEndpoint.azureAssistants]: () => loaders.getOpenAIModels({ azure: true, ...strict }),
-    [EModelEndpoint.google]: () => loaders.getGoogleModels(),
+    [EModelEndpoint.google]: () =>
+      loaders.getGoogleModels({
+        configuredModels: configuredModelList(appConfig, EModelEndpoint.google),
+        fetch: appConfig.endpoints?.google?.fetch,
+        apiKey: env.GOOGLE_KEY,
+        reverseProxyUrl: env.GOOGLE_REVERSE_PROXY,
+        envModels: env.GOOGLE_MODELS,
+        fetchModels: loaders.fetchModels ?? fetchModels,
+        ...strict,
+      }),
     [EModelEndpoint.bedrock]: () => loaders.getBedrockModels(),
   };
   if (!Object.prototype.hasOwnProperty.call(sources, endpoint)) {

@@ -11,6 +11,7 @@ jest.mock('~/prompts/migration', () => ({ logPromptMigrationWarning: jest.fn() }
 function makeChecks() {
   return {
     probeSearchTokens: jest.fn(async () => undefined),
+    probeAgentFavoriteCounts: jest.fn(async () => undefined),
     checkAgentPermissions: jest.fn(),
     checkPromptPermissions: jest.fn(),
   };
@@ -31,6 +32,7 @@ describe('checkStartupMigrations', () => {
 
     const done = checkStartupMigrations(checks);
     expect(checks.probeSearchTokens).toHaveBeenCalledTimes(1);
+    expect(checks.probeAgentFavoriteCounts).toHaveBeenCalledTimes(1);
     expect(checks.checkPromptPermissions).toHaveBeenCalledTimes(1);
 
     finishAgentCheck({});

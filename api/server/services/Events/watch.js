@@ -4,7 +4,12 @@ const {
   createConnections,
   createSubscriptions,
 } = require('@librechat/data-schemas');
-const { createWatchToolHost, createProxyAwareFetch } = require('@librechat/api');
+const {
+  createProviders,
+  createTokenStore,
+  createWatchToolHost,
+  createProxyAwareFetch,
+} = require('@librechat/api');
 const { getAppConfig } = require('~/server/services/Config');
 
 // Thin wiring over the TypeScript implementation in packages/api: the `watch` and `unwatch`
@@ -15,5 +20,16 @@ module.exports = createWatchToolHost({
   subscriptions: createSubscriptions(mongoose),
   connections: createConnections(mongoose),
   watches: createWatches(mongoose),
-  fetch: createProxyAwareFetch(),
+  // Token connections are asked with their own token: a watch through one must be covered by
+  // one of its webhooks.
+  providers: createProviders({
+    fetch: createProxyAwareFetch(),
+    tokens: createTokenStore({
+      connections: createConnections(mongoose),
+      subscriptions: createSubscriptions(mongoose),
+      watches: createWatches(mongoose),
+      env: process.env,
+    }),
+  }),
+  usable: (connection, user) => require('./sharing').usable(connection, user),
 });

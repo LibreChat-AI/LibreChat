@@ -329,9 +329,27 @@ function withBaseOutputProtection(config: AppConfig, base: AppConfig): AppConfig
   return { ...config, config: yaml };
 }
 
+/** Keep tenant-specific sync sources outside other tenants' YAML views and env policies. */
+function scopeSkillSources(config: AppConfig, tenantId?: string): AppConfig {
+  const yaml = config.config;
+  const github = yaml?.skillSync?.github;
+  const sources = github?.sources;
+  if (!sources?.some((source) => source.tenantId && source.tenantId !== tenantId)) {
+    return config;
+  }
+  const scoped = sources.filter((source) => !source.tenantId || source.tenantId === tenantId);
+  return {
+    ...config,
+    config: {
+      ...yaml,
+      skillSync: { ...yaml.skillSync, github: { ...github, sources: scoped } },
+    },
+  };
+}
+
 /** Re-derive only spec-dependent controls before principal overrides are applied. */
 function scopeBaseConfig(config: AppConfig, tenantId?: string): AppConfig {
-  const scoped = scopeCustomEndpoints(config, tenantId);
+  const scoped = scopeCustomEndpoints(scopeSkillSources(config, tenantId), tenantId);
   if (scoped.modelSpecs === config.modelSpecs) {
     return scoped;
   }
@@ -505,7 +523,7 @@ export interface AppConfigServiceDeps {
   /** Get a cache store by key. */
   getCache: (key: string) => CacheStore;
   /** The CacheKeys constants from librechat-data-provider. */
-  cacheKeys: { APP_CONFIG: string };
+  cacheKeys: { APP_CONFIG: string; AGENT_AUTHOR_ORDER?: string };
   /** Fetch applicable DB config overrides for a set of principals. */
   getApplicableConfigs: (principals?: AppConfigPrincipal[]) => Promise<ConfigOverrideLayer[]>;
   /** Resolve full principal list (user + role + groups) from userId/role. */
@@ -530,8 +548,7 @@ export interface AppConfigServiceDeps {
    */
   overrideEnvAllowlist?: string;
   /**
-   * Whether config overrides of Azure `groups`, Vertex AI (`endpoints.anthropic.vertex`) and the
-   * Azure Assistants switch derive the served endpoints again (`CONFIG_REDERIVE_ENDPOINTS=true`).
+   * Whether config overrides of Azure `groups`, Vertex AI (`endpoints.anthropic.vertex`) derive the served endpoints again (`CONFIG_REDERIVE_ENDPOINTS=true`).
    * Off, those overrides stay inert, as before.
    */
   rederiveEndpoints?: boolean;
@@ -720,7 +737,7 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
   reloadBaseConfig: () => Promise<ConfigLoadResult>;
   /** The TTL in ms this service caches per-principal merged configs for. */
   overrideCacheTtl: number;
-  /** Whether this service derives Azure groups, Vertex AI and Azure Assistants again. */
+  /** Whether this service derives Azure groups and Vertex AI again. */
   rederiveEndpoints: boolean;
 } {
   const {
@@ -910,6 +927,11 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
       return baseConfig;
     }
     cache.opts?.store?.configure?.(baseConfig.config?.configCache);
+    if (cacheKeys.AGENT_AUTHOR_ORDER != null) {
+      getCache(cacheKeys.AGENT_AUTHOR_ORDER).opts?.store?.configure?.(
+        baseConfig.config?.authorOrderCache,
+      );
+    }
     if ((await cache.set(BASE_CONFIG_KEY, baseConfig)) === false) {
       throw new Error('Base cache refused configuration publication.');
     }

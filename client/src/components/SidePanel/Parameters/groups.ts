@@ -96,8 +96,31 @@ const SECTION_BY_KEY = new Map<string, string>(
  * narrow column as in a wide one, so two of them cost one row instead of two,
  * which is the whole reason the panel fits without hiding anything.
  */
+/** The maximum choices a dropdown shows as one row of segments instead of a menu. */
+const SEGMENTED_MAX_OPTIONS = 3;
+
+/**
+ * A dropdown with a few named choices renders as a segmented row: every option visible,
+ * one click away. It takes the definition's `enumMappings` as the readable names, so a
+ * dropdown without them keeps its menu.
+ */
+export function isSegmentedChoice(
+  setting: Pick<SettingDefinition, 'component' | 'options' | 'enumMappings'>,
+): boolean {
+  return (
+    setting.component === ComponentTypes.Dropdown &&
+    setting.enumMappings != null &&
+    (setting.options?.length ?? 0) > 0 &&
+    (setting.options?.length ?? 0) <= SEGMENTED_MAX_OPTIONS
+  );
+}
+
 export function isWideParameter(setting: SettingDefinition): boolean {
   if (setting.component === ComponentTypes.Textarea || setting.component === ComponentTypes.Tags) {
+    return true;
+  }
+  /* Segments do not shrink below their labels, so they need the whole row of a column. */
+  if (isSegmentedChoice(setting)) {
     return true;
   }
   return setting.component === ComponentTypes.Input && setting.type !== SettingTypes.Number;
@@ -142,6 +165,129 @@ export function groupParameters(parameters: SettingDefinition[]): ParameterSecti
     }
   }
   return sections;
+}
+
+/** One slot in a packed row. A field takes a slot to itself; switches are a line each,
+ *  so two of them share one. */
+export interface ParameterCell {
+  id: string;
+  settings: SettingDefinition[];
+  kind: 'field' | 'switches';
+  /** How many columns the slot takes: free text needs two where the row has them. */
+  units: number;
+}
+
+/** The part of a section that sits on one row. A section too long for a row continues
+ *  on the next, and only its first part carries the heading. */
+export interface ParameterSegment {
+  section: ParameterSection;
+  cells: ParameterCell[];
+  lead: boolean;
+  units: number;
+}
+
+export interface ParameterRow {
+  segments: ParameterSegment[];
+  /** Columns in use, which is what the row divides its width by. */
+  units: number;
+}
+
+const SWITCHES_PER_CELL = 2;
+
+/** A section as slots: its fields in the provider's order, then its switches in pairs.
+ *  Switches go last for the same reason wide fields do in a panel, so the short ones
+ *  run together instead of each leaving a tall slot mostly empty. */
+function toCells(section: ParameterSection, capacity: number): ParameterCell[] {
+  const cells: ParameterCell[] = [];
+  const switches: SettingDefinition[] = [];
+  for (const setting of section.settings) {
+    if (setting.component === ComponentTypes.Switch) {
+      switches.push(setting);
+      continue;
+    }
+    cells.push({
+      id: setting.key,
+      settings: [setting],
+      kind: 'field',
+      units:
+        isWideParameter(setting) && setting.component !== ComponentTypes.Tags
+          ? Math.min(2, capacity)
+          : 1,
+    });
+  }
+  for (let index = 0; index < switches.length; index += SWITCHES_PER_CELL) {
+    const settings = switches.slice(index, index + SWITCHES_PER_CELL);
+    cells.push({ id: settings[0].key, settings, kind: 'switches', units: 1 });
+  }
+  return cells;
+}
+
+/**
+ * Lays the sections out in rows of `capacity` columns with nothing left empty between
+ * them, for a surface wide enough that one section per row would waste most of it.
+ *
+ * A section that fits beside the one before it shares that row. One that does not
+ * starts a row of its own, and one longer than a row fills rows and leaves its
+ * remainder open for the sections that follow. The order of sections and of the
+ * parameters inside them never changes, so the rows read in the order they are tabbed.
+ * A row that ends up short divides its width by what it holds rather than by
+ * `capacity`; see `cellSpan`.
+ */
+export function packParameters(sections: ParameterSection[], capacity: number): ParameterRow[] {
+  const rows: ParameterRow[] = [];
+  let segments: ParameterSegment[] = [];
+  let used = 0;
+  const flush = () => {
+    if (segments.length > 0) {
+      rows.push({ segments, units: used });
+    }
+    segments = [];
+    used = 0;
+  };
+
+  for (const section of sections) {
+    let cells = toCells(section, capacity);
+    let lead = true;
+    while (cells.length > 0) {
+      const total = cells.reduce((sum, cell) => sum + cell.units, 0);
+      if (used > 0 && total > capacity - used) {
+        flush();
+        continue;
+      }
+      const taken: ParameterCell[] = [];
+      let units = 0;
+      for (const cell of cells) {
+        if (units + cell.units > capacity - used) {
+          break;
+        }
+        taken.push(cell);
+        units += cell.units;
+      }
+      segments.push({ section, cells: taken, lead, units });
+      lead = false;
+      used += units;
+      cells = cells.slice(taken.length);
+      if (used >= capacity) {
+        flush();
+      }
+    }
+  }
+  flush();
+  return rows;
+}
+
+/** Tracks in the grid every packed row is drawn on; divisible by 1, 2, 3 and 4. */
+export const PACKED_TRACKS = 12;
+
+/**
+ * How many of the row's tracks one column takes. A full row of four gets quarters and
+ * a row of three gets thirds, so neither leaves a gap at its end. Where rows hold two
+ * or one, a lone column takes the row. Where they hold four it stops at half: a single
+ * slider stretched across a dialog is harder to use than the space beside it is to
+ * look at.
+ */
+export function cellSpan(units: number, capacity: number): number {
+  return PACKED_TRACKS / Math.max(units, capacity >= 4 ? 2 : 1);
 }
 
 /**

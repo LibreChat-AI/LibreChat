@@ -47,9 +47,8 @@ export function conversationTarget({
   model,
   spec,
   agent_id,
-  assistant_id,
 }: TConversation) {
-  return { endpoint, endpointType, model, spec, agent_id, assistant_id };
+  return { endpoint, endpointType, model, spec, agent_id };
 }
 
 /**

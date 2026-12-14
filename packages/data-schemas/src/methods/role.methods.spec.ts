@@ -44,6 +44,7 @@ let listUsersByRole: ReturnType<typeof createRoleMethods>['listUsersByRole'];
 let countUsersByRole: ReturnType<typeof createRoleMethods>['countUsersByRole'];
 let updateRoleByName: ReturnType<typeof createRoleMethods>['updateRoleByName'];
 let setRolePermissions: ReturnType<typeof createRoleMethods>['setRolePermissions'];
+let markRoleMigration: ReturnType<typeof createRoleMethods>['markRoleMigration'];
 let listRoles: ReturnType<typeof createRoleMethods>['listRoles'];
 let countRoles: ReturnType<typeof createRoleMethods>['countRoles'];
 let getPartitionRole: ReturnType<typeof createRoleMethods>['getPartitionRole'];
@@ -66,6 +67,7 @@ beforeAll(async () => {
   deleteRoleByName = methods.deleteRoleByName;
   updateRoleByName = methods.updateRoleByName;
   setRolePermissions = methods.setRolePermissions;
+  markRoleMigration = methods.markRoleMigration;
   updateUsersByRole = methods.updateUsersByRole;
   updateUsersRoleByIds = methods.updateUsersRoleByIds;
   listUsersByRole = methods.listUsersByRole;
@@ -177,6 +179,29 @@ describe('findRolesByNames', () => {
 });
 
 describe('updateAccessPermissions', () => {
+  it('keeps the other flags of a type moved up from the legacy top level', async () => {
+    await Role.collection.insertOne({
+      name: 'legacy-picker',
+      permissions: {},
+      [PermissionTypes.PEOPLE_PICKER]: {
+        [Permissions.VIEW_USERS]: false,
+        [Permissions.VIEW_GROUPS]: true,
+        [Permissions.VIEW_ROLES]: true,
+      },
+    });
+
+    await updateAccessPermissions('legacy-picker', {
+      [PermissionTypes.PEOPLE_PICKER]: { [Permissions.VIEW_USERS]: true },
+    });
+
+    const role = await Role.findOne({ name: 'legacy-picker' }).lean();
+    expect(role?.permissions?.[PermissionTypes.PEOPLE_PICKER]).toEqual({
+      [Permissions.VIEW_USERS]: true,
+      [Permissions.VIEW_GROUPS]: true,
+      [Permissions.VIEW_ROLES]: true,
+    });
+  });
+
   it('should update permissions when changes are needed', async () => {
     await new Role({
       name: SystemRoles.USER,
@@ -538,9 +563,12 @@ describe('initializeRoles', () => {
     await initializeRoles();
 
     const userRole = await getRoleByName(SystemRoles.USER);
-    expect(userRole.permissions[PermissionTypes.PROMPTS]).toEqual(
-      customUserRole.permissions[PermissionTypes.PROMPTS],
-    );
+    const prompts = customUserRole.permissions[PermissionTypes.PROMPTS];
+    /** The only addition: SHARE_GROUPS inherited from SHARE. */
+    expect(userRole.permissions[PermissionTypes.PROMPTS]).toEqual({
+      ...prompts,
+      [Permissions.SHARE_GROUPS]: prompts[Permissions.SHARE],
+    });
     expect(userRole.permissions[PermissionTypes.BOOKMARKS]).toEqual(
       customUserRole.permissions[PermissionTypes.BOOKMARKS],
     );
@@ -605,9 +633,11 @@ describe('initializeRoles', () => {
     await initializeRoles();
 
     const adminRole = await getRoleByName(SystemRoles.ADMIN);
-    expect(adminRole.permissions[PermissionTypes.PROMPTS]).toEqual(
-      partialAdminRole.permissions[PermissionTypes.PROMPTS],
-    );
+    const prompts = partialAdminRole.permissions[PermissionTypes.PROMPTS];
+    expect(adminRole.permissions[PermissionTypes.PROMPTS]).toEqual({
+      ...prompts,
+      [Permissions.SHARE_GROUPS]: prompts[Permissions.SHARE],
+    });
     expect(adminRole.permissions[PermissionTypes.AGENTS]).toBeDefined();
     expect(adminRole.permissions[PermissionTypes.AGENTS]?.CREATE).toBeDefined();
     expect(adminRole.permissions[PermissionTypes.AGENTS]?.USE).toBeDefined();
@@ -677,6 +707,27 @@ describe('initializeRoles - SHARE permission preservation', () => {
     expect(userRole.permissions[PermissionTypes.AGENTS]?.CREATE).toBe(true);
   });
 
+  it('gives a role stored before SHARE_GROUPS the group sharing its SHARE allowed, once', async () => {
+    await new Role({
+      name: SystemRoles.USER,
+      permissions: {
+        [PermissionTypes.AGENTS]: { [Permissions.SHARE]: true },
+      },
+    }).save();
+
+    await initializeRoles();
+    const migrated = await Role.findOne({ name: SystemRoles.USER }).lean();
+    expect(migrated?.permissions?.[PermissionTypes.AGENTS]?.SHARE_GROUPS).toBe(true);
+    await Role.updateOne(
+      { name: SystemRoles.USER },
+      { $set: { [`permissions.${PermissionTypes.AGENTS}.${Permissions.SHARE_GROUPS}`]: false } },
+    );
+    await initializeRoles();
+
+    const userRole = await Role.findOne({ name: SystemRoles.USER }).lean();
+    expect(userRole?.permissions?.[PermissionTypes.AGENTS]?.SHARE_GROUPS).toBe(false);
+  });
+
   it('fills missing fields without clobbering a present SHARE:true on USER AGENTS', async () => {
     await new Role({
       name: SystemRoles.USER,
@@ -718,6 +769,7 @@ describe('initializeRoles - SHARE permission preservation', () => {
       USE: true,
       CREATE: true,
       SHARE: true,
+      SHARE_GROUPS: true,
       SHARE_PUBLIC: true,
     });
   });
@@ -875,7 +927,7 @@ describe('createRoleByName', () => {
 function aroundRoleDelete(around: (remove: () => Promise<unknown>) => Promise<unknown>) {
   const real = Role.findOneAndDelete.bind(Role);
   return jest.spyOn(Role, 'findOneAndDelete').mockImplementationOnce(((
-    filter: mongoose.FilterQuery<IRole>,
+    filter: mongoose.QueryFilter<IRole>,
   ) => {
     const query = real(filter);
     const exec = query.exec.bind(query);
@@ -922,7 +974,7 @@ describe('deleteRoleByName', () => {
     let first = true;
     const realUpdateMany = User.updateMany.bind(User);
     const spy = jest.spyOn(User, 'updateMany').mockImplementation(((
-      filter: mongoose.FilterQuery<IUser>,
+      filter: mongoose.QueryFilter<IUser>,
       update: mongoose.UpdateQuery<IUser>,
       options: mongoose.mongo.UpdateOptions & mongoose.MongooseUpdateQueryOptions<IUser>,
     ) =>
@@ -972,7 +1024,7 @@ describe('deleteRoleByName', () => {
     let overlapping: Awaited<ReturnType<typeof deleteRoleByName>> = null;
     const realUpdateMany = User.updateMany.bind(User);
     const spy = jest.spyOn(User, 'updateMany').mockImplementation(((
-      filter: mongoose.FilterQuery<IUser>,
+      filter: mongoose.QueryFilter<IUser>,
       update: mongoose.UpdateQuery<IUser>,
       options: mongoose.mongo.UpdateOptions & mongoose.MongooseUpdateQueryOptions<IUser>,
     ) =>
@@ -1018,7 +1070,7 @@ describe('deleteRoleByName', () => {
     let readded = false;
     const realUpdateMany = User.updateMany.bind(User);
     const spy = jest.spyOn(User, 'updateMany').mockImplementation(((
-      filter: mongoose.FilterQuery<IUser>,
+      filter: mongoose.QueryFilter<IUser>,
       update: mongoose.UpdateQuery<IUser>,
       options: mongoose.mongo.UpdateOptions & mongoose.MongooseUpdateQueryOptions<IUser>,
     ) =>
@@ -1057,7 +1109,7 @@ describe('deleteRoleByName', () => {
     let joined = 0;
     const realUpdateMany = User.updateMany.bind(User);
     const spy = jest.spyOn(User, 'updateMany').mockImplementation(((
-      filter: mongoose.FilterQuery<IUser>,
+      filter: mongoose.QueryFilter<IUser>,
       update: mongoose.UpdateQuery<IUser>,
       options: mongoose.mongo.UpdateOptions & mongoose.MongooseUpdateQueryOptions<IUser>,
     ) =>
@@ -1104,7 +1156,7 @@ describe('deleteRoleByName', () => {
     });
     const realUpdateMany = User.updateMany.bind(User);
     const spy = jest.spyOn(User, 'updateMany').mockImplementation(((
-      filter: mongoose.FilterQuery<IUser>,
+      filter: mongoose.QueryFilter<IUser>,
       update: mongoose.UpdateQuery<IUser>,
       options: mongoose.mongo.UpdateOptions & mongoose.MongooseUpdateQueryOptions<IUser>,
     ) =>
@@ -1141,7 +1193,7 @@ describe('deleteRoleByName', () => {
     });
     const realUpdateMany = User.updateMany.bind(User);
     const spy = jest.spyOn(User, 'updateMany').mockImplementation(((
-      filter: mongoose.FilterQuery<IUser>,
+      filter: mongoose.QueryFilter<IUser>,
       update: mongoose.UpdateQuery<IUser>,
       options: mongoose.mongo.UpdateOptions & mongoose.MongooseUpdateQueryOptions<IUser>,
     ) =>
@@ -1183,7 +1235,7 @@ describe('deleteRoleByName', () => {
       let danaId = '';
       const realUpdateMany = User.updateMany.bind(User);
       const spy = jest.spyOn(User, 'updateMany').mockImplementation(((
-        filter: mongoose.FilterQuery<IUser>,
+        filter: mongoose.QueryFilter<IUser>,
         update: mongoose.UpdateQuery<IUser>,
         options: mongoose.mongo.UpdateOptions & mongoose.MongooseUpdateQueryOptions<IUser>,
       ) =>
@@ -1234,7 +1286,7 @@ describe('deleteRoleByName', () => {
     let writes = 0;
     const realUpdateMany = User.updateMany.bind(User);
     const spy = jest.spyOn(User, 'updateMany').mockImplementation(((
-      filter: mongoose.FilterQuery<IUser>,
+      filter: mongoose.QueryFilter<IUser>,
       update: mongoose.UpdateQuery<IUser>,
       options: mongoose.mongo.UpdateOptions & mongoose.MongooseUpdateQueryOptions<IUser>,
     ) =>
@@ -1426,7 +1478,7 @@ describe('deleteRoleByName', () => {
     });
     const realUpdateMany = User.updateMany.bind(User);
     const updateSpy = jest.spyOn(User, 'updateMany').mockImplementation(((
-      filter: mongoose.FilterQuery<IUser>,
+      filter: mongoose.QueryFilter<IUser>,
       update: mongoose.UpdateQuery<IUser>,
       options: mongoose.mongo.UpdateOptions & mongoose.MongooseUpdateQueryOptions<IUser>,
     ) => {
@@ -1464,7 +1516,7 @@ describe('deleteRoleByName', () => {
     });
     const realUpdateMany = User.updateMany.bind(User);
     const updateSpy = jest.spyOn(User, 'updateMany').mockImplementation(((
-      filter: mongoose.FilterQuery<IUser>,
+      filter: mongoose.QueryFilter<IUser>,
       update: mongoose.UpdateQuery<IUser>,
       options: mongoose.mongo.UpdateOptions & mongoose.MongooseUpdateQueryOptions<IUser>,
     ) =>
@@ -1477,7 +1529,7 @@ describe('deleteRoleByName', () => {
       })()) as unknown as typeof User.updateMany);
     const realFind = User.find.bind(User);
     const findSpy = jest.spyOn(User, 'find').mockImplementation(((
-      filter: mongoose.FilterQuery<IUser>,
+      filter: mongoose.QueryFilter<IUser>,
       ...rest: unknown[]
     ) => {
       if (filter && '_roleReassignment' in filter) {
@@ -1611,6 +1663,30 @@ describe('updateRoleByName - cache on rename', () => {
 });
 
 describe('setRolePermissions', () => {
+  it('checks expected flags where a legacy role still stores the type at the top level', async () => {
+    await Role.collection.insertOne({
+      name: 'legacy-share',
+      permissions: { [PermissionTypes.PEOPLE_PICKER]: { [Permissions.VIEW_USERS]: true } },
+      [PermissionTypes.PROMPTS]: { [Permissions.SHARE]: false },
+    });
+
+    const kept = await setRolePermissions(
+      'legacy-share',
+      PermissionTypes.PEOPLE_PICKER,
+      { [Permissions.VIEW_USERS]: false },
+      { expected: { [`${PermissionTypes.PROMPTS}.${Permissions.SHARE}`]: false } },
+    );
+    const raced = await setRolePermissions(
+      'legacy-share',
+      PermissionTypes.PEOPLE_PICKER,
+      { [Permissions.VIEW_USERS]: true },
+      { expected: { [`${PermissionTypes.PROMPTS}.${Permissions.SHARE}`]: true } },
+    );
+
+    expect(kept?.permissions?.[PermissionTypes.PEOPLE_PICKER]?.VIEW_USERS).toBe(false);
+    expect(raced).toBeNull();
+  });
+
   it('keeps concurrent updates to different permission types of the same role', async () => {
     await createRoleByName({
       name: 'editor',
@@ -1714,6 +1790,78 @@ describe('setRolePermissions', () => {
 
     expect(role?.permissions?.[PermissionTypes.PROMPTS]).toEqual({ [Permissions.USE]: true });
     expect(await setRolePermissions('ghost', PermissionTypes.PROMPTS, {})).toBeNull();
+  });
+});
+
+describe('markRoleMigration', () => {
+  it('records a migration once and invalidates the cached role', async () => {
+    await createRoleByName({ name: 'editor' });
+    mockCache.set.mockClear();
+
+    expect(await markRoleMigration('editor', 'first')).toBe(true);
+    expect(await markRoleMigration('editor', 'first')).toBe(true);
+    expect(await markRoleMigration('editor', 'second')).toBe(true);
+
+    const stored = await Role.findOne({ name: 'editor' }).lean();
+    expect(stored?.migrations).toEqual(['first', 'second']);
+    expect(mockCache.set).toHaveBeenCalledWith('editor', null);
+  });
+
+  it('records it only while the stored flags hold the expected values', async () => {
+    await createRoleByName({
+      name: 'editor',
+      permissions: { [PermissionTypes.MCP_SERVERS]: { [Permissions.CREATE]: true } },
+    });
+    const expected = { [PermissionTypes.MCP_SERVERS]: { [Permissions.CREATE]: false } };
+
+    expect(await markRoleMigration('editor', 'fix', { expected })).toBe(false);
+    expect((await Role.findOne({ name: 'editor' }).lean())?.migrations).toBeUndefined();
+
+    await setRolePermissions('editor', PermissionTypes.MCP_SERVERS, {
+      [Permissions.CREATE]: false,
+    });
+    expect(await markRoleMigration('editor', 'fix', { expected })).toBe(true);
+    expect((await Role.findOne({ name: 'editor' }).lean())?.migrations).toEqual(['fix']);
+  });
+
+  it('returns false when no role matches the name or the id', async () => {
+    await createRoleByName({ name: 'editor' });
+
+    expect(await markRoleMigration('ghost', 'fix')).toBe(false);
+    expect(
+      await markRoleMigration('editor', 'fix', { id: new mongoose.Types.ObjectId().toString() }),
+    ).toBe(false);
+    expect((await Role.findOne({ name: 'editor' }).lean())?.migrations).toBeUndefined();
+  });
+
+  it('records a migration when the methods were created without a role cache', async () => {
+    await createRoleByName({ name: 'editor' });
+    const { markRoleMigration: mark } = createRoleMethods(mongoose);
+
+    expect(await mark('editor', 'fix')).toBe(true);
+    expect((await Role.findOne({ name: 'editor' }).lean())?.migrations).toEqual(['fix']);
+  });
+
+  it('refuses to run without a tenant context under strict isolation', async () => {
+    await createRoleByName({ name: 'editor' });
+    process.env.TENANT_ISOLATION_STRICT = 'true';
+    _resetStrictCache();
+
+    try {
+      await expect(markRoleMigration('editor', 'fix')).rejects.toThrow(
+        'markRoleMigration attempted without tenant context',
+      );
+    } finally {
+      delete process.env.TENANT_ISOLATION_STRICT;
+      _resetStrictCache();
+    }
+    expect((await Role.findOne({ name: 'editor' }).lean())?.migrations).toBeUndefined();
+  });
+
+  it('stores migration names as strings', async () => {
+    await Role.create({ name: 'editor', migrations: [1] as unknown as string[] });
+
+    expect((await Role.collection.findOne({ name: 'editor' }))?.migrations).toEqual(['1']);
   });
 });
 

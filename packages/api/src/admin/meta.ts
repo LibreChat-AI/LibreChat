@@ -68,7 +68,7 @@ export const ADMIN_CONFIG_FEATURES: Readonly<AdminConfigFeatures> = {
 /** How this server runs, for the behaviours a deployment switches on. */
 export interface AdminConfigRuntime {
   /**
-   * `CONFIG_REDERIVE_ENDPOINTS`: Azure groups, Vertex AI and Azure Assistants derived from
+   * `CONFIG_REDERIVE_ENDPOINTS`: Azure groups and Vertex AI derived from
    * overrides again.
    */
   rederiveEndpoints?: boolean;

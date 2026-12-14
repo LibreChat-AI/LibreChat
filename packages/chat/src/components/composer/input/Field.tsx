@@ -46,6 +46,7 @@ export default function ComposerField({
   const [isCollapsed, setIsCollapsed] = useState(false);
   const rowCount = useVisualRowCount(textAreaRef, value, remScale);
   const compact = isCollapsed || locked;
+  const empty = value === '';
   const { onFocus, onClick, ...rest } = textareaProps;
 
   const expand = () => {
@@ -55,7 +56,7 @@ export default function ComposerField({
   };
 
   return (
-    <div className="flex">
+    <div className="flex" data-composer-field="">
       <div className={cn('relative flex-1', compact && 'mask-b-from-60% mask-b-to-90%')}>
         <TextareaAutosize
           {...rest}
@@ -65,6 +66,7 @@ export default function ComposerField({
             textAreaRef.current = element;
           }}
           rows={1}
+          maxRows={empty ? 1 : undefined}
           onFocus={(e: FocusEvent<HTMLTextAreaElement>) => {
             expand();
             onFocus?.(e);
@@ -92,6 +94,24 @@ export default function ComposerField({
             setIsCollapsed={setIsCollapsed}
           />
         </div>
+      </div>
+    </div>
+  );
+}
+
+/** Reserves one resting draft row while the endpoint is still resolving, without mounting an
+ *  interactive `<textarea>` that focus handoffs or readiness checks would mistake for a live
+ *  draft. `inline-block overflow-hidden` matches `<textarea>`'s baseline and line-box strut. */
+export function ComposerFieldPlaceholder(): React.JSX.Element {
+  const remScale = useRemScale();
+  return (
+    <div className="flex" aria-hidden="true" data-testid="composer-field-placeholder">
+      <div className="relative flex-1">
+        <span
+          data-composer-field-placeholder=""
+          style={{ minHeight: INITIAL_HEIGHT * remScale }}
+          className="pointer-events-none m-0 inline-block w-full overflow-hidden px-5 py-3.25 select-none md:py-3.5"
+        />
       </div>
     </div>
   );

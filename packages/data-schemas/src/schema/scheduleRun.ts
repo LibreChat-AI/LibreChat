@@ -46,6 +46,31 @@ const scheduleRunSchema: Schema<IScheduleRunDocument> = new Schema(
     conversationId: {
       type: String,
     },
+    fixedScheduleTarget: { type: String, select: false },
+    fixedJob: {
+      type: new Schema(
+        {
+          streamId: String,
+          anchorMessageId: String,
+          createdAt: Number,
+          checkpointNamespace: String,
+          pausedActionId: String,
+          initialProviderExecutionId: String,
+        },
+        { _id: false },
+      ),
+      select: false,
+    },
+    fixedScheduleAdmission: {
+      type: String,
+      enum: ['pending', 'acquiring', 'admitted', 'never_started'],
+      select: false,
+    },
+    fixedScheduleCreator: { type: String, select: false },
+    fixedScheduleCancelledTarget: { type: String, select: false },
+    fixedResumeAttempt: { type: String, select: false },
+    fixedDrainExecution: { type: String, select: false },
+    fixedPausedDrainExecution: { type: String, select: false },
     checkpointNamespace: {
       type: String,
       select: false,
@@ -141,6 +166,9 @@ const scheduleRunSchema: Schema<IScheduleRunDocument> = new Schema(
     admissionOnly: {
       type: Boolean,
     },
+    manualAdmitted: {
+      type: Boolean,
+    },
     /** When an abort was requested. The run keeps holding its capacity slot until the
      *  generation owner confirms settlement, so capacity is never freed early. */
     abortRequestedAt: {
@@ -156,6 +184,9 @@ const scheduleRunSchema: Schema<IScheduleRunDocument> = new Schema(
     abortPersistedAt: {
       type: Date,
     },
+    fixedStopAttempt: String,
+    fixedStopExecution: String,
+    fixedStopAcknowledged: String,
     /** When reconciliation last examined this row. Rotates each bounded non-terminal
      *  window so a full batch of live runs cannot starve an abandoned row behind it. */
     reconciledAt: {
@@ -172,6 +203,24 @@ const scheduleRunSchema: Schema<IScheduleRunDocument> = new Schema(
     counted: {
       type: Boolean,
     },
+    /** A person asked the item an event subscription's run answers to stop, while it ran. */
+    stopItem: { type: String, maxlength: 256 },
+    stopRequested: { type: Boolean },
+    stopRequestedAt: { type: Date },
+    /** Where an event subscription's run posts its answer back, and how that went. */
+    reply: {
+      type: new Schema(
+        {
+          item: { type: String, required: true, maxlength: 256 },
+          thread: { type: String, maxlength: 64 },
+          state: { type: String, enum: ['sending', 'sent', 'failed'] },
+          code: { type: String, maxlength: 64 },
+          at: { type: Date },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
     /** The schedule's configRevision at claim time. Fences terminal bookkeeping and
      *  auto-disable from owner edits/re-enables that landed after this run started. */
     configRevision: {
@@ -184,13 +233,19 @@ const scheduleRunSchema: Schema<IScheduleRunDocument> = new Schema(
   },
 );
 
-// LEGACY, dropped in the release after this one. Covers every row, so a row with no
-// `scheduleId` would be held to it as a null: a subscription's row is not written while it
-// exists (see `triggerRun.ts`). `occurrence` below is its schedule-only successor.
-scheduleRunSchema.index({ scheduleId: 1, scheduledFor: 1 }, { unique: true });
-// One row per occurrence, on schedule rows only. The key pattern differs from the legacy
-// index's so the two can coexist on MongoDB before 5.0, which refuses two indexes on one
-// key pattern; an equality on both fields is unique in either order, so the rule is the same.
+// One row per occurrence, on schedule rows only: a row with no `scheduleId`, as a
+// subscription's is, is not in it. Earlier releases held the rule on every row with
+// {scheduleId, scheduledFor}, which the first subscription write drops; the key order here
+// differs so the two coexist on MongoDB before 5.0, which refuses two indexes on one key pattern.
+// The runs answering one item, such as a Linear agent session a person asked to stop.
+scheduleRunSchema.index(
+  { 'reply.item': 1, status: 1 },
+  { name: 'reply_item', partialFilterExpression: { 'reply.item': { $exists: true } } },
+);
+scheduleRunSchema.index(
+  { stopItem: 1, status: 1 },
+  { name: 'stop_item', partialFilterExpression: { stopItem: { $exists: true } } },
+);
 scheduleRunSchema.index(
   { scheduledFor: 1, scheduleId: 1 },
   { name: 'occurrence', unique: true, partialFilterExpression: { scheduleId: { $exists: true } } },
@@ -208,14 +263,9 @@ scheduleRunSchema.index({ settledAt: 1 }, { expireAfterSeconds: SCHEDULE_RUN_TTL
 // At most ONE active (`started`) run per schedule, enforced by the DB rather than a
 // read-then-write check: a second occurrence inserting while one is already active
 // fails with a duplicate-key error instead of racing.
-// LEGACY, dropped in the release after this one, for the same reason as the legacy
-// occurrence index: a row with no `scheduleId` would be held to it as a null.
-scheduleRunSchema.index(
-  { scheduleId: 1 },
-  { unique: true, partialFilterExpression: { status: 'started' } },
-);
-// Its schedule-only successor. Every row it holds is `started`, so `status` is one value
-// across it and {scheduleId, status} is unique exactly when `scheduleId` is.
+// On schedule rows only. Every row it holds is `started`, so `status` is one value across
+// it and {scheduleId, status} is unique exactly when `scheduleId` is. Earlier releases held
+// the rule on {scheduleId} for every started row, which the first subscription write drops.
 scheduleRunSchema.index(
   { scheduleId: 1, status: 1 },
   {
@@ -257,7 +307,18 @@ scheduleRunSchema.index({ status: 1, firedAt: 1 });
 // without this the round-robin rotation re-sorts the whole live set every tick.
 scheduleRunSchema.index({ status: 1, reconciledAt: 1, firedAt: 1 });
 
+// A terminal run stays discoverable after bookkeeping until its conversation hold is released.
+scheduleRunSchema.index(
+  { bookkept: 1, reconciledAt: 1, firedAt: 1 },
+  {
+    name: 'fixed_schedule_release',
+    partialFilterExpression: { fixedScheduleTarget: { $exists: true } },
+  },
+);
+
 // Owner-scoped automatic-completion admission, including settled occurrences.
 scheduleRunSchema.index({ user: 1, tenantId: 1, conversationId: 1 });
+// An owner's run history across their schedules, newest first (Automations' Activity).
+scheduleRunSchema.index({ user: 1, tenantId: 1, firedAt: -1, _id: -1 });
 
 export default scheduleRunSchema;

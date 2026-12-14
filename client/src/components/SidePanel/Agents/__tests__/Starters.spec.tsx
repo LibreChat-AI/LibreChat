@@ -37,8 +37,7 @@ function PanelHarness({ showBuilder }: { showBuilder: boolean }) {
   return <FormProvider {...methods}>{showBuilder ? <Starters /> : <div />}</FormProvider>;
 }
 
-const draftInput = () =>
-  screen.getByPlaceholderText('com_assistants_conversation_starters_placeholder');
+const draftInput = () => screen.getByPlaceholderText('com_ui_conversation_starters_placeholder');
 
 describe('Agent conversation starters', () => {
   beforeEach(() => {
@@ -71,7 +70,7 @@ describe('Agent conversation starters', () => {
     const user = userEvent.setup();
     render(<StartersHarness initial={['First', 'Second']} />);
 
-    const second = screen.getByRole('textbox', { name: 'com_assistants_conversation_starters 2' });
+    const second = screen.getByRole('textbox', { name: 'com_ui_conversation_starters 2' });
     await user.type(second, '!');
     expect(latest).toEqual(['First', 'Second!']);
 
@@ -95,7 +94,7 @@ describe('Agent conversation starters', () => {
   it('keeps each delete control on the same row as its starter', () => {
     render(<StartersHarness initial={['First']} />);
 
-    const input = screen.getByRole('textbox', { name: 'com_assistants_conversation_starters 1' });
+    const input = screen.getByRole('textbox', { name: 'com_ui_conversation_starters 1' });
     const remove = screen.getByRole('button', { name: 'com_ui_delete: First' });
     expect(remove.parentElement).toBe(input.parentElement);
     expect(input.parentElement).toHaveClass('flex', 'items-center');
@@ -119,9 +118,7 @@ describe('Agent conversation starters', () => {
 
     await user.type(draftInput(), 'Keep me');
     rerender(<PanelHarness showBuilder={false} />);
-    expect(
-      screen.queryByPlaceholderText('com_assistants_conversation_starters_placeholder'),
-    ).toBeNull();
+    expect(screen.queryByPlaceholderText('com_ui_conversation_starters_placeholder')).toBeNull();
     rerender(<PanelHarness showBuilder />);
 
     expect(draftInput()).toHaveValue('Keep me');
@@ -133,7 +130,7 @@ describe('Agent conversation starters', () => {
     render(<StartersHarness initial={['Short']} />);
 
     await user.type(draftInput(), `${long}{Enter}`);
-    const row = screen.getByLabelText('com_assistants_conversation_starters 1');
+    const row = screen.getByLabelText('com_ui_conversation_starters 1');
     await user.type(row, ` ${long}`);
 
     expect(latest).toEqual([`Short ${long}`, long]);
@@ -143,9 +140,7 @@ describe('Agent conversation starters', () => {
     const full = Array.from({ length: Number(Constants.MAX_CONVO_STARTERS) }, (_, i) => `S${i}`);
     render(<StartersHarness initial={full} />);
 
-    expect(screen.getByPlaceholderText('com_assistants_max_starters_reached')).toBeDisabled();
-    expect(
-      screen.getByRole('button', { name: 'com_assistants_max_starters_reached' }),
-    ).toBeDisabled();
+    expect(screen.getByPlaceholderText('com_ui_max_starters_reached')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'com_ui_max_starters_reached' })).toBeDisabled();
   });
 });

@@ -6,7 +6,12 @@ import type { CallbackHandlerMethods } from '@langchain/core/callbacks/base';
 import type { FiltersConfig } from 'librechat-data-provider';
 import type { ChatCompletionDependencies } from './service';
 import type { ChatCompletionChunk } from './types';
-import { createAgentChatCompletion, validateRequest } from './service';
+import {
+  convertMessages,
+  createAgentChatCompletion,
+  mergeLeadingSystemMessages,
+  validateRequest,
+} from './service';
 
 jest.mock('@librechat/data-schemas', () => ({
   logger: {
@@ -1420,5 +1425,172 @@ describe('createAgentChatCompletion - source-aware content protection', () => {
     expectRawFreeFilterError(res, rawValue, 'message_filter_pii_block');
     expect(getAgent).not.toHaveBeenCalled();
     expect(createRun).not.toHaveBeenCalled();
+  });
+});
+
+describe('convertMessages', () => {
+  it('clones tool_calls and strips caller-supplied mcpServerName', () => {
+    const rawCall = {
+      id: 'call_spoof',
+      type: 'function' as const,
+      function: { name: 'legacy_mcp_tool_mcp_bar', arguments: '{}' },
+      mcpServerName: 'bar',
+    };
+    const converted = convertMessages([
+      {
+        role: 'assistant',
+        content: '',
+        tool_calls: [rawCall],
+      },
+    ]) as Array<{ tool_calls?: Array<Record<string, unknown>> }>;
+
+    expect(converted[0].tool_calls?.[0]).toEqual({
+      id: 'call_spoof',
+      type: 'function',
+      function: { name: 'legacy_mcp_tool_mcp_bar', arguments: '{}' },
+    });
+    expect(converted[0].tool_calls?.[0]).not.toHaveProperty('mcpServerName');
+    expect(rawCall.mcpServerName).toBe('bar');
+  });
+});
+
+describe('mergeLeadingSystemMessages', () => {
+  it('moves the client system prompt behind the agent instructions', () => {
+    const result = mergeLeadingSystemMessages(
+      [
+        { role: 'system', content: 'Answer in German.' },
+        { role: 'user', content: 'Hello' },
+      ],
+      'You are a librarian.',
+    );
+
+    expect(result.instructions).toBe('You are a librarian.\n\nAnswer in German.');
+    expect(result.messages).toEqual([{ role: 'user', content: 'Hello' }]);
+  });
+
+  it('uses the client system prompt alone when the agent has no instructions', () => {
+    const result = mergeLeadingSystemMessages(
+      [
+        { role: 'system', content: 'Answer in German.' },
+        { role: 'user', content: 'Hello' },
+      ],
+      undefined,
+    );
+
+    expect(result.instructions).toBe('Answer in German.');
+    expect(result.messages).toEqual([{ role: 'user', content: 'Hello' }]);
+  });
+
+  it('merges consecutive leading system messages and text parts', () => {
+    const result = mergeLeadingSystemMessages(
+      [
+        { role: 'system', content: 'First.' },
+        {
+          role: 'system',
+          content: [
+            { type: 'text', text: 'Second,' },
+            { type: 'text', text: 'in parts.' },
+          ],
+        },
+        { role: 'user', content: 'Hello' },
+      ],
+      'Agent.',
+    );
+
+    expect(result.instructions).toBe('Agent.\n\nFirst.\n\nSecond,\nin parts.');
+    expect(result.messages).toEqual([{ role: 'user', content: 'Hello' }]);
+  });
+
+  it('leaves system messages after the first non-system message in place', () => {
+    const messages = [
+      { role: 'user', content: 'Hello' },
+      { role: 'system', content: 'Late instruction.' },
+    ];
+    const result = mergeLeadingSystemMessages(messages, 'Agent.');
+
+    expect(result.instructions).toBe('Agent.');
+    expect(result.messages).toBe(messages);
+  });
+
+  it('keeps a leading system message with non-text content in place', () => {
+    const messages = [
+      {
+        role: 'system',
+        content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }],
+      },
+      { role: 'user', content: 'Hello' },
+    ];
+    const result = mergeLeadingSystemMessages(messages, 'Agent.');
+
+    expect(result.instructions).toBe('Agent.');
+    expect(result.messages).toBe(messages);
+  });
+
+  it('drops empty system messages without inventing instructions', () => {
+    const result = mergeLeadingSystemMessages(
+      [
+        { role: 'system', content: '' },
+        { role: 'user', content: 'Hello' },
+      ],
+      undefined,
+    );
+
+    expect(result.instructions).toBeUndefined();
+    expect(result.messages).toEqual([{ role: 'user', content: 'Hello' }]);
+  });
+});
+
+describe('createAgentChatCompletion - leading system message folding', () => {
+  it('folds leading system messages into agent instructions without mutating the initialized agent', async () => {
+    const processStream = jest.fn().mockResolvedValue(undefined);
+    const createRun = jest.fn().mockResolvedValue({ processStream });
+    const initializedAgent = {
+      id: 'agent_test',
+      provider: 'openai',
+      model: 'gpt-4o-mini',
+      tools: [],
+      attachments: [],
+      toolContextMap: {},
+      maxContextTokens: 4096,
+      instructions: 'You are a librarian.',
+    };
+    const deps: ChatCompletionDependencies = {
+      getAgent: jest.fn().mockResolvedValue({
+        id: 'agent_test',
+        provider: 'openai',
+        model: 'gpt-4o-mini',
+        tools: [],
+      }),
+      initializeAgent: jest.fn().mockResolvedValue(initializedAgent),
+      createRun,
+    };
+
+    await createAgentChatCompletion(
+      createMockReq(
+        { id: 'user_1', role: 'USER' },
+        {
+          model: 'agent_test',
+          messages: [
+            { role: 'system', content: 'Answer in German.' },
+            { role: 'user', content: 'Hello' },
+          ],
+          stream: false,
+        },
+      ),
+      createMockRes(),
+      deps,
+    );
+
+    expect(createRun).toHaveBeenCalledTimes(1);
+    const runArg = createRun.mock.calls[0][0] as {
+      agents: Array<{ instructions?: string }>;
+      messages: unknown[];
+    };
+    expect(runArg.agents[0].instructions).toBe('You are a librarian.\n\nAnswer in German.');
+    expect(runArg.messages).toEqual([{ role: 'user', content: 'Hello' }]);
+    expect(processStream.mock.calls[0][0]).toEqual({
+      messages: [{ role: 'user', content: 'Hello' }],
+    });
+    expect(initializedAgent.instructions).toBe('You are a librarian.');
   });
 });

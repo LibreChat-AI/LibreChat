@@ -1,31 +1,48 @@
 import { logger } from '@librechat/data-schemas';
-import { DEFAULT_AVATAR_REFRESH_COVERAGE_LIMIT, FileSources } from 'librechat-data-provider';
+import {
+  DEFAULT_AVATAR_REFRESH_COVERAGE_LIMIT,
+  DEFAULT_AVATAR_REFRESH_COVERAGE_TTL_MS,
+  DEFAULT_AVATAR_REFRESH_BATCH_SIZE,
+  DEFAULT_AVATAR_REFRESH_MAX_AGENTS,
+  FileSources,
+} from 'librechat-data-provider';
 import type { Agent, AgentAvatar } from 'librechat-data-provider';
 
-const MAX_AVATAR_REFRESH_AGENTS: number = 1000;
-const AVATAR_REFRESH_BATCH_SIZE: number = 20;
-
-export { MAX_AVATAR_REFRESH_AGENTS, AVATAR_REFRESH_BATCH_SIZE };
+/**
+ * The schema admits only positive integers for the `avatarRefresh` limits, so anything else
+ * came from a caller that skipped it. The default replaces it instead of being second-guessed:
+ * a batch size of zero would never advance through the agents.
+ */
+const positiveInteger = (value: number | undefined, fallback: number): number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : fallback;
 
 /**
  * Selects the agents whose S3 avatar URLs should be refreshed for one list response.
  * The caller supplies the already-paginated page, so refresh work follows the requested
- * ordering while retaining a hard upper bound for unusually large page limits.
+ * ordering while retaining an upper bound (`maxAgents`) on the signing done per response.
+ *
+ * The bound yields when `coverageLimit` could not remember the rest of the page. Coverage
+ * drops the oldest agents past its limit, so signing fewer rows per response than the page
+ * has beyond that limit signs the same early rows again and again and never reaches the
+ * last ones. Raising the bound by the rows coverage cannot hold keeps the two together at
+ * least the size of the page, which is what lets every row be reached.
  */
 export const selectAvatarRefreshAgents = (
   agents: Agent[] | null | undefined,
   coveredIds: Iterable<string> = [],
+  maxAgents: number = DEFAULT_AVATAR_REFRESH_MAX_AGENTS,
+  coverageLimit: number = DEFAULT_AVATAR_REFRESH_COVERAGE_LIMIT,
 ): Agent[] => {
   const covered = new Set(coveredIds);
-  return (agents ?? [])
-    .filter(
-      (agent) =>
-        agent?.avatar?.source === FileSources.s3 &&
-        Boolean(agent?.avatar?.filepath) &&
-        Boolean(agent?.id) &&
-        !covered.has(agent.id),
-    )
-    .slice(0, MAX_AVATAR_REFRESH_AGENTS);
+  const rows = (agents ?? []).filter(
+    (agent) =>
+      agent?.avatar?.source === FileSources.s3 &&
+      Boolean(agent?.avatar?.filepath) &&
+      Boolean(agent?.id),
+  );
+  return rows
+    .filter((agent) => !covered.has(agent.id))
+    .slice(0, Math.max(maxAgents, rows.length - coverageLimit));
 };
 
 export type AvatarRefreshUrl = {
@@ -133,7 +150,20 @@ const getAvatarRefreshCacheTtl = (
   return Math.max(1, furthestExpiry - now || fallbackTtl);
 };
 
-export type RefreshS3UrlFn = (avatar: AgentAvatar) => Promise<string | undefined>;
+/** `bufferSeconds` is how far ahead of its expiry a URL is signed again. */
+export type RefreshS3UrlFn = (
+  avatar: AgentAvatar,
+  bufferSeconds: number,
+) => Promise<string | undefined>;
+
+/**
+ * Seconds ahead of its expiry within which a checked URL is signed again. A URL that passes
+ * a check is left alone for the coverage window, so it has to outlast the window with a window
+ * to spare. For the default thirty minutes that is the hour `refreshS3Url` has always used; a
+ * longer window widens it in step, so a URL is never left covered past its expiry.
+ */
+const getRefreshBufferSeconds = (coverageTtl: number): number =>
+  Math.ceil((2 * Math.max(coverageTtl, DEFAULT_AVATAR_REFRESH_COVERAGE_TTL_MS)) / 1000);
 
 export type UpdateAgentFn = (params: {
   id: string;
@@ -193,14 +223,24 @@ const serializeAvatarRefreshMerge = async <T>(
   }
 };
 
+/**
+ * The limits are `endpoints.agents.avatarRefresh` from `librechat.yaml`; each one left out
+ * takes the default the schema documents.
+ */
 export type ResolveAvatarRefreshParams = {
   agents: Agent[];
   userId: string;
   cachedRefreshEntry: unknown;
   cache: AvatarRefreshCache;
   refreshKey: string;
-  cacheTtl: number;
+  /** How long a refreshed agent stays covered (`coverageTtlMs`), in milliseconds. */
+  cacheTtl?: number;
+  /** Agents whose coverage is remembered per user (`coverageLimit`). */
   coverageLimit?: number;
+  /** Most avatars signed for one response (`maxAgents`), raised when coverage cannot hold the page. */
+  maxAgents?: number;
+  /** Avatars signed and saved at once (`batchSize`). */
+  batchSize?: number;
   refreshS3Url: RefreshS3UrlFn;
   updateAgent: UpdateAgentFn;
 };
@@ -210,6 +250,10 @@ export type RefreshListAvatarsParams = {
   userId: string;
   refreshS3Url: RefreshS3UrlFn;
   updateAgent: UpdateAgentFn;
+  /** Avatars signed and saved at once; defaults to the schema's `batchSize`. */
+  batchSize?: number;
+  /** The coverage window these agents are about to be left alone for, in milliseconds. */
+  coverageTtl?: number;
 };
 
 export type RefreshStats = {
@@ -238,16 +282,21 @@ export const resolveAvatarRefresh = async ({
   cache,
   refreshKey,
   cacheTtl,
-  coverageLimit = DEFAULT_AVATAR_REFRESH_COVERAGE_LIMIT,
+  coverageLimit,
+  maxAgents,
+  batchSize,
   refreshS3Url,
   updateAgent,
 }: ResolveAvatarRefreshParams): Promise<AvatarRefreshCacheEntry | null> => {
   const now = Date.now();
+  const coverageTtl = positiveInteger(cacheTtl, DEFAULT_AVATAR_REFRESH_COVERAGE_TTL_MS);
+  const coverageCap = positiveInteger(coverageLimit, DEFAULT_AVATAR_REFRESH_COVERAGE_LIMIT);
+  const refreshCap = positiveInteger(maxAgents, DEFAULT_AVATAR_REFRESH_MAX_AGENTS);
   const isValidCachedRefresh =
     cachedRefreshEntry != null &&
     typeof cachedRefreshEntry === 'object' &&
     (cachedRefreshEntry as Partial<AvatarRefreshCacheEntry>).urlCache != null;
-  const cachedCoverage = getAvatarRefreshCoverage(cachedRefreshEntry, now, cacheTtl);
+  const cachedCoverage = getAvatarRefreshCoverage(cachedRefreshEntry, now, coverageTtl);
   /* Coverage belongs to an avatar, not to an agent id: the owner can replace the file and
      leave the id alone, and a URL signed for the old one is then a link to something the
      agent no longer shows. Coverage therefore only counts while the filepath it was taken
@@ -263,7 +312,12 @@ export const resolveAvatarRefresh = async ({
       coverage[id] = deadline;
     }
   }
-  const refreshAgents = selectAvatarRefreshAgents(agents, Object.keys(coverage));
+  const refreshAgents = selectAvatarRefreshAgents(
+    agents,
+    Object.keys(coverage),
+    refreshCap,
+    coverageCap,
+  );
   if (!refreshAgents.length && isValidCachedRefresh) {
     logger.debug(
       '[resolveAvatarRefresh] S3 avatar refresh already checked for this page, skipping',
@@ -289,21 +343,23 @@ export const resolveAvatarRefresh = async ({
       userId,
       refreshS3Url,
       updateAgent,
+      batchSize,
+      coverageTtl,
     });
     const refreshEntry = await serializeAvatarRefreshMerge(refreshKey, async () => {
       const latestEntry = await readLatestRefreshEntry(cache, refreshKey, cachedRefreshEntry);
       const mergedEntry = mergeAvatarRefreshCacheEntry(
         latestEntry,
         { urlCache, coveredIds, coveredFilepaths },
-        cacheTtl,
-        coverageLimit,
+        coverageTtl,
+        coverageCap,
       );
       const refreshedAt = Date.now();
       try {
         await cache.set(
           refreshKey,
           mergedEntry,
-          getAvatarRefreshCacheTtl(mergedEntry, refreshedAt, cacheTtl),
+          getAvatarRefreshCacheTtl(mergedEntry, refreshedAt, coverageTtl),
         );
       } catch (err) {
         logger.error('[resolveAvatarRefresh] Error writing the avatar refresh cache: %o', err);
@@ -321,7 +377,7 @@ export const mergeAvatarRefreshCacheEntry = (
   previous: unknown,
   stats: Pick<RefreshStats, 'urlCache' | 'coveredIds'> &
     Partial<Pick<RefreshStats, 'coveredFilepaths'>>,
-  coverageTtl: number = 30 * 60 * 1000,
+  coverageTtl: number = DEFAULT_AVATAR_REFRESH_COVERAGE_TTL_MS,
   coverageLimit: number = DEFAULT_AVATAR_REFRESH_COVERAGE_LIMIT,
   now: number = Date.now(),
 ): AvatarRefreshCacheEntry => {
@@ -379,8 +435,10 @@ export const mergeAvatarRefreshCacheEntry = (
  * Processes agents in batches to prevent database connection pool exhaustion.
  * Only list responses are refreshed because they're the highest-traffic surface and
  * the avatar URLs have a short-lived TTL. Per-user cache coverage suppresses repeat
- * refreshes for agents already attempted within 30 minutes while allowing a later page
- * to refresh rows not yet covered.
+ * refreshes for agents already attempted within the coverage window (`coverageTtlMs`,
+ * thirty minutes unless configured) while allowing a later page to refresh rows not yet
+ * covered. A URL that would not outlast that window with a window to spare is signed again
+ * when it is checked, so no URL is left covered past its expiry.
  *
  * Any user with VIEW access to an agent can refresh its avatar URL. This ensures
  * avatars remain accessible even when the owner hasn't logged in recently.
@@ -390,6 +448,8 @@ export const refreshListAvatars = async ({
   agents,
   refreshS3Url,
   updateAgent,
+  batchSize,
+  coverageTtl,
 }: RefreshListAvatarsParams): Promise<RefreshStats> => {
   const stats: RefreshStats = {
     updated: 0,
@@ -409,8 +469,12 @@ export const refreshListAvatars = async ({
 
   logger.debug('[refreshListAvatars] Refreshing S3 avatars for agents: %d', agents.length);
 
-  for (let i = 0; i < agents.length; i += AVATAR_REFRESH_BATCH_SIZE) {
-    const batch = agents.slice(i, i + AVATAR_REFRESH_BATCH_SIZE);
+  const size = positiveInteger(batchSize, DEFAULT_AVATAR_REFRESH_BATCH_SIZE);
+  const bufferSeconds = getRefreshBufferSeconds(
+    positiveInteger(coverageTtl, DEFAULT_AVATAR_REFRESH_COVERAGE_TTL_MS),
+  );
+  for (let i = 0; i < agents.length; i += size) {
+    const batch = agents.slice(i, i + size);
 
     await Promise.all(
       batch.map(async (agent) => {
@@ -432,7 +496,7 @@ export const refreshListAvatars = async ({
 
         try {
           logger.debug('[refreshListAvatars] Refreshing S3 avatar for agent: %s', agent._id);
-          const newPath = await refreshS3Url(agent.avatar);
+          const newPath = await refreshS3Url(agent.avatar, bufferSeconds);
 
           if (!newPath || newPath === agent.avatar.filepath) {
             stats.no_change++;

@@ -1,5 +1,5 @@
 import { Constants } from 'librechat-data-provider';
-import type { TSubmission } from 'librechat-data-provider';
+import type { TSubmission, TMessage } from 'librechat-data-provider';
 import type { ResumableHost, MountContext } from './host';
 import type { StartGenerationResult } from './start';
 import type { ResumeSubmission } from './resume';
@@ -26,6 +26,7 @@ export function releaseSubmission(run: ResumableRun, host: ResumableHost): void 
   host.pane.setStreamId(null);
   run.reconnectAttempt = 0;
   run.submission = null;
+  run.mountedSubmission = null;
 }
 
 /** Attaches the stream a start named, creating the new chat's optimistic records first. */
@@ -99,7 +100,62 @@ async function settleStartResult(
   if (startResult.status !== 'stream') {
     return;
   }
-  attachStartedStream(mount, startResult);
+  const { parentMessageId, streamId } = startResult;
+  const { submission, host } = mount;
+  if (parentMessageId == null || parentMessageId === submission.userMessage.parentMessageId) {
+    attachStartedStream(mount, startResult);
+    return;
+  }
+  let messages = submission.messages;
+  if (!messages?.some((row) => row.messageId === parentMessageId)) {
+    try {
+      const fetched = await host.cache.fetchMessages(streamId, true);
+      if (!mount.isCurrent()) return;
+      if (
+        Array.isArray(fetched) &&
+        fetched.some((row: TMessage) => row.messageId === parentMessageId)
+      ) {
+        const omit = new Set([
+          submission.userMessage.messageId,
+          submission.initialResponse?.messageId,
+          startResult.responseMessageId,
+        ]);
+        messages = (fetched as TMessage[]).filter((row) => !omit.has(row.messageId));
+      }
+    } catch {
+      host.logger.warn('ResumableSSE', 'Could not fetch the acknowledged parent history');
+    }
+  }
+  if (!mount.isCurrent()) return;
+  attachStartedStream(
+    {
+      ...mount,
+      submission: {
+        ...submission,
+        messages,
+        userMessage: { ...submission.userMessage, parentMessageId },
+      },
+    },
+    startResult,
+  );
+}
+
+/** A reload forgets which titles were pending, and a resumed first turn's title no longer rides
+ *  its chat stream: an untitled chat re-attached here asks again whether one is on the way. */
+function queueRestoredTitle(host: MountContext['host'], submission: MountContext['submission']) {
+  const conversationId = submission.conversation?.conversationId;
+  if (!conversationId || conversationId === Constants.NEW_CONVO || submission.isTemporary) {
+    return;
+  }
+  const conversation = host.cache.getConversation(conversationId) ?? submission.conversation;
+  const title = conversation?.title;
+  if (
+    conversation?.titleSetByUser === true ||
+    (title != null && title !== '' && title !== 'New Chat')
+  ) {
+    return;
+  }
+  host.cache.queueTitleGeneration(conversationId, { restored: true });
 }
 
 /** Starts the submission's generation, or re-attaches to the one it resumes. */
@@ -137,6 +193,7 @@ async function initStream(
     host.pane.setStreamId(resumeStreamId);
     // Optimistically add to active jobs (in case it's not already there)
     host.cache.addActiveJob(resumeStreamId);
+    queueRestoredTitle(host, submission);
     attachResumableStream(run, host, {
       streamId: resumeStreamId,
       submission,
@@ -230,6 +287,7 @@ export function mountSubmission(
   });
 
   run.submission = submission;
+  run.mountedSubmission = submission;
   run.runEndPublished = false;
   run.identityConfirmed = false;
   run.subscribedEpoch = null;

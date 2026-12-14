@@ -22,6 +22,7 @@ import type { PersistedReply, ReplyAnnouncement } from '~/conversations/announce
 import type { getLangfuseTraceMessageFields } from '~/langfuse/destinations';
 import type { ConversationCodeEnvironmentDecision } from '~/code/decision';
 import type { AgentExecutionEnrollment } from '../remote/lifecycle';
+import type { McpIdentityAgent } from '../mcpIdentity';
 import type { InternalMessage } from './service';
 import {
   ResponsePersistenceError,
@@ -30,6 +31,7 @@ import {
   projectResponseInputContent,
   pendingResponseCalls,
 } from './persistence';
+import { resolveResponseMcpServerNames, resolveInputMcpServerNames } from '../mcpIdentity';
 import { resolvePersistableCodeEnvironmentDecision } from '~/code/decision';
 import { getConversationWriteContext } from '~/conversations/save';
 import { isTemporaryTurn } from '~/conversations/retention';
@@ -231,6 +233,7 @@ export async function loadForegroundResponseHistory(
 export function projectStoredResponseMessage(
   response: Response,
   parentMessageId: string,
+  mcpServerNames?: Readonly<Record<string, string>>,
 ): ReturnType<typeof projectResponseMessage> & {
   parentMessageId: string;
   metadata: {
@@ -244,7 +247,7 @@ export function projectStoredResponseMessage(
 } {
   const pending = pendingResponseCalls(response);
   return {
-    ...projectResponseMessage(response),
+    ...projectResponseMessage(response, mcpServerNames),
     parentMessageId,
     metadata: {
       responseReceipt: {
@@ -284,6 +287,7 @@ export async function saveForegroundResponseInputs<WriteContext>(
     conversationId: string;
     messages: (InternalMessage & { messageId: string; parentMessageId: string })[];
     agentId: string;
+    mcpServerNamesByIndex?: ReadonlyArray<Readonly<Record<string, string>> | undefined>;
   },
   deps: {
     saveMessage: (
@@ -308,7 +312,9 @@ export async function saveForegroundResponseInputs<WriteContext>(
     ) => Promise<unknown>;
   },
 ): Promise<void> {
-  for (const message of input.messages) {
+  for (let index = 0; index < input.messages.length; index++) {
+    const message = input.messages[index];
+    const mcpServerNames = input.mcpServerNamesByIndex?.[index];
     await requireResponseStorageWrite(
       deps.saveMessage(
         input.context,
@@ -327,7 +333,11 @@ export async function saveForegroundResponseInputs<WriteContext>(
           content:
             typeof message.content === 'string'
               ? [{ type: ContentTypes.TEXT, text: message.content }]
-              : projectResponseInputContent(message.content, message.clientToolOrigin),
+              : projectResponseInputContent(
+                  message.content,
+                  message.clientToolOrigin,
+                  mcpServerNames,
+                ),
           sender: inputSenders[message.role],
           endpoint: EModelEndpoint.agents,
           model: input.agentId,
@@ -585,6 +595,9 @@ export interface ResponseStageInput {
   messages: (InternalMessage & { messageId: string; parentMessageId: string })[];
   parentMessageId: string;
   visibleOutputTokens?: number;
+  mcpIdentityRoots?: readonly (McpIdentityAgent | null | undefined)[];
+  mcpServerNames?: ReadonlyMap<string, string> | Readonly<Record<string, string>>;
+  clientToolNames?: ReadonlySet<string>;
   transport:
     | { type: 'json'; response: HttpResponse }
     | {
@@ -597,14 +610,16 @@ export interface ResponseStageInput {
 
 /** Only missing, immutable projection facts; private output stays in the terminal receipt. */
 export interface ResponseTurnIntent {
-  version: 1;
+  version: 1 | 2;
   inputs: {
     index: number;
     messageId: string;
     parentMessageId: string;
     clientToolOrigin?: InternalMessage['clientToolOrigin'];
+    mcpServerNames?: Record<string, string>;
   }[];
   parentMessageId: string;
+  mcpServerNames?: Record<string, string>;
   context: Omit<ResponseTurnWrites['context'], 'expiredAt'> & { expiredAt?: string };
   conversation: ResponseTurnWrites['conversation'];
   initialAgentId: string | null;
@@ -627,10 +642,30 @@ export function createResponsePersistence(
     messages,
     parentMessageId,
     visibleOutputTokens,
+    mcpIdentityRoots,
+    mcpServerNames,
+    clientToolNames,
   }: Omit<ResponseStageInput, 'terminal' | 'response' | 'transport'>,
   deps: ResponsePersistenceDependencies,
 ) {
   const context = getConversationWriteContext(request);
+  const resolveOutputServerNames = (result: Response): Record<string, string> | undefined =>
+    mcpIdentityRoots?.length || mcpServerNames
+      ? resolveResponseMcpServerNames({
+          response: result,
+          roots: mcpIdentityRoots ?? [],
+          liveServerNames: mcpServerNames,
+        })
+      : undefined;
+  const inputServerNamesByIndex = mcpIdentityRoots?.length
+    ? messages.map((message) =>
+        resolveInputMcpServerNames({
+          content: message.content,
+          roots: mcpIdentityRoots,
+          excludeToolNames: clientToolNames,
+        }),
+      )
+    : undefined;
   const conversationFields = () => {
     const title = deps.resolveTitle(request, agent.name || 'Open Responses Conversation');
     return {
@@ -669,15 +704,21 @@ export function createResponsePersistence(
           expiredAt = createFallbackRetentionDate();
         }
       }
+      const outputServerNames = resolveOutputServerNames(result);
       const intent: ResponseTurnIntent = {
-        version: 1,
-        inputs: messages.map((message, index) => ({
-          index,
-          messageId: message.messageId,
-          parentMessageId: message.parentMessageId,
-          ...(message.clientToolOrigin && { clientToolOrigin: message.clientToolOrigin }),
-        })),
+        version: 2,
+        inputs: messages.map((message, index) => {
+          const inputServerNames = inputServerNamesByIndex?.[index];
+          return {
+            index,
+            messageId: message.messageId,
+            parentMessageId: message.parentMessageId,
+            ...(message.clientToolOrigin && { clientToolOrigin: message.clientToolOrigin }),
+            ...(inputServerNames && { mcpServerNames: inputServerNames }),
+          };
+        }),
         parentMessageId,
+        ...(outputServerNames && { mcpServerNames: outputServerNames }),
         context: {
           userId: context.userId,
           isTemporary,
@@ -707,7 +748,11 @@ export function createResponsePersistence(
         conversationId,
         reply: {
           messageId: result.id,
-          ...projectStoredResponseMessage(result, parentMessageId),
+          ...projectStoredResponseMessage(
+            result,
+            parentMessageId,
+            resolveOutputServerNames(result),
+          ),
           isTemporary: isTemporaryTurn(request),
         },
         context: 'Responses API - announce canonical reply',
@@ -724,7 +769,13 @@ export function createResponsePersistence(
     },
     async saveInput(): Promise<void> {
       await saveForegroundResponseInputs(
-        { context, conversationId, messages, agentId },
+        {
+          context,
+          conversationId,
+          messages,
+          agentId,
+          ...(inputServerNamesByIndex ? { mcpServerNamesByIndex: inputServerNamesByIndex } : {}),
+        },
         { saveMessage: deps.saveMessage },
       );
     },
@@ -738,7 +789,11 @@ export function createResponsePersistence(
           {
             messageId: result.id,
             conversationId,
-            ...projectStoredResponseMessage(result, parentMessageId),
+            ...projectStoredResponseMessage(
+              result,
+              parentMessageId,
+              resolveOutputServerNames(result),
+            ),
             isCreatedByUser: false,
             ...traceFields,
             sender: 'Agent',

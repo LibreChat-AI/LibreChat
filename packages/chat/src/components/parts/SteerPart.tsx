@@ -116,17 +116,12 @@ const SteerPart: NamedExoticComponent<SteerPartProps> = memo(function SteerPart(
       className="group relative my-5 flex w-full justify-end"
       data-testid="steer-part"
     >
-      <div
-        className={cn(
-          'user-turn relative flex w-fit max-w-[90%] min-w-0 flex-col items-end sm:max-w-[85%]',
-          NAV_CLEARANCE.edge,
-        )}
-      >
+      <div className="user-turn relative flex w-fit max-w-[90%] min-w-0 flex-col items-end sm:max-w-[85%]">
         <h2 className="sr-only">{label}</h2>
         {(files?.length ?? 0) > 0 && (
           <div
             data-testid="message-attachments"
-            className="flex max-w-full flex-col items-end gap-3 pb-2"
+            className={cn('flex max-w-full flex-col items-end gap-3 pb-2', NAV_CLEARANCE.pad)}
           >
             <MessageFiles files={files} />
           </div>

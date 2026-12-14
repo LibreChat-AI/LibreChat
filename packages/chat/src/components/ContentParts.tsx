@@ -48,10 +48,10 @@ import {
   toolGroupOccurrences,
   groupSequentialToolCalls,
 } from '../core/parts/groups';
+import { attachmentRenderKey, buildAttachmentsByName, buildFilesByName } from '../core/media';
 import { PreviewedToolCallPart, isPreviewedToolCallPart } from './parts/hydration';
 import { mapAttachments, partitionWorkspaceChanges } from '../core/attachments';
 import MemoryArtifacts, { hasMemoryArtifacts } from './parts/MemoryArtifacts';
-import { attachmentRenderKey, buildAttachmentsByName } from '../core/media';
 import { hasParallelLanes, parallelLaneGroups } from '../core/lanes';
 import { getPartKeyIndex, isEmptyTextPart } from '../core/content';
 import { advanceRenderIdentity } from '../core/parts/identity';
@@ -1548,7 +1548,11 @@ export const ContentParts: NamedExoticComponent<ContentPartsProps> = memo(functi
    *  itself referentially stable there, so a churning array cannot push a new
    *  value at every markdown block in the message. */
   const attachmentsByName = useMemo(() => buildAttachmentsByName(attachments), [attachments]);
-  const media = useMemo(() => ({ attachmentsByName }), [attachmentsByName]);
+  const filesByName = useMemo(() => buildFilesByName(attachments), [attachments]);
+  const media = useMemo(
+    () => ({ attachmentsByName, filesByName }),
+    [attachmentsByName, filesByName],
+  );
   return (
     <NestedContentContext.Provider value={nested}>
       <MessageContext.Provider value={messageContext}>

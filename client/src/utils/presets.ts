@@ -1,8 +1,8 @@
 import type { TPreset, TPlugin } from 'librechat-data-provider';
 
-export const getPresetTitle = (preset: TPreset, mention?: boolean) => {
+export const getPresetTitle = (preset: TPreset, mention?: boolean, modelDisplayName?: string) => {
   const { title: presetTitle, model, tools, promptPrefix, modelLabel } = preset;
-  const modelInfo = model ?? '';
+  const modelInfo = modelDisplayName ?? model ?? '';
   let title = '';
   let label = '';
 

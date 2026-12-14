@@ -81,6 +81,7 @@ export function createAgentChannelMethods(
     workspace?: SlackWorkspaceRecord | null,
   ): AgentChannelRecord {
     if (
+      record.type !== 'slack' ||
       !workspace ||
       record.credentialMode !== 'per_user' ||
       (workspace.tenantId || undefined) !== (record.tenantId || undefined)

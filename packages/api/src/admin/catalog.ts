@@ -34,7 +34,6 @@ import type {
 import type { Response } from 'express';
 import type { CapabilityUser } from '~/middleware/capabilities';
 import type { GetAppConfigOptions } from '~/app/service';
-import type { ManifestTool } from '~/tools/available';
 import type { ServerRequest } from '~/types/http';
 import {
   canReadSection,
@@ -95,7 +94,7 @@ export interface AdminConfigCatalogDeps {
   /** The tool definitions the server loaded (the tool cache). */
   getCachedTools?: () => Promise<Record<string, unknown> | null | undefined>;
   /** The tool manifest and its toolkits (`api/app/clients/tools`). */
-  toolManifest?: ManifestTool[];
+  toolManifest?: TPlugin[];
   toolkits?: TPlugin[];
   /** Whether the principal exists in the caller's tenant partition (`principalExists`). */
   principalExists?: (principalType: PrincipalType, principalId: string) => Promise<boolean>;
@@ -125,8 +124,6 @@ export interface AdminConfigCatalogDeps {
 export const BUILT_IN_ENDPOINT_ENV: Readonly<Record<string, readonly string[]>> = {
   [EModelEndpoint.openAI]: ['OPENAI_API_KEY', 'OPENAI_REVERSE_PROXY'],
   [EModelEndpoint.agents]: [],
-  [EModelEndpoint.assistants]: ['ASSISTANTS_API_KEY', 'ASSISTANTS_BASE_URL'],
-  [EModelEndpoint.azureAssistants]: ['AZURE_ASSISTANTS_API_KEY', 'AZURE_ASSISTANTS_BASE_URL'],
   [EModelEndpoint.azureOpenAI]: ['AZURE_API_KEY', 'AZURE_OPENAI_BASEURL'],
   [EModelEndpoint.google]: ['GOOGLE_KEY', 'GOOGLE_SERVICE_KEY_FILE'],
   [EModelEndpoint.anthropic]: ['ANTHROPIC_API_KEY', 'ANTHROPIC_USE_VERTEX'],

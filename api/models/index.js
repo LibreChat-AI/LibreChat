@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const {
   createMethods,
+  createFixedScheduleHold,
   createToolFavoriteMethods,
   createPostgresFavoriteBackend,
 } = require('@librechat/data-schemas');
@@ -18,6 +19,9 @@ const getLogStores = require('~/cache/getLogStores');
 
 const messageBudget = createMessageBudgetReader();
 const channelStorageConfig = createChannelStorageConfigReader();
+const fixedScheduleWrites = {
+  claimFixedScheduleWrite: createFixedScheduleHold(mongoose).claim,
+};
 
 const favorites = createFavoriteRuntime(
   createToolFavoriteMethods(mongoose),
@@ -26,6 +30,7 @@ const favorites = createFavoriteRuntime(
 );
 
 const methods = createMethods(mongoose, {
+  ...fixedScheduleWrites,
   toolFavorites: favorites.methods,
   matchModelName,
   findMatchingPattern,
@@ -45,6 +50,7 @@ const seedDatabase = async () => {
 
 module.exports = {
   ...methods,
+  fixedScheduleWrites,
   initializeFavorites: (config) => favorites.initialize(getPersistenceConfig(config)),
   closeFavorites: favorites.close,
   initializeMessageBudget: messageBudget.initialize,

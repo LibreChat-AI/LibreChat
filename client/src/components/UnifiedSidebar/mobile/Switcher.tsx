@@ -4,6 +4,7 @@ import { ChevronDown } from 'lucide-react';
 import { DropdownPopup, buttonVariants } from '@librechat/client';
 import type { NavLink } from '~/common';
 import type * as t from '~/common';
+import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import { useActivePanel, resolveActivePanel } from '~/Providers';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
@@ -39,7 +40,11 @@ function Switcher({
         label: localize(link.title),
         ariaChecked: link.id === activeId,
         className: link.id === activeId ? 'bg-surface-nav-selected' : undefined,
-        icon: <link.icon className="text-text-primary size-5" aria-hidden="true" />,
+        icon: (
+          <span className="text-text-primary flex" aria-hidden="true">
+            <SidebarIcon icon={link.icon} className="size-5" />
+          </span>
+        ),
         onClick: () => {
           if (link.onClick) {
             link.onClick();
@@ -93,12 +98,14 @@ function Switcher({
             'text-text-primary h-10 min-w-0 flex-1 justify-start px-2',
           )}
         >
-          <activeLink.icon className="size-5 shrink-0" aria-hidden="true" />
+          <SidebarIcon icon={activeLink.icon} className="size-5 shrink-0" />
           {/* Grows so the chevron settles on the trailing edge rather than trailing the label. */}
           <span className="flex-1 truncate text-start text-sm font-medium">
             {localize(activeLink.title)}
           </span>
-          <ChevronDown className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
+          <span className="text-text-secondary flex shrink-0" aria-hidden="true">
+            <SidebarIcon icon={ChevronDown} className="size-4" />
+          </span>
         </Ariakit.MenuButton>
       }
     />

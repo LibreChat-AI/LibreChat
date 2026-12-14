@@ -20,19 +20,12 @@ import { useFileDeletion } from '~/hooks/Files';
 /** Deletes one file from the surface the scope names, as the attachment row always did. */
 export function useDeleteFile({
   agent_id,
-  assistant_id,
   tool_resource,
   index,
 }: FileDeleteScope): ReturnType<FilesHost['useDeleteFile']> {
   const { mutateAsync } = useDeleteFilesMutation({
     onMutate: async () =>
-      logger.log(
-        'agents',
-        'Deleting files: agent_id, assistant_id, tool_resource',
-        agent_id,
-        assistant_id,
-        tool_resource,
-      ),
+      logger.log('agents', 'Deleting files: agent_id, tool_resource', agent_id, tool_resource),
     onSuccess: () => {
       console.log('Files deleted');
     },
@@ -44,7 +37,6 @@ export function useDeleteFile({
   const { deleteFile } = useFileDeletion({
     mutateAsync,
     agent_id,
-    assistant_id,
     tool_resource,
     index,
   });

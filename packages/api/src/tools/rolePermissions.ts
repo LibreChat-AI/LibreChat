@@ -3,8 +3,8 @@ import {
   Tools,
   Permissions,
   EToolResources,
-  ToolCallTypes,
   PermissionTypes,
+  AgentCapabilities,
 } from 'librechat-data-provider';
 import type { Request as ServerRequest } from 'express';
 import type { CheckAccessParams } from '../middleware/access';
@@ -19,30 +19,17 @@ export const toolRolePermissions: Partial<Record<string, PermissionTypes>> = {
   [Tools.file_search]: PermissionTypes.FILE_SEARCH,
   [Tools.execute_code]: PermissionTypes.RUN_CODE,
   [Tools.web_search]: PermissionTypes.WEB_SEARCH,
+  /** The marker's tools run as the user, so they need the agent routes' `AGENTS.USE`. */
+  [AgentCapabilities.agent_builder]: PermissionTypes.AGENTS,
 };
 
 /**
  * Role permission required to upload for a given tool resource — the other half
- * of the same door as {@link toolRolePermissions}. `code_interpreter` is the
- * Assistants-side name for the same capability `execute_code` covers on agents.
+ * of the same door as {@link toolRolePermissions}.
  */
 export const toolResourceRolePermissions: Partial<Record<string, PermissionTypes>> = {
   [EToolResources.file_search]: PermissionTypes.FILE_SEARCH,
   [EToolResources.execute_code]: PermissionTypes.RUN_CODE,
-  [EToolResources.code_interpreter]: PermissionTypes.RUN_CODE,
-};
-
-/**
- * Role permission that gates a native Assistants tool by its provider-side
- * `type`. These run inside the provider, never through the agent tool loaders,
- * so they have to be gated where the assistant is configured.
- */
-export const assistantToolRolePermissions: Partial<Record<string, PermissionTypes>> = {
-  [ToolCallTypes.FILE_SEARCH]: PermissionTypes.FILE_SEARCH,
-  /** The v1 builder submits `retrieval` where v2 submits `file_search`; both are
-   *  the same provider capability, so both answer to the same grant. */
-  [ToolCallTypes.RETRIEVAL]: PermissionTypes.FILE_SEARCH,
-  [ToolCallTypes.CODE_INTERPRETER]: PermissionTypes.RUN_CODE,
 };
 
 export interface CheckToolRolePermissionParams {
@@ -185,64 +172,6 @@ export async function checkToolResourceUploadPermission({
     getRoleByName,
     context: 'upload',
   });
-}
-
-export interface ResolveAssistantToolPermissionsParams {
-  req?: ServerRequest;
-  /** Tools as posted: names, or provider definitions carrying a `type`. */
-  tools?: Array<string | { type?: string } | null | undefined> | null;
-  getRoleByName: CheckAccessParams['getRoleByName'];
-}
-
-/**
- * Resolves which native Assistants tools the role may configure, and returns a
- * synchronous predicate for filtering a tool payload.
- *
- * Native tools run inside the provider and never reach the agent tool loaders,
- * so the assistant writers are where they have to be gated.
- *
- * Every caller either persists the filtered payload or rejects the request, so a
- * role lookup that fails propagates rather than reporting a denial: treating an
- * outage as "not permitted" here would quietly strip an assistant's native tools
- * and save that as its new configuration.
- */
-export async function resolveAssistantToolPermissions({
-  req,
-  tools,
-  getRoleByName,
-}: ResolveAssistantToolPermissionsParams): Promise<
-  (tool: string | { type?: string } | null | undefined) => boolean
-> {
-  const toolType = (tool: string | { type?: string } | null | undefined) =>
-    typeof tool === 'string' ? tool : tool?.type;
-  const requested = new Set(
-    (tools ?? [])
-      .map(toolType)
-      .filter((type): type is string => type != null && assistantToolRolePermissions[type] != null),
-  );
-  if (requested.size === 0) {
-    return () => true;
-  }
-
-  const denied = new Set<string>();
-  for (const type of requested) {
-    const allowed = await checkToolRolePermission({
-      req,
-      user: req?.user as CheckAccessParams['user'],
-      permissionType: assistantToolRolePermissions[type] as PermissionTypes,
-      getRoleByName,
-      context: 'assistants',
-      throwOnError: true,
-    });
-    if (!allowed) {
-      denied.add(type);
-    }
-  }
-
-  return (tool) => {
-    const type = toolType(tool);
-    return type == null || !denied.has(type);
-  };
 }
 
 /** Memoizes the resolved grants for the lifetime of one request. */

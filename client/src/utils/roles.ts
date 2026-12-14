@@ -73,6 +73,30 @@ export const ROLE_LOCALIZATIONS = {
     name: 'com_ui_role_owner' as const,
     description: 'com_ui_skill_role_owner_desc' as const,
   } as const,
+  codeEnvironment_viewer: {
+    name: 'com_ui_role_viewer' as const,
+    description: 'com_ui_code_environment_role_viewer_desc' as const,
+  } as const,
+  codeEnvironment_editor: {
+    name: 'com_ui_role_editor' as const,
+    description: 'com_ui_code_environment_role_editor_desc' as const,
+  } as const,
+  codeEnvironment_owner: {
+    name: 'com_ui_role_owner' as const,
+    description: 'com_ui_code_environment_role_owner_desc' as const,
+  } as const,
+  eventConnection_viewer: {
+    name: 'com_ui_role_viewer' as const,
+    description: 'com_ui_events_connection_role_viewer_desc' as const,
+  } as const,
+  eventConnection_editor: {
+    name: 'com_ui_role_editor' as const,
+    description: 'com_ui_events_connection_role_editor_desc' as const,
+  } as const,
+  eventConnection_owner: {
+    name: 'com_ui_role_owner' as const,
+    description: 'com_ui_events_connection_role_owner_desc' as const,
+  } as const,
   // Shared link roles
   sharedLink_viewer: {
     name: 'com_ui_role_viewer' as const,

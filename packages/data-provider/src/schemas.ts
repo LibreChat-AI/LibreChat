@@ -9,6 +9,7 @@ import {
   CODE_WORKSPACE_ID_PATTERN,
   CODE_WORKSPACE_CHECKOUT_MODES,
   MAX_AGENT_CODE_ENVIRONMENT_CHOICES,
+  MAX_ADDITIONAL_CODE_WORKSPACES,
 } from './code/workspace';
 import { userSubmittedMessageFieldPathSchema } from './filters';
 import { TFeedback, feedbackSchema } from './feedback';
@@ -17,6 +18,86 @@ import { getGeminiForegroundLimits } from './gemini';
 import { Tools } from './types/tools';
 
 export const isUUID = z.guid();
+
+export const localizedStringSchema = z.union([z.string(), z.record(z.string(), z.string())]);
+export type LocalizedString = z.infer<typeof localizedStringSchema>;
+export type LocalizedStringInput = string | Partial<Record<string, string>>;
+export type LocalizedLocaleInput = string | ReadonlyArray<string | null | undefined>;
+
+const ownNonEmpty = (
+  record: Partial<Record<string, string>>,
+  key: string | undefined,
+): string | undefined => {
+  if (!key || !Object.prototype.hasOwnProperty.call(record, key)) {
+    return undefined;
+  }
+  const entry = record[key];
+  return typeof entry === 'string' && entry.length > 0 ? entry : undefined;
+};
+
+const findCaseInsensitive = (
+  record: Partial<Record<string, string>>,
+  target: string | undefined,
+): string | undefined => {
+  if (!target) {
+    return undefined;
+  }
+  const lower = target.toLowerCase();
+  for (const [key, entry] of Object.entries(record)) {
+    if (key.toLowerCase() === lower && typeof entry === 'string' && entry.length > 0) {
+      return entry;
+    }
+  }
+  return undefined;
+};
+
+/**
+ * Resolves a localized config value (plain string or locale-keyed record) to a display string.
+ * For records: checks exact candidate locales in order, then their base languages (e.g. `de` from
+ * `de-DE`), then `'en'`, then the first non-empty own value, and finally `fallback`.
+ */
+export function resolveLocalizedString(
+  value: LocalizedStringInput | null | undefined,
+  lang?: LocalizedLocaleInput,
+  fallback = '',
+): string {
+  if (value == null) {
+    return fallback;
+  }
+  if (typeof value === 'string') {
+    return value;
+  }
+  const candidates = Array.isArray(lang) ? lang : [lang];
+  for (const candidate of candidates) {
+    if (!candidate) {
+      continue;
+    }
+    const exact = ownNonEmpty(value, candidate) ?? findCaseInsensitive(value, candidate);
+    if (exact !== undefined) {
+      return exact;
+    }
+  }
+  for (const candidate of candidates) {
+    if (!candidate) {
+      continue;
+    }
+    const baseLang = candidate.split(/[-_]/)[0];
+    const base = ownNonEmpty(value, baseLang) ?? findCaseInsensitive(value, baseLang);
+    if (base !== undefined) {
+      return base;
+    }
+  }
+  const english = ownNonEmpty(value, 'en') ?? findCaseInsensitive(value, 'en');
+  if (english !== undefined) {
+    return english;
+  }
+  for (const entry of Object.values(value)) {
+    if (typeof entry === 'string' && entry.length > 0) {
+      return entry;
+    }
+  }
+  return fallback;
+}
 
 export enum AuthType {
   OVERRIDE_AUTH = 'override_auth',
@@ -31,8 +112,6 @@ export enum EModelEndpoint {
   openAI = 'openAI',
   google = 'google',
   anthropic = 'anthropic',
-  assistants = 'assistants',
-  azureAssistants = 'azureAssistants',
   agents = 'agents',
   custom = 'custom',
   bedrock = 'bedrock',
@@ -201,16 +280,6 @@ export const getSettingsKeys = (endpoint: EModelEndpoint | string, model: string
   const modelKey = getModelKey(endpointKey, model);
   const combinedKey = `${endpointKey}-${modelKey}`;
   return [combinedKey, endpointKey];
-};
-
-export type AssistantsEndpoint = EModelEndpoint.assistants | EModelEndpoint.azureAssistants;
-
-export const isAssistantsEndpoint = (_endpoint?: AssistantsEndpoint | null | string): boolean => {
-  const endpoint = _endpoint ?? '';
-  if (!endpoint) {
-    return false;
-  }
-  return endpoint.toLowerCase().endsWith(EModelEndpoint.assistants);
 };
 
 export type AgentProvider = Exclude<keyof typeof EModelEndpoint, EModelEndpoint.agents> | string;
@@ -400,21 +469,6 @@ export const reasoningOverrideSchema = z.discriminatedUnion('key', [
 
 export type TReasoningOverride = z.infer<typeof reasoningOverrideSchema>;
 
-export const defaultAssistantFormValues = {
-  assistant: '',
-  id: '',
-  name: '',
-  description: '',
-  instructions: '',
-  conversation_starters: [],
-  model: '',
-  functions: [],
-  code_interpreter: false,
-  image_vision: false,
-  retrieval: false,
-  append_current_datetime: false,
-};
-
 export const defaultAgentFormValues = {
   agent: {},
   id: '',
@@ -427,7 +481,7 @@ export const defaultAgentFormValues = {
   tool_options: {},
   provider: {},
   edges: [],
-  artifacts: '',
+  artifacts: '' as const,
   recursion_limit: undefined,
   [Tools.execute_code]: false,
   [Tools.file_search]: false,
@@ -437,6 +491,7 @@ export const defaultAgentFormValues = {
   code_environment_id: undefined as string | null | undefined,
   code_environment_ids: [] as string[],
   code_workspace_id: undefined as string | undefined,
+  code_additional_workspace_ids: undefined as string[] | undefined,
   repositoryInstructions: undefined as 'prefer' | 'defer' | 'off' | undefined,
   category: 'general',
   support_contact: {
@@ -481,8 +536,7 @@ export const ImageVisionTool: FunctionTool = {
   },
 };
 
-/** Structural on purpose: accepts assistants tools/tool calls and agents function tool
- *  calls alike — the check only ever reads `type` and `function.name`. */
+/** Matches the image vision tool in both saved tool calls and tool definitions. */
 export const isImageVisionTool = (tool: { type?: string; function?: { name?: string } }) =>
   tool.type === 'function' && tool.function?.name === ImageVisionTool.function?.name;
 
@@ -894,6 +948,31 @@ const google = endpointSettings[EModelEndpoint.google];
 
 export const eModelEndpointSchema = z.nativeEnum(EModelEndpoint);
 
+/** Stored conversations can name retired endpoints, but generation cannot. */
+const retiredEndpoints = z.enum(['assistants', 'azureAssistants']);
+const conversationEndpointSchema = z.union([eModelEndpointSchema, retiredEndpoints]);
+
+export function isRetiredEndpoint(endpoint?: string | null): boolean {
+  const name = endpoint?.trim().toLowerCase();
+  return name === 'assistants' || name === 'azureassistants';
+}
+
+/** Strip only retired endpoint names from a configuration map. */
+export function omitRetiredEndpointKeys<T>(value: T): T {
+  if (value == null || typeof value !== 'object' || Array.isArray(value)) {
+    return value;
+  }
+  const keys = Object.keys(value).filter(isRetiredEndpoint);
+  if (keys.length === 0) {
+    return value;
+  }
+  const result = { ...value };
+  for (const key of keys) {
+    delete (result as Record<string, unknown>)[key];
+  }
+  return result;
+}
+
 export const extendedModelEndpointSchema = z.union([eModelEndpointSchema, z.string()]);
 
 export const tPluginAuthConfigSchema = z.object({
@@ -979,19 +1058,40 @@ const triggerDetailFields = {
   labels: z.array(z.string()).optional(),
 };
 
-/** Another event about the same pull request that the same turn answers. */
-export const tTriggerDetailEventSchema = tTriggerEventSchema.extend(triggerDetailFields);
+const triggerItemFields = {
+  /**
+   * `owner/name` of the repository, as it read when the event was sent. With `number`, on an
+   * event about a pull request or a GitHub issue; absent on one about another kind of item,
+   * which has `item`.
+   */
+  repo: z.string().optional(),
+  /** The pull request's or issue's number in that repository. */
+  number: z.number().optional(),
+  /**
+   * With `repo` and `number`, `issue` on an event about a GitHub issue. Absent on one about a
+   * pull request, which every turn before issues were offered is.
+   */
+  kind: z.literal('issue').optional(),
+  /**
+   * The item as its provider spells it, such as a Linear issue's `ENG-123`, on an event that
+   * is not about a pull request. Display text; never an identity.
+   */
+  item: z.string().optional(),
+};
+
+/** Another event answered by this turn; absent item fields inherit the root's item. */
+export const tTriggerDetailEventSchema = tTriggerEventSchema.extend({
+  ...triggerItemFields,
+  ...triggerDetailFields,
+});
 
 export type TTriggerDetailEvent = z.infer<typeof tTriggerDetailEventSchema>;
 
 export const tTriggerDetailSchema = z.object({
-  /** `owner/name` of the repository, as it read when the event was sent. */
-  repo: z.string(),
-  /** The pull request's number in that repository. */
-  number: z.number(),
+  ...triggerItemFields,
   ...triggerDetailFields,
   /**
-   * On a turn that answers several events about the pull request at once: the others, oldest
+   * On a turn that answers several events at once: the others, oldest
    * first. The fields beside this one describe the event the turn's delivery carried. A client
    * that does not know the field shows that one event alone.
    */
@@ -999,6 +1099,22 @@ export const tTriggerDetailSchema = z.object({
 });
 
 export type TTriggerDetail = z.infer<typeof tTriggerDetailSchema>;
+
+/**
+ * What a sender posted, on the first message of the turn an event about no item started, such
+ * as a delivery from a webhook source. Copied from the verified delivery and bounded. Its text
+ * was written outside the deployment, so a model is given it only as labelled data.
+ */
+export const tTriggerNoticeSchema = z.object({
+  /** The sender's own name for the event, such as `invoice.paid`, when it gave one. */
+  kind: z.string().optional(),
+  /** An excerpt of the body, when it is text short enough to keep. */
+  text: z.string().optional(),
+  /** The body's size in bytes as it arrived. */
+  bytes: z.number().optional(),
+});
+
+export type TTriggerNotice = z.infer<typeof tTriggerNoticeSchema>;
 
 /**
  * What started a turn no person sent, on the turn's first message. The server writes it from
@@ -1015,11 +1131,14 @@ export const tMessageTriggerSchema = z.object({
   origin: z.object({ event: tTriggerEventSchema }).optional(),
   /** On a turn an event subscription started: what the event was about. */
   detail: tTriggerDetailSchema.optional(),
+  /** On a turn an event subscription started from an event about no item: what was posted. */
+  notice: tTriggerNoticeSchema.optional(),
 });
 
 export type TMessageTrigger = z.infer<typeof tMessageTriggerSchema>;
 
 export const tMessageSchema = z.object({
+  playgroundOrigin: z.boolean().optional(),
   messageId: z.string(),
   endpoint: z.string().optional(),
   clientId: z.string().nullable().optional(),
@@ -1061,8 +1180,6 @@ export const tMessageSchema = z.object({
   unfinished: z.boolean().optional(),
   searchResult: z.boolean().optional(),
   finish_reason: z.string().optional(),
-  /* assistant */
-  thread_id: z.string().optional(),
   /* frontend components */
   iconURL: z.string().nullable().optional(),
   feedback: feedbackSchema.optional(),
@@ -1226,6 +1343,7 @@ export type TAttachment =
       TAttachmentMetadata);
 
 export type TMessage = z.input<typeof tMessageSchema> & {
+  hasCheckpointSummary?: boolean;
   children?: TMessage[];
   content?: StoredContentPart[];
   files?: Partial<TFile>[];
@@ -1282,8 +1400,8 @@ export type TSubagentThreadLineage = z.infer<typeof subagentThreadLineageSchema>
 
 export const tConversationSchema = z.object({
   conversationId: z.string().nullable(),
-  endpoint: eModelEndpointSchema.nullable(),
-  endpointType: eModelEndpointSchema.nullable().optional(),
+  endpoint: conversationEndpointSchema.nullable(),
+  endpointType: conversationEndpointSchema.nullable().optional(),
   isArchived: z.boolean().optional(),
   /** When the chat was archived; absent on chats archived before this was recorded. */
   archivedAt: z.string().nullable().optional(),
@@ -1301,6 +1419,11 @@ export const tConversationSchema = z.object({
           environmentId: z.string().regex(CODE_WORKSPACE_ID_PATTERN),
           workspaceId: z.string().regex(CODE_WORKSPACE_ID_PATTERN),
           checkout: z.enum(CODE_WORKSPACE_CHECKOUT_MODES).optional(),
+          additionalWorkspaceIds: z
+            .array(z.string().regex(CODE_WORKSPACE_ID_PATTERN))
+            .min(1)
+            .max(MAX_ADDITIONAL_CODE_WORKSPACES)
+            .optional(),
           agentIds: z
             .array(z.string().regex(CODE_WORKSPACE_ID_PATTERN))
             .min(1)
@@ -1384,20 +1507,17 @@ export const tConversationSchema = z.object({
   url_context: z.boolean().optional(),
   /* disable streaming */
   disableStreaming: z.boolean().optional(),
-  /* assistant */
-  assistant_id: z.string().optional(),
   /* agents */
   agent_id: z.string().optional(),
   /** Durable parent/child navigation for a subagent thread. */
   subagentThread: subagentThreadLineageSchema.optional(),
+  messageDeletionLocked: z.boolean().optional(),
   /* AWS Bedrock */
   region: z.string().optional(),
   maxTokens: coerceNumber.optional(),
   additionalModelRequestFields: DocumentType.optional(),
-  /* assistants */
   instructions: z.string().optional(),
   additional_instructions: z.string().optional(),
-  append_current_datetime: z.boolean().optional(),
   /** Used to overwrite active conversation settings when saving a Preset */
   presetOverride: z.record(z.string(), z.unknown()).optional(),
   stop: z.array(z.string()).optional(),
@@ -1473,13 +1593,11 @@ export const tQueryParamsSchema = tConversationSchema
     /**
      * AKA Custom Instructions, dynamically added to chat history as a system message;
      * for `bedrock` endpoint, this is used as the `system` model param if the provider uses it;
-     * for `assistants` endpoint, this is used as the `additional_instructions` model param:
-     * https://platform.openai.com/docs/api-reference/runs/createRun#runs-createrun-additional_instructions
-     * ; otherwise, a message with `system` role is added to the chat history
+     * otherwise, a message with `system` role is added to the chat history.
      */
     promptPrefix: true,
     // Model parameters
-    /** @endpoints openAI, custom, azureOpenAI, google, anthropic, assistants, azureAssistants, bedrock */
+    /** @endpoints openAI, custom, azureOpenAI, google, anthropic, bedrock */
     model: true,
     /** @endpoints openAI, custom, azureOpenAI, google, anthropic, bedrock */
     temperature: true,
@@ -1531,23 +1649,14 @@ export const tQueryParamsSchema = tConversationSchema
     maxTokens: true,
     /** @endpoints agents */
     agent_id: true,
-    /** @endpoints assistants, azureAssistants */
-    assistant_id: true,
-    /** @endpoints assistants, azureAssistants */
-    append_current_datetime: true,
-    /**
-     * @endpoints assistants, azureAssistants
-     *
-     * Overrides existing assistant instructions, only used for the current run:
-     * https://platform.openai.com/docs/api-reference/runs/createRun#runs-createrun-instructions
-     * */
+    /** @endpoints agents */
     instructions: true,
     /** @endpoints openAI, google, anthropic */
     fileTokenLimit: true,
   })
   .merge(
     z.object({
-      /** @endpoints openAI, custom, azureOpenAI, google, anthropic, assistants, azureAssistants, bedrock, agents */
+      /** @endpoints openAI, custom, azureOpenAI, google, anthropic, bedrock, agents */
       endpoint: extendedModelEndpointSchema.nullable(),
     }),
   );
@@ -1695,58 +1804,6 @@ export function removeNullishValues<T extends Record<string, unknown>>(
 
   return newObj;
 }
-
-const assistantBaseSchema = tConversationSchema.pick({
-  chatProjectId: true,
-  model: true,
-  assistant_id: true,
-  instructions: true,
-  artifacts: true,
-  promptPrefix: true,
-  iconURL: true,
-  greeting: true,
-  spec: true,
-  append_current_datetime: true,
-});
-
-export const assistantSchema = assistantBaseSchema
-  .transform((obj) => ({
-    ...obj,
-    model: obj.model ?? openAISettings.model.default,
-    assistant_id: obj.assistant_id ?? undefined,
-    instructions: obj.instructions ?? undefined,
-    promptPrefix: obj.promptPrefix ?? null,
-    iconURL: obj.iconURL ?? undefined,
-    greeting: obj.greeting ?? undefined,
-    spec: obj.spec ?? undefined,
-    append_current_datetime: obj.append_current_datetime ?? false,
-  }))
-  .catch(() => ({
-    model: openAISettings.model.default,
-    assistant_id: undefined,
-    instructions: undefined,
-    promptPrefix: null,
-    iconURL: undefined,
-    greeting: undefined,
-    spec: undefined,
-    append_current_datetime: false,
-  }));
-
-const compactAssistantBaseSchema = tConversationSchema.pick({
-  chatProjectId: true,
-  model: true,
-  assistant_id: true,
-  instructions: true,
-  promptPrefix: true,
-  artifacts: true,
-  iconURL: true,
-  greeting: true,
-  spec: true,
-});
-
-export const compactAssistantSchema = compactAssistantBaseSchema
-  .transform((obj) => removeNullishValues(obj))
-  .catch(() => ({}));
 
 export const agentsBaseSchema = tConversationSchema.pick({
   chatProjectId: true,

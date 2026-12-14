@@ -184,7 +184,7 @@ function reportUngrantableKeyRuns(configPath: string, config: unknown): void {
       'endpoints.agents.remoteApi.integrations.mode is "delegated", so a key may use only the ' +
       'servers and tools its owner granted it, and no server is declared under ' +
       'endpoints.agents.remoteApi.integrations.resources. Declare the servers keys may be ' +
-      'granted, or remove the mode to let a key use every server its owner can.',
+      'granted, or set the mode to owner to let a key use every server its owner can.',
   );
 }
 

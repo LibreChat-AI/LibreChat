@@ -152,6 +152,34 @@ describe('subagent child-thread write policy', () => {
     expect(getConvo).not.toHaveBeenCalled();
   });
 
+  it.each(['/chat', '/resume'])(
+    'rejects a retired target on %s without another read',
+    async (route) => {
+      const getConvo = jest.fn();
+      const app = createApp(getConvo, makeStore(), undefined, undefined, {
+        conversation: { conversationId: 'retired', endpoint: 'azureAssistants' } as IConversation,
+      });
+      const response = await request(app)
+        .post(route)
+        .send({ conversationId: 'retired', endpoint: 'openAI' });
+      expect(response.status).toBe(409);
+      expect(response.body.code).toBe('CONVERSATION_ENDPOINT_RETIRED');
+      expect(getConvo).not.toHaveBeenCalled();
+    },
+  );
+
+  it('checks an overridden destination before starting a new chat', async () => {
+    const getConvo = jest
+      .fn()
+      .mockResolvedValue({ conversationId: 'retired', endpoint: 'assistants' });
+    const response = await request(createApp(getConvo, makeStore()))
+      .post('/chat')
+      .send({ conversationId: 'new', endpoint: 'openAI', overrideConvoId: 'retired' });
+    expect(response.status).toBe(409);
+    expect(response.body.code).toBe('CONVERSATION_ENDPOINT_RETIRED');
+    expect(getConvo).toHaveBeenCalledTimes(1);
+  });
+
   it('rejects every model-bound human turn against a durable child conversation', async () => {
     const store = makeStore();
     const response = await request(
@@ -334,7 +362,7 @@ describe('subagent child-thread write policy', () => {
 
     expect(response.status).toBe(409);
     expect(response.body).toEqual({ error: CHILD_THREAD_READ_ONLY_ERROR });
-    expect(getConvo).toHaveBeenCalledWith('user-1', reservedThreadId);
+    expect(getConvo).toHaveBeenCalledWith('user-1', reservedThreadId, { omitMessages: true });
   });
 
   it('keeps the shared policy owner-scoped and treats child lineage as immutable', async () => {
@@ -352,7 +380,7 @@ describe('subagent child-thread write policy', () => {
       ),
     ).resolves.toBe(true);
 
-    expect(getConvo).toHaveBeenCalledWith('owner', 'child-conversation');
+    expect(getConvo).toHaveBeenCalledWith('owner', 'child-conversation', { omitMessages: true });
   });
 });
 

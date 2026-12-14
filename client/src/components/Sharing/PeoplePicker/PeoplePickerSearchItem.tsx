@@ -1,6 +1,6 @@
 import React, { forwardRef } from 'react';
-import { SeriesLabel } from '@librechat/client';
 import { PrincipalType } from 'librechat-data-provider';
+import { SeriesLabel, TooltipAnchor } from '@librechat/client';
 import type { TPrincipal } from 'librechat-data-provider';
 import PrincipalAvatar from '~/components/Sharing/PrincipalAvatar';
 import { useLocalize } from '~/hooks';
@@ -18,8 +18,9 @@ const PeoplePickerSearchItem = forwardRef<HTMLDivElement, PeoplePickerSearchItem
     const localize = useLocalize();
     const { name, email, type } = principal;
 
-    const displayName = name || localize('com_ui_unknown');
-    const subtitle = email || `${type} (${principal.source || 'local'})`;
+    const displayName = name?.trim() || localize('com_ui_unknown');
+    const trimmedEmail = email?.trim() || undefined;
+    const subtitle = trimmedEmail || `${type} (${principal.source || 'local'})`;
 
     /** Semantic series slots rather than palette hues, so the dot moves with the theme. */
     const getBadgeConfig = () => {
@@ -62,8 +63,32 @@ const PeoplePickerSearchItem = forwardRef<HTMLDivElement, PeoplePickerSearchItem
         <PrincipalAvatar principal={principal} size="md" />
 
         <div className="min-w-0 flex-1">
-          <div className="text-text-primary truncate text-sm font-medium">{displayName}</div>
-          <div className="text-text-secondary truncate text-xs">{subtitle}</div>
+          <TooltipAnchor
+            description={displayName}
+            side="top"
+            focusable={false}
+            render={
+              <div
+                dir="auto"
+                className="text-text-primary truncate text-sm font-medium ltr:text-left rtl:text-right"
+              >
+                {displayName}
+              </div>
+            }
+          />
+          <TooltipAnchor
+            description={subtitle}
+            side="top"
+            focusable={false}
+            render={
+              <div
+                dir={trimmedEmail ? 'ltr' : 'auto'}
+                className="text-text-secondary truncate text-xs ltr:text-left rtl:text-right"
+              >
+                {subtitle}
+              </div>
+            }
+          />
         </div>
 
         <div className="shrink-0">

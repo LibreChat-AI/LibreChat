@@ -299,6 +299,88 @@ describe('BaseClient', () => {
     expect(result.messagesToRefine).toEqual(expectedMessagesToRefine);
   });
 
+  describe('regeneration prompt timestamps', () => {
+    const storedAt = new Date('2026-03-09T20:00:00.000Z');
+
+    it.each(['0', '1'])(
+      'only reads a root user timestamp when the override reuses a row (index %s)',
+      async (index) => {
+        const conversationId = 'timestamp-root';
+        const messageId = 'preallocated-question';
+        getMessages
+          .mockClear()
+          .mockResolvedValue([
+            { messageId, conversationId, isCreatedByUser: true, createdAt: storedAt },
+          ]);
+        const client = initializeFakeClient(
+          apiKey,
+          {
+            ...options,
+            req: {
+              body: { overrideUserMessageId: `${messageId}${Constants.COMMON_DIVIDER}${index}` },
+              config: { endpoints: { agents: { promptMessageTimestamps: true } } },
+            },
+          },
+          [],
+        );
+        client.loadHistory = BaseClientClass.prototype.loadHistory;
+        const { userMessage } = await client.handleStartMethods('Question', {
+          user: 'timestamp-owner',
+          conversationId,
+          parentMessageId: Constants.NO_PARENT,
+          preallocatedUserMessageId: messageId,
+        });
+
+        expect(getMessages).toHaveBeenCalledTimes(index === '0' ? 0 : 1);
+        expect(userMessage.createdAt).toBe(index === '0' ? undefined : storedAt);
+        getMessages.mockResolvedValue([]);
+      },
+    );
+
+    it.each([Constants.NO_PARENT, 'previous-answer'])(
+      'keeps the creation time of the reused user row with parent %s',
+      async (parentMessageId) => {
+        const conversationId = 'timestamp-conversation';
+        const user = 'timestamp-owner';
+        const messageId = 'original-question';
+        const rows = [
+          ...(parentMessageId === Constants.NO_PARENT
+            ? []
+            : [{ messageId: parentMessageId, text: 'Earlier reply', conversationId }]),
+          { messageId, conversationId, isCreatedByUser: true, createdAt: storedAt },
+        ];
+        getMessages.mockClear().mockResolvedValueOnce(rows);
+        const client = initializeFakeClient(
+          apiKey,
+          {
+            ...options,
+            req: { config: { endpoints: { agents: { promptMessageTimestamps: true } } } },
+          },
+          [],
+        );
+        client.loadHistory = BaseClientClass.prototype.loadHistory;
+        const { userMessage } = await client.handleStartMethods('Try this again', {
+          user,
+          conversationId,
+          parentMessageId,
+          overrideParentMessageId: messageId,
+          preallocatedUserMessageId: messageId,
+          isRegenerate: true,
+        });
+
+        expect(userMessage).toMatchObject({ messageId, createdAt: storedAt });
+        expect(client.currentMessages.map((row) => row.messageId)).toEqual(
+          parentMessageId === Constants.NO_PARENT ? [] : [parentMessageId],
+        );
+        expect(getMessages).toHaveBeenCalledTimes(1);
+        expect(getMessages).toHaveBeenCalledWith(
+          expect.objectContaining({ conversationId, user }),
+          expect.any(String),
+        );
+      },
+    );
+  });
+
   describe('loadHistory', () => {
     const receiver = Object.assign(Object.create(BaseClientClass.prototype), {
       user: 'user-1',
@@ -385,16 +467,13 @@ describe('BaseClient', () => {
         row('x', 'a1', true),
       ];
       const looped = [row('a', 'b'), row('b', 'a'), row('c', 'a')];
-      const linksFor = (parentMessageId, rows) => ({
-        user: 'user-1',
-        conversationId,
-        parentMessageId,
-        rows: rows.map((stored) => ({
-          messageId: stored.messageId,
-          parentMessageId: stored.parentMessageId,
-          isCreatedByUser: stored.isCreatedByUser,
-        })),
-      });
+      const { prepareHistoryBranch, walkBranch } = require('@librechat/api');
+      const linksFor = (head, rows) =>
+        prepareHistoryBranch(
+          { user: 'user-1', conversationId, parentMessageId: head },
+          walkBranch(rows, head),
+          rows.length,
+        );
       /** Answers the filters `loadHistory` issues from the conversation as stored. */
       const storedConversation = (rows) => async (filter) =>
         rows.filter(
@@ -419,7 +498,7 @@ describe('BaseClient', () => {
       const messageIds = (messages) => messages.map((message) => message.messageId);
 
       test('fetches only the active branch, and hands that branch to the history consumer', async () => {
-        const req = { branchLinks: linksFor('a2b', branched) };
+        const req = { historyBranch: linksFor('a2b', branched) };
         const client = clientFor(req);
         getMessages.mockImplementationOnce(storedConversation(branched));
 
@@ -437,7 +516,7 @@ describe('BaseClient', () => {
           'u2b',
           'a2b',
         ]);
-        expect(req.branchLinks).toBeUndefined();
+        expect(req.historyBranch).toBeUndefined();
       });
 
       test('reads the whole conversation when the request carries no links', async () => {
@@ -451,8 +530,8 @@ describe('BaseClient', () => {
       test.each([
         ['a linear conversation', linear, linear, 'a2', false],
         ['a branched conversation', branched, branched, 'a2b', true],
-        ['a broken chain', broken, broken, 'a2', true],
-        ['a cycle', looped, looped, 'b', true],
+        ['a broken chain', broken, broken, 'a2', false],
+        ['a cycle', looped, looped, 'b', false],
         ['a head the links do not know', [...branched, row('a3', 'a2b')], branched, 'a3', false],
         [
           'a message deleted between the two reads',
@@ -464,10 +543,8 @@ describe('BaseClient', () => {
       ])(
         'returns the history a whole read returns for %s',
         async (_label, stored, linked, head, narrowed) => {
-          const req = { branchLinks: linksFor(head, linked) };
-          getMessages
-            .mockImplementationOnce(storedConversation(stored))
-            .mockImplementationOnce(storedConversation(stored));
+          const req = { historyBranch: linksFor(head, linked) };
+          getMessages.mockImplementation(storedConversation(stored));
 
           const fromLinks = await clientFor(req).loadHistory(conversationId, head);
           const fromWholeRead = await clientFor({}).loadHistory(conversationId, head);
@@ -476,18 +553,18 @@ describe('BaseClient', () => {
           expect(messageIds(fromLinks)).toEqual(messageIds(fromWholeRead));
           expect(fromLinks).toEqual(fromWholeRead);
           expect(getMessages.mock.calls[0][0].messageId != null).toBe(narrowed);
-          expect(getMessages.mock.calls[1]).toEqual(wholeConversationQuery);
+          expect(getMessages.mock.lastCall).toEqual(wholeConversationQuery);
         },
       );
 
       test('reads the whole conversation when the history starts from another head, as an edit does', async () => {
-        const req = { branchLinks: linksFor('a2b', branched) };
+        const req = { historyBranch: linksFor('a2b', branched) };
         getMessages.mockImplementationOnce(storedConversation(branched));
 
         await clientFor(req).loadHistory(conversationId, 'a2');
 
         expect(getMessages).toHaveBeenCalledWith(...wholeConversationQuery);
-        expect(req.branchLinks).toBeUndefined();
+        expect(req.historyBranch).toBeUndefined();
       });
     });
   });
@@ -1893,6 +1970,7 @@ describe('BaseClient', () => {
       expect(TestClient.loadHistory).toHaveBeenCalledWith(
         opts.conversationId,
         opts.parentMessageId,
+        undefined,
       );
     });
 
@@ -2096,6 +2174,38 @@ describe('BaseClient', () => {
       expect(onStart).not.toHaveBeenCalled();
       expect(provider).not.toHaveBeenCalled();
       expect(client.modelBoundUserMessagePersistence.isPending()).toBe(false);
+    });
+
+    test('checks a missing history leaf before starting or saving a guarded turn', async () => {
+      const history = [{ messageId: 'other-leaf', text: 'Another branch', isCreatedByUser: true }];
+      const { client, req, provider } = protectedClient(history);
+      const onStart = jest.fn();
+      const beforeTurnStart = jest.fn((_message, _response, leaf) => {
+        expect(leaf).toBeUndefined();
+        throw new Error('Refused branch');
+      });
+      await expect(
+        client.sendMessage(req.body.text, {
+          conversationId: 'copy',
+          parentMessageId: 'mapped-leaf',
+          preallocatedUserMessageId: 'new-user',
+          preallocatedResponseMessageId: 'new-response',
+          beforeTurnStart,
+          onStart,
+        }),
+      ).rejects.toThrow('Refused branch');
+      expect(beforeTurnStart).toHaveBeenCalledWith(
+        expect.objectContaining({
+          conversationId: 'copy',
+          parentMessageId: 'mapped-leaf',
+          messageId: 'new-user',
+        }),
+        'new-response',
+        undefined,
+      );
+      expect(client.saveMessageToDatabase).not.toHaveBeenCalled();
+      expect(onStart).not.toHaveBeenCalled();
+      expect(provider).not.toHaveBeenCalled();
     });
 
     test('onStart is called with the correct arguments', async () => {
@@ -2765,6 +2875,53 @@ describe('BaseClient', () => {
         );
       }
       expect(getConvo).not.toHaveBeenCalled();
+    });
+
+    test('saveMessageToDatabase inserts the turn user message at the turn start time', async () => {
+      const user = { id: 'user-id' };
+      const turnStartedAt = Date.parse('2026-03-10T09:00:00.000Z');
+      const req = {
+        user,
+        body: {},
+        turnStartedAt,
+        config: { endpoints: { agents: { promptCache: { stableContext: true } } } },
+      };
+      saveMessage.mockReset().mockResolvedValue({ messageId: 'msg-1' });
+      saveConvo.mockReset().mockResolvedValue({ conversationId: 'convo-id' });
+
+      TestClient = initializeFakeClient(apiKey, { ...options, endpoint: 'openai', req }, []);
+
+      await TestClient.saveMessageToDatabase(
+        { messageId: 'msg-1', conversationId: 'convo-id', isCreatedByUser: true, text: 'hi' },
+        { endpoint: 'openai' },
+        user,
+      );
+      expect(saveMessage).toHaveBeenLastCalledWith(
+        expect.any(Object),
+        expect.any(Object),
+        expect.objectContaining({ createdAtOnInsert: new Date(turnStartedAt) }),
+      );
+
+      await TestClient.saveMessageToDatabase(
+        { messageId: 'response-1', conversationId: 'convo-id', text: 'reply' },
+        { endpoint: 'openai' },
+        user,
+      );
+      expect(saveMessage.mock.lastCall[2]).not.toHaveProperty('createdAtOnInsert');
+
+      TestClient = initializeFakeClient(
+        apiKey,
+        { ...options, endpoint: 'openai', req: { ...req, config: {} } },
+        [],
+      );
+      await TestClient.saveMessageToDatabase(
+        { messageId: 'msg-2', conversationId: 'convo-id', isCreatedByUser: true, text: 'hi' },
+        { endpoint: 'openai' },
+        user,
+      );
+      expect(saveMessage.mock.lastCall[2]).not.toHaveProperty('createdAtOnInsert');
+      saveMessage.mockReset();
+      saveConvo.mockReset();
     });
 
     test('userMessagePromise is awaited before saving response message', async () => {

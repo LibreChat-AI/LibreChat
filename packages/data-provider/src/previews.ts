@@ -19,6 +19,7 @@ export type ToolCallPreviewMarkers = Pick<
   | 'outputLength'
   | 'argsTruncated'
   | 'argsLength'
+  | 'subagentBackgroundRequested'
   | 'subagentContentOmitted'
   | 'subagentContentParts'
   | 'previewRevision'

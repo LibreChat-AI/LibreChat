@@ -37,5 +37,9 @@ export interface MenuItemProps {
     | RenderProp<React.HTMLAttributes<any> & { ref?: React.Ref<any> | undefined }>
     | React.ReactElement<any, string | React.JSXElementConstructor<any>>
     | undefined;
+  /** Options rendered together under a non-interactive, accessible section label. */
+  groupItems?: MenuItemProps[];
   subItems?: MenuItemProps[];
+  /** Submenu gutter in pixels at the default UI scale. */
+  subMenuGutter?: number;
 }

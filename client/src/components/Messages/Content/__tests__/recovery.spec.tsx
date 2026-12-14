@@ -433,7 +433,7 @@ describe('AttachmentRecoveryActions', () => {
     );
   });
 
-  it('offers nothing in an assistants conversation, whose thread keeps its own files', () => {
+  it('offers nothing in a read-only historical conversation', () => {
     renderRecovery({ messages: branchFixture(), endpoint: 'assistants' });
 
     expect(screen.queryByRole('button')).toBeNull();

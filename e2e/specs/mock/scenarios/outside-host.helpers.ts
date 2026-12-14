@@ -35,7 +35,8 @@ export const STYLE_PROPS = [
 /** Where an entry sits, for the gaps that concern one kind of content. */
 export type Scope = 'code' | 'math' | 'link' | 'text';
 export type Entry = { key: string; scope: Scope; style: Record<string, string> };
-export type Row = { header: Entry[]; body: Entry[] };
+/** A row's author line, the files a prompt carries above its text, and its body. */
+export type Row = { header: Entry[]; files: Entry[]; body: Entry[] };
 
 /**
  * Runs in the page: the entries of every message row, in document order. Self-contained, since
@@ -152,6 +153,7 @@ export function collectRows(): Row[] {
   };
   return [...document.querySelectorAll('.message-render')].map((row) => ({
     header: header(row),
+    files: entries(row.querySelector('[data-testid="message-attachments"]')),
     body: entries(row.querySelector('[data-testid="message-body"]')),
   }));
 }
@@ -161,7 +163,7 @@ export type Difference = {
   /** Whether the rows were compared after opening every disclosure in them. */
   opened: boolean;
   row: number;
-  part: 'header' | 'body';
+  part: 'header' | 'files' | 'body';
   kind: 'missing' | 'extra' | 'style';
   /** The entry's key: its tag and text. */
   key: string;
@@ -177,7 +179,7 @@ function diffEntries(
   fixture: string,
   opened: boolean,
   row: number,
-  part: 'header' | 'body',
+  part: 'header' | 'files' | 'body',
   libre: Entry[],
   outside: Entry[],
 ): Difference[] {
@@ -240,9 +242,10 @@ export function compareRows(
   const out: Difference[] = [];
   const count = Math.max(libre.length, outside.length);
   for (let row = 0; row < count; row++) {
-    const a = libre[row] ?? { header: [], body: [] };
-    const b = outside[row] ?? { header: [], body: [] };
+    const a = libre[row] ?? { header: [], files: [], body: [] };
+    const b = outside[row] ?? { header: [], files: [], body: [] };
     out.push(...diffEntries(fixture, opened, row, 'header', a.header, b.header));
+    out.push(...diffEntries(fixture, opened, row, 'files', a.files, b.files));
     out.push(...diffEntries(fixture, opened, row, 'body', a.body, b.body));
   }
   return out;

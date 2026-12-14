@@ -401,6 +401,7 @@ export default function SubagentCall({
 
   useEffect(() => {
     setSelectedSubagent((current) =>
+      current?.sessionPart == null &&
       current?.host === panelSelection.host &&
       current.shareId === panelSelection.shareId &&
       current.parentConversationId === parentConversationId &&
@@ -518,7 +519,7 @@ export default function SubagentCall({
             {canOpenDetails && (
               <ChevronRight
                 size={14}
-                className="text-text-secondary shrink-0 transition group-hover:translate-x-0.5 rtl:-scale-x-100 rtl:group-hover:-translate-x-0.5"
+                className="text-text-secondary motion-safe:no-touch:group-hover:translate-x-0.5 rtl:motion-safe:no-touch:group-hover:-translate-x-0.5 shrink-0 transition-transform motion-reduce:transition-none rtl:-scale-x-100"
                 aria-hidden="true"
               />
             )}

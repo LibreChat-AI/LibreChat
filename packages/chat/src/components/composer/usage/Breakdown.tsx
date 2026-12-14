@@ -303,10 +303,7 @@ export default function Breakdown({
 
   return (
     <div className="w-full" role="region" aria-label={localize('com_ui_context_usage')}>
-      <div
-        className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1"
-        data-usage-stage="heading"
-      >
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
         <h3 className="text-text-secondary flex items-baseline gap-2 text-sm">
           {localize('com_ui_context_window')}
           {maxTokens != null && (
@@ -326,7 +323,6 @@ export default function Breakdown({
 
       <SegmentedMeter
         className="mt-3"
-        data-usage-stage="meter"
         segments={maxTokens != null ? meterSegments : []}
         max={maxTokens ?? 1}
         highlightId={activeSegment}
@@ -337,11 +333,7 @@ export default function Breakdown({
         aria-label={localize('com_ui_context_usage')}
       />
 
-      <div
-        className="mt-4 flex flex-col gap-3"
-        data-testid="context-details"
-        data-usage-stage="details"
-      >
+      <div className="mt-4 flex flex-col gap-3" data-testid="context-details">
         {pressure !== 'none' && (
           <p
             className={cn(

@@ -74,7 +74,7 @@ describe('the stylesheet for an app without Tailwind', () => {
     /** A pseudo-element stays last, and an ancestor such as the dark class stays where it is. */
     expect(selectors).toContain(`${INSIDE}::placeholder`);
     expect(selectors).toContain(`.prose li${INSIDE}::marker`);
-    expect(selectors).toContain(`html.high-contrast .markdown th${INSIDE}`);
+    expect(selectors).toContain(`:where(.librechat).high-contrast .markdown th${INSIDE}`);
     expect(selectors).toContain(`.dark\\:opacity-25:is(.dark *)${INSIDE}`);
     expect(selectors).toContain(`.group-hover\\:opacity-100:is(:where(.group):hover *)${INSIDE}`);
   });
@@ -86,13 +86,15 @@ describe('the stylesheet for an app without Tailwind', () => {
     expect(others).toEqual([]);
   });
 
-  it('leaves the theme’s custom properties where the theme writes them', () => {
+  it('scopes the theme’s custom properties alongside the painting rules', () => {
     const defaults: string[] = [];
     root.walkDecls('--text-primary', (decl) => {
       defaults.push((decl.parent as Rule).selector);
     });
-    expect(defaults).toEqual(expect.arrayContaining(['html', '.dark']));
-    expect(defaults.join(' ')).not.toContain('librechat');
+    expect(defaults).toEqual(expect.arrayContaining([ITSELF, `.dark${INSIDE}`]));
+    expect(
+      defaults.every((selector) => selector.includes(ITSELF) || selector.includes(INSIDE)),
+    ).toBe(true);
   });
 
   it.each([

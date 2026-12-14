@@ -4347,6 +4347,50 @@ describe('Code Process', () => {
       expect(mockAxios).not.toHaveBeenCalled();
     });
 
+    it('scales per-request prepared buffer capacity with configured agents fileLimit', async () => {
+      const req = {
+        user: { id: 'artifact-user' },
+        config: {
+          ...mockReq.config,
+          fileConfig: {
+            endpoints: {
+              agents: {
+                fileLimit: 12,
+              },
+            },
+          },
+        },
+      };
+      mockAxios.mockResolvedValue({ data: Buffer.from('cached') });
+
+      for (let index = 0; index < 12; index++) {
+        await prepareCodeOutputForInspection({
+          ...baseParams,
+          req,
+          id: `artifact-${index}`,
+          name: `slide-${index}.png`,
+          session_id: 'artifact-session',
+          inspectContent: false,
+        });
+      }
+      mockAxios.mockClear();
+
+      const oldest = await readSandboxImage({
+        req,
+        file_path: '/mnt/data/slide-0.png',
+        files: [
+          {
+            id: 'artifact-0',
+            name: 'slide-0.png',
+            storage_session_id: 'artifact-session',
+          },
+        ],
+      });
+
+      expect(oldest).toEqual({ base64: Buffer.from('cached').toString('base64'), bytes: 6 });
+      expect(mockAxios).not.toHaveBeenCalled();
+    });
+
     it('applies the inline byte limit before returning a prepared artifact buffer', async () => {
       const req = {
         user: { id: 'artifact-user' },

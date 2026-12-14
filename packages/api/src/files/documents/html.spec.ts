@@ -12,7 +12,9 @@ import {
   sanitizeOfficeHtml,
   wordDocToHtml,
 } from './html';
+import { buildEmf } from './__tests__/emf.helper';
 import { ZipBombError } from './zipSafety';
+import * as metafiles from './metafiles';
 
 const fixturesDir = __dirname;
 const readFixture = (name: string): Buffer => fs.readFileSync(path.join(fixturesDir, name));
@@ -303,6 +305,45 @@ describe('Office HTML producers', () => {
       expect(html).toContain('Sheet One');
       expect(html).toContain('Second Sheet');
     });
+
+    test('renders only the populated cells of a sheet declaring a whole-sheet range', async () => {
+      const { utils, write } = await import('xlsx');
+      const workbook = utils.book_new();
+      utils.book_append_sheet(workbook, utils.aoa_to_sheet([['Name'], ['A']]), 'Data');
+      /* Excel declares this range when formatting spans whole rows and columns. */
+      const zip = await JSZip.loadAsync(write(workbook, { type: 'buffer', bookType: 'xlsx' }));
+      const sheetPath = 'xl/worksheets/sheet1.xml';
+      const sheetXml = await zip.file(sheetPath)!.async('string');
+      zip.file(
+        sheetPath,
+        sheetXml.replace(/<dimension ref="[^"]*"/, '<dimension ref="A1:XFD1048576"'),
+      );
+
+      const html = await excelSheetToHtml(await zip.generateAsync({ type: 'nodebuffer' }));
+
+      expect(html).toContain('Name');
+      expect(html).not.toContain('Showing first');
+      expect(html.match(/<tr/g)).toHaveLength(2);
+      expect(html.match(/<td/g)).toHaveLength(2);
+    });
+
+    test('renders an empty table without truncation banner for a blank sheet with a whole-sheet range', async () => {
+      const { utils, write } = await import('xlsx');
+      const workbook = utils.book_new();
+      utils.book_append_sheet(workbook, utils.aoa_to_sheet([['']]), 'Blank');
+      const zip = await JSZip.loadAsync(write(workbook, { type: 'buffer', bookType: 'xlsx' }));
+      const sheetPath = 'xl/worksheets/sheet1.xml';
+      const sheetXml = await zip.file(sheetPath)!.async('string');
+      zip.file(
+        sheetPath,
+        sheetXml.replace(/<dimension ref="[^"]*"/, '<dimension ref="A1:XFD1048576"'),
+      );
+
+      const html = await excelSheetToHtml(await zip.generateAsync({ type: 'nodebuffer' }));
+
+      expect(html).not.toContain('Showing first');
+      expect(html.match(/<tr/g)).toBeNull();
+    });
   });
 
   describe('csvToHtml', () => {
@@ -425,6 +466,75 @@ describe('Office HTML producers', () => {
       zip.file('docProps/core.xml', '<core/>');
       return zip.generateAsync({ type: 'nodebuffer' });
     };
+
+    describe('EMF/WMF metafile swap', () => {
+      const withEmf = async (): Promise<Buffer> => {
+        const zip = await JSZip.loadAsync(await buildPptx([{ title: 'T' }]));
+        zip.file('ppt/media/image1.emf', buildEmf());
+        return zip.generateAsync({ type: 'nodebuffer' });
+      };
+
+      afterEach(() => jest.restoreAllMocks());
+
+      test('embeds converted SVGs for pptx metafiles', async () => {
+        const html = await pptxToHtml(await withEmf());
+        expect(html).toContain('id="lc-metafiles"');
+        expect(html).toContain(metafiles.metafileKey(buildEmf().toString('base64')));
+        expect(html).toContain('swapMetafiles');
+      });
+
+      test('escapes < in the JSON block so </script> cannot break out', async () => {
+        const html = await _internal.pptxToHtmlViaCdn(await buildPptx([{ title: 'X' }]), '', {
+          k: 'data:x</script><b>',
+        });
+        const block = html.split('id="lc-metafiles"')[1].split('</script>')[0];
+        expect(block).toContain('\\u003c/script>');
+        expect(block).not.toContain('</script>');
+        expect(html).toContain('\\u003c/script>');
+      });
+
+      test('omits the block and skips metafile extraction when there are no metafiles', async () => {
+        const extractSpy = jest.spyOn(metafiles, 'extractPptxMetafileSvgs');
+        const html = await pptxToHtml(await buildPptx([{ title: 'T' }]));
+        expect(html).not.toContain('id="lc-metafiles"');
+        expect(extractSpy).not.toHaveBeenCalled();
+      });
+
+      test('drops the map, keeping the CDN doc, when it would exceed the output cap', async () => {
+        const huge = { k: 'a'.repeat(_internal.OFFICE_HTML_OUTPUT_CAP) };
+        jest.spyOn(metafiles, 'extractPptxMetafileSvgs').mockResolvedValue(huge);
+        const html = await pptxToHtml(await withEmf());
+        expect(html).toContain('cdn.jsdelivr.net/npm/pptx-preview@');
+        expect(html).not.toContain('id="lc-metafiles"');
+      });
+
+      test('forwards injected converter and configured metafile limits', async () => {
+        const toSvg = jest.fn(async () => '<svg><circle/></svg>');
+        const pptx = await withEmf();
+        const html = await pptxToHtml(pptx, {
+          metafileConverter: { toSvg },
+          metafileLimits: { maxCanvasDimension: 512, maxRecords: 250 },
+        });
+        expect(toSvg).toHaveBeenCalledWith(expect.any(ArrayBuffer), {
+          idPrefix: 'lc-mf0-',
+          maxRecords: 250,
+          maxCanvasDimension: 512,
+          timeoutMs: expect.any(Number),
+          signal: expect.any(AbortSignal),
+          startupTimeoutMs: 10_000,
+          maxIdleWorkers: 1,
+          idleWorkerMs: 30_000,
+        });
+        expect(html).toContain('id="lc-metafiles"');
+
+        const disabledHtml = await pptxToHtml(pptx, {
+          metafileConverter: { toSvg },
+          metafileLimits: { maxEntries: 0 },
+        });
+        expect(disabledHtml).not.toContain('id="lc-metafiles"');
+        expect(toSvg).toHaveBeenCalledTimes(1);
+      });
+    });
 
     test('routes a small pptx (≤ cap) through the CDN-rendered path', async () => {
       const pptx = await buildPptx([{ title: 'Hello', body: ['First slide'] }]);
@@ -632,6 +742,52 @@ describe('Office HTML producers', () => {
          * on resize never measures an already-transformed box. */
         expect(html).toContain('lcNativeW');
       });
+
+      test('initializes pptx-preview with only a width so it never boxes the deck into a fixed-height viewport', async () => {
+        /* Passing `height` bounded the librarys own render box, which
+         * produced a nested scroll region for multi-slide decks instead
+         * of letting the panel itself scroll to the last slide. Width
+         * alone is enough — the wrap+scale step above fits each slide
+         * to the panel. */
+        const pptx = await buildPptx([{ title: 'A' }]);
+        const html = await _internal.pptxToHtmlViaCdn(
+          pptx,
+          '<ol class="lc-pptx-list"><li>fb</li></ol>',
+        );
+        expect(html).toContain('pptxPreview.init(container, { width: SLIDE_W })');
+        expect(html).not.toContain('height: SLIDE_H');
+      });
+
+      test('wraps each rendered slide directly instead of the containers immediate children', async () => {
+        /* pptx-preview nests every `.pptx-preview-slide-wrapper` inside
+         * one library-owned `.pptx-preview-wrapper` box, so
+         * `container.children` only ever finds that single box —
+         * wrapping it as one unit jammed every slide into one shared
+         * block. Querying `.pptx-preview-slide-wrapper` directly finds
+         * each slide wherever the library actually nested it, and each
+         * wrap is inserted next to its own slide via `slide.parentNode`
+         * rather than `container`. */
+        const pptx = await buildPptx([{ title: 'A' }, { title: 'B' }]);
+        const html = await _internal.pptxToHtmlViaCdn(
+          pptx,
+          '<ol class="lc-pptx-list"><li>fb</li></ol>',
+        );
+        expect(html).toContain("container.querySelectorAll('.pptx-preview-slide-wrapper')");
+        expect(html).not.toContain('container.children');
+        expect(html).toContain('slide.parentNode.insertBefore(wrap, slide)');
+      });
+
+      test('overrides the librarys own wrapper box to hug the stacked slides width with a transparent background', async () => {
+        const pptx = await buildPptx([{ title: 'A' }]);
+        const html = await _internal.pptxToHtmlViaCdn(
+          pptx,
+          '<ol class="lc-pptx-list"><li>fb</li></ol>',
+        );
+        expect(html).toMatch(/\.pptx-preview-wrapper\s*\{[^}]*width:\s*auto\s*!important/);
+        expect(html).toMatch(
+          /\.pptx-preview-wrapper\s*\{[^}]*background:\s*transparent\s*!important/,
+        );
+      });
     });
 
     describe('OFFICE_PREVIEW_DISABLE_CDN escape hatch', () => {
@@ -692,6 +848,38 @@ describe('Office HTML producers', () => {
       expect(html!).toContain('Sheet One');
     });
 
+    test('renders an xlsm workbook buffer as spreadsheet HTML', async () => {
+      const zip = await JSZip.loadAsync(readFixture('sample.xlsx'));
+      const contentTypes = await zip.file('[Content_Types].xml')!.async('string');
+      zip.file(
+        '[Content_Types].xml',
+        contentTypes.replace(
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml',
+          'application/vnd.ms-excel.sheet.macroEnabled.main+xml',
+        ),
+      );
+      zip.file('xl/vbaProject.bin', Buffer.from('vba-project-placeholder'));
+      const xlsmBuffer = await zip.generateAsync({ type: 'nodebuffer' });
+
+      const html = await bufferToOfficeHtml(
+        xlsmBuffer,
+        'macros.xlsm',
+        'application/vnd.ms-excel.sheet.macroenabled.12',
+      );
+      expect(html).not.toBeNull();
+      expect(html!).toContain('Sheet One');
+    });
+
+    test('routes xlsb by extension', async () => {
+      const html = await bufferToOfficeHtml(
+        readFixture('sample.xlsb'),
+        'workbook.xlsb',
+        'application/octet-stream',
+      );
+      expect(html).not.toBeNull();
+      expect(html!).toContain('Sheet One');
+    });
+
     test('routes csv by extension', async () => {
       const html = await bufferToOfficeHtml(
         Buffer.from('a,b\n1,2', 'utf-8'),
@@ -738,10 +926,15 @@ describe('Office HTML producers', () => {
       ['data', 'text/csv', 'csv'],
       ['data', 'application/csv', 'csv'],
       ['workbook.xlsx', '', 'spreadsheet'],
+      ['macros.xlsm', '', 'spreadsheet'],
       ['legacy.xls', '', 'spreadsheet'],
+      ['workbook.xlsb', '', 'spreadsheet'],
       ['sheet.ods', '', 'spreadsheet'],
       ['noext', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'spreadsheet'],
+      ['noext', 'application/vnd.ms-excel.sheet.macroEnabled.12', 'spreadsheet'],
+      ['noext', 'application/vnd.ms-excel.sheet.macroenabled.12', 'spreadsheet'],
       ['noext', 'application/vnd.ms-excel', 'spreadsheet'],
+      ['noext', 'application/vnd.ms-excel.sheet.binary.macroenabled.12', 'spreadsheet'],
       ['noext', 'application/vnd.oasis.opendocument.spreadsheet', 'spreadsheet'],
       ['deck.pptx', '', 'presentation'],
       ['template.potx', '', 'presentation'],
@@ -782,6 +975,7 @@ describe('Office HTML producers', () => {
     it.each([
       ['deck.pptx', 'text/csv', 'presentation'],
       ['workbook.xlsx', 'text/csv', 'spreadsheet'],
+      ['workbook.xlsb', 'text/csv', 'spreadsheet'],
       [
         'legacy.xls',
         'application/vnd.openxmlformats-officedocument.presentationml.presentation',
