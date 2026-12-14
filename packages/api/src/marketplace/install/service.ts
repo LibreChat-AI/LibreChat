@@ -205,6 +205,8 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
       if (counted(row.state)) {
         await db.recountListingInstalls(row.listingId);
       }
+      /** Or between the row turning active and its switched-on skills being recorded for uninstall. */
+      await settleActivation(row);
       return row.state;
     }
     let current = row.state;
