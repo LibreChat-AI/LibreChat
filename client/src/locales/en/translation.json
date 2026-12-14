@@ -2980,7 +2980,7 @@
   "com_marketplace_content_error": "The content of this version could not be loaded.",
   "com_marketplace_content_file_error": "This file could not be loaded.",
   "com_marketplace_content_files": "Files",
-  "com_marketplace_approved_tools": "Approved tools",
+  "com_marketplace_approved_tools": "Tools seen at approval",
   "com_marketplace_audience_timing": "Who can find it takes effect once the listing is published. If a moderator reviews it first, that happens after approval.",
   "com_marketplace_blocked": "A required listing is unavailable, so this cannot be installed yet.",
   "com_marketplace_install_content": "Review the full content",

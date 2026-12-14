@@ -168,6 +168,8 @@ export const marketplaceConfigSchema = z
         queuePageSize: z.number().int().min(1).max(100).default(25),
         /** Write-and-check rounds that settle a listing's state against concurrent moderation decisions. */
         settleAttempts: z.number().int().min(2).max(20).default(5),
+        /** Reports one user may send per minute, across all listings. */
+        reportsPerMinute: z.number().int().min(1).max(1_000).default(20),
       })
       .strict()
       .prefault({}),
@@ -205,6 +207,8 @@ export const marketplaceConfigSchema = z
         riseMarginMs: z.number().int().min(0).max(600_000).default(5000),
         /** Most listings one popular page serves again because they climbed past its cursor. */
         catchUpLimit: z.number().int().min(1).max(1000).default(200),
+        /** Searches (browse requests with `q`) one user may send per minute. */
+        searchesPerMinute: z.number().int().min(1).max(10_000).default(120),
       })
       .strict()
       .prefault({}),
@@ -212,6 +216,8 @@ export const marketplaceConfigSchema = z
       .object({
         /** How long one install or update holds its per-user lock; the holder renews it while it works. */
         lockMs: z.number().int().min(1_000).max(600_000).default(60_000),
+        /** Install, update and uninstall requests one user may send per minute, across all listings. */
+        maxPerMinute: z.number().int().min(1).max(10_000).default(60),
       })
       .strict()
       .prefault({}),

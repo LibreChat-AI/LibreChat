@@ -16,6 +16,7 @@ import type { AddServerResult, ParsedServerConfig } from '~/mcp/types';
 import type { ApprovalCommit, ApprovedListing } from './approval';
 import type { TakedownStepHandler } from './moderation/jobs';
 import type { DistributedLock } from '~/cache/lock';
+import { diffApiKeyBinding, getChangedOAuthSecretBindingFields } from '~/mcp/registry/binding';
 import { isMCPDomainNotAllowedError, MCPCommittedWriteError } from '~/mcp/errors';
 import { cleanupDeletedMCPServerOAuthUsers } from '~/mcp/oauth/cleanup';
 import { getServerCustomUserVars, getUserMCPAuthMap } from '~/mcp/auth';
@@ -68,6 +69,12 @@ export interface ListingMCPDb {
   /** The keyed lookup the shared auth-map reader takes. */
   findPluginAuthsByKeys: PluginAuthMethods['findPluginAuthsByKeys'];
   getUserPrincipals: (params: { userId: string }) => Promise<OAuthAclSubject[]>;
+  /** Removes a user's stored variables (keys) for one plugin key. */
+  deletePluginAuth: (params: {
+    userId: string;
+    pluginKey: string;
+    all: boolean;
+  }) => Promise<unknown>;
   orphanListingInstalls: (listingId: string) => Promise<void>;
 }
 
@@ -224,6 +231,9 @@ const configNeedsAuth = (
 /** The most user ids a takedown checkpoints per group; later ones are found again by the OAuth token scan. */
 const AUDIENCE_LIMIT = 5000;
 
+/** How many users have their stored credentials reset at once. */
+const CREDENTIAL_RESET_BATCH = 10;
+
 interface Audience {
   serverName: string;
   viewers: string[];
@@ -379,6 +389,50 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
   }
 
   /**
+   * Drops the stored keys and OAuth tokens of everyone who uses the server, when the new config
+   * sends credentials somewhere else than the old one did, so a credential never follows the
+   * server to a new destination. Installers then read as needing auth until they connect again.
+   * Idempotent, so it runs both before and after the config moves.
+   */
+  async function resetCredentials(
+    serverName: string,
+    userIds: string[],
+    previous: MCPOptions | undefined,
+  ): Promise<void> {
+    const pluginKey = `${Constants.mcp_prefix}${serverName}`;
+    const registry = deps.getRegistry();
+    const users = [...new Set(userIds)];
+    const failures: unknown[] = [];
+    for (let offset = 0; offset < users.length; offset += CREDENTIAL_RESET_BATCH) {
+      const results = await Promise.allSettled(
+        users.slice(offset, offset + CREDENTIAL_RESET_BATCH).map(async (userId) => {
+          await deps.db.deletePluginAuth({ userId, pluginKey, all: true });
+          if (deps.uninstallOAuthMCP) {
+            const { allowedDomains, allowedAddresses } = await registry.resolveAllowlists({
+              userId,
+            });
+            await deps.uninstallOAuthMCP(
+              userId,
+              pluginKey,
+              { mcpSettings: { allowedDomains, allowedAddresses } },
+              previous,
+            );
+          }
+        }),
+      );
+      for (const result of results) {
+        if (result.status === 'rejected') {
+          failures.push(result.reason);
+        }
+      }
+    }
+    if (failures.length > 0) {
+      logger.warn('[marketplace] MCP credential reset failed', getSafeErrorMetadata(failures[0]));
+      throw failures[0];
+    }
+  }
+
+  /**
    * Inspects the version, creating the server on a first approval (re-checked under the lock, so
    * two approvals never create two servers), and returns the step that moves the live server.
    */
@@ -462,6 +516,22 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
         throw lockLost();
       }
       if (target && latest) {
+        const entries = await deps.db.findMCPServerViewerEntries(target.id);
+        const [viewers, holders, stored] = await Promise.all([
+          deps.db.findMCPServerViewerUserIds(entries),
+          deps.db.findMCPServerOAuthTokenUserIds(target.serverName),
+          existing ? deps.db.findMCPServerByObjectId(target.id) : null,
+        ]);
+        const previous = stored?.config as MCPOptions | undefined;
+        const next = parsed as unknown as MCPOptions;
+        /** A change of where a key or token is sent invalidates what installers stored for the old destination. */
+        const rebound =
+          previous != null &&
+          (diffApiKeyBinding(previous, next).length > 0 ||
+            getChangedOAuthSecretBindingFields(previous, next).length > 0);
+        if (rebound) {
+          await resetCredentials(target.serverName, [...viewers, ...holders], previous);
+        }
         try {
           await registry.commitDBServerUpdate(target.serverName, parsed, authorId);
         } catch (error) {
@@ -470,12 +540,11 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
         if (!held()) {
           throw lockLost();
         }
+        if (rebound) {
+          /** A credential saved while the config moved is dropped too. */
+          await resetCredentials(target.serverName, [...viewers, ...holders], previous);
+        }
         /** Installers reconnect to the new config: their tool caches and live connections go. */
-        const entries = await deps.db.findMCPServerViewerEntries(target.id);
-        const [viewers, holders] = await Promise.all([
-          deps.db.findMCPServerViewerUserIds(entries),
-          deps.db.findMCPServerOAuthTokenUserIds(target.serverName),
-        ]);
         /** A failed fence fails the commit: the version is not recorded, so the next use repairs and fences again. */
         await fence([...viewers, ...holders], target.serverName, true);
       }

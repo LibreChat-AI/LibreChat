@@ -70,14 +70,22 @@ export const useInstallListingMutation = () => {
     ({
       id,
       versionId,
+      dependencies,
       idempotencyKey,
     }: {
       id: string;
       kind?: ListingKind;
       /** The version the user reviewed; the server refuses a different one. */
       versionId?: string;
+      /** The version each dependency was shown at, by listing id. */
+      dependencies?: Record<string, string>;
       idempotencyKey?: string;
-    }) => dataService.installListing(id, { idempotencyKey: idempotencyKey ?? uuid(), versionId }),
+    }) =>
+      dataService.installListing(id, {
+        idempotencyKey: idempotencyKey ?? uuid(),
+        versionId,
+        dependencies,
+      }),
     {
       mutationKey: [MutationKeys.installListing],
       onSuccess: (data: TListingInstall, { id }) => {
@@ -104,8 +112,16 @@ export const useUninstallListingMutation = () => {
 export const useUpdateListingInstallMutation = () => {
   const queryClient = useQueryClient();
   return useMutation(
-    ({ id, versionId }: { id: string; kind?: ListingKind; versionId?: string }) =>
-      dataService.updateListingInstall(id, { versionId }),
+    ({
+      id,
+      versionId,
+      dependencies,
+    }: {
+      id: string;
+      kind?: ListingKind;
+      versionId?: string;
+      dependencies?: Record<string, string>;
+    }) => dataService.updateListingInstall(id, { versionId, dependencies }),
     {
       mutationKey: [MutationKeys.updateListingInstall],
       onSuccess: (data: TListingInstall, { id }) => {

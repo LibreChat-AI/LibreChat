@@ -11,13 +11,25 @@ export const INSTALL_STATES = [
 ] as const;
 export type InstallState = (typeof INSTALL_STATES)[number];
 
+/** The version id each dependency listing was shown at; a dependency applies that version or none. */
+const dependencyVersionsSchema = z
+  .record(z.string().max(64), z.string().max(64))
+  .refine((versions) => Object.keys(versions).length <= 64);
+
 /** The client's key for one install attempt; a retry with the same key makes no second copy. */
 export const installListingRequestSchema = z
-  .object({ idempotencyKey: z.string().min(1).max(128), versionId: z.string().max(64).optional() })
+  .object({
+    idempotencyKey: z.string().min(1).max(128),
+    versionId: z.string().max(64).optional(),
+    dependencies: dependencyVersionsSchema.optional(),
+  })
   .strict();
 /** `versionId` is the version the user reviewed; when it is not the one applied, nothing changes. */
 export const updateListingRequestSchema = z
-  .object({ versionId: z.string().max(64).optional() })
+  .object({
+    versionId: z.string().max(64).optional(),
+    dependencies: dependencyVersionsSchema.optional(),
+  })
   .strict();
 export const uninstallListingRequestSchema = z
   .object({ deleteCopy: z.boolean().default(false) })
@@ -41,6 +53,8 @@ export interface TListingRequirement {
   name?: string;
   minVersion: number;
   state: RequirementState;
+  /** The version an install of the dependency would apply, sent back as the one the user reviewed. */
+  versionId?: string;
 }
 
 /** The caller's install of one listing and whether a newer approved version is waiting. */

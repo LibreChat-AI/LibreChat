@@ -185,6 +185,8 @@ export interface IInstall {
   attempts: number;
   /** Dependency skill ids this install created and has yet to switch on, kept across a retry. */
   pendingActivation?: string[];
+  /** Dependency skill ids this install switched on, so an uninstall can switch them off again. */
+  activatedSkills?: string[];
   createdAt?: Date;
   updatedAt?: Date;
 }

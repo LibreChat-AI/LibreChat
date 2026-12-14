@@ -158,6 +158,13 @@ export interface ListingInstallMethods {
   addPendingActivation: (id: Id, dependencyIds: string[]) => Promise<void>;
   /** Forgets them once activation succeeded. */
   clearPendingActivation: (id: Id) => Promise<void>;
+  /** Records skills this install switched on. */
+  addActivatedSkills: (id: Id, skillIds: string[]) => Promise<void>;
+  /**
+   * Whether something of the user other than the copy `exceptTargetId` still needs the skill:
+   * another install that switched it on, or an agent of theirs that binds it.
+   */
+  isSkillInUse: (userId: Id, skillId: string, exceptTargetId: Id) => Promise<boolean>;
   /** Bumps a pending row's `updatedAt`, so a sweep that could not finish it moves on to later rows. */
   touchInstall: (id: Id) => Promise<void>;
   /**
@@ -565,6 +572,23 @@ export function createListingInstallMethods(
     await Install().updateOne({ _id: id }, { $unset: { pendingActivation: '' } });
   }
 
+  async function addActivatedSkills(id: Id, skillIds: string[]): Promise<void> {
+    await Install().updateOne({ _id: id }, { $addToSet: { activatedSkills: { $each: skillIds } } });
+  }
+
+  async function isSkillInUse(userId: Id, skillId: string, exceptTargetId: Id): Promise<boolean> {
+    const Agent = mongoose.models.Agent as Model<{ author: Types.ObjectId; skills?: string[] }>;
+    const [install, agent] = await Promise.all([
+      Install()
+        .exists({ userId, activatedSkills: skillId, targetId: { $ne: exceptTargetId } })
+        .read('primary'),
+      Agent.exists({ author: userId, skills: skillId, _id: { $ne: exceptTargetId } }).read(
+        'primary',
+      ),
+    ]);
+    return install != null || agent != null;
+  }
+
   async function touchInstall(id: Id): Promise<void> {
     await Install().updateOne({ _id: id, state: 'pending' }, { $set: { updatedAt: new Date() } });
   }
@@ -606,6 +630,8 @@ export function createListingInstallMethods(
     releaseInstallAttempt,
     addPendingActivation,
     clearPendingActivation,
+    addActivatedSkills,
+    isSkillInUse,
     touchInstall,
     listExhaustedInstalls,
   };

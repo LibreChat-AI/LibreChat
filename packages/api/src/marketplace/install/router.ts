@@ -105,7 +105,13 @@ export function createMarketplaceInstallRouter(deps: MarketplaceInstallRouterDep
       return;
     }
     await respond(req, res, 'install', (caller) =>
-      service.install(caller, id(req), body.data.idempotencyKey, body.data.versionId),
+      service.install(
+        caller,
+        id(req),
+        body.data.idempotencyKey,
+        body.data.versionId,
+        body.data.dependencies,
+      ),
     );
   });
 
@@ -116,7 +122,7 @@ export function createMarketplaceInstallRouter(deps: MarketplaceInstallRouterDep
       return;
     }
     await respond(req, res, 'update', (caller) =>
-      service.update(caller, id(req), body.data.versionId),
+      service.update(caller, id(req), body.data.versionId, body.data.dependencies),
     );
   });
 
