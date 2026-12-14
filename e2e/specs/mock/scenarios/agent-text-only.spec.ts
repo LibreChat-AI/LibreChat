@@ -37,18 +37,18 @@ const fetchTextOnly = async (page: Page, agentId: string) => {
   return agent.text_only;
 };
 
-/** Opens the agent in the builder and its model panel, where the switch lives. */
+/** Opens the agent in the builder and its Model dialog, where the switch lives. */
 const openModelPanel = async (page: Page, name: string) => {
   const form = await openAgentBuilder(page);
   await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
   await page.getByRole('option', { name, exact: true }).click();
   await expect(form.getByLabel('Agent name')).toHaveValue(name);
-  await openModelParameters(page);
-  return form;
+  return openModelParameters(page);
 };
 
-const saveAgent = async (form: Locator, agentId: string) => {
-  await form.getByRole('button', { name: 'Back to builder' }).click();
+const saveAgent = async (dialog: Locator, agentId: string) => {
+  await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+  const form = dialog.page().getByRole('form', { name: 'Agent configuration form' });
   await Promise.all([
     form
       .page()
