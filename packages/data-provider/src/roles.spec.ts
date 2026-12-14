@@ -149,6 +149,7 @@ describe('roleDefaults', () => {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: true,
+        [Permissions.SHARE_GROUPS]: true,
         [Permissions.SHARE_PUBLIC]: true,
       });
     });
@@ -161,6 +162,7 @@ describe('roleDefaults', () => {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: false,
+        [Permissions.SHARE_GROUPS]: false,
         [Permissions.SHARE_PUBLIC]: false,
       });
     });

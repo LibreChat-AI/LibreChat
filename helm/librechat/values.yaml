@@ -345,6 +345,7 @@ channelGateway:
 
 langfuseFanout:
   enabled: false
+  mediaUploadV2Enabled: false
   replicaCount: 1
   image:
     repository: librechat-langfuse-fanout

@@ -1,6 +1,7 @@
 import { maxWorkers, workerIdleMemoryLimit } from '../../config/jest.workers.cjs';
 
 const esModules = [
+  'mongodb',
   '@librechat/agents',
   '@librechat/code',
   '@langchain/langgraph',
@@ -38,6 +39,7 @@ export default {
     '\\.[cm]?[jt]sx?$': [
       'babel-jest',
       {
+        plugins: ['@babel/plugin-transform-dynamic-import'],
         presets: [
           ['@babel/preset-env', { targets: { node: 'current' } }],
           '@babel/preset-typescript',

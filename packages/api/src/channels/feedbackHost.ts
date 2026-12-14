@@ -21,10 +21,10 @@ export interface ChannelFeedbackHostDependencies {
 }
 
 function traceRouting(source: Pick<ChannelReplyMapping, 'sampled' | 'destinationIds'>) {
-  // A known sampling decision can deliberately leave destination identity unresolved.
+  // Never attach a retained score to today's project without original routing evidence.
   return {
     sampled: source.sampled === true,
-    destinationIds: typeof source.sampled === 'boolean' ? source.destinationIds : [],
+    destinationIds: source.sampled === true ? (source.destinationIds ?? []) : [],
   };
 }
 

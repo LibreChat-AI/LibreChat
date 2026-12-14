@@ -192,10 +192,10 @@ test.describe('huge balance', () => {
     await page.keyboard.press('Escape');
     await page.getByTestId('account-usage-button').hover();
     const value = page.getByTestId('balance-value');
-    await expect(value).toContainText('98,137,433,291.42');
+    await expect(value).toContainText('98.1B remaining');
     const summary = await page.getByTestId('balance-summary').boundingBox();
     const unit = await value.getByText('remaining').boundingBox();
-    /** Beside the figure the unit ran out of the card; under it, it stays inside. */
+    /** The short figure leaves the unit beside it, inside the card. */
     expect(unit!.x + unit!.width).toBeLessThanOrEqual(summary!.x + summary!.width + 1);
   });
 });

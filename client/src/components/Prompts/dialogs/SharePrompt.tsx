@@ -1,15 +1,9 @@
 import React from 'react';
 import { Share2Icon } from 'lucide-react';
 import { Button, TooltipAnchor } from '@librechat/client';
-import {
-  SystemRoles,
-  Permissions,
-  ResourceType,
-  PermissionBits,
-  PermissionTypes,
-} from 'librechat-data-provider';
+import { SystemRoles, ResourceType, PermissionBits } from 'librechat-data-provider';
 import type { TPromptGroup } from 'librechat-data-provider';
-import { useAuthContext, useHasAccess, useLocalize, useResourcePermissions } from '~/hooks';
+import { useAuthContext, useShareScopes, useLocalize, useResourcePermissions } from '~/hooks';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
 
 const SharePrompt = React.memo(
@@ -27,10 +21,7 @@ const SharePrompt = React.memo(
     const localize = useLocalize();
 
     // Check if user has permission to share prompts
-    const hasAccessToSharePrompts = useHasAccess({
-      permissionType: PermissionTypes.PROMPTS,
-      permission: Permissions.SHARE,
-    });
+    const hasAccessToSharePrompts = useShareScopes(ResourceType.PROMPTGROUP).canShare;
 
     // Check user's permissions on this specific promptGroup
     // The query will be disabled if groupId is empty

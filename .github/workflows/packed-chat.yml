@@ -1,0 +1,55 @@
+name: Packed Chat
+
+on:
+  pull_request:
+    paths:
+      - 'packages/chat/**'
+      - 'packages/client/**'
+      - 'packages/data-provider/**'
+      - 'client/src/locales/**'
+      - 'e2e/packed-chat/**'
+      - 'scripts/**'
+      - 'package-lock.json'
+      - '.github/workflows/packed-chat.yml'
+  merge_group:
+    types: [checks_requested]
+
+permissions:
+  contents: read
+
+concurrency:
+  # A newer push to the pull request cancels this run; every other event gets a group per commit.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24.24.0'
+          cache: npm
+      - run: node scripts/chat-release-notes.mjs
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build:data-provider && npm run build:client-package
+      - working-directory: packages/chat
+        run: npm pack --pack-destination "$RUNNER_TEMP"
+      - run: npx playwright install --with-deps chromium
+      - name: Get previous next tarball, if published
+        run: |
+          set -euo pipefail
+          metadata="$RUNNER_TEMP/previous-chat.json"
+          if ! npm view @librechat/chat@next version --json > "$metadata"; then
+            jq -e '.error.code == "E404"' "$metadata" >/dev/null
+            exit 0
+          fi
+          version=$(jq -er 'select(type == "string")' "$metadata")
+          mkdir "$RUNNER_TEMP/previous-chat"
+          (cd "$RUNNER_TEMP" && npm pack "@librechat/chat@$version" --ignore-scripts --pack-destination "$RUNNER_TEMP/previous-chat")
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22.23.4
+      - run: node e2e/packed-chat/run.mjs "$RUNNER_TEMP" "$RUNNER_TEMP/previous-chat"

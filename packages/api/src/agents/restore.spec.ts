@@ -139,7 +139,12 @@ describe('authorizeAgentRestore', () => {
       listAgentIdsForServer: jest.fn(),
       getPermissions: jest.fn(),
     });
-    expect(plan).toEqual({ expectedUpdatedAt: updatedAt, tools: [], mcpServerNames: [] });
+    expect(plan).toEqual({
+      expectedUpdatedAt: updatedAt,
+      tools: [],
+      mcpServerNames: [],
+      mcpServerGrants: [],
+    });
   });
 
   it('passes the current tools as existing, not the restored ones', async () => {

@@ -121,7 +121,7 @@ export function createDiscordAskGeneration(deps: {
   }
   return {
     async start(event: AdmittedInteraction, agentId: string, key: Buffer): Promise<Receipt> {
-      if (!event.askOwner || !event.ask) throw new Error('Missing authorized Discord turn');
+      if (!event.sender || !event.ask) throw new Error('Missing authorized Discord turn');
       const turn = discordAskTurn(key, event, event.ask.prompt);
       const id = turn.clientRequestId;
       // UUIDv8 derived from the opaque delivery id makes retries converge on one fresh conversation.
@@ -133,7 +133,7 @@ export function createDiscordAskGeneration(deps: {
         id.slice(20, 32),
       ].join('-');
       const at = Number(BigInt(event.eventId) >> BigInt(22)) + 1420070400000;
-      const principal = { id: event.askOwner.userId, tenantId: getTenantId() };
+      const principal = { id: event.sender.userId, tenantId: getTenantId() };
       const result = await deps.dispatch(
         createAgentTriggerEnvelope({
           mode: 'fire',

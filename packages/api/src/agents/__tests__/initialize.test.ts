@@ -88,6 +88,7 @@ import { discoverConnectedAgents, resolveSubagentGraphs } from '../discovery';
 // dist module-load completes cleanly; see api/test/__mocks__/logger.js.
 jest.mock('winston', () => ({
   createLogger: jest.fn(() => ({
+    write: jest.fn(),
     debug: jest.fn(),
     warn: jest.fn(),
     error: jest.fn(),

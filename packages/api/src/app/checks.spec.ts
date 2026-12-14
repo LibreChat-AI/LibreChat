@@ -390,6 +390,26 @@ describe('handleRateLimits', () => {
     expect(process.env.AGENT_EVENT_USER_WINDOW).toEqual('2');
   });
 
+  it('should set agent run limits', () => {
+    handleRateLimits({
+      agentRuns: {
+        userMax: 30,
+        userWindowInMinutes: 2,
+        keyMax: 10,
+        keyWindowInMinutes: 3,
+        concurrentMax: 4,
+        concurrentLeaseInSeconds: 120,
+      },
+    });
+
+    expect(process.env.AGENT_RUN_USER_MAX).toEqual('30');
+    expect(process.env.AGENT_RUN_USER_WINDOW).toEqual('2');
+    expect(process.env.AGENT_RUN_KEY_MAX).toEqual('10');
+    expect(process.env.AGENT_RUN_KEY_WINDOW).toEqual('3');
+    expect(process.env.AGENT_RUN_CONCURRENT_MAX).toEqual('4');
+    expect(process.env.AGENT_RUN_CONCURRENT_LEASE).toEqual('120');
+  });
+
   it('should set the prompt resolve rate limit', () => {
     handleRateLimits({
       promptResolve: {

@@ -80,6 +80,7 @@ type ButtonVariantOptions =
         | 'auth-action'
         | 'wide'
         | 'snug'
+        | 'snug-xs'
         | 'bare'
         | 'bare-xs'
         | 'theme'
@@ -352,7 +353,7 @@ const buttonVariantRecipe = cva(
          *  is a launcher that opens something, and keeps the outline. `data-split` squares its end
          *  where a second control, such as a mode menu, continues the same pill. */
         'composer-tool':
-          'gap-1.5 rounded-theme-control data-[split]:rounded-e-none border border-border-medium bg-transparent text-sm font-normal text-text-secondary hover:bg-surface-hover hover:text-text-primary focus-visible:ring-offset-0 aria-expanded:bg-surface-hover aria-expanded:text-text-primary aria-pressed:border-transparent aria-pressed:bg-accent-primary/15 aria-pressed:text-accent-primary aria-pressed:hover:bg-accent-primary/25 aria-pressed:hover:text-accent-primary',
+          'gap-1.5 rounded-theme-control data-[split]:rounded-e-none border border-border-medium bg-transparent text-sm font-normal text-text-secondary hover:bg-surface-hover hover:text-text-primary focus-visible:ring-offset-0 aria-expanded:bg-surface-hover aria-expanded:text-text-primary aria-pressed:border-transparent aria-pressed:bg-accent-primary/15 aria-pressed:text-accent-primary-hover aria-pressed:hover:bg-accent-primary/25 aria-pressed:hover:text-accent-primary-hover',
         /** An invisible target laid over a custom-drawn control, such as a stop on a slider rail:
          *  it draws only its focus ring, inside its own box. */
         'hit-area':
@@ -385,6 +386,9 @@ const buttonVariantRecipe = cva(
         wide: 'h-theme-button px-8',
         /** Default height with a snug pad, for a text action that sits close to its neighbors. */
         snug: 'h-theme-button p-1',
+        /** The `xs` height and text with a snug pad, for a text action set among a list's icon
+         *  columns, such as a section's Show all, so its fill stays clear of the column before them. */
+        'snug-xs': 'h-theme-button-xs rounded-md px-1 text-xs',
         /** Sized by its own text with no pad, for an action set inside a sentence. */
         bare: 'h-auto p-0',
         /** `bare` at the small text size with a tight gap, for an inline toggle beside its glyph

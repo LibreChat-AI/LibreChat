@@ -2,6 +2,8 @@ const cookie = require('cookie');
 const {
   createImageAuthorizationMiddleware,
   getAppConfigOptionsFromUser,
+  getAzureContainerClient,
+  createAzureImageURL,
   getBasePath,
   isEnabled,
 } = require('@librechat/api');
@@ -28,6 +30,10 @@ function createValidateImageRequest(config = {}) {
   const deps = {
     parseCookies: cookie.parse,
     isTrashedImagePath,
+    getStoredImageURL: createAzureImageURL({
+      env: process.env,
+      getContainer: getAzureContainerClient,
+    }),
     isOpenIdReuseEnabled: () => isEnabled(process.env.OPENID_REUSE_TOKENS),
     getBasePath,
     findSession,

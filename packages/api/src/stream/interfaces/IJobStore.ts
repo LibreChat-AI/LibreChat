@@ -143,6 +143,9 @@ export interface SerializableJobData {
   tenantId?: string;
   status: JobStatus;
   createdAt: number;
+  sessionBudgetExecutionId?: string;
+  sessionMessageCapable?: true;
+  sessionMessage?: true;
   generationProtocolVersion?: GenerationProtocolVersion;
   /** Saver-level checkpoint scope for this exact generation. New jobs use a
    * globally unique opaque identity; LangGraph still sees an empty root
@@ -251,8 +254,12 @@ export interface SerializableJobData {
   compactionSemanticIndex?: ICompactionSemanticIndexProjection;
   /** Calibration and fading state captured atomically with a HITL pause, so a resume seeds its rebuilt pruner from the same tier. */
   contextMeta?: IAgentEventActorContextMeta;
+  /** This generation requires an assistant output policy even after reattachment. */
+  assistantProtected?: true;
   /** Partial output from this generation is display-only. */
   assistantBatch?: true;
+  /** Digest of the policy that approved this generation’s streamed prefixes. */
+  assistantPolicyDigest?: string;
   /**
    * Whether the replica that OWNS this generation can seal mid-stream
    * (`PreemptBoundary` wiring). Recorded at createJob because the steer route
@@ -611,13 +618,17 @@ export type JobMetadataPatch = Partial<
     | 'activityPhaseSnapshot'
     | 'compactionSemanticIndex'
     | 'contextMeta'
+    | 'assistantProtected'
     | 'assistantBatch'
+    | 'assistantPolicyDigest'
     | 'preemptCapable'
     | 'steerQuotesCapable'
     | 'steerQuotesExecutionId'
     | 'providerExecutionId'
     | 'providerDrained'
     | 'providerWriteEpoch'
+    | 'sessionBudgetExecutionId'
+    | 'sessionMessageCapable'
     | 'generationProtocolVersion'
     | 'resolvedAskUserQuestions'
   >
@@ -649,6 +660,7 @@ export function isPendingActionStale(job: Pick<SerializableJobData, 'pendingActi
  * PostToolBatch hook at the next tool-batch boundary.
  */
 export interface SteerQueueItem {
+  sessionExecutionId?: string;
   steerId: string;
   /** Client-generated correlation id. It lets a terminal event that beats the
    *  202 ACK match the server item to its optimistic local chip. */

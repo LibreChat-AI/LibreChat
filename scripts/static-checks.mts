@@ -2183,7 +2183,8 @@ async function findUnusedPackages(): Promise<CheckOutcome> {
       name: 'Chat',
       dir: resolve(ROOT, 'packages/chat'),
       allowed: [scriptWords(packagesChatManifest), imported('packages/chat')],
-      ignored: new Set<string>(),
+      // Imported by the published bundle through the inlined companion packages.
+      ignored: new Set(['use-sync-external-store', 'zod']),
     },
   ];
 

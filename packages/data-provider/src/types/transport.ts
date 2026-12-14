@@ -186,6 +186,7 @@ export type ChatErrorData =
   | {
       text?: string;
       message?: string;
+      code?: string;
       /** `true` from `sendError` once headers are sent, else the reason. */
       error?: boolean | string | { message?: string };
       generationProtocolVersion?: number;

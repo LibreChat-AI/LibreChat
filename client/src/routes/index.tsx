@@ -13,7 +13,7 @@ import { AuthContextProvider } from '~/hooks/AuthContext';
 import { importWithRecovery } from '~/lib/assets/lazy';
 import RouteErrorBoundary from './RouteErrorBoundary';
 import { stage } from '~/components/Events/pending';
-import MemoriesRedirect from './MemoriesRedirect';
+import SettingsRedirect from './SettingsRedirect';
 import ChannelLinkRoute from './ChannelLinkRoute';
 import StartupLayout from './Layouts/Startup';
 import { codeSetupRoute } from './CodeSetup';
@@ -48,8 +48,10 @@ const loadWorkspace = () =>
     Component: m.default,
   }));
 
-const loadInsightsView = () =>
-  importWithRecovery(() => import('~/components/Insights')).then((m) => ({
+/** Insights is a sidebar section, so its page is the workspace's; the old address opens the
+ *  page, or the panel beside the chat. */
+const loadInsightsLink = () =>
+  importWithRecovery(() => import('./InsightsLink')).then((m) => ({
     Component: m.default,
   }));
 
@@ -119,7 +121,7 @@ export const router = createBrowserRouter(
       errorElement: <RouteErrorBoundary />,
     },
     {
-      path: 'channels/discord/install/resume?',
+      path: 'channels/discord/install/resume',
       lazy: () =>
         importWithRecovery(() => import('./DiscordInstall')).then((m) => ({
           Component: m.default,
@@ -135,6 +137,14 @@ export const router = createBrowserRouter(
     {
       path: 'channels/link',
       element: <ChannelLinkRoute />,
+      errorElement: <RouteErrorBoundary />,
+    },
+    {
+      path: 'channels/link/result',
+      lazy: () =>
+        importWithRecovery(() => import('./ChannelLinkResult')).then((m) => ({
+          Component: m.default,
+        })),
       errorElement: <RouteErrorBoundary />,
     },
     {
@@ -232,10 +242,6 @@ export const router = createBrowserRouter(
                   lazy: loadProjectWorkspace,
                 },
                 {
-                  path: 'workspace/insights',
-                  lazy: loadInsightsView,
-                },
-                {
                   path: 'workspace/automations/activity',
                   lazy: loadAutomations,
                 },
@@ -248,8 +254,12 @@ export const router = createBrowserRouter(
                   lazy: loadMarketplace,
                 },
                 {
+                  path: 'settings/connections',
+                  element: <SettingsRedirect connections />,
+                },
+                {
                   path: 'workspace/memories',
-                  element: <MemoriesRedirect />,
+                  element: <SettingsRedirect />,
                 },
                 {
                   path: 'workspace/:section',
@@ -273,7 +283,7 @@ export const router = createBrowserRouter(
                 },
                 {
                   path: 'insights',
-                  element: <Moved to="/workspace/insights" />,
+                  lazy: loadInsightsLink,
                 },
                 {
                   path: 'automations',

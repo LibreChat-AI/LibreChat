@@ -25,10 +25,10 @@ export const TONE_VARIANT = {
 } as const satisfies Record<BalanceTone, 'default' | 'warning' | 'error'>;
 
 /** What has been used, in the unit the deployment chose to show (what remains without an
- *  allowance, or above it). */
-export function useFigure(summary: BalanceSummary, currency?: CurrencyConfig) {
+ *  allowance, or above it). `compact` shortens an amount too long for a glance. */
+export function useFigure(summary: BalanceSummary, currency?: CurrencyConfig, compact = false) {
   const localize = useLocalize();
-  const figure = usageFigure(summary, currency);
+  const figure = usageFigure(summary, currency, compact);
   if (figure == null) {
     return null;
   }
@@ -74,9 +74,17 @@ export function useRefillText(summary: BalanceSummary, currency?: CurrencyConfig
     : localize('com_ui_balance_refill_amount_when_empty', { 0: amount });
 }
 
-function Reading({ summary, currency }: { summary: BalanceSummary; currency?: CurrencyConfig }) {
+function Reading({
+  summary,
+  currency,
+  compact,
+}: {
+  summary: BalanceSummary;
+  currency?: CurrencyConfig;
+  compact?: boolean;
+}) {
   const localize = useLocalize();
-  const figure = useFigure(summary, currency);
+  const figure = useFigure(summary, currency, compact);
   const refill = useRefillText(summary, currency);
   const { tone, usedPercent } = summary;
   return (
@@ -116,14 +124,17 @@ function Reading({ summary, currency }: { summary: BalanceSummary; currency?: Cu
   );
 }
 
-/** One figure, a thin bar and a line on the reset; the sidebar card and Settings both show it. */
+/** One figure, a thin bar and a line on the reset; the sidebar card and Settings both show it.
+ *  The sidebar passes `compact` to read a billion credits short; Settings keeps the exact one. */
 export default function Meter({
   state,
   currency,
+  compact,
   className,
 }: {
   state: BalanceState;
   currency?: CurrencyConfig;
+  compact?: boolean;
   className?: string;
 }) {
   const localize = useLocalize();
@@ -150,7 +161,9 @@ export default function Meter({
           {localize('com_ui_balance_error')}
         </p>
       )}
-      {state.status === 'success' && <Reading summary={state.summary} currency={currency} />}
+      {state.status === 'success' && (
+        <Reading summary={state.summary} currency={currency} compact={compact} />
+      )}
     </div>
   );
 }

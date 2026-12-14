@@ -6,6 +6,9 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import DiscordResult from '../DiscordResult';
 
+jest.mock('~/data-provider', () => ({
+  useGetStartupConfig: () => ({ data: {} }),
+}));
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string>) =>
     values ? `${key}:${Object.values(values).join(',')}` : key,
@@ -82,4 +85,16 @@ it('hides the stale verified status after a failed revalidation and recovers on 
     expect(screen.getByText('com_ui_discord_install_verified:Engineering')).toBeInTheDocument();
   });
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
+
+it('sends a cancelled install to Manage settings and links no removed install page', () => {
+  open(
+    `applicationId=${APPLICATION_ID}&installationId=${INSTALLATION_ID}&error=discord_authorization_failed`,
+  );
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_discord_install_incomplete');
+  expect(screen.getByRole('link', { name: 'com_ui_discord_manage_settings' })).toHaveAttribute(
+    'href',
+    '/settings/connections',
+  );
+  expect(screen.queryByRole('link', { name: 'com_ui_retry' })).not.toBeInTheDocument();
 });

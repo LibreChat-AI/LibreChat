@@ -65,6 +65,7 @@ const {
   restoreExecutionContext,
   restorePromptTimes,
   collectApprovedToolCalls,
+  sessionSendApprovalEvidence,
   asksEveryUse,
   recoverTurnMessageReference,
   applyForcedRetention,
@@ -1539,8 +1540,15 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
     // that releases it, so a store/Redis error here (unlike the clean `!claimed` branch)
     // would leak the concurrency slot until the counter TTL expires — spuriously 429'ing
     // the user when they retry the still-paused approval. Release the slot on that path too.
-    const claimJobApproval = () =>
-      GenerationJobManager.approvals.resolve(
+    const claimCleanup = {
+      rollback: rollbackUnconsumedScheduleClaim,
+      releaseFence: releaseScheduleFence,
+      decrementPending: decrementPendingRequest,
+    };
+    if (!(await execution.claimConversation(claimCleanup, sendScheduleRejection))) return;
+    const claimJobApproval = () => {
+      execution.assertClaim();
+      return GenerationJobManager.approvals.resolve(
         streamId,
         pendingAction.actionId,
         {
@@ -1555,6 +1563,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         job.createdAt,
         ...execution.previousProvider,
       );
+    };
     let claimed;
     try {
       /** The CAS that reopens steering must also publish THIS owner's seal
@@ -1700,11 +1709,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         ]);
       }
     } catch (err) {
-      claimed = await execution.recoverClaim(err, {
-        rollback: rollbackUnconsumedScheduleClaim,
-        releaseFence: releaseScheduleFence,
-        decrementPending: decrementPendingRequest,
-      });
+      claimed = await execution.recoverClaim(err, claimCleanup);
       if (!claimed) {
         return sendGenerationJson(
           res,
@@ -1737,6 +1742,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
     let pausePersistenceFailureFinalized = false;
     try {
       job = await refreshResumedSignal(GenerationJobManager, job);
+      execution.attachClaim(job.abortController);
       const startFixed = execution.beginFixed();
       if (startFixed) await startFixed;
       const fence = execution.staleFence({
@@ -1847,6 +1853,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
 
       sendGenerationJson(res, 200, schedule.acknowledgement, generationProtocolVersion);
       resumeAcknowledged = true;
+      await settleResumedRun.resumed(req, job, conversationId);
 
       restorePromptTimes(req, job);
 
@@ -1926,6 +1933,10 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
       const resumeClient = () =>
         client.resumeCompletion({
           resumeValue: mapped.resumeValue,
+          sessionSendApproval: sessionSendApprovalEvidence(
+            pendingAction.payload,
+            req.body.decisions,
+          ),
           reviewedToolApprovals: {
             bindings: pendingAction.toolApprovalBindings,
             decisions: req.body.decisions ?? [],
@@ -1997,6 +2008,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
           addConvoToolApprovalAllows,
         }),
       );
+      execution.assertClaim();
       if (eventActorResumePromise == null) {
         await execution.save(resumeClient);
       } else {
@@ -2006,6 +2018,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
           client.eventActorCheckpointId = actorContext.checkpointId;
           client.eventActorInvocationId = actorContext.invocationId;
           client.eventActorContinuation = actorContext.continuation;
+          execution.assertClaim();
           return execution.save(resumeClient);
         });
         const actorResult = await eventActorResumePromise;
@@ -2206,6 +2219,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
       }
     }
   } finally {
+    await execution.releaseConversation();
     if (!eventLeaseTransferredToRun) {
       await releaseEventChildLease?.();
       releaseEventChildLease = undefined;

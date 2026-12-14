@@ -888,7 +888,7 @@ describe('Amazon DocumentDB compatibility', () => {
     ).toBe(true);
   });
 
-  it('uses no aggregation-pipeline updates', () => {
+  it('uses no aggregation-pipeline updates, which Mongoose 9 rejects by default', () => {
     expect(parsedSources.flatMap(findPipelineUpdates)).toEqual([]);
   });
 

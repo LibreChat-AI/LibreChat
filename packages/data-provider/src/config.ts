@@ -60,6 +60,8 @@ export const AGENT_BACKGROUND_COMPLETION_RECEIPT_BATCHING_DEFAULT: boolean = tru
 export const AGENT_COMPLETION_SETTLE_MS_DEFAULT = 10_000;
 export const AGENT_COMPLETION_SETTLE_MS_MAX = 30_000;
 export const AGENT_BACKGROUND_SHUTDOWN_INTERRUPT_GRACE_MS_DEFAULT = 5_000;
+/** Longest `check_background_task` `wait_s` hold; the model-facing schema advertises the same bound. */
+export const AGENT_BACKGROUND_MAX_WAIT_MS_DEFAULT = 300_000;
 export const DEFAULT_SKILL_DELETION_BATCH_SIZE = 100;
 import {
   DEFAULT_MCP_APP_CSP_LIMITS,
@@ -205,6 +207,7 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'telemetry.productTracking': 'operator',
   clientLimits: 'operator',
   'fileConfig.pdfPageCount': 'operator',
+  'endpoints.agents.responsesToolSchemaLimits': 'operator',
   rateLimits: 'operator',
   twoFactor: 'operator',
   cloudfront: 'operator',
@@ -219,11 +222,15 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'interface.colorModeFromUrl': 'startup',
   'fileConfig.skills.deletionCleanupConcurrency': 'operator',
   'fileConfig.pptxMetafile': 'operator',
+  'langfuse.protectedTraces': 'operator',
   'registration.openidDiscovery': 'startup',
   'registration.bootstrap': 'operator',
   'registration.oauthStateTtlMs': 'startup',
+  'server.readiness.checks.redis': 'startup',
+  'server.readiness.checks.oidc': 'startup',
   'registration.samlPendingRequests': 'startup',
   'endpoints.agents.sessionReadBudgets': 'operator',
+  'endpoints.agents.sessionRunBudget': 'operator',
   'endpoints.agents.subagentActivity': 'startup',
   'endpoints.agents.eventDriven': 'startup',
   'endpoints.agents.events': 'operator',
@@ -1073,6 +1080,26 @@ export const baseEndpointSchema = z.object({
   reasoningLabelMaxPerRun: z.number().int().positive().optional(),
   /** Maximum characters allowed in a single tool result before truncation. */
   maxToolResultChars: z.number().positive().optional(),
+  /**
+   * Send a deterministic `prompt_cache_key` derived from the agent's stable prefix (instructions,
+   * tools, delegation and handoff tools, output format, API mode) on first-party OpenAI and Azure
+   * OpenAI, and on xAI's own host (`api.x.ai`, Chat Completions) for a custom endpoint. Ignored
+   * elsewhere: a gateway, OpenRouter or other custom endpoint shares the request shape but not the
+   * caching contract. Disabled unless set to `true`.
+   */
+  promptCacheKey: z.boolean().optional(),
+  /**
+   * What the key partitions by. `user` (default) keeps one cache accounting per user, like the
+   * `user` field; `shared` drops the user so everyone running the same agent reuses one prefix, at
+   * the cost of shared accounting. Keys never span tenants.
+   */
+  promptCacheScope: z.union([z.literal('user'), z.literal('shared')]).optional(),
+  /**
+   * `prompt_cache_retention`. Omitted by default, which is the provider's own
+   * in-memory lifetime; `24h` opts into extended retention and is billed for
+   * it.
+   */
+  promptCacheRetention: z.union([z.literal('in-memory'), z.literal('24h')]).optional(),
 });
 
 export type TBaseEndpoint = z.infer<typeof baseEndpointSchema>;
@@ -1201,10 +1228,23 @@ const remoteApiIntegrationsSchema = z.object({
 const remoteApiSchema = z.object({
   auth: remoteApiAuthSchema.optional(),
   integrations: remoteApiIntegrationsSchema.optional(),
+  /**
+   * Refuse a run when an MCP server its agent selected does not load, as a schedule with
+   * `mcpStrict` does. Unset or false, the run goes on without the server and reports it in
+   * the response's `mcp` field. An API key's own setting overrides this. Default false.
+   */
+  mcpStrict: z.boolean().optional(),
   background: z
     .object({
       enabled: z.boolean().default(false),
       acknowledgementTimeoutMs: z.number().int().min(100).max(60_000).default(10_000),
+    })
+    .optional(),
+  /** The record kept of each run an API key starts: who, when, how it ended, tokens used. */
+  runRecords: z
+    .object({
+      /** Days a run's record is kept after it was last written. */
+      retentionDays: z.number().int().min(1).max(3650).default(90),
     })
     .optional(),
 });
@@ -1370,10 +1410,49 @@ export const discordChannelConfigSchema = z
       })
       .strict()
       .prefault({}),
+    edge: z
+      .strictObject({
+        manifestLifetimeMs: z.number().int().min(1000).max(60_000).default(30_000),
+        maxApplications: z.number().int().min(1).max(4096).default(1024),
+      })
+      .prefault({}),
+    pacer: z
+      .strictObject({
+        invalidThreshold: z.number().int().min(1).max(3).default(3),
+        readConcurrency: z.number().int().min(1).max(3).default(3),
+        probeDelayMs: z.number().int().min(1000).max(600_000).default(60_000),
+        maxProbeDelayMs: z.number().int().min(1000).max(86_400_000).default(3_600_000),
+        timeoutMs: z.number().int().min(100).max(120_000).default(30_000),
+      })
+      .refine((value) => value.probeDelayMs <= value.maxProbeDelayMs)
+      .prefault({}),
+    worker: z
+      .strictObject({
+        placement: z.enum(['api', 'external', 'legacy']).default('api'),
+        minPollMs: z.number().int().min(20).max(2000).default(100),
+        maxPollMs: z.number().int().min(100).max(60_000).default(2000),
+        reclaimMs: z.number().int().min(1000).max(300_000).default(30_000),
+        streamLength: z.number().int().min(32).max(100_000).default(4096),
+        maxPendingSignals: z.number().int().min(1).max(1024).default(64),
+      })
+      .refine((value) => value.minPollMs <= value.maxPollMs)
+      .prefault({}),
     inbox: z
       .object({
         leaseMs: z.number().int().min(5000).max(120_000).default(30_000),
+        receiptFallbackMs: z.number().int().min(100).max(3000).default(1500),
         scanLimit: z.number().int().min(1).max(100).default(20),
+        recoveryCooldownMs: z.number().int().min(0).max(60_000).default(1000),
+        recoveryScanLimit: z.number().int().min(1).max(1000).default(8),
+        clockRefreshMs: z.number().int().min(0).max(30_000).default(30_000),
+        /** Drain all old writers before enabling. Changing modes requires a drained interaction lifetime after the last admission attempt. */
+        admissionsPerMinute: z
+          .strictObject({
+            application: z.number().int().min(1).max(100_000),
+            actor: z.number().int().min(1).max(100_000),
+            channel: z.number().int().min(1).max(100_000),
+          })
+          .optional(),
         maxPendingPerApplication: z.number().int().min(1).max(100_000).default(1000),
         maxPendingPerActor: z.number().int().min(1).max(1000).default(20),
         maxPendingPerChannel: z.number().int().min(1).max(100_000).default(100),
@@ -1394,6 +1473,31 @@ export const discordChannelConfigSchema = z
       .default('0'),
     applicationClaimTtlMs: z.number().int().min(1000).max(3_600_000).default(60_000),
     commandRecreationTtlMs: z.number().int().min(1000).max(300_000).default(60_000),
+    /**
+     * Per-user management and link read ceilings and the provider metadata cache; 0 disables each
+     * and is the default, so a deployment opts in.
+     */
+    management: z
+      .object({
+        readsPerMinute: z.number().int().min(0).max(600).default(0),
+        writesPerMinute: z.number().int().min(0).max(600).default(0),
+        metadataCacheMs: z.number().int().min(0).max(60_000).default(0),
+        /** How long a stored server icon stays fresh before the dialog re-reads it; 0 disables. */
+        iconRefreshMs: z.number().int().min(0).max(604_800_000).default(86_400_000),
+        /** Apps whose server icons one dialog load reads at once; each app reads one at a time. */
+        iconConcurrency: z.number().int().min(1).max(16).default(2),
+      })
+      .strict()
+      .prefault({}),
+    /** How `/link` proves that the Discord member and the browser user are the same person. */
+    linking: z
+      .object({
+        mode: z.enum(['oauth', 'modal_pin']).default('oauth'),
+        proofLifetimeMs: z.number().int().min(60_000).max(3_600_000).default(300_000),
+        pinAttempts: z.number().int().min(1).max(10).default(5),
+      })
+      .strict()
+      .prefault({}),
     gateway: z
       .object({ enabled: z.boolean().default(false) })
       .strict()
@@ -1406,6 +1510,16 @@ export type DiscordChannelConfig = z.infer<typeof discordChannelConfigSchema>;
 /** Channel runtime and operator policy; execution remains disabled by default. */
 export const channelConfigSchema = channelStorageConfigSchema.extend({
   discord: discordChannelConfigSchema.optional(),
+  /** Account link listing shared by every provider; scans bound the database-only summary. */
+  links: z
+    .object({
+      pageSize: z.number().int().min(1).max(50).default(20),
+      summaryScanLimit: z.number().int().min(1).max(1000).default(200),
+      /** Most active links one bulk revocation or attention check covers for a user. */
+      snapshotLimit: z.number().int().min(1).max(100_000).default(10_000),
+    })
+    .strict()
+    .prefault({}),
   enabled: z.boolean().default(false),
   /** Assert one non-overlapping API process, including during restarts. Ignored with Redis streams. */
   singleProcess: z.boolean().default(false),
@@ -1743,8 +1857,29 @@ export const CODE_ENVIRONMENT_READ_FILE_HARD_MAX_LINES = 500;
 export const CODE_ENVIRONMENT_QUEUE_WAIT_DEFAULT_MS = 5 * 60_000;
 /** Code API's per-request admission ceiling, independent of the retry horizon. */
 export const CODE_ENVIRONMENT_ADMISSION_MAX_MS = 5 * 60_000;
-/** Minimum command admission time reserved inside an opted-in HTTP budget. */
+/** Smallest command admission time an omitted minCommandAdmissionMs reserves inside a budget. */
 export const CODE_ENVIRONMENT_COMMAND_ADMISSION_DEFAULT_MS = 10_000;
+/** Largest command admission time an omitted minCommandAdmissionMs reserves inside a budget. */
+export const CODE_ENVIRONMENT_COMMAND_ADMISSION_TARGET_MS = 60_000;
+/** Share of a budget an omitted minCommandAdmissionMs reserves for admission. */
+const CODE_ENVIRONMENT_COMMAND_ADMISSION_SHARE = 0.25;
+
+/**
+ * Admission time a Bash command keeps inside a total budget. An explicit allowance wins; omission
+ * reserves a quarter of the budget, between 10 seconds and one minute, so a command ceiling near
+ * the budget cannot leave a busy worker only seconds to accept the call.
+ */
+export function resolveCommandAdmissionMs(budgetMs: number, configuredMs?: number): number {
+  if (configuredMs != null) return configuredMs;
+  if (!Number.isFinite(budgetMs)) return CODE_ENVIRONMENT_COMMAND_ADMISSION_DEFAULT_MS;
+  return Math.max(
+    CODE_ENVIRONMENT_COMMAND_ADMISSION_DEFAULT_MS,
+    Math.min(
+      CODE_ENVIRONMENT_COMMAND_ADMISSION_TARGET_MS,
+      Math.floor(budgetMs * CODE_ENVIRONMENT_COMMAND_ADMISSION_SHARE),
+    ),
+  );
+}
 /** Five seconds each for command settlement and transport delivery. */
 const CODE_ENVIRONMENT_COMMAND_BUDGET_GRACE_MS = 10_000;
 /** Maximum opt-in HTTP budget: five minutes of admission and execution plus settlement and delivery. */
@@ -1812,8 +1947,10 @@ export const codeEnvironmentUserConfigSchema = z
           .min(1)
           .max(CODE_ENVIRONMENT_READ_FILE_HARD_MAX_LINES)
           .optional(),
-        /** Maximum timeout a Bash invocation may request. Omission preserves
-         * the historical 30-second command budget. */
+        /** Maximum timeout a Bash invocation may request, and the default for a background call.
+         * Omission preserves the historical 30-second command budget. Under maxRunTimeoutMs (or
+         * a synchronous maxRequestTimeoutMs) the effective ceiling is lowered to leave
+         * minCommandAdmissionMs plus 10 seconds of settlement and delivery inside that budget. */
         maxCommandTimeoutMs: z
           .number()
           .int()
@@ -1840,7 +1977,9 @@ export const codeEnvironmentUserConfigSchema = z
           .max(CODE_ENVIRONMENT_REQUEST_TIMEOUT_HARD_MAX_MS)
           .optional(),
         /** Separate overall call deadline across credentials, backoff, and HTTP attempts.
-         * Omission preserves maxRequestTimeoutMs as the total budget. */
+         * Omission preserves maxRequestTimeoutMs as the total budget. A command's queue wait
+         * is what this budget leaves after its timeout and reserves, so the command ceiling
+         * is lowered to keep at least minCommandAdmissionMs for admission. */
         maxRunTimeoutMs: z
           .number()
           .int()
@@ -1848,7 +1987,8 @@ export const codeEnvironmentUserConfigSchema = z
           .max(CODE_ENVIRONMENT_REQUEST_TIMEOUT_HARD_MAX_MS)
           .optional(),
         /** Admission allowance before local dispatch overhead for a Bash command inside
-         * the transport/run budgets. Omission reserves ten seconds. */
+         * the transport/run budgets. Omission reserves a quarter of that budget, between
+         * 10 and 60 seconds; set 10000 to keep the former fixed ten-second reserve. */
         minCommandAdmissionMs: z
           .number()
           .int()
@@ -1864,7 +2004,7 @@ export const codeEnvironmentUserConfigSchema = z
         );
         if (
           budgetMs >
-          (limits.minCommandAdmissionMs ?? CODE_ENVIRONMENT_COMMAND_ADMISSION_DEFAULT_MS) +
+          resolveCommandAdmissionMs(budgetMs, limits.minCommandAdmissionMs) +
             CODE_ENVIRONMENT_COMMAND_BUDGET_GRACE_MS
         ) {
           return;
@@ -2131,6 +2271,13 @@ export const agentBuilderConfigSchema = z
 
 export type TAgentBuilderConfig = z.infer<typeof agentBuilderConfigSchema>;
 
+/** Deployment ceilings keep recursive parsing and hashing bounded even when tuned. */
+export const responsesToolSchemaLimitsSchema = z.object({
+  maxValues: z.number().int().min(1).max(100_000).default(50_000),
+  maxDepth: z.number().int().min(1).max(96).default(64),
+});
+export type ResponsesToolSchemaLimits = z.infer<typeof responsesToolSchemaLimitsSchema>;
+
 export const agentsEndpointSchema = baseEndpointSchema
   .omit({ baseURL: true })
   .merge(
@@ -2266,7 +2413,7 @@ export const agentsEndpointSchema = baseEndpointSchema
         .min(0)
         .max(300_000)
         .default(DEFAULT_REDIS_FINALIZATION_RECOVERY_TIMEOUT_MS),
-      /** Enabled by default. Only a recorded lease can expire; legacy owners require their normal handoff. Set false to opt out of new leases. */
+      /** Enabled by default. Only a recorded lease can expire; legacy owners require their normal handoff. A Redis outage does not stop a running owner: only a successor that replaced it does, and the successor's write epoch fences the owner's saves first. Set false to opt out of new leases. */
       redisGenerationLease: z
         .union([
           z.literal(false),
@@ -2286,6 +2433,8 @@ export const agentsEndpointSchema = baseEndpointSchema
           }),
         ])
         .default(DEFAULT_REDIS_GENERATION_LEASE),
+      /** Aggregate parameter schema size and maximum nesting for Responses function tools. */
+      responsesToolSchemaLimits: responsesToolSchemaLimitsSchema.optional(),
       /** Graph steps an agent run may take; a run with fewer than 1 cannot take a step. */
       recursionLimit: z.number().int().min(1).optional(),
       disableBuilder: z.boolean().optional().default(false),
@@ -2414,6 +2563,11 @@ export const agentsEndpointSchema = baseEndpointSchema
       subagentSelfNesting: z.boolean().optional().default(true),
       /** Let signed-in tenant owners inspect persisted agent sessions from chat. */
       sessionReads: z.boolean().optional().default(false),
+      /** Opt in to owner-approved delivery between saved agent chats. */
+      sessionSend: z.boolean().optional().default(false),
+      sessionStart: z.boolean().optional().default(true),
+      /** Hard ceiling in billing credits for supported session recipient runs. Omitted means off. */
+      sessionRunBudget: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
       /** Operator budgets for enabled reads; omission preserves the built-in limits. */
       sessionReadBudgets: sessionReadBudgetsSchema.optional(),
       /** Live replay retention, publication recovery and process-local cache budgets. */
@@ -2798,6 +2952,9 @@ export const agentsEndpointSchema = baseEndpointSchema
               /** Minutes a run may stay active with no live generation before it is ended as
                *  interrupted. Default 30. */
               staleMinutes: z.number().int().min(5).max(1440).optional(),
+              /** Runs one pass of the sweep that finishes event runs a key posted, and nobody
+               *  reported, reads at most. Default 50. */
+              sweepBatch: z.number().int().min(1).max(1000).optional(),
               /** The most of a subscription's runs one request for its history may ask for; a
                *  request for more is refused. Default 20. */
               listed: z.number().int().min(1).max(100).optional(),
@@ -3152,6 +3309,15 @@ export const agentsEndpointSchema = baseEndpointSchema
             .max(60_000)
             .optional()
             .default(AGENT_BACKGROUND_SHUTDOWN_INTERRUPT_GRACE_MS_DEFAULT),
+          /** Longest a `check_background_task` call with `wait_s` holds before returning the
+           * current status. Zero disables waiting, so every check is an instant poll. */
+          maxWaitMs: z
+            .number()
+            .int()
+            .min(0)
+            .max(AGENT_BACKGROUND_MAX_WAIT_MS_DEFAULT)
+            .optional()
+            .default(AGENT_BACKGROUND_MAX_WAIT_MS_DEFAULT),
         })
         .optional(),
       skills: z
@@ -3379,6 +3545,9 @@ export const azureEndpointSchema = z
         reasoningLabelUpdateChars: true,
         reasoningLabelUpdateIntervalMs: true,
         reasoningLabelMaxPerRun: true,
+        promptCacheKey: true,
+        promptCacheScope: true,
+        promptCacheRetention: true,
         vision: true,
       })
       .partial(),
@@ -3807,6 +3976,21 @@ export const rateLimitSchema = z.object({
       userWindowInMinutes: z.number().positive().optional(),
     })
     .optional(),
+  /** Runs started through the agents API (`/api/agents/v1/chat/completions` and `/responses`). */
+  agentRuns: z
+    .object({
+      /** Runs one user may start per window, across all of their keys; default 40. */
+      userMax: z.number().int().positive().optional(),
+      userWindowInMinutes: z.number().positive().optional(),
+      /** Runs one API key may start per window; default 40. */
+      keyMax: z.number().int().positive().optional(),
+      keyWindowInMinutes: z.number().positive().optional(),
+      /** Runs one user may have in flight at once, across replicas; default 10. */
+      concurrentMax: z.number().int().positive().optional(),
+      /** Seconds an in-flight slot survives without renewal, bounding a crashed replica's hold; default 300. */
+      concurrentLeaseInSeconds: z.number().int().min(30).optional(),
+    })
+    .optional(),
   /** Limits GET /prompts/groups/:groupId/resolve; keyed by the authenticated user. */
   promptResolve: z
     .object({
@@ -3980,6 +4164,7 @@ const mcpServersSchema = z
     use: z.boolean().optional(),
     create: z.boolean().optional(),
     share: z.boolean().optional(),
+    shareGroups: z.boolean().optional(),
     public: z.boolean().optional(),
     configureObo: z.boolean().optional(),
     trustCheckbox: z
@@ -4242,6 +4427,7 @@ export const interfaceSchema = z
           use: z.boolean().optional(),
           create: z.boolean().optional(),
           share: z.boolean().optional(),
+          shareGroups: z.boolean().optional(),
           public: z.boolean().optional(),
         }),
       ])
@@ -4266,6 +4452,7 @@ export const interfaceSchema = z
           use: z.boolean().optional(),
           create: z.boolean().optional(),
           share: z.boolean().optional(),
+          shareGroups: z.boolean().optional(),
           public: z.boolean().optional(),
         }),
       ])
@@ -4361,6 +4548,7 @@ export const interfaceSchema = z
         use: z.boolean().optional(),
         create: z.boolean().optional(),
         share: z.boolean().optional(),
+        shareGroups: z.boolean().optional(),
         public: z.boolean().optional(),
       })
       .optional(),
@@ -4378,6 +4566,7 @@ export const interfaceSchema = z
           use: z.boolean().optional(),
           create: z.boolean().optional(),
           share: z.boolean().optional(),
+          shareGroups: z.boolean().optional(),
           public: z.boolean().optional(),
           defaultActiveOnShare: z.boolean().optional(),
         }),
@@ -5579,6 +5768,9 @@ export const credentialsConfigSchema = z
 
 export type TCredentialsConfig = z.infer<typeof credentialsConfigSchema>;
 
+/** Text one span may have scanned for a protected trace before the rest of it is replaced. */
+export const DEFAULT_PROTECTED_TRACE_MAX_SPAN_CHARACTERS = 1_048_576;
+
 export const langfuseConfigSchema = z.object({
   enabled: z.boolean().optional(),
   publicKey: z.string().optional(),
@@ -5644,6 +5836,36 @@ export const langfuseConfigSchema = z.object({
        * trimming is rejected so a configured marker always exists. */
       redactionText: z.string().trim().min(1).max(128).optional(),
     })
+    .optional(),
+  /**
+   * What a chat sends to Langfuse when the deployment protects chats against
+   * PII (`filters.<source>.pii`, `messageFilter.pii` or `outputProtection`).
+   * Set in librechat.yaml only.
+   * - mode `masked` (the default) exports the trace to every destination an
+   *   ordinary chat reaches, after every text value in it has been scanned
+   *   with the deployment's PII patterns and each match replaced. A span's
+   *   failure message, media, encoded bytes and anything else the scan
+   *   cannot read is replaced whole, and no user field is exported.
+   * - mode `tenant` exports the same masked trace through fanout to the
+   *   tenant's own Langfuse project only, and its feedback scores with it.
+   *   Without fanout or a tenant project, the chat is not traced.
+   * - mode `off` sends nothing.
+   * - maxCharacters: the longest text value scanned (default 65536). A
+   *   longer one is replaced whole.
+   * - maxSpanCharacters: the text scanned for one span (default 1048576).
+   *   Past it, the rest of that span's text is replaced whole.
+   *
+   * Fails closed: with no PII pattern to scan with, a pattern that does not
+   * compile, `privacy.mode: metricsOnly`, or a tracing runtime that cannot
+   * mask, a protected chat is not traced.
+   */
+  protectedTraces: z
+    .object({
+      mode: z.enum(['masked', 'tenant', 'off']).optional(),
+      maxCharacters: z.number().int().positive().max(262_144).optional(),
+      maxSpanCharacters: z.number().int().positive().max(16_777_216).optional(),
+    })
+    .strict()
     .optional(),
 });
 
@@ -5810,6 +6032,24 @@ export const persistenceConfigSchema = z
 export const DEFAULT_CONFIG_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 export const DEFAULT_CONFIG_CACHE_MAX_ENTRIES = 1000;
 
+export const serverReadinessChecksSchema = z
+  .object({
+    redis: z.boolean().default(true),
+    oidc: z.boolean().default(false),
+  })
+  .strict();
+
+const serverConfigSchema = z
+  .object({
+    readiness: z
+      .object({ checks: serverReadinessChecksSchema.default({ redis: true, oidc: false }) })
+      .strict()
+      .default({ checks: { redis: true, oidc: false } }),
+  })
+  .strict()
+  .default({ readiness: { checks: { redis: true, oidc: false } } });
+
+export type TServerReadinessChecks = z.infer<typeof serverReadinessChecksSchema>;
 const localCacheLimits = z
   .object({
     maxBytes: z
@@ -5886,10 +6126,38 @@ export const meiliRetentionSchema = z
   })
   .strict();
 
+export const DEFAULT_SEARCH_STARTUP_RETRY_MAX_MS = 60_000;
+
+export const protectedSearchPoolSchema = z
+  .object({
+    max: z.number().int().min(1).max(100).default(6),
+    maxWaiting: z.number().int().min(1).max(1_000).default(24),
+    acquireTimeoutMs: z.number().int().min(1).max(2_147_483_647).default(2_000),
+    queryTimeoutMs: z.number().int().min(1).max(2_147_483_647).default(10_000),
+    idleTimeoutMs: z.number().int().min(1).max(2_147_483_647).default(5_000),
+  })
+  .strict();
+
 export const configSchema = z.object({
   sessionHandoff: z.boolean().default(false),
+  protectedSearch: z
+    .object({
+      enabled: z.boolean().default(false),
+      intervalMs: z.number().int().min(1_000).max(3_600_000).default(15_000),
+      batchSize: z.number().int().min(1).max(100).default(8),
+      startupRetryMaxMs: z
+        .number()
+        .int()
+        .min(1_000)
+        .max(3_600_000)
+        .default(DEFAULT_SEARCH_STARTUP_RETRY_MAX_MS),
+      pool: protectedSearchPoolSchema.optional(),
+    })
+    .strict()
+    .optional(),
   persistence: persistenceConfigSchema,
   version: z.string(),
+  server: serverConfigSchema,
   telemetry: telemetrySchema.optional(),
   clientLimits: clientLimitsSchema.optional(),
   twoFactor: z
@@ -6720,6 +6988,10 @@ export enum CacheKeys {
    * Key for pending WebAuthn (passkey) ceremony challenges (one-time-use, short TTL).
    */
   PASSKEY_CHALLENGE = 'PASSKEY_CHALLENGE',
+  /**
+   * Key for Discord bot-token metadata reads (application, channel, guild, member), short TTL.
+   */
+  DISCORD_METADATA = 'DISCORD_METADATA',
 }
 
 export const AUTH_USER_DOC_BY_ID_PREFIX = 'auth-user-doc-byid';
@@ -6991,6 +7263,8 @@ export enum ErrorTypes {
    * A manual compaction the graph could not attempt; `reason` says why
    */
   COMPACTION_SKIPPED = 'compaction_skipped',
+  SESSION_RUN_BUDGET_EXHAUSTED = 'session_run_budget_exhausted',
+  SESSION_RUN_BUDGET_UNAVAILABLE = 'session_run_budget_unavailable',
   /**
    * A manual compaction whose summarizer produced nothing; history is untouched
    */

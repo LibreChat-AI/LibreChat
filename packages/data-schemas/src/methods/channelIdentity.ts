@@ -8,6 +8,7 @@ import {
   lockChannelScope,
 } from './channelScope';
 import { startRequiredTransactionSession } from '~/utils/transactions';
+import { createSlackWorkspaceModel } from '~/models/slackWorkspace';
 import { prepareChannelOwnerAdmission } from './channelOwner';
 import { createChannelIndexGate } from './channelIndexes';
 import { slackIdentityFilter } from './channelProvider';
@@ -18,6 +19,25 @@ export interface ChannelIdentityStorage {
   readChannelTicket(tenantId: string, ticketHash: string): Promise<ChannelIdentityRecord | null>;
   readChannelLink(tenantId: string, linkId: string): Promise<ChannelIdentityRecord | null>;
   listChannelLinks(tenantId: string, userId: string): Promise<ChannelIdentityRecord[]>;
+  /**
+   * Keyset page by `_id`; `next` is the last returned row's id when more rows follow.
+   * With `activeAt`, only rows active and unexpired at that time are paged.
+   */
+  pageChannelLinks(
+    tenantId: string,
+    userId: string,
+    after: string | undefined,
+    limit: number,
+    activeAt?: number,
+  ): Promise<{ records: ChannelIdentityRecord[]; next: string | null }>;
+  /** Counts over every owned row at `now`: all rows, unexpired active and unexpired accepted. */
+  countChannelLinks(
+    tenantId: string,
+    userId: string,
+    now: number,
+  ): Promise<{ total: number; active: number; attention: number }>;
+  /** Slack team names for the given team ids, read in one query. */
+  readSlackTeamNames(tenantId: string, teamIds: string[]): Promise<Map<string, string>>;
   /** Attach only to the exact live ticket; no upserts or identity-state changes. */
   saveChannelIdentityReply(
     record: ChannelIdentityRecord,
@@ -38,6 +58,15 @@ export interface ChannelIdentityStorage {
     owner: Pick<ChannelIdentityRecord, 'tenantId' | 'linkId' | 'revision'> & { userId: string },
     revision: string,
   ): Promise<boolean>;
+  /**
+   * Owner-only revocation of exact (link, revision) pairs, one transaction per channel; answers
+   * how many rows it revoked. A row whose revision moved since it was read is left alone.
+   */
+  revokeChannelLinks(
+    owner: { tenantId: string; userId: string },
+    rows: ReadonlyArray<{ linkId: string; revision: string; channelId: string }>,
+    revision: string,
+  ): Promise<number>;
   /** Existing-row authority reduction only: no inserts or private-field replacements. */
   revokeChannelIdentities(tenantId: string, channelId: string, revision: string): Promise<void>;
 }
@@ -81,6 +110,53 @@ export function createChannelIdentityStorage(
         .find({ tenantId, userId, ...slackIdentityFilter })
         .sort({ createdAt: -1 })
         .lean();
+    },
+    async pageChannelLinks(tenantId, userId, after, limit, activeAt) {
+      assertChannelTenant(tenantId);
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000)
+        throw new TypeError('Invalid channel link page size');
+      if (after !== undefined && !/^[a-f0-9]{24}$/.test(after))
+        throw new TypeError('Invalid channel link cursor');
+      const found = await model()
+        .find({
+          tenantId,
+          userId,
+          ...slackIdentityFilter,
+          ...(after && { _id: { $gt: new mongoose.Types.ObjectId(after) } }),
+          ...(activeAt !== undefined && { state: 'active', expiresAtMs: { $gt: activeAt } }),
+        })
+        .sort({ _id: 1 })
+        .limit(limit + 1)
+        .lean();
+      const page = found.slice(0, limit);
+      return {
+        records: page.map(({ _id, ...record }) => record),
+        next: found.length > limit ? String(page[page.length - 1]._id) : null,
+      };
+    },
+    async countChannelLinks(tenantId, userId, now) {
+      assertChannelTenant(tenantId);
+      const owner = { tenantId, userId, ...slackIdentityFilter };
+      const [total, active, attention] = await Promise.all([
+        model().countDocuments(owner),
+        model().countDocuments({ ...owner, state: 'active', expiresAtMs: { $gt: now } }),
+        model().countDocuments({ ...owner, state: 'accepted', ticketExpiresAtMs: { $gt: now } }),
+      ]);
+      return { total, active, attention };
+    },
+    async readSlackTeamNames(tenantId, teamIds) {
+      assertChannelTenant(tenantId);
+      if (!teamIds.length) return new Map();
+      const rows = await createSlackWorkspaceModel(mongoose)
+        .find({
+          tenantId: tenantId === '_' ? null : tenantId,
+          teamId: { $in: [...new Set(teamIds)] },
+          status: 'active',
+          removedAt: { $exists: false },
+        })
+        .select('teamId teamName')
+        .lean();
+      return new Map(rows.map((row) => [row.teamId, row.teamName]));
     },
     async saveChannelIdentityReply(record, reply) {
       assertChannelTenant(record.tenantId);
@@ -263,6 +339,49 @@ export function createChannelIdentityStorage(
       } finally {
         await session.endSession();
       }
+    },
+
+    async revokeChannelLinks(owner, rows, revision) {
+      assertChannelTenant(owner.tenantId);
+      if (
+        ![owner.tenantId, owner.userId, revision].every(
+          (value) => typeof value === 'string' && value.length > 0,
+        )
+      )
+        throw new TypeError('Channel link revocation requires owner and revision');
+      const channels = new Map<string, Array<{ linkId: string; revision: string }>>();
+      for (const row of rows) {
+        const pairs = channels.get(row.channelId) ?? [];
+        pairs.push({ linkId: row.linkId, revision: row.revision });
+        channels.set(row.channelId, pairs);
+      }
+      let revoked = 0;
+      for (const [channelId, pairs] of channels) {
+        await initializeChannelScope(mongoose, owner.tenantId, channelId);
+        const session = await startRequiredTransactionSession(mongoose);
+        try {
+          let count = 0;
+          await session.withTransaction(async () => {
+            await lockChannelScope(mongoose, owner.tenantId, channelId, session);
+            const result = await model().updateMany(
+              {
+                ...slackIdentityFilter,
+                tenantId: owner.tenantId,
+                userId: owner.userId,
+                'identity.channelId': channelId,
+                $or: pairs,
+              },
+              { $set: { state: 'revoked', revision }, $unset: { slackReply: '' } },
+              { session, runValidators: true },
+            );
+            count = result.modifiedCount;
+          });
+          revoked += count;
+        } finally {
+          await session.endSession();
+        }
+      }
+      return revoked;
     },
 
     async revokeChannelIdentities(tenantId, channelId, revision) {

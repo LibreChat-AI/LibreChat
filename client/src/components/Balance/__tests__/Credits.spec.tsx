@@ -76,6 +76,22 @@ describe('sidebar credits', () => {
     },
   );
 
+  it('reads billions short in the details and exact in Settings', async () => {
+    harness.getBalance.mockResolvedValue(
+      response({ ...balance, tokenCredits: 98_137_433_291.42, autoRefillEnabled: false }),
+    );
+    harness.getConfig.mockResolvedValue(
+      response({ ...config(), balance: { ...config().balance, startBalance: 0 } }),
+    );
+    renderCredits();
+    const card = await openCard();
+    expect(await within(card).findByTestId('balance-value')).toHaveTextContent('98.1B remaining');
+    const settings = render(<TokenCredits />, { wrapper: harness.Wrapper });
+    expect(await within(settings.container).findByTestId('balance-value')).toHaveTextContent(
+      '98,137,433,291.42 remaining',
+    );
+  });
+
   it('previews the remaining balance when the row takes keyboard focus', async () => {
     renderCredits();
     const trigger = await screen.findByRole('button', { name: /^Usage/ });

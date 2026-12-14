@@ -54,7 +54,7 @@ function idsToSortedStrings(ids: mongoose.Types.ObjectId[]): string[] {
 }
 
 function buildPrincipalsQuery(
-  principals: Array<{ principalType: string; principalId?: mongoose.Types.ObjectId }>,
+  principals: Array<{ principalType: PrincipalType; principalId?: mongoose.Types.ObjectId }>,
 ) {
   return principals.map((p) => ({
     principalType: p.principalType,

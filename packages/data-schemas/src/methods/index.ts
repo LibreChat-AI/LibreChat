@@ -1,7 +1,10 @@
 import type { FixedScheduleWrites } from './fixedSchedule';
-
+import type { AgentKeyRunMethods } from './agentKeyRun';
+import type { RunBudgetMethods } from './runBudget';
 import { createPermissionPrincipalMethods, type PermissionPrincipalStorage } from './provisioning';
+import { createAgentKeyRunMethods } from './agentKeyRun';
 import { createPlaygroundMethods } from './playground';
+import { createRunBudgetMethods } from './runBudget';
 import { settleWrites } from '~/utils/writes';
 export type {
   PermissionPrincipalStorage,
@@ -114,6 +117,7 @@ export type {
   ChannelSummaryScope,
   ChannelSummaryRow,
 } from './channelSummary';
+export type { AgentKeyRunIdentity, AgentKeyRunEnd, AgentKeyRunMethods } from './agentKeyRun';
 export type {
   ChannelRunStorage,
   ChannelRunEnrollment,
@@ -354,6 +358,8 @@ export type AllMethods = {
   TokenListMethods &
   RefreshTokenBridgeMethods &
   OpenIDRefreshFlightMethods &
+  RunBudgetMethods &
+  AgentKeyRunMethods &
   ResourceLockMethods &
   PasskeyMethods &
   RoleMethods &
@@ -623,6 +629,8 @@ export function createMethods(
     ...createRefreshTokenBridgeMethods(mongoose),
     ...createOpenIDRefreshFlightMethods(mongoose),
     ...createResourceLockMethods(mongoose),
+    ...createRunBudgetMethods(mongoose),
+    ...createAgentKeyRunMethods(mongoose),
     ...createSubagentContentMethods(mongoose),
     ...createPasskeyMethods(mongoose),
     withRoleRecovery,

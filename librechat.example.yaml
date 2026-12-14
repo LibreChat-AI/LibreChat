@@ -7,6 +7,15 @@ version: 1.3.19
 # Cache settings: Set to true to enable caching
 cache: true
 
+# Readiness checks used by /readyz in addition to mandatory server startup checks.
+# Redis is checked by default; set false to opt out. OIDC is opt-in and only gates
+# readiness after OpenID login is configured.
+# server:
+#   readiness:
+#     checks:
+#       redis: true
+#       oidc: true
+
 # Upgrade every replica before enabling regional role caching, then restart all
 # replicas together with the same setting. Mixed settings use different cache keys.
 # To disable it again, stop all replicas, clear the ROLES namespace in each backing
@@ -150,6 +159,24 @@ projects:
 # Fails closed: if the installed tracing runtime cannot enforce the policy,
 # trace export is disabled for the run instead of sending unmasked content.
 #
+# Chats on a deployment with PII protection (filters.<source>.pii,
+# messageFilter.pii or outputProtection) are traced with masked content:
+# every text value in the trace is scanned with the PII patterns of every
+# protected source and each match is replaced by its category, such as
+# [CREDENTIAL]. A span's failure message, media, encoded bytes and anything
+# else the scan cannot read is replaced whole, and no user field is exported;
+# the trace keeps the internal user id. Feedback follows the trace, with its
+# comment and tag masked. `protectedTraces.mode` chooses where it all goes:
+#   masked  every destination an ordinary chat reaches (default)
+#   tenant  through fanout to the tenant's own Langfuse project only; without
+#           fanout or a tenant project, no trace
+#   off     nowhere
+# maxCharacters is the longest value scanned and maxSpanCharacters the text
+# scanned per span; anything past either is replaced whole. Set in this file
+# only. A protected chat is not traced when there is no PII pattern to scan
+# with, when a pattern does not compile, when privacy.mode is metricsOnly, or
+# when the tracing runtime cannot mask.
+#
 # langfuse:
 #   headers:
 #     CF-Access-Client-Id: "${CF_ACCESS_CLIENT_ID}"
@@ -162,6 +189,10 @@ projects:
 #   privacy:
 #     mode: metricsOnly
 #     redactionText: "[CONTENT REDACTED]"
+#   protectedTraces:
+#     mode: masked
+#     maxCharacters: 65536
+#     maxSpanCharacters: 1048576
 
 # File storage configuration
 # Single strategy for all file types (legacy format, still supported)
@@ -411,6 +442,10 @@ interface:
   # Ask each viewer before loading Google Tag Manager (ANALYTICS_GTM_ID).
   # Set false when the deployment settles consent itself, e.g. internal use. Default: true.
   # analyticsConsent: true
+  # Sharing has three scopes, each turned on per resource (agents, prompts, mcpServers,
+  # remoteAgents, skills): `share` (specific people), `shareGroups` (groups and roles;
+  # follows `share` when left out) and `public` (everyone in the org). A scope needs the
+  # matching peoplePicker lookup (users; groups and roles), which the admin UI turns on with it.
   agents:
     use: true
     create: true
@@ -428,6 +463,19 @@ interface:
   # schedules:
   #   use: true
   #   create: true
+  #   # Fixed-chat schedules are off by default. `fixed` allows an owner to choose
+  #   # an existing chat at creation; `fixedDispatch` also needs deployment-wide opt-in.
+  #   # The destination is immutable. Choose an owned, retained agent chat with
+  #   # the same saved agent and project, and a committed assistant reply. Temporary,
+  #   # expiring, subagent, and event-bound chats are not eligible.
+  #   # Upgrade and drain old scheduler and chat-writer replicas and their in-flight
+  #   # work before enabling fixedDispatch. Use shared Redis streams on multiple
+  #   # replicas and a durable shared checkpointer for runs that can pause.
+  #   # Rollback: stop new scheduled runs (for example, SCHEDULES_DISABLED=true),
+  #   # then settle or stop active fixed runs and drain their writes before turning
+  #   # off fixedDispatch or downgrading. Keep the conversation write fence on until drained.
+  #   fixed: false
+  #   fixedDispatch: false
   #   maxPerUser: 10
   #   minIntervalMinutes: 60
   #   autoDisableAfterFailures: 5
@@ -766,6 +814,15 @@ registration:
 #   agentEvents:
 #     userMax: 40
 #     userWindowInMinutes: 1
+#   # Runs started through /api/agents/v1/chat/completions and /api/agents/v1/responses.
+#   # Over a limit the caller gets HTTP 429 with Retry-After and nothing starts. Uses Redis when enabled.
+#   agentRuns:
+#     userMax: 40              # runs one user may start per window, across all of their keys
+#     userWindowInMinutes: 1
+#     keyMax: 40               # runs one API key may start per window
+#     keyWindowInMinutes: 1
+#     concurrentMax: 10        # runs one user may have in flight at once, background runs included
+#     concurrentLeaseInSeconds: 300  # how long a crashed server can hold a slot (min 30)
 #   fileUploads:
 #     ipMax: 100
 #     ipWindowInMinutes: 60  # Rate limit window for file uploads per IP
@@ -792,6 +849,7 @@ registration:
 # SECURITY: Private destinations are blocked even when a domain rule matches.
 # To permit an internal target, add its exact host:port to allowedAddresses.
 # If allowedDomains is set, the target must also match a domain rule.
+# An action's OAuth authorization and token URLs are checked the same way.
 # Supports wildcards: '*.example.com' and protocol/port restrictions: 'https://api.example.com:8443'
 actions:
   # Decoded response bytes accepted from an Action (defaults to 8 MiB, maximum 64 MiB).
@@ -976,6 +1034,11 @@ endpoints:
   # model-list cache). Only librechat.yaml sets it.
   # catalogModelsTtlMs: 120000
   # agents:
+  #   # Limits across all client function tool parameter schemas in one Responses request.
+  #   # Deployment-only. maxValues is capped at 100000 and maxDepth at 96.
+  #   responsesToolSchemaLimits:
+  #     maxValues: 50000
+  #     maxDepth: 64
   #   # Discord is off by default. Enabling Discord channels enables /link, /status and /ask.
   #   # A bound agent can answer /ask only for a user linked to that channel with agent access.
   #   channels:
@@ -1221,6 +1284,8 @@ endpoints:
   #           limits:
   #             # Maximum Bash execution budget the model may request per call.
   #             # Omit to preserve the historical 30-second limit. Hard cap: 300000.
+  #             # Background calls default to this ceiling. Under a total budget below,
+  #             # the effective ceiling leaves minCommandAdmissionMs + 10s inside it.
   #             maxCommandTimeoutMs: 120000
   #             # Foreground Bash default when timeoutMs is omitted. Omit to keep 30000.
   #             # Clamped to the effective admin, worker, and verified HTTP ceilings.
@@ -1240,16 +1305,23 @@ endpoints:
   #             # and a non-mutating timed canary verifies the live CDN, load balancer,
   #             # ingress, and caller can all outlast this value. The Nginx example
   #             # (120s) cannot establish the live limit. Omission keeps 30s admission.
-  #             # With 125s total, a read can queue <=90s, a default command <=85s,
-  #             # a 90s command <=25s. With the default 10s admission reserve,
-  #             # commands >105s cannot fit; the 120s command ceiling above requires
-  #             # a VERIFIED total budget of at least 140s to be usable.
+  #             # With 125s total, a read can queue <=90s, a default command <=85s.
+  #             # The default admission reserve here is 31.25s (see below), so
+  #             # commands >83.75s cannot fit; the 120s command ceiling above requires
+  #             # a VERIFIED total budget of at least 173.4s (140s with a 10s reserve).
   #             # maxRequestTimeoutMs: 125000
+  #             # Optional overall deadline per call across retries and attempts; also
+  #             # bounds durable requests. A command queues only for what this leaves
+  #             # after its timeout and 10s grace, so with 240s here a 210s ceiling
+  #             # is lowered to 170s to keep a 60s admission window.
+  #             # maxRunTimeoutMs: 240000
   #             # Optional command admission allowance before local dispatch overhead.
-  #             # Omission reserves 10s; valid range: 1000–300000 ms. The HTTP budget
-  #             # must exceed this allowance plus 10s settlement/delivery grace;
-  #             # with the 10s default, a budget of 20s or less is rejected.
-  #             # Smaller allowances give a busy worker less time to accept the call.
+  #             # Omission reserves a quarter of the total budget, between 10s and 60s;
+  #             # valid range: 1000–300000 ms. The budget must exceed this allowance
+  #             # plus 10s settlement/delivery grace; with no explicit allowance, a
+  #             # budget of 20s or less is rejected. Set 10000 to keep the former fixed
+  #             # reserve. Smaller allowances give a busy worker less time to accept
+  #             # the call.
   #             # minCommandAdmissionMs: 10000
   #           permissions:
   #             fileWrite:
@@ -1511,6 +1583,30 @@ endpoints:
   #     - 'gpt-4o'
   #     - name: 'gpt-3.5-turbo'
   #       vision: false
+  #   # (optional) Prompt caching on first-party OpenAI. The same four options are
+  #   # available under `azureOpenAI` and, as a global default, under `endpoints.all`.
+  #   # A gateway or `custom` OpenAI-compatible endpoint ignores them: it shares the
+  #   # request shape but not the caching contract.
+  #   #
+  #   # Send a deterministic `prompt_cache_key` derived from everything that decides
+  #   # what the model reads before the conversation, the stable instruction prefix,
+  #   # the bound tool schemas, the delegation and handoff tools an agent generates,
+  #   # the output schema and the API mode. Changing an agent's instructions or tools
+  #   # yields a new key, so nothing needs invalidating, and models before GPT-5.6 get
+  #   # a stable key to route cache lookups on. What varies per conversation stays out,
+  #   # so a new chat reuses the prefix the last one wrote.
+  #   # Disabled unless set to true.
+  #   # promptCacheKey: true
+  #   # What that key partitions by. `user` (the default) gives every user their own
+  #   # cache accounting, matching the per-user split the `user` field already
+  #   # produces. `shared` drops the user from the key so everyone running the same
+  #   # agent reuses one cached prefix, one cache write instead of one per user ,
+  #   # at the cost of shared accounting, and of letting a user learn from a cache
+  #   # hit that someone else already sent a prompt they can guess.
+  #   # promptCacheScope: user
+  #   # `prompt_cache_retention`. Omit for the provider's own in-memory lifetime;
+  #   # `24h` opts into extended retention and is billed for it.
+  #   # promptCacheRetention: 24h
   # google:
   #   # (optional) List the Gemini chat models your server GOOGLE_KEY can access,
   #   # so new releases appear without a config change. GOOGLE_MODELS still wins.

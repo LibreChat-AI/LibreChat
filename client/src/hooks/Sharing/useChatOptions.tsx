@@ -261,6 +261,17 @@ export default function useChatOptions({
 
   const items: t.MenuItemProps[] = [
     ...sharedItems,
+    {
+      id: 'conversation-playground',
+      icon: <FlaskConical className={iconClass} aria-hidden="true" />,
+      label: localize('com_ui_playground'),
+      show: canOfferPlayground,
+      ariaChecked: playground.active,
+      // Keep the menu geometry fixed when eligibility resolves after opening.
+      className: playground.offered ? undefined : 'invisible',
+      disabled: !playground.offered || playground.disabled || (!playground.active && isGenerating),
+      onClick: playground.toggle,
+    },
     { separate: true },
     {
       label: localize('com_ui_rename'),
@@ -307,17 +318,6 @@ export default function useChatOptions({
       hideOnClick: false,
       ref: deleteRef,
       render: (props) => <button {...props} />,
-    },
-    {
-      id: 'conversation-playground',
-      icon: <FlaskConical className={iconClass} aria-hidden="true" />,
-      label: localize('com_ui_playground'),
-      show: canOfferPlayground,
-      ariaChecked: playground.active,
-      // Keep the menu geometry fixed when eligibility resolves after opening.
-      className: playground.offered ? undefined : 'invisible',
-      disabled: !playground.offered || playground.disabled || (!playground.active && isGenerating),
-      onClick: playground.toggle,
     },
   ];
 

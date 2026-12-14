@@ -52,6 +52,8 @@ interface QueuedTurnHttpMethods extends AgentQueuedTurnMethods {
 }
 
 export interface AgentQueuedTurnHttpDeps {
+  /** Internal-only exact target captured by the session approval. */
+  sessionTarget?: Parameters<AgentQueuedTurnMethods['enqueueAgentQueuedTurn']>[0]['sessionTarget'];
   protocolVersion?: 2;
   methods: QueuedTurnHttpMethods;
   lifecycle: Pick<AgentQueuedTurnLifecycle, 'schedule' | 'cancel'>;
@@ -424,6 +426,7 @@ export async function handleAgentQueuedTurnEnqueue(
       ...(input.codeApprovalMode != null && { codeApprovalMode: input.codeApprovalMode }),
       ...(input.reasoningOverride != null && { reasoningOverride: input.reasoningOverride }),
       priority: false,
+      ...(deps.sessionTarget && { sessionTarget: deps.sessionTarget }),
       ...(input.expectedPredecessorCreatedAt != null && {
         expectedPredecessorCreatedAt: input.expectedPredecessorCreatedAt,
       }),
@@ -431,7 +434,9 @@ export async function handleAgentQueuedTurnEnqueue(
     };
     const queued = await deps.methods.enqueueAgentQueuedTurn({
       ...enqueueInput,
-      ...((input.codeApprovalMode != null || ephemeralRun != null) && {
+      ...((input.codeApprovalMode != null ||
+        ephemeralRun != null ||
+        deps.sessionTarget != null) && {
         deliveryReservation: createQueuedTurnDeliveryReservation(enqueueInput),
       }),
     });

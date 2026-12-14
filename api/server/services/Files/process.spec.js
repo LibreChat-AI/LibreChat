@@ -129,6 +129,7 @@ jest.mock('@librechat/api', () => {
     ...jest.requireActual('../../../../packages/api/src/files/finalize'),
     ...jest.requireActual('../../../../packages/api/src/storage/discard'),
     ...jest.requireActual('../../../../packages/api/src/files/ocr'),
+    ...jest.requireActual('../../../../packages/api/src/files/mistral/auth'),
     ...jest.requireActual('../../../../packages/api/src/files/mime'),
     sanitizeFilename: jest.fn((n) => n),
     /** Grants both; these specs vary the capability set, not the role. */

@@ -2,8 +2,10 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { FileSources } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
-import type { AddressInfo } from 'node:net';
 import type { SendFeedbackScoreParams } from './feedback';
+
+type Export = typeof import('./feedback').exportBrowserFeedback;
+type Read = Parameters<Export>[2];
 
 const path = '/api/public/scores';
 const traceId = '86d413435f8b0d7f32d4d010ce769e2e';
@@ -32,6 +34,7 @@ async function listen(authorization: string) {
     body: string;
   }> = [];
   let status = 204;
+  let location: string | undefined;
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -44,15 +47,19 @@ async function listen(authorization: string) {
       body: Buffer.concat(chunks).toString('utf8'),
     });
     res.statusCode = req.headers.authorization === authorization ? status : 401;
+    if (location) res.setHeader('Location', location);
     res.end(res.statusCode === 204 ? undefined : upstreamBody);
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected a TCP server');
   return {
-    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    url: `http://127.0.0.1:${address.port}`,
     requests,
-    setStatus: (value: number) => {
+    setStatus: (value: number, redirect?: string) => {
       status = value;
+      location = redirect;
     },
     close: () =>
       new Promise<void>((resolve, reject) => {
@@ -68,6 +75,9 @@ let central: Awaited<ReturnType<typeof listen>>;
 let tenant: Awaited<ReturnType<typeof listen>>;
 let config: AppConfig;
 let sender: typeof import('./feedback').sendFeedbackScore;
+let browser: Export;
+let traceFor: typeof import('./trace').traceIdForMessage;
+let tenants: typeof import('@librechat/data-schemas').tenantStorage;
 let destinations: typeof import('./destinations').getLangfuseTraceDestinationIds;
 let logger: typeof import('@librechat/data-schemas').logger;
 let env: NodeJS.ProcessEnv;
@@ -96,7 +106,9 @@ beforeAll(async () => {
   // Credentials and score environment are captured at module load.
   const schemas = await import('@librechat/data-schemas');
   logger = schemas.logger;
-  ({ sendFeedbackScore: sender } = await import('./feedback'));
+  tenants = schemas.tenantStorage;
+  ({ sendFeedbackScore: sender, exportBrowserFeedback: browser } = await import('./feedback'));
+  ({ traceIdForMessage: traceFor } = await import('./trace'));
   ({ getLangfuseTraceDestinationIds: destinations } = await import('./destinations'));
   config = {
     config: {},
@@ -256,5 +268,130 @@ it('allows full feedback and the configured gateway header at a single origin wi
     ...minimized,
     comment: 'fixture-tag: fixture-private-text',
     metadata: { ...minimized.metadata, sender: 'Fixture Sender', tag: 'fixture-tag' },
+  });
+});
+
+describe('browser feedback export', () => {
+  const user = { id: 'owner', tenantId: 'tenant-a' };
+  const feedback = {
+    rating: 'thumbsDown',
+    tag: 'other',
+    text: 'browser-private-canary',
+  } satisfies NonNullable<Parameters<Export>[1]['feedback']>;
+
+  async function message(): Promise<Parameters<Export>[1]> {
+    return {
+      messageId: 'failed-response',
+      conversationId: 'conversation',
+      isCreatedByUser: false,
+      feedback,
+      langfuseRunId: 'original-run',
+      langfuseSampled: true,
+      langfuseCentralTraceExportEnabled: true,
+      langfuseDestinationIds: await destinations(config, traceId, true),
+    };
+  }
+
+  function submit(
+    row: Parameters<Export>[1],
+    read: Read,
+    admission = config,
+    tenantId = user.tenantId,
+    retentionDeadline?: Date,
+  ): Promise<void> {
+    return tenants.run({ tenantId }, () =>
+      browser({ user, config: admission }, row, read, retentionDeadline),
+    );
+  }
+
+  it('withholds when strict policy is missing, fails, or declares protection, then recovers', async () => {
+    const row = await message();
+    const protectedConfig: AppConfig = {
+      ...config,
+      config: {
+        ...config.config,
+        outputProtection: {
+          version: 1,
+          assistantText: { starterPatterns: [], customPatterns: [], timeoutMs: 5_000 },
+        },
+      },
+    };
+    const read = jest
+      .fn<ReturnType<Read>, Parameters<Read>>()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error(feedback.text))
+      .mockResolvedValueOnce(protectedConfig)
+      .mockResolvedValueOnce({ ...config, filters: { feedback: { pii: { action: 'audit' } } } })
+      .mockResolvedValue(config);
+
+    await submit(row, read);
+    await submit(row, read);
+    await submit(row, read);
+    await submit(row, read);
+    await submit(row, read, protectedConfig);
+    expect(read).toHaveBeenCalledTimes(4);
+    expect(read).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: user.id,
+        tenantId: user.tenantId,
+        failClosed: true,
+        skipRuntimeAugmentation: true,
+      }),
+    );
+    expect(central.requests).toEqual([]);
+    expect(tenant.requests).toEqual([]);
+
+    await submit(row, read);
+    for (const sink of [central, tenant]) {
+      expect(sink.requests).toHaveLength(1);
+      expect(JSON.parse(sink.requests[0].body)).toMatchObject({
+        traceId: traceFor('original-run'),
+        value: 0,
+      });
+      expect(sink.requests[0].body).not.toContain(feedback.text);
+    }
+  });
+
+  it('never resolves policy for legacy routing, an expired source, or the wrong tenant', async () => {
+    const row = await message();
+    const read = jest.fn(async () => config);
+    await submit({ ...row, langfuseSampled: undefined }, read);
+    await submit({ ...row, langfuseDestinationIds: undefined }, read);
+    await submit({ ...row, langfuseDestinationIds: [] }, read);
+    await submit({ ...row, langfuseCentralTraceExportEnabled: undefined }, read);
+    await submit({ ...row, feedback: undefined, langfuseDestinationIds: undefined }, read);
+    await submit({ ...row, isUserSubmitted: true }, read);
+    await submit({ ...row, feedback: { rating: 'thumbsDown', tag: 'unverified-tag' } }, read);
+    await submit({ ...row, expiredAt: new Date(0) }, read);
+    await submit(row, read, config, 'tenant-b');
+    await submit(row, read, config, user.tenantId, new Date(0));
+    await submit(row, read, config, user.tenantId, new Date(Date.now() + 60_000));
+    expect(read).not.toHaveBeenCalled();
+    expect(central.requests).toEqual([]);
+    expect(tenant.requests).toEqual([]);
+  });
+
+  it('honors central opt-out and never sends to a replacement project, even for a delete', async () => {
+    const row = { ...(await message()), langfuseCentralTraceExportEnabled: false };
+    const replaced: AppConfig = {
+      ...config,
+      langfuse: { ...config.langfuse, projectId: 'replacement' },
+    };
+    await submit({ ...row, feedback: undefined }, async () => replaced);
+    expect(central.requests).toEqual([]);
+    expect(tenant.requests).toEqual([]);
+
+    await submit(row, async () => config);
+    await submit({ ...row, feedback: undefined }, async () => config);
+    expect(central.requests).toEqual([]);
+    expect(tenant.requests.map(({ method }) => method)).toEqual(['POST', 'DELETE']);
+  });
+
+  it('does not follow a score redirect outside the recorded project', async () => {
+    const row = { ...(await message()), langfuseCentralTraceExportEnabled: false };
+    tenant.setStatus(307, `${central.url}${path}`);
+    await submit(row, async () => config);
+    expect(tenant.requests).toHaveLength(1);
+    expect(central.requests).toEqual([]);
   });
 });

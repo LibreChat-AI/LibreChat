@@ -71,6 +71,10 @@ type AnyObject = { [key: string]: unknown };
 export type ConfigOverrideLayer = Pick<Config, 'principalType' | 'priority' | 'overrides'> & {
   principalId: { toString(): string };
   tombstones?: readonly unknown[];
+  /** Verified platform-authorized sections; absent entries are untrusted. */
+  platformSections?: Record<string, string>;
+  configVersion?: number;
+  tenantId?: string;
   /** The document's identity: the last tie-break of merge precedence. */
   _id?: { toString(): string } | null;
 };

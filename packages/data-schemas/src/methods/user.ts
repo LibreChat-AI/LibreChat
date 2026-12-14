@@ -1,4 +1,4 @@
-import mongoose, { FilterQuery } from 'mongoose';
+import mongoose, { QueryFilter } from 'mongoose';
 import { AUTH_USER_DOC_MAX_AGE_MS } from 'librechat-data-provider';
 import type {
   ChannelStorageConfig,
@@ -69,11 +69,11 @@ export function createUserMethods(
     userId: string,
   ) => Promise<{ _id: string; tenantId?: string; role?: string; termsAccepted?: boolean } | null>;
   findUser: (
-    searchCriteria: FilterQuery<IUser>,
+    searchCriteria: QueryFilter<IUser>,
     fieldsToSelect?: string | string[] | null,
   ) => Promise<IUser | null>;
   findUsers: (
-    searchCriteria: FilterQuery<IUser>,
+    searchCriteria: QueryFilter<IUser>,
     fieldsToSelect?: string | string[] | null,
     options?: { limit?: number; offset?: number; sort?: Record<string, 1 | -1> },
   ) => Promise<IUser[]>;
@@ -82,7 +82,7 @@ export function createUserMethods(
   ) => Promise<Array<Pick<IUser, '_id' | 'name' | 'username'>>>;
   /** Users' display names (name, else username) by id; an id that is not a user is left out. */
   getUserNames: (ids: string[]) => Promise<Map<string, string>>;
-  countUsers: (filter?: FilterQuery<IUser>) => Promise<number>;
+  countUsers: (filter?: QueryFilter<IUser>) => Promise<number>;
   countUsersForBootstrap: () => Promise<number>;
   createUser: (
     data: CreateUserRequest,
@@ -97,13 +97,13 @@ export function createUserMethods(
   updateUser: (
     userId: string,
     updateData: Partial<IUser>,
-    expectedState?: FilterQuery<IUser>,
+    expectedState?: QueryFilter<IUser>,
     options?: { preserveExpiresAt?: boolean },
   ) => Promise<IUser | null>;
   updateProviderUser: (
     userId: string,
     data: Partial<IUser>,
-    guard?: FilterQuery<IUser>,
+    guard?: QueryFilter<IUser>,
   ) => Promise<IUser | null>;
   awaitAuthUserDocEviction: (userId: string) => Promise<void>;
   consumeBackupCode: (userId: string, codeHash: string) => Promise<boolean>;
@@ -240,7 +240,7 @@ export function createUserMethods(
    * Normalizes email fields in search criteria to lowercase and trimmed.
    * Handles both direct email fields and $or arrays containing email conditions.
    */
-  function normalizeEmailInCriteria<T extends FilterQuery<IUser>>(criteria: T): T {
+  function normalizeEmailInCriteria<T extends QueryFilter<IUser>>(criteria: T): T {
     const normalized = { ...criteria };
     if (typeof normalized.email === 'string') {
       normalized.email = normalized.email.trim().toLowerCase();
@@ -261,7 +261,7 @@ export function createUserMethods(
    * Email fields in searchCriteria are automatically normalized to lowercase for case-insensitive matching.
    */
   async function findUser(
-    searchCriteria: FilterQuery<IUser>,
+    searchCriteria: QueryFilter<IUser>,
     fieldsToSelect?: string | string[] | null,
   ): Promise<IUser | null> {
     const User = mongoose.models.User as mongoose.Model<IUser>;
@@ -274,7 +274,7 @@ export function createUserMethods(
   }
 
   async function findUsers(
-    searchCriteria: FilterQuery<IUser>,
+    searchCriteria: QueryFilter<IUser>,
     fieldsToSelect?: string | string[] | null,
     options?: { limit?: number; offset?: number; sort?: Record<string, 1 | -1> },
   ): Promise<IUser[]> {
@@ -312,7 +312,7 @@ export function createUserMethods(
   /**
    * Count the number of user documents in the collection based on the provided filter.
    */
-  async function countUsers(filter: FilterQuery<IUser> = {}): Promise<number> {
+  async function countUsers(filter: QueryFilter<IUser> = {}): Promise<number> {
     const User = mongoose.models.User;
     return await User.countDocuments(filter);
   }
@@ -470,7 +470,7 @@ export function createUserMethods(
   async function updateUser(
     userId: string,
     updateData: Partial<IUser>,
-    expectedState: FilterQuery<IUser> = {},
+    expectedState: QueryFilter<IUser> = {},
     options: { preserveExpiresAt?: boolean } = {},
   ): Promise<IUser | null> {
     const User = mongoose.models.User;
@@ -503,7 +503,7 @@ export function createUserMethods(
     userId: string,
     favorites: NonNullable<IUser['favorites']>,
     updateOperation: Record<string, unknown>,
-    expectedState: FilterQuery<IUser>,
+    expectedState: QueryFilter<IUser>,
   ): Promise<IUser | null> {
     const User = mongoose.models.User as mongoose.Model<IUser>;
     const after = favoritedAgentIds(User.castObject({ favorites }).favorites);
@@ -560,7 +560,7 @@ export function createUserMethods(
   async function updateProviderUser(
     userId: string,
     data: Partial<IUser>,
-    guard: FilterQuery<IUser> = {},
+    guard: QueryFilter<IUser> = {},
   ) {
     if (data.name === undefined) {
       return updateUser(userId, data, guard);

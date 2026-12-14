@@ -7,7 +7,9 @@ const mongoose = require('mongoose');
 const { discordChannelConfigSchema } = require('librechat-data-provider');
 const {
   createDiscordIngressRuntime,
+  normalizeDiscordInteraction,
   createDiscordExecutionRuntime,
+  createDiscordDeploymentKeys,
   encryptCredential,
 } = require('@librechat/api');
 const {
@@ -72,9 +74,13 @@ const common = {
   serviceToken: () => process.env.DISCORD_SERVICE_TOKEN,
   slackToken: () => process.env.CHANNEL_SERVICE_TOKEN,
   credentialKey: () => process.env.CREDS_KEY,
+  keys: createDiscordDeploymentKeys(process.env),
 };
+const logger = { info: () => {}, warn: () => {} };
 const ingress = createDiscordIngressRuntime({
   ...common,
+  channels: { normalize: normalizeDiscordInteraction },
+  logger,
   readSettings,
   markFlushed: createDiscordAckMarker(db),
   inbox: createDiscordInboxStorage.bind(null, db),
@@ -94,7 +100,7 @@ const work = createDiscordExecutionRuntime({
     throw new Error('Unexpected external Discord request');
   },
   webBase: 'http://localhost:3080',
-  logger: { warn: () => {} },
+  logger,
 });
 
 const app = express();

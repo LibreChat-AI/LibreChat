@@ -16,6 +16,23 @@ describe('standardCache in-memory serialization', () => {
     }
   });
 
+  it('bounds Discord metadata by entry count and sweeps expired entries without a read', async () => {
+    jest.useFakeTimers();
+    const cache = standardCache(CacheKeys.DISCORD_METADATA);
+    const store = cache.store as { size: number };
+    try {
+      for (let index = 0; index <= 1000; index++) await cache.set(String(index), 'v', 45_000);
+      expect(store.size).toBe(1000);
+      expect(await cache.get('0')).toBeUndefined();
+      expect(await cache.get('1000')).toBe('v');
+      jest.advanceTimersByTime(45_001);
+      expect(store.size).toBe(0);
+    } finally {
+      await cache.clear();
+      jest.useRealTimers();
+    }
+  });
+
   it('returns copies, never references into the store', async () => {
     const cache = standardCache('memory-serializer-copies');
     const stored = { nested: { list: [1, 2, 3] } };

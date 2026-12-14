@@ -75,7 +75,7 @@ export function createChannelIdentityModel(
   );
   schema.index({ tenantId: 1, linkId: 1 }, { unique: true });
   schema.index({ tenantId: 1, ticketHash: 1 }, { unique: true });
-  schema.index({ tenantId: 1, userId: 1 });
+  schema.index({ tenantId: 1, userId: 1, _id: 1 });
   applyTenantIsolation(schema);
   return (
     mongoose.models.ChannelIdentity ??

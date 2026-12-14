@@ -7,7 +7,7 @@ import type {
   SkillsScope,
   AgentProvider,
   TMessageTrigger,
-} from 'src/schemas';
+} from '../schemas';
 import type { TPromptGroupSource, NativePromptSelection, LangfusePromptSelection } from '../types';
 import type { FunctionTool, AgentToolOptions, ToolApprovalGrantBinding } from './tools';
 import type { TTokenUsageEvent, TContextUsageEvent, TPendingSteer } from './runs';
@@ -15,7 +15,7 @@ import type { StatefulCodeEnvironment } from '../stateful-code';
 import type { SummaryContentPart } from './content';
 import type { TFile } from './files';
 import { StepTypes, ContentTypes, ToolCallTypes } from './runs';
-import { ArtifactModes } from 'src/artifacts';
+import { ArtifactModes } from '../artifacts';
 import { EToolResources } from './tools';
 export {
   STATEFUL_CODE_ENVIRONMENTS,
@@ -608,6 +608,8 @@ export namespace Agents {
     /** Stable identifier used in approval URLs */
     actionId: string;
     streamId: string;
+    /** Agent that owns this pause, safe to echo in a resume request. */
+    resumeAgentId?: string;
     conversationId?: string;
     /** Stable per-turn identifier (LangGraph checkpoint_ns) when available */
     runId?: string;
@@ -1200,7 +1202,7 @@ export type Agent = {
   repositoryInstructions?: 'prefer' | 'defer' | 'off';
   /** Non-secret Git authorship injected into this agent's sandboxed commands. */
   git_identity?: AgentGitIdentity | null;
-  artifacts?: ArtifactModes;
+  artifacts?: ArtifactModes | '';
   recursion_limit?: number;
   isPublic?: boolean;
   /**

@@ -11,11 +11,13 @@ import {
   roleDefaults,
   EModelEndpoint,
   PermissionTypes,
+  SHARE_SCOPE_TYPES,
   getConfigDefaults,
+  getSharingConflicts,
   normalizeEndpointName,
 } from 'librechat-data-provider';
+import type { TPreset, ShareScopeType } from 'librechat-data-provider';
 import type { IRole, AppConfig } from '@librechat/data-schemas';
-import type { TPreset } from 'librechat-data-provider';
 import type { RecordAuditEntry } from '~/admin/audit';
 import { getOpenAIEndpointParameters } from '~/endpoints/openai/parameters';
 import { diffRolePermissions, recordSystemAuditEntry } from '~/admin/audit';
@@ -24,6 +26,15 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 import { isMemoryEnabled } from '~/memory/config';
 
 type RolePermissions = Partial<Record<PermissionTypes, Record<string, boolean | undefined>>>;
+
+/** The librechat.yaml `interface` section of each resource type with sharing scopes. */
+const shareSections = {
+  [PermissionTypes.AGENTS]: 'agents',
+  [PermissionTypes.PROMPTS]: 'prompts',
+  [PermissionTypes.MCP_SERVERS]: 'mcpServers',
+  [PermissionTypes.REMOTE_AGENTS]: 'remoteAgents',
+  [PermissionTypes.SKILLS]: 'skills',
+} as const satisfies Record<ShareScopeType, string>;
 
 /** The preset fields that select a spec's endpoint and its `web_search` request. */
 type SpecPreset = Partial<Pick<TPreset, 'endpoint' | 'model' | 'web_search'>>;
@@ -1050,6 +1061,39 @@ export async function updateInterfacePermissions(
           };
         }
       }
+    }
+
+    /**
+     * An explicit `shareGroups` (or, without it, `share`) in librechat.yaml sets SHARE_GROUPS.
+     * A role stored before SHARE_GROUPS existed inherits its SHARE (`initializeRoles`, and
+     * `getShareScopes` for roles it does not seed), so what it could share is unchanged.
+     */
+    for (const type of SHARE_SCOPE_TYPES) {
+      const section = interfaceConfig?.[shareSections[type]];
+      const configured =
+        typeof section === 'object' && section != null
+          ? (section.shareGroups ?? section.share)
+          : undefined;
+      const queued = permissionsToUpdate[type];
+      if (
+        configured === undefined ||
+        (!queued && existingPermissions?.[type]?.[Permissions.SHARE_GROUPS] === configured)
+      ) {
+        continue;
+      }
+      permissionsToUpdate[type] = { ...queued, [Permissions.SHARE_GROUPS]: configured };
+    }
+
+    const conflicts = getSharingConflicts({ ...existingPermissions, ...permissionsToUpdate });
+    if (conflicts.length > 0) {
+      logger.warn(
+        `Role '${roleName}': sharing scopes are on without the people picker lookup they need, ` +
+          `so they cannot be used until it is on: ${conflicts
+            .map(
+              ({ permissionType, scope, lookup }) => `${permissionType} ${scope} needs ${lookup}`,
+            )
+            .join('; ')}`,
+      );
     }
 
     const webSearchUse =

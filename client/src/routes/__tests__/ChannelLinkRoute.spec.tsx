@@ -177,6 +177,32 @@ test('authenticated reload retains an unconsumed ticket and authoritative expiry
   expect(savedTicket().ticket).toBe(ticket);
 });
 
+test('a reload after approving a Discord code ticket shows the code again', async () => {
+  authenticated();
+  const discord = `discord.${ticket}`;
+  post.mockResolvedValue({
+    ok: true,
+    value: {
+      provider: 'discord',
+      state: 'accepted',
+      revision: 'revision',
+      expiresAtMs: Date.now() + 60_000,
+      accountLabel: 'Owner',
+      scopeType: 'channel',
+      authMode: 'modal_pin',
+      nextStep: 'modal_pin',
+      pin: 'K7QF2M',
+    },
+  });
+  window.history.replaceState({}, '', `/channels/link#${discord}`);
+  const first = renderRoute();
+  await screen.findByText('K7QF2M');
+  await waitFor(() => expect(savedTicket().ticket).toBe(discord));
+  first.unmount();
+  renderRoute();
+  expect(await screen.findByText('K7QF2M')).toBeInTheDocument();
+});
+
 test('transient preview 401 retains the ticket for sign-in and retry', async () => {
   authenticated();
   post.mockRejectedValueOnce({ response: { status: 401 } });
@@ -274,6 +300,64 @@ test.each(['maximum', 'authoritative'])('expired %s tab ticket cannot be reused'
   expect(savedTicket()).toBeNull();
   expect(post).not.toHaveBeenCalled();
 });
+
+test('restoring an expired Discord ticket gives Discord recovery without submitting the ticket', async () => {
+  sessionStorage.setItem(
+    storageKey,
+    JSON.stringify({
+      ticket: 'discord.' + 'B'.repeat(43),
+      savedAt: Date.now() - 2000,
+      expiresAtMs: Date.now() - 1000,
+    }),
+  );
+  authenticated();
+  const first = renderRoute();
+  expect(await screen.findByText('com_ui_discord_consent_expired')).toBeInTheDocument();
+  expect(savedTicket()).toBeNull();
+  first.unmount();
+  renderRoute();
+  expect(await screen.findByText('com_ui_discord_consent_expired')).toBeVisible();
+  expect(post).not.toHaveBeenCalled();
+});
+
+test('an expired Discord link keeps only its recovery destination through login', async () => {
+  sessionStorage.setItem(
+    storageKey,
+    JSON.stringify({
+      ticket: 'discord.' + 'B'.repeat(43),
+      savedAt: Date.now() - 2000,
+      expiresAtMs: Date.now() - 1000,
+    }),
+  );
+  const before = renderRoute();
+  await screen.findByTestId('login');
+  const destination = new URLSearchParams(window.location.search).get('redirect_to');
+  expect(destination).toBe('/channels/link?expired=discord');
+  expect(savedTicket()).toBeNull();
+  before.unmount();
+  window.history.replaceState({}, '', destination!);
+  authenticated();
+  renderRoute();
+  expect(await screen.findByText('com_ui_discord_consent_expired')).toBeVisible();
+  expect(post).not.toHaveBeenCalled();
+});
+
+test.each(['expired', 'invalid_ticket', 'revoked'] as const)(
+  'a Discord ticket rejected as %s keeps recovery after a reload',
+  async (code) => {
+    authenticated();
+    window.history.replaceState({}, '', '/channels/link#discord.' + 'B'.repeat(43));
+    post.mockResolvedValueOnce({ ok: false, error: { code } });
+    const first = renderRoute();
+    await screen.findByText('com_ui_discord_consent_expired');
+    await waitFor(() => expect(savedTicket()).toBeNull());
+    await waitFor(() => expect(window.location.search).toBe('?expired=discord'));
+    first.unmount();
+    renderRoute();
+    expect(await screen.findByText('com_ui_discord_consent_expired')).toBeVisible();
+    expect(post).toHaveBeenCalledTimes(1);
+  },
+);
 
 test.each(['expired', 'revoked', 'invalid_ticket'] as const)(
   'server %s clears persisted ticket',

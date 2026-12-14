@@ -4,6 +4,7 @@ import { ChatOpenAI } from '@librechat/agents/llm/openai';
 import { HumanMessage } from '@librechat/agents/langchain/messages';
 import { logger, baseLogFormat, jsonTruncateFormat, tenantStorage } from '@librechat/data-schemas';
 import {
+  decideDestinationWrite,
   FileSources,
   outputProtectionSchema,
   setPiiRegexProgramSizer,
@@ -31,6 +32,18 @@ import { createToolExecuteHandler } from '~/agents/handlers';
 import { protectCalculatorHandler } from './calculator';
 import { getPiiRegexProgramSize } from './programSize';
 import { createRun } from '~/agents/run';
+
+jest.mock('librechat-data-provider', () => {
+  const actual =
+    jest.requireActual<typeof import('librechat-data-provider')>('librechat-data-provider');
+  return { ...actual, decideDestinationWrite: jest.fn(actual.decideDestinationWrite) };
+});
+
+const decide = jest.mocked(decideDestinationWrite);
+const actual =
+  jest.requireActual<typeof import('librechat-data-provider')>(
+    'librechat-data-provider',
+  ).decideDestinationWrite;
 
 const canary = 'synthetic private marker';
 const toolText = {
@@ -71,6 +84,10 @@ const agent = {
 const call = { id: 'call_calc', name: definition.name, args: { input: '6 * 7' } };
 
 beforeAll(() => setPiiRegexProgramSizer(getPiiRegexProgramSize));
+
+beforeEach(() => {
+  decide.mockReset().mockImplementation(actual);
+});
 
 async function fixture(
   overrides: Partial<Parameters<typeof createRun>[0]> = {},
@@ -183,12 +200,17 @@ it('releases approved text to model reuse, events, and the job snapshot only aft
     try {
       await Promise.race([started, pending]);
       expect(modelStream).toHaveBeenCalledTimes(1);
+      expect(decide).not.toHaveBeenCalled();
       expect(JSON.stringify(event.mock.calls)).not.toContain('"output":"42"');
       expect(JSON.stringify(await resume())).not.toContain('"output":"42"');
     } finally {
       finish();
       await pending;
     }
+    expect(decide).toHaveBeenCalledWith(
+      expect.objectContaining({ destination: 'tool_result', scope: 'run' }),
+      expect.objectContaining({ proof: 'clean' }),
+    );
     expect(loader).toHaveBeenCalledTimes(1);
     expect(invoke).toHaveBeenCalledTimes(1);
     expect(toolEndCallback).not.toHaveBeenCalled();
@@ -205,6 +227,7 @@ it('releases approved text to model reuse, events, and the job snapshot only aft
 
 it.each([
   ['blocked', canary],
+  ['blocked', ''],
   ['unsupported', '[1, 2]'],
   ['overflow', 'a'.repeat(81)],
 ] as const)('withholds %s results before any completion or model reuse', async (code, text) => {
@@ -213,8 +236,68 @@ it.each([
   await expect(stream()).rejects.toMatchObject({ code });
   expect(invoke).toHaveBeenCalledTimes(1);
   expect(toolEndCallback).not.toHaveBeenCalled();
-  expect(JSON.stringify(event.mock.calls)).not.toContain(text);
+  if (text !== '') expect(JSON.stringify(event.mock.calls)).not.toContain(text);
+  expect(JSON.stringify(event.mock.calls)).not.toContain('"output":');
   expect(modelStream).toHaveBeenCalledTimes(1);
+  expect(decide).not.toHaveBeenCalled();
+});
+
+it.each(['missing', 'audit_only', 'wrong_run', 'stale_write'] as const)(
+  'withholds a clean result with %s evidence and admits a fresh run',
+  async (reason) => {
+    const { stream, toolEndCallback, contentParts, modelStream } = await fixture();
+    decide.mockImplementationOnce((write, evidence) => {
+      if (reason === 'missing' || evidence == null) return actual(write);
+      if (reason === 'audit_only') return actual(write, { ...evidence, proof: 'audit_only' });
+      const binding =
+        reason === 'wrong_run'
+          ? { ...evidence.binding, scopeId: 'wrong-run' }
+          : { ...evidence.binding, writeId: 'old-write' };
+      return actual(write, { ...evidence, binding });
+    });
+    await expect(stream()).rejects.toMatchObject({ code: 'blocked' });
+    expect(modelStream).toHaveBeenCalledTimes(1);
+    expect(toolEndCallback).not.toHaveBeenCalled();
+    expect(JSON.stringify(contentParts)).not.toContain('"output":"42"');
+
+    const fresh = await fixture();
+    await fresh.stream();
+    expect(fresh.modelStream).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(fresh.contentParts)).toContain('"output":"42"');
+    expect(decide).toHaveBeenCalledTimes(2);
+    expect(decide.mock.calls[1][0].binding.writeId).not.toBe(
+      decide.mock.calls[0][0].binding.writeId,
+    );
+  },
+);
+
+it('withholds a run under another tenant and permits a fresh run under its owner', async () => {
+  const scope = { tenantId: 'tenant-a', runId: 'calculator-run' };
+  const blocked = await tenantStorage.run({ tenantId: 'tenant-a' }, () => fixture(scope));
+  const fresh = await tenantStorage.run({ tenantId: 'tenant-a' }, () => fixture(scope));
+  const denied = tenantStorage.run({ tenantId: 'tenant-b' }, () => blocked.stream());
+  const allowed = tenantStorage.run({ tenantId: 'tenant-a' }, () => fresh.stream());
+  await Promise.all([expect(denied).rejects.toMatchObject({ code: 'blocked' }), allowed]);
+
+  expect(blocked.modelStream).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(blocked.contentParts)).not.toContain('"output":"42"');
+  expect(fresh.modelStream).toHaveBeenCalledTimes(2);
+  expect(JSON.stringify(fresh.contentParts)).toContain('"output":"42"');
+  expect(decide).toHaveBeenCalledWith(
+    expect.objectContaining({ binding: expect.objectContaining({ tenantId: 'tenant-a' }) }),
+    expect.objectContaining({ binding: expect.objectContaining({ tenantId: 'tenant-b' }) }),
+  );
+});
+
+it('leaves unprotected calculator results on the existing path', async () => {
+  const { stream, contentParts, modelStream } = await fixture({
+    appConfig: { fileStrategy: FileSources.local, imageOutputType: 'png', config: {} },
+  });
+  jest.spyOn(Calculator.prototype, '_call').mockResolvedValue(canary);
+  await stream();
+  expect(decide).not.toHaveBeenCalled();
+  expect(JSON.stringify(contentParts)).toContain(canary);
+  expect(modelStream).toHaveBeenCalledTimes(2);
 });
 
 it('does not fall back when the SDK inspector is unavailable or times out', async () => {

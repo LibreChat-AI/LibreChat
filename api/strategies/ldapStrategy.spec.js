@@ -7,6 +7,7 @@ jest.mock('@librechat/data-schemas', () => ({
     error: jest.fn(),
   },
   tenantStorage: { run: (_store, fn) => fn() },
+  getTenantId: jest.fn(() => undefined),
 }));
 
 jest.mock('@librechat/api', () => ({

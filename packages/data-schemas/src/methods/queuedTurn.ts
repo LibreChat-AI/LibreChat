@@ -7,7 +7,7 @@ import {
 } from 'librechat-data-provider';
 import type { TReasoningOverride } from 'librechat-data-provider';
 import type { CodeApprovalMode } from 'librechat-data-provider';
-import type { FilterQuery, Model, Types } from 'mongoose';
+import type { QueryFilter, Model, Types } from 'mongoose';
 import type {
   AgentQueuedTurnActiveRecord,
   AgentQueuedTurnClaim,
@@ -115,6 +115,7 @@ export interface EnqueueAgentQueuedTurnInput extends AgentQueuedTurnConversation
   agentId: string;
   parentMessageId: string;
   clientRequestId: string;
+  sessionTarget?: IAgentQueuedTurn['sessionTarget'];
   text: string;
   files?: readonly AgentQueuedTurnFileRef[];
   quotes?: readonly string[];
@@ -670,6 +671,7 @@ function normalizeEnqueue(input: EnqueueAgentQueuedTurnInput) {
     reasoningOverride: normalizeReasoningOverride(input.reasoningOverride),
     expectedPredecessorCreatedAt: normalizePredecessor(input.expectedPredecessorCreatedAt),
     priority: input.priority === true,
+    ...(input.sessionTarget != null && { sessionTarget: input.sessionTarget }),
     ...(input.steerSource != null && { steerSource: normalizeSteerSource(input.steerSource) }),
     ...(input.ephemeralRun != null && { ephemeralRun: normalizeEphemeralRun(input.ephemeralRun) }),
   };
@@ -746,6 +748,7 @@ function toRecord(turn: IAgentQueuedTurn): AgentQueuedTurnRecord {
     parentMessageId: turn.parentMessageId,
     clientRequestId: turn.clientRequestId,
     fingerprint: turn.fingerprint,
+    ...(turn.sessionTarget != null && { sessionTarget: turn.sessionTarget }),
     ...(turn.laneId != null && { laneId: turn.laneId }),
     sequence: turn.sequence,
     ...(turn.activeSlot != null && { activeSlot: turn.activeSlot }),
@@ -1243,6 +1246,9 @@ export function createAgentQueuedTurnMethods(
     if (input.ephemeralRun != null && input.deliveryReservation == null) {
       throw new TypeError('Ephemeral runs require a versioned delivery reservation');
     }
+    if (input.sessionTarget != null && input.deliveryReservation == null) {
+      throw new TypeError('Session turns require a versioned delivery reservation');
+    }
     const requestFingerprint = fingerprint(normalized);
     const existing = await Turn()
       .findOne({ ...scope, clientRequestId: normalized.clientRequestId })
@@ -1652,7 +1658,7 @@ export function createAgentQueuedTurnMethods(
     ) {
       throw new TypeError('Agent queued turn reconciliation lease is invalid');
     }
-    const eligible: FilterQuery<IAgentQueuedTurnDocument> = {
+    const eligible: QueryFilter<IAgentQueuedTurnDocument> = {
       admissionId: { $exists: true },
       admissionStartedAt: { $exists: true },
       deliveryKey: { $exists: true },
@@ -2184,7 +2190,7 @@ export function createAgentQueuedTurnMethods(
     const fence = {
       ...conversationScope(input),
       _id: input.queuedTurnId,
-      status: 'claimed',
+      status: 'claimed' as const,
       claimId: requireBoundedString(input.claimId, 128),
       claimBy: requireBoundedString(input.claimBy, 256),
     };
@@ -2365,17 +2371,23 @@ export function createAgentQueuedTurnMethods(
         }
 
         const rootPredecessorCreatedAt = normalizePredecessor(current.expectedPredecessorCreatedAt);
-        const resolvedPredecessor = await getEffectiveAgentQueuedTurnPredecessor({
-          user: current.user,
-          ...(current.tenantId != null && { tenantId: current.tenantId }),
-          conversationId: current.conversationId,
-          sequence: current.sequence,
-          rootParentMessageId: current.parentMessageId,
-          ...(rootPredecessorCreatedAt != null && {
-            expectedPredecessorCreatedAt: rootPredecessorCreatedAt,
-          }),
-          allowLegacyPredecessorInference: true,
-        });
+        const resolvedPredecessor =
+          current.sessionTarget != null
+            ? {
+                effectivePredecessorCreatedAt: rootPredecessorCreatedAt,
+                lineagePredecessorId: getRootLineagePredecessorId(current.parentMessageId),
+              }
+            : await getEffectiveAgentQueuedTurnPredecessor({
+                user: current.user,
+                ...(current.tenantId != null && { tenantId: current.tenantId }),
+                conversationId: current.conversationId,
+                sequence: current.sequence,
+                rootParentMessageId: current.parentMessageId,
+                ...(rootPredecessorCreatedAt != null && {
+                  expectedPredecessorCreatedAt: rootPredecessorCreatedAt,
+                }),
+                allowLegacyPredecessorInference: true,
+              });
         if (resolvedPredecessor === null) {
           const dead = await Turn()
             .findOneAndUpdate(

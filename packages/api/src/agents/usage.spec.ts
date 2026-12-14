@@ -1,10 +1,12 @@
 import { ContentTypes } from 'librechat-data-provider';
+import { getKeyId, tenantStorage } from '@librechat/data-schemas';
 import type { TContextUsageEvent, TTokenUsageEvent } from 'librechat-data-provider';
 import type { RecordUsageDeps, RecordUsageParams, SubagentUsageEvent } from './usage';
 import type { UsageMetadata } from '../stream/interfaces/IJobStore';
 import type { BulkWriteDeps, PricingFns } from './transactions';
 import {
   getModelEndUsage,
+  createUsageCollector,
   computeUsageCostUSD,
   aggregateEmittedUsage,
   createDetachedSubagentUsageRecorder,
@@ -661,6 +663,71 @@ describe('recordCollectedUsage', () => {
     });
   });
 
+  describe('cache fields the provider reports, zero included', () => {
+    it('records a zero-hit call as a structured row, and a call with no cache fields as a plain one', async () => {
+      await recordCollectedUsage(deps, {
+        ...baseParams,
+        collectedUsage: [
+          {
+            input_tokens: 900,
+            output_tokens: 40,
+            model: 'grok-4',
+            provider: 'xai',
+            input_token_details: { cache_read: 0 },
+          },
+          { input_tokens: 300, output_tokens: 10, model: 'deepseek-chat', provider: 'deepseek' },
+        ],
+      });
+
+      expect(mockSpendStructuredTokens).toHaveBeenCalledTimes(1);
+      expect(mockSpendStructuredTokens).toHaveBeenCalledWith(
+        expect.objectContaining({ model: 'grok-4' }),
+        { promptTokens: { input: 900, write: 0, read: 0 }, completionTokens: 40 },
+      );
+      expect(mockSpendTokens).toHaveBeenCalledTimes(1);
+      expect(mockSpendTokens).toHaveBeenCalledWith(
+        expect.objectContaining({ model: 'deepseek-chat' }),
+        { promptTokens: 300, completionTokens: 10 },
+      );
+    });
+
+    it('reads a missing Gemini cache count as a miss, since Gemini omits it', async () => {
+      await recordCollectedUsage(deps, {
+        ...baseParams,
+        collectedUsage: [
+          { input_tokens: 700, output_tokens: 20, model: 'gemini-4', provider: 'google' },
+        ],
+      });
+
+      expect(mockSpendTokens).not.toHaveBeenCalled();
+      expect(mockSpendStructuredTokens).toHaveBeenCalledWith(
+        expect.objectContaining({ model: 'gemini-4' }),
+        { promptTokens: { input: 700, write: 0, read: 0 }, completionTokens: 20 },
+      );
+    });
+
+    it('keeps a stopped call with no output as a structured row with its completion', async () => {
+      await recordCollectedUsage(deps, {
+        ...baseParams,
+        context: 'abort',
+        collectedUsage: [
+          {
+            input_tokens: 2052,
+            output_tokens: 0,
+            model: 'claude-sonnet-4-5',
+            provider: 'anthropic',
+            input_token_details: { cache_creation: 0, cache_read: 0 },
+          },
+        ],
+      });
+
+      expect(mockSpendStructuredTokens).toHaveBeenCalledWith(
+        expect.objectContaining({ context: 'abort' }),
+        { promptTokens: { input: 2052, write: 0, read: 0 }, completionTokens: 0 },
+      );
+    });
+  });
+
   describe('cache token handling - Anthropic format', () => {
     it('should use spendStructuredTokens for cache tokens (cache_*_input_tokens)', async () => {
       /** Cache-inclusive input_tokens (140 = 100 fresh + 25 write + 15 read). */
@@ -756,9 +823,9 @@ describe('recordCollectedUsage', () => {
         collectedUsage,
       });
 
-      expect(mockSpendTokens).toHaveBeenCalledWith(
+      expect(mockSpendStructuredTokens).toHaveBeenCalledWith(
         expect.objectContaining({ model: 'gemini-3-flash-preview' }),
-        { promptTokens: 80657, completionTokens: 2608 },
+        { promptTokens: { input: 80657, write: 0, read: 0 }, completionTokens: 2608 },
       );
       expect(result?.output_tokens).toBe(2608);
     });
@@ -779,9 +846,9 @@ describe('recordCollectedUsage', () => {
         collectedUsage,
       });
 
-      expect(mockSpendTokens).toHaveBeenCalledWith(
+      expect(mockSpendStructuredTokens).toHaveBeenCalledWith(
         expect.objectContaining({ model: 'gemini-3-flash-preview' }),
-        { promptTokens: 12, completionTokens: 297 },
+        { promptTokens: { input: 12, write: 0, read: 0 }, completionTokens: 297 },
       );
       expect(result?.output_tokens).toBe(297);
     });
@@ -2019,9 +2086,152 @@ describe('getModelEndUsage', () => {
     ).toBe(usage_metadata);
   });
 
+  it('bills DeepSeek cache hits read from the raw usage, and keeps a count the SDK reported', async () => {
+    const response_metadata = {
+      usage: { prompt_tokens: 100, prompt_cache_hit_tokens: 64, prompt_cache_miss_tokens: 36 },
+    };
+    const usage = getModelEndUsage({
+      usage_metadata: { input_tokens: 100, output_tokens: 5 },
+      response_metadata,
+    });
+    const reported = getModelEndUsage({
+      usage_metadata: {
+        input_tokens: 100,
+        output_tokens: 5,
+        input_token_details: { cache_read: 10 },
+      },
+      response_metadata,
+    });
+    const deps = {
+      spendTokens: jest.fn().mockResolvedValue(undefined),
+      spendStructuredTokens: jest.fn().mockResolvedValue(undefined),
+    };
+    await recordCollectedUsage(deps, {
+      user: 'user-123',
+      conversationId: 'convo-123',
+      collectedUsage: [{ ...usage, provider: 'deepseek' }],
+    });
+
+    expect(deps.spendStructuredTokens).toHaveBeenCalledWith(expect.anything(), {
+      promptTokens: { input: 36, write: 0, read: 64 },
+      completionTokens: 5,
+    });
+    expect(reported?.input_token_details?.cache_read).toBe(10);
+  });
+
+  it('keeps xAI cache reads from the raw usage and its own total when the finish chunk merged twice', () => {
+    const response_metadata = {
+      usage: {
+        prompt_tokens: 1000,
+        total_tokens: 1020,
+        prompt_tokens_details: { cached_tokens: 800 },
+      },
+    };
+    expect(
+      getModelEndUsage({
+        usage_metadata: { input_tokens: 1000, output_tokens: 20, total_tokens: 2040 },
+        response_metadata,
+      }),
+    ).toEqual({
+      input_tokens: 1000,
+      output_tokens: 20,
+      total_tokens: 1020,
+      input_token_details: { cache_read: 800 },
+    });
+    expect(
+      getModelEndUsage({
+        usage_metadata: {
+          input_tokens: 1000,
+          output_tokens: 20,
+          total_tokens: 1020,
+          input_token_details: { cache_read: 0 },
+        },
+        response_metadata,
+      })?.input_token_details?.cache_read,
+    ).toBe(0);
+  });
+
   it('returns undefined when the call reported no usage', () => {
     expect(getModelEndUsage(undefined)).toBeUndefined();
     expect(getModelEndUsage({ response_metadata: null })).toBeUndefined();
+  });
+});
+
+describe('createUsageCollector', () => {
+  const output = (message: Record<string, unknown>) => ({ generations: [[{ message }]] });
+
+  it('keeps the cache counts of a title call and stamps the provider on them', () => {
+    const { collected, handleLLMEnd } = createUsageCollector('openAI');
+    handleLLMEnd(
+      output({
+        usage_metadata: {
+          input_tokens: 1200,
+          output_tokens: 8,
+          input_token_details: { cache_read: 1024 },
+        },
+        response_metadata: { tokenUsage: { promptTokens: 1200, completionTokens: 8 } },
+      }),
+    );
+
+    expect(collected).toEqual([
+      {
+        input_tokens: 1200,
+        output_tokens: 8,
+        input_token_details: { cache_read: 1024 },
+        provider: 'openAI',
+      },
+    ]);
+  });
+
+  it('falls back to the raw response metadata when the provider reports no usage_metadata', () => {
+    const { collected, handleLLMEnd } = createUsageCollector('openAI');
+    handleLLMEnd(
+      output({
+        response_metadata: {
+          usage: {
+            prompt_tokens: 50,
+            completion_tokens: 7,
+            prompt_tokens_details: { cached_tokens: 0 },
+          },
+        },
+      }),
+    );
+    handleLLMEnd({ generations: [] });
+
+    expect(collected).toEqual([
+      {
+        input_tokens: 50,
+        output_tokens: 7,
+        input_token_details: { cache_read: 0, cache_creation: undefined },
+        provider: 'openAI',
+      },
+    ]);
+  });
+
+  it('counts the cache inside the input total for a raw Anthropic fallback', async () => {
+    const { collected, handleLLMEnd } = createUsageCollector('anthropic');
+    handleLLMEnd(
+      output({
+        response_metadata: {
+          usage: { input_tokens: 100, output_tokens: 7, cache_read_input_tokens: 1000 },
+        },
+      }),
+    );
+    const deps = {
+      spendTokens: jest.fn().mockResolvedValue(undefined),
+      spendStructuredTokens: jest.fn().mockResolvedValue(undefined),
+    };
+    await recordCollectedUsage(deps, {
+      user: 'user-123',
+      conversationId: 'convo-123',
+      context: 'title',
+      collectedUsage: collected,
+    });
+
+    expect(deps.spendStructuredTokens).toHaveBeenCalledWith(
+      expect.objectContaining({ context: 'title' }),
+      { promptTokens: { input: 100, write: 0, read: 1000 }, completionTokens: 7 },
+    );
   });
 });
 
@@ -2982,6 +3192,49 @@ describe('resolveAgentTokenConfig', () => {
 });
 
 describe('createDetachedSubagentUsageRecorder', () => {
+  it('bills a detached child under the API key its run acted for, after the request context is gone', async () => {
+    const keys: Array<string | undefined> = [];
+    const spendTokens = jest.fn(async () => {
+      keys.push(getKeyId());
+    });
+    const recorder = tenantStorage.run({ userId: 'user-1', keyId: 'key-1' }, () =>
+      createDetachedSubagentUsageRecorder(
+        { spendTokens, spendStructuredTokens: jest.fn().mockResolvedValue(undefined) },
+        { user: 'user-1', conversationId: 'parent-1', messageId: 'response-1', model: 'm' },
+      ),
+    );
+    const usage: UsageMetadata = {
+      usage_type: 'subagent',
+      input_tokens: 3,
+      output_tokens: 2,
+      model: 'm',
+    };
+
+    // As a detached task: its context carries only the owner.
+    await tenantStorage.run({ userId: 'user-1', tenantId: 'tenant-1' }, () => recorder(usage));
+    await recorder(usage);
+
+    expect(spendTokens).toHaveBeenCalledTimes(2);
+    expect(keys).toEqual(['key-1', 'key-1']);
+  });
+
+  it('leaves a detached child of a run without a key unattributed', async () => {
+    const keys: Array<string | undefined> = [];
+    const spendTokens = jest.fn(async () => {
+      keys.push(getKeyId());
+    });
+    const recorder = createDetachedSubagentUsageRecorder(
+      { spendTokens, spendStructuredTokens: jest.fn().mockResolvedValue(undefined) },
+      { user: 'user-1', conversationId: 'parent-1', messageId: 'response-1', model: 'm' },
+    );
+
+    await tenantStorage.run({ userId: 'user-1' }, () =>
+      recorder({ usage_type: 'subagent', input_tokens: 3, output_tokens: 2, model: 'm' }),
+    );
+
+    expect(keys).toEqual([undefined]);
+  });
+
   it('snapshots per-agent pricing and records each call as subagent usage', async () => {
     const spendTokens = jest.fn().mockResolvedValue(undefined);
     const childConfig = { 'child-model': { prompt: 0.01, completion: 0.02, context: 4096 } };

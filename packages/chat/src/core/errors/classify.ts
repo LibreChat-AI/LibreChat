@@ -50,6 +50,8 @@ function errorCopy(): Record<string, string> {
     [ErrorTypes.MODEL_STREAM_CLOSED]: 'com_error_model_stream_closed',
     [ErrorTypes.MODEL_STREAM_STALLED]: 'com_error_model_stream_stalled',
     [ErrorTypes.COMPACTION_FAILED]: 'com_error_compaction_failed',
+    [ErrorTypes.SESSION_RUN_BUDGET_EXHAUSTED]: 'com_error_session_run_budget_exhausted',
+    [ErrorTypes.SESSION_RUN_BUDGET_UNAVAILABLE]: 'com_error_session_run_budget_unavailable',
     [ErrorTypes.OUTPUT_BUDGET_EXHAUSTED]: 'com_error_output_budget_exhausted',
     [ErrorTypes.MODEL_TOOL_CALL_FAILED]: 'com_error_model_tool_call_failed',
     [ErrorTypes.MODEL_NO_ANSWER]: 'com_error_model_no_answer',

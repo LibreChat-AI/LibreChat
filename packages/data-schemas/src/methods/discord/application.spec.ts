@@ -133,9 +133,10 @@ describe.each(['standalone', 'replica set'])(
           { _id: input.applicationId, revision: previous },
           { $set: { pendingUntil: new Date(0) } },
         );
+        // Credentials are sealed to the generation of the publication that stores them.
         await expect(storage.configure(input)).resolves.toMatchObject({
           ok: true,
-          application: { revision: input.operationId },
+          application: { revision: input.operationId, generation: input.operationId },
         });
       }));
 

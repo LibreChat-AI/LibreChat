@@ -293,6 +293,12 @@ function writeRuntimeMockConfig() {
     process.env.E2E_MODEL_SPECS_ENFORCE === 'true'
       ? template.replace('\n  enforce: false\n', '\n  enforce: true\n')
       : template;
+  if (process.env.E2E_FIXED_CHAT_RACE === 'true') {
+    config = config.replace(
+      '    minIntervalMinutes: 1',
+      '    minIntervalMinutes: 1\n    fixed: true\n    fixedDispatch: true',
+    );
+  }
   if (process.env.E2E_SESSION_HANDOFF === 'true') {
     config += '\nsessionHandoff: true\n';
   }

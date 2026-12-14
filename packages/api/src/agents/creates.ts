@@ -21,7 +21,7 @@ import type {
   AgentToolResources,
   AgentSubagentsConfig,
 } from 'librechat-data-provider';
-import type { AppConfig, IRole, IUser } from '@librechat/data-schemas';
+import type { AppConfig, IRole, IUser, AgentMCPGrant } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type {
   InstructionsPromptAccess,
@@ -155,6 +155,7 @@ export type CreatedAgent = Omit<
     _id: string;
     tenantId?: string;
     mcpServerNames?: string[];
+    mcpServerGrants?: AgentMCPGrant[];
     versions?: object[];
     createdAt?: Date;
     updatedAt?: Date;
@@ -195,7 +196,9 @@ export interface CreateAgentGrant {
 /** Request-bound collaborators supplied by the caller; this module reads no app state. */
 export interface CreateAgentDeps extends AgentToolFilterDeps {
   /** Saves the agent; the caller adapts the stored record with `toCreatedAgent`. */
-  createAgent: (agentData: Record<string, unknown>) => Promise<CreatedAgent>;
+  createAgent: (
+    agentData: Record<string, unknown> & { mcpServerGrants?: AgentMCPGrant[] },
+  ) => Promise<CreatedAgent>;
   getFiles: GetAgentContentFiles;
   /** Removes tool-resource file IDs the owner cannot attach and that are not already on
    *  `existingToolResources`. Mutates `tool_resources`. */
@@ -399,14 +402,21 @@ async function runCreateAgent(input: unknown, ctx: CreateAgentContext): Promise<
   /** Resolved during authorization, so persistence indexes the real server rather
    *  than a suffix guess. */
   const resolvedServerNames = new Set<string>();
-  const authorizedTools = await filterAttachableTools(tools, deps, resolvedServerNames);
-  const persisted: Record<string, unknown> = {
+  const resolvedServerGrants = new Map<string, AgentMCPGrant>();
+  const authorizedTools = await filterAttachableTools(
+    tools,
+    deps,
+    resolvedServerNames,
+    resolvedServerGrants,
+  );
+  const persisted: Record<string, unknown> & { mcpServerGrants?: AgentMCPGrant[] } = {
     ...agentRecord,
     author: user.id,
     tools: authorizedTools,
   };
   if (hasMCPTools) {
     persisted.mcpServerNames = Array.from(resolvedServerNames);
+    persisted.mcpServerGrants = Array.from(resolvedServerGrants.values());
   }
 
   const agent = await deps.createAgent(persisted);

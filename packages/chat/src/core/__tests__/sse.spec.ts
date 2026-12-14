@@ -1,6 +1,6 @@
 import { request } from 'librechat-data-provider';
 import type { ChatEvent, TPayload } from 'librechat-data-provider';
-import { createSSETransport } from '../transport';
+import { createChatBackend, createSSETransport } from '../transport';
 
 /**
  * Drives the real `sse.js` module through a fake XHR, so the transport is
@@ -604,5 +604,215 @@ describe('createSSETransport().reconnectToStream', () => {
     expect(xhrs).toHaveLength(0);
     expect(connection.closed).toBe(true);
     expect(events).toEqual([]);
+  });
+});
+
+describe('createSSETransport with host headers', () => {
+  const OriginalXHR = global.XMLHttpRequest;
+  const stream = {
+    url: '/api/agents/chat/stream/convo-1?resume=true',
+    headers: { 'X-LibreChat-Generation-Protocol': '2' },
+  };
+  let xhrs: FakeXHR[];
+  let events: ChatEvent[];
+  let controller: AbortController;
+
+  const current = () => xhrs[xhrs.length - 1];
+  const options = () => ({
+    signal: controller.signal,
+    onEvent: (event: ChatEvent) => events.push(event),
+  });
+  const flush = () => new Promise(process.nextTick);
+  /** A `headers` callback whose promises the test settles, one per call. */
+  const deferred = () => {
+    const calls: Array<{
+      resolve: (fields: Record<string, string>) => void;
+      reject: (error: unknown) => void;
+    }> = [];
+    const headers = jest.fn(
+      () =>
+        new Promise<Record<string, string>>((resolve, reject) => {
+          calls.push({ resolve, reject });
+        }),
+    );
+    return { calls, headers };
+  };
+
+  beforeEach(() => {
+    xhrs = [];
+    events = [];
+    controller = new AbortController();
+    const FakeConstructor = jest.fn(() => {
+      const xhr = new FakeXHR();
+      xhrs.push(xhr);
+      return xhr;
+    });
+    global.XMLHttpRequest = Object.assign(FakeConstructor, {
+      HEADERS_RECEIVED: FakeXHR.HEADERS_RECEIVED,
+    }) as unknown as typeof XMLHttpRequest;
+  });
+
+  afterEach(() => {
+    global.XMLHttpRequest = OriginalXHR;
+    jest.restoreAllMocks();
+  });
+
+  it('opens synchronously with synchronous headers, as before', () => {
+    const transport = createSSETransport({ headers: () => ({ Authorization: 'Bearer sync' }) });
+    transport.send(turn, options());
+    expect(current().headers).toEqual({
+      authorization: 'Bearer sync',
+      'content-type': 'application/json',
+    });
+    const connection = transport.reconnectToStream(stream, options());
+    expect(xhrs).toHaveLength(2);
+    expect(current().method).toBe('GET');
+    expect(current().headers).toEqual({
+      authorization: 'Bearer sync',
+      'x-librechat-generation-protocol': '2',
+    });
+    expect(connection.closed).toBe(false);
+  });
+
+  it('sends a turn once its asynchronous headers resolve', async () => {
+    const { calls, headers } = deferred();
+    createSSETransport({ headers }).send(turn, options());
+    expect(xhrs).toHaveLength(0);
+    calls[0].resolve({ Authorization: 'Bearer async', 'Content-Type': 'text/plain' });
+    await flush();
+    expect(current().body).toBe(JSON.stringify(turn.payload));
+    expect(current().headers).toEqual({
+      authorization: 'Bearer async',
+      'content-type': 'application/json',
+    });
+    current().receiveHeaders();
+    expect(events).toEqual([{ type: 'open' }]);
+  });
+
+  it('calls the headers afresh for every attachment and sends each new token', async () => {
+    let count = 0;
+    const headers = jest.fn(async () => ({ Authorization: `Bearer token-${++count}` }));
+    const transport = createSSETransport({ headers });
+    const first = transport.reconnectToStream(stream, options());
+    expect(first.closed).toBe(false);
+    await flush();
+    expect(current().headers).toEqual({
+      authorization: 'Bearer token-1',
+      'x-librechat-generation-protocol': '2',
+    });
+    current().status = 502;
+    current().write('Bad gateway');
+    expect(first.closed).toBe(true);
+
+    transport.reconnectToStream(stream, options());
+    await flush();
+    expect(headers).toHaveBeenCalledTimes(2);
+    expect(xhrs).toHaveLength(2);
+    expect(current().headers.authorization).toBe('Bearer token-2');
+  });
+
+  it('reports a rejected or throwing callback as an ERR_HEADERS error and opens nothing', async () => {
+    const failure = { code: 'ERR_HEADERS', message: 'Chat request headers could not be read' };
+    const rejected = createSSETransport({ headers: () => Promise.reject(new Error('expired')) });
+    const connection = rejected.reconnectToStream(stream, options());
+    expect(connection.closed).toBe(false);
+    await flush();
+    expect(connection.closed).toBe(true);
+    rejected.send(turn, options());
+    await flush();
+    const thrown = createSSETransport({
+      headers: () => {
+        throw new Error('expired');
+      },
+    });
+    expect(thrown.reconnectToStream(stream, options()).closed).toBe(true);
+    expect(xhrs).toHaveLength(0);
+    expect(events).toEqual([
+      { type: 'error', data: failure },
+      { type: 'error', data: failure },
+      { type: 'error', data: failure },
+    ]);
+  });
+
+  it('cancels an attachment or a send whose headers are still pending, and never opens it', async () => {
+    const { calls, headers } = deferred();
+    const transport = createSSETransport({ headers });
+    const connection = transport.reconnectToStream(stream, options());
+    transport.send(turn, options());
+    controller.abort();
+    expect(connection.closed).toBe(true);
+    expect(events).toEqual([{ type: 'abort' }, { type: 'abort' }]);
+    calls.forEach((call) => call.resolve({ Authorization: 'Bearer late' }));
+    await flush();
+    expect(xhrs).toHaveLength(0);
+    expect(events).toHaveLength(2);
+  });
+
+  it('reports resolved headers the connection cannot send as an ERR_HEADERS error', async () => {
+    const transport = createSSETransport({ headers: async () => ({ 'X-Name': '\u2603' }) });
+    const connection = transport.reconnectToStream(stream, options());
+    await flush();
+    expect(connection.closed).toBe(true);
+    expect(xhrs).toHaveLength(0);
+    expect(events).toEqual([
+      {
+        type: 'error',
+        data: { code: 'ERR_HEADERS', message: 'Chat request headers could not be read' },
+      },
+    ]);
+  });
+
+  it('opens nothing when the callback itself aborts the signal', async () => {
+    const resolve = jest.fn();
+    const transport = createSSETransport({
+      headers: () => {
+        controller.abort();
+        return new Promise<Record<string, string>>((settle) => {
+          resolve.mockImplementation(() => settle({ Authorization: 'Bearer late' }));
+        });
+      },
+    });
+    const connection = transport.reconnectToStream(stream, options());
+    expect(connection.closed).toBe(true);
+    resolve();
+    await flush();
+    expect(xhrs).toHaveLength(0);
+    expect(events).toEqual([{ type: 'abort' }]);
+  });
+
+  it('fails a backend reattachment with ERR_HEADERS instead of a dropped connection', async () => {
+    const fetch = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(
+        Response.json({ active: true, streamId: 'convo-1', generationProtocolVersion: 2 }),
+      );
+    const headers = jest
+      .fn<Promise<Record<string, string>>, []>()
+      .mockResolvedValueOnce({ Authorization: 'Bearer status' })
+      .mockRejectedValueOnce(new Error('expired'));
+    const backend = createChatBackend({ baseUrl: 'https://example.test', headers });
+    await expect(backend.reconnectToStream({ chatId: 'convo-1' })).rejects.toMatchObject({
+      code: 'ERR_HEADERS',
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(headers).toHaveBeenCalledTimes(2);
+    expect(xhrs).toHaveLength(0);
+  });
+
+  it('reattaches through the backend with a token the headers fetched for the stream', async () => {
+    jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(
+        Response.json({ active: true, streamId: 'convo-1', generationProtocolVersion: 2 }),
+      );
+    let count = 0;
+    const headers = jest.fn(async () => ({ Authorization: `Bearer token-${++count}` }));
+    const backend = createChatBackend({ baseUrl: 'https://example.test', headers });
+    const attached = backend.reconnectToStream({ chatId: 'convo-1' });
+    for (let i = 0; i < 10 && xhrs.length === 0; i++) await flush();
+    expect(current().url).toContain('https://example.test/api/agents/chat/stream/convo-1');
+    expect(current().headers.authorization).toBe('Bearer token-2');
+    current().receiveHeaders();
+    await expect(attached).resolves.toMatchObject({ streamId: 'convo-1' });
   });
 });

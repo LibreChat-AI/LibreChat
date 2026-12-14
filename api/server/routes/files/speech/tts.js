@@ -5,6 +5,7 @@ const {
   extractStoredMessageContent,
   contentFilterBlockResponse,
   restoreTenantContextFromReq,
+  rejectNonStringUploadFields,
 } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
 const { CacheKeys, hasActivePiiFields } = require('librechat-data-provider');
@@ -17,6 +18,7 @@ const upload = multer();
 router.post(
   '/manual',
   upload.none(),
+  rejectNonStringUploadFields,
   restoreTenantContextFromReq,
   (req, res, next) => {
     const filters = req.config?.filters;

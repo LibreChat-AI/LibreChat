@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto';
 import {
   CacheKeys,
   PermissionBits,
+  PrincipalType,
   ResourceType,
   SystemCategories,
   PromptGroupSources,
@@ -27,7 +28,7 @@ export interface PromptDeps {
   /** Returns resource IDs solely owned by the given user. From createAclEntryMethods. */
   getSoleOwnedResourceIds: (
     userObjectId: Types.ObjectId,
-    resourceTypes: string | string[],
+    resourceTypes: ResourceType | ResourceType[],
   ) => Promise<Types.ObjectId[]>;
   /** Returns a cache store for the given key. Injected from getLogStores. */
   getCache?: (key: string) => CacheStore | undefined;
@@ -35,18 +36,18 @@ export interface PromptDeps {
   getUserPrincipals: (params: {
     userId: string | Types.ObjectId;
     role?: string | null;
-  }) => Promise<Array<{ principalType: string; principalId?: string | Types.ObjectId }>>;
+  }) => Promise<Array<{ principalType: PrincipalType; principalId?: string | Types.ObjectId }>>;
   /** Finds resource IDs accessible to a set of principals. From createAclEntryMethods. */
   findAccessibleResources: (
-    principalsList: Array<{ principalType: string; principalId?: string | Types.ObjectId }>,
-    resourceType: string,
+    principalsList: Array<{ principalType: PrincipalType; principalId?: string | Types.ObjectId }>,
+    resourceType: ResourceType,
     requiredPermBit: number,
     resourceIds?: Types.ObjectId[],
     readPrimary?: boolean,
   ) => Promise<Types.ObjectId[]>;
   /** Finds publicly accessible resource IDs. From createAclEntryMethods. */
   findPublicResourceIds: (
-    resourceType: string,
+    resourceType: ResourceType,
     requiredPermissions: number,
     resourceIds?: Types.ObjectId[],
     readPrimary?: boolean,
@@ -563,7 +564,7 @@ export function createPromptMethods(
         { $setOnInsert: { ...prompt, author, groupId: newPromptGroup!._id } },
         { new: true, upsert: true },
       )
-        .lean()
+        .lean<IPrompt & { _id: Types.ObjectId } & Record<string, unknown>>()
         .select('-__v')
         .exec();
 

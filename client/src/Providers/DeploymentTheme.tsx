@@ -9,9 +9,14 @@ import {
   useLayoutEffect,
 } from 'react';
 import { useRecoilValue } from 'recoil';
+import { QueryKeys, MutationKeys } from 'librechat-data-provider';
 import { notifyManager, useQueryClient } from '@tanstack/react-query';
-import { QueryKeys, MutationKeys, isBundledThemeName } from 'librechat-data-provider';
-import { ThemeProvider, fromLegacyTheme, validateThemeDefinition } from '@librechat/client';
+import {
+  ThemeProvider,
+  fromLegacyTheme,
+  resolveDeploymentTheme,
+  validateThemeDefinition,
+} from '@librechat/client';
 import type { TInterfaceConfig, TRefreshTokenResponse } from 'librechat-data-provider';
 import type { IThemeRGB, ThemeDefinition } from '@librechat/client';
 import type { ComponentProps } from 'react';
@@ -29,37 +34,9 @@ import {
 } from './themeCache';
 import { getThemeFromEnv } from '~/utils/getThemeFromEnv';
 import { useGetStartupConfig } from '~/data-provider';
-import { bundledThemes } from './bootVersion';
 import store from '~/store';
 
 type DeploymentThemeValue = TInterfaceConfig['theme'];
-
-/**
- * Resolves `interface.theme` from librechat.yaml to a theme definition: a bundled
- * name, or an inline definition that passes the registry's validation. Anything
- * else is reported once and ignored, so a bad value falls back to today's theme.
- */
-export function resolveDeploymentTheme(theme: DeploymentThemeValue): ThemeDefinition | undefined {
-  if (theme == null) {
-    return undefined;
-  }
-
-  if (typeof theme === 'string') {
-    const definition = isBundledThemeName(theme) ? bundledThemes[theme] : undefined;
-    if (!definition) {
-      console.warn(`[DeploymentTheme] Ignoring unknown interface.theme "${theme}"`);
-    }
-    return definition;
-  }
-
-  const definition = theme as ThemeDefinition;
-  const errors = validateThemeDefinition(definition);
-  if (errors.length > 0) {
-    console.warn(`[DeploymentTheme] Ignoring invalid interface.theme: ${errors.join('; ')}`);
-    return undefined;
-  }
-  return definition;
-}
 
 /** A corrupt entry reads as absent, so the next storage adapter still gets its turn. */
 const parseStored = (key: string): unknown => {
@@ -262,7 +239,12 @@ export default function DeploymentTheme({ children }: { children: React.ReactNod
         shell,
       });
   const configTheme = decision.theme;
-  const themeDefinition = useMemo(() => resolveDeploymentTheme(configTheme), [configTheme]);
+  const themeDefinition = useMemo(() => {
+    const definition = resolveDeploymentTheme(configTheme);
+    if (configTheme != null && !definition)
+      console.warn('[DeploymentTheme] Ignoring invalid interface.theme');
+    return definition;
+  }, [configTheme]);
 
   /** Storage is an external system, so the cache follows the decision after the commit. */
   const cacheAction = decision.cache;

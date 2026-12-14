@@ -1,4 +1,4 @@
-import type { FilterQuery, Model, Types } from 'mongoose';
+import type { QueryFilter, Model, Types } from 'mongoose';
 import type { IConversation } from '~/types';
 import { buildRetentionVisibilityFilter } from '~/utils/retention';
 
@@ -40,7 +40,7 @@ type Row = Pick<
 
 const fields = 'conversationId title createdAt updatedAt agent_id tags isArchived endpoint model';
 
-function visible(scope: ConversationMetadataScope): FilterQuery<IConversation> {
+function visible(scope: ConversationMetadataScope): QueryFilter<IConversation> {
   return {
     user: scope.user,
     tenantId: scope.tenantId,
@@ -104,7 +104,7 @@ export function createConversationMetadataMethods(
       ...(tags?.length && { tags: { $in: tags } }),
       ...(isArchived != null && { isArchived: isArchived ? true : { $ne: true } }),
     };
-    const page = (seek: FilterQuery<IConversation>, size: number) =>
+    const page = (seek: QueryFilter<IConversation>, size: number) =>
       Conversation.find({ $and: [base, seek] })
         .select(fields)
         .sort({ updatedAt: -1, _id: -1 })

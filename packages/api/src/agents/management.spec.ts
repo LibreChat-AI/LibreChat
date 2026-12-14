@@ -165,6 +165,19 @@ describe('Agent Management contract', () => {
       ).toBe(false);
     });
 
+    it('rejects an empty provider or model on create instead of failing at persistence', () => {
+      const valid = { provider: 'openAI', model: 'gpt-5' };
+      expect(agentManagementCreateSchema.safeParse(valid).success).toBe(true);
+      expect(agentManagementCreateSchema.safeParse({ ...valid, provider: '' }).success).toBe(false);
+      expect(agentManagementCreateSchema.safeParse({ ...valid, model: '' }).success).toBe(false);
+    });
+
+    it('rejects an empty provider or model on update while a patch that omits them stays valid', () => {
+      expect(agentManagementUpdateSchema.safeParse({ provider: '' }).success).toBe(false);
+      expect(agentManagementUpdateSchema.safeParse({ model: '' }).success).toBe(false);
+      expect(agentManagementUpdateSchema.parse({ name: 'Renamed' })).toEqual({ name: 'Renamed' });
+    });
+
     it.each([
       { name: null },
       { description: null },

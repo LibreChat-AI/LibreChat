@@ -7,7 +7,11 @@ const {
   uaParser,
   checkBan,
 } = require('~/server/middleware');
-const { isFileMetadataPath, restoreTenantContextFromReq } = require('@librechat/api');
+const {
+  isFileMetadataPath,
+  restoreTenantContextFromReq,
+  rejectNonStringUploadFields,
+} = require('@librechat/api');
 const { avatar: agentAvatarRouter } = require('~/server/routes/agents/v1');
 const { createMulterInstance } = require('./multer');
 
@@ -24,7 +28,12 @@ const initialize = async () => {
   router.use(uaParser);
 
   const upload = await createMulterInstance();
-  router.post('/speech/stt', upload.single('audio'), restoreTenantContextFromReq);
+  router.post(
+    '/speech/stt',
+    upload.single('audio'),
+    rejectNonStringUploadFields,
+    restoreTenantContextFromReq,
+  );
 
   /* Important: speech route must be added before the upload limiters */
   router.use('/speech', speech);
@@ -47,12 +56,23 @@ const initialize = async () => {
     });
   });
 
-  router.post('/', upload.single('file'), restoreTenantContextFromReq);
-  router.post('/images', upload.single('file'), restoreTenantContextFromReq);
-  router.post('/images/avatar', upload.single('file'), restoreTenantContextFromReq);
+  router.post('/', upload.single('file'), rejectNonStringUploadFields, restoreTenantContextFromReq);
+  router.post(
+    '/images',
+    upload.single('file'),
+    rejectNonStringUploadFields,
+    restoreTenantContextFromReq,
+  );
+  router.post(
+    '/images/avatar',
+    upload.single('file'),
+    rejectNonStringUploadFields,
+    restoreTenantContextFromReq,
+  );
   router.post(
     '/images/agents/:agent_id/avatar',
     upload.single('file'),
+    rejectNonStringUploadFields,
     restoreTenantContextFromReq,
   );
 

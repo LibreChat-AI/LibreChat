@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import type { Express, NextFunction, Request, RequestHandler, Response } from 'express';
 import type { ImageAuthorizationDeps } from './authorization';
-import { createImageAuthorizationMiddleware } from './authorization';
+import { createImageAuthorizationMiddleware, mountImages } from './authorization';
 import staticCache from '~/api/server/utils/staticCache';
 
 const VIEWER_ID = '65cfb246f7ecadb8b1e8036b';
@@ -704,14 +704,16 @@ describe('createImageAuthorizationMiddleware', () => {
           role: 'USER',
           tenantId: id === VICTIM_ID ? 'tenant-b' : 'tenant-a',
         }));
-        jest
-          .mocked(deps.getAgent)
-          .mockImplementation(async (query) =>
-            query.id === 'agent_abc123' &&
-            query['avatar.filepath']?.$in?.includes(`${AGENT_PATH}?manual=true`)
-              ? { _id: new Types.ObjectId(AGENT_DB_ID) }
-              : null,
-          );
+        jest.mocked(deps.getAgent).mockImplementation(async (query) => {
+          const path = query['avatar.filepath'];
+          return query.id === 'agent_abc123' &&
+            path != null &&
+            typeof path === 'object' &&
+            '$in' in path &&
+            path.$in?.includes(`${AGENT_PATH}?manual=true`)
+            ? { _id: new Types.ObjectId(AGENT_DB_ID) }
+            : null;
+        });
         jest
           .mocked(deps.hasPermission)
           .mockImplementation(
@@ -726,6 +728,48 @@ describe('createImageAuthorizationMiddleware', () => {
         const router = express.Router();
         router.use(staticCache(imageRoot, { skipGzipScan }) as RequestHandler);
         app.use(`${basePath}/images`, createImageAuthorizationMiddleware({}, deps), router);
+      });
+
+      it('serves a protected image to its authenticated bearer owner without a cookie', async () => {
+        const path = `${basePath}/images/${VIEWER_ID}/profile.png`;
+        app = express();
+        app.use(`${basePath}/images`, (req, _res, next) => {
+          if (req.headers.cookie === 'session=fixture') {
+            Object.assign(req, { user: { id: VIEWER_ID, tenantId: 'tenant-a' } });
+          }
+          next();
+        });
+        const router = express.Router();
+        mountImages(
+          router,
+          (req, _res, next) => {
+            if (req.headers.authorization === 'Bearer verified-owner') {
+              Object.assign(req, {
+                user: { id: VIEWER_ID, tenantId: 'tenant-a' },
+                authStrategy: 'jwt',
+              });
+            }
+            next();
+          },
+          createImageAuthorizationMiddleware({ secureImageLinks: true }, deps),
+          staticCache(imageRoot, { skipGzipScan }) as RequestHandler,
+        );
+        app.use(basePath || '/', router);
+        const response = await request(app).get(path).set('Authorization', 'Bearer verified-owner');
+        expect(response.status).toBe(200);
+        expect(response.body).toEqual(ownerBytes);
+        expect(response.headers['cache-control']).toBe('private, no-store');
+        await request(app).get(path).expect(401);
+        await request(app).get(path).set('Authorization', 'Bearer invalid').expect(401);
+        await request(app)
+          .get(path)
+          .set('Cookie', 'session=fixture')
+          .set('Authorization', 'Bearer invalid')
+          .expect(401);
+        await request(app)
+          .get(`${basePath}/images/${VICTIM_ID}/secret.png`)
+          .set('Authorization', 'Bearer verified-owner')
+          .expect(403);
       });
 
       it('denies direct victim requests with and without an active session', async () => {

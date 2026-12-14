@@ -63,8 +63,10 @@ export type {
   ToolRenderer,
   AgentToolCall,
   PartRenderers,
+  ToolInfoProps,
   PartRenderProps,
   ToolRenderProps,
+  ToolInfo,
 } from './components/partTypes';
 
 export {
@@ -189,6 +191,8 @@ export type { FlyoutProps } from './components/messages/Flyout';
 export { default as Feedback } from './components/messages/Feedback';
 export { default as MinimalHoverButtons } from './components/messages/MinimalHoverButtons';
 export { default as HoverButtons } from './components/messages/HoverButtons';
+export { EditorSurface } from './components/messages/Editor';
+export type { EditorSurfaceProps } from './components/messages/Editor';
 export { default as ContentRow } from './components/messages/ContentRow';
 export type { ContentRowProps } from './components/messages/ContentRow';
 export { default as MessageFooter } from './components/messages/MessageFooter';
@@ -482,6 +486,8 @@ export type {
   ToolApprovalDecisionDraft,
 } from './components/approval/context';
 export { default as ToolApproval } from './components/approval/ToolApproval';
+export { default as ApprovalCard } from './components/approval/Card';
+export type { ApprovalCardProps } from './components/approval/Card';
 export { PendingToolApprovalButton, PendingToolApprovalPanel } from './components/approval/Review';
 export type {
   ApprovalRequestRenderProps,
@@ -536,3 +542,6 @@ export type { LiveActivity } from './components/parts/phase/activity';
 export { recordFold, useFoldParts, foldHolds } from './components/parts/fold';
 export { HeaderActionSlotContext } from './components/parts/slot';
 export { default as SearchVerticals } from './components/parts/verticals';
+
+export { default as ResourceCarousel } from './components/parts/ResourceCarousel';
+export type { ResourceCarouselProps } from './components/parts/ResourceCarousel';

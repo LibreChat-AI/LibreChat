@@ -10,6 +10,7 @@ import {
   isCodeEnvironmentMode,
   isCodeWorkspaceSelections,
 } from 'librechat-data-provider';
+import type { ResponsesToolSchemaLimits } from 'librechat-data-provider';
 import type { ProcessedToolCall } from '@librechat/agents';
 import type { Response as ServerResponse } from 'express';
 import type {
@@ -55,6 +56,7 @@ import {
 import { declaredClientToolNames, validateClientTools } from './clientTools';
 import { extractFileContent } from '~/protection/adapters/submissions';
 import { createMcpServerNameResolver } from '../mcpIdentity';
+import { withRefusedMCP } from '../authority/readiness';
 import { aggregateCollectedUsage } from '../usage';
 
 interface ResponseUsageAccumulator {
@@ -117,7 +119,10 @@ function accumulateResponseUsage(
  */
 export function validateResponseRequest(
   body: unknown,
-  options: { deferStoredToolOutputs?: boolean } = {},
+  options: {
+    deferStoredToolOutputs?: boolean;
+    toolSchemaLimits?: Partial<ResponsesToolSchemaLimits>;
+  } = {},
 ): RequestValidationResult {
   if (!body || typeof body !== 'object') {
     return { valid: false, error: 'Request body is required' };
@@ -192,7 +197,7 @@ export function validateResponseRequest(
     return { valid: false, error: 'previous_response_id must be a string' };
   }
 
-  const clientToolsError = validateClientTools(request.tools);
+  const clientToolsError = validateClientTools(request.tools, options.toolSchemaLimits);
   if (clientToolsError !== undefined) {
     return { valid: false, error: clientToolsError };
   }
@@ -620,15 +625,22 @@ export function sendResponsesErrorResponse(
   message: string,
   type: string = 'invalid_request',
   code?: string,
+  /** The failure answered: a run refused for an MCP server it needs names each server's state. */
+  cause?: unknown,
 ): void {
-  res.status(statusCode).json({
-    error: {
-      type,
-      message,
-      code: code ?? null,
-      param: null,
-    },
-  });
+  res.status(statusCode).json(
+    withRefusedMCP(
+      {
+        error: {
+          type,
+          message,
+          code: code ?? null,
+          param: null,
+        },
+      },
+      cause,
+    ),
+  );
 }
 
 /* =============================================================================
@@ -1401,6 +1413,7 @@ export function buildAggregatedResponse(
     output,
     error: null,
     tools: context.tools ?? [],
+    ...(context.mcp != null && { mcp: context.mcp }),
     /** Not forwarded to the model, so reporting the request's ask would misstate the run. */
     tool_choice: 'auto',
     truncation: 'disabled',

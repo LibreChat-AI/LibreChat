@@ -29,6 +29,12 @@ export { default as skillSyncStatusSchema } from './skillSyncStatus';
 export { default as tokenSchema } from './token';
 export { default as toolCallSchema } from './toolCall';
 export { default as transactionSchema } from './transaction';
+export {
+  default as agentKeyRunSchema,
+  AGENT_KEY_RUN_ENTRIES,
+  AGENT_KEY_RUN_STATES,
+} from './agentKeyRun';
+export type { IAgentKeyRun, AgentKeyRunEntry, AgentKeyRunState } from './agentKeyRun';
 export { default as userSchema } from './user';
 export { default as memorySchema, isValidMemoryKey } from './memory';
 export { default as toolFavoriteSchema } from './favorite';

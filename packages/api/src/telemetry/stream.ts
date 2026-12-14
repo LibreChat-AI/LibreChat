@@ -3,6 +3,7 @@ import { context, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
 import type { Attributes, Span } from '@opentelemetry/api';
 import type { Response } from 'express';
 import type { ServerRequest } from '~/types';
+import { allowsProtectedTrace, protectsChatTelemetry } from '~/protection/telemetry';
 
 const STREAM_SPAN_NAME = 'librechat.sse.stream';
 const STREAM_ROUTE = '/api/agents/chat/stream/:streamId';
@@ -143,6 +144,18 @@ class SseStreamSpanTelemetry implements SseStreamTelemetry {
   }
 }
 
+const noop = () => undefined;
+const withheld: SseStreamTelemetry = Object.freeze({
+  recordHeadersFlushed: noop,
+  recordWrite: noop,
+  recordFinalEventEmitted: noop,
+  recordErrorEventEmitted: noop,
+  recordSubscribeFailed: noop,
+});
+
 export function createSseStreamTelemetry(options: SseStreamTelemetryOptions): SseStreamTelemetry {
+  if (protectsChatTelemetry(options.req.config) && !allowsProtectedTrace()) {
+    return withheld;
+  }
   return new SseStreamSpanTelemetry(options);
 }

@@ -1,4 +1,4 @@
-import type { FilterQuery, Model } from 'mongoose';
+import type { QueryFilter, Model } from 'mongoose';
 import type { ActionQuery, IAction } from '~/types';
 import { buildFilter, type FieldMap } from '~/utils/criteria';
 
@@ -11,8 +11,8 @@ const ACTION_FIELDS: FieldMap<ActionQuery> = {
 };
 
 /** Translates domain action criteria into a Mongo filter. */
-function actionFilter(query: ActionQuery): FilterQuery<IAction> {
-  return buildFilter<ActionQuery, FilterQuery<IAction>>(query, ACTION_FIELDS);
+function actionFilter(query: ActionQuery): QueryFilter<IAction> {
+  return buildFilter<ActionQuery, QueryFilter<IAction>>(query, ACTION_FIELDS);
 }
 
 export function createActionMethods(mongoose: typeof import('mongoose')): {

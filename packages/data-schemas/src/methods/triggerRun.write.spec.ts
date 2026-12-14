@@ -381,7 +381,6 @@ describe.each(paths)('the commands sent by %s', (_name, build) => {
           args: [
             { scheduleId: 'sched_a', scheduledFor: at, conversationId: 'conversation-a' },
             {
-              $setOnInsert: { createdAt: now },
               $addToSet: { mcp: { $each: [{ server: 'Mail', status: 'ready' }] } },
               $set: {
                 conversationId: 'conversation-a',
@@ -411,7 +410,6 @@ describe.each(paths)('the commands sent by %s', (_name, build) => {
       args: [
         { scheduleId: 'sched_a', scheduledFor: at, conversationId: 'conversation-a' },
         {
-          $setOnInsert: { createdAt: now },
           $set: { conversationId: 'conversation-a', updatedAt: now },
         },
         hidden,
@@ -443,7 +441,6 @@ describe.each(paths)('the commands sent by %s', (_name, build) => {
           ],
         },
         {
-          $setOnInsert: { createdAt: now },
           $unset: { abortPersistedAt: 1 },
           $set: { abortRequestedAt: now, abortSource: 'stop', updatedAt: now },
         },
@@ -484,7 +481,7 @@ describe.each(paths)('the commands sent by %s', (_name, build) => {
               scheduledFor: at,
               status: active,
             },
-            { $setOnInsert: { createdAt: now }, $set: set },
+            { $set: set },
             hidden,
           ],
         },
@@ -505,7 +502,6 @@ describe.each(paths)('the commands sent by %s', (_name, build) => {
         args: [
           { scheduleId: 'sched_a', scheduledFor: at, status: active },
           {
-            $setOnInsert: { createdAt: now },
             $set: { abortRequestedAt: now, updatedAt: now },
           },
           hidden,

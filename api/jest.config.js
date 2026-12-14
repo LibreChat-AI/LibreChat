@@ -1,6 +1,7 @@
 const { maxWorkers, workerIdleMemoryLimit } = require('../config/jest.workers.cjs');
 
 const esModules = [
+  'mongodb',
   '@librechat/agents',
   'openid-client',
   'oauth4webapi',
@@ -44,6 +45,7 @@ module.exports = {
     '\\.[cm]?[jt]sx?$': [
       'babel-jest',
       {
+        plugins: ['@babel/plugin-transform-dynamic-import'],
         presets: [
           ['@babel/preset-env', { targets: { node: 'current' } }],
           '@babel/preset-typescript',

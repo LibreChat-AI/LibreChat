@@ -1,5 +1,6 @@
+import { Keyv } from 'keyv';
 import { discordChannelConfigSchema } from 'librechat-data-provider';
-import type { DiscordProviderClient, ExchangeDiscordGuild } from './client';
+import type { DiscordProviderClient, DiscordMetadataCache, ExchangeDiscordGuild } from './client';
 import { createDiscordProviderClient } from './client';
 
 const applicationId = '123456789012345678';
@@ -81,10 +82,12 @@ it('verifies authoritative application, bot and public key without returning cre
       redirect: 'error',
       signal: expect.any(AbortSignal),
     }),
+    applicationId,
   );
   expect(fetchProvider).toHaveBeenCalledWith(
     'https://discord.com/api/v10/users/@me',
     expect.objectContaining({ headers: { Authorization: `Bot ${botToken}` } }),
+    applicationId,
   );
 });
 
@@ -258,6 +261,7 @@ it.each([
     expect(fetchProvider).toHaveBeenCalledWith(
       `https://discord.com/api/v10/guilds/${guildId}`,
       expect.objectContaining({ headers: { Authorization: `Bot ${botToken}` } }),
+      applicationId,
     );
   },
 );
@@ -795,4 +799,340 @@ it('returns a trimmed channel name during bot inspection and omits blank or null
       },
     });
   }
+});
+
+describe('metadata cache', () => {
+  const channelId = '110';
+  const input = { application: expected, guildId, channelId, botToken };
+  const cached = { ...configuration, metadataCacheMs: 45_000 };
+  const calls = (path: string) =>
+    fetchProvider.mock.calls.filter(([url]) => url === `https://discord.com/api/v10${path}`).length;
+  const withCache = (cache: DiscordMetadataCache, config = cached) =>
+    createDiscordProviderClient({ config, fetch: fetchProvider, cache });
+
+  beforeEach(() => {
+    payloads[`/guilds/${guildId}`] = {
+      id: guildId,
+      name: 'Guild',
+      owner_id: '108',
+      roles: [{ id: guildId, permissions: '1024' }],
+    };
+    payloads[`/guilds/${guildId}/members/${botUserId}`] = { roles: [], user: { username: 'bot' } };
+    payloads[`/channels/${channelId}`] = { id: channelId, guild_id: guildId, type: 0, name: 'x' };
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('serves a repeated read-only inspection from the cache', async () => {
+    const provider = withCache(new Keyv());
+    const first = await provider.inspectChannel(input);
+    expect(fetchProvider).toHaveBeenCalledTimes(5);
+    expect(await provider.inspectChannel(input)).toEqual(first);
+    expect(await provider.verifyApplication({ applicationId, botToken })).toEqual({
+      ok: true,
+      value: expected,
+    });
+    expect(fetchProvider).toHaveBeenCalledTimes(5);
+  });
+
+  it('bypasses cached values for fresh reads and refreshes them', async () => {
+    const provider = withCache(new Keyv());
+    await provider.inspectChannel(input);
+    payloads[`/channels/${channelId}`] = { id: channelId, guild_id: guildId, type: 2 };
+    expect(await provider.inspectChannel({ ...input, fresh: true })).toEqual({
+      ok: false,
+      error: { code: 'unsupported_channel' },
+    });
+    expect(fetchProvider).toHaveBeenCalledTimes(10);
+    expect(await provider.inspectChannel(input)).toEqual({
+      ok: false,
+      error: { code: 'unsupported_channel' },
+    });
+    await provider.verifyApplication({ applicationId, botToken, fresh: true });
+    expect(calls('/applications/@me')).toBe(3);
+    expect(calls(`/channels/${channelId}`)).toBe(2);
+  });
+
+  it('expires entries after the configured lifetime', async () => {
+    let now = 1_000_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const provider = withCache(new Keyv());
+    await provider.verifyApplication({ applicationId, botToken });
+    now += 44_999;
+    await provider.verifyApplication({ applicationId, botToken });
+    expect(calls('/applications/@me')).toBe(1);
+    now += 2;
+    await provider.verifyApplication({ applicationId, botToken });
+    expect(calls('/applications/@me')).toBe(2);
+  });
+
+  it('keeps entries apart per bot token and never stores a credential', async () => {
+    const set = jest.fn<Promise<unknown>, [string, unknown, number]>(async () => true);
+    const store = new Map<string, unknown>();
+    const provider = withCache({
+      get: async (key) => store.get(key),
+      set: async (key, value, ttl) => {
+        store.set(key, value);
+        return set(key, value, ttl);
+      },
+    });
+    await provider.inspectChannel(input);
+    await provider.verifyApplication({ applicationId, botToken: 'other-private-bot-token' });
+    expect(calls('/applications/@me')).toBe(2);
+    const written = JSON.stringify(set.mock.calls);
+    for (const secret of [botToken, 'other-private-bot-token', 'Bot ', 'Authorization'])
+      expect(written).not.toContain(secret);
+    expect(written).not.toContain('username');
+    expect(set.mock.calls.every(([, , ttl]) => ttl === 45_000)).toBe(true);
+    expect(new Set(set.mock.calls.map(([key]) => key.split(':')[0])).size).toBe(2);
+  });
+
+  it('treats cache failures as misses', async () => {
+    const provider = withCache({
+      get: async () => {
+        throw new Error('down');
+      },
+      set: async () => {
+        throw new Error('down');
+      },
+    });
+    expect(await provider.verifyApplication({ applicationId, botToken })).toMatchObject({
+      ok: true,
+    });
+    expect(await provider.verifyApplication({ applicationId, botToken })).toMatchObject({
+      ok: true,
+    });
+    expect(calls('/applications/@me')).toBe(2);
+  });
+
+  it('ignores a cached value that no longer matches the schema', async () => {
+    const store = new Map<string, unknown>();
+    const provider = withCache({
+      get: async (key) => store.get(key),
+      set: async (key, value) => store.set(key, value),
+    });
+    await provider.verifyApplication({ applicationId, botToken });
+    for (const key of store.keys()) store.set(key, { id: 'bad' });
+    expect(await provider.verifyApplication({ applicationId, botToken })).toMatchObject({
+      ok: true,
+    });
+    expect(calls('/applications/@me')).toBe(2);
+  });
+
+  it('remembers a refusal briefly and shares identical lookups in flight', async () => {
+    let now = 1_000_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const provider = withCache(new Keyv());
+    overrides.set('/applications/@me', () => json({}, 403));
+    const refused = { ok: false, error: { code: 'provider_refused' } };
+    const [first, second] = await Promise.all([
+      provider.verifyApplication({ applicationId, botToken }),
+      provider.verifyApplication({ applicationId, botToken }),
+    ]);
+    expect([first, second]).toEqual([refused, refused]);
+    expect(await provider.verifyApplication({ applicationId, botToken })).toEqual(refused);
+    expect(calls('/applications/@me')).toBe(1);
+    overrides.clear();
+    now += 45_001;
+    expect(await provider.verifyApplication({ applicationId, botToken })).toMatchObject({
+      ok: true,
+    });
+  });
+
+  it('pauses a rate-limited token until Discord says to retry', async () => {
+    let now = 1_000_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const provider = withCache(new Keyv());
+    overrides.set(
+      '/applications/@me',
+      () => new Response('{}', { status: 429, headers: { 'retry-after': '5' } }),
+    );
+    const limited = { ok: false, error: { code: 'rate_limited' } };
+    expect(await provider.verifyApplication({ applicationId, botToken })).toEqual(limited);
+    overrides.clear();
+    now += 4_000;
+    expect(await provider.verifyApplication({ applicationId, botToken })).toEqual(limited);
+    expect(calls('/applications/@me')).toBe(1);
+    now += 1_001;
+    expect(await provider.verifyApplication({ applicationId, botToken })).toMatchObject({
+      ok: true,
+    });
+  });
+
+  it('never caches OAuth exchanges, command listings or writes', async () => {
+    const set = jest.fn(async () => true);
+    const provider = withCache({ get: async () => undefined, set });
+    payloads[`/applications/${applicationId}/commands?with_localizations=true`] = [];
+    await provider.commands(applicationId, botToken);
+    await provider.exchangeGuild(exchange());
+    const paths = (set.mock.calls as unknown as Array<[string]>).map(([key]) =>
+      key.slice(key.indexOf(':') + 1),
+    );
+    expect(paths.sort()).toEqual([
+      'application:/applications/@me',
+      'bot:/users/@me',
+      `guild:/guilds/${guildId}`,
+    ]);
+  });
+
+  it('is disabled when the lifetime is 0', async () => {
+    const cache = { get: jest.fn(async () => undefined), set: jest.fn(async () => true) };
+    const provider = withCache(cache, { ...configuration, metadataCacheMs: 0 });
+    await provider.verifyApplication({ applicationId, botToken });
+    await provider.verifyApplication({ applicationId, botToken });
+    expect(cache.get).not.toHaveBeenCalled();
+    expect(cache.set).not.toHaveBeenCalled();
+    expect(calls('/applications/@me')).toBe(2);
+  });
+});
+
+describe('identity proof', () => {
+  const userId = '123456789012345690';
+  const verifier = 'v'.repeat(43);
+  const identity = () => ({
+    applicationId,
+    clientSecret,
+    code: 'one-time-code',
+    verifier,
+    issuer: 'https://discord.com',
+  });
+  beforeEach(() => {
+    payloads['/oauth2/token'] = {
+      access_token: accessToken,
+      token_type: 'Bearer',
+      scope: 'identify',
+      refresh_token: 'private-unused-refresh-token',
+      expires_in: 604800,
+    };
+    payloads['/oauth2/@me'] = {
+      application: { id: applicationId },
+      scopes: ['identify'],
+      user: { id: userId, username: 'member' },
+    };
+  });
+
+  it('builds an identify-only PKCE authorization URL on the install redirect URI', () => {
+    const result = client.identityURL({
+      applicationId,
+      state: 's'.repeat(43),
+      challenge: 'c'.repeat(43),
+    });
+    if (!result.ok) throw new Error(result.error.code);
+    const url = new URL(result.value);
+    expect(url.origin + url.pathname).toBe('https://discord.com/oauth2/authorize');
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      client_id: applicationId,
+      response_type: 'code',
+      redirect_uri: configuration.redirectUri,
+      scope: 'identify',
+      state: 's'.repeat(43),
+      code_challenge: 'c'.repeat(43),
+      code_challenge_method: 'S256',
+    });
+    expect(url.searchParams.has('permissions')).toBe(false);
+    expect(url.searchParams.has('guild_id')).toBe(false);
+    for (const input of [
+      { applicationId: 'app', state: 's'.repeat(43), challenge: 'c'.repeat(43) },
+      { applicationId, state: 'short', challenge: 'c'.repeat(43) },
+      { applicationId, state: 's'.repeat(43), challenge: 'c'.repeat(42) + '=' },
+    ])
+      expect(client.identityURL(input)).toEqual({ ok: false, error: { code: 'invalid_input' } });
+  });
+
+  it('exchanges the code with the PKCE verifier and client secret and returns only the user id', async () => {
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const result = await client.exchangeIdentity(identity());
+      expect(result).toEqual({ ok: true, value: { userId } });
+      expect(JSON.stringify(result)).not.toContain(accessToken);
+      const [tokenUrl, tokenInit] = fetchProvider.mock.calls[0];
+      expect(tokenUrl).toBe('https://discord.com/api/v10/oauth2/token');
+      expect(Object.fromEntries(new URLSearchParams(String(tokenInit.body)))).toEqual({
+        grant_type: 'authorization_code',
+        code: 'one-time-code',
+        client_id: applicationId,
+        client_secret: clientSecret,
+        redirect_uri: configuration.redirectUri,
+        code_verifier: verifier,
+      });
+      expect(fetchProvider.mock.calls[1]).toEqual([
+        'https://discord.com/api/v10/oauth2/@me',
+        expect.objectContaining({ headers: { Authorization: `Bearer ${accessToken}` } }),
+      ]);
+      expect(fetchProvider).toHaveBeenCalledTimes(2);
+      const logged = JSON.stringify([...log.mock.calls, ...error.mock.calls]);
+      expect(logged).not.toContain(accessToken);
+      expect(logged).not.toContain(clientSecret);
+    } finally {
+      log.mockRestore();
+      error.mockRestore();
+    }
+  });
+
+  it('refuses a wrong issuer, malformed input and an unsafe client secret without calling Discord', async () => {
+    for (const input of [
+      { ...identity(), issuer: 'https://attacker.example' },
+      { ...identity(), issuer: '' },
+      { ...identity(), code: '' },
+      { ...identity(), code: 'c'.repeat(2049) },
+      { ...identity(), verifier: 'short' },
+      { ...identity(), applicationId: 'app' },
+      { ...identity(), clientSecret: 'has space' },
+    ])
+      expect((await client.exchangeIdentity(input)).ok).toBe(false);
+    expect(await client.exchangeIdentity({ ...identity(), issuer: 'https://evil' })).toEqual({
+      ok: false,
+      error: { code: 'invalid_grant' },
+    });
+    expect(fetchProvider).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a grant without identify', { '/oauth2/token': { scope: 'guilds' } }, 'invalid_grant'],
+    [
+      'an authorization for another application',
+      { '/oauth2/@me': { application: { id: '999999999999999999' } } },
+      'invalid_grant',
+    ],
+    [
+      'an authorization without identify',
+      { '/oauth2/@me': { scopes: ['guilds'] } },
+      'invalid_grant',
+    ],
+    ['a non-bearer token', { '/oauth2/token': { token_type: 'mac' } }, 'malformed_response'],
+    [
+      'a token without access_token',
+      { '/oauth2/token': { access_token: '' } },
+      'malformed_response',
+    ],
+    ['an identity without user', { '/oauth2/@me': { user: undefined } }, 'malformed_response'],
+    ['a malformed user id', { '/oauth2/@me': { user: { id: 'me' } } }, 'malformed_response'],
+  ])('rejects %s', async (_name, patch, code) => {
+    for (const [path, value] of Object.entries(patch))
+      payloads[path] = { ...(payloads[path] as object), ...value };
+    const result = await client.exchangeIdentity(identity());
+    expect(result).toEqual({ ok: false, error: { code } });
+    expect(JSON.stringify(result)).not.toContain(accessToken);
+  });
+
+  it('rejects malformed bodies and a refused code without exposing diagnostics', async () => {
+    overrides.set('/oauth2/token', () => new Response(`private ${clientSecret}`));
+    expect(await client.exchangeIdentity(identity())).toEqual({
+      ok: false,
+      error: { code: 'malformed_response' },
+    });
+    overrides.set('/oauth2/token', () =>
+      json({ error: 'invalid_grant', error_description: `private ${clientSecret}` }, 400),
+    );
+    expect(await client.exchangeIdentity(identity())).toEqual({
+      ok: false,
+      error: { code: 'provider_refused' },
+    });
+    overrides.delete('/oauth2/token');
+    overrides.set('/oauth2/@me', () => json({ detail: accessToken }, 401));
+    const refused = await client.exchangeIdentity(identity());
+    expect(refused).toEqual({ ok: false, error: { code: 'provider_refused' } });
+    expect(JSON.stringify(refused)).not.toContain(accessToken);
+  });
 });

@@ -5,6 +5,7 @@ import {
   isEphemeralAgentId,
   getEphemeralSender,
   resolveSpecArtifacts,
+  normalizeArtifactMode,
   encodeEphemeralAgentId,
   resolveMCPAppsPolicy,
   resolveSpecUserToggles,
@@ -185,7 +186,9 @@ export async function loadEphemeralAgent(
     result.tool_options = toggleToolOptions;
   }
 
-  const artifacts = resolveSpecArtifacts(ephemeralAgent?.artifacts, modelSpec?.artifacts);
+  const artifacts = normalizeArtifactMode(
+    resolveSpecArtifacts(ephemeralAgent?.artifacts, modelSpec?.artifacts),
+  );
   if (artifacts != null) {
     result.artifacts = artifacts;
   }
@@ -234,7 +237,7 @@ export async function loadPrimaryAgent(
   deps: LoadAgentDeps,
 ): Promise<Agent | null> {
   const { req, agent_id, endpoint } = params;
-  const agent = takeAuthorizedPrimaryAgent(req, agent_id, true);
+  const agent = takeAuthorizedPrimaryAgent(req, agent_id);
   if (agent && isAgentsEndpoint(endpoint) && !isEphemeralAgentId(agent_id)) {
     return agent;
   }

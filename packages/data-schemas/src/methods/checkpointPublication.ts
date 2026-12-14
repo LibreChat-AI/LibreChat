@@ -45,14 +45,15 @@ export function createCheckpointWriter<
         generation?.user === scope.user && generation.conversationId === scope.conversationId
           ? generation
           : undefined;
-      const target = active
+      const reserved = active
         ? await createGenerationFenceStorage(mongoose).reserveMessage(
             active,
             active.epoch,
             params.messageId,
           )
         : undefined;
-      if (target === null) return null;
+      if (reserved === null) return null;
+      const target = reserved?.id;
       const epoch = target && active ? { generationWriteEpoch: active.epoch } : {};
       const token = new mongoose.Types.ObjectId().toHexString();
       const until = new Date(Date.now() + LEASE_TTL_MS);

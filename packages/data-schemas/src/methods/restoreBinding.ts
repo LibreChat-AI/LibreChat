@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { isCodeWorkspaceSelection } from 'librechat-data-provider';
 import type { CodeWorkspaceSelection } from 'librechat-data-provider';
-import type { FilterQuery, Model, UpdateQuery } from 'mongoose';
+import type { QueryFilter, Model, UpdateQuery } from 'mongoose';
 import type { ManagedLane, RestoreIntent } from './restoreAdmission';
 import type { IConversation } from '~/types';
 import {
@@ -97,7 +97,7 @@ function owns(scope: RestoreBindingScope): boolean {
   );
 }
 
-function visible(scope: RestoreBindingScope): FilterQuery<IConversation> {
+function visible(scope: RestoreBindingScope): QueryFilter<IConversation> {
   return {
     ...buildRetentionVisibilityFilter<IConversation>(),
     _id: scope.row,
@@ -108,7 +108,7 @@ function visible(scope: RestoreBindingScope): FilterQuery<IConversation> {
   };
 }
 
-function binding(request: BindingRequest): FilterQuery<IConversation> | null {
+function binding(request: BindingRequest): QueryFilter<IConversation> | null {
   const { scope, selection, expected } = request;
   const { lane, revision, epoch } = expected;
   if (
@@ -149,7 +149,7 @@ function binding(request: BindingRequest): FilterQuery<IConversation> | null {
   };
 }
 
-function restoreFilter(request: RestoreBindingRequest): FilterQuery<IConversation> | null {
+function restoreFilter(request: RestoreBindingRequest): QueryFilter<IConversation> | null {
   const filter = binding(request);
   const { scope, selection, expected, target, intent } = request;
   if (
@@ -224,7 +224,7 @@ export function createRestoreBindingStore(
 ): RestoreBindingStore {
   const Conversation = mongoose.models.Conversation as Model<IConversation>;
   const options = { timestamps: false, writeConcern: { w: 'majority' as const } };
-  async function write(filter: FilterQuery<IConversation>, update: UpdateQuery<IConversation>) {
+  async function write(filter: QueryFilter<IConversation>, update: UpdateQuery<IConversation>) {
     const result = await withoutMeiliIndexing(Conversation.updateOne(filter, update, options));
     return result.modifiedCount === 1;
   }

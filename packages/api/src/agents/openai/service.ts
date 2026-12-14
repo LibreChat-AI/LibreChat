@@ -713,6 +713,7 @@ export function buildNonStreamingResponse(
       },
     ],
     usage,
+    ...(context.mcp != null && { mcp: context.mcp }),
   };
 }
 

@@ -190,6 +190,7 @@ endpoints:
   # Default capabilities plus run_in_background (off by default upstream) so the
   # background tool-call e2e can opt an MCP tool into detached dispatch.
   agents:
+    sessionSend: true
     remoteApi:
       integrations:
         # The API-key grant e2e needs an offer to accept; `owner`, the default, has none.

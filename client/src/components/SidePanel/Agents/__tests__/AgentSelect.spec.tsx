@@ -29,41 +29,49 @@ jest.mock('~/hooks', () => ({
   }),
 }));
 
-jest.mock('@librechat/client', () => ({
-  ControlCombobox: ({
-    searchActions,
-    items,
-    selectedRightAdornment,
-  }: {
-    searchActions?: React.ReactNode;
-    items: { label: string; value: string; rightAdornment?: React.ReactNode }[];
-    selectedRightAdornment?: React.ReactNode;
-  }) => (
-    <div data-testid="agent-select-combobox">
-      {searchActions}
-      <div data-testid="selected-right-adornment">{selectedRightAdornment}</div>
-      {items.map((item) => (
-        <div
-          key={item.value}
-          role="option"
-          aria-selected={false}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' || event.key === ' ') {
-              mockSelectOption(item.value);
-            }
-          }}
-        >
-          <span>{item.label}</span>
-          {item.rightAdornment}
-        </div>
-      ))}
-    </div>
-  ),
-  Button: ({ children, ...props }: React.ComponentProps<'button'>) => (
-    <button {...props}>{children}</button>
-  ),
-  TooltipAnchor: ({ render }: { render: React.ReactNode }) => render,
-}));
+jest.mock('@librechat/client', () => {
+  const { createMorphIconMock } = jest.requireActual('~/../test/mockMorphIcon');
+  const { UserRound, UserRoundCheck } = jest.requireActual('lucide');
+  return {
+    ControlCombobox: ({
+      searchActions,
+      items,
+      selectedRightAdornment,
+    }: {
+      searchActions?: React.ReactNode;
+      items: { label: string; value: string; rightAdornment?: React.ReactNode }[];
+      selectedRightAdornment?: React.ReactNode;
+    }) => (
+      <div data-testid="agent-select-combobox">
+        {searchActions}
+        <div data-testid="selected-right-adornment">{selectedRightAdornment}</div>
+        {items.map((item) => (
+          <div
+            key={item.value}
+            role="option"
+            aria-selected={false}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                mockSelectOption(item.value);
+              }
+            }}
+          >
+            <span>{item.label}</span>
+            {item.rightAdornment}
+          </div>
+        ))}
+      </div>
+    ),
+    Button: ({ children, ...props }: React.ComponentProps<'button'>) => (
+      <button {...props}>{children}</button>
+    ),
+    MorphIcon: createMorphIconMock([
+      [UserRound, 'user-round'],
+      [UserRoundCheck, 'user-round-check'],
+    ]),
+    TooltipAnchor: ({ render }: { render: React.ReactNode }) => render,
+  };
+});
 
 beforeEach(() => {
   mockListAgents.mockClear();
@@ -273,7 +281,7 @@ describe('AgentSelect ownership filter', () => {
     render(<Harness agent={createAgent()} onMethods={() => undefined} />);
     const toggle = screen.getByRole('button', { name: 'com_agents_my_agents' });
     fireEvent.click(toggle);
-    expect(toggle.querySelector('.lucide-user-round-check')).toBeInTheDocument();
+    expect(toggle.querySelector('[data-icon="user-round-check"]')).toBeInTheDocument();
   });
 
   it('defaults to the original query and an unpressed filter', () => {

@@ -407,6 +407,45 @@ describe('interrupted role authorization cascades', () => {
   });
 });
 
+describe('role rename membership authorization', () => {
+  it.each(['tenant', 'platform'] as const)(
+    'refuses a target name with a %s grant the caller lacks',
+    async (scope) => {
+      const tenantId = 'tenant-a';
+      await inTenant(tenantId, () => methods.createRoleByName({ name: 'editor' }));
+      await methods.grantCapability({
+        principalType: PrincipalType.ROLE,
+        principalId: 'writer',
+        capability: dataSchemas.SystemCapabilities.READ_USERS,
+        ...(scope === 'tenant' ? { tenantId } : {}),
+      });
+      const handlers = createHandlers({
+        getMembershipGrants: methods.getCapabilitiesForPrincipal,
+        getHeldCapabilities: async () => new Set([dataSchemas.SystemCapabilities.MANAGE_ROLES]),
+      });
+      const result = await rename(handlers, 'editor', { name: 'writer' }, tenantId);
+      expect(result.statusCode).toBe(403);
+      expect(await inTenant(tenantId, () => methods.getPartitionRole('editor'))).not.toBeNull();
+    },
+  );
+
+  it('allows a target name whose grants are held by the caller', async () => {
+    const tenantId = 'tenant-a';
+    await inTenant(tenantId, () => methods.createRoleByName({ name: 'editor' }));
+    await methods.grantCapability({
+      principalType: PrincipalType.ROLE,
+      principalId: 'writer',
+      capability: dataSchemas.SystemCapabilities.READ_USERS,
+      tenantId,
+    });
+    const handlers = createHandlers({
+      getMembershipGrants: methods.getCapabilitiesForPrincipal,
+      getHeldCapabilities: async () => new Set([dataSchemas.SystemCapabilities.READ_USERS]),
+    });
+    expect((await rename(handlers, 'editor', { name: 'writer' }, tenantId)).statusCode).toBe(200);
+  });
+});
+
 describe('role rename moves what is keyed by the role name', () => {
   it('@scenario:acknowledged-members-follow-renames carries a membership acknowledged before the role document changes name', async () => {
     await methods.createRoleByName({ name: 'editor', permissions: {} });

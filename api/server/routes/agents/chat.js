@@ -2,6 +2,7 @@ const express = require('express');
 const { logger } = require('@librechat/data-schemas');
 const {
   createMessageFilterPii,
+  rejectSessionBudgetModeration,
   getPreinspectedPrivateText,
   reportLocatorTraversalFailure,
   generateCheckAccess,
@@ -13,6 +14,7 @@ const {
   validateChatMessageIds,
   admitAssistantRequest,
   createOpenIDTokenRefresh,
+  createKeyRunResume,
 } = require('@librechat/api');
 const { PermissionTypes, Permissions, PermissionBits } = require('librechat-data-provider');
 const {
@@ -71,6 +73,7 @@ router.use(
     getFiles,
   }),
 );
+router.use(rejectSessionBudgetModeration(process.env));
 router.use(moderateText);
 router.use(checkAgentAccess);
 router.use(checkAgentResourceAccess);
@@ -101,7 +104,7 @@ const resumeController = async (req, res, next) => {
  * @access Private
  * @returns {void}
  */
-router.post('/resume', resumeController);
+router.post('/resume', createKeyRunResume(GenerationJobManager), resumeController);
 
 /**
  * @route POST / (regular endpoint)

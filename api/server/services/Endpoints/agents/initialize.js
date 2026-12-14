@@ -3,6 +3,11 @@ const { createContentAggregator, GraphNodeKeys } = require('@librechat/agents');
 const {
   resolveSender,
   createSessionReadTools,
+  createSessionSend,
+  createSessionStart,
+  START_SESSION,
+  SEND_MESSAGE,
+  isEnabled,
   copyToolApprovalAdmissionMetadata,
   resolveRunConversation,
   resolveAdmittedCodeEnvironmentDecision,
@@ -71,6 +76,8 @@ const {
   isStableContextEnabled,
   AgentNotFoundError,
   admitResolvedAgent,
+  resolveEventMCPStrict,
+  checkMCPLoad,
 } = require('@librechat/api');
 const {
   resolveSubagents,
@@ -768,6 +775,9 @@ const initializeClientWithProvider = async ({
   const agentConfigs = new Map();
   const allowedProviders = new Set(appConfig?.endpoints?.[EModelEndpoint.agents]?.allowedProviders);
 
+  // A key's event run is refused, rather than run without, an MCP server that does not load
+  // when its key or the deployment says so.
+  await resolveEventMCPStrict(req, appConfig, db, runContext);
   /** Event-driven mode: only load tool definitions, not full instances */
   const loadTools = createToolLoader(
     req,
@@ -1079,6 +1089,8 @@ const initializeClientWithProvider = async ({
   // `discoverConnectedAgents` always returns a concrete array, so no
   // further normalization is needed before handing this to `createRun`.
   primaryConfig.edges = edges;
+  // The primary and handoff agents' tools have loaded: a strict key event run refuses here.
+  checkMCPLoad(req);
 
   // Subagents run in isolated context windows and are invoked via a dedicated
   // spawn tool, not handoff edges. Explicit children are advertised as inert,
@@ -1577,6 +1589,8 @@ const initializeClientWithProvider = async ({
       toolContexts: ownToolContexts,
       provisionFiles: createProvisionFilesCallback({ req, agentToolContexts: ownToolContexts }),
     });
+    // A subagent loaded once the run started is held to the same readiness before it runs.
+    checkMCPLoad(req);
     return config;
   };
   const initializeLazySubagent = async ({
@@ -2181,6 +2195,52 @@ const initializeClientWithProvider = async ({
     subagentTasks,
     runFiles: runFileBindings.session,
     sessionReads: createSessionReadTools(req, primaryConfig.id, process.env.JWT_SECRET, db),
+    sessionStart: await createSessionStart(
+      req,
+      {
+        agentId: primaryConfig.id,
+        conversationId,
+        createdAt: jobCreatedAt,
+        selected: primaryAgent.tools?.includes(START_SESSION),
+        triggered: runContext?.source != null,
+      },
+      {
+        db,
+        read: db.getSessionStartState,
+        jobs: GenerationJobManager,
+        moderationEnabled: isEnabled(process.env.OPENAI_MODERATION),
+        getConfig: ({ id, tenantId, role, idOnTheSource }) =>
+          getAppConfig({ userId: id, tenantId, role, idOnTheSource, failClosed: true }),
+        enqueue: (...args) =>
+          require('~/server/services/Agents/triggers').enqueueAgentTrigger(...args),
+      },
+    ),
+    sessionSend: createSessionSend(
+      req,
+      {
+        agentId: primaryConfig.id,
+        conversationId,
+        createdAt: jobCreatedAt,
+        selected: primaryAgent.tools?.includes(SEND_MESSAGE),
+        triggered: runContext?.source != null,
+      },
+      {
+        db,
+        jobs: GenerationJobManager,
+        moderationEnabled: isEnabled(process.env.OPENAI_MODERATION),
+        getConfig: ({ id, tenantId, role, idOnTheSource }) =>
+          getAppConfig({ userId: id, tenantId, role, idOnTheSource, failClosed: true }),
+        queue: {
+          methods: db,
+          lifecycle: {
+            schedule: (...args) =>
+              require('~/server/services/Agents/triggers').scheduleAgentQueuedTurn(...args),
+            cancel: (...args) =>
+              require('~/server/services/Agents/triggers').cancelAgentQueuedTurn(...args),
+          },
+        },
+      },
+    ),
     watch: await resolveWatchTools({ user: req.user, agentId: primaryConfig.id, conversationId }),
     sdkFiles: createChatSdkFileSession({
       audit: (event) => logger.warn('[agents:sdk-files]', event),

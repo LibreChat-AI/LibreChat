@@ -1,0 +1,283 @@
+import type { MCPLoadRequest } from './mcp';
+import {
+  createResponseContext,
+  createResponseAggregator,
+  buildAggregatedResponse,
+  sendResponsesErrorResponse,
+} from '~/agents/responses/service';
+import {
+  getMCPLoad,
+  endMCPLoad,
+  refusedMCP,
+  PreflightError,
+  withRefusedMCP,
+  noteMCPLoadFailure,
+} from '~/agents/authority/readiness';
+import { checkMCPLoad, asMCPLoadError, resolveMCPStrict, resolveEventMCPStrict } from './mcp';
+import { createErrorResponse, buildNonStreamingResponse } from '~/agents/openai/service';
+import { buildResponse, createResponseTracker } from '~/agents/responses/handlers';
+import { createChunk, createFirstChunk } from '~/agents/openai/handlers';
+import { AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE } from '~/agents/errors';
+import { restoreExecutionContext } from '~/agents/authority/context';
+import { OpenIDReauthRequiredError } from '~/utils/oidc';
+import { getMCPRequestContext } from '~/mcp/request';
+
+const deployment = (mcpStrict?: boolean) => ({
+  endpoints: { agents: { remoteApi: mcpStrict == null ? {} : { mcpStrict } } },
+});
+const none = { getAgentApiKeyById: jest.fn(async () => null) };
+
+/** A request whose tool load went without the warehouse server, which needed sign-in. */
+function loaded(req: MCPLoadRequest): MCPLoadRequest {
+  const context = getMCPRequestContext(req, undefined, { cleanupOnResponse: false });
+  noteMCPLoadFailure(context, 'warehouse', { reason: 'oauth_required' });
+  endMCPLoad(context, 'agent_a', [{ server: 'warehouse', listed: false }]);
+  return req;
+}
+
+const event = (source: Record<string, unknown>): MCPLoadRequest => ({
+  user: { id: 'owner' },
+  _isAgentTrigger: true,
+  body: {
+    agent_id: 'agent_a',
+    clientRequestId: 'trigger_abc',
+    agentTrigger: {
+      version: 1,
+      deliveryId: 'caller-key',
+      event: { id: 'evt_1', type: 'review.submitted', occurredAt: 1_000, source },
+    },
+  },
+});
+
+describe('resolveMCPStrict', () => {
+  it.each([
+    [true, undefined, true],
+    [false, true, false],
+    [undefined, true, true],
+    [undefined, undefined, false],
+  ] as const)(
+    "takes the key's choice (%s) over the deployment's (%s): strict %s",
+    async (key, fallback, strict) => {
+      const req: MCPLoadRequest = {
+        user: { id: 'owner' },
+        apiKeyId: 'key-1',
+        apiKeyMCPStrict: key,
+      };
+      await expect(resolveMCPStrict(req, deployment(fallback), none)).resolves.toBe(strict);
+      expect(none.getAgentApiKeyById).not.toHaveBeenCalled();
+    },
+  );
+
+  it('follows the deployment for a run no key started', async () => {
+    await expect(resolveMCPStrict({ user: { id: 'owner' } }, deployment(true), none)).resolves.toBe(
+      true,
+    );
+    await expect(resolveMCPStrict({ user: { id: 'owner' } }, null, none)).resolves.toBe(false);
+  });
+
+  it('reads the choice of the key an event run was started by', async () => {
+    const deps = { getAgentApiKeyById: jest.fn(async () => ({ mcpStrict: true })) };
+    const req = event({ type: 'remote_api_key', id: 'key-evt' });
+    await expect(resolveEventMCPStrict(req, deployment(false), deps)).resolves.toBe(true);
+    expect(deps.getAgentApiKeyById).toHaveBeenCalledWith('key-evt', 'owner');
+  });
+
+  it("keeps a key's choice when its event run resumes from the saved job", async () => {
+    const deps = { getAgentApiKeyById: jest.fn(async () => ({ mcpStrict: true })) };
+    const owner = { id: 'owner', tenantId: 'tenant' };
+    const saved = {
+      userId: 'owner',
+      tenantId: 'tenant',
+      agent_id: 'agent_a',
+      trigger: {
+        subject: { kind: 'key' as const, id: 'key-evt' },
+        delivery: {
+          key: 'trigger_abc',
+          event: { id: 'evt_1', type: 'review.submitted', occurredAt: 1_000 },
+        },
+      },
+    };
+    const context = restoreExecutionContext({ user: owner }, saved);
+    // The owner's resume request is not the event's: only the restored context names the key.
+    const req = loaded({ user: { id: 'owner' } });
+    await expect(resolveEventMCPStrict(req, deployment(false), deps, context)).resolves.toBe(true);
+    expect(deps.getAgentApiKeyById).toHaveBeenCalledWith('key-evt', 'owner');
+    expect(() => checkMCPLoad(req)).toThrow(PreflightError);
+
+    // A resumed run no key started stays as it was.
+    const scheduled = restoreExecutionContext(
+      { user: owner },
+      {
+        ...saved,
+        trigger: undefined,
+        scheduleId: 'schedule-1',
+      },
+    );
+    const own: MCPLoadRequest = { user: { id: 'owner' } };
+    await expect(resolveEventMCPStrict(own, deployment(true), deps, scheduled)).resolves.toBe(
+      false,
+    );
+  });
+
+  it("never makes a person's own chat, or an event no key posted, strict", async () => {
+    const deps = { getAgentApiKeyById: jest.fn(async () => ({ mcpStrict: true })) };
+    await expect(
+      resolveEventMCPStrict({ user: { id: 'owner' } }, deployment(true), deps),
+    ).resolves.toBe(false);
+    await expect(
+      resolveEventMCPStrict(event({ type: 'webhook', id: 'hook-1' }), deployment(true), deps),
+    ).resolves.toBe(false);
+    expect(deps.getAgentApiKeyById).not.toHaveBeenCalled();
+  });
+});
+
+describe('checkMCPLoad', () => {
+  it('refuses a strict run with the code and status of its servers, and keeps them', async () => {
+    const req = loaded({ user: { id: 'owner' }, apiKeyId: 'key-1', apiKeyMCPStrict: true });
+    await resolveMCPStrict(req, null, none);
+    let refusal: unknown;
+    try {
+      checkMCPLoad(req);
+    } catch (error) {
+      refusal = error;
+    }
+    expect(refusal).toBeInstanceOf(PreflightError);
+    expect(refusal).toMatchObject({ code: 'mcp_reauth_required', status: 400 });
+    const outcomes = [{ server: 'warehouse', agentId: 'agent_a', status: 'mcp_reauth_required' }];
+    expect(refusedMCP(refusal)).toEqual(outcomes);
+    expect(getMCPLoad(req)).toEqual(outcomes);
+  });
+
+  it('lets any other run go on without the servers, and names them as skipped', async () => {
+    const req = loaded({ user: { id: 'owner' }, apiKeyId: 'key-1' });
+    await resolveMCPStrict(req, null, none);
+    const skipped = [
+      { server: 'warehouse', agentId: 'agent_a', status: 'mcp_reauth_required', skipped: true },
+    ];
+    expect(checkMCPLoad(req)).toEqual(skipped);
+    expect(getMCPLoad(req)).toEqual(skipped);
+  });
+
+  it('names nothing for a run whose servers all loaded', async () => {
+    const req: MCPLoadRequest = { user: { id: 'owner' }, apiKeyId: 'key-1', apiKeyMCPStrict: true };
+    await resolveMCPStrict(req, null, none);
+    expect(checkMCPLoad(req)).toBeUndefined();
+    expect(getMCPLoad(req)).toBeUndefined();
+  });
+});
+
+describe('asMCPLoadError', () => {
+  const missing = Object.assign(new Error('MCP tools unavailable'), {
+    code: AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE,
+  });
+
+  it("turns a strict run's missing MCP tools into the refusal its servers amount to", async () => {
+    const req = loaded({ user: { id: 'owner' }, apiKeyId: 'key-1', apiKeyMCPStrict: true });
+    await resolveMCPStrict(req, null, none);
+    const error = asMCPLoadError(req, missing);
+    expect(error).toBeInstanceOf(PreflightError);
+    expect(error).toMatchObject({ code: 'mcp_reauth_required', status: 400 });
+  });
+
+  it("turns a strict run stopped at a server's credential into the refusal it amounts to", async () => {
+    const rejected = new OpenIDReauthRequiredError('Please sign in again');
+    const req: MCPLoadRequest = { user: { id: 'owner' }, apiKeyId: 'key-1', apiKeyMCPStrict: true };
+    await resolveMCPStrict(req, null, none);
+    const context = getMCPRequestContext(req, undefined, { cleanupOnResponse: false });
+    noteMCPLoadFailure(context, 'warehouse', { error: rejected });
+    endMCPLoad(context, 'agent_a', [{ server: 'warehouse', listed: false }]);
+    expect(asMCPLoadError(req, rejected)).toMatchObject({
+      code: 'mcp_reauth_required',
+      status: 400,
+      outcomes: [{ server: 'warehouse', agentId: 'agent_a', status: 'mcp_reauth_required' }],
+    });
+
+    const lax: MCPLoadRequest = { user: { id: 'owner' }, apiKeyId: 'key-1' };
+    await resolveMCPStrict(lax, null, none);
+    expect(asMCPLoadError(lax, rejected)).toBe(rejected);
+    // Any other failure of a strict run is its own.
+    const other = new Error('boom');
+    expect(asMCPLoadError(req, other)).toBe(other);
+  });
+
+  it('leaves the error of a run that is not strict, or that recorded no server', async () => {
+    const lax = loaded({ user: { id: 'owner' }, apiKeyId: 'key-1' });
+    await resolveMCPStrict(lax, null, none);
+    expect(asMCPLoadError(lax, missing)).toBe(missing);
+
+    const empty: MCPLoadRequest = {
+      user: { id: 'owner' },
+      apiKeyId: 'key-1',
+      apiKeyMCPStrict: true,
+    };
+    await resolveMCPStrict(empty, null, none);
+    expect(asMCPLoadError(empty, missing)).toBe(missing);
+    expect(refusedMCP(missing)).toBeUndefined();
+  });
+});
+
+describe('the servers a run went without, on the wire', () => {
+  const skipped = [
+    {
+      server: 'warehouse',
+      agentId: 'agent_a',
+      status: 'mcp_unavailable' as const,
+      skipped: true as const,
+    },
+  ];
+  const chat = { requestId: 'chatcmpl-1', model: 'agent_a', created: 1 };
+  const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 };
+
+  it('puts them on the first chunk and the completion of a chat run, and nowhere else', () => {
+    expect(createFirstChunk({ ...chat, mcp: skipped })).toMatchObject({
+      choices: [{ delta: { role: 'assistant' } }],
+      mcp: skipped,
+    });
+    expect(createChunk({ ...chat, mcp: skipped }, { content: 'hi' })).not.toHaveProperty('mcp');
+    expect(createFirstChunk(chat)).not.toHaveProperty('mcp');
+    expect(
+      buildNonStreamingResponse({ ...chat, mcp: skipped }, 'hi', '', new Map(), usage),
+    ).toMatchObject({ object: 'chat.completion', mcp: skipped });
+    expect(buildNonStreamingResponse(chat, 'hi', '', new Map(), usage)).not.toHaveProperty('mcp');
+  });
+
+  it('puts them on a Response', () => {
+    const context = { ...createResponseContext({ model: 'agent_a', input: 'hi' }), mcp: skipped };
+    expect(buildResponse(context, createResponseTracker(), 'completed')).toMatchObject({
+      mcp: skipped,
+    });
+    expect(buildAggregatedResponse(context, createResponseAggregator())).toMatchObject({
+      mcp: skipped,
+    });
+    const plain = createResponseContext({ model: 'agent_a', input: 'hi' });
+    expect(buildAggregatedResponse(plain, createResponseAggregator())).not.toHaveProperty('mcp');
+  });
+
+  it("names a refusal's servers beside the error, on both protocols", () => {
+    const refused = [{ server: 'warehouse', status: 'mcp_reauth_required' as const }];
+    const refusal = new PreflightError(refused);
+    const body = createErrorResponse('not ready', 'invalid_request_error', refusal.code);
+    expect(withRefusedMCP(body, refusal)).toEqual({
+      error: {
+        message: 'not ready',
+        type: 'invalid_request_error',
+        param: null,
+        code: 'mcp_reauth_required',
+      },
+      mcp: refused,
+    });
+    // Any other failure leaves the body as it was.
+    expect(withRefusedMCP(body, new Error('boom'))).toBe(body);
+    expect(withRefusedMCP(body, undefined)).toBe(body);
+
+    const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+    const reply = res as unknown as Parameters<typeof sendResponsesErrorResponse>[0];
+    sendResponsesErrorResponse(reply, 400, 'not ready', 'invalid_request', refusal.code, refusal);
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.json).toHaveBeenLastCalledWith(expect.objectContaining({ mcp: refused }));
+    sendResponsesErrorResponse(reply, 500, 'boom', 'server_error', 'x', new Error('boom'));
+    expect(res.json).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({ mcp: expect.anything() }),
+    );
+  });
+});

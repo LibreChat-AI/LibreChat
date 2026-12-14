@@ -4,60 +4,31 @@ import { verify, createHash, createPublicKey } from 'node:crypto';
 import type { DiscordApplicationAuthority } from '@librechat/data-schemas';
 import type { DiscordChannelConfig } from 'librechat-data-provider';
 import type { RequestHandler } from 'express';
-import type { DiscordAskInput } from './ask';
+import type { DiscordChannels, DiscordCommand, DiscordScope } from './normalize';
+import type { DiscordIngressDecision, DiscordIngressReason } from './telemetry';
+import type { DiscordPrivateReply } from './webhook';
+import type { DiscordSyncReply } from './component';
 import { acceptsChannelServiceToken } from '../service';
-import { parseDiscordAskOptions } from './ask';
+import { discordTraceId } from './telemetry';
 
 type DiscordIngressPolicy = DiscordChannelConfig['ingress'];
-export interface DiscordInteraction {
-  applicationId: string;
-  eventId: string;
-  guildId: string;
-  channelId: string;
-  actorId: string;
+/** An admitted command with the reply token the gateway relayed beside it. */
+export interface DiscordInteraction extends DiscordCommand {
   token: string;
-  command: 'link' | 'status' | 'confirm' | 'ask';
-  ask?: DiscordAskInput;
-  attachmentLimit?: number;
-  reference?: string;
-  commandId?: string;
 }
 export type DiscordAdmission =
   | 'accepted'
   | 'duplicate'
   | 'capacity'
+  | 'rate_limited'
   | 'conflict'
   | 'unavailable'
-  | { state: 'accepted' | 'duplicate'; publicReply: true };
+  | { state: 'accepted' | 'duplicate'; publicReply: true }
+  | { state: 'direct'; reply: DiscordPrivateReply };
 
 const signed = z.object({
   application_id: channelSnowflakeSchema,
   type: z.number().int(),
-});
-const interaction = signed.extend({
-  id: channelSnowflakeSchema,
-  attachment_size_limit: z.number().int().nonnegative().optional(),
-  guild_id: channelSnowflakeSchema,
-  channel_id: channelSnowflakeSchema,
-  token: z.string().min(1).max(2048),
-  member: z.object({ user: z.object({ id: channelSnowflakeSchema }) }),
-  data: z.object({
-    id: z.union([channelSnowflakeSchema, z.number().int().nonnegative()]).optional(),
-    type: z.number().optional(),
-    name: z.enum(['link', 'status', 'ask']).optional(),
-    options: z
-      .array(
-        z.object({
-          name: z.string(),
-          type: z.number().int(),
-          value: z.union([z.string(), z.boolean()]),
-        }),
-      )
-      .max(2)
-      .optional(),
-    component_type: z.number().optional(),
-    custom_id: z.string().max(100).optional(),
-  }),
 });
 const publicKeyPrefix = Buffer.from('302a300506032b6570032100', 'hex');
 
@@ -65,21 +36,37 @@ const publicKeyPrefix = Buffer.from('302a300506032b6570032100', 'hex');
 export function createDiscordControl(deps: {
   serviceToken: () => string | undefined;
   slackToken: () => string | undefined;
-  policy: () => Promise<DiscordIngressPolicy | null>;
+  policy: () => Promise<(DiscordIngressPolicy & { workerPlane?: boolean }) | null>;
   security: (applicationId: string) => Promise<DiscordApplicationAuthority | null>;
   submit: (
     value: DiscordInteraction,
     security: DiscordApplicationAuthority,
     bodyHash: string,
     publicCheckDeadline: number,
+    direct?: boolean,
   ) => Promise<DiscordAdmission>;
   flushed: (
     applicationId: string,
     eventId: string,
     security: DiscordApplicationAuthority,
   ) => Promise<void>;
+  manifest?: () => Promise<{ payload: string; signature: string }>;
   now?: () => number;
-}): { bootstrap: RequestHandler; interaction: RequestHandler; flushed: RequestHandler } {
+  /** Answers the code button at once with the linking modal, or with a private notice. */
+  component?: (
+    id: string | undefined,
+    scope: DiscordScope,
+    now: number,
+  ) => Promise<DiscordSyncReply>;
+  /** The provider's normalizer, called only after the service token, signature and application pass. */
+  channels: Pick<DiscordChannels, 'normalize'>;
+  observe?: (decision: DiscordIngressDecision) => void;
+}): {
+  manifest: RequestHandler;
+  bootstrap: RequestHandler;
+  interaction: RequestHandler;
+  flushed: RequestHandler;
+} {
   const authorize: (header: string | undefined) => boolean = (header) => {
     const expected = deps.serviceToken();
     return (
@@ -88,6 +75,16 @@ export function createDiscordControl(deps: {
     );
   };
   return {
+    manifest: async (req, res) => {
+      res.set('Cache-Control', 'no-store');
+      if (!authorize(req.get('authorization'))) return void res.sendStatus(401);
+      if (!deps.manifest) return void res.sendStatus(404);
+      try {
+        res.json(await deps.manifest());
+      } catch {
+        res.sendStatus(503);
+      }
+    },
     flushed: async (req, res) => {
       res.set('Cache-Control', 'no-store');
       if (!authorize(req.get('authorization'))) return void res.sendStatus(401);
@@ -116,24 +113,48 @@ export function createDiscordControl(deps: {
           res.sendStatus(404);
           return;
         }
-        res.json(policy);
+        const { workerPlane, ...ingress } = policy;
+        if (workerPlane) res.set('X-Discord-Workers', '1');
+        res.json(ingress);
       } catch {
         res.sendStatus(503);
       }
     },
     interaction: async (req, res) => {
+      const started = performance.now();
+      const appId = channelSnowflakeSchema.safeParse(req.params.applicationId);
+      const seen: Pick<DiscordIngressDecision, 'command' | 'correlationId' | 'path'> = {
+        command: 'unknown',
+        path: 'refused',
+      };
+      const report = (
+        httpStatus: number,
+        reason: DiscordIngressReason,
+        outcome: DiscordIngressDecision['outcome'] = 'refused',
+      ) => {
+        try {
+          deps.observe?.({
+            ...seen,
+            applicationId: appId.success ? appId.data : undefined,
+            outcome,
+            reason,
+            httpStatus,
+            latencyMs: performance.now() - started,
+            traceId: discordTraceId(req.get('traceparent')),
+          });
+        } catch {
+          // Observation never alters the response.
+        }
+      };
+      const refuse = (status: number, reason: DiscordIngressReason) => {
+        res.sendStatus(status);
+        report(status, reason);
+      };
       res.set('Cache-Control', 'no-store');
-      if (!authorize(req.get('authorization'))) {
-        res.sendStatus(401);
-        return;
-      }
+      if (!authorize(req.get('authorization'))) return refuse(401, 'unauthorized_gateway');
       try {
         const settings = await deps.policy();
-        if (!settings) {
-          res.sendStatus(404);
-          return;
-        }
-        const appId = channelSnowflakeSchema.safeParse(req.params.applicationId);
+        if (!settings) return refuse(404, 'disabled');
         const body = z
           .strictObject({
             signature: z.string().regex(/^[a-f0-9]{128}$/i),
@@ -145,26 +166,16 @@ export function createDiscordControl(deps: {
               .base64(),
           })
           .safeParse(req.body);
-        if (!appId.success || !body.success) {
-          res.sendStatus(401);
-          return;
-        }
+        if (!appId.success || !body.success) return refuse(401, 'malformed_request');
         const { signature, timestamp } = body.data;
         const now = deps.now?.() ?? Date.now();
         const raw = Buffer.from(body.data.body, 'base64');
-        if (raw.length > settings.maxBodyBytes) {
-          res.sendStatus(413);
-          return;
-        }
-        if (Math.abs(now - Number(timestamp) * 1000) > settings.signatureToleranceSeconds * 1000) {
-          res.sendStatus(401);
-          return;
-        }
+        if (raw.length > settings.maxBodyBytes) return refuse(413, 'body_too_large');
+        if (Math.abs(now - Number(timestamp) * 1000) > settings.signatureToleranceSeconds * 1000)
+          return refuse(401, 'timestamp_skew');
         const security = await deps.security(appId.data);
-        if (!security || !/^[a-f\d]{64}$/i.test(security.publicKey)) {
-          res.sendStatus(401);
-          return;
-        }
+        if (!security || !/^[a-f\d]{64}$/i.test(security.publicKey))
+          return refuse(401, 'unknown_application');
         const key = createPublicKey({
           key: Buffer.concat([publicKeyPrefix, Buffer.from(security.publicKey, 'hex')]),
           format: 'der',
@@ -177,75 +188,87 @@ export function createDiscordControl(deps: {
             key,
             Buffer.from(signature, 'hex'),
           )
-        ) {
-          res.sendStatus(401);
-          return;
-        }
+        )
+          return refuse(401, 'bad_signature');
         let decoded: unknown;
         try {
           decoded = JSON.parse(raw.toString('utf8'));
         } catch {
-          res.sendStatus(400);
-          return;
+          return refuse(400, 'malformed_json');
         }
         const envelope = signed.safeParse(decoded);
-        if (!envelope.success || envelope.data.application_id !== appId.data) {
-          res.sendStatus(400);
-          return;
-        }
+        if (!envelope.success) return refuse(400, 'malformed_request');
+        if (envelope.data.application_id !== appId.data) return refuse(400, 'application_mismatch');
         if (envelope.data.type === 1) {
           res.json({ type: 1 });
-          return;
+          seen.command = 'ping';
+          seen.path = 'ping';
+          return report(200, 'ok', 'accepted');
         }
-        const event = interaction.safeParse(decoded);
-        if (!event.success) {
-          res.sendStatus(400);
-          return;
+        const token = z
+          .string()
+          .min(1)
+          .max(2048)
+          .safeParse((decoded as { token?: unknown }).token);
+        if (!token.success) return refuse(400, 'unsupported_interaction');
+        const { token: _token, ...payload } = decoded as Record<string, unknown>;
+        const normalized = deps.channels.normalize(payload, appId.data);
+        seen.correlationId =
+          normalized.kind === 'command' ? normalized.value.eventId : normalized.eventId;
+        if (normalized.kind === 'refused') {
+          if (normalized.command) seen.command = normalized.command;
+          return refuse(400, normalized.reason);
         }
-        const value = event.data;
-        let command: DiscordInteraction['command'] | undefined;
-        const commandId =
-          value.type === 2 && typeof value.data.id === 'string' ? value.data.id : undefined;
-        if (value.data.type === 1 && commandId) command = value.data.name;
-        if (
-          value.type === 3 &&
-          value.data.component_type === 2 &&
-          /^[A-Za-z0-9_-]{43}$/.test(value.data.custom_id ?? '')
-        )
-          command = 'confirm';
-        if (!command) {
-          res.sendStatus(400);
-          return;
+        if (normalized.kind === 'component') {
+          if (!deps.component) return refuse(400, 'unsupported_interaction');
+          // Opening a modal is only possible as the immediate response and changes nothing.
+          seen.command = 'confirm';
+          seen.path = 'fast';
+          res.json(await deps.component(normalized.id, normalized.scope, now));
+          return report(200, 'ok', 'accepted');
         }
-        const ask = command === 'ask' ? parseDiscordAskOptions(value.data.options ?? []) : null;
-        if (command === 'ask' && !ask) return void res.sendStatus(400);
+        const { value } = normalized;
+        seen.command = value.command;
+        seen.path = 'durable';
         const result = await deps.submit(
-          {
-            applicationId: appId.data,
-            eventId: value.id,
-            guildId: value.guild_id,
-            channelId: value.channel_id,
-            actorId: value.member.user.id,
-            token: value.token,
-            command,
-            ...(ask ? { ask, attachmentLimit: value.attachment_size_limit } : {}),
-            ...(commandId ? { commandId } : {}),
-            ...(command === 'confirm' ? { reference: value.data.custom_id } : {}),
-          },
+          { ...value, token: token.data },
           security,
           createHash('sha256').update(raw).digest('hex'),
           now + Math.floor(settings.interactionTimeoutMs * 0.6),
+          req.get('X-Discord-Direct') === '1',
         );
+        if (typeof result === 'object' && result.state === 'direct') {
+          seen.path = 'fast';
+          const { content, components } = result.reply;
+          res.json({
+            type: 4,
+            data: {
+              content,
+              ...(components && { components }),
+              flags: 64,
+              allowed_mentions: { parse: [] },
+            },
+          });
+          return report(200, 'ok', 'accepted');
+        }
         const state = typeof result === 'object' ? result.state : result;
         if (state !== 'accepted' && state !== 'duplicate') {
-          const statuses = { capacity: 429, conflict: 409, unavailable: 503 } as const;
-          res.sendStatus(statuses[state]);
-          return;
+          const statuses = {
+            rate_limited: 429,
+            capacity: 429,
+            conflict: 409,
+            unavailable: 503,
+          } as const;
+          return refuse(statuses[state], state);
         }
-        if (state === 'accepted') res.set('X-Discord-Admission', value.id);
-        res.json({ type: 5, data: { flags: typeof result === 'object' && ask?.public ? 0 : 64 } });
+        if (state === 'accepted') res.set('X-Discord-Admission', value.eventId);
+        res.json({
+          type: 5,
+          data: { flags: typeof result === 'object' && value.ask?.public ? 0 : 64 },
+        });
+        report(200, 'ok', state);
       } catch {
-        res.sendStatus(503);
+        refuse(503, 'error');
       }
     },
   };

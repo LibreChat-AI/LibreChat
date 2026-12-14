@@ -2,17 +2,17 @@ import yaml from 'js-yaml';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 import { inOneProject, repoRoot, run } from './lint.helpers';
 
 /**
  * CI splits the mock suite across thirty-six memory shards with
- * `.github/scripts/playwright-shards.mjs`, planned from the timings each run resolves once
- * for all of its shards, or from `e2e/timings.mock.json` when it has none. These scenarios
- * run the real `plan` and `record` commands, and the workflow's own hand-off steps, over
- * temporary fixtures (and the committed timings) and read what they write; no browser is
- * involved.
+ * `.github/scripts/playwright-shards.mjs`, planned from the recorded timings every shard of a run
+ * resolves alike, or from `e2e/timings.mock.json` when there are none. These scenarios run the
+ * real `plan` and `record` commands, and the workflow's own timings step against a stand-in for
+ * `gh`, over temporary fixtures (and the committed timings) and read what they write; no browser
+ * is involved.
  */
 
 const SCRIPT = resolve(repoRoot, '.github/scripts/playwright-shards.mjs');
@@ -102,29 +102,72 @@ function bash(dir: string, script: string, env: Record<string, string>): string 
   return result.stdout;
 }
 
-/** What the `Shard timings` job hands the shards for one restored cache entry, or for none. */
-function resolved(dir: string, cached?: string): string {
-  if (cached !== undefined) {
-    mkdirSync(join(dir, 'e2e/.generated'), { recursive: true });
-    writeFileSync(join(dir, 'e2e/.generated/shard-timings.json'), cached);
-  }
-  const output = join(dir, 'github-output');
-  writeFileSync(output, '');
-  const step = mockWorkflow().jobs.shard_timings.steps.find((entry) => entry.id === 'read');
-  bash(dir, step?.run ?? 'exit 1', { GITHUB_OUTPUT: output });
-  return readFileSync(output, 'utf8')
-    .replace(/^timings=/, '')
-    .trimEnd();
-}
-
 /**
- * The timings file a shard plans from, given what the resolver handed it: the lines of the
- * shard step that run before Playwright lists the suite.
+ * Runs the shards' timings step in a scratch checkout, as the runner does, against a stand-in
+ * for `gh` that serves a run created at noon and one timings artifact built on dev at 11:30
+ * holding `recorded` (no artifact when it is undefined). Returns the file the shard plans from
+ * and the plan digest it reports for the gate.
  */
-function shardTimings(dir: string, handed: string): string {
-  const step = mockWorkflow().jobs.e2e_shards.steps.find((entry) => entry.id === 'suite');
-  const [handOff] = (step?.run ?? 'exit 1').split('PLAYWRIGHT_JSON_OUTPUT_FILE');
-  return bash(dir, `${handOff}\nprintf '%s' "$TIMINGS"`, { E2E_SHARD_TIMINGS: handed });
+function shardTimings(
+  dir: string,
+  lane: string,
+  recorded?: string,
+): { file: string; plan: string } {
+  mkdirSync(join(dir, 'e2e'), { recursive: true });
+  mkdirSync(join(dir, 'bin'), { recursive: true });
+  mkdirSync(join(dir, 'tmp'), { recursive: true });
+  writeFileSync(join(dir, 'e2e/timings.mock.json'), readFileSync(TIMINGS));
+  writeFileSync(join(dir, 'run.json'), JSON.stringify({ created_at: '2026-12-10T12:00:00Z' }));
+  const artifacts =
+    recorded === undefined
+      ? []
+      : [
+          {
+            id: 9,
+            expired: false,
+            created_at: '2026-12-10T11:30:00Z',
+            workflow_run: { head_branch: 'dev', head_repository_id: 1, repository_id: 1 },
+          },
+        ];
+  writeFileSync(join(dir, 'list.json'), JSON.stringify({ artifacts }));
+  if (recorded !== undefined && !existsSync(join(dir, 'timings.zip'))) {
+    writeFileSync(join(dir, 'shard-timings.json'), recorded);
+    const zipped = spawnSync('zip', ['-q', 'timings.zip', 'shard-timings.json'], { cwd: dir });
+    expect(zipped.status, String(zipped.stderr)).toBe(0);
+    rmSync(join(dir, 'shard-timings.json'));
+  }
+  writeFileSync(
+    join(dir, 'bin/gh'),
+    [
+      '#!/usr/bin/env bash',
+      'case "$2" in',
+      '  */actions/runs/*) cat run.json ;;',
+      '  *"/artifacts?"*) cat list.json ;;',
+      '  */zip) cat timings.zip ;;',
+      '  *) exit 2 ;;',
+      'esac',
+      '',
+    ].join('\n'),
+    { mode: 0o700 },
+  );
+  const output = join(dir, `github-output-${lane}`);
+  writeFileSync(output, '');
+  const step = mockWorkflow().jobs.e2e_shards.steps.find((entry) => entry.id === 'timings');
+  bash(dir, step?.run ?? 'exit 1', {
+    PATH: `${join(dir, 'bin')}:${process.env.PATH ?? ''}`,
+    REPO: 'fixture/repo',
+    RUN: '42',
+    LANE: lane,
+    RUNNER_TEMP: join(dir, 'tmp'),
+    GITHUB_OUTPUT: output,
+  });
+  const outputs = Object.fromEntries(
+    readFileSync(output, 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]),
+  );
+  return { file: outputs.file, plan: outputs[lane.replaceAll('-', '_')] };
 }
 
 function expectExactCover(shards: string[][], expected: string[]): void {
@@ -216,13 +259,20 @@ test('graduated skips leave exactly the kept specs across the shards @scenario:g
 test('recorded timings reach every shard as the one copy the run resolved @scenario:recorded-timings-reach-every-shard-as-one-copy', () => {
   const dir = scratch();
   try {
-    // A cache entry as the recorder writes it, with one value no plan can use.
+    // An artifact as the recorder writes it, with one value no plan can use.
     const recorded = { ...FIXTURE_TIMINGS, 'scenarios/recorded-0.spec.ts': 400 };
-    const handed = resolved(
-      dir,
-      JSON.stringify({ files: { ...recorded, 'scenarios/gone.spec.ts': 'slow' } }, null, 2),
+    const published = JSON.stringify(
+      { files: { ...recorded, 'scenarios/gone.spec.ts': 'slow' } },
+      null,
+      2,
     );
-    const timings = resolve(dir, shardTimings(dir, handed));
+    // Lanes resolve on their own runners and report the same plan to the gate.
+    const lanes = ['memory-1-of-36', 'memory-36-of-36', 'redis-transport-2-of-4'].map((lane) =>
+      shardTimings(dir, lane, published),
+    );
+    expect(new Set(lanes.map(({ plan }) => plan)).size).toBe(1);
+    expect(lanes[0].plan).toMatch(/^[0-9a-f]{16} artifact 9$/);
+    const timings = resolve(dir, lanes[0].file);
     expect(JSON.parse(readFileSync(timings, 'utf8'))).toEqual({ files: recorded });
     const { shards, estimates } = planAll(dir, { files: FIXTURE, timings });
     expectExactCover(shards, Object.keys(FIXTURE));
@@ -243,12 +293,12 @@ test('recorded timings that cannot be read leave every shard on the committed fi
     '{"files":{}}',
     '{"files":{"a.spec.ts":"slow"}}',
   ];
-  for (const cached of unreadable) {
+  for (const recorded of unreadable) {
     const dir = scratch();
     try {
-      const handed = resolved(dir, cached);
-      expect(handed, String(cached)).toBe('');
-      expect(shardTimings(dir, handed), String(cached)).toBe('e2e/timings.mock.json');
+      const { file, plan } = shardTimings(dir, 'memory-1-of-36', recorded);
+      expect(file, String(recorded)).toBe('e2e/timings.mock.json');
+      expect(plan, String(recorded)).toMatch(/ the committed e2e\/timings\.mock\.json$/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

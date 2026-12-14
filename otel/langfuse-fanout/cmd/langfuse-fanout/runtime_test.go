@@ -24,14 +24,7 @@ import (
 )
 
 func TestRuntimeTraceLogs(t *testing.T) {
-	binary := os.Getenv("LANGFUSE_TEST_GATEWAY_BINARY")
-	if binary == "" {
-		t.Skip("set LANGFUSE_TEST_GATEWAY_BINARY to a built gateway and LANGFUSE_TEST_REDIS_PORT to a local test Redis port")
-	}
-	port, err := strconv.ParseUint(os.Getenv("LANGFUSE_TEST_REDIS_PORT"), 10, 16)
-	if err != nil || port == 0 {
-		t.Fatal("LANGFUSE_TEST_REDIS_PORT must be a local test Redis port")
-	}
+	binary, redisURI := runtimeSettings(t)
 
 	const canary = "synthetic-private-payload"
 	authA := "Basic " + base64.StdEncoding.EncodeToString([]byte("pk-test-a:sk-test-a"))
@@ -91,73 +84,26 @@ func TestRuntimeTraceLogs(t *testing.T) {
 	}))
 	defer tenant.Close()
 
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := listener.Addr().String()
-	if err := listener.Close(); err != nil {
-		t.Fatal(err)
-	}
-	base := "http://" + addr
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, binary)
-	cmd.Env = []string{
-		"LANGFUSE_FANOUT_LISTEN_ADDR=" + addr,
-		"LANGFUSE_FANOUT_PUBLIC_URL=" + base,
+	env := []string{
 		"LANGFUSE_FANOUT_CENTRAL_BASE_URL=" + central.URL,
 		"LANGFUSE_FANOUT_CENTRAL_AUTH_HEADER=Basic synthetic-central",
 		"LANGFUSE_FANOUT_CENTRAL_MEDIA_EXPORT_DISABLED=true",
 		"LANGFUSE_FANOUT_TRACE_COLLECTOR_URL=" + collector.URL,
 		"LANGFUSE_FANOUT_TENANT_DESTINATIONS=eu=" + tenant.URL,
 		"LANGFUSE_FANOUT_TRACE_DESTINATION_KEYS=eu",
-		"LANGFUSE_FANOUT_REDIS_URI=redis://127.0.0.1:" + strconv.FormatUint(port, 10),
+		"LANGFUSE_FANOUT_REDIS_URI=" + redisURI,
 		"LANGFUSE_FANOUT_UPSTREAM_TIMEOUT=2s",
 	}
-	var logs bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &logs, &logs
-	cmd.WaitDelay = 3 * time.Second
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	stop := sync.OnceValue(func() error {
-		_ = cmd.Process.Signal(syscall.SIGTERM)
-		return cmd.Wait()
-	})
-	defer func() {
-		if err := stop(); err != nil {
-			t.Errorf("gateway exit: %v", err)
-		}
-		if t.Failed() {
-			t.Log(logs.String())
-		}
-	}()
-
 	client := &http.Client{
 		Transport:     &http.Transport{},
 		Timeout:       3 * time.Second,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	defer client.CloseIdleConnections()
-	for {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/healthz", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp, err := client.Do(req)
-		if err == nil {
-			resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				break
-			}
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatal("gateway did not become ready")
-		case <-time.After(20 * time.Millisecond):
-		}
-	}
+	t.Cleanup(client.CloseIdleConnections)
+	gw := startRuntimeGateway(t, ctx, binary, client, env)
+	base := gw.base
 
 	post := func(path, contentType, auth string, body []byte, status int, want string) {
 		t.Helper()
@@ -206,7 +152,7 @@ func TestRuntimeTraceLogs(t *testing.T) {
 	mu.Unlock()
 	post(path, "application/x-protobuf", authA, a, http.StatusOK, "")
 
-	if err := stop(); err != nil {
+	if err := gw.stop(); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()
@@ -219,7 +165,7 @@ func TestRuntimeTraceLogs(t *testing.T) {
 	if !slices.Equal(seen, want) {
 		t.Errorf("Collector received %+v, want %+v", seen, want)
 	}
-	output := logs.String()
+	output := gw.logs.String()
 	for _, forbidden := range []string{canary, "synthetic-tenant-b", authA, authB, "sk-test-a", "sk-test-b", "synthetic-central"} {
 		if strings.Contains(output, forbidden) {
 			t.Error("gateway logs exposed synthetic payload or credentials")
@@ -238,4 +184,79 @@ func TestRuntimeTraceLogs(t *testing.T) {
 	if n := strings.Count(output, "langfuse fanout gateway request failed"); n != len(wantLogs) {
 		t.Errorf("got %d failure logs, want %d", n, len(wantLogs))
 	}
+}
+
+func runtimeSettings(t *testing.T) (string, string) {
+	t.Helper()
+	binary := os.Getenv("LANGFUSE_TEST_GATEWAY_BINARY")
+	if binary == "" {
+		t.Skip("set LANGFUSE_TEST_GATEWAY_BINARY to a built gateway and LANGFUSE_TEST_REDIS_PORT to a local test Redis port")
+	}
+	port := os.Getenv("LANGFUSE_TEST_REDIS_PORT")
+	n, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || n == 0 {
+		t.Fatal("LANGFUSE_TEST_REDIS_PORT must be a local test Redis port")
+	}
+
+	return binary, "redis://127.0.0.1:" + port
+}
+
+type runtimeGateway struct {
+	base string
+	cmd  *exec.Cmd
+	logs bytes.Buffer
+	wait func() error
+}
+
+func (g *runtimeGateway) stop() error {
+	_ = g.cmd.Process.Signal(syscall.SIGTERM)
+	return g.wait()
+}
+
+func startRuntimeGateway(t *testing.T, ctx context.Context, binary string, client *http.Client, env []string) *runtimeGateway {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := listener.Addr().String()
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	base := "http://" + addr
+	cmd := exec.CommandContext(ctx, binary)
+	cmd.Env = append(slices.Clone(env), "LANGFUSE_FANOUT_LISTEN_ADDR="+addr, "LANGFUSE_FANOUT_PUBLIC_URL="+base)
+	gw := &runtimeGateway{base: base, cmd: cmd}
+	cmd.Stdout, cmd.Stderr = &gw.logs, &gw.logs
+	cmd.WaitDelay = 3 * time.Second
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	gw.wait = sync.OnceValue(cmd.Wait)
+	t.Cleanup(func() {
+		_ = gw.stop()
+		if t.Failed() {
+			t.Log(gw.logs.String())
+		}
+	})
+	for {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/healthz", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := client.Do(req)
+		if err == nil {
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				break
+			}
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("gateway did not become ready")
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+
+	return gw
 }

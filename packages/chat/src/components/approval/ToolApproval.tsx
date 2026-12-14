@@ -1,6 +1,5 @@
 import { useId, useContext, useEffect, useMemo } from 'react';
 import { cn, Button, useLocalize, TextareaAutosize } from '@librechat/client';
-import { SCHEDULE_APPROVAL_REASON, SUBSCRIPTION_APPROVAL_REASON } from 'librechat-data-provider';
 import {
   X,
   Check,
@@ -22,12 +21,13 @@ import {
   isReboundSubmitChord,
   resolveComposerKeyDown,
 } from '../../core/shortcuts';
+import { approvalDescriptionKey, boundApprovalLabel } from '../../core/parts/approval';
 import { useOptionalChatSurface } from '../../react/subagents/surface';
 import { forceResize, insertTextAtCursor } from '../../core/textarea';
 import { useComposerPresentsApproval } from '../../react/approval';
 import { useApprovalContext, useResumeSubmit } from './context';
-import { boundApprovalLabel } from '../../core/parts/approval';
 import { ChatContext } from '../../react/chat/context';
+import AutoHeight from '../parts/AutoHeight';
 
 /**
  * The resume route rejects an `edit` whose `editedArguments` isn't a plain object
@@ -73,12 +73,6 @@ function seedArgs(args: string | Record<string, unknown> | undefined): string {
   }
 }
 
-/** Explanations the server sends as a code, said here in the reader's language. */
-const descriptionKeys = new Map<string, TranslationKeys>([
-  [SCHEDULE_APPROVAL_REASON, 'com_ui_approval_schedule_owner'],
-  [SUBSCRIPTION_APPROVAL_REASON, 'com_ui_approval_subscription_owner'],
-]);
-
 /**
  * Renders approve / reject / edit / respond controls for a paused tool call,
  * scoped to the decisions the server allows. Records its decision in the
@@ -93,6 +87,7 @@ export default function ToolApproval({
   toolCallId,
   args,
   surface = 'thread',
+  framed = surface === 'composer',
   resumeHost = null,
 }: {
   approval: NonNullable<Agents.ToolCall['approval']>;
@@ -100,6 +95,9 @@ export default function ToolApproval({
   args: string | Record<string, unknown> | undefined;
   /** The composer panel owns one batch submit; thread cards keep the lead button. */
   surface?: 'thread' | 'composer';
+  /** A host card (`ApprovalCard`) frames the call and says its description, so this draws the
+   *  decision alone. The composer panel always frames it. */
+  framed?: boolean;
   /** How this view resumes the run. A transport or an `ApprovalResumeHostProvider` above wins. */
   resumeHost?: ApprovalResumeHost | null;
 }): ReactNode {
@@ -176,7 +174,7 @@ export default function ToolApproval({
   const locked =
     !available || status === 'submitting' || status === 'submitted' || status === 'expired';
   const unavailableId = useId();
-  const descriptionKey = description == null ? undefined : descriptionKeys.get(description);
+  const descriptionKey = approvalDescriptionKey(description);
   let safeDescription: string | undefined;
   if (descriptionKey != null) safeDescription = localize(descriptionKey);
   else if (description != null) safeDescription = boundApprovalLabel(description, 1024).label;
@@ -345,7 +343,10 @@ export default function ToolApproval({
     submitFromField(e.repeat);
   };
 
-  const descriptionNode = safeDescription != null && safeDescription.length > 0 && (
+  const composer = surface === 'composer';
+  /** A framing card says the description beside the call's title, above the preview, so the
+   *  decision it hosts is the controls alone. */
+  const descriptionNode = !framed && safeDescription != null && safeDescription.length > 0 && (
     <p className="text-text-secondary text-sm">{safeDescription}</p>
   );
 
@@ -356,7 +357,7 @@ export default function ToolApproval({
   if (deferToComposer) {
     return (
       <div
-        className="border-border-light bg-surface-secondary my-2 flex w-full flex-col gap-2 rounded-lg border p-3"
+        className="border-border-light bg-surface-primary-alt rounded-theme-surface my-2 flex w-full flex-col gap-2 border p-3"
         data-testid="tool-approval"
         data-tool-call-id={toolCallId}
       >
@@ -371,139 +372,152 @@ export default function ToolApproval({
 
   return (
     <div
-      className="border-border-light bg-surface-secondary my-2 flex w-full flex-col gap-2 rounded-lg border p-3"
+      className={cn(
+        'flex w-full flex-col',
+        !framed &&
+          'border-border-light bg-surface-primary-alt rounded-theme-surface my-2 border p-3',
+      )}
       data-testid="tool-approval"
       data-tool-call-id={toolCallId}
     >
-      {descriptionNode}
-      {rememberUnavailable && (
-        <p className="text-text-warning text-xs" role="status">
-          {localize(unavailableLabels[rememberUnavailable])}
-        </p>
-      )}
-      {rememberScope && (
-        <p className="text-text-secondary text-xs">
-          {localize(
-            rememberScope === 'chat'
-              ? 'com_ui_tool_approval_remember_chat'
-              : 'com_ui_tool_approval_remember_always',
-          )}
-        </p>
-      )}
-      <div className="flex flex-wrap gap-2">
-        {allowedDecisions.map((decision) => {
-          const Icon = DECISION_ICON[decision];
-          const pressed = active === decision && (decision !== 'approve' || !allowAlways);
-          return (
+      <div className="flex flex-col gap-2">
+        {descriptionNode}
+        {rememberUnavailable && (
+          <p className="text-text-warning text-xs" role="status">
+            {localize(unavailableLabels[rememberUnavailable])}
+          </p>
+        )}
+        {rememberScope && (
+          <p className="text-text-secondary text-xs">
+            {localize(
+              rememberScope === 'chat'
+                ? 'com_ui_tool_approval_remember_chat'
+                : 'com_ui_tool_approval_remember_always',
+            )}
+          </p>
+        )}
+        <div className="flex flex-wrap gap-1.5">
+          {allowedDecisions.map((decision) => {
+            const Icon = DECISION_ICON[decision];
+            const pressed = active === decision && (decision !== 'approve' || !allowAlways);
+            return (
+              <Button
+                key={decision}
+                size="compact"
+                shape="round"
+                variant="outline-toggle"
+                disabled={locked}
+                aria-pressed={pressed}
+                aria-describedby={available ? undefined : unavailableId}
+                onClick={() =>
+                  updateDecisionDraft({ active: pressed ? null : decision, allowAlways: false })
+                }
+              >
+                <Icon className="size-3.5" aria-hidden="true" />
+                {localize(DECISION_LABEL[decision])}
+              </Button>
+            );
+          })}
+          {canAllowAlways && (
             <Button
-              key={decision}
-              size="sm"
-              variant={pressed ? 'default' : 'outline'}
+              size="compact"
+              shape="round"
+              variant="outline-toggle"
               disabled={locked}
-              aria-pressed={pressed}
-              aria-describedby={available ? undefined : unavailableId}
+              aria-pressed={allowAlways}
+              aria-describedby={allowAlwaysHintId}
               onClick={() =>
-                updateDecisionDraft({ active: pressed ? null : decision, allowAlways: false })
+                updateDecisionDraft({
+                  active: allowAlways ? null : 'approve',
+                  allowAlways: !allowAlways,
+                })
               }
             >
-              <Icon className="h-4 w-4" aria-hidden="true" />
-              {localize(DECISION_LABEL[decision])}
+              <CheckCheck className="size-3.5" aria-hidden="true" />
+              {localize('com_ui_approve_always')}
             </Button>
-          );
-        })}
-        {canAllowAlways && (
-          <Button
-            size="sm"
-            variant={allowAlways ? 'default' : 'outline'}
-            disabled={locked}
-            aria-pressed={allowAlways}
-            aria-describedby={allowAlwaysHintId}
-            onClick={() =>
-              updateDecisionDraft({
-                active: allowAlways ? null : 'approve',
-                allowAlways: !allowAlways,
-              })
-            }
-          >
-            <CheckCheck className="h-4 w-4" aria-hidden="true" />
-            {localize('com_ui_approve_always')}
-          </Button>
-        )}
-      </div>
-      {canAllowAlways && (
-        <p
-          id={allowAlwaysHintId}
-          className={cn('text-text-secondary text-xs', !allowAlways && 'sr-only')}
-        >
-          {localize('com_ui_approve_always_hint')}
-        </p>
-      )}
-
-      {active === 'edit' && (
-        /* The arguments are JSON, so the field is set in the code face. The field owns its type
-           size, and takes its family from this wrapper. */
-        <div className="flex flex-col gap-1 font-mono">
-          <TextareaAutosize
-            value={editText}
-            disabled={locked}
-            onChange={(e) => updateDecisionDraft({ editText: e.target.value })}
-            onKeyDown={handleEditKeyDown}
-            minRows={3}
-            maxRows={16}
-            variant="field"
-            className="resize-none"
-            aria-label={localize('com_ui_edit')}
-            aria-invalid={!editIsValid}
-            aria-describedby={editIsValid ? undefined : invalidJsonId}
-          />
-          {!editIsValid && (
-            <span id={invalidJsonId} className="text-text-warning text-xs">
-              {localize('com_ui_invalid_json')}
-            </span>
           )}
         </div>
-      )}
+        {canAllowAlways && (
+          <p
+            id={allowAlwaysHintId}
+            className={cn('text-text-secondary text-xs', !allowAlways && 'sr-only')}
+          >
+            {localize('com_ui_approve_always_hint')}
+          </p>
+        )}
+      </div>
 
-      {active === 'respond' && (
-        <TextareaAutosize
-          value={responseText}
-          disabled={locked}
-          onChange={(e) => updateDecisionDraft({ responseText: e.target.value })}
-          onKeyDown={handleTextKeyDown}
-          minRows={2}
-          maxRows={12}
-          placeholder={localize('com_ui_tool_response_placeholder')}
-          variant="field"
-          className="resize-none"
-          aria-label={localize('com_ui_respond')}
-        />
-      )}
+      {/* The field a decision asks for rolls open under the controls, so the card grows without
+          a jump. Each field carries the gap above it, so the slot adds none while it is empty. */}
+      <AutoHeight>
+        {active === 'edit' && (
+          /* The arguments are JSON, so the field is set in the code face. The field owns its type
+             size, and takes its family from this wrapper. */
+          <div className="mt-2 flex flex-col gap-1 font-mono">
+            <TextareaAutosize
+              value={editText}
+              disabled={locked}
+              onChange={(e) => updateDecisionDraft({ editText: e.target.value })}
+              onKeyDown={handleEditKeyDown}
+              minRows={3}
+              maxRows={16}
+              variant="field"
+              className="resize-none"
+              aria-label={localize('com_ui_edit')}
+              aria-invalid={!editIsValid}
+              aria-describedby={editIsValid ? undefined : invalidJsonId}
+            />
+            {!editIsValid && (
+              <span id={invalidJsonId} className="text-text-warning font-sans text-xs">
+                {localize('com_ui_invalid_json')}
+              </span>
+            )}
+          </div>
+        )}
 
-      {active === 'reject' && (
-        <TextareaAutosize
-          value={reason}
-          disabled={locked}
-          onChange={(e) => updateDecisionDraft({ reason: e.target.value })}
-          onKeyDown={handleTextKeyDown}
-          minRows={1}
-          maxRows={6}
-          placeholder={localize('com_ui_reject_reason_placeholder')}
-          variant="field"
-          className="resize-none"
-          aria-label={localize('com_ui_reject')}
-        />
-      )}
+        {active === 'respond' && (
+          <TextareaAutosize
+            value={responseText}
+            disabled={locked}
+            onChange={(e) => updateDecisionDraft({ responseText: e.target.value })}
+            onKeyDown={handleTextKeyDown}
+            minRows={2}
+            maxRows={12}
+            placeholder={localize('com_ui_tool_response_placeholder')}
+            variant="field"
+            className="mt-2 resize-none"
+            aria-label={localize('com_ui_respond')}
+          />
+        )}
+
+        {active === 'reject' && (
+          <TextareaAutosize
+            value={reason}
+            disabled={locked}
+            onChange={(e) => updateDecisionDraft({ reason: e.target.value })}
+            onKeyDown={handleTextKeyDown}
+            minRows={1}
+            maxRows={6}
+            placeholder={localize('com_ui_reject_reason_placeholder')}
+            variant="field"
+            className="mt-2 resize-none"
+            aria-label={localize('com_ui_reject')}
+          />
+        )}
+      </AutoHeight>
 
       {!available && (
-        <p id={unavailableId} className="text-text-secondary text-xs">
+        <p id={unavailableId} className="text-text-secondary mt-2 text-xs">
           {localize('com_ui_approval_unavailable')}
         </p>
       )}
 
-      {available && surface === 'thread' && isLead && (
-        <div className="mt-1 flex items-center gap-3">
+      {available && !composer && isLead && (
+        <div className="mt-3 flex items-center gap-3">
           <Button
-            size="sm"
+            size="compact"
+            shape="round"
             variant="submit"
             disabled={!ready || locked}
             onClick={() => submitToolApproval(actionId)}

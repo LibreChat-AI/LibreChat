@@ -1,4 +1,4 @@
-import { Providers } from '@librechat/agents';
+import { Run, Providers } from '@librechat/agents';
 import { ReasoningResponseKey } from 'librechat-data-provider';
 import { ToolMessage, AIMessage, HumanMessage } from '@librechat/agents/langchain/messages';
 import {
@@ -9,6 +9,7 @@ import {
   shouldReplayReasoningContent,
   anyAgentReplaysReasoningContent,
   collectRunMCPToolAliases,
+  createRun,
 } from './run';
 
 describe('getRunDiscoveredTools', () => {
@@ -476,5 +477,42 @@ describe('collectRunMCPToolAliases', () => {
     };
 
     expect(collectRunMCPToolAliases([root] as never)).toEqual([graphAlias]);
+  });
+});
+
+describe('createRun stream usage', () => {
+  const streamUsageFor = async (provider: Providers): Promise<unknown> => {
+    let llmConfig: { streamUsage?: boolean } = {};
+    const spy = jest.spyOn(Run, 'create').mockImplementation(async (config) => {
+      llmConfig = (config.graphConfig as { agents: { clientOptions: typeof llmConfig }[] })
+        .agents[0].clientOptions;
+      return {} as Awaited<ReturnType<typeof Run.create>>;
+    });
+    await createRun({
+      runId: 'run',
+      signal: new AbortController().signal,
+      messages: [new HumanMessage('hi')],
+      tokenCounter: () => 1,
+      agents: [
+        {
+          id: 'a',
+          name: 'a',
+          description: '',
+          created_at: 0,
+          avatar: null,
+          provider,
+          endpoint: provider,
+          model: 'grok-4.20',
+          model_parameters: { model: 'grok-4.20' },
+        } as never,
+      ],
+    });
+    spy.mockRestore();
+    return llmConfig.streamUsage;
+  };
+
+  it('asks xAI for stream usage so cached tokens are reported', async () => {
+    expect(await streamUsageFor(Providers.XAI)).toBe(true);
+    expect(await streamUsageFor(Providers.DEEPSEEK)).toBe(false);
   });
 });

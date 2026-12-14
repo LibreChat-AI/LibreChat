@@ -9,8 +9,11 @@ import type { LLMConfigResult } from './openai';
 export type AnthropicParameters = z.infer<typeof anthropicSchema>;
 
 export type AnthropicCredentials = {
-  [AuthKeys.GOOGLE_SERVICE_KEY]?: GoogleServiceKey;
   [AuthKeys.ANTHROPIC_API_KEY]?: string;
+};
+
+export type AnthropicVertexCredentials = {
+  [AuthKeys.GOOGLE_SERVICE_KEY]: GoogleServiceKey;
 };
 
 /**

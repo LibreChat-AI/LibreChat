@@ -229,6 +229,46 @@ describe('useChatOptions', () => {
     ]);
   });
 
+  it('places Playground mode in the first group right after Conversation info', () => {
+    mockClient.current!.setQueryData(startupConfigKey(false), {
+      interface: interfaceSchema.parse({
+        contextUsage: true,
+        contextCost: false,
+        playground: true,
+      }),
+    });
+    mockClient.current!.setQueryData([QueryKeys.playground, 'convo-1'], {
+      revision: null,
+      covered: [],
+    });
+
+    const { result } = setup();
+    const visible = result.current.items
+      .filter((item) => item.show !== false)
+      .map((item) => (item.separate === true ? '---' : item.label));
+
+    expect(visible).toEqual([
+      'share',
+      'export',
+      'Conversation info',
+      'Playground mode',
+      '---',
+      'Rename',
+      'Pin',
+      'Change project',
+      'Duplicate',
+      '---',
+      'Archive',
+      'Delete',
+    ]);
+    expect(find(result.current.items, 'Playground mode').className).toBeUndefined();
+    expect(labels(setup(true).result.current.items)).toEqual([
+      'share',
+      'export',
+      'Conversation info',
+    ]);
+  });
+
   it('leaves out mark unread, which the open chat can never need', () => {
     const { result } = setup();
 

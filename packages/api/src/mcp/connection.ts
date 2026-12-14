@@ -163,6 +163,8 @@ const DEFAULT_INIT_TIMEOUT = 30000;
 const SESSION_TERMINATION_TIMEOUT = 5000;
 const TOOL_LIST_REFRESH_RETRY_BASE_MS = 250;
 const TOOL_LIST_REFRESH_RETRY_MAX_MS = 30_000;
+/** Consecutive failed refreshes tolerated before pausing until the next trigger. */
+const TOOL_LIST_REFRESH_MAX_RETRIES = 10;
 /** Max 307/308 redirects to follow per request (prevents redirect loops) */
 const MAX_REDIRECTS = 5;
 /**
@@ -1153,6 +1155,7 @@ export class MCPConnection extends EventEmitter {
   private toolListRefreshRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private toolListRefreshEpoch = 0;
   private toolListRefreshSuspended = false;
+  private toolListRefreshRetryExhausted = false;
   private suspendedToolListSnapshot?: MCPToolsSnapshot;
   private publishedToolListSnapshot: {
     epoch: number;
@@ -2015,6 +2018,8 @@ export class MCPConnection extends EventEmitter {
         const isReconnect = this.hasConnected;
         this.hasConnected = true;
         this.toolListRefreshSuspended = false;
+        this.toolListRefreshRetryExhausted = false;
+        this.toolListRefreshFailures = 0;
         this.isReconnecting = false;
         this.isInitializing = false;
         this.shouldStopReconnecting = false;
@@ -2024,7 +2029,6 @@ export class MCPConnection extends EventEmitter {
             this.toolListChangeGeneration++;
           } else {
             this.handledToolListChangeGeneration = this.toolListChangeGeneration;
-            this.toolListRefreshFailures = 0;
             this.dispatchToolsChanged([]);
           }
         }
@@ -2160,6 +2164,10 @@ export class MCPConnection extends EventEmitter {
   /** Queues a live tool-list refresh through the same coalescing path used by notifications. */
   public async refreshToolList(signal?: AbortSignal): Promise<MCPToolsSnapshot | undefined> {
     signal?.throwIfAborted();
+    if (this.toolListRefreshRetryExhausted) {
+      this.toolListRefreshRetryExhausted = false;
+      this.toolListRefreshFailures = 0;
+    }
     this.toolListChangeGeneration++;
     this.clearToolListRefreshRetry();
     this.startToolListRefresh(signal);
@@ -2204,6 +2212,7 @@ export class MCPConnection extends EventEmitter {
     if (
       this.isDisposed ||
       this.toolListRefreshSuspended ||
+      this.toolListRefreshRetryExhausted ||
       this.connectionState !== 'connected' ||
       this.toolListRefreshPromise
     ) {
@@ -2257,6 +2266,13 @@ export class MCPConnection extends EventEmitter {
           return snapshot;
         }
         this.toolListRefreshFailures++;
+        if (this.toolListRefreshFailures > TOOL_LIST_REFRESH_MAX_RETRIES) {
+          this.toolListRefreshRetryExhausted = true;
+          logger.warn(
+            `${this.getLogPrefix()} Tool list refresh for ${this.serverName} paused after ${TOOL_LIST_REFRESH_MAX_RETRIES} retries`,
+          );
+          return;
+        }
         this.scheduleToolListRefreshRetry();
         return;
       }

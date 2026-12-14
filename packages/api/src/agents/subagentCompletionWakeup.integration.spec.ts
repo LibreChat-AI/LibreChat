@@ -4,9 +4,11 @@ import { createMethods, createModels } from '@librechat/data-schemas';
 import type { AgentTriggerDeliveryStore } from './triggers/engine';
 import type { AgentTriggerFetch } from './triggers/host';
 import {
+  SUBAGENT_COMPLETION_SOURCE,
   createSubagentCompletionWakeupHandler,
   createSubagentCompletionWakeupResolver,
 } from './subagentCompletionWakeup';
+import { TERMINAL_PERSISTENCE_TIMEOUT_MS } from '~/stream/internal/timing';
 import { createAgentTriggerDeliveryEngine } from './triggers/engine';
 import { createAgentTriggerExecutionHost } from './triggers/host';
 import { prepareAgentTriggerDelivery } from './triggers/delivery';
@@ -116,8 +118,8 @@ async function child(taskId: string, settled: boolean) {
  * stood in for: it enforces the generation admission fence the way the job
  * store does, appends the wake-up turn, and finishes the generation at once.
  */
-function harness(race = false) {
-  let offset = 0;
+function harness({ race = false, concurrency = 4 } = {}) {
+  let time = Date.now();
   const arrivals: Array<() => void> = [];
   let epoch = 0;
   const admitted: Array<{ parentMessageId: string; taskId: string }> = [];
@@ -169,6 +171,7 @@ function harness(race = false) {
       methods,
       getGenerationJob: async () => null,
       getGenerationEpoch: async () => epoch,
+      now: () => time,
     }),
     fetch,
     mintToken: () => 'test',
@@ -187,8 +190,8 @@ function harness(race = false) {
     dead: (input) => methods.deadLetterAgentTriggerDelivery(input),
   };
   const engine = createAgentTriggerDeliveryEngine(
-    { store, dispatch: host.dispatch, now: () => new Date(Date.now() + offset) },
-    { concurrency: 4 },
+    { store, dispatch: host.dispatch, now: () => new Date(time) },
+    { concurrency },
   );
   const notify = createSubagentCompletionWakeupHandler(async (envelope, options) =>
     methods.enqueueAgentTriggerDelivery(prepareAgentTriggerDelivery(envelope, options)),
@@ -206,13 +209,13 @@ function harness(race = false) {
       createdAt: Date.now(),
     });
   /** Each pass moves past every retry and readiness backoff the last one set. */
-  const drain = async (passes: number) => {
+  const drain = async (passes: number, step = 10 * 60_000) => {
     for (let i = 0; i < passes; i++) {
-      offset += 10 * 60_000;
+      time += step;
       await engine.runTick();
     }
   };
-  return { admitted, rejected, register, drain };
+  return { admitted, rejected, register, drain, now: () => new Date(time) };
 }
 
 async function deliveryStatus(taskId: string) {
@@ -223,15 +226,79 @@ async function deliveryStatus(taskId: string) {
 }
 
 describe('subagent completion wake-up lanes', () => {
-  it('delivers settled siblings while an earlier child is still running', async () => {
+  it('delivers a first-turn result after the parent response becomes durable', async () => {
+    await mongoose.models.Message.deleteOne({ conversationId, messageId: anchor });
+    await message({ messageId: 'parent-request', isCreatedByUser: true });
+    const { admitted, register, drain, now } = harness();
+    const task = await child('fast-child', true);
+    await register(task);
+
+    await drain(1);
+
+    const delivery = await mongoose.models.AgentTriggerDelivery.findOne({
+      'envelope.event.id': task.taskId,
+    }).select('status attempts completionSettleUntil');
+    expect(delivery?.toObject()).toMatchObject({
+      status: 'pending',
+      attempts: 0,
+      completionSettleUntil: new Date(now().getTime() + TERMINAL_PERSISTENCE_TIMEOUT_MS),
+    });
+    expect(admitted).toEqual([]);
+    const terminal = await mongoose.models.Message.findOne({
+      conversationId: task.threadId,
+      messageId: `${task.taskId}:assistant`,
+    }).select('+subagentTask');
+    expect(terminal?.subagentTask).toMatchObject({ status: 'completed' });
+    expect(terminal?.subagentTask?.resultClaim).toBeUndefined();
+
+    await message({ messageId: anchor, parentMessageId: 'parent-request', isCreatedByUser: false });
+    await expect(
+      methods.expediteAgentTriggerDeliveries({
+        user: userId,
+        conversationId,
+        sourceIds: [SUBAGENT_COMPLETION_SOURCE],
+        now: now(),
+      }),
+    ).resolves.toMatchObject({ expedited: 1 });
+    await drain(1, 1);
+
+    expect(admitted).toEqual([{ parentMessageId: anchor, taskId: task.taskId }]);
+    expect(await deliveryStatus(task.taskId)).toBe('succeeded');
+  });
+
+  it('expires a missing parent response without taking the result from manual polling', async () => {
+    await mongoose.models.Message.deleteOne({ conversationId, messageId: anchor });
     const { admitted, register, drain } = harness();
+    const task = await child('missing-parent', true);
+    await register(task);
+
+    await drain(1);
+    expect(await deliveryStatus(task.taskId)).toBe('pending');
+    await drain(1, TERMINAL_PERSISTENCE_TIMEOUT_MS);
+
+    expect(await deliveryStatus(task.taskId)).toBe('dead');
+    expect(admitted).toEqual([]);
+    await expect(
+      methods.claimSubagentTaskResult({
+        userId,
+        conversationId: task.threadId,
+        taskId: task.taskId,
+        kind: 'manual',
+        claimId: 'manual-poll',
+      }),
+    ).resolves.toMatchObject({ status: 'acquired' });
+  });
+
+  it('delivers settled siblings while an earlier child is still running', async () => {
+    // Exercise independent lanes without racing the fixture's two parent-message writes.
+    const { admitted, register, drain } = harness({ concurrency: 1 });
     const stuck = await child('task-a', false);
     const ready = [await child('task-b', true), await child('task-c', true)];
     for (const task of [stuck, ...ready]) {
       await expect(register(task)).resolves.toBe(true);
     }
 
-    await drain(4);
+    await drain(3);
 
     expect(admitted.map(({ taskId }) => taskId).sort()).toEqual(['task-b', 'task-c']);
     expect(await deliveryStatus('task-b')).toBe('succeeded');
@@ -240,7 +307,7 @@ describe('subagent completion wake-up lanes', () => {
   });
 
   it('chains concurrently ready siblings onto one linear parent branch', async () => {
-    const { admitted, rejected, register, drain } = harness(true);
+    const { admitted, rejected, register, drain } = harness({ race: true });
     const tasks = [await child('task-b', true), await child('task-c', true)];
     for (const task of tasks) {
       await register(task);

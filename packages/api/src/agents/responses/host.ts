@@ -17,6 +17,7 @@ import type { BackgroundResponseTransportDependencies } from './transport';
 import type { BackgroundResponseWorkerDependencies } from './worker';
 import type { AgentTriggerService } from '../triggers/service';
 import type { BackgroundResponseResult } from './background';
+import type { AgentRunConcurrency } from '../limits/runs';
 import type { GetAppConfigOptions } from '~/app/service';
 import type { BackgroundResponseQueue } from './queue';
 import type { ServerRequest } from '~/types/http';
@@ -68,6 +69,8 @@ export interface BackgroundResponsesHostDependencies
   signingSecret: () => string;
   onError: (error: unknown) => void;
   fetch?: BackgroundResponseTransportDependencies['fetch'];
+  /** Run concurrency: a queued response holds its admitting request's slot until a worker takes it. */
+  runs?: Pick<AgentRunConcurrency, 'transfer' | 'release'>;
   decisions?: Pick<ResponseDecisionDependencies, 'validate' | 'enqueue'>;
   /** Install together: owner validation, durable dispatch, and same-checkpoint worker admission. */
   interactive?: {
@@ -217,6 +220,7 @@ export function createBackgroundResponsesHost(
 
   function service(req?: Request, channelStop = false) {
     const user = (req as ServerRequest | undefined)?.user;
+    const runs = deps.runs;
     return createBackgroundResponseService({
       storage: deps.storage,
       enqueue: queue.enqueue,
@@ -261,6 +265,8 @@ export function createBackgroundResponsesHost(
       cancel: async (record) => {
         await retire(record, record.responseId, channelStop ? isRestartOrphan : undefined);
       },
+      ...(runs && req ? { queued: (record) => runs.transfer(req, record.responseId) } : {}),
+      ...(runs ? { cancelled: (owner, responseId) => runs.release(owner.userId, responseId) } : {}),
     });
   }
 
@@ -373,7 +379,7 @@ export function createBackgroundResponsesHost(
         },
         ordinary,
       ),
-    handlers: (ordinary: { create: RequestHandler; retrieve: RequestHandler }) =>
+    handlers: (ordinary) =>
       createBackgroundResponseHttpHandlers({
         isAdmissionReady,
         service,

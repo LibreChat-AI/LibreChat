@@ -17,6 +17,7 @@ import {
   isTwoFactorEnrollmentRequired,
   readTwoFactorConfig,
 } from './twoFactor';
+import { sanitizeAzureUser } from '~/cdn/response';
 import { clearCloudFrontCookies } from '~/cdn';
 
 type LoginUser = StoredTwoFactorAccount & { __v?: number };
@@ -25,6 +26,7 @@ type LoginUser = StoredTwoFactorAccount & { __v?: number };
 type LoginRequest = Request & { user?: LoginUser; authMethod?: AuthMethod };
 
 export interface LoginDependencies {
+  endpoint?: string;
   getAppConfig?: TwoFactorConfigReader;
   getUserById: (userId: string, projection: string) => Promise<StoredTwoFactorAccount | null>;
   deleteAllUserSessions: (input: { userId: string }) => Promise<object>;
@@ -126,7 +128,7 @@ export function createLoginController(deps: LoginDependencies) {
         return refuseRevokedLogin(res, loginUser);
       }
 
-      return res.status(200).send({ token, user });
+      return res.status(200).send({ token, user: sanitizeAzureUser(user, deps.endpoint) });
     } catch (err) {
       logger.error('[loginController]', err);
       return res.status(500).json({ message: 'Something went wrong' });

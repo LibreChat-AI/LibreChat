@@ -3,6 +3,7 @@ import { excludedKeys, isAgentsEndpoint, isEphemeralAgentId } from 'librechat-da
 import type { AppConfig, ConversationMethods, IConversation } from '@librechat/data-schemas';
 import type { TConversation } from 'librechat-data-provider';
 import type { PersistedReply } from './announce';
+import { readSessionStartTitle } from '~/agents/sessions/origin';
 import { isAnnounceableReply } from './announce';
 
 type SaveConvo = ConversationMethods['saveConvo'];
@@ -19,7 +20,8 @@ export type ConversationWriteContext = Parameters<SaveConvo>[0] & {
 /** The request state a turn's conversation writes read and update. */
 export interface TurnConversationRequest {
   user?: { id?: string };
-  body?: { isTemporary?: boolean };
+  body?: { isTemporary?: boolean; newConversationId?: string };
+  _isAgentTrigger?: boolean;
   config?: { interfaceConfig?: AppConfig['interfaceConfig'] };
   /** Server-captured creation time, stamped only when a write inserts the row. */
   conversationCreatedAt?: string;
@@ -98,8 +100,12 @@ export function getConversationWriteContext(
   const revision = req?.observedHistory
     ? req.observedHistory.revision
     : resolved?.messageHistoryRevision;
+  const title = readSessionStartTitle(req);
+  const newConversationId = req?.body?.newConversationId;
   return {
     userId: req?.user?.id ?? '',
+    ...(title &&
+      newConversationId && { initialSession: { conversationId: newConversationId, title } }),
     ...(revision && { messageHistoryRevision: revision }),
     isTemporary:
       req?._agentEventBindingRetention?.isTemporary ??

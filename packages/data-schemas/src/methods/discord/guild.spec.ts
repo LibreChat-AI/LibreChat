@@ -2,9 +2,11 @@ import mongoose from 'mongoose';
 import { randomUUID } from 'node:crypto';
 import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
 import type { ApplicationRecord } from '~/models/discord/application';
+import type { GuildRecord } from '~/models/discord/guild';
 import { createApplicationModel } from '~/models/discord/application';
 import { eraseChannelPersistenceForUser } from '../channelErasure';
 import { createDiscordApplicationStorage } from './application';
+import { createConsentModel } from '~/models/discord/consent';
 import { createGuildModel } from '~/models/discord/guild';
 import { tenantStorage } from '~/config/tenantContext';
 import { createDiscordGuildStorage } from './guild';
@@ -240,4 +242,132 @@ describe.each(['standalone', 'replica set'])('Discord guild grants on %s', (topo
       expect(await createGuildModel(db).exists({ _id: added.guild.installationId })).toBeNull();
     }),
   );
+
+  describe('batched erasure', () => {
+    const guilds = () => createGuildModel(db);
+    const consents = () => createConsentModel(db);
+    const records = () => db.connection.db!.collection<GuildRecord>(guilds().collection.name);
+    let guildId = 1000;
+    const consent = (installationId: string, tenant = tenantId) =>
+      consents().collection.insertOne({
+        tenantId: tenant,
+        installationId,
+        applicationId,
+        applicationOwner: 'operator',
+        installationOwner: 'operator',
+        guildId: '1',
+        channelId: '2',
+        actorId: '3',
+        bindingRevision: randomUUID(),
+        registrationGeneration: randomUUID(),
+        linkId: randomUUID(),
+        revision: randomUUID(),
+        state: 'active',
+        ticketHash: randomUUID(),
+        issuedBy: '4',
+        expiresAt: new Date(Date.now() + 60000),
+      });
+    const seed = async (createdBy: string, count: number, tenant = tenantId) => {
+      const ids = Array.from({ length: count }, () => randomUUID()).sort();
+      for (const _id of ids) {
+        await records().insertOne({
+          _id,
+          tenantId: tenant,
+          applicationId,
+          generation: revision,
+          credentialEpoch: 1,
+          applicationOwner: 'operator',
+          createdBy,
+          guildId: String(guildId++),
+          revision: randomUUID(),
+          state: 'active',
+        });
+        await consent(_id, tenant);
+      }
+      return ids;
+    };
+    const left = async (ids: string[]) => ({
+      guilds: await records().countDocuments({ _id: { $in: ids } }),
+      consents: await consents().collection.countDocuments({ installationId: { $in: ids } }),
+    });
+    const erase = (erasureBatchSize: number) =>
+      eraseChannelPersistenceForUser(db, { userId: installer, tenantId }, { erasureBatchSize });
+
+    it('erases owned grants in bounded batches with one delete per batch', () =>
+      tenant(async () => {
+        const ids = await seed(installer, 5);
+        const stranger = await seed(owner, 2);
+        const elsewhere = await seed(installer, 2, 'elsewhere');
+        const reads = jest.spyOn(guilds(), 'find');
+        const deletes = jest.spyOn(guilds().collection, 'deleteMany');
+        try {
+          await erase(2);
+          expect(deletes).toHaveBeenCalledTimes(3);
+          expect(reads).toHaveBeenCalledTimes(4);
+        } finally {
+          reads.mockRestore();
+          deletes.mockRestore();
+        }
+        expect(await left(ids)).toEqual({ guilds: 0, consents: 0 });
+        expect(await left(stranger)).toEqual({ guilds: 2, consents: 2 });
+        expect(await left(elsewhere)).toEqual({ guilds: 2, consents: 2 });
+      }));
+
+    it('keeps a grant whose revision moved after the batch read for the next batch', () =>
+      tenant(async () => {
+        const ids = await seed(installer, 3);
+        const counts: number[] = [];
+        const original = guilds().collection.deleteMany.bind(guilds().collection);
+        const deletes = jest
+          .spyOn(guilds().collection, 'deleteMany')
+          .mockImplementation(async (filter, options) => {
+            if (!counts.length) {
+              await records().updateOne({ _id: ids[0] }, { $set: { revision: 'moved' } });
+              await consent(ids[0]);
+            }
+            const result = await original(filter, options);
+            counts.push(result.deletedCount);
+            return result;
+          });
+        try {
+          await erase(2);
+        } finally {
+          deletes.mockRestore();
+        }
+        expect(counts).toEqual([1, 2]);
+        expect(await left(ids)).toEqual({ guilds: 0, consents: 0 });
+      }));
+
+    it('resumes after an interruption between the consent purge and the batch delete', () =>
+      tenant(async () => {
+        const ids = await seed(installer, 3);
+        const deletes = jest
+          .spyOn(guilds().collection, 'deleteMany')
+          .mockRejectedValueOnce(new Error('interrupted'));
+        try {
+          await expect(erase(2)).rejects.toThrow('interrupted');
+        } finally {
+          deletes.mockRestore();
+        }
+        expect(await left(ids)).toEqual({ guilds: 3, consents: 1 });
+        expect(await left(ids.slice(2))).toEqual({ guilds: 1, consents: 1 });
+        await erase(2);
+        expect(await left(ids)).toEqual({ guilds: 0, consents: 0 });
+      }));
+
+    it('fails instead of rereading an unchanged batch that deleted nothing', () =>
+      tenant(async () => {
+        const ids = await seed(installer, 2);
+        const deletes = jest
+          .spyOn(guilds().collection, 'deleteMany')
+          .mockResolvedValue({ acknowledged: true, deletedCount: 0 });
+        try {
+          await expect(erase(2)).rejects.toThrow('Discord erasure made no progress');
+          expect(deletes).toHaveBeenCalledTimes(1);
+        } finally {
+          deletes.mockRestore();
+        }
+        expect(await left(ids)).toEqual({ guilds: 2, consents: 0 });
+      }));
+  });
 });

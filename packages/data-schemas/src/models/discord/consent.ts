@@ -24,8 +24,22 @@ export interface ConsentRecord {
   acceptedFrom?: string;
   confirmedBy?: string;
   confirmationEpoch?: number;
+  /** Discord username of the member who ran `/link`, shown to the browser user before approval. */
+  actorHandle?: string;
+  /** Discord interactions whose PIN submission was counted against the accepted ticket. */
+  pinEvents?: string[];
   expiresAt: Date;
 }
+
+/** Fields a revoked or re-issued consent no longer carries. */
+export const consentCleared = {
+  confirmationHash: '',
+  confirmedBy: '',
+  acceptedFrom: '',
+  label: '',
+  actorHandle: '',
+  pinEvents: '',
+} as const;
 
 export function createConsentModel(db: typeof import('mongoose')): Model<ConsentRecord> {
   const existing = db.models.DiscordConsent;
@@ -56,12 +70,14 @@ export function createConsentModel(db: typeof import('mongoose')): Model<Consent
     acceptedFrom: String,
     confirmedBy: String,
     confirmationEpoch: Number,
+    actorHandle: String,
+    pinEvents: { type: [String], default: undefined },
     expiresAt: { type: Date, required: true },
   });
   schema.index({ tenantId: 1, installationId: 1, channelId: 1, actorId: 1 }, { unique: true });
   schema.index({ tenantId: 1, ticketHash: 1 }, { unique: true });
   schema.index({ tenantId: 1, linkId: 1 }, { unique: true });
-  schema.index({ tenantId: 1, userId: 1 });
+  schema.index({ tenantId: 1, userId: 1, _id: 1 });
   schema.index({ tenantId: 1, applicationOwner: 1 });
   schema.index({ tenantId: 1, installationOwner: 1 });
   schema.index({ tenantId: 1, applicationId: 1, registrationGeneration: 1, state: 1 });

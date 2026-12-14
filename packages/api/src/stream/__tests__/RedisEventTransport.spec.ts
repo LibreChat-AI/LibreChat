@@ -1,4 +1,8 @@
-import { logger } from '@librechat/data-schemas';
+import {
+  getProtectedTelemetryScope,
+  logger,
+  withProtectedTelemetryScope,
+} from '@librechat/data-schemas';
 import type { Redis } from 'ioredis';
 import {
   emitObservedChunk,
@@ -1074,6 +1078,63 @@ describe('RedisEventTransport', () => {
 
     subscription.unsubscribe();
     transport.destroy();
+  });
+
+  it('protects buffered gaps across shared Redis delivery and restores ordinary diagnostics after detach', async () => {
+    jest.useFakeTimers();
+    const publisher = createMockPublisher();
+    const subscriber = createMockSubscriber();
+    const transport = new RedisEventTransport(
+      publisher as unknown as Redis,
+      subscriber as unknown as Redis,
+    );
+    const receive = getMessageHandler(subscriber);
+    const scopes = new Map<string, boolean>();
+    const warn = logger.warn.bind(logger);
+    const warning = jest.spyOn(logger, 'warn').mockImplementation((message: string | object) => {
+      if (typeof message !== 'string') return warn(message);
+      scopes.set(message, getProtectedTelemetryScope() != null);
+      return warn(message);
+    });
+    const onChunk = jest.fn();
+    const ordinary = transport.subscribe('ordinary', { onChunk });
+    const first = transport.subscribe('replay', { onChunk });
+    const gap = { type: 'chunk', seq: 1, data: { value: 'synthetic' } } as const;
+    // The pending timeout may predate the protected viewer on a shared channel.
+    deliverSequencedMessage(receive, 'replay', gap);
+    const protectedViewer = withProtectedTelemetryScope({ tenantId: 'tenant-a' }, () =>
+      transport.subscribe('replay', { onChunk }),
+    );
+    try {
+      deliverSequencedMessage(receive, 'ordinary', gap);
+      await jest.advanceTimersByTimeAsync(501);
+      expect(onChunk).toHaveBeenCalledTimes(3);
+      expect([...scopes].filter(([message]) => message.includes('Stream replay:'))).toEqual([
+        [expect.stringContaining('timeout waiting'), true],
+        [expect.stringContaining('skipping'), true],
+      ]);
+      expect([...scopes].filter(([message]) => message.includes('Stream ordinary:'))).toEqual([
+        [expect.stringContaining('timeout waiting'), false],
+        [expect.stringContaining('skipping'), false],
+      ]);
+      expect(getProtectedTelemetryScope()).toBeUndefined();
+      protectedViewer.unsubscribe();
+      first.unsubscribe();
+      const recovered = transport.subscribe('replay', { onChunk });
+      scopes.clear();
+      deliverSequencedMessage(receive, 'replay', gap);
+      await jest.advanceTimersByTimeAsync(501);
+      expect(onChunk).toHaveBeenCalledTimes(4);
+      expect([...scopes.values()]).toEqual([false, false]);
+      recovered.unsubscribe();
+    } finally {
+      protectedViewer.unsubscribe();
+      first.unsubscribe();
+      ordinary.unsubscribe();
+      transport.destroy();
+      warning.mockRestore();
+      jest.useRealTimers();
+    }
   });
 
   it('keeps the attachment fence closed across reorder timeout and buffer pressure', async () => {

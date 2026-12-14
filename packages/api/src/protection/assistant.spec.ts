@@ -1,11 +1,14 @@
 import winston from 'winston';
+import mongoose from 'mongoose';
 import { once } from 'node:events';
 import { Writable } from 'node:stream';
 import { createServer } from 'node:http';
-import { baseLogFormat, logger } from '@librechat/data-schemas';
 import { AIMessage, HumanMessage } from '@librechat/agents/langchain/messages';
+import { baseLogFormat, createModels, logger, tenantStorage } from '@librechat/data-schemas';
 import {
   FileSources,
+  StepTypes,
+  ContentTypes,
   outputProtectionSchema,
   setPiiRegexProgramSizer,
 } from 'librechat-data-provider';
@@ -19,15 +22,24 @@ import {
 import type { MessageDeltaEvent, RunStep, TPayload } from '@librechat/agents';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import type { AssistantReplayFrame } from './assistant';
+import type { ResumeState } from '~/types/stream';
 import {
   admitAssistantRequest,
-  rejectBatchedAssistantSteer,
+  rejectProtectedAssistantSteer,
   isInteractiveAssistantRequest,
   allowsAssistantSideEffects,
   runAssistantSideEffect,
   createAssistantProtection,
   inspectAssistantHistory,
   settleAssistantPrefix,
+  processAssistantStream,
+  authorizeAssistantPersistence,
+  protectAssistantDeltas,
+  createAssistantReplayGuard,
+  projectAssistantReplayEvent,
+  assistantBatchJob,
+  authorizeAssistantResume,
 } from './assistant';
 import {
   createTerminalRunErrorObserver,
@@ -169,10 +181,13 @@ async function setup(
   });
   const controller = new AbortController();
   const messages = options.messages ?? [new HumanMessage('Please explain.')];
+  const user = new (createModels(mongoose).User)({ tenantId: 'tenant-a' });
+  Object.defineProperty(user, 'id', { value: 'owner' });
   const run = await createRun({
     agents: [agent],
     signal: controller.signal,
     interactiveAssistant: true,
+    user,
     tokenCounter: () => 1,
     messages,
     appConfig,
@@ -192,7 +207,10 @@ async function setup(
     delta,
     resume: () => manager?.getResumeState(streamId),
     controller,
-    stream: () => run.processStream({ messages }, { version: 'v2', signal: controller.signal }),
+    stream: (tenantId = 'tenant-a', userId = 'owner') =>
+      tenantStorage.run({ tenantId, userId }, () =>
+        processAssistantStream(run, { messages }, { version: 'v2', signal: controller.signal }),
+      ),
   };
 }
 
@@ -206,6 +224,226 @@ function jobManager() {
   manager.initialize();
   return manager;
 }
+
+it('withholds replay when policy or scope is missing and admits a fresh authorized attachment', () => {
+  const job: Parameters<typeof authorizeAssistantResume>[1] = {
+    streamId: 'conversation',
+    createdAt: 1,
+    metadata: { userId: 'owner', tenantId: 'tenant-a', assistantProtected: true },
+  };
+  const user = { id: 'owner', tenantId: 'tenant-a' };
+  const req = { config: appConfig, user };
+  const delta = (text: string): AssistantReplayFrame => ({
+    event: 'on_message_delta',
+    data: { delta: { content: [{ type: 'text', text }] } },
+  });
+  const state: ResumeState = {
+    runSteps: [],
+    aggregatedContent: [{ type: ContentTypes.TEXT, text: allowed }],
+  };
+  expect(authorizeAssistantResume({ user }, job, state)).toBeNull();
+  expect(
+    authorizeAssistantResume({ ...req, user: { ...user, tenantId: 'tenant-b' } }, job, state),
+  ).toBeNull();
+  const blocked = createAssistantReplayGuard(req, job);
+  expect(blocked(delta('private '))).toBe(false);
+  expect(blocked(delta('phrase example'))).toBe(false);
+  expect(blocked(delta(allowed))).toBe(false);
+  const legacy = { ...job, metadata: { userId: user.id, tenantId: user.tenantId } };
+  expect(projectAssistantReplayEvent(req, legacy, delta('private '))).toBeNull();
+  expect(projectAssistantReplayEvent(req, legacy, delta('phrase example'))).toBeNull();
+  expect(
+    projectAssistantReplayEvent(req, legacy, {
+      sync: true,
+      resumeState: state,
+      pendingEvents: [delta('private ')],
+    }),
+  ).toMatchObject({ resumeState: { aggregatedContent: [] }, pendingEvents: [] });
+  expect(
+    createAssistantReplayGuard(req, legacy)({ final: true, responseMessage: { text: marker } }),
+  ).toBe(false);
+  const fresh = createAssistantReplayGuard(req, job);
+  expect(fresh({ sync: true, resumeState: state, pendingEvents: [] })).toBe(true);
+  expect(fresh({ final: true, responseMessage: { text: allowed } })).toBe(true);
+  const batched: NonNullable<Parameters<typeof assistantBatchJob>[0]> = {
+    config: {
+      outputProtection: {
+        version: 1,
+        assistantText: {
+          ...config.outputProtection.assistantText,
+          batching: { batchBytes: 128, flushMs: 25 },
+        },
+      },
+    },
+  };
+  const certified = { ...job, metadata: { ...job.metadata, ...assistantBatchJob(batched) } };
+  expect(projectAssistantReplayEvent({ config: batched, user }, certified, delta(allowed))).toEqual(
+    delta(allowed),
+  );
+  expect(
+    projectAssistantReplayEvent(
+      { config: batched, user },
+      {
+        ...certified,
+        metadata: { ...certified.metadata, assistantPolicyDigest: 'old' },
+      },
+      delta(allowed),
+    ),
+  ).toBeNull();
+  expect(
+    createAssistantReplayGuard(
+      req,
+      legacy,
+    )({ final: true, responseMessage: { text: allowed, unfinished: true } }),
+  ).toBe(false);
+});
+
+it('projects only turn identity from unchecked legacy snapshots on status and sync', () => {
+  const job: Parameters<typeof authorizeAssistantResume>[1] = {
+    streamId: 'chat',
+    createdAt: 1,
+    metadata: { userId: 'owner', tenantId: 'tenant-a', responseMessageId: 'reply' },
+  };
+  const req = { config: appConfig, user: { id: 'owner', tenantId: 'tenant-a' } };
+  const replayEvents = [{ event: 'on_run_step_delta', data: marker }];
+  const state: ResumeState = {
+    runSteps: [
+      {
+        id: 'step',
+        index: 0,
+        type: StepTypes.TOOL_CALLS,
+        stepDetails: {
+          type: StepTypes.TOOL_CALLS,
+          tool_calls: [
+            {
+              id: 'call',
+              type: 'function',
+              function: { name: 'tool', arguments: marker, output: marker },
+            },
+          ],
+        },
+      },
+    ],
+    titleEvent: { event: 'title', data: { title: marker } },
+    replayEvents,
+    userMessage: { messageId: 'request', parentMessageId: 'parent', text: marker },
+    aggregatedContent: [{ type: ContentTypes.TEXT, text: marker }],
+  };
+  const projected = authorizeAssistantResume(req, job, state);
+  expect(projected).toEqual({
+    runSteps: [],
+    aggregatedContent: [],
+    conversationId: 'chat',
+    responseMessageId: 'reply',
+    userMessage: { messageId: 'request', parentMessageId: 'parent', conversationId: 'chat' },
+  });
+  expect(
+    projectAssistantReplayEvent(req, job, {
+      sync: true,
+      resumeState: state,
+      pendingEvents: replayEvents,
+    }),
+  ).toEqual({
+    sync: true,
+    resumeState: projected,
+    pendingEvents: [],
+  });
+});
+
+it('allows an authenticated empty abort terminal but not unchecked partial prose', () => {
+  const job: Parameters<typeof authorizeAssistantResume>[1] = {
+    streamId: 'chat',
+    createdAt: 1,
+    metadata: { userId: 'owner', tenantId: 'tenant-a', assistantProtected: true },
+  };
+  const req = { config: appConfig, user: { id: 'owner', tenantId: 'tenant-a' } };
+  const event: AssistantReplayFrame = {
+    final: true,
+    aborted: true,
+    responseMessage: { unfinished: true, text: '', content: [] },
+  };
+  expect(createAssistantReplayGuard(req, job)(event)).toBe(true);
+  expect(
+    createAssistantReplayGuard({ ...req, user: { ...req.user, tenantId: 'tenant-b' } }, job)(event),
+  ).toBe(false);
+  expect(createAssistantReplayGuard({ user: req.user }, job)(event)).toBe(false);
+  expect(
+    createAssistantReplayGuard(
+      req,
+      job,
+    )({ ...event, responseMessage: { ...event.responseMessage, text: allowed } }),
+  ).toBe(false);
+});
+
+it('does not append a clean-looking delta without SDK release evidence', () => {
+  const append = jest.fn();
+  const protection = createAssistantProtection(config.outputProtection.assistantText);
+  const handler = protectAssistantDeltas(protection, 'run', { handle: append });
+  expect(() =>
+    handler.handle(GraphEvents.ON_MESSAGE_DELTA, {
+      id: 'message',
+      delta: { content: [{ type: 'text', text: allowed }] },
+    }),
+  ).toThrow(ProviderTextProtectionError);
+  expect(append).not.toHaveBeenCalled();
+});
+
+it('rejects unsafe or cross-tenant assistant writes and allows a fresh clean projection', () => {
+  const owner = { id: 'owner', tenantId: 'tenant-a' };
+  const row = { messageId: 'reply', conversationId: 'chat', text: allowed };
+  const save = jest.fn();
+  const write = (
+    candidate: Parameters<typeof authorizeAssistantPersistence>[3],
+    user = owner.id,
+  ) => {
+    authorizeAssistantPersistence(appConfig, owner, user, candidate);
+    save(candidate);
+  };
+  expect(() => write({ ...row, text: marker })).toThrow(ProviderTextProtectionError);
+  expect(() => write({ ...row, tenantId: 'tenant-b' })).toThrow(ProviderTextProtectionError);
+  expect(() => write(row, 'another-owner')).toThrow(ProviderTextProtectionError);
+  expect(() => write({ ...row, content: [{ type: 'think', think: marker }] })).toThrow(
+    ProviderTextProtectionError,
+  );
+  expect(() => authorizeAssistantPersistence(undefined, owner, owner.id, row, true)).toThrow(
+    expect.objectContaining({ code: 'unavailable' }),
+  );
+  expect(save).not.toHaveBeenCalled();
+  write(row);
+  expect(save).toHaveBeenCalledWith(row);
+});
+
+it('persists and replays fixed failure notices without approving adjacent unchecked prose', () => {
+  const user = { id: 'owner', tenantId: 'tenant-a' };
+  const notice = { type: 'error', error: JSON.stringify({ type: 'assistant_output_withheld' }) };
+  const reply = {
+    messageId: 'reply',
+    conversationId: 'chat',
+    content: [{ type: 'text', text: allowed }, notice],
+  };
+  const destinations: NonNullable<Parameters<typeof authorizeAssistantPersistence>[5]>[] = [
+    'persisted_message',
+    'interactive_output',
+  ];
+  for (const destination of destinations) {
+    const check = (content: object[]) =>
+      authorizeAssistantPersistence(
+        appConfig,
+        user,
+        user.id,
+        { ...reply, content },
+        true,
+        destination,
+      );
+    expect(() => check(reply.content)).not.toThrow();
+    expect(() => check([notice])).not.toThrow();
+    expect(() => check([{ ...notice, private: marker }])).toThrow(ProviderTextProtectionError);
+    expect(() => check([{ ...notice, error: marker }])).toThrow(ProviderTextProtectionError);
+    expect(() => check([{ type: 'text', text: marker }, notice])).toThrow(
+      ProviderTextProtectionError,
+    );
+  }
+});
 
 it('validates only the implemented output scope', () => {
   expect(outputProtectionSchema.safeParse(config.outputProtection).success).toBe(true);
@@ -250,7 +488,7 @@ it('only marks requests admitted by the authenticated interactive router', () =>
   );
 });
 
-it('refuses steering only for effective batching, using the client queue code', () => {
+it('refuses steering for all protected profiles, using the client queue code', () => {
   const policy = config.outputProtection.assistantText;
   const batching = { batchBytes: 128, flushMs: 25 };
   const profiles = [
@@ -263,19 +501,14 @@ it('refuses steering only for effective batching, using the client queue code', 
   const json = jest.fn();
   const response = { status: jest.fn(() => ({ json })) };
   for (const assistantText of profiles) {
-    const request = {
-      method: 'POST',
-      path: '/chat/steer',
+    const request: Parameters<typeof rejectProtectedAssistantSteer>[0] = {
       config: { config: { outputProtection: { version: 1, assistantText } } },
     };
-    rejectBatchedAssistantSteer(
-      request as unknown as Parameters<typeof rejectBatchedAssistantSteer>[0],
-      response as unknown as Parameters<typeof rejectBatchedAssistantSteer>[1],
-      next,
-    );
+    rejectProtectedAssistantSteer(request, response, next);
   }
-  expect(next).toHaveBeenCalledTimes(3);
-  expect(response.status).toHaveBeenCalledTimes(1);
+  rejectProtectedAssistantSteer({}, response, next);
+  expect(next).toHaveBeenCalledTimes(1);
+  expect(response.status).toHaveBeenCalledTimes(profiles.length);
   expect(response.status).toHaveBeenCalledWith(501);
   expect(json).toHaveBeenCalledWith({ code: 'STEER_UNSUPPORTED' });
 });
@@ -370,6 +603,22 @@ describe('assistant history inspection', () => {
     ).toThrow(expect.objectContaining({ code: 'unsupported' }));
     expect(inspect).not.toHaveBeenCalled();
   });
+});
+
+it('withholds clean assistant text from the wrong tenant and permits a fresh owner run', async () => {
+  const provider = await fixture([allowed]);
+  const manager = jobManager();
+  try {
+    const first = await setup(provider.agent, {}, manager);
+    await expect(first.stream('tenant-b')).rejects.toMatchObject({ code: 'blocked' });
+    expect(first.delta).not.toHaveBeenCalled();
+    expect(JSON.stringify(await first.resume())).not.toContain(allowed);
+    const next = await setup(provider.agent);
+    await next.stream();
+    expect(next.delta).toHaveBeenCalled();
+  } finally {
+    await provider.close();
+  }
 });
 
 it('streams an approved prefix, then aborts a blocked batch without committing the reply', async () => {

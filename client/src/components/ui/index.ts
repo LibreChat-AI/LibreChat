@@ -17,6 +17,7 @@ export { default as TermsAndConditionsModal } from './TermsAndConditionsModal';
 export { default as AdminSettingsDialog } from './AdminSettingsDialog';
 export { default as LocalizedDateRangePicker } from './LocalizedDateRangePicker';
 export type { PermissionConfig } from './AdminSettingsDialog';
+export { adminSaveErrorKey } from './sharingError';
 export { default as ErrorCard } from './ErrorCard';
 export type { ErrorCardAction } from './ErrorCard';
 export { default as OverflowTooltip, isElementOverflowing } from './OverflowTooltip';

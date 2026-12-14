@@ -111,6 +111,27 @@ describe('createThresholdClaim', () => {
     expect(await claim('terminal')).toBe(false);
   });
 
+  it('does not claim when instructions and tools alone fill the threshold', async () => {
+    const pressure = createContextPressure({ agentId: 'a', budget: 100, initialTokens: 10 });
+    const claim = createThresholdClaim({ pressure, threshold: 0.85 });
+    pressure.observe({
+      agentId: 'a',
+      breakdown: {} as never,
+      prePruneContextTokens: 5,
+      effectiveInstructionTokens: 86,
+    });
+    expect(pressure.ratio()).toBeCloseTo(0.91);
+    expect(await claim('model')).toBe(false);
+    // History that compaction could shrink still claims.
+    pressure.observe({
+      agentId: 'a',
+      breakdown: {} as never,
+      prePruneContextTokens: 40,
+      effectiveInstructionTokens: 50,
+    });
+    expect(await claim('model')).toBe(true);
+  });
+
   it('gives a compaction the user queued the first chance', async () => {
     const pressure = createContextPressure({ agentId: 'a', budget: 100, initialTokens: 10 });
     const queued = jest.fn(async () => true);

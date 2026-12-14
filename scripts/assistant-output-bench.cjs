@@ -4,7 +4,13 @@ const { createServer } = require('node:http');
 const { setTimeout: delay } = require('node:timers/promises');
 const { GraphEvents, Providers } = require('@librechat/agents');
 const { HumanMessage } = require('@librechat/agents/langchain/messages');
-const { configureMessageFilterRegexValidator, countTokens, createRun } = require('@librechat/api');
+const {
+  configureMessageFilterRegexValidator,
+  countTokens,
+  createRun,
+  processAssistantStream,
+} = require('@librechat/api');
+const { tenantStorage } = require('@librechat/data-schemas');
 const { FileSources } = require('librechat-data-provider');
 
 const marker = 'synthetic private marker';
@@ -89,6 +95,7 @@ async function measure(port, id, sample, profile) {
     signal,
     messages,
     interactiveAssistant: true,
+    user: { id: 'benchmark' },
     tokenCounter: () => 1,
     appConfig: {
       config: { outputProtection: { version: 1, assistantText: profile.policy } },
@@ -110,7 +117,9 @@ async function measure(port, id, sample, profile) {
   const batched = profile.policy.batching != null;
   assert.equal(run.Graph.providerTextProtection.batching != null, batched);
   const start = performance.now();
-  const stream = run.processStream({ messages }, { version: 'v2', signal });
+  const stream = tenantStorage.run({ userId: 'benchmark' }, () =>
+    processAssistantStream(run, { messages }, { version: 'v2', signal }),
+  );
   if (sample.fixture === blocked) {
     await assert.rejects(stream, { code: 'blocked' });
   } else {

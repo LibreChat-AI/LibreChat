@@ -7,7 +7,7 @@ import {
   isForcedTemporaryRetention,
   RetentionMode,
 } from 'librechat-data-provider';
-import type { ClientSession, DeleteResult, FilterQuery, Model, Types, UpdateQuery } from 'mongoose';
+import type { ClientSession, DeleteResult, QueryFilter, Model, Types, UpdateQuery } from 'mongoose';
 import type { UserSubmittedMessageFieldPath } from 'librechat-data-provider';
 import type { SearchParams } from 'meilisearch';
 import type {
@@ -21,10 +21,15 @@ import type { ISubagentContentChunk } from '~/models/subagentContent';
 import type { CheckpointReservation } from './checkpointPublication';
 import type { AppConfig, IConversation, IMessage } from '~/types';
 import type { FixedScheduleWrites } from './fixedSchedule';
+import type { GenerationTarget } from './generationFence';
 import type { FileReferences } from './fileReferences';
+import {
+  getGenerationWrites,
+  clearGenerationFences,
+  createGenerationFenceStorage,
+} from './generationFence';
 import { createChatExpirationDate, createTempChatExpirationDate } from '~/utils/tempChatRetention';
 import { activeExpirationFilter, createFallbackRetentionDate } from '~/utils/retention';
-import { createGenerationFenceStorage, getGenerationWrites } from './generationFence';
 import { FixedScheduleConflict, noFixedScheduleHold } from './fixedSchedule';
 import { fitBoundAppSnapshots, hasBoundAppSnapshots } from './appSnapshots';
 import { clearDeletionJournal, deletionJournal } from './deletionJournal';
@@ -389,7 +394,7 @@ function getSaveTimestamps(
 
 async function findOneAndMergeMessageProvenance(
   Message: Model<IMessage>,
-  identity: FilterQuery<IMessage>,
+  identity: QueryFilter<IMessage>,
   update: Record<string, unknown>,
   userSubmittedPaths: readonly string[],
   userSubmittedMessageFieldPaths: readonly UserSubmittedMessageFieldPath[],
@@ -1027,7 +1032,7 @@ export interface MessageMethods {
     claimId: string;
   }): Promise<boolean>;
   getMessages(
-    filter: FilterQuery<IMessage>,
+    filter: QueryFilter<IMessage>,
     select?: string,
     options?: MessageQueryOptions,
   ): Promise<IMessage[]>;
@@ -1062,7 +1067,7 @@ export interface MessageMethods {
     options?: PublicationRead,
   ): Promise<BranchLinkRow[]>;
   getMessagesByCursor(
-    filter: FilterQuery<IMessage>,
+    filter: QueryFilter<IMessage>,
     options?: {
       ownership?: Promise<PublicationView | null>;
       sortField?: string;
@@ -1078,7 +1083,7 @@ export interface MessageMethods {
     searchOptions: SearchParams,
     hydrate?: boolean,
   ): Promise<Awaited<ReturnType<SchemaWithMeiliMethods['meiliSearch']>>>;
-  deleteMessages(filter: FilterQuery<IMessage>): Promise<DeleteResult>;
+  deleteMessages(filter: QueryFilter<IMessage>): Promise<DeleteResult>;
   deleteMessage(
     input: {
       user: string;
@@ -1124,7 +1129,7 @@ function buildCursorFilter(
   op: '$gt' | '$lt',
   value: string | Date,
   position: { value: string; id?: Types.ObjectId },
-): FilterQuery<IMessage> {
+): QueryFilter<IMessage> {
   if (position.id == null) {
     return { [sortField]: { [op]: value } };
   }
@@ -1271,7 +1276,7 @@ export function createMessageMethods(
 
   /** One admission owner for save, edit, record and import. No size heuristics or stale closures. */
   async function writeMessage(
-    identity: FilterQuery<IMessage>,
+    identity: QueryFilter<IMessage>,
     input: Record<string, unknown>,
     options: {
       upsert: boolean;
@@ -1424,17 +1429,19 @@ export function createMessageMethods(
 
     const fence = getGenerationWrites();
     const messageId = params.newMessageId ?? params.messageId;
-    let target: string | undefined;
+    let reserved: GenerationTarget | undefined;
     if (fence && fence.user === userId && fence.conversationId === conversationId) {
       if (!messageId) throw new Error('Missing fenced generation message identity');
-      target =
+      reserved =
         (await createGenerationFenceStorage(mongoose).reserveMessage(
           fence,
           fence.epoch,
           messageId,
         )) ?? undefined;
-      if (target == null || (reservation && reservation.id.toHexString() !== target)) return null;
+      if (reserved == null || (reservation && reservation.id.toHexString() !== reserved.id))
+        return null;
     }
+    const target = reserved?.id;
     try {
       const Message = mongoose.models.Message as Model<IMessage>;
       const update: Record<string, unknown> = {
@@ -1574,7 +1581,7 @@ export function createMessageMethods(
         const version = snapshot === 'insert' ? 0 : snapshot.version + 1;
         update.snapshotOwner = { streamId: owner.streamId, createdAt: owner.createdAt, version };
       }
-      let identity: FilterQuery<IMessage>;
+      let identity: QueryFilter<IMessage>;
       if (target && fence) {
         identity = {
           _id: target,
@@ -1667,12 +1674,14 @@ export function createMessageMethods(
         identity.unfinished = true;
       }
       const fencedTarget = target && fence ? { generationWriteEpoch: fence.epoch } : {};
-      const write = (filter: FilterQuery<IMessage>, fresh = false) =>
+      const write = (filter: QueryFilter<IMessage>, fresh = false) =>
         writeMessage(
           filter,
           {
             ...(fresh && {
               createdAt: createdAtOnInsert ?? new Date(),
+              // The placeholder's own expiry must not outlive it into the stored message.
+              expiredAt: null,
               ...(stampModelOutputOnInsert && { isUserSubmitted: false }),
               ...retentionOnInsert,
             }),
@@ -1693,13 +1702,16 @@ export function createMessageMethods(
           },
         );
 
-      let message: IMessage | null;
+      let message: IMessage | null = null;
       if (target && typeof snapshot !== 'object' && !artifact) {
         const { $or: _snapshotAlternatives, ...freshIdentity } = identity;
-        message = await write(
-          { ...freshIdentity, messageId: `generation-reservation:${target}` },
-          true,
-        );
+        // A row this generation already stored is no longer a placeholder.
+        if (reserved?.fresh !== false) {
+          message = await write(
+            { ...freshIdentity, messageId: `generation-reservation:${target}` },
+            true,
+          );
+        }
         if (message == null && metadata?.insertOnly && !snapshot) {
           message = await Message.findOne({ ...identity, messageId, user: userId });
         } else if (message == null && !identity.messageId) {
@@ -1709,6 +1721,7 @@ export function createMessageMethods(
         message = await write(identity);
       }
       if (message == null) return message;
+      if (reserved) reserved.fresh = false;
 
       const fenceFilter = fencedTarget;
       if (metadata?.requireParent) {
@@ -1733,7 +1746,10 @@ export function createMessageMethods(
             );
           }
         }
-        if (!verified) return null;
+        if (!verified) {
+          if (reserved) reserved.fresh = true;
+          return null;
+        }
       }
 
       if (forcedTemporary) {
@@ -1783,7 +1799,9 @@ export function createMessageMethods(
         message.isTemporary = false;
       }
 
-      return await reconcileSaved(message, fencedTarget.generationWriteEpoch);
+      const saved = await reconcileSaved(message, fencedTarget.generationWriteEpoch);
+      if (saved == null && reserved) reserved.fresh = true;
+      return saved;
     } catch (err: unknown) {
       if (err instanceof FixedScheduleConflict) throw err;
       if ((reservation || target) && isDuplicateKeyError(err)) return null;
@@ -1987,7 +2005,7 @@ export function createMessageMethods(
       for (const op of guarded) {
         const { filter, update } = op.updateOne;
         const { user, conversationId } = filter;
-        await writeMessage(filter, update.$set, {
+        await writeMessage(filter as QueryFilter<IMessage>, update.$set, {
           claimWrite:
             claim && typeof user === 'string' && typeof conversationId === 'string'
               ? () =>
@@ -2806,7 +2824,7 @@ export function createMessageMethods(
         ? { generationId: requestedGenerationId }
         : {}),
     };
-    const claimFilter: FilterQuery<IMessage> = {
+    const claimFilter: QueryFilter<IMessage> = {
       user: userId,
       conversationId,
       messageId: resolvedMessageId,
@@ -3071,14 +3089,15 @@ export function createMessageMethods(
       const Message = mongoose.models.Message as Model<IMessage>;
       const fence = getGenerationWrites();
       const scoped = fence?.user === userId ? fence : undefined;
-      const target = scoped
+      const reserved = scoped
         ? await createGenerationFenceStorage(mongoose).reserveMessage(
             scoped,
             scoped.epoch,
             messageId,
           )
         : undefined;
-      if (target === null) throw new Error('Message not found or user not authorized.');
+      if (reserved === null) throw new Error('Message not found or user not authorized.');
+      const target = reserved?.id;
       const identity = {
         messageId,
         user: userId,
@@ -3149,6 +3168,10 @@ export function createMessageMethods(
         langfuseSampled: updatedMessage.langfuseSampled,
         langfuseDestinationIds: updatedMessage.langfuseDestinationIds,
         langfuseRunId: updatedMessage.langfuseRunId,
+        ...(metadata?.context === 'updateFeedback' && {
+          expiredAt: updatedMessage.expiredAt,
+          langfuseCentralTraceExportEnabled: updatedMessage.langfuseCentralTraceExportEnabled,
+        }),
       };
     } catch (err) {
       logger.error('Error updating message:', err);
@@ -3201,7 +3224,7 @@ export function createMessageMethods(
     const Message = mongoose.models.Message as Model<IMessage>;
     const recordsTerminalRejection =
       receipt.status === 'rejected' && receipt.reason === 'task_not_running';
-    const identity = {
+    const identity: QueryFilter<IMessage> = {
       user: userId,
       conversationId,
       ...(tenantId == null ? { tenantId: { $exists: false } } : { tenantId }),
@@ -3437,7 +3460,7 @@ export function createMessageMethods(
     }
     const Message = mongoose.models.Message as Model<IMessage>;
     const messageId = `${taskId}:assistant`;
-    const terminal = ['completed', 'error', 'cancelled'];
+    const terminal = ['completed', 'error', 'cancelled'] as const;
     const claim = {
       kind,
       claimId,
@@ -3580,7 +3603,7 @@ export function createMessageMethods(
    * Retrieves messages from the database.
    */
   async function getMessages(
-    filter: FilterQuery<IMessage>,
+    filter: QueryFilter<IMessage>,
     select?: string,
     options: MessageQueryOptions = {},
     witness?: RowWitness,
@@ -5133,7 +5156,7 @@ export function createMessageMethods(
     await journal.finish(messageId);
   }
 
-  async function deleteMessages(filter: FilterQuery<IMessage>) {
+  async function deleteMessages(filter: QueryFilter<IMessage>) {
     try {
       const Message = mongoose.models.Message as Model<IMessage>;
       if (typeof filter.messageId === 'string' && !/:(user|assistant)$/.test(filter.messageId)) {
@@ -5194,13 +5217,17 @@ export function createMessageMethods(
       const removed = await Message.deleteMany(filter);
       if (wholeScope && typeof filter.user === 'string') {
         const value = filter.conversationId;
-        if (value == null || typeof value === 'string' || Array.isArray(value.$in)) {
-          await clearDeletionJournal(
-            mongoose,
-            filter.user,
-            value,
-            typeof filter.tenantId === 'string' ? filter.tenantId : undefined,
-          );
+        if (
+          value == null ||
+          typeof value === 'string' ||
+          (typeof value === 'object' && '$in' in value && Array.isArray(value.$in))
+        ) {
+          const tenant = typeof filter.tenantId === 'string' ? filter.tenantId : undefined;
+          const scope = value as string | { $in: string[] } | undefined;
+          await Promise.all([
+            clearDeletionJournal(mongoose, filter.user, scope, tenant),
+            clearGenerationFences(mongoose, filter.user, scope, tenant),
+          ]);
         }
       }
       return removed;
@@ -5214,7 +5241,7 @@ export function createMessageMethods(
    * Retrieves paginated messages with custom sorting and cursor support.
    */
   async function getMessagesByCursor(
-    filter: FilterQuery<IMessage>,
+    filter: QueryFilter<IMessage>,
     options: {
       sortField?: string;
       sortOrder?: 1 | -1;
@@ -5240,7 +5267,7 @@ export function createMessageMethods(
       select,
       maxBytes,
     } = options;
-    const queryFilter: FilterQuery<IMessage> = { ...filter };
+    const queryFilter: QueryFilter<IMessage> = { ...filter };
     const position = cursor ? parseMessageCursor(cursor) : null;
     if (position != null) {
       const op = sortOrder === 1 ? '$gt' : '$lt';
@@ -5404,7 +5431,7 @@ export function createMessageMethods(
   }
 
   function readHistory<T>(
-    filter: FilterQuery<IMessage>,
+    filter: QueryFilter<IMessage>,
     load: (witness?: RowWitness) => Promise<T>,
     options?: PublicationRead,
   ): Promise<T> {

@@ -13,6 +13,7 @@ import {
   RESUME_HANDOFF_STALE_MS,
 } from './types';
 import { createIdleRecoveryLoop, resolveIdleCeilingMs } from '~/agents/recovery';
+import { withDetachedTelemetry } from '~/protection/detached';
 import { cancelUnstartedFixedOccurrence } from './occurrence';
 import { registerShutdownTask } from '~/app/shutdown';
 
@@ -463,7 +464,7 @@ export function startScheduleErasureSweep(deps: ScheduleErasureDeps): ScheduleEr
    * step failed. A run still in flight is inspected and left alone, but catching one that died is
    * what the sweep is for, so it keeps the base interval, as does a failed step.
    */
-  async function pass(): Promise<boolean> {
+  const pass = withDetachedTelemetry(async (): Promise<boolean> => {
     let idle = true;
     try {
       await runAsSystem(async () => {
@@ -521,7 +522,7 @@ export function startScheduleErasureSweep(deps: ScheduleErasureDeps): ScheduleEr
       return false;
     }
     return idle;
-  }
+  }, 'schedule');
 
   async function sweep(): Promise<void> {
     await pass();
@@ -539,7 +540,9 @@ export function startScheduleErasureSweep(deps: ScheduleErasureDeps): ScheduleEr
     jitterMs: SWEEP_JITTER_MS,
     initialDelayMs: SWEEP_MS,
     scan: pass,
-    onError: (error) => logger.error('[schedules] erasure sweep failed:', error),
+    onError: withDetachedTelemetry((error: unknown) => {
+      logger.error('[schedules] erasure sweep failed:', error);
+    }, 'schedule'),
   });
   void loop.start();
 

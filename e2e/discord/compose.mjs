@@ -24,9 +24,9 @@ test('renders release and source Discord Compose configs and handles signed ping
     DISCORD_SERVICE_TOKEN: randomBytes(32).toString('hex'),
     TEST_PUBLIC_KEY_HEX: publicKeyHex,
   };
-  const apiNodeImage = env.DISCORD_TEST_API_IMAGE ?? 'docker.io/library/node:24.22.3-bookworm-slim';
+  const apiNodeImage = env.DISCORD_TEST_API_IMAGE ?? 'docker.io/library/node:24.24.0-bookworm-slim';
   const mongoImage = env.DISCORD_TEST_MONGO_IMAGE ?? 'docker.io/library/mongo:8.0.20';
-  const gatewayNodeImage = env.DISCORD_TEST_NODE_IMAGE ?? 'docker.io/library/node:24.22.3-alpine';
+  const gatewayNodeImage = env.DISCORD_TEST_NODE_IMAGE ?? 'docker.io/library/node:24.24.0-alpine';
   const gatewayImage = env.DISCORD_TEST_GATEWAY_IMAGE;
   const override = join(dir, 'test.yml');
   const args = [

@@ -134,6 +134,7 @@ async function loadActionSets(query) {
  * @param {boolean} [params.unattended] - Nobody can follow a sign-in prompt for this run; refuse to ask for one.
  * @param {boolean} [params.useSSRFProtection] - When true, uses SSRF-safe HTTP agents that validate resolved IPs at connect time.
  * @param {string[] | null} [params.allowedAddresses] - Optional admin exemption list of host:port pairs that bypass the SSRF private-IP block.
+ * @param {string[] | null} [params.allowedDomains] - `actions.allowedDomains`; the OAuth endpoints must match it when it is set.
  * @param {number} [params.maxResponseBytes] - Maximum decoded Action response size.
  * @param {number} [params.timeoutMs] - Milliseconds before an action HTTP call is abandoned.
  * @returns { Promise<typeof tool | { _call: (toolInput: Object | string) => unknown}> } An object with `_call` method to execute the tool input.
@@ -152,6 +153,7 @@ async function createActionTool({
   unattended,
   useSSRFProtection = false,
   allowedAddresses,
+  allowedDomains,
   maxResponseBytes,
   timeoutMs,
 }) {
@@ -167,7 +169,7 @@ async function createActionTool({
       if (metadata.auth && metadata.auth.type !== AuthTypeEnum.None) {
         try {
           if (metadata.auth.type === AuthTypeEnum.OAuth && metadata.auth.authorization_url) {
-            await validateActionOAuthMetadata(metadata.auth, allowedAddresses);
+            await validateActionOAuthMetadata(metadata.auth, allowedAddresses, allowedDomains);
 
             const action_id = action.action_id;
             const identifier = `${userId}:${action.action_id}`;
@@ -246,6 +248,7 @@ async function createActionTool({
                     redirect_uri: redirectUri,
                     token_exchange_method: metadata.auth.token_exchange_method,
                     allowedAddresses,
+                    allowedDomains,
                     timeout: timeoutMs,
                     /** Encrypted values */
                     encrypted_oauth_client_id: encrypted.oauth_client_id,
@@ -318,6 +321,7 @@ async function createActionTool({
                       token_exchange_method: metadata.auth.token_exchange_method,
                       encrypted_oauth_client_secret: encrypted.oauth_client_secret,
                       allowedAddresses,
+                      allowedDomains,
                       timeout: timeoutMs,
                     },
                     {

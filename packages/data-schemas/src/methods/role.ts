@@ -1,13 +1,15 @@
 import {
   CacheKeys,
+  Permissions,
   PrincipalType,
   SystemRoles,
+  isShareScopeType,
   roleDefaults,
   permissionsSchema,
   DEFAULT_ROLE_RENAME_LEASE_TTL_MS,
   removeNullishValues,
 } from 'librechat-data-provider';
-import type { FilterQuery, Model } from 'mongoose';
+import type { QueryFilter, Model } from 'mongoose';
 import type { CacheStore, IRole, IUser, RoleRenameJournal } from '~/types';
 import { scopedCacheKey, getTenantId, runAsSystem, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
@@ -122,7 +124,11 @@ export function createRoleMethods(
     roleName: string,
     permissionType: string,
     flags: Record<string, boolean>,
-    options?: { id?: string; seed?: Record<string, boolean> },
+    options?: {
+      id?: string;
+      seed?: Record<string, boolean>;
+      expected?: Record<string, boolean | null>;
+    },
   ) => Promise<IRole | null>;
   markRoleMigration: (
     roleName: string,
@@ -176,7 +182,7 @@ export function createRoleMethods(
    * tenant's own role of that name; the role reads and writes by name below keep to the same
    * partition for the same reason.
    */
-  function roleMembersFilter(roleName: string, operation: string): FilterQuery<IUser> {
+  function roleMembersFilter(roleName: string, operation: string): QueryFilter<IUser> {
     return { role: roleName, ...tenantPartitionFilter(operation) };
   }
 
@@ -188,7 +194,7 @@ export function createRoleMethods(
     roleName: string,
     operation: string,
     id?: string,
-  ): FilterQuery<IRole> {
+  ): QueryFilter<IRole> {
     return id
       ? { name: roleName, _id: id }
       : { name: roleName, ...tenantPartitionFilter(operation) };
@@ -205,7 +211,7 @@ export function createRoleMethods(
 
       for (const roleName of [SystemRoles.ADMIN, SystemRoles.USER]) {
         // Strict mode hides off-schema SHARED_GLOBAL and won't $unset it on save; migrate it via the raw driver.
-        const filter = roleDocumentFilter(roleName, 'initializeRoles');
+        const filter = { name: roleName, ...tenantPartitionFilter('initializeRoles') };
         // eslint-disable-next-line no-restricted-syntax -- Platform-only filter; raw read exposes the off-schema field.
         const legacyDoc = await Role.collection.findOne(filter);
         if (legacyDoc?.permissions) {
@@ -254,6 +260,14 @@ export function createRoleMethods(
               continue;
             }
             const mergedBlock: Record<string, unknown> = { ...existingBlock };
+            /** Sharing with groups split off SHARE: a role stored before it inherits SHARE. */
+            if (
+              isShareScopeType(permType) &&
+              mergedBlock[Permissions.SHARE_GROUPS] == null &&
+              mergedBlock[Permissions.SHARE] != null
+            ) {
+              mergedBlock[Permissions.SHARE_GROUPS] = mergedBlock[Permissions.SHARE];
+            }
             for (const field of Object.keys(defaultBlock)) {
               if (mergedBlock[field] == null) {
                 mergedBlock[field] = defaultBlock[field];
@@ -487,14 +501,37 @@ export function createRoleMethods(
     roleName: string,
     permissionType: string,
     flags: Record<string, boolean>,
-    options?: { id?: string; seed?: Record<string, boolean> },
+    options?: {
+      id?: string;
+      seed?: Record<string, boolean>;
+      expected?: Record<string, boolean | null>;
+    },
   ): Promise<IRole | null> {
     const set: Record<string, boolean> = {};
     for (const [flag, value] of Object.entries(flags)) {
       set[`permissions.${permissionType}.${flag}`] = value;
     }
     const Role = mongoose.models.Role;
-    const filter = roleDocumentFilter(roleName, 'setRolePermissions', options?.id);
+    const filter: QueryFilter<IRole> = {
+      ...roleDocumentFilter(roleName, 'setRolePermissions', options?.id),
+    };
+    /**
+     * Writes only while these `<type>.<flag>` paths still hold what the caller read (`null`:
+     * absent), wherever the role stores the type: under `permissions`, or at the legacy top level.
+     */
+    const guards = Object.entries(options?.expected ?? {}).map(([field, value]) => {
+      const type = field.split('.')[0];
+      const held = value === null ? { $exists: false } : value;
+      return {
+        $or: [
+          { [`permissions.${type}`]: { $exists: true }, [`permissions.${field}`]: held },
+          { [`permissions.${type}`]: { $exists: false }, [field]: held },
+        ],
+      };
+    });
+    if (guards.length) {
+      filter.$and = guards;
+    }
     const path = `permissions.${permissionType}`;
     if (options?.seed) {
       await Role.updateOne(
@@ -625,7 +662,8 @@ export function createRoleMethods(
       }
 
       for (const [permissionType, permissions] of Object.entries(updates)) {
-        const currentTypePermissions = currentPermissions[permissionType] || {};
+        /** Start from the migrated block, so a type moved up from the legacy top level keeps its flags. */
+        const currentTypePermissions = updatedPermissions[permissionType] || {};
         updatedPermissions[permissionType] = { ...currentTypePermissions };
 
         for (const [permission, value] of Object.entries(permissions)) {
@@ -823,7 +861,7 @@ export function createRoleMethods(
    */
   async function reassignBatch(
     User: Model<IUser>,
-    members: FilterQuery<IUser>,
+    members: QueryFilter<IUser>,
     assignments: { _id: string; roleToken: string | null }[],
     reassigned: Set<string>,
   ): Promise<void> {
@@ -895,7 +933,7 @@ export function createRoleMethods(
    */
   async function withLateMembers(
     roleName: string,
-    partitioned: FilterQuery<IRole>,
+    partitioned: QueryFilter<IRole>,
     moved: string[],
   ): Promise<string[]> {
     const Role = mongoose.models.Role;
@@ -1223,7 +1261,7 @@ export function createRoleMethods(
   }
 
   async function moveRemainingAuthorization(
-    current: FilterQuery<IRole>,
+    current: QueryFilter<IRole>,
     journal: RoleRenameJournal,
     from: string,
     to: string,

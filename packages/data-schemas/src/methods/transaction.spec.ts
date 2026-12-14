@@ -293,7 +293,7 @@ describe('Structured Token Spending Tests', () => {
     expect(result?.completion?.completion).toBe(expectedCompletionTokenValue);
   });
 
-  test('should handle zero completion tokens in structured spending', async () => {
+  test('should record a zero completion row in structured spending', async () => {
     // Arrange
     const userId = new mongoose.Types.ObjectId();
     const initialBalance = 17613154.55;
@@ -322,7 +322,7 @@ describe('Structured Token Spending Tests', () => {
 
     // Assert
     expect(result.prompt).toBeDefined();
-    expect(result.completion).toBeUndefined();
+    expect(result.completion?.completion).toBe(0);
     expect(result?.prompt?.prompt).toBeLessThan(0);
   });
 

@@ -8,10 +8,13 @@ import {
   createDiscordWebhookPause,
   tenantStorage,
 } from '@librechat/data-schemas';
-import { encryptCredential, decryptCredential } from '~/crypto/credentials';
+import type { DiscordPrivateReply } from './webhook';
+import { createDiscordDeploymentKeys, discordInboxScope } from './keys';
 import { AgentTriggerExecutionError } from '~/agents/triggers/host';
+import { encryptCredential } from '~/crypto/credentials';
 import { createDiscordWebhookClient } from './webhook';
 import { createDiscordCommandWorker } from './worker';
+import { createDiscordTelemetry } from './telemetry';
 
 jest.mock('@librechat/data-schemas', () => {
   process.env.CREDS_KEY ??= 'ab'.repeat(32);
@@ -28,11 +31,21 @@ describe.each(['standalone', 'replica set'])(
     const applicationId = '123';
     const request = jest.fn<Promise<Response>, [string, RequestInit?]>();
     const dropped = jest.fn();
+    const info = jest.fn<void, [string, Record<string, string | number>?]>();
+    const leases = jest.fn();
+    const invalid = jest.fn();
+    const metrics = {
+      ingress: jest.fn(),
+      delivery: jest.fn(),
+      lag: jest.fn(),
+      rateWait: jest.fn(),
+    };
+    const keys = createDiscordDeploymentKeys(process.env);
     const effects = createDiscordEffectStorage(db);
     const inbox = createDiscordInboxStorage(db, randomBytes(32));
     const mark = createDiscordAckMarker(db);
     let linked = false;
-    const execute = jest.fn(async (value: { command: string }) => {
+    const execute = jest.fn(async (value: { command: string }): Promise<DiscordPrivateReply> => {
       if (value.command === 'confirm') linked = true;
       return { content: linked ? 'Linked' : 'Not linked' };
     });
@@ -47,24 +60,30 @@ describe.each(['standalone', 'replica set'])(
       generation: { start: jest.fn(), answer: jest.fn(), stop: jest.fn() },
       authorize: jest.fn(),
       canUse: jest.fn(),
-      key: () => Buffer.alloc(32, 1),
+      key: jest.fn((legacy: boolean) => Buffer.alloc(32, legacy ? 2 : 1)),
       webBase: 'https://chat.test',
       timing: async () => ({ workerPollMs: 1000, requestTimeoutMs: 2000 }),
     };
+    let wallOffset = 0;
     const work = createDiscordCommandWorker({
+      now: () => Date.now() + wallOffset,
       effects,
       ask,
       execute,
       dropped,
-      encrypt: encryptCredential,
-      decrypt: decryptCredential,
+      keys,
       webhook: createDiscordWebhookClient({
+        now: () => Date.now() + wallOffset,
         fetch: request,
         pause: createDiscordWebhookPause(db),
         rate: jest.fn(),
       }),
       timeoutMs: async () => 2000,
       scoped: (scope, run) => tenantStorage.run({ tenantId: scope }, run),
+      telemetry: createDiscordTelemetry({
+        logger: { info },
+        metrics: { ...metrics, leases, invalid },
+      }),
     });
     const shape = {
       applicationId,
@@ -83,9 +102,16 @@ describe.each(['standalone', 'replica set'])(
       now = new Date(),
       ttl = 60000,
       visible = true,
+      {
+        legacy = false,
+        sealedFor,
+        sealer = keys,
+      }: { legacy?: boolean; sealedFor?: string; sealer?: typeof keys } = {},
+      extra: { reference?: string; pin?: string } = {},
     ) => {
       const event = {
         ...shape,
+        ...extra,
         command,
         eventId,
         token: 'private-' + eventId,
@@ -94,7 +120,13 @@ describe.each(['standalone', 'replica set'])(
           ...(visible && { askOwner: owner }),
         }),
       };
-      const payload = await encryptCredential(JSON.stringify(event));
+      const payload = legacy
+        ? await encryptCredential(JSON.stringify(event))
+        : sealer.seal(
+            'inbox',
+            JSON.stringify(event),
+            discordInboxScope(tenantId, applicationId, sealedFor ?? eventId),
+          );
       return scoped(() =>
         inbox.submit(
           {
@@ -158,7 +190,7 @@ describe.each(['standalone', 'replica set'])(
       request.mockResolvedValueOnce(Response.json({ id: '55' }));
       await work();
       expect(ask.generation.start).toHaveBeenCalledWith(
-        expect.objectContaining({ ask: { prompt: 'question', public: false }, askOwner: owner }),
+        expect.objectContaining({ ask: { prompt: 'question', public: false }, sender: owner }),
         owner.agentId,
         expect.any(Buffer),
       );
@@ -167,6 +199,24 @@ describe.each(['standalone', 'replica set'])(
       expect(request.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'PATCH']);
     });
 
+    it.each([false, true])(
+      'starts a turn queued by an earlier release with the key it was queued under (legacy %s)',
+      async (legacy) => {
+        ask.authorize.mockResolvedValue(owner);
+        ask.generation.start.mockClear();
+        ask.generation.start.mockResolvedValue(receipt);
+        await submit(legacy ? '61' : '62', 'ask', new Date(), 60000, false, { legacy });
+        await scoped(() => mark(applicationId, legacy ? '61' : '62'));
+        request.mockResolvedValueOnce(Response.json({ id: '55' }));
+        await work();
+        expect(ask.generation.start).toHaveBeenCalledWith(
+          expect.anything(),
+          owner.agentId,
+          Buffer.alloc(32, legacy ? 2 : 1),
+        );
+      },
+    );
+
     it('persists a replaced generation receipt and hands off with the conversation link', async () => {
       const replacedReceipt = {
         conversationId: receipt.conversationId,
@@ -174,7 +224,7 @@ describe.each(['standalone', 'replica set'])(
         replaced: true as const,
       };
       const expectedLink =
-        'Continuing in LibreChat: <https://chat.test/c/' + receipt.conversationId + '>';
+        'Open the conversation in LibreChat: <https://chat.test/c/' + receipt.conversationId + '>';
       ask.authorize.mockResolvedValue(owner);
       ask.generation.start.mockResolvedValue(replacedReceipt);
       ask.generation.answer.mockResolvedValue({ content: expectedLink });
@@ -193,6 +243,16 @@ describe.each(['standalone', 'replica set'])(
       );
       expect(request.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'PATCH']);
       expect(JSON.parse(String(request.mock.calls[1][1]?.body)).content).toBe(expectedLink);
+    });
+
+    it('keeps the sender stored at admission when consent moves to another user', async () => {
+      ask.generation.start.mockClear();
+      ask.authorize.mockResolvedValue({ ...owner, userId: 'someone-else' });
+      request.mockResolvedValueOnce(Response.json({ id: '55' }));
+      await submit('36', 'ask');
+      await scoped(() => mark(applicationId, '36'));
+      expect(await work()).toBe(true);
+      expect(ask.generation.start).not.toHaveBeenCalled();
     });
 
     it.each(['consent', 'binding', 'agent access'])(
@@ -238,9 +298,26 @@ describe.each(['standalone', 'replica set'])(
       await work();
       expect(request.mock.calls[1][1]?.method).toBe('PATCH');
       expect(JSON.parse(String(request.mock.calls[1][1]?.body)).content).toBe(
-        'The agent could not start this answer.',
+        "Couldn't start your answer. Try /ask again.",
       );
     });
+
+    it.each([-60_000, 60_000])(
+      'honors a fresh Mongo lease with a worker clock offset of %i ms',
+      async (offset) => {
+        wallOffset = offset;
+        try {
+          await submit('811', 'status');
+          await scoped(() => mark(applicationId, '811'));
+          request.mockResolvedValue(new Response(null, { status: 204 }));
+          expect(await work()).toBe(true);
+          expect(await work()).toBe(true);
+          expect(request).toHaveBeenCalled();
+        } finally {
+          wallOffset = 0;
+        }
+      },
+    );
 
     it('does not count normal generation polls as failed webhook deliveries', async () => {
       ask.generation.start.mockResolvedValue(receipt);
@@ -256,7 +333,44 @@ describe.each(['standalone', 'replica set'])(
       expect(saved?.attempts ?? 0).toBe(0);
     });
 
+    it('reports a worker decision only after its storage write lands', async () => {
+      info.mockClear();
+      execute.mockRejectedValueOnce(new Error('transient'));
+      const defer = jest.spyOn(effects, 'defer').mockRejectedValueOnce(new Error('storage down'));
+      await submit('5', 'status');
+      await scoped(() => mark(applicationId, '5'));
+      await expect(work()).rejects.toThrow('storage down');
+      expect(info.mock.calls.filter(([event]) => event === 'discord.worker.decision')).toEqual([]);
+      defer.mockRestore();
+    });
+
+    it('reports no prepared reply when another worker took the row first', async () => {
+      info.mockClear();
+      const prepare = jest.spyOn(effects, 'prepare').mockResolvedValueOnce(false);
+      await submit('9', 'status');
+      await scoped(() => mark(applicationId, '9'));
+      await work();
+      expect(prepare).toHaveBeenCalled();
+      expect(info.mock.calls.filter(([event]) => event === 'discord.worker.decision')).toEqual([]);
+      prepare.mockRestore();
+    });
+
+    it('reports no discard when another worker took the row first', async () => {
+      info.mockClear();
+      execute.mockResolvedValueOnce({} as never);
+      const discard = jest.spyOn(effects, 'discard').mockResolvedValueOnce(false);
+      await submit('8', 'status');
+      await scoped(() => mark(applicationId, '8'));
+      await work();
+      expect(discard).toHaveBeenCalled();
+      expect(info.mock.calls.filter(([event]) => event === 'discord.worker.decision')).toEqual([]);
+      discard.mockRestore();
+    });
+
     it('lets a later status observe a confirmed effect while its private delivery backs off', async () => {
+      info.mockClear();
+      leases.mockClear();
+      invalid.mockClear();
       await submit('1', 'confirm');
       expect(await work()).toBe(false);
       await scoped(() => mark(applicationId, '1'));
@@ -278,6 +392,72 @@ describe.each(['standalone', 'replica set'])(
         ['private-2', 'PATCH'],
       ]);
       expect(JSON.parse(String(request.mock.calls[2][1]?.body)).content).toBe('Linked');
+      const logged = (event: string, keys: string[]) =>
+        info.mock.calls
+          .filter(([name]) => name === event)
+          .map(([, fields = {}]) => keys.map((key) => fields[key]));
+      expect(
+        logged('discord.worker.decision', [
+          'correlationId',
+          'command',
+          'stage',
+          'outcome',
+          'reason',
+        ]),
+      ).toEqual([
+        ['1', 'confirm', 'processing', 'prepared', 'executed'],
+        ['1', 'confirm', 'reply', 'deferred', 'delivery_retry'],
+        ['2', 'status', 'processing', 'prepared', 'executed'],
+        ['2', 'status', 'reply', 'delivered', 'finished'],
+      ]);
+      expect(
+        logged('discord.delivery.outcome', ['route', 'httpStatus', 'outcome', 'reason']),
+      ).toEqual([
+        ['GET @original', 200, 'ok', 'ack_verified'],
+        ['PATCH @original', 429, 'retry', 'rate_limited'],
+        ['PATCH @original', 200, 'ok', 'delivered'],
+      ]);
+      expect(leases.mock.calls).toEqual([[1], [-1], [1], [-1], [1], [-1], [1], [-1]]);
+      expect(invalid.mock.calls).toEqual([[429]]);
+    });
+
+    it('executes a payload stored in the earlier format and seals its reply', async () => {
+      await submit('71', 'status', new Date(), 60000, true, { legacy: true });
+      await scoped(() => mark(applicationId, '71'));
+      await expect(work()).resolves.toBe(true);
+      expect(execute).toHaveBeenCalledTimes(1);
+      const stored = await db.models.DiscordInbox.collection.findOne({ eventId: '71' });
+      expect(stored?.encryptedReply).toMatch(/^v4:/);
+      await expect(
+        keys.open(
+          'inbox',
+          stored?.encryptedReply,
+          discordInboxScope(tenantId, applicationId, '71'),
+        ),
+      ).resolves.toContain('Not linked');
+    });
+
+    it('discards a payload sealed for another interaction without executing it', async () => {
+      await submit('72', 'status', new Date(), 60000, true, { sealedFor: '73' });
+      await scoped(() => mark(applicationId, '72'));
+      await expect(work()).resolves.toBe(true);
+      expect(execute).not.toHaveBeenCalled();
+      expect(dropped).toHaveBeenCalledTimes(1);
+      await expect(
+        db.models.DiscordInbox.collection.findOne({ eventId: '72' }),
+      ).resolves.toMatchObject({ state: 'expired' });
+    });
+
+    it('keeps a payload sealed under a key this pod does not have for a pod that does', async () => {
+      const rotated = createDiscordDeploymentKeys({ CREDS_KEY: 'cd'.repeat(32) });
+      await submit('74', 'status', new Date(), 60000, true, { sealer: rotated });
+      await scoped(() => mark(applicationId, '74'));
+      await expect(work()).resolves.toBe(true);
+      expect(execute).not.toHaveBeenCalled();
+      expect(dropped).not.toHaveBeenCalled();
+      const row = await db.models.DiscordInbox.collection.findOne({ eventId: '74' });
+      expect(row?.state).not.toBe('expired');
+      expect(row?.availableAt?.getTime()).toBeGreaterThan(Date.now());
     });
 
     it('prepares status immediately, waits for the flush and retries an early PATCH 404 exactly once', async () => {
@@ -361,6 +541,41 @@ describe.each(['standalone', 'replica set'])(
       await work();
       expect(execute).toHaveBeenCalledTimes(1);
       expect(request).toHaveBeenCalledTimes(3);
+    });
+
+    it('carries the modal reference and typed code to the command and delivers both steps', async () => {
+      const reference = 'lc1:pinm:abc123:' + 'A'.repeat(43);
+      const reply: DiscordPrivateReply = {
+        content: 'Two steps',
+        components: [
+          {
+            type: 1,
+            components: [
+              { type: 2, style: 5, label: '1. Open LibreChat', url: 'https://chat.test/link' },
+              {
+                type: 2,
+                style: 1,
+                label: '2. Enter code',
+                custom_id: 'lc1:pin:abc123:' + 'B'.repeat(43),
+              },
+            ],
+          },
+        ],
+      };
+      execute.mockResolvedValueOnce(reply);
+      await submit('9', 'confirm', new Date(), 60000, true, {}, { reference, pin: 'abc234' });
+      await scoped(() => mark(applicationId, '9'));
+      request.mockResolvedValue(Response.json({ id: '90' }));
+      await work();
+      await work();
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(execute.mock.calls[0][0]).toMatchObject({
+        command: 'confirm',
+        reference,
+        pin: 'abc234',
+      });
+      const patched = request.mock.calls.find(([, init]) => init?.method === 'PATCH');
+      expect(JSON.parse(String(patched?.[1]?.body))).toMatchObject(reply);
     });
   },
 );

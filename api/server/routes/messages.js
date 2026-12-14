@@ -1,7 +1,7 @@
 const express = require('express');
 const { v4: uuidv4 } = require('uuid');
 const { logger, CLIENT_MESSAGE_SELECT } = require('@librechat/data-schemas');
-const { feedbackSchema, isRetiredEndpoint } = require('librechat-data-provider');
+const { feedbackSchema } = require('librechat-data-provider');
 const {
   historyOwnership,
   handleArtifactEdit,
@@ -14,8 +14,7 @@ const {
   handleMessageEdit,
   GenerationJobManager,
   countTokens,
-  sendFeedbackScore,
-  traceIdForMessage,
+  exportBrowserFeedback,
   mergeQuotedTextForCount,
   requireFeedbackEnabled,
   createConversationWriteGuard,
@@ -40,6 +39,9 @@ const {
   resolveMessagesPageSize,
   awaitPageSize,
   searchCurrentMessages,
+  sendMessageSearch,
+  sanitizeAzureMessages,
+  getAzureResponseEndpoint,
   withMessageToolCallPreviews,
 } = require('@librechat/api');
 const subagentThreadTaskStore = require('~/server/services/Endpoints/agents/subagentThreadStore');
@@ -206,7 +208,10 @@ router.get('/', async (req, res) => {
       }
       const messages = messageResult.value;
       response = {
-        messages: await previewToolCalls(messages?.length ? [messages[0]] : []),
+        messages: sanitizeAzureMessages(
+          await previewToolCalls(messages?.length ? [messages[0]] : []),
+          getAzureResponseEndpoint(process.env),
+        ),
         nextCursor: null,
       };
     } else if (conversationId) {
@@ -216,15 +221,21 @@ router.get('/', async (req, res) => {
       }
       response = {
         ...messageResult.value,
-        messages: await previewToolCalls(messageResult.value.messages),
+        messages: sanitizeAzureMessages(
+          await previewToolCalls(messageResult.value.messages),
+          getAzureResponseEndpoint(process.env),
+        ),
       };
     } else if (search) {
-      response = await searchCurrentMessages(db, {
-        user,
+      const limit = await pageSizeRead;
+      return await sendMessageSearch(
+        req,
+        res,
         search,
-        cursor,
-        limit: await pageSizeRead,
-      });
+        limit,
+        () => searchCurrentMessages(db, { user, search, cursor, limit }),
+        getAzureResponseEndpoint(process.env),
+      );
     } else {
       response = { messages: [], nextCursor: null };
     }
@@ -455,7 +466,14 @@ router.get('/:conversationId', prepareMessageRequestValidation, async (req, res)
     }
 
     const messages = messagesResult?.messages ?? [];
-    res.status(200).json(await previewToolCalls(messages));
+    res
+      .status(200)
+      .json(
+        sanitizeAzureMessages(
+          await previewToolCalls(messages),
+          getAzureResponseEndpoint(process.env),
+        ),
+      );
   } catch (error) {
     return sendHistoryReadError(res, error, logger);
   }
@@ -519,7 +537,7 @@ router.get('/:conversationId/:messageId', validateMessageReq, async (req, res) =
     if (!message) {
       return res.status(404).json({ error: 'Message not found' });
     }
-    res.status(200).json(message);
+    res.status(200).json(sanitizeAzureMessages(message, getAzureResponseEndpoint(process.env)));
   } catch (error) {
     return sendHistoryReadError(res, error, logger);
   }
@@ -571,35 +589,13 @@ router.put(
         { context: 'updateFeedback' },
       );
 
-      // Best-effort: Historical provider messages do not have AgentRun traces.
-      if (!isRetiredEndpoint(updatedMessage.endpoint)) {
-        sendFeedbackScore({
-          traceId: traceIdForMessage(updatedMessage.langfuseRunId ?? messageId),
-          sampled: updatedMessage.langfuseSampled,
-          destinationIds: updatedMessage.langfuseDestinationIds,
-          feedback: updatedMessage.feedback,
-          appConfig: req.config,
-          isTemporary: updatedMessage.isTemporary,
-          metadata: {
-            messageId: updatedMessage.messageId ?? messageId,
-            parentMessageId: updatedMessage.parentMessageId,
-            conversationId: updatedMessage.conversationId ?? conversationId,
-            sessionId: updatedMessage.conversationId ?? conversationId,
-            userId: req?.user?.id,
-            tenantId: req?.user?.tenantId,
-            endpoint: updatedMessage.endpoint,
-            sender: updatedMessage.sender,
-            isCreatedByUser: updatedMessage.isCreatedByUser,
-            tokenCount: updatedMessage.tokenCount,
-          },
-        }).catch((err) => logger.error('[langfuse] feedback score failed:', err));
-      }
-
-      await applyForcedRetention(retentionStore, {
+      const retentionDeadline = await applyForcedRetention(retentionStore, {
         ctx: { userId: req?.user?.id, interfaceConfig: req?.config?.interfaceConfig },
         conversationId: updatedMessage.conversationId,
         messageId,
       });
+
+      void exportBrowserFeedback(req, updatedMessage, getAppConfig, retentionDeadline);
 
       res.json({
         messageId,

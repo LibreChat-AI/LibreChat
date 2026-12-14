@@ -1,5 +1,57 @@
-import { AuthKeys } from 'librechat-data-provider';
+import { AuthKeys, ErrorTypes } from 'librechat-data-provider';
 import type { GoogleCredentials, GoogleConfigOptions } from '~/types';
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value != null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** Only service-account fields from a stored key may reach GoogleAuth. */
+export function resolveUserGoogleCredentials(value: string | null): GoogleCredentials {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value ?? '');
+  } catch {
+    if (value && !value.trimStart().startsWith('{')) {
+      return { [AuthKeys.GOOGLE_API_KEY]: value };
+    }
+    throw new Error(ErrorTypes.INVALID_USER_KEY);
+  }
+  if (!isRecord(parsed)) {
+    throw new Error(ErrorTypes.INVALID_USER_KEY);
+  }
+  const key = parsed;
+  const apiKey = key[AuthKeys.GOOGLE_API_KEY];
+  const raw = key[AuthKeys.GOOGLE_SERVICE_KEY];
+  if (typeof apiKey === 'string' && !raw) {
+    return { [AuthKeys.GOOGLE_API_KEY]: apiKey };
+  }
+  let service: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      service = JSON.parse(raw);
+    } catch {
+      throw new Error(ErrorTypes.INVALID_USER_KEY);
+    }
+  }
+  if (!isRecord(service)) {
+    throw new Error(ErrorTypes.INVALID_USER_KEY);
+  }
+  const fields = service;
+  if (fields.type != null && fields.type !== 'service_account') {
+    throw new Error(ErrorTypes.INVALID_USER_KEY);
+  }
+  const allowed = ['project_id', 'private_key_id', 'private_key', 'client_email', 'client_id'];
+  const safe: Record<string, string> = { type: 'service_account' };
+  for (const field of allowed) {
+    if (typeof fields[field] === 'string') {
+      safe[field] = fields[field];
+    }
+  }
+  return {
+    [AuthKeys.GOOGLE_SERVICE_KEY]: safe,
+    ...(typeof apiKey === 'string' && { [AuthKeys.GOOGLE_API_KEY]: apiKey }),
+  };
+}
 
 export function resolveGoogleAuth(
   credentials: string | GoogleCredentials | undefined,

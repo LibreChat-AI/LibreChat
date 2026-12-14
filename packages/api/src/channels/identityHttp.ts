@@ -3,13 +3,20 @@ import { getTenantId } from '@librechat/data-schemas';
 import type { ChannelExternalIdentity } from 'librechat-data-provider';
 import type { Request, Response, RequestHandler } from 'express';
 import type { createChannelIdentityService, ChannelLinkPrincipal } from './identity';
+import type { SafeErrorMetadata } from '~/utils/errors';
 import type { ChannelServiceGuard } from './types';
+import { getSafeErrorMetadata } from '~/utils/errors';
 
 export interface ChannelIdentityHttpDependencies {
   personal?: ReturnType<typeof import('./discord/personal').createDiscordPersonalLinks>;
-  discord?: ReturnType<typeof import('./discord/browser').createDiscordBrowserConsent>;
+  discord?: {
+    preview: ReturnType<typeof import('./discord/browser').createDiscordBrowserConsent>['preview'];
+    accept: ReturnType<typeof import('./discord/linkHttp').createDiscordLinkHandlers>['accept'];
+  };
   identity: ReturnType<typeof createChannelIdentityService>;
   guard: ChannelServiceGuard;
+  /** Receives sanitized metadata for a failure the route answers with 503. */
+  logError?: (metadata: SafeErrorMetadata) => void;
 }
 
 export interface ChannelIdentityHandlers {
@@ -40,51 +47,64 @@ const acceptBody = previewBody
 const confirmBody = z.object({ linkId: revision, revision }).strict();
 const revisionBody = z.object({ revision }).strict();
 
+type BrowserHandler = (
+  req: Request,
+  res: Response,
+  principal: ChannelLinkPrincipal,
+  name: string,
+) => Promise<void>;
+const legacy = (code: string) => ({ ok: false, error: { code } });
+
+/**
+ * Resolves the signed-in principal in the request tenant and maps an unexpected failure to 503,
+ * reported to `logError` as sanitized metadata. Mount behind JWT, plus same-origin for writes.
+ * `failure` shapes the error body.
+ */
+export const browserRoute =
+  (
+    handler: BrowserHandler,
+    failure: (code: string) => object = legacy,
+    logError?: (metadata: SafeErrorMetadata) => void,
+  ): RequestHandler =>
+  async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const parsedUser = z
+      .object({
+        id: z.string().min(1),
+        tenantId: z.string().nullish(),
+        name: z.string().nullish(),
+      })
+      .safeParse(req.user);
+    if (!parsedUser.success) {
+      res.status(401).json(failure('forbidden'));
+      return;
+    }
+    const user = parsedUser.data;
+    const tenantId = getTenantId() || '_';
+    if ((user.tenantId || '_') !== tenantId) {
+      res.status(403).json(failure('forbidden'));
+      return;
+    }
+    // Slack confirmation shows a display label, never the browser account's email.
+    const name = typeof user.name === 'string' ? user.name.trim() : '';
+    const safeName =
+      name &&
+      !name.includes('@') &&
+      [...name].every((char) => char.charCodeAt(0) >= 32 && char.charCodeAt(0) !== 127);
+    const accountLabel = safeName ? name.slice(0, 200) : 'Linked account';
+    try {
+      await handler(req, res, { userId: user.id, tenantId, accountLabel }, name);
+    } catch (error) {
+      logError?.(getSafeErrorMetadata(error));
+      res.status(503).json(failure('unavailable'));
+    }
+  };
+
 /** Browser handlers must additionally be mounted behind JWT and same-origin middleware. */
 export function createChannelIdentityHandlers(
   deps: ChannelIdentityHttpDependencies,
 ): ChannelIdentityHandlers {
-  const browser =
-    (
-      handler: (
-        req: Request,
-        res: Response,
-        principal: ChannelLinkPrincipal,
-        name: string,
-      ) => Promise<void>,
-    ): RequestHandler =>
-    async (req, res) => {
-      res.set('Cache-Control', 'no-store');
-      const parsedUser = z
-        .object({
-          id: z.string().min(1),
-          tenantId: z.string().nullish(),
-          name: z.string().nullish(),
-        })
-        .safeParse(req.user);
-      if (!parsedUser.success) {
-        res.status(401).json({ ok: false, error: { code: 'forbidden' } });
-        return;
-      }
-      const user = parsedUser.data;
-      const tenantId = getTenantId() || '_';
-      if ((user.tenantId || '_') !== tenantId) {
-        res.status(403).json({ ok: false, error: { code: 'forbidden' } });
-        return;
-      }
-      // Slack confirmation shows a display label, never the browser account's email.
-      const name = typeof user.name === 'string' ? user.name.trim() : '';
-      const safeName =
-        name &&
-        !name.includes('@') &&
-        [...name].every((char) => char.charCodeAt(0) >= 32 && char.charCodeAt(0) !== 127);
-      const accountLabel = safeName ? name.slice(0, 200) : 'Linked account';
-      try {
-        await handler(req, res, { userId: user.id, tenantId, accountLabel }, name);
-      } catch {
-        res.status(503).json({ ok: false, error: { code: 'unavailable' } });
-      }
-    };
+  const route = (handler: BrowserHandler) => browserRoute(handler, legacy, deps.logError);
   const actor = (
     handler: (req: Request, res: Response, identity: ChannelExternalIdentity) => Promise<void>,
   ): RequestHandler =>
@@ -113,14 +133,14 @@ export function createChannelIdentityHandlers(
       });
     });
   return {
-    preview: browser(async (req, res, principal, name) => {
+    preview: route(async (req, res, principal, name) => {
       const parsed = previewBody.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ ok: false, error: { code: 'invalid_ticket' } });
         return;
       }
       if (parsed.data.ticket.startsWith('discord.')) {
-        const result = await deps.discord?.(
+        const result = await deps.discord?.preview(
           { userId: principal.userId, name },
           parsed.data.ticket.slice(8),
         );
@@ -129,14 +149,16 @@ export function createChannelIdentityHandlers(
       }
       res.json(await deps.identity.preview(principal, parsed.data.ticket));
     }),
-    accept: browser(async (req, res, principal, name) => {
+    accept: route(async (req, res, principal, name) => {
       const parsed = acceptBody.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ ok: false, error: { code: 'invalid_ticket' } });
         return;
       }
       if (parsed.data.ticket.startsWith('discord.')) {
-        const result = await deps.discord?.(
+        const result = await deps.discord?.accept(
+          req,
+          res,
           { userId: principal.userId, name },
           parsed.data.ticket.slice(8),
           parsed.data.revision,
@@ -146,14 +168,14 @@ export function createChannelIdentityHandlers(
       }
       res.json(await deps.identity.accept(principal, parsed.data.ticket, parsed.data.revision));
     }),
-    list: browser(async (_req, res, principal) => {
+    list: route(async (_req, res, principal) => {
       const [slack, discord] = await Promise.all([
         deps.identity.list(principal),
         deps.personal?.list(principal.userId),
       ]);
       res.json([...slack, ...(discord ?? [])]);
     }),
-    revoke: browser(async (req, res, principal) => {
+    revoke: route(async (req, res, principal) => {
       const parsed = revisionBody.safeParse(req.body);
       if (
         typeof req.params.linkId === 'string' &&

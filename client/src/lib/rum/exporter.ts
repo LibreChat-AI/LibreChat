@@ -1,9 +1,9 @@
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import type { ReadableSpan, SpanExporter } from '@opentelemetry/sdk-trace-base';
-import { sanitizeSpanAttributes, sanitizeUrlReferences, isCredentialRequest } from './privacy';
+import { sanitizeSpanAttributes, sanitizeUrlReferences, withholdNetworkBody } from './privacy';
 
 function sanitizeSpan(span: ReadableSpan): ReadableSpan {
-  const redactBody = isCredentialRequest(span.attributes);
+  const redactBody = withholdNetworkBody(span.attributes);
   return {
     name: sanitizeUrlReferences(span.name),
     kind: span.kind,
