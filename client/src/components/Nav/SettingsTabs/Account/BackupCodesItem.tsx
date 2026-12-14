@@ -46,7 +46,6 @@ const BackupCodesItem: React.FC = () => {
   const { mutate: regenerateBackupCodes, isLoading } = useRegenerateBackupCodesMutation();
 
   const needs2FA = !!user?.twoFactorEnabled;
-  const codes = user?.backupCodes ?? [];
 
   const fetchBackupCodes = (auto: boolean = false) => {
     let payload: TRegenerateBackupCodesRequest | undefined;
@@ -97,17 +96,7 @@ const BackupCodesItem: React.FC = () => {
         }
       }}
     >
-      <Row
-        label={localize('com_ui_backup_codes')}
-        description={
-          codes.length > 0
-            ? localize('com_ui_backup_codes_left', {
-                0: codes.filter((code) => !code.used).length,
-                1: codes.length,
-              })
-            : undefined
-        }
-      >
+      <Row label={localize('com_ui_backup_codes')}>
         <OGDialogTrigger asChild>
           <Button variant="outline">{localize('com_ui_manage')}</Button>
         </OGDialogTrigger>
