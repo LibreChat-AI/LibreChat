@@ -179,7 +179,7 @@ test.describe('chat projects', () => {
     await page.reload();
     await page.getByRole('main').getByRole('button', { name: 'All projects', exact: true }).click();
     await expect(
-      page.locator('main [role="listitem"] > div').filter({ hasText: longName }),
+      page.locator('main [role="listitem"][aria-posinset]').filter({ hasText: longName }),
     ).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
       390,

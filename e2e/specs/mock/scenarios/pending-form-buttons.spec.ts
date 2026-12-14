@@ -124,6 +124,21 @@ test.describe('pending form and confirmation button geometry', () => {
         });
         return;
       }
+      if (url.pathname === `/api/projects/${PROJECT_ID}` && method === 'GET') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            _id: PROJECT_ID,
+            name: PROJECT_NAME,
+            description: 'Synthetic project for pending delete verification',
+            conversationCount: 2,
+            createdAt: '2026-01-01T00:00:00.000Z',
+            updatedAt: '2026-12-03T10:00:00.000Z',
+          }),
+        });
+        return;
+      }
       if (url.pathname === `/api/projects/${PROJECT_ID}` && method === 'DELETE') {
         deleteAttempt += 1;
         const current = pendingDelete;
@@ -146,14 +161,12 @@ test.describe('pending form and confirmation button geometry', () => {
       await route.continue();
     });
 
-    await page.goto('/projects', { timeout: 15_000 });
-    const card = page
-      .locator('main [role="listitem"] > div')
-      .filter({ hasText: PROJECT_NAME })
-      .first();
-    await expect(card).toBeVisible({ timeout: 15_000 });
+    await page.goto(`/workspace/projects/${PROJECT_ID}`, { timeout: 15_000 });
+    await expect(page.getByRole('heading', { name: new RegExp(PROJECT_NAME) })).toBeVisible({
+      timeout: 15_000,
+    });
 
-    await card.locator('button[aria-haspopup="menu"]').first().click();
+    await page.getByRole('button', { name: 'Project options', exact: true }).click();
     await page.getByRole('menuitem', { name: /Delete/i }).click();
 
     const dialog = page.getByRole('dialog', { name: 'Delete project?' });
