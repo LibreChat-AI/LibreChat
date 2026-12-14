@@ -13,6 +13,7 @@ import {
   OGDialogTemplate,
   Spinner,
   Textarea,
+  TrashIcon,
   useToastContext,
 } from '@librechat/client';
 import type { TChatProject } from 'librechat-data-provider';
@@ -281,23 +282,6 @@ export default function ProjectSettingsDialog({
                   ) : null}
                 </div>
               </div>
-
-              {showDelete && (
-                <div className="flex items-center justify-between gap-4 pt-1">
-                  <span className="text-text-primary text-sm">
-                    {localize('com_ui_delete_project_action')}
-                  </span>
-                  <Button
-                    ref={deleteButtonRef}
-                    type="button"
-                    variant="outline"
-                    disabled={isBusy}
-                    onClick={() => setIsDeleteOpen(true)}
-                  >
-                    {localize('com_ui_delete')}
-                  </Button>
-                </div>
-              )}
             </form>
 
             {showDelete && (
@@ -313,6 +297,21 @@ export default function ProjectSettingsDialog({
               />
             )}
           </>
+        }
+        leftButtons={
+          showDelete ? (
+            <Button
+              ref={deleteButtonRef}
+              type="button"
+              variant="destructive-soft"
+              size="icon"
+              aria-label={localize('com_ui_delete_project_action')}
+              disabled={isBusy}
+              onClick={() => setIsDeleteOpen(true)}
+            >
+              <TrashIcon aria-hidden="true" />
+            </Button>
+          ) : undefined
         }
         buttons={
           <Button

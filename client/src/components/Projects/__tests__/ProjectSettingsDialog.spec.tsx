@@ -127,7 +127,7 @@ describe('ProjectSettingsDialog', () => {
     const { onOpenChange } = renderDialog();
 
     const dialog = screen.getByRole('dialog', { name: 'Project settings' });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete project' }));
 
     const alertDialog = await screen.findByRole('alertdialog');
     expect(alertDialog).toHaveTextContent('Delete "Q4 launch plan"?');
