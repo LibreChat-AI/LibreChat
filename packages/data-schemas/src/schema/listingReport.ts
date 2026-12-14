@@ -1,5 +1,6 @@
 import { Schema } from 'mongoose';
 import type { IListingReportDocument } from '~/types/marketplace';
+import { tenantIndex } from '~/utils/tenantIndex';
 
 /** One report per user per listing; a second report from the same user updates the first. */
 const listingReportSchema: Schema<IListingReportDocument> = new Schema<IListingReportDocument>(
@@ -15,9 +16,9 @@ const listingReportSchema: Schema<IListingReportDocument> = new Schema<IListingR
   { timestamps: true },
 );
 
-listingReportSchema.index({ tenantId: 1, listingId: 1, reporterId: 1 }, { unique: true });
-listingReportSchema.index({ tenantId: 1, state: 1, createdAt: 1 });
+tenantIndex(listingReportSchema, { tenantId: 1, listingId: 1, reporterId: 1 }, { unique: true });
+tenantIndex(listingReportSchema, { tenantId: 1, state: 1, createdAt: 1 });
 /** One listing's open reports, newest first, for the moderators' reported list. */
-listingReportSchema.index({ tenantId: 1, listingId: 1, state: 1, updatedAt: -1, _id: -1 });
+tenantIndex(listingReportSchema, { tenantId: 1, listingId: 1, state: 1, updatedAt: -1, _id: -1 });
 
 export default listingReportSchema;

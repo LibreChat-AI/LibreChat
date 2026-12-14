@@ -1,5 +1,6 @@
 import { Schema } from 'mongoose';
 import type { IListingJobDocument } from '~/types/marketplace';
+import { tenantIndex } from '~/utils/tenantIndex';
 
 /** Takedown work for one listing, claimed by lease and resumed from its step cursors. */
 const listingJobSchema: Schema<IListingJobDocument> = new Schema<IListingJobDocument>(
@@ -29,13 +30,13 @@ const listingJobSchema: Schema<IListingJobDocument> = new Schema<IListingJobDocu
   { timestamps: true, minimize: false },
 );
 
-listingJobSchema.index({ tenantId: 1, listingId: 1, type: 1 }, { unique: true });
+tenantIndex(listingJobSchema, { tenantId: 1, listingId: 1, type: 1 }, { unique: true });
 /**
  * The sweep claims due work across tenants as system work, so this index leads with the state
  * rather than the tenant; every other read of a job is by listing and leads with `tenantId`.
  */
 listingJobSchema.index({ state: 1, nextAttemptAt: 1 });
 /** The moderators' list of takedowns that have not finished, most recent first. */
-listingJobSchema.index({ tenantId: 1, state: 1, _id: -1 });
+tenantIndex(listingJobSchema, { tenantId: 1, state: 1, _id: -1 });
 
 export default listingJobSchema;

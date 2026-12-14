@@ -185,6 +185,46 @@ describe('listing blobs', () => {
   });
 });
 
+describe('discardListingVersion', () => {
+  it('removes the blobs of the discarded version that no other version uses', async () => {
+    const [shared, own] = ['f', '9'].map((char) => char.repeat(64));
+    await inTenant('t1', async () => {
+      const card = { name: 'Writer', summary: '', category: '', tags: [] };
+      const created = await listings.createListing({
+        kind: 'skill',
+        slug: 'writer',
+        ownerId: OWNER,
+        source: { type: ResourceType.SKILL, id: new Types.ObjectId() },
+        card,
+      });
+      if (!created.ok) {
+        throw new Error('listing not created');
+      }
+      const cut = (name: string, hashes: string[]) =>
+        listings.createListingVersion({
+          listingId: created.listing._id,
+          kind: 'skill',
+          payload: { name },
+          payloadHash: name,
+          files: hashes.map((sha256) => ({ path: sha256, size: 1, sha256, storageKey: sha256 })),
+          requires: [],
+          capabilities: [],
+          card,
+          scan: { blocked: false, warnings: [], scannerVersion: 1 },
+        });
+      await listings.saveListingBlobs([
+        { sha256: shared, content: 'shared' },
+        { sha256: own, content: 'own' },
+      ]);
+      await cut('kept', [shared]);
+      const discarded = await cut('discarded', [shared, own]);
+      await listings.discardListingVersion(discarded._id);
+      expect(await listings.getListingBlob(shared)).toBe('shared');
+      expect(await listings.getListingBlob(own)).toBeNull();
+    });
+  });
+});
+
 describe('approveListingVersion', () => {
   it('never moves the latest version backwards when an older version is approved last', async () => {
     await inTenant('t1', async () => {

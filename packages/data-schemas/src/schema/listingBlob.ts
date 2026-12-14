@@ -1,5 +1,6 @@
 import { Schema } from 'mongoose';
 import type { IListingBlobDocument } from '~/types/marketplace';
+import { tenantIndex } from '~/utils/tenantIndex';
 
 /**
  * The text of a skill file snapshotted into a listing version. Content addressed and immutable:
@@ -17,6 +18,6 @@ const listingBlobSchema: Schema<IListingBlobDocument> = new Schema<IListingBlobD
   { timestamps: { createdAt: true, updatedAt: false } },
 );
 
-listingBlobSchema.index({ tenantId: 1, sha256: 1 }, { unique: true });
+tenantIndex(listingBlobSchema, { tenantId: 1, sha256: 1 }, { unique: true });
 
 export default listingBlobSchema;

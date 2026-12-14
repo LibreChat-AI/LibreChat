@@ -7,6 +7,7 @@ import {
 } from 'librechat-data-provider';
 import type { IListingDocument } from '~/types/marketplace';
 import { LISTING_SEARCH_TOKEN_FIELDS, searchTokenIndexes } from '~/utils/search';
+import { tenantIndex } from '~/utils/tenantIndex';
 
 const cardSchema = new Schema(
   {
@@ -85,13 +86,20 @@ for (const option of ['toJSON', 'toObject'] as const) {
   });
 }
 
-listingSchema.index({ tenantId: 1, slug: 1 }, { unique: true });
+tenantIndex(listingSchema, { tenantId: 1, slug: 1 }, { unique: true });
 /** All-kind browse, newest and popular. */
-listingSchema.index({ tenantId: 1, state: 1, visibility: 1, publishedAt: -1, _id: -1 });
-listingSchema.index({ tenantId: 1, state: 1, visibility: 1, 'stats.installs': -1, _id: -1 });
+tenantIndex(listingSchema, { tenantId: 1, state: 1, visibility: 1, publishedAt: -1, _id: -1 });
+tenantIndex(listingSchema, { tenantId: 1, state: 1, visibility: 1, 'stats.installs': -1, _id: -1 });
 /** Per-kind browse; category is a filter on these walks. */
-listingSchema.index({ tenantId: 1, state: 1, visibility: 1, kind: 1, publishedAt: -1, _id: -1 });
-listingSchema.index({
+tenantIndex(listingSchema, {
+  tenantId: 1,
+  state: 1,
+  visibility: 1,
+  kind: 1,
+  publishedAt: -1,
+  _id: -1,
+});
+tenantIndex(listingSchema, {
   tenantId: 1,
   state: 1,
   visibility: 1,
@@ -99,14 +107,15 @@ listingSchema.index({
   'stats.installs': -1,
   _id: -1,
 });
-listingSchema.index(
+tenantIndex(
+  listingSchema,
   { tenantId: 1, state: 1, promoted: 1, promotedRank: 1, _id: 1 },
   { partialFilterExpression: { promoted: { $eq: true } } },
 );
 /** Owner's own listings, newest edit first; `_id` makes the cursor's tie break part of the scan. */
-listingSchema.index({ tenantId: 1, ownerId: 1, updatedAt: -1, _id: -1 });
+tenantIndex(listingSchema, { tenantId: 1, ownerId: 1, updatedAt: -1, _id: -1 });
 /** The ACL-shared id set walks `_id` and reads each sort key from the index, without fetching documents. */
-listingSchema.index({
+tenantIndex(listingSchema, {
   tenantId: 1,
   state: 1,
   _id: 1,
@@ -114,13 +123,15 @@ listingSchema.index({
   'stats.installs': -1,
 });
 /** Only listings ever installed carry the field, so the catch-up index stays small. */
-listingSchema.index(
+tenantIndex(
+  listingSchema,
   { tenantId: 1, installsRaisedAt: 1 },
   { partialFilterExpression: { installsRaisedAt: { $exists: true } } },
 );
 /** The moderators' reported list, most reported first. */
-listingSchema.index({ tenantId: 1, 'stats.reports': -1, _id: 1 });
-listingSchema.index(
+tenantIndex(listingSchema, { tenantId: 1, 'stats.reports': -1, _id: 1 });
+tenantIndex(
+  listingSchema,
   { tenantId: 1, 'source.type': 1, 'source.id': 1 },
   { unique: true, partialFilterExpression: { 'source.id': { $exists: true } } },
 );
