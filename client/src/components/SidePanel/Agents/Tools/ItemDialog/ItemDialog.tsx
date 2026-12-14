@@ -54,7 +54,7 @@ export default function ItemDialog({ item, agentId, onClose, onRemove }: Props) 
             <ItemDialogHeader item={item} />
             <div
               className={cn(
-                'px-6 pt-1 pb-6',
+                '@container px-6 pt-1 pb-6',
                 isAction
                   ? 'flex min-h-0 flex-1 flex-col overflow-hidden'
                   : 'flex-1 overflow-y-auto',

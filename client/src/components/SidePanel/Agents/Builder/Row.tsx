@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import { Button, Label } from '@librechat/client';
+import { Button, Label, InfoHoverCard } from '@librechat/client';
 import type { ReactNode } from 'react';
 import type { AgentItem } from '../Tools/items/types';
 import { getIconForItem } from '../Tools/items/icons';
@@ -11,18 +11,24 @@ export function Field({
   label,
   htmlFor,
   id,
+  info,
   children,
 }: {
   label: ReactNode;
   htmlFor?: string;
   id?: string;
+  /** What the setting does, behind an Info beside the label. */
+  info?: string;
   children: ReactNode;
 }) {
   return (
     <div className="flex flex-col gap-1.5 @xs:flex-row @xs:items-center @xs:justify-between @xs:gap-3">
-      <Label id={id} htmlFor={htmlFor} variant="row" className="w-auto min-w-0">
-        {label}
-      </Label>
+      <div className="flex min-w-0 items-center gap-1.5">
+        <Label id={id} htmlFor={htmlFor} variant="row" className="w-auto min-w-0">
+          {label}
+        </Label>
+        {info != null && <InfoHoverCard text={info} />}
+      </div>
       <div className="flex w-full min-w-0 items-center gap-2 @xs:w-[13.5rem] @xs:shrink-0">
         {children}
       </div>

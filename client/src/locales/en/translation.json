@@ -541,6 +541,8 @@
   "com_ui_code_approval_mode": "Code approval mode",
   "com_ui_code_approval_mode_save_error": "The approval mode could not be applied now. It will apply from your next message.",
   "com_ui_code_machine": "Machine",
+  "com_ui_code_repository": "Repository",
+  "com_ui_code_sessions": "Sessions",
   "com_ui_code_machine_choose": "Choose machine",
   "com_ui_code_machines_selected": "{{0}} machines",
   "com_ui_code_branch": "Branch",
