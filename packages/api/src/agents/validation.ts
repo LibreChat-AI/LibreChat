@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isDeepStrictEqual } from 'node:util';
 import { isValidObjectIdString } from '@librechat/data-schemas';
 import {
   CODE_WORKSPACE_ID_PATTERN,
@@ -227,6 +228,19 @@ export const agentSubagentsSchema: z.ZodOptional<z.ZodType<AgentSubagentsConfig>
     }
   })
   .optional();
+
+/** Unchanged subagent settings need neither a fresh grant nor a write. */
+export function omitUnchangedSubagents(
+  update: { subagents?: AgentSubagentsConfig },
+  stored: AgentSubagentsConfig | undefined,
+): void {
+  if (update.subagents == null || stored == null) {
+    return;
+  }
+  if (isDeepStrictEqual(update.subagents, stored)) {
+    delete update.subagents;
+  }
+}
 
 /** Base agent schema with all common fields */
 const agentCodeEnvironmentIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/);
