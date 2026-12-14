@@ -159,8 +159,10 @@ for (const theme of ['light', 'dark'] as const) {
     await appForm.getByLabel('Signing secret (Unset)', { exact: true }).fill('test-signature');
     await appForm.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(appForm).not.toBeVisible();
+    await workspacesPanel.getByRole('button', { name: 'Manage A123', exact: true }).click();
+    const appPanel = page.getByRole('dialog', { name: 'A123', exact: true });
     const cancelledPopup = context.waitForEvent('page');
-    await workspacesPanel.getByRole('button', { name: 'Add to workspace', exact: true }).click();
+    await appPanel.getByRole('button', { name: 'Add to workspace', exact: true }).click();
     const first = await cancelledPopup;
     await expect(first).toHaveURL(/slack\.com\/oauth\/v2\/authorize/);
     const connecting = page.getByRole('dialog', { name: 'Connecting to Slack…', exact: true });
@@ -169,7 +171,7 @@ for (const theme of ['light', 'dark'] as const) {
     expect(cancelled).toBe(1);
     await first.close();
     const popupPromise = context.waitForEvent('page');
-    await workspacesPanel.getByRole('button', { name: 'Add to workspace', exact: true }).click();
+    await appPanel.getByRole('button', { name: 'Add to workspace', exact: true }).click();
     const popup = await popupPromise;
     await expect(popup).toHaveURL(/slack\.com\/oauth\/v2\/authorize/);
     workspaces = [
@@ -185,16 +187,20 @@ for (const theme of ['light', 'dark'] as const) {
       },
     ];
     await popup.goto(`${baseURL}/oauth/success?serverName=Slack&flow=attempt-2`);
-    await expect(workspacesPanel.getByText('Example engineering')).toBeVisible();
-    await expect(workspacesPanel.getByText('Connected', { exact: true })).toBeVisible();
+    await expect(appPanel.getByText('Example engineering')).toBeVisible();
+    await expect(appPanel.getByRole('img', { name: 'Connected', exact: true })).toBeVisible();
     if (process.env.E2E_SLACK_WORKSPACES_VISUAL_PREFIX) {
-      await workspacesPanel.scrollIntoViewIfNeeded();
+      await appPanel.scrollIntoViewIfNeeded();
       await page.screenshot({
         animations: 'disabled',
         path: `${process.env.E2E_SLACK_WORKSPACES_VISUAL_PREFIX}-${theme}.png`,
       });
     }
-    await workspacesPanel
+    await appPanel
+      .getByRole('button', { name: 'Manage Example engineering (workspace-browser)', exact: true })
+      .click();
+    const workspacePanel = page.getByRole('dialog', { name: 'Example engineering', exact: true });
+    await workspacePanel
       .getByRole('button', {
         name: 'Manage access for Example engineering (workspace-browser)',
         exact: true,
@@ -231,7 +237,7 @@ for (const theme of ['light', 'dark'] as const) {
     expect(managers).toEqual([manager]);
     expect(legacySearches).toBe(0);
     expect(searches).toBe(2);
-    await workspacesPanel
+    await workspacePanel
       .getByRole('button', {
         name: 'Manage access for Example engineering (workspace-browser)',
         exact: true,
@@ -239,7 +245,7 @@ for (const theme of ['light', 'dark'] as const) {
       .click();
     await expect(access.getByText('Alex Morgan', { exact: true })).toBeVisible();
     await access.getByRole('button', { name: 'Cancel', exact: true }).click();
-    await workspacesPanel
+    await workspacePanel
       .getByRole('button', {
         name: 'Disconnect Example engineering (workspace-browser)',
         exact: true,
@@ -253,9 +259,12 @@ for (const theme of ['light', 'dark'] as const) {
         exact: true,
       })
       .click();
-    await expect(workspacesPanel.getByText('Disconnected', { exact: true })).toBeVisible();
+    await expect(appPanel.getByRole('img', { name: 'Disconnected', exact: true })).toBeVisible();
     expect(disconnected).toBe(1);
-    await workspacesPanel
+    await appPanel
+      .getByRole('button', { name: 'Manage Example engineering (workspace-browser)', exact: true })
+      .click();
+    await workspacePanel
       .getByRole('button', { name: 'Remove Example engineering (workspace-browser)', exact: true })
       .click();
     const removal = page.getByRole('dialog', { name: 'Remove workspace', exact: true });
@@ -263,12 +272,12 @@ for (const theme of ['light', 'dark'] as const) {
     await page.keyboard.press('Escape');
     await expect(removal).not.toBeVisible();
     await expect(
-      workspacesPanel.getByRole('button', {
+      workspacePanel.getByRole('button', {
         name: 'Remove Example engineering (workspace-browser)',
         exact: true,
       }),
     ).toBeFocused();
-    await workspacesPanel
+    await workspacePanel
       .getByRole('button', { name: 'Remove Example engineering (workspace-browser)', exact: true })
       .click();
     await expect(removal).toContainText('This does not uninstall the app from Slack.');
@@ -283,11 +292,12 @@ for (const theme of ['light', 'dark'] as const) {
       });
     }
     await removal.getByRole('button', { name: 'Remove workspace', exact: true }).click();
-    await expect(workspacesPanel.getByText('Example engineering')).toHaveCount(0);
+    await expect(appPanel.getByText('Example engineering')).toHaveCount(0);
     await expect(
-      workspacesPanel.getByRole('button', { name: 'Add to workspace', exact: true }),
+      appPanel.getByRole('button', { name: 'Add to workspace', exact: true }),
     ).toBeVisible();
-    await expect(workspacesPanel).toBeFocused();
+    await expect(appPanel).toBeFocused();
+    await page.keyboard.press('Escape');
     await workspacesPanel.getByRole('button', { name: 'Close', exact: true }).click();
     await page.keyboard.press('Escape');
     await expect(page.locator('#prompt-textarea')).toBeVisible();
