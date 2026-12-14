@@ -66,7 +66,7 @@ describe('ResetPassword', () => {
   });
 
   it('reports an expired link when the server refuses it', async () => {
-    renderWithFailure({ response: { status: 400, data: {} } });
+    renderWithFailure({ response: { status: 400, data: { code: 'INVALID_RESET_TOKEN' } } });
 
     await submitNewPassword();
 
@@ -78,7 +78,7 @@ describe('ResetPassword', () => {
   });
 
   it('keeps the form for a retry when the request fails on its way', async () => {
-    renderWithFailure({ message: 'Network Error' });
+    renderWithFailure({ response: { status: 400, data: { message: 'Password reset failed' } } });
 
     await submitNewPassword();
 
