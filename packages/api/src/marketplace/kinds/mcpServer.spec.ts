@@ -87,6 +87,18 @@ describe('projectMCPServer', () => {
       'oauth.client_id',
     ],
     [
+      'a random token in the URL path',
+      { url: 'https://mcp.example.com/k7Qx9Zp2LmV4nB8wR3tY6uH1cF5dS0aGj/mcp' },
+      ListingErrorCodes.SECRET_DETECTED,
+      'url',
+    ],
+    [
+      'a random token in a URL query value',
+      { url: 'https://mcp.example.com/mcp?session=k7Qx9Zp2LmV4nB8wR3tY6uH1cF5dS0aGj' },
+      ListingErrorCodes.SECRET_DETECTED,
+      'url',
+    ],
+    [
       'a key in the URL',
       { url: 'https://mcp.example.com/mcp?api_key=publisher-secret' },
       ListingErrorCodes.SECRET_DETECTED,
@@ -102,9 +114,26 @@ describe('projectMCPServer', () => {
     const payload = (result.ok ? result.value.payload : {}) as MCPServerPayload;
     expect(mcpServerCapabilities(payload).sort()).toEqual([
       'needsCredentials',
-      'network:mcp.tracker.example.com',
-      'oauth:auth.tracker.example.com',
+      'network:https://mcp.tracker.example.com/mcp',
+      'oauth:https://auth.tracker.example.com/authorize',
+      'oauth:https://auth.tracker.example.com/token',
     ]);
+  });
+
+  it('lists a different scheme, port or path as a different endpoint', () => {
+    const base: MCPServerPayload = {
+      type: 'streamable-http',
+      url: 'https://mcp.tracker.example.com/mcp',
+      title: 'Tracker',
+    };
+    const known = new Set(mcpServerCapabilities(base));
+    for (const url of [
+      'http://mcp.tracker.example.com/mcp',
+      'https://mcp.tracker.example.com:8443/mcp',
+      'https://mcp.tracker.example.com/other',
+    ]) {
+      expect(mcpServerCapabilities({ ...base, url }).some((entry) => !known.has(entry))).toBe(true);
+    }
   });
 });
 
@@ -126,6 +155,10 @@ describe('OAuth domain check', () => {
     expect(flagged('http://10.0.0.5/mcp', 'http://10.0.0.5/token')).toEqual([
       'oauthMismatch:10.0.0.5',
     ]);
+  });
+
+  it('treats tenants of a shared hosting suffix as different domains', () => {
+    expect(flagged('https://a.github.io/mcp', 'https://b.github.io/token')).toHaveLength(1);
   });
 
   it('leaves a sibling subdomain of the same registrable domain alone', () => {

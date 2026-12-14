@@ -21,7 +21,6 @@ export interface PromptInstallDeps {
     name?: string;
     command?: string;
     category?: string;
-    numberOfGenerations?: number;
     productionId?: unknown;
     productionPrompt?: { prompt?: string; type?: string } | null;
     marketplace?: unknown;
@@ -60,17 +59,10 @@ const blocked = ({ req, version }: InstallContext): boolean => {
 export function createPromptInstaller(deps: PromptInstallDeps): MarketplaceInstaller {
   type Group = Awaited<ReturnType<PromptInstallDeps['getPromptGroup']>>;
 
-  /** Makes an existing copy this version: its production prompt (text and type), then name, category, command and usage count. */
+  /** Makes an existing copy this version: its production prompt (text and type), then name, category and command. */
   async function reconcile(group: NonNullable<Group>, context: InstallContext): Promise<void> {
     const { user, targetId, version } = context;
-    const {
-      name,
-      command,
-      category,
-      prompt,
-      type,
-      numberOfGenerations = 0,
-    } = version.payload as PromptPayload;
+    const { name, command, category, prompt, type } = version.payload as PromptPayload;
     if (
       !group.productionId ||
       group.productionPrompt?.prompt !== prompt ||
@@ -92,17 +84,12 @@ export function createPromptInstaller(deps: PromptInstallDeps): MarketplaceInsta
           ),
         );
     }
-    if (
-      group.name !== name ||
-      group.category !== category ||
-      group.command !== command ||
-      (group.numberOfGenerations ?? 0) !== numberOfGenerations
-    ) {
+    if (group.name !== name || group.category !== category || group.command !== command) {
       assertHeld(context);
       await deps.updatePromptGroup(
         { _id: targetId },
         {
-          $set: { name, category, numberOfGenerations, ...(command ? { command } : {}) },
+          $set: { name, category, ...(command ? { command } : {}) },
           ...(command ? {} : { $unset: { command: '' } }),
         },
       );
@@ -120,8 +107,7 @@ export function createPromptInstaller(deps: PromptInstallDeps): MarketplaceInsta
         return { ok: false, code: ListingErrorCodes.CONTENT_BLOCKED };
       }
       const { user, targetId, listingId, version } = context;
-      const { name, command, category, prompt, type, numberOfGenerations } =
-        version.payload as PromptPayload;
+      const { name, command, category, prompt, type } = version.payload as PromptPayload;
       const author = user.id;
       const group = await deps.getPromptGroup({ _id: targetId }, true);
       if (group) {
@@ -135,7 +121,6 @@ export function createPromptInstaller(deps: PromptInstallDeps): MarketplaceInsta
             _id: new Types.ObjectId(targetId),
             name,
             category,
-            ...(numberOfGenerations ? { numberOfGenerations } : {}),
             ...(command ? { command } : {}),
           },
           author,

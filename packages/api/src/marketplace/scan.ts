@@ -71,6 +71,16 @@ function looksRandom(value: string): boolean {
   return /\d/.test(value) && /[A-Za-z]/.test(value) && entropy(value) >= ENTROPY_THRESHOLD;
 }
 
+/** Whether any long run in the text looks like a random token. */
+export function hasRandomToken(text: string): boolean {
+  for (const match of text.matchAll(ENTROPY_CANDIDATE)) {
+    if (looksRandom(match[0])) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** The URL-decoded text, so `%74oken=` and `api%5Fkey=` match the same rules as their plain forms. */
 function decode(text: string): string {
   return text.replace(/(?:%[0-9a-f]{2})+/gi, (run) => {
