@@ -281,6 +281,16 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
             if (!held()) {
               return false;
             }
+            /**
+             * The abandoned install lets go of the skills it switched on, as an uninstall does. It
+             * runs before the copy goes, so a failure leaves the copy and its install row for the retry.
+             */
+            if (installer.release) {
+              await installer.release({ ...target, installId: row._id }, true);
+              if (!held()) {
+                return false;
+              }
+            }
             /** A shared grant is revoked even when already gone: revoking also fences caches and connections. */
             if (installer.sharedTarget || (await installer.exists(target))) {
               /** The lease can lapse during the existence read, so it is checked again here. */
@@ -288,14 +298,6 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
                 return false;
               }
               await installer.remove(target);
-            }
-            /** The abandoned install lets go of the skills it switched on, as an uninstall does. */
-            if (installer.release) {
-              const removed = !(await installer.exists(target));
-              if (!held()) {
-                return false;
-              }
-              await installer.release({ ...target, installId: row._id }, removed);
             }
             return true;
           })
@@ -827,6 +829,18 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
           if (!held()) {
             return fail(ListingErrorCodes.INSTALL_CONFLICT);
           }
+        }
+        /**
+         * Runs whether or not a copy is removed, and before the copy and the row go, so a failure
+         * leaves both for the retry. A copy about to be removed no longer binds its skills.
+         */
+        if (installer?.release) {
+          if (!held()) {
+            return fail(ListingErrorCodes.INSTALL_CONFLICT);
+          }
+          await installer.release({ ...target, installId: row._id }, removes);
+        }
+        if (removes && installer) {
           /** A grant is revoked even when it is already gone: revoking also fences caches and connections. */
           if (installer.sharedTarget || (await installer.exists(target))) {
             /** The lease can lapse during the existence read, so it is checked again here. */
@@ -835,14 +849,6 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
             }
             await installer.remove(target);
           }
-        }
-        /** Runs whether or not a copy was removed, and before the row goes, so a retry finds what is left. */
-        if (installer?.release) {
-          const removed = !(await installer.exists(target));
-          if (!held()) {
-            return fail(ListingErrorCodes.INSTALL_CONFLICT);
-          }
-          await installer.release({ ...target, installId: row._id }, removed);
         }
         /**
          * The row goes before the recount, so a failed recount fails the request with the count

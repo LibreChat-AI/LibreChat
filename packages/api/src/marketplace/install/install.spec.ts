@@ -2589,6 +2589,44 @@ describe('marketplace agent install', () => {
     expect(user?.skillStates?.[bound!.skills[0]]).toBe(false);
   });
 
+  it('keeps the install row when switching a dependency skill off fails, so a retry finishes', async () => {
+    const skill = await seedSkill();
+    const id = await seedListing(
+      'agent',
+      'helper',
+      {
+        ...agentPayload(new Types.ObjectId().toString()),
+        tools: ['calculator'],
+        mcpServers: [],
+        skills: [{ listingId: skill, minVersion: 1 }],
+      },
+      { requires: [{ listingId: skill, minVersion: 1 }] },
+    );
+    const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-retry' });
+    const bound = await mongoose.models.Agent.findById(installed.body.targetId).lean<{
+      skills: string[];
+    }>();
+    const stateOf = async () =>
+      (
+        await mongoose.models.User.findById(VIEWER).lean<{
+          skillStates?: Record<string, boolean>;
+        }>()
+      )?.skillStates?.[bound!.skills[0]];
+    const spy = jest
+      .spyOn(methods, 'setSkillState')
+      .mockRejectedValueOnce(new Error('state write failed'));
+    const uninstall = () =>
+      request(app()).delete(`/api/marketplace/listings/${id}/install`).send({ deleteCopy: true });
+
+    expect((await uninstall()).status).toBeGreaterThanOrEqual(500);
+    spy.mockRestore();
+    expect(await mongoose.models.Install.countDocuments({ listingId: id })).toBe(1);
+    expect(await stateOf()).toBe(true);
+
+    await uninstall().expect(200);
+    expect(await stateOf()).toBe(false);
+  });
+
   it('switches a dependency skill off on uninstall after the install stopped once it was switched on', async () => {
     const skill = await seedSkill();
     const id = await seedListing(

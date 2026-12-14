@@ -1,7 +1,8 @@
 import { useMemo, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
-import { LISTING_KINDS, LISTING_SORTS } from 'librechat-data-provider';
 import { Search, Sparkles, LayoutGrid, ClipboardCheck } from 'lucide-react';
+import { QueryKeys, LISTING_KINDS, LISTING_SORTS } from 'librechat-data-provider';
 import { Radio, Button, Skeleton, EmptyState, InfoHoverCard } from '@librechat/client';
 import type { ListingKind, ListingSort } from 'librechat-data-provider';
 import type React from 'react';
@@ -75,7 +76,10 @@ export default function Marketplace() {
 
   const filters = { kind, category, q: q || undefined, sort, mine, shared };
   const list = useListingsInfiniteQuery(filters);
-  const paging = usePageRetry(list, JSON.stringify(filters));
+  const queryClient = useQueryClient();
+  const paging = usePageRetry(list, JSON.stringify(filters), () =>
+    queryClient.resetQueries([QueryKeys.listings, filters]),
+  );
   const filtered = kind != null || category != null || q !== '' || mine || shared;
   const promoted = usePromotedListingsQuery({ enabled: !filtered });
   /* The legacy Agents grid has a category list of its own, so the picker works before any listing is seen. */

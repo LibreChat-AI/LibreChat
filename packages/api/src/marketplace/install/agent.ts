@@ -808,10 +808,13 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
         for (const { skillId } of owned) {
           /** Ownership goes first, atomically: of two releases racing, only the last owner switches off. */
           const last = await deps.releaseSkillActivation(userId, installId, skillId);
-          if (!removed || !last || (await deps.isSkillInUse(userId, skillId, targetId))) {
+          if (!last) {
             continue;
           }
           try {
+            if (!removed || (await deps.isSkillInUse(userId, skillId, targetId))) {
+              continue;
+            }
             await deps.setSkillState(userId, skillId, false, MAX_SKILL_STATES, isDeployment);
           } catch (error) {
             /** The owner comes back, so a retry still finds this skill to switch off. */
