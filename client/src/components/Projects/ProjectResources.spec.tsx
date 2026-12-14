@@ -95,6 +95,8 @@ jest.mock('~/hooks', () => ({
     const translations: Record<string, string> = {
       com_error_files_upload: 'An error occurred while uploading the file.',
       com_error_files_upload_canceled: 'The file upload was canceled.',
+      com_ui_add: 'Add',
+      com_ui_none_yet: 'None yet',
       com_ui_project_add_files: 'Add files',
       com_ui_project_files: 'Reference files',
       com_ui_project_files_help: 'Files are searched',
@@ -111,7 +113,8 @@ jest.mock('~/hooks', () => ({
       com_ui_project_file_limit: 'This project can use up to {{count}} reference files.',
       com_ui_project_file_excess: `Could not add ${options?.count ?? ''} selected file(s)`,
       com_ui_project_files_error: 'Could not load project files',
-      com_ui_project_no_files: 'No reference files yet',
+      com_ui_project_file_usage: `${(options as { used?: string } | undefined)?.used ?? ''} of ${(options as { limit?: string } | undefined)?.limit ?? ''}`,
+      com_ui_project_file_details: `View details for ${options?.name ?? ''}`,
       com_ui_project_no_eligible_files: 'No eligible indexed files',
       com_ui_project_remove_file: `Remove ${options?.name ?? ''} from project`,
       com_ui_project_dismiss_upload: `Dismiss ${options?.name ?? ''} upload`,
@@ -188,7 +191,7 @@ describe('ProjectResources', () => {
 
     mockProjectQueryState = { ...mockProjectQueryState, isError: false };
     renderResources();
-    expect(screen.getByText('No reference files yet')).toBeInTheDocument();
+    expect(screen.getByText('None yet')).toBeInTheDocument();
   });
 
   it('uses the canonical upload identity and exposes pending and failed attempts', async () => {
