@@ -61,6 +61,8 @@ export interface InstallTarget {
   targetId: string;
   userId: string;
   listingId: string;
+  /** Skills the install switched on, for a kind that switches them off on removal. */
+  activatedSkills?: string[];
 }
 
 /** `needsAuth` is for kinds whose copy still needs the user's credentials; prompts and skills never do. */

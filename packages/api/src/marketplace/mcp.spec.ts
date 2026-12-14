@@ -87,6 +87,9 @@ function setup(
           ? { _id: materialized, serverName: 'tracker', config: extra.config }
           : null,
       getUserPrincipals: async () => [],
+      deletePluginAuth: async ({ userId, pluginKey }: { userId: string; pluginKey: string }) => {
+        calls.push(`auth-reset:${userId}:${pluginKey}`);
+      },
       findMCPServerByListingId: async () => null,
       findMCPServerViewerEntries: async () => [],
       findMCPServerViewerUserIds: async () => extra.viewers ?? ['viewer-1', 'viewer-2'],
@@ -119,6 +122,33 @@ describe('listing MCP servers', () => {
     ]);
     await commit?.();
     expect(calls[calls.length - 1]).toBe('tools:search|create_issue');
+  });
+
+  it('resets installers stored credentials when an approved version moves them to a new endpoint', async () => {
+    const uninstall = jest.fn(async () => undefined);
+    const moved = setup(serverId, versionId, 1, uninstall, {
+      viewers: ['viewer-1'],
+      config: { type: 'streamable-http', url: 'https://old.example.com/mcp', title: 'Tracker' },
+    });
+    await (
+      await moved.mcp.materialize({ listingId, versionId, kind: 'mcpServer' })
+    )?.();
+    expect(moved.calls).toContain('auth-reset:viewer-1:mcp_tracker');
+    expect(uninstall).toHaveBeenCalledWith(
+      'viewer-1',
+      'mcp_tracker',
+      expect.anything(),
+      expect.objectContaining({ url: 'https://old.example.com/mcp' }),
+    );
+
+    const same = setup(serverId, versionId, 1, uninstall, {
+      viewers: ['viewer-1'],
+      config: { ...payload },
+    });
+    await (
+      await same.mcp.materialize({ listingId, versionId, kind: 'mcpServer' })
+    )?.();
+    expect(same.calls.some((call) => call.startsWith('auth-reset'))).toBe(false);
   });
 
   it('inspects this version when creation adopts a row stored from another version', async () => {

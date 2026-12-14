@@ -24,6 +24,7 @@ let server: MongoMemoryServer;
 let methods: ReturnType<typeof createMethods>;
 let enabled = true;
 let role = 'MARKET';
+let searchesPerMinute: number | undefined;
 let operations: string[] = [];
 
 function app(installers = createInstallerRegistry([])) {
@@ -31,7 +32,14 @@ function app(installers = createInstallerRegistry([])) {
   api.use((req: Request, _res: Response, next: NextFunction) => {
     const marketplace = req as MarketplaceRequest;
     marketplace.user = { id: VIEWER.toString(), role, tenantId: TENANT };
-    marketplace.config = { config: { marketplace: { enabled } } };
+    marketplace.config = {
+      config: {
+        marketplace: {
+          enabled,
+          ...(searchesPerMinute && { browse: { searchesPerMinute } }),
+        },
+      },
+    };
     tenantStorage.run({ tenantId: TENANT }, next);
   });
   api.use(
@@ -112,6 +120,19 @@ describe('marketplace read router', () => {
       const res = await request(app()).get(`/api/marketplace${path}`);
       expect(res.status).toBe(404);
       expect(res.body).toEqual({ code: 'LISTING_DISABLED' });
+    }
+  });
+
+  it('limits searches per user but not plain browsing', async () => {
+    searchesPerMinute = 1;
+    try {
+      const server = app();
+      await request(server).get('/api/marketplace/listings?q=one').expect(200);
+      const limited = await request(server).get('/api/marketplace/listings?q=two');
+      expect(limited.status).toBe(429);
+      await request(server).get('/api/marketplace/listings').expect(200);
+    } finally {
+      searchesPerMinute = undefined;
     }
   });
 

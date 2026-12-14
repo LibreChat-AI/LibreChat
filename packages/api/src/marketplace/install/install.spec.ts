@@ -2513,6 +2513,57 @@ describe('marketplace agent install', () => {
     expect(user?.skillStates?.[bound!.skills[0]]).toBe(true);
   });
 
+  it('switches the dependency skills back off when the agent is uninstalled', async () => {
+    const skill = await seedSkill();
+    const id = await seedListing(
+      'agent',
+      'helper',
+      {
+        ...agentPayload(new Types.ObjectId().toString()),
+        tools: ['calculator'],
+        mcpServers: [],
+        skills: [{ listingId: skill, minVersion: 1 }],
+      },
+      { requires: [{ listingId: skill, minVersion: 1 }] },
+    );
+    const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-undo' });
+    const bound = await mongoose.models.Agent.findById(installed.body.targetId).lean<{
+      skills: string[];
+    }>();
+
+    await request(app())
+      .delete(`/api/marketplace/listings/${id}/install`)
+      .send({ deleteCopy: true })
+      .expect(200);
+
+    const user = await mongoose.models.User.findById(VIEWER).lean<{
+      skillStates?: Record<string, boolean>;
+    }>();
+    expect(user?.skillStates?.[bound!.skills[0]]).toBe(false);
+  });
+
+  it('installs a dependency only at the version the user was shown', async () => {
+    const skill = await seedSkill();
+    const id = await seedListing(
+      'agent',
+      'helper',
+      {
+        ...agentPayload(new Types.ObjectId().toString()),
+        tools: ['calculator'],
+        mcpServers: [],
+        skills: [{ listingId: skill, minVersion: 1 }],
+      },
+      { requires: [{ listingId: skill, minVersion: 1 }] },
+    );
+
+    await post(`/listings/${id}/install`, {
+      idempotencyKey: 'k-shown',
+      dependencies: { [skill]: new Types.ObjectId().toString() },
+    });
+
+    expect(await mongoose.models.Install.countDocuments({ listingId: skill })).toBe(0);
+  });
+
   it('keeps a dependency skill the user already switched off off when an agent binds it', async () => {
     const skill = await seedSkill();
     const own = await post(`/listings/${skill}/install`, { idempotencyKey: 'k-own' });

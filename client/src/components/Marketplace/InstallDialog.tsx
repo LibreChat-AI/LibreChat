@@ -182,13 +182,25 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
         setRemoved(true);
         return;
       }
+      /* Each dependency is applied at the version the dialog listed it at. */
+      const dependencies = Object.fromEntries(
+        (status.data?.requirements ?? []).flatMap((item) =>
+          item.versionId ? [[item.listingId, item.versionId]] : [],
+        ),
+      );
       const next =
         intent === 'update'
-          ? await update.mutateAsync({ id: listing.id, kind: listing.kind, versionId })
+          ? await update.mutateAsync({
+              id: listing.id,
+              kind: listing.kind,
+              versionId,
+              dependencies,
+            })
           : await install.mutateAsync({
               id: listing.id,
               kind: listing.kind,
               versionId,
+              dependencies,
               idempotencyKey: key.current,
             });
       /* The server answered: the next click is a new install. */

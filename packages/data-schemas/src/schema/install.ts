@@ -16,6 +16,7 @@ const installSchema: Schema<IInstallDocument> = new Schema<IInstallDocument>(
     idempotencyKey: { type: String, required: true, maxlength: 128 },
     attempts: { type: Number, default: 1, min: 0 },
     pendingActivation: { type: [String], default: undefined },
+    activatedSkills: { type: [String], default: undefined },
     tenantId: { type: String, index: true },
   },
   { timestamps: true },

@@ -144,6 +144,8 @@ export type SettleContext = Omit<InstallContext, 'targetId' | 'version' | 'insta
   kind: string;
   /** The user's principals, for the visibility of a dependency; none means tenant-visible only. */
   principals?: InstallCaller['principals'];
+  /** The version id each dependency was reviewed at, by listing id; one missing here resolves to the latest. */
+  dependencies?: Record<string, string>;
 };
 
 export interface InstallService {
@@ -153,8 +155,14 @@ export interface InstallService {
     listingId: string,
     key: string,
     reviewed?: string,
+    dependencies?: Record<string, string>,
   ) => Promise<InstallResult>;
-  update: (caller: InstallCaller, listingId: string, reviewed?: string) => Promise<InstallResult>;
+  update: (
+    caller: InstallCaller,
+    listingId: string,
+    reviewed?: string,
+    dependencies?: Record<string, string>,
+  ) => Promise<InstallResult>;
   status: (caller: InstallCaller, listingId: string) => Promise<TListingInstall>;
   uninstall: (
     caller: InstallCaller,
@@ -316,10 +324,17 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
     if (prev) {
       await db.recountListingInstalls(row.listingId);
     }
-    if (row.pendingActivation?.length) {
-      await db.clearPendingActivation(row._id);
-    }
+    await settleActivation(row);
     return state;
+  }
+
+  /** Activation succeeded: the skills it switched on are kept on the row, so an uninstall can switch them off. */
+  async function settleActivation(row: Row): Promise<void> {
+    if (!row.pendingActivation?.length) {
+      return;
+    }
+    await db.addActivatedSkills(row._id, row.pendingActivation);
+    await db.clearPendingActivation(row._id);
   }
 
   const locked = <T>(
@@ -343,12 +358,18 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
       requiredPermission,
     });
 
-  const base = (caller: InstallCaller, listingId: string, kind: string): SettleContext => ({
+  const base = (
+    caller: InstallCaller,
+    listingId: string,
+    kind: string,
+    dependencies?: Record<string, string>,
+  ): SettleContext => ({
     req: caller.req,
     user: caller.user,
     principals: caller.principals,
     listingId,
     kind,
+    ...(dependencies && { dependencies }),
   });
 
   /** The install as the client sees it, with any fields its kind adds. */
@@ -432,9 +453,16 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
     if (!usable || (old && found.value.listing.kind !== 'mcpServer')) {
       return { state: 'unavailable' };
     }
+    /** The version the user was shown for this dependency; without one, the latest applies. */
+    const reviewed = parent.dependencies?.[listingId];
     const result = old
-      ? await service.update(caller, listingId)
-      : await service.install(caller, listingId, `dep:${row._id.toString()}:${listingId}`);
+      ? await service.update(caller, listingId, reviewed)
+      : await service.install(
+          caller,
+          listingId,
+          `dep:${row._id.toString()}:${listingId}`,
+          reviewed,
+        );
     if (!result.ok) {
       /** A busy lock is temporary: the parent stays pending and the repair sweep retries it. */
       return {
@@ -508,7 +536,14 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
           /** The same gates `install` applies, so the label matches what an install would allow. */
           state = 'installable';
         }
-        return { listingId: id, minVersion, state, ...seen };
+        return {
+          listingId: id,
+          minVersion,
+          state,
+          ...seen,
+          ...(state === 'installable' &&
+            found.ok && { versionId: found.value.version._id.toString() }),
+        };
       }),
     );
   }
@@ -521,7 +556,7 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
   const service: InstallService = {
     settle,
 
-    async install(caller, listingId, key, reviewed) {
+    async install(caller, listingId, key, reviewed, dependencies) {
       const found = await db.getInstallableListing(listingId, {
         userId: caller.user.id,
         principals: caller.principals,
@@ -567,7 +602,7 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
         const settled = latest.value.version;
         const files = (settled.files ?? []).map(({ path, sha256 }) => ({ path, sha256 }));
         await settle(
-          base(caller, listingId, listing.kind),
+          base(caller, listingId, listing.kind, dependencies),
           row,
           {
             id: settled._id.toString(),
@@ -592,7 +627,7 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
       return locked(lockKey(caller, listingId), caller.config.install.lockMs, run, busy);
     },
 
-    async update(caller, listingId, reviewed) {
+    async update(caller, listingId, reviewed, dependencies) {
       const found = await db.getInstallableListing(listingId, {
         userId: caller.user.id,
         principals: caller.principals,
@@ -658,7 +693,7 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
         if (!held()) {
           return fail(ListingErrorCodes.INSTALL_CONFLICT);
         }
-        const settleBase = base(caller, listingId, listing.kind);
+        const settleBase = base(caller, listingId, listing.kind, dependencies);
         const outcome = await installer
           .update({
             ...settleBase,
@@ -712,9 +747,7 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
         if (!moved) {
           return fail(ListingErrorCodes.INSTALL_CONFLICT);
         }
-        if (row.pendingActivation?.length) {
-          await db.clearPendingActivation(row._id);
-        }
+        await settleActivation(row);
         return { ok: true, value: await view(row) };
       };
       return locked(lockKey(caller, listingId), caller.config.install.lockMs, run, async () =>
@@ -757,7 +790,12 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
           return fail(ListingErrorCodes.INSTALL_CONFLICT);
         }
         const installer = deps.installers.forResource(row.targetType);
-        const target = { targetId: row.targetId, userId: caller.user.id, listingId: row.listingId };
+        const target = {
+          targetId: row.targetId,
+          userId: caller.user.id,
+          listingId: row.listingId,
+          activatedSkills: row.activatedSkills,
+        };
         /**
          * A shared target (an MCP grant) is always revoked. A copy is deleted only while the user
          * can still delete it; otherwise the install is untracked and the copy stays. A pending
