@@ -399,7 +399,7 @@ describe('account erasure', () => {
   it('removes the erased owner listings for good, and unlisted or draft ones stay off the cap', async () => {
     await inTenant('t-erase', async () => {
       const owner = new Types.ObjectId();
-      const make = (state: string) =>
+      const make = (state: 'published' | 'draft' | 'unlisted') =>
         Listing.create({
           kind: 'prompt',
           slug: `erase-${new Types.ObjectId().toString()}`,

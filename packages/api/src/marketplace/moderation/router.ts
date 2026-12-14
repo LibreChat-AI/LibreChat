@@ -516,6 +516,7 @@ export function createMarketplaceModerationRouter(deps: MarketplaceModerationDep
       await emit(req as ServerRequest, {
         action: 'marketplace.unlist',
         target: target(listing._id.toString(), listing.card?.name),
+        outcome: 'success',
       });
       return res.json({ ok: true });
     }),
@@ -543,6 +544,7 @@ export function createMarketplaceModerationRouter(deps: MarketplaceModerationDep
       await emit(req as ServerRequest, {
         action: 'marketplace.relist',
         target: target(listing._id.toString(), listing.card?.name),
+        outcome: 'success',
       });
       return res.json({ ok: true });
     }),

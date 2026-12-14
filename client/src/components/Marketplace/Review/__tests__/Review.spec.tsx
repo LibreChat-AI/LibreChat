@@ -47,7 +47,7 @@ const item: TReviewQueueItem = {
   added: ['executableFiles'],
   scanWarnings: [],
   listing: { id: 'l1', kind: 'skill', slug: 'shell', state: 'published', reports: 0 },
-  author: { name: 'Ada' },
+  author: { id: 'a', name: 'Ada' },
   selfReview: false,
 };
 
