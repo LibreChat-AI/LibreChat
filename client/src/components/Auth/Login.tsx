@@ -260,17 +260,18 @@ function Login() {
                   })
             }
             main={
-              termsText ? (
-                <section
-                  className="text-text-secondary max-h-50 overflow-y-auto mask-b-from-75% pb-4 text-sm leading-5.25"
-                  tabIndex={0}
-                  aria-label={terms?.modalTitle || localize('com_ui_terms_of_service')}
-                >
-                  <MarkdownLite content={termsText} />
-                </section>
-              ) : (
+              <>
+                {termsText && (
+                  <section
+                    className="text-text-secondary max-h-50 overflow-y-auto mask-b-from-75% pb-4 text-sm leading-5.25"
+                    tabIndex={0}
+                    aria-label={terms?.modalTitle || localize('com_ui_terms_of_service')}
+                  >
+                    <MarkdownLite content={termsText} />
+                  </section>
+                )}
                 <Footer startupConfig={startupConfig} />
-              )
+              </>
             }
             buttons={
               <>
