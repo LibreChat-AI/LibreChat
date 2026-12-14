@@ -906,8 +906,14 @@ export abstract class UserConnectionManager {
       logger.info(
         `[MCP][User: ${userId}][${serverName}] Cache generation changed, disconnecting stale connection`,
       );
+      /** Only the pooled connection is stale here, not anything a concurrent caller resolved: an
+       *  OAuth refresh rotates the generation routinely, and every caller that reaches this point
+       *  has already observed the rotation. A committed config or credential change fences its
+       *  in-flight creations with its own `mutation` teardown; this lazy check retires the
+       *  connection object, so siblings re-establish instead of failing (see #15329). */
       await this.disconnectUserConnection(userId, serverName, {
         preservedCreation: creationGuard,
+        reason: 'lifecycle',
         capabilityProfile,
       });
       connection = undefined;

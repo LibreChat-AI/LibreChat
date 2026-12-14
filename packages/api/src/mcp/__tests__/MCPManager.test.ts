@@ -7880,6 +7880,47 @@ describe('MCPManager', () => {
       expect(original.dispose).toHaveBeenCalledTimes(1);
     });
 
+    it('resolves every concurrent caller when a rotated publication generation retires the pooled connection', async () => {
+      /** An OAuth refresh rotates the generation; parallel tool calls then race to retire the
+       *  connection pooled under the old one. None of them is stale: each observed the rotation. */
+      const generationSpy = jest
+        .spyOn(toolsChanged, 'getMCPToolsChangedGeneration')
+        .mockResolvedValue('generation-a');
+      const original = newUserConnection();
+      const replacement = newUserConnection();
+      mockAppConnections({ has: jest.fn().mockResolvedValue(false) });
+      (mockRegistryInstance.getServerConfig as jest.Mock).mockResolvedValue({
+        type: 'streamable-http',
+        url: 'https://mcp.example.com/mcp',
+        source: 'user',
+        dbId: 'server-1',
+      });
+      (MCPConnectionFactory.create as jest.Mock).mockResolvedValue(original);
+
+      try {
+        const manager = await MCPManager.createInstance(newMCPServersConfig());
+        await manager.getUserConnection({ serverName, user: mockUser });
+
+        generationSpy.mockResolvedValue('generation-b');
+        (MCPConnectionFactory.create as jest.Mock).mockResolvedValue(replacement);
+        const results = await Promise.allSettled([
+          manager.getUserConnection({ serverName, user: mockUser }),
+          manager.getUserConnection({ serverName, user: mockUser }),
+          manager.getUserConnection({ serverName, user: mockUser }),
+        ]);
+
+        expect(results).toEqual([
+          { status: 'fulfilled', value: replacement },
+          { status: 'fulfilled', value: replacement },
+          { status: 'fulfilled', value: replacement },
+        ]);
+        expect(manager.getUserConnections(userId)?.get(serverName)).toBe(replacement);
+        expect(original.dispose).toHaveBeenCalledTimes(1);
+      } finally {
+        generationSpy.mockRestore();
+      }
+    });
+
     it('tears down idle users with a lifecycle teardown', async () => {
       mockAppConnections({ has: jest.fn().mockResolvedValue(false) });
       (mockRegistryInstance.getServerConfig as jest.Mock).mockResolvedValue({
