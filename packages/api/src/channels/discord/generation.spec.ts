@@ -186,10 +186,11 @@ describe.each([false, true])('Discord answer visibility public=%s', (visible) =>
     expect(stop).not.toHaveBeenCalled();
   });
 
-  it('hands off settled replay receipts with the conversation link instead of an empty answer', async () => {
+  it("answers a settled replay from the turn's own response, or links when none is stored", async () => {
     const job = jest.fn();
     const resume = jest.fn();
     const message = jest.fn();
+    const messages = jest.fn().mockResolvedValue([]);
     const stop = jest.fn();
     const dispatch = jest.fn(async (envelope) => ({
       mode: 'fire' as const,
@@ -197,7 +198,7 @@ describe.each([false, true])('Discord answer visibility public=%s', (visible) =>
       conversationId: envelope.run.conversationId!,
       generationCreatedAt: 77,
     }));
-    const host = createDiscordAskGeneration({ dispatch, job, message, stop, resume });
+    const host = createDiscordAskGeneration({ dispatch, job, message, messages, stop, resume });
     const event: AdmittedInteraction = {
       applicationId: '123',
       eventId: '456',
@@ -227,6 +228,21 @@ describe.each([false, true])('Discord answer visibility public=%s', (visible) =>
     expect(await host.answer(saved, 'owner', 'https://chat.test', false)).toEqual({
       content: 'Open the conversation in LibreChat: <' + expectedUrl + '>',
     });
+    messages.mockResolvedValue([
+      {
+        conversationId: saved.conversationId,
+        isCreatedByUser: false,
+        content: [{ type: 'text', text: 'final' }],
+      },
+    ]);
+    expect(await host.answer(saved, 'owner', 'https://chat.test', false)).toEqual({
+      content: 'final',
+    });
+    expect(messages).toHaveBeenCalledWith(
+      { user: 'owner', conversationId: saved.conversationId, isCreatedByUser: false },
+      undefined,
+      { sort: { createdAt: 1 }, limit: 1 },
+    );
     await host.stop(saved, 'owner');
     expect(job).not.toHaveBeenCalled();
     expect(resume).not.toHaveBeenCalled();

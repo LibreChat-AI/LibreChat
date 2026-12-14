@@ -82,6 +82,22 @@ describe.each(['standalone', 'replica set'])('Discord private webhook limits on 
     expect(request).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps pacing state for an interaction token no longer than the token lives', async () => {
+    const pacer = createDiscordPacer({
+      mongo: createDiscordPaceStore(db),
+      redis: null,
+      policy: async () => ({ pacer: discordChannelConfigSchema.shape.pacer.parse({}) }),
+      fetch: request,
+      health: async () => {},
+    });
+    await db.models.DiscordPacer.deleteMany({});
+    request.mockResolvedValue(new Response(null, { status: 204 }));
+    await pacer('https://discord.com/api/v10/webhooks/83/short-lived', { method: 'POST' });
+    const rows = await db.models.DiscordPacer.find().lean<{ expires: Date }[]>();
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) expect(+row.expires).toBeLessThanOrEqual(Date.now() + 16 * 60_000);
+  });
+
   it('completes two independent healthy reads within each caller timeout', async () => {
     const pacer = createDiscordPacer({
       mongo: createDiscordPaceStore(db),

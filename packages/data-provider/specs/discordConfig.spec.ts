@@ -41,6 +41,8 @@ describe('Discord deployment policy', () => {
         reclaimMs: 30000,
         streamLength: 4096,
         maxPendingSignals: 64,
+        concurrency: 4,
+        maxAttempts: 5,
       },
       pacer: {
         invalidThreshold: 3,

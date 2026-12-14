@@ -19,7 +19,7 @@ export function startDiscordApiWorker(control: {
   startWorker: () => void;
   stopWorker: () => Promise<void>;
 }): void {
-  registerShutdownTask('Discord workers', control.stopWorker, { priority: 100 });
+  registerShutdownTask('Discord workers', control.stopWorker, { phase: 'pre-drain' });
   control.startWorker();
 }
 
