@@ -91,6 +91,8 @@
   "com_marketplace_state_pending": "Pending review",
   "com_marketplace_state_rejected": "Rejected",
   "com_marketplace_state_removed": "Taken down",
+  "com_marketplace_removed_account": "Removed with the author's account",
+  "com_marketplace_removed_reason": "Taken down: {{0}}",
   "com_marketplace_state_unlisted": "Unlisted",
   "com_marketplace_title": "Marketplace",
   "com_marketplace_truncated": "Showing the newest shared listings only.",

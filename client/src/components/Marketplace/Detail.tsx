@@ -236,6 +236,13 @@ function Body({ detail }: { detail: TListingDetail }) {
           </div>
         </div>
       </header>
+      {listing.state === 'removed' && detail.removal?.reason && (
+        <Alert variant="warning">
+          {detail.removal.reason === 'account_erased'
+            ? localize('com_marketplace_removed_account')
+            : localize('com_marketplace_removed_reason', { 0: detail.removal.reason })}
+        </Alert>
+      )}
       {moderator && <JobStatus id={listing.id} enabled={listing.state === 'removed'} />}
       {status.isError && (
         <Alert variant="error">
