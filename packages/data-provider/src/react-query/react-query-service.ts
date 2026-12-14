@@ -377,8 +377,6 @@ export const useUpdateFeedbackMutation = (
     {
       onSuccess: () => {
         queryClient.invalidateQueries([QueryKeys.messages, messageId]);
-        queryClient.invalidateQueries([QueryKeys.insights]);
-        queryClient.invalidateQueries([QueryKeys.insightsConversations]);
       },
     },
   );

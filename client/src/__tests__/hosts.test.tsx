@@ -2,11 +2,12 @@ import React from 'react';
 import { join } from 'path';
 import { readFileSync } from 'fs';
 import { RecoilRoot } from 'recoil';
+import { QueryKeys } from 'librechat-data-provider';
 import { SubagentActivity } from '@librechat/chat/components';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { agentAuthor, useParentAuthor, TaskContentScopeContext } from '@librechat/chat/react';
-import type { ChildActivity, MessageFeedbackEvents } from '@librechat/chat/react';
+import type { ChildActivity } from '@librechat/chat/react';
 
 const mockReadControl = jest.fn();
 const mockSendFeedback = jest.fn();
@@ -17,13 +18,10 @@ jest.mock('librechat-data-provider', () => {
     dataService: {
       ...actual.dataService,
       getSubagentControlReceipt: (...args: unknown[]) => mockReadControl(...args),
+      updateFeedback: (...args: unknown[]) => mockSendFeedback(...args),
     },
   };
 });
-jest.mock('librechat-data-provider/react-query', () => ({
-  ...jest.requireActual('librechat-data-provider/react-query'),
-  useUpdateFeedbackMutation: () => ({ mutate: mockSendFeedback, mutateAsync: mockSendFeedback }),
-}));
 
 /** The registrations the app entry performs, loaded the way `App.jsx` loads them. Nothing here
  *  imports a message component, so the hosts cannot arrive as a side effect of one. */
@@ -44,6 +42,11 @@ ENTRY_HOSTS.forEach((path) => jest.requireActual(path));
 jest.requireActual(ROW_HOSTS_MODULE);
 
 const readSource = (path: string) => readFileSync(join(__dirname, '..', path), 'utf8');
+const withQueries =
+  (queries = new QueryClient()) =>
+  ({ children }: { children: React.ReactNode }) => (
+    <QueryClientProvider client={queries}>{children}</QueryClientProvider>
+  );
 
 function ParentAuthor() {
   const author = useParentAuthor('conversation', 'message', 'Parent agent');
@@ -92,17 +95,12 @@ describe('app host registration', () => {
     >('~/Providers/MessagesHostContext');
     const pending: Array<() => void> = [];
     mockSendFeedback.mockImplementation(
-      (_payload: unknown, events: MessageFeedbackEvents) =>
-        new Promise((resolve) =>
-          pending.push(() => {
-            const data = { messageId: 'message', conversationId: 'conversation' };
-            events.onSuccess(data);
-            resolve(data);
-          }),
-        ),
+      (conversationId: string, messageId: string) =>
+        new Promise((resolve) => pending.push(() => resolve({ messageId, conversationId }))),
     );
-    const { result } = renderHook(() =>
-      appMessagesHost.useMessageFeedback('conversation', 'message'),
+    const { result } = renderHook(
+      () => appMessagesHost.useMessageFeedback('conversation', 'message'),
+      { wrapper: withQueries() },
     );
     const first = { onSuccess: jest.fn(), onError: jest.fn() };
     const second = { onSuccess: jest.fn(), onError: jest.fn() };
@@ -113,10 +111,10 @@ describe('app host registration', () => {
     result.current(comment, second);
 
     await waitFor(() => expect(mockSendFeedback).toHaveBeenCalledTimes(1));
-    expect(mockSendFeedback.mock.calls[0][0]).toBe(rating);
+    expect(mockSendFeedback.mock.calls[0][2]).toBe(rating);
     pending[0]?.();
     await waitFor(() => expect(mockSendFeedback).toHaveBeenCalledTimes(2));
-    expect(mockSendFeedback.mock.calls[1][0]).toBe(comment);
+    expect(mockSendFeedback.mock.calls[1][2]).toBe(comment);
     pending[1]?.();
     await waitFor(() => expect(second.onSuccess).toHaveBeenCalledTimes(1));
     expect(first.onSuccess).not.toHaveBeenCalled();
@@ -130,16 +128,15 @@ describe('app host registration', () => {
     const comment = { feedback: { ...rating.feedback, text: 'Clear answer' } };
     const data = { messageId: 'message', conversationId: 'conversation', ...rating };
     const failure = new Error('unavailable');
-    mockSendFeedback.mockImplementation(async (payload: unknown, events: MessageFeedbackEvents) => {
+    mockSendFeedback.mockImplementation(async (_conversationId, _messageId, payload: unknown) => {
       if (payload === comment) {
-        events.onError(failure);
         throw failure;
       }
-      events.onSuccess(data);
       return data;
     });
-    const { result } = renderHook(() =>
-      appMessagesHost.useMessageFeedback('conversation', 'message'),
+    const { result } = renderHook(
+      () => appMessagesHost.useMessageFeedback('conversation', 'message'),
+      { wrapper: withQueries() },
     );
     const first = { onSuccess: jest.fn(), onError: jest.fn() };
     const second = { onSuccess: jest.fn(), onError: jest.fn() };
@@ -151,6 +148,42 @@ describe('app host registration', () => {
     expect(second.onSuccess).toHaveBeenCalledWith(data);
     expect(first.onSuccess).not.toHaveBeenCalled();
     expect(first.onError).not.toHaveBeenCalled();
+  });
+
+  it('sends a queued comment to the reply it was written on after the row shows another', async () => {
+    const { appMessagesHost } = jest.requireActual<
+      typeof import('~/Providers/MessagesHostContext')
+    >('~/Providers/MessagesHostContext');
+    const pending: Array<() => void> = [];
+    mockSendFeedback.mockImplementation(
+      (conversationId: string, messageId: string) =>
+        new Promise((resolve) => pending.push(() => resolve({ messageId, conversationId }))),
+    );
+    const queries = new QueryClient();
+    const refresh = jest.spyOn(queries, 'invalidateQueries');
+    const { result, rerender } = renderHook(
+      ({ messageId }) => appMessagesHost.useMessageFeedback('conversation', messageId),
+      { initialProps: { messageId: 'message' }, wrapper: withQueries(queries) },
+    );
+    const first = { onSuccess: jest.fn(), onError: jest.fn() };
+    const second = { onSuccess: jest.fn(), onError: jest.fn() };
+    const rating = { feedback: { rating: 'thumbsUp' as const, tag: 'other_feedback' as const } };
+    const comment = { feedback: { ...rating.feedback, text: 'Clear answer' } };
+
+    result.current(rating, first);
+    result.current(comment, second);
+    await waitFor(() => expect(mockSendFeedback).toHaveBeenCalledTimes(1));
+    rerender({ messageId: 'sibling' });
+    pending[0]?.();
+    await waitFor(() => expect(mockSendFeedback).toHaveBeenCalledTimes(2));
+    pending[1]?.();
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(6));
+    await act(async () => {});
+
+    expect(mockSendFeedback.mock.calls[1]).toEqual(['conversation', 'message', comment]);
+    expect(refresh).not.toHaveBeenCalledWith([QueryKeys.messages, 'sibling']);
+    expect(second.onSuccess).not.toHaveBeenCalled();
+    expect(second.onError).not.toHaveBeenCalled();
   });
 
   it('renders subagent authors through the app hosts the entry registers', () => {

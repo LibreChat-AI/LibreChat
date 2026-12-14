@@ -1,9 +1,9 @@
-import { useCallback, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useSetAtom, useAtomValue } from 'jotai';
+import { useQueryClient } from '@tanstack/react-query';
 import { useRecoilState, useRecoilValue } from 'recoil';
-import { coveredByCompaction } from 'librechat-data-provider';
 import { EventSubagentActivityGroup } from '@librechat/chat/components';
-import { useUpdateFeedbackMutation } from 'librechat-data-provider/react-query';
+import { dataService, QueryKeys, coveredByCompaction } from 'librechat-data-provider';
 import {
   setDefaultMessagesHost,
   useStreamedAttachments,
@@ -130,39 +130,57 @@ function useAppConversationMessages(
   return useCachedMessages(conversationId ?? '').data;
 }
 
+type SavedFeedback = { target: string; data: Parameters<MessageFeedbackEvents['onSuccess']>[0] };
+
 function useAppMessageFeedback(conversationId: string, messageId: string): MessageFeedbackWrite {
-  const { mutateAsync } = useUpdateFeedbackMutation(conversationId, messageId);
+  const queryClient = useQueryClient();
+  const target = JSON.stringify([conversationId, messageId]);
+  const shown = useRef(target);
   const last = useRef<Promise<unknown>>(Promise.resolve());
   const latest = useRef(0);
-  const saved = useRef<Parameters<MessageFeedbackEvents['onSuccess']>[0] | null>(null);
+  const saved = useRef<SavedFeedback | null>(null);
+  useEffect(() => {
+    shown.current = target;
+  }, [target]);
   return useCallback(
     (payload, events) => {
       latest.current += 1;
       const write = latest.current;
+      const current = () => write === latest.current && shown.current === target;
       const settled: MessageFeedbackEvents = {
         onSuccess: (data) => {
-          if (write !== latest.current) {
-            saved.current = data;
+          if (!current()) {
+            saved.current = { target, data };
             return;
           }
           saved.current = null;
           events.onSuccess(data);
         },
         onError: (error) => {
-          if (write !== latest.current) {
+          if (!current()) {
             return;
           }
           const stored = saved.current;
           saved.current = null;
-          if (stored) {
-            events.onSuccess(stored);
+          if (stored?.target === target) {
+            events.onSuccess(stored.data);
           }
           events.onError(error);
         },
       };
-      last.current = last.current.then(() => mutateAsync(payload, settled)).catch(() => null);
+      const send = async () => {
+        const data = await dataService.updateFeedback(conversationId, messageId, payload);
+        queryClient.invalidateQueries([QueryKeys.messages, messageId]);
+        queryClient.invalidateQueries([QueryKeys.insights]);
+        queryClient.invalidateQueries([QueryKeys.insightsConversations]);
+        return data;
+      };
+      last.current = last.current
+        .then(send)
+        .then(settled.onSuccess, settled.onError)
+        .catch(() => null);
     },
-    [mutateAsync],
+    [conversationId, messageId, queryClient, target],
   );
 }
 
