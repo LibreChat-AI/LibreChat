@@ -25,6 +25,23 @@ const makeConfig = (overrides: Partial<TStartupConfig> = {}): TStartupConfig =>
   }) as unknown as TStartupConfig;
 
 describe('SocialLoginRender', () => {
+  it('keeps the configured provider order once the providers form a grid', () => {
+    render(
+      <SocialLoginRender
+        startupConfig={makeConfig({
+          socialLogins: ['google', 'github', 'openid', 'discord', 'apple'],
+          googleLoginEnabled: true,
+          githubLoginEnabled: true,
+          discordLoginEnabled: true,
+          appleLoginEnabled: true,
+        })}
+      />,
+    );
+
+    const order = screen.getAllByRole('link').map((link) => link.getAttribute('data-testid'));
+    expect(order).toEqual(['google', 'github', 'openid', 'discord', 'apple']);
+  });
+
   it('renders custom SSO logos with object-contain shrink-0, decorative alt, and RTL-safe gap', () => {
     render(<SocialLoginRender startupConfig={makeConfig()} />);
 

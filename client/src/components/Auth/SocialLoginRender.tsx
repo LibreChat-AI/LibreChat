@@ -129,8 +129,18 @@ function SocialLoginRender({
   }
 
   const grid = providers.length >= GRID_FROM;
-  const rows = grid ? providers.filter((entry) => entry.name == null) : providers;
-  const cells = grid ? providers.filter((entry) => entry.name != null) : [];
+  /** In configured order: a provider with a custom label takes a full row, and each run of
+   *  providers between such rows shares a two-column grid. */
+  const blocks = providers.reduce<Array<typeof providers>>((all, entry) => {
+    const last = all[all.length - 1];
+    const cell = grid && entry.name != null;
+    if (cell && last != null && last[0].name != null) {
+      last.push(entry);
+      return all;
+    }
+    all.push([entry]);
+    return all;
+  }, []);
 
   const button = ({ id, Icon, label, name, imageUrl }: (typeof providers)[number]) => (
     <SocialButton
@@ -150,8 +160,15 @@ function SocialLoginRender({
     <>
       <div className="flex w-full flex-col gap-2.5">
         <PasskeySignIn enabled={passkeyEnabled} />
-        {rows.map(button)}
-        {cells.length > 0 && <div className="grid grid-cols-2 gap-2.5">{cells.map(button)}</div>}
+        {blocks.map((block) =>
+          grid && block[0].name != null ? (
+            <div key={block[0].id} className="grid grid-cols-2 gap-2.5">
+              {block.map(button)}
+            </div>
+          ) : (
+            block.map(button)
+          ),
+        )}
       </div>
       {startupConfig.emailLoginEnabled && (
         <p className="text-text-tertiary text-1xs text-center">{localize('com_auth_or')}</p>
