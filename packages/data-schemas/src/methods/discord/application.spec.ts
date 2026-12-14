@@ -228,6 +228,39 @@ describe.each(['standalone', 'replica set'])(
         await expect(bindings.collection.countDocuments({})).resolves.toBe(0);
       }));
 
+    it('keeps servers a takeover has not moved yet when the previous owner is erased', () =>
+      tenant(async () => {
+        const first = request();
+        await storage.configure(first);
+        const guilds = createGuildModel(db);
+        await guilds.collection.insertOne({
+          tenantId,
+          applicationId: first.applicationId,
+          applicationOwner: owner,
+          generation: first.operationId,
+          guildId: '1',
+          state: 'active',
+          revision: first.operationId,
+          // Another manager installed this server; only the app changes hands.
+          createdBy: String(new mongoose.Types.ObjectId()),
+        });
+        const manager = new mongoose.Types.ObjectId();
+        await db.models.User.collection.insertOne({ _id: manager, tenantId });
+        const takeover = {
+          ...request(),
+          actorId: String(manager),
+          expectedRevision: first.operationId,
+        };
+        jest.spyOn(guilds, 'updateMany').mockRejectedValueOnce(new Error('offline'));
+        await expect(storage.configure(takeover)).rejects.toThrow('offline');
+        await eraseChannelPersistenceForUser(db, { userId: owner, tenantId });
+        await expect(guilds.collection.findOne({ guildId: '1' })).resolves.toMatchObject({
+          applicationOwner: String(manager),
+          generation: takeover.operationId,
+        });
+        await guilds.collection.deleteMany({});
+      }));
+
     it('erases an app taken over by a manager whose account is being deleted', () =>
       tenant(async () => {
         const first = request();
