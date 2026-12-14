@@ -152,6 +152,29 @@ describe('VerifyEmail', () => {
     expect(screen.getByRole('heading', { name: 'Verifying your email' })).toBeInTheDocument();
   });
 
+  it('keeps a link retryable when verification fails on its way, and expires it only on refusal', () => {
+    const statuses = [500, 400];
+    const mutate = jest.fn();
+    mockUseVerifyEmailMutation.mockImplementation((options) => ({
+      ...idleMutationState(),
+      mutate: mutate.mockImplementation((variables) => {
+        options?.onError?.({ response: { status: statuses.shift() } }, variables, undefined);
+      }),
+      mutateAsync: jest.fn(),
+    }));
+
+    renderAt(verifyUrl);
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm email' }));
+
+    expect(screen.queryByRole('heading', { name: 'This link expired' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+    expect(mutate).toHaveBeenCalledTimes(2);
+    expect(mutate).toHaveBeenLastCalledWith({ email: 'user@example.com', token: 'raw-token' });
+    expect(screen.getByRole('heading', { name: 'This link expired' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
+  });
+
   it('does not confirm an email change until the user confirms', () => {
     const mutate = jest.fn();
     mockUseConfirmEmailChangeMutation.mockReturnValue({
