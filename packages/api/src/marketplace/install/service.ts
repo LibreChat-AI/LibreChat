@@ -225,6 +225,9 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
         fromTargetId: row.targetId,
         targetId: fresh,
         attempts: 1,
+        /** The durable record names what this rebuild installs, so a repair finishes the same copy. */
+        versionId: version.id,
+        dependencies: base.dependencies ?? null,
       });
       /** A successor that already rebuilt or finished this row owns it now: report its state. */
       if (!moved) {
@@ -242,7 +245,9 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
       ...base,
       targetId,
       version,
-      installDependency: (listingId, minVersion) => dependency(base, row, listingId, minVersion),
+      /** Dependencies are claimed for the copy this attempt makes, a rebuild's new id included. */
+      installDependency: (listingId, minVersion) =>
+        dependency(base, { ...row, targetId }, listingId, minVersion),
       held,
     };
     /**

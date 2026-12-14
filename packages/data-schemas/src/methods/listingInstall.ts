@@ -105,6 +105,8 @@ export interface ListingInstallMethods {
     fromTargetId?: Id;
     /** Restarts the repair budget, for a rebuild onto a fresh copy. */
     attempts?: number;
+    /** The reviewed dependency versions this attempt installs; `null` clears an earlier attempt's map. */
+    dependencies?: Record<string, string> | null;
     error?: { code: string };
   }) => Promise<InstallRow | null>;
   deleteInstall: (id: Id) => Promise<boolean>;
@@ -394,8 +396,14 @@ export function createListingInstallMethods(
     fromTargetId?: Id;
     /** Restarts the repair budget, for a rebuild onto a fresh copy. */
     attempts?: number;
+    /** The reviewed dependency versions this attempt installs; `null` clears an earlier attempt's map. */
+    dependencies?: Record<string, string> | null;
     error?: { code: string };
   }): Promise<InstallRow | null> {
+    const map = params.dependencies;
+    const dependencies = map
+      ? Object.entries(map).map(([listingId, versionId]) => ({ listingId, versionId }))
+      : undefined;
     const prev = await Install()
       .findOneAndUpdate(
         {
@@ -410,8 +418,14 @@ export function createListingInstallMethods(
             ...(params.targetId && { targetId: params.targetId }),
             ...(params.attempts !== undefined && { attempts: params.attempts }),
             ...(params.error && { error: params.error }),
+            ...(dependencies && { dependencies }),
           },
-          ...(params.error ? {} : { $unset: { error: '' } }),
+          ...((!params.error || map === null) && {
+            $unset: {
+              ...(!params.error && { error: '' }),
+              ...(map === null && { dependencies: '' }),
+            },
+          }),
         },
         { new: false },
       )

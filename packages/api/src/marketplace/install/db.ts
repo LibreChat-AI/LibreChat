@@ -88,6 +88,8 @@ export interface InstallDb {
     fromTargetId?: string;
     /** Restarts the repair budget, for a rebuild onto a fresh copy. */
     attempts?: number;
+    /** The reviewed dependency versions this attempt installs; `null` clears an earlier attempt's map. */
+    dependencies?: Record<string, string> | null;
     error?: { code: string };
   }) => Promise<InstallRow | null>;
   /**
