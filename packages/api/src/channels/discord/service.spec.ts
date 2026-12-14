@@ -237,6 +237,7 @@ describe.each(['standalone', 'replica set'])('Discord management service on %s',
         CREDS_KEY_PREVIOUS: process.env.CREDS_KEY,
       });
       const { service, applications } = fixture(false, rotated);
+      const before = await applications.credentials(applicationId);
       await expect(
         service.start(principal, { applicationId }, 'd'.repeat(43)),
       ).resolves.toMatchObject({ ok: true });
@@ -260,7 +261,7 @@ describe.each(['standalone', 'replica set'])('Discord management service on %s',
       expect(saved.value.revision).toBe(first.value.revision);
       expect(stored).toMatchObject({
         revision: first.value.revision,
-        credentialEpoch: first.value.credentialEpoch,
+        credentialEpoch: before?.credentialEpoch,
       });
     }));
 

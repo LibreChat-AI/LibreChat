@@ -301,7 +301,8 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
             ...key,
             revision: row.revision,
             $or: [
-              { state: { $in: ['empty', 'pending', 'revoked'] } },
+              // A staged row approved nothing yet; one an accept left behind must not block /link.
+              { state: { $in: ['empty', 'pending', 'staged', 'revoked'] } },
               ...(input.replace ? [{ state: 'accepted' as const }] : []),
               { bindingRevision: { $ne: bindingRevision } },
               { state: { $ne: 'active' }, registrationGeneration: { $ne: registrationGeneration } },
@@ -649,28 +650,35 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
         next: found.length > limit ? String(page[page.length - 1]._id) : null,
       };
     },
-    /** One keyset batch of the user's unexpired active rows, after the `after` id when given. */
+    /**
+     * One keyset batch of the user's unexpired active rows, approved rows still awaiting
+     * confirmation and approvals the browser is still saving, after the `after` id when given.
+     */
     async revocable(
       userId: string,
       limit: number,
       after?: string,
-    ): Promise<Array<{ id: string; revision: string }>> {
+    ): Promise<Array<{ id: string; revision: string; state: 'staged' | 'accepted' | 'active' }>> {
       const now = await readServerTime(db);
       const start = after === undefined ? undefined : objectId.parse(after);
       const rows = await model
         .find({
           ...scope(),
           userId,
-          state: 'active',
+          state: { $in: ['staged', 'accepted', 'active'] },
           expiresAt: { $gt: now },
           ...(start && { _id: { $gt: new db.Types.ObjectId(start) } }),
         })
         .sort({ _id: 1 })
         .limit(bound.parse(limit))
-        .select('_id revision')
+        .select('_id revision state')
         .read('primary')
         .lean();
-      return rows.map((row) => ({ id: String(row._id), revision: row.revision }));
+      return rows.map((row) => ({
+        id: String(row._id),
+        revision: row.revision,
+        state: row.state as 'staged' | 'accepted' | 'active',
+      }));
     },
     /** Revokes only the exact (id, revision) snapshot; rows created or renewed since are not matched. */
     async revokeMany(
@@ -682,7 +690,7 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
         {
           ...scope(),
           userId,
-          state: { $in: ['accepted', 'active'] },
+          state: { $in: ['staged', 'accepted', 'active'] },
           $or: rows.map((row) => ({
             _id: new db.Types.ObjectId(objectId.parse(row.id)),
             revision: z.uuid().parse(row.revision),

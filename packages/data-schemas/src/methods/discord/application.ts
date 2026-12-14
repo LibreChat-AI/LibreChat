@@ -3,10 +3,12 @@ import { channelSnowflakeSchema, discordIconHashSchema } from 'librechat-data-pr
 import type { DiscordRegistration, DiscordCommandName } from 'librechat-data-provider';
 import type { ApplicationRecord } from '~/models/discord/application';
 import type { DiscordApplicationAuthority } from './admission';
+import type { DiscordApplicationRemoval } from './removal';
 import { consentCleared, createConsentModel } from '~/models/discord/consent';
 import { createApplicationModel } from '~/models/discord/application';
 import { runAsSystem, tenantStorage } from '~/config/tenantContext';
 import { activeDiscordOwners, active, tenant } from './authority';
+import { createDiscordApplicationRemoval } from './removal';
 import { createChannelIndexGate } from '../channelIndexes';
 import { finishDiscordConfirmation } from './confirmation';
 import { createGuildModel } from '~/models/discord/guild';
@@ -94,6 +96,8 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
     return { ok: true, application: metadata(record) };
   }
   return {
+    /** Removes an application at the revision the manager saw, with everything it authorized. */
+    remove: createDiscordApplicationRemoval(db) as DiscordApplicationRemoval,
     async read(applicationId: string): Promise<Application | null> {
       channelSnowflakeSchema.parse(applicationId);
       const row = await applications
@@ -306,7 +310,12 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
       if (!(await active(db, actorId, tenantId))) return { ok: false, code: 'owner_unavailable' };
       if (expectedRevision !== undefined) {
         const current = await applications
-          .findOne({ ...partition, revision: expectedRevision, pendingUntil: { $exists: false } })
+          .findOne({
+            ...partition,
+            revision: expectedRevision,
+            pendingUntil: { $exists: false },
+            removing: { $exists: false },
+          })
           .select('createdBy generation +confirmation')
           .read('primary')
           .lean();
@@ -332,6 +341,7 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
               botUserId: credentials.botUserId,
               confirmation: { $exists: false },
               pendingUntil: { $exists: false },
+              removing: { $exists: false },
             },
             {
               $set: { ...fields, revision, generation: current.generation ?? expectedRevision },

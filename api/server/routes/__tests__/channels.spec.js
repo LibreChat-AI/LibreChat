@@ -8,6 +8,7 @@ const mockAccess = jest.fn(() => (req, res, next) => {
 });
 jest.mock('~/server/middleware', () => ({
   canAccessAgentResource: (...args) => mockAccess(...args),
+  checkBan: (_req, _res, next) => next(),
   requireJwtAuth: (req, res, next) => {
     if (req.headers['x-test-owner'] !== 'yes') return res.sendStatus(401);
     next();
@@ -94,6 +95,7 @@ jest.mock('~/server/services/DiscordManagement', () =>
       'guilds',
       'disconnect',
       'configure',
+      'remove',
       'connect',
       'cancel',
     ].map((name) => [name, (_req, res) => res.json({ handler: `discord.${name}` })]),

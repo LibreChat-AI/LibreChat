@@ -4,6 +4,7 @@ import { MongoMemoryServer, MongoMemoryReplSet } from 'mongodb-memory-server';
 import { createApplicationModel } from '~/models/discord/application';
 import { eraseChannelPersistenceForUser } from '../channelErasure';
 import { createResponseScopeModel } from '~/models/responseScope';
+import { createDiscordInboxModel } from '~/models/discord/inbox';
 import { createDiscordApplicationStorage } from './application';
 import { tenantStorage } from '~/config/tenantContext';
 import { closeResponseScopes } from '../responseScope';
@@ -214,14 +215,24 @@ describe.each(['standalone', 'replica set'])(
       },
     );
 
-    it('hides grants on owner closure and erases their credentials', () =>
+    it('hides grants on owner closure and erases their credentials and queued prompts', () =>
       tenant(async () => {
         const input = request();
         await storage.configure(input);
+        const inbox = createDiscordInboxModel(db).collection;
+        await inbox.insertOne({
+          tenantId,
+          applicationId: input.applicationId,
+          encryptedPayload: 'sealed',
+          createdAt: new Date(Date.now() - 1000),
+        });
         await closeResponseScopes(db, { userId: owner, tenantId });
         await expect(storage.read(input.applicationId)).resolves.toBeNull();
         await eraseChannelPersistenceForUser(db, { userId: owner, tenantId });
         expect(await createApplicationModel(db).exists({ _id: input.applicationId })).toBeNull();
+        await expect(
+          inbox.findOne({ applicationId: input.applicationId }),
+        ).resolves.not.toHaveProperty('encryptedPayload');
         await expect(storage.configure(input)).resolves.toEqual({
           ok: false,
           code: 'owner_unavailable',

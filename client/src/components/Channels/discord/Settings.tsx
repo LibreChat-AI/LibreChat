@@ -163,6 +163,7 @@ function Management({
   const list = useRef<HTMLDivElement>(null);
   const bot = useRef<HTMLDivElement>(null);
   const confirmationId = useId();
+  const deletionId = useId();
   const formId = useId();
   const saving = useIsMutating({ mutationKey: [MutationKeys.discordConfigure, principal] }) > 0;
   const registering = useIsMutating({ mutationKey: [MutationKeys.discordRegister, principal] }) > 0;
@@ -171,6 +172,7 @@ function Management({
   const [managing, setManaging] = useState<Opened<string> | null>(null);
   const [form, setForm] = useState<Opened<DiscordApplicationSummary | 'new'> | null>(null);
   const [removing, setRemoving] = useState<Opened<DiscordGuildSummary> | null>(null);
+  const [deleting, setDeleting] = useState<Opened<DiscordApplicationSummary> | null>(null);
   /** Focuses the control that opened a dialog, else the title of the dialog now in front. */
   const restore = (id: string) => {
     const target = document.getElementById(id);
@@ -184,6 +186,7 @@ function Management({
     setManaging(shut);
     setForm(shut);
     setRemoving(shut);
+    setDeleting(shut);
   }, []);
   const applications = useMemo(
     () => query.data?.pages.flatMap((page) => page.applications) ?? [],
@@ -257,19 +260,40 @@ function Management({
       setRemoving(shut);
     },
   });
+  const removal = useMutation({
+    mutationKey: [MutationKeys.discordRemove, principal],
+    mutationFn: (app: DiscordApplicationSummary) =>
+      dataService.removeDiscordApplication(app.applicationId, app.revision),
+    onError: async (error) => {
+      if (!axios.isAxiosError(error) || error.response?.status !== 409) return;
+      setConflict(true);
+      await refresh();
+      home();
+    },
+    onSuccess: async () => {
+      // Back to the list first, so the app leaving it is not read as a conflict.
+      home();
+      await Promise.all([
+        refresh(),
+        client.invalidateQueries([QueryKeys.discordAgentBindings, principal]),
+      ]);
+    },
+  });
   const servers = useMemo(
     () => guilds.data?.pages.flatMap((page) => page.guilds) ?? [],
     [guilds.data],
   );
-  const busy = saving || registering || disconnect.isLoading;
+  const busy = saving || registering || disconnect.isLoading || removal.isLoading;
   const close = (next: boolean) => {
     if (!next && busy) return;
     if (next) {
       setManaging(null);
       setForm(null);
       setRemoving(null);
+      setDeleting(null);
       setConflict(false);
       disconnect.reset();
+      removal.reset();
     }
     setPhase(next ? 'open' : 'closing');
   };
@@ -382,7 +406,7 @@ function Management({
   const formOpen = form?.open === true && enabled && !staleForm;
   let top: 'list' | 'bot' | 'form' | 'confirm' = 'list';
   if (formOpen) top = 'form';
-  else if (removing?.open) top = 'confirm';
+  else if (removing?.open || deleting?.open) top = 'confirm';
   else if (managing?.open) top = 'bot';
 
   let credentials: ReactNode = null;
@@ -498,6 +522,58 @@ function Management({
       </Layer>
     );
   }
+  let deletion: ReactNode = null;
+  if (deleting) {
+    const app = deleting.value;
+    const name = app.name || app.applicationId;
+    const current = applications.find((item) => item.applicationId === app.applicationId);
+    const valid = query.isSuccess && current?.revision === app.revision;
+    deletion = (
+      <Layer
+        open={deleting.open}
+        title={localize('com_ui_discord_remove_named', { 0: name })}
+        busy={busy}
+        confirm
+        failure={top === 'confirm' && failure}
+        onClose={() => setDeleting(shut)}
+        onRestore={() => restore('discord-remove-' + app.applicationId)}
+      >
+        <div className="flex flex-col gap-6">
+          <div className="flex flex-col gap-4">
+            <p id={deletionId} className="text-text-secondary text-sm text-pretty">
+              {localize('com_ui_discord_remove_explain')}
+            </p>
+            {removal.isError && (
+              <Alert variant="error">{localize('com_ui_discord_remove_error')}</Alert>
+            )}
+          </div>
+          <div className="flex w-full flex-wrap items-center justify-between gap-2">
+            <Button
+              data-autofocus
+              aria-describedby={deletionId}
+              type="button"
+              variant="outline"
+              disabled={removal.isLoading}
+              onClick={() => setDeleting(shut)}
+            >
+              {localize('com_ui_cancel')}
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              aria-describedby={deletionId}
+              disabled={!valid || query.isFetching || removal.isLoading}
+              onClick={() => {
+                if (valid && !query.isFetching) removal.mutate(current);
+              }}
+            >
+              {localize('com_ui_confirm')}
+            </Button>
+          </div>
+        </div>
+      </Layer>
+    );
+  }
   /** Each dialog nests inside the one that opened it, so it closes back to it. */
   const fromBot = managing?.open === true;
 
@@ -602,9 +678,26 @@ function Management({
               </Button>
             )}
           </section>
+          <div className="flex justify-end">
+            <Button
+              id={'discord-remove-' + managed.applicationId}
+              type="button"
+              variant="destructive"
+              disabled={registering}
+              aria-label={localize('com_ui_discord_remove_named', { 0: name })}
+              onClick={() => {
+                // A failure belongs to the app it happened on, not the next one opened.
+                removal.reset();
+                setDeleting({ value: managed, open: true });
+              }}
+            >
+              {localize('com_ui_discord_remove_app')}
+            </Button>
+          </div>
         </div>
         {form?.value !== 'new' && credentials}
         {removing?.value && fromBot && confirmation}
+        {deletion}
       </Layer>
     );
   }

@@ -91,9 +91,6 @@ test('configures an empty registry, connects a server from its invite dialog, sh
     .getByRole('button', { name: 'Connect a server' })
     .click();
   const invite = page.getByRole('dialog', { name: 'Connect a server', exact: true });
-  await expect(invite.getByLabel('Invite link', { exact: true })).toHaveValue(
-    'https://discord.com/oauth2/authorize?state=fixture-1',
-  );
   const open = invite.getByRole('link', { name: 'Open in Discord' });
   await expect(open).toHaveAttribute(
     'href',

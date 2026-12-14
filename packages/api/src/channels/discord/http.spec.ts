@@ -264,6 +264,7 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
     app.get(`${base}/apps/:applicationId/commands`, handlers.commands);
     app.post(`${base}/apps/:applicationId/commands`, origin, handlers.commands);
     app.put(`${base}/apps`, origin, handlers.configure);
+    app.delete(`${base}/apps/:applicationId`, origin, handlers.remove);
     app.post(`${base}/connect`, origin, setOAuthSession, handlers.connect);
     app.delete(`${base}/attempts/:flowId`, origin, handlers.cancel);
   });
@@ -399,6 +400,28 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
       expect(providerFetch).not.toHaveBeenCalled();
     },
   );
+
+  it('answers a saved application with its public fields only', async () => {
+    const saved = await register();
+    expect(saved.body).toMatchObject({ applicationId });
+    expect(JSON.stringify(saved.body)).not.toMatch(
+      /encrypted|credentialEpoch|createdBy|generation|private-bot-token/,
+    );
+  });
+
+  it('removes an application only at the revision the manager saw', async () => {
+    const saved = await register();
+    const remove = (revision: string) =>
+      request(app)
+        .delete(`${base}/apps/${applicationId}`)
+        .set('Authorization', 'Bearer admin')
+        .set('Origin', clientBaseUrl)
+        .send({ revision });
+    await remove(randomUUID()).expect(409);
+    await remove(saved.body.revision).expect(200, { applicationId });
+    const list = await request(app).get(`${base}/apps`).set('Authorization', 'Bearer admin');
+    expect(list.body.applications).toEqual([]);
+  });
 
   it('requires JWT and same-origin writes plus a valid original refresh session', async () => {
     await request(app).put(`${base}/apps`).send({ applicationId }).expect(401);
