@@ -920,6 +920,99 @@ describe('fetchModels with createTokenConfig true', () => {
   });
 });
 
+describe('fetchModels with reportedContext', () => {
+  /** Trimmed from a llama.cpp router's `GET /v1/models` */
+  const llamaCpp = {
+    object: 'list',
+    data: [
+      {
+        id: 'Qwen4-35B-A3B-Q5_K_S',
+        owned_by: 'llamacpp',
+        context_length: 1048576,
+        meta: { n_ctx: 262144, n_ctx_train: 1048576 },
+        status: { value: 'loaded', args: ['--ctx-size', '262144'] },
+      },
+      {
+        id: 'Bielik-11B-v3.1-Instruct.Q6_K',
+        owned_by: 'llamacpp',
+        context_length: 32768,
+        meta: null,
+        status: { value: 'unloaded', args: ['--ctx-size', '16384'] },
+      },
+    ],
+  };
+
+  beforeEach(() => {
+    mockedAxios.get.mockReset().mockResolvedValue({ data: llamaCpp });
+  });
+
+  afterAll(() => {
+    mockedAxios.get.mockReset().mockResolvedValue({
+      data: { data: [{ id: 'model-1' }, { id: 'model-2' }] },
+    });
+  });
+
+  it('caches the context windows a llama.cpp list reports when asked to', async () => {
+    const models = await fetchModels({
+      apiKey: 'sk-local',
+      baseURL: 'http://llama.local:8080/v1',
+      name: 'llama.cpp',
+      reportedContext: true,
+    });
+
+    expect(models).toEqual(['Qwen4-35B-A3B-Q5_K_S', 'Bielik-11B-v3.1-Instruct.Q6_K']);
+    expect(mockTokenConfigSet).toHaveBeenCalledWith('llama.cpp', {
+      'Qwen4-35B-A3B-Q5_K_S': { context: 262144 },
+      'Bielik-11B-v3.1-Instruct.Q6_K': { context: 16384 },
+    });
+  });
+
+  it('caches no token config for the same list without the opt-in', async () => {
+    await fetchModels({
+      apiKey: 'sk-local',
+      baseURL: 'http://llama.local:8080/v1',
+      name: 'llama.cpp',
+    });
+
+    expect(mockTokenConfigSet).not.toHaveBeenCalled();
+  });
+
+  it('keeps OpenRouter rates when an opted-in list carries pricing', async () => {
+    mockedAxios.get.mockResolvedValue({
+      data: {
+        data: [
+          {
+            id: 'org/model',
+            pricing: { prompt: '0.002', completion: '0.004' },
+            context_length: 8192,
+          },
+        ],
+      },
+    });
+
+    await fetchModels({
+      apiKey: 'sk-gateway',
+      baseURL: 'https://gateway.example.com/v1',
+      name: 'Gateway',
+      reportedContext: true,
+    });
+
+    expect(mockTokenConfigSet).toHaveBeenCalledWith('Gateway', {
+      'org/model': { prompt: 2000, completion: 4000, context: 8192 },
+    });
+  });
+
+  it('keeps model lists fetched with and without the opt-in apart in the cache', async () => {
+    const params = { apiKey: 'sk-local', baseURL: 'http://llama.local:8080/v1', name: 'llama.cpp' };
+    await fetchModels(params);
+    await fetchModels({ ...params, reportedContext: true });
+
+    const keys = mockCacheSet.mock.calls.map(([key]) => key);
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).not.toBe(keys[1]);
+  });
+});
+
 describe('getOpenAIModels', () => {
   let originalEnv: NodeJS.ProcessEnv;
 
