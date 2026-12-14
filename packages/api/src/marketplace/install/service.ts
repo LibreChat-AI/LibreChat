@@ -79,18 +79,25 @@ export async function withInstallLock<T>(
   busy: () => Promise<T>,
   lockMs: number = INSTALL_LOCK_MS,
 ): Promise<T> {
+  const requested = Date.now();
   const token = await lock.acquire(key, lockMs);
   if (!token) {
     return busy();
   }
   /** Set once a renewal reports the lease gone: `work` stops writing, as the lock's new owner may be. */
   let lost = false;
+  /** Until when a renewal confirmed the lock; a renewal still hanging past it cannot extend it. */
+  let confirmed = requested + lockMs;
   const heartbeat = setInterval(
     () => {
+      const started = Date.now();
       lock
         .extend(key, token, lockMs)
         .then((extended) => {
           lost ||= extended === false;
+          if (extended !== false) {
+            confirmed = Math.max(confirmed, started + lockMs);
+          }
         })
         .catch((error) => {
           /** A renewal that could not be confirmed fails closed: the lease may be gone. */
@@ -102,7 +109,7 @@ export async function withInstallLock<T>(
   );
   heartbeat.unref?.();
   try {
-    return await work(() => !lost);
+    return await work(() => !lost && Date.now() <= confirmed);
   } finally {
     clearInterval(heartbeat);
     await lock.release(key, token).catch(() => false);

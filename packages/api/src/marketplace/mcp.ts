@@ -309,6 +309,7 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
     const key = `marketplace:listing-mcp:${listingId}`;
     const app = await deps.getAppConfig?.();
     const ms = getMarketplaceConfig(app?.config?.marketplace).mcp.lockMs;
+    const requested = Date.now();
     const token = await lock.acquire(key, ms);
     if (!token) {
       throw Object.assign(new Error('MCP server busy'), {
@@ -317,22 +318,29 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
     }
     /** Inspection can take long: keep the lock alive until the work is done. */
     let lost = false;
+    /** Until when a renewal confirmed the lock; a renewal still hanging past it cannot extend it. */
+    let confirmed = requested + ms;
     const heartbeat = setInterval(
-      () =>
+      () => {
+        const started = Date.now();
         void lock
           .extend(key, token, ms)
           .then((extended) => {
             lost ||= extended === false;
+            if (extended !== false) {
+              confirmed = Math.max(confirmed, started + ms);
+            }
           })
           .catch(() => {
             /** An unconfirmed renewal fails closed: another replica may hold the lock now. */
             lost = true;
-          }),
+          });
+      },
       Math.floor(ms / 3),
     );
     heartbeat.unref?.();
     try {
-      return await work(() => !lost);
+      return await work(() => !lost && Date.now() <= confirmed);
     } finally {
       clearInterval(heartbeat);
       await lock.release(key, token).catch(() => false);
