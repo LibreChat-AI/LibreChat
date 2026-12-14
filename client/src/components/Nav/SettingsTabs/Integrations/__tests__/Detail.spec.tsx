@@ -23,12 +23,6 @@ jest.mock('~/components/Events/pending', () => ({
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
 }));
-jest.mock('~/components/Events/Tokens', () => ({
-  __esModule: true,
-  default: () => <div data-testid="token-form" />,
-  Hooks: () => null,
-}));
-jest.mock('~/components/Events/Share', () => () => null);
 
 const list = {
   tokens: true,
@@ -72,7 +66,7 @@ describe('Detail', () => {
     fireEvent.click(
       await screen.findByRole('button', { name: 'com_ui_events_way_github_token_instead' }),
     );
-    expect(await screen.findByTestId('token-form')).toBeInTheDocument();
+    expect(await screen.findByLabelText('com_ui_events_token_field')).toBeInTheDocument();
   });
 
   it('offers the authorize flow for a GitHub app that is already installed', async () => {
