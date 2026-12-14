@@ -28,6 +28,8 @@ const mockHttp = {
   getAgentEventDeadLetters: jest.fn(),
   getSlackWorkspaces: jest.fn(),
   getDiscordApplications: jest.fn(),
+  getAgentEventSources: jest.fn(),
+  getDiscordGuilds: jest.fn(),
 };
 jest.mock('librechat-data-provider', () => ({
   ...jest.requireActual('librechat-data-provider'),
@@ -40,6 +42,8 @@ jest.mock('librechat-data-provider', () => ({
     getAgentEventDeadLetters: () => mockHttp.getAgentEventDeadLetters(),
     getSlackWorkspaces: () => mockHttp.getSlackWorkspaces(),
     getDiscordApplications: () => mockHttp.getDiscordApplications(),
+    getAgentEventSources: () => mockHttp.getAgentEventSources(),
+    getDiscordGuilds: () => mockHttp.getDiscordGuilds(),
   },
 }));
 
@@ -74,23 +78,20 @@ beforeEach(() => {
   mockHttp.getAgentEventSetupConnections.mockImplementation(() => answer(mockState.list));
   mockHttp.getAgentEventDeadLetters.mockImplementation(() => answer(mockState.letters));
   mockHttp.getSlackWorkspaces.mockImplementation(() => answer(mockState.slack));
-  mockHttp.getDiscordApplications.mockResolvedValue({ applications: [] });
+  mockHttp.getDiscordGuilds.mockResolvedValue({ guilds: [] });
+  mockHttp.getAgentEventSources.mockResolvedValue({ configured: true, sources: [] });
+  mockHttp.getDiscordApplications.mockResolvedValue({
+    applications: [],
+    setup: { oauthCallbackUrl: 'https://chat.test/api/channels/discord/oauth/callback' },
+  });
 });
-
-jest.mock('~/components/Nav/Settings/ConnectedAccounts', () => ({
-  ...jest.requireActual('~/components/Nav/Settings/ConnectedAccounts'),
-  __esModule: true,
-  default: () => <div data-testid="pull-account" />,
-}));
-jest.mock('~/components/Channels/discord/Settings', () => () => <p data-testid="discord" />);
-jest.mock('~/components/Channels/Workspaces', () => () => <div data-testid="slack-row" />);
-jest.mock('~/components/Events/Letters', () => () => <div data-testid="letters" />);
-jest.mock('~/components/Events/Sources', () => () => <div data-testid="sources" />);
 
 function renderList(store = createStore()) {
   return render(
     <RecoilRoot>
-      <QueryClientProvider client={new QueryClient()}>
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
         <Provider store={store}>
           <Integrations />
         </Provider>
@@ -113,7 +114,7 @@ describe('Integrations', () => {
       pull: { connected: true, configured: false },
     });
     renderList();
-    expect(await screen.findByTestId('pull-account')).toBeInTheDocument();
+    expect(await screen.findByText('com_ui_pr_account_not_in_use')).toBeInTheDocument();
   });
 
   it('lists no GitHub entry when the deployment offers only Linear', async () => {
@@ -140,7 +141,7 @@ describe('Integrations', () => {
   it('keeps Slack listed when its workspaces fail to load, so its row can offer Retry', async () => {
     Object.assign(mockState, { slack: new Error('down') });
     renderList();
-    expect(await screen.findByTestId('slack-row')).toBeInTheDocument();
+    expect(await screen.findByText('com_ui_slack_workspaces_error')).toBeInTheDocument();
   });
 
   it.each([
@@ -156,7 +157,7 @@ describe('Integrations', () => {
       ...state,
     });
     renderList();
-    expect(await screen.findByTestId('letters')).toBeInTheDocument();
+    expect(await screen.findByText('com_ui_events_dead_error')).toBeInTheDocument();
   });
 
   it('offers Retry when reading event access fails', async () => {
@@ -181,14 +182,14 @@ describe('Integrations', () => {
       expect(before(connected, text(key))).toBe(true);
       expect(before(text(key), available)).toBe(true);
     }
-    expect(before(available, await screen.findByTestId('discord'))).toBe(true);
+    expect(before(available, await screen.findByText('com_ui_discord_name'))).toBe(true);
   });
 
   it('keeps webhook sources manageable from the list', async () => {
     Object.assign(mockState, { access: manager });
     renderList();
     fireEvent.click(await screen.findByTestId('integration-webhook'));
-    expect(await screen.findByTestId('sources')).toBeInTheDocument();
+    expect(await screen.findByText('com_ui_events_sources_empty')).toBeInTheDocument();
   });
 
   it('opens the provider a deep link asks for, once', async () => {
