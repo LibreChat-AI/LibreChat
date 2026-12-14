@@ -160,6 +160,32 @@ describe('Marketplace browse', () => {
     expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: 'c2' }));
   });
 
+  it('restarts from the first page when the server rejects the cursor as out of date', async () => {
+    const list = mockService.listListings
+      .mockResolvedValueOnce({
+        items: [listing('p1', 'skill')],
+        nextCursor: 'c2',
+        truncated: false,
+      })
+      .mockRejectedValueOnce({
+        response: { status: 409, data: { error: 'cursor_ordering_mismatch' } },
+      })
+      .mockResolvedValueOnce({
+        items: [listing('fresh', 'skill')],
+        nextCursor: null,
+        truncated: false,
+      });
+    wrap(<Marketplace />);
+    await screen.findByText('Listing p1');
+
+    await userEvent.click(screen.getByRole('button', { name: en.com_marketplace_more }));
+    await screen.findByText(en.com_marketplace_error_load);
+
+    await userEvent.click(screen.getByRole('button', { name: en.com_ui_retry }));
+    expect(await screen.findByText('Listing fresh')).toBeInTheDocument();
+    expect(list.mock.calls[list.mock.calls.length - 1][0]).not.toHaveProperty('cursor');
+  });
+
   it('offers Retry when a refetch fails over an empty list', async () => {
     mockService.listListings
       .mockResolvedValueOnce({ items: [], nextCursor: null, truncated: false })
