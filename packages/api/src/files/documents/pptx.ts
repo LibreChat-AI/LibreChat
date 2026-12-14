@@ -8,8 +8,12 @@ import { megabyte } from 'librechat-data-provider';
  */
 const PPTX_MAX_ENTRY_SIZE = 50 * megabyte;
 
-/** Cap on the number of slides we'll render — pathological decks bail early. */
+/** Cap on the number of slides we'll read — pathological decks bail early. The preview
+ *  stops there; text extraction refuses the deck rather than drop slides unseen. */
 const PPTX_MAX_SLIDES = 500;
+
+const PRESENTATION = 'ppt/presentation.xml';
+const RELATIONSHIPS = 'ppt/_rels/presentation.xml.rels';
 
 export interface PptxSlide {
   number: number;
@@ -17,18 +21,29 @@ export interface PptxSlide {
   body: string[];
 }
 
+interface PptxParts {
+  /** Slide parts by the number in their file name, at most `PPTX_MAX_SLIDES`. */
+  slides: Array<{ number: number; xml: string }>;
+  /** The presentation part and its relationships, which together hold the slide order. */
+  presentation?: string;
+  relationships?: string;
+  /** Whether the package holds more slides than were read. */
+  truncated: boolean;
+}
+
 /**
  * Stream `ppt/slides/slide*.xml` out of a PPTX buffer using yauzl. Mirrors
  * the anti-zip-bomb pattern used by `extractOdtContentXml` in `crud.ts` —
  * counts real decompressed bytes mid-inflate so a falsified central-directory
  * `uncompressedSize` cannot bypass the cap. Returns slides in slide-number
- * order; ignores everything else in the archive.
+ * order, plus the two parts that hold the presentation order; ignores
+ * everything else in the archive.
  *
  * Uses `yauzl.fromBuffer` (no disk I/O) — the safety pre-flight in
  * `assertSafeZipSize` already proved the buffer is well-formed enough
  * to walk, and fromBuffer keeps the hot path memory-only.
  */
-function extractPptxSlideXml(buffer: Buffer): Promise<Array<{ number: number; xml: string }>> {
+function extractPptxParts(buffer: Buffer): Promise<PptxParts> {
   return new Promise((resolve, reject) => {
     yauzl.fromBuffer(buffer, { lazyEntries: true }, (err, zipfile) => {
       if (err) {
@@ -39,7 +54,7 @@ function extractPptxSlideXml(buffer: Buffer): Promise<Array<{ number: number; xm
       }
 
       let settled = false;
-      const slides: Array<{ number: number; xml: string }> = [];
+      const parts: PptxParts = { slides: [], truncated: false };
       const finish = (error: Error | null) => {
         if (settled) {
           return;
@@ -57,24 +72,25 @@ function extractPptxSlideXml(buffer: Buffer): Promise<Array<{ number: number; xm
         if (error) {
           reject(error);
         } else {
-          slides.sort((a, b) => a.number - b.number);
-          resolve(slides);
+          parts.slides.sort((a, b) => a.number - b.number);
+          resolve(parts);
         }
       };
 
       zipfile.readEntry();
       zipfile.on('entry', (entry: yauzl.Entry) => {
         const slideMatch = entry.fileName.match(/^ppt\/slides\/slide(\d+)\.xml$/);
-        if (!slideMatch) {
+        const name = entry.fileName;
+        if (!slideMatch && name !== PRESENTATION && name !== RELATIONSHIPS) {
           zipfile.readEntry();
           return;
         }
-        if (slides.length >= PPTX_MAX_SLIDES) {
-          // Cap reached — drain remaining entries silently.
+        if (slideMatch && parts.slides.length >= PPTX_MAX_SLIDES) {
+          // Cap reached — drain remaining entries, noting that slides were left out.
+          parts.truncated = true;
           zipfile.readEntry();
           return;
         }
-        const slideNumber = Number.parseInt(slideMatch[1], 10);
         zipfile.openReadStream(entry, (streamErr, readStream) => {
           if (streamErr || !readStream) {
             return finish(streamErr ?? new Error('Failed to open slide stream'));
@@ -88,7 +104,7 @@ function extractPptxSlideXml(buffer: Buffer): Promise<Array<{ number: number; xm
             if (totalBytes > PPTX_MAX_ENTRY_SIZE) {
               readStream.destroy(
                 new Error(
-                  `PPTX slide${slideNumber}.xml exceeds the ${PPTX_MAX_ENTRY_SIZE / megabyte}MB decompressed limit`,
+                  `PPTX ${name.slice(name.lastIndexOf('/') + 1)} exceeds the ${PPTX_MAX_ENTRY_SIZE / megabyte}MB decompressed limit`,
                 ),
               );
               return;
@@ -97,7 +113,14 @@ function extractPptxSlideXml(buffer: Buffer): Promise<Array<{ number: number; xm
           });
 
           readStream.on('end', () => {
-            slides.push({ number: slideNumber, xml: Buffer.concat(chunks).toString('utf-8') });
+            const xml = Buffer.concat(chunks).toString('utf-8');
+            if (slideMatch) {
+              parts.slides.push({ number: Number.parseInt(slideMatch[1], 10), xml });
+            } else if (name === PRESENTATION) {
+              parts.presentation = xml;
+            } else {
+              parts.relationships = xml;
+            }
             zipfile.readEntry();
           });
           readStream.on('error', (readErr: Error) => finish(readErr));
@@ -150,20 +173,60 @@ function decodeXmlEntities(input: string): string {
   return input.replace(/&(?:lt|gt|amp|quot|apos);/g, (m) => XML_ENTITIES[m] ?? m);
 }
 
-/** The slides of a presentation in slide-number order, each with its paragraphs of text. */
+/**
+ * File-name numbers of the slides in the order the presentation shows them, which `p:sldIdLst`
+ * gives through the relationships part. Empty when the package does not say, as for a deck
+ * without those parts.
+ */
+function slideOrder({ presentation, relationships }: PptxParts): number[] {
+  if (!presentation || !relationships) {
+    return [];
+  }
+  const targets = new Map<string, number>();
+  for (const [tag] of relationships.matchAll(/<Relationship\b[^>]*>/g)) {
+    const id = tag.match(/\sId="([^"]+)"/)?.[1];
+    const slide = tag.match(/\sTarget="(?:\/ppt\/)?slides\/slide(\d+)\.xml"/)?.[1];
+    if (id && slide) {
+      targets.set(id, Number.parseInt(slide, 10));
+    }
+  }
+  const list = presentation.match(/<p:sldIdLst\b[^>]*>([\s\S]*?)<\/p:sldIdLst>/)?.[1] ?? '';
+  const order: number[] = [];
+  for (const [, id] of list.matchAll(/<p:sldId\b[^>]*\sr:id="([^"]+)"/g)) {
+    const number = targets.get(id);
+    if (number != null) {
+      order.push(number);
+    }
+  }
+  return order;
+}
+
+/** The slides of a presentation by file-name number, each with its paragraphs of text. */
 export async function readSlides(buffer: Buffer): Promise<PptxSlide[]> {
-  const slides = await extractPptxSlideXml(buffer);
+  const { slides } = await extractPptxParts(buffer);
   return slides.map(({ number, xml }) => ({ number, ...extractSlideText(xml) }));
 }
 
 /**
- * Renders a presentation as plain text: a `Slide N` line, then that slide's paragraphs. A slide
- * without text is left out, so a deck of pictures yields no text rather than a list of numbers.
+ * Renders a presentation as plain text: a `Slide N` line, then that slide's paragraphs, in
+ * presentation order and numbered by position. A slide without text is left out.
+ *
+ * @throws {Error} if the deck holds more slides than `PPTX_MAX_SLIDES`.
  */
 export async function pptxToText(buffer: Buffer): Promise<string> {
-  const slides = await readSlides(buffer);
-  return slides
-    .filter((slide) => slide.title)
-    .map(({ number, title, body }) => [`Slide ${number}`, title, ...body].join('\n'))
-    .join('\n\n');
+  const parts = await extractPptxParts(buffer);
+  if (parts.truncated) {
+    throw new Error(`Presentation exceeds the ${PPTX_MAX_SLIDES} slide document parser limit.`);
+  }
+  const xml = new Map(parts.slides.map((slide) => [slide.number, slide.xml]));
+  const listed = slideOrder(parts);
+  const order = listed.length > 0 ? listed : parts.slides.map((slide) => slide.number);
+  const blocks: string[] = [];
+  order.forEach((number, index) => {
+    const { title, body } = extractSlideText(xml.get(number) ?? '');
+    if (title) {
+      blocks.push([`Slide ${index + 1}`, title, ...body].join('\n'));
+    }
+  });
+  return blocks.join('\n\n');
 }
