@@ -294,12 +294,25 @@ describe('agent kind', () => {
     });
   });
 
-  it('refuses an agent whose action specs together exceed the version size limit', async () => {
+  it('refuses an agent whose payload exceeds the agent payload bound', async () => {
     const kind = await kindWith(agent, { actions: [action] });
 
     const loaded = await tenantStorage.run({ tenantId: TENANT }, () =>
       kind.load(
-        { req: reqWith(), limits: { ...LIMITS, maxVersionBytes: SPEC.length - 1 } },
+        {
+          req: reqWith(),
+          limits: {
+            ...LIMITS,
+            agents: {
+              maxTools: 500,
+              maxInstructionsLength: 200_000,
+              maxActions: 50,
+              maxSpecLength: 1_000_000,
+              maxDependencies: 100,
+              maxPayloadBytes: SPEC.length,
+            },
+          },
+        },
         sourceId,
       ),
     );

@@ -84,6 +84,8 @@ export const AGENT_INSTRUCTIONS_CEILING = 1_000_000;
 export const AGENT_ACTIONS_CEILING = 200;
 export const AGENT_SPEC_CEILING = 5_000_000;
 export const AGENT_DEPENDENCIES_CEILING = 500;
+/** Below MongoDB's 16 MiB document limit, so a complete inline agent payload always fits one version. */
+export const AGENT_PAYLOAD_CEILING = 15 * 1024 * 1024;
 
 /** Stable failure codes the marketplace returns; the UI maps each to localized copy. */
 export const ListingErrorCodes = {
@@ -306,6 +308,13 @@ export const marketplaceConfigSchema = z
         maxSpecLength: z.number().int().min(1).max(AGENT_SPEC_CEILING).default(1_000_000),
         /** Most MCP server and skill dependencies, each. */
         maxDependencies: z.number().int().min(0).max(AGENT_DEPENDENCIES_CEILING).default(100),
+        /** Largest serialized agent payload, in bytes; it is stored inline in one version document. */
+        maxPayloadBytes: z
+          .number()
+          .int()
+          .min(1)
+          .max(AGENT_PAYLOAD_CEILING)
+          .default(5 * 1024 * 1024),
       })
       .strict()
       .prefault({}),

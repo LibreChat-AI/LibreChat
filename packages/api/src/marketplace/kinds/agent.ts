@@ -13,6 +13,7 @@ import {
   AGENT_SPEC_CEILING,
   AGENT_INSTRUCTIONS_CEILING,
   AGENT_DEPENDENCIES_CEILING,
+  AGENT_PAYLOAD_CEILING,
   resolveAgentSkillsScope,
   validateAndParseOpenAPISpec,
 } from 'librechat-data-provider';
@@ -126,6 +127,7 @@ const AGENT_DEFAULTS: AgentBounds = {
   maxActions: 50,
   maxSpecLength: 1_000_000,
   maxDependencies: 100,
+  maxPayloadBytes: 5 * 1024 * 1024,
 };
 
 /** The payload schema with the configurable counts and lengths bounded. */
@@ -184,6 +186,7 @@ export const agentPayloadSchema: z.ZodType<AgentPayload> = createAgentSchema({
   maxActions: AGENT_ACTIONS_CEILING,
   maxSpecLength: AGENT_SPEC_CEILING,
   maxDependencies: AGENT_DEPENDENCIES_CEILING,
+  maxPayloadBytes: AGENT_PAYLOAD_CEILING,
 });
 
 /** The stored action fields projection reads; secrets are in the type only so they are never read. */
@@ -595,9 +598,9 @@ export function createAgentKind(deps: AgentKindDeps): MarketplaceKind {
         return projected;
       }
       const { actions: specs } = projected.value.payload as AgentPayload;
-      /** The specs are embedded in one version document, which MongoDB caps at 16 MiB. */
-      const total = specs.reduce((sum, { raw_spec }) => sum + Buffer.byteLength(raw_spec), 0);
-      if (total > limits.maxVersionBytes) {
+      /** The whole payload is embedded in one version document, which MongoDB caps at 16 MiB. */
+      const size = Buffer.byteLength(JSON.stringify(projected.value.payload));
+      if (size > (limits.agents ?? AGENT_DEFAULTS).maxPayloadBytes) {
         return fail(ListingErrorCodes.VERSION_TOO_LARGE, 'actions');
       }
       const refusal = await checkActions(specs, actionPolicyOf(req));
