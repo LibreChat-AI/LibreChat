@@ -1,4 +1,4 @@
-const { handleError } = require('@librechat/api');
+const { handleError, isEndpointWithheld } = require('@librechat/api');
 const { resolveModelCatalogKey, ViolationTypes } = require('librechat-data-provider');
 const { getModelsConfig } = require('~/server/controllers/ModelController');
 const { getEndpointsConfig } = require('~/server/services/Config');
@@ -43,7 +43,8 @@ const validateModel = async (req, res, next) => {
     return handleError(res, { text: 'Models not loaded' });
   }
 
-  const availableModels = modelsConfig[resolveModelCatalogKey(endpoint, modelsConfig)];
+  const catalogKey = resolveModelCatalogKey(endpoint, modelsConfig);
+  const availableModels = modelsConfig[catalogKey];
   if (!availableModels) {
     return handleError(res, { text: 'Endpoint models not loaded' });
   }
@@ -52,6 +53,10 @@ const validateModel = async (req, res, next) => {
 
   if (validModel) {
     return next();
+  }
+
+  if (isEndpointWithheld(req.config, catalogKey, availableModels)) {
+    return handleError(res, { text: 'Endpoint unavailable' });
   }
 
   const { ILLEGAL_MODEL_REQ_SCORE: score = 1 } = process.env ?? {};
