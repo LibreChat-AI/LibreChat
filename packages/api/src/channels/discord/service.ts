@@ -535,10 +535,12 @@ export function createDiscordManagementService(deps: {
         if (!config.enabled) return failure('not_configured');
         if (!encryptedBot || !encryptedSecret) return failure('invalid_input');
         // Saving without new secrets for the same verified application only re-seals the stored
-        // envelopes (a key rotation), so commands, admission and consent keep the revision.
+        // envelopes (a key rotation), so commands, admission and consent keep the revision. A
+        // takeover still moving rows goes through a full save, which finishes it.
         if (
           current &&
           !transfer &&
+          !current.moving &&
           !data.botToken &&
           !data.clientSecret &&
           (data.name ?? verified.value.name) === current.name &&

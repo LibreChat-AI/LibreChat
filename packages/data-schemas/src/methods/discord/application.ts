@@ -60,6 +60,7 @@ function metadata(record: ApplicationRecord): Application {
 export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
   const applications = createApplicationModel(db);
   const ready = createChannelIndexGate(() => [applications]);
+  const remove: DiscordApplicationRemoval = createDiscordApplicationRemoval(db);
   async function finishRegistration(row: ApplicationRecord): Promise<void> {
     const change = row.registrationChange;
     if (!change) return;
@@ -146,7 +147,7 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
   }
   return {
     /** Removes an application at the revision the manager saw, with everything it authorized. */
-    remove: createDiscordApplicationRemoval(db) as DiscordApplicationRemoval,
+    remove: remove as DiscordApplicationRemoval,
     async read(applicationId: string): Promise<Application | null> {
       channelSnowflakeSchema.parse(applicationId);
       const row = await applications
@@ -160,7 +161,9 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
       return row && (await active(db, row.createdBy, row.tenantId)) ? metadata(row) : null;
     },
     /** Internal operator service only. The caller authorizes the principal before and after network work. */
-    async credentials(applicationId: string): Promise<(Application & Credentials) | null> {
+    async credentials(
+      applicationId: string,
+    ): Promise<(Application & Credentials & { moving?: true }) | null> {
       channelSnowflakeSchema.parse(applicationId);
       const row = await applications
         .findOne({
@@ -178,6 +181,8 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
         ...metadata(row),
         encryptedBotToken: row.encryptedBotToken,
         encryptedClientSecret: row.encryptedClientSecret,
+        // A takeover is still moving servers and links; only a full save finishes it.
+        ...(row.movedFrom && { moving: true as const }),
       };
     },
     async registration(
@@ -424,7 +429,18 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
             })
             .read('primary')
             .lean());
-        return accepted ? finishRotation(accepted) : { ok: false, code: 'changed' };
+        if (!accepted) return { ok: false, code: 'changed' };
+        // A takeover can land after the taker's account erasure swept their applications. It is
+        // removed then, before moving anything, as that erasure would have had it come first.
+        if (
+          accepted.createdBy === actorId &&
+          current.createdBy !== actorId &&
+          !(await active(db, actorId, tenantId))
+        ) {
+          await remove(applicationId, accepted.revision);
+          return { ok: false, code: 'owner_unavailable' };
+        }
+        return finishRotation(accepted);
       }
       // Reserve without credentials before rechecking owner admission. Erasure deletes this
       // same record, so a delayed publisher can never recreate a removed owner's secrets.

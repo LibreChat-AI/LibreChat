@@ -11,6 +11,7 @@ import { createBindingModel } from '~/models/discord/binding';
 import { createGuildModel } from '~/models/discord/guild';
 import { tenantStorage } from '~/config/tenantContext';
 import { closeResponseScopes } from '../responseScope';
+import * as authority from './authority';
 import { createModels } from '~/models';
 
 describe.each(['standalone', 'replica set'])(
@@ -188,6 +189,69 @@ describe.each(['standalone', 'replica set'])(
           applicationOwner: owner,
         });
         await bindings.collection.deleteMany({});
+      }));
+
+    it('removes the servers and links a takeover had not moved yet', () =>
+      tenant(async () => {
+        const first = request();
+        await storage.configure(first);
+        const guilds = createGuildModel(db);
+        const bindings = createBindingModel(db);
+        const owned = { tenantId, applicationId: first.applicationId, applicationOwner: owner };
+        await guilds.collection.insertOne({
+          ...owned,
+          _id: 'g1' as never,
+          generation: first.operationId,
+          guildId: '1',
+          state: 'active',
+          createdBy: owner,
+        });
+        await bindings.collection.insertOne({
+          ...owned,
+          installationId: 'g1',
+          installationOwner: owner,
+          externalChannelId: '3',
+        });
+        const manager = new mongoose.Types.ObjectId();
+        await db.models.User.collection.insertOne({ _id: manager, tenantId });
+        const takeover = {
+          ...request(),
+          actorId: String(manager),
+          expectedRevision: first.operationId,
+        };
+        jest.spyOn(guilds, 'updateMany').mockRejectedValueOnce(new Error('offline'));
+        await expect(storage.configure(takeover)).rejects.toThrow('offline');
+        await expect(storage.remove(first.applicationId, takeover.operationId)).resolves.toEqual({
+          ok: true,
+        });
+        await expect(guilds.collection.countDocuments({})).resolves.toBe(0);
+        await expect(bindings.collection.countDocuments({})).resolves.toBe(0);
+      }));
+
+    it('erases an app taken over by a manager whose account is being deleted', () =>
+      tenant(async () => {
+        const first = request();
+        await storage.configure(first);
+        const manager = new mongoose.Types.ObjectId();
+        await db.models.User.collection.insertOne({ _id: manager, tenantId });
+        const takeover = {
+          ...request(),
+          actorId: String(manager),
+          expectedRevision: first.operationId,
+        };
+        // The manager's deletion starts after the takeover checked them, before its write.
+        jest
+          .spyOn(authority, 'active')
+          .mockResolvedValueOnce(true)
+          .mockResolvedValueOnce(true)
+          .mockResolvedValueOnce(false);
+        await expect(storage.configure(takeover)).resolves.toEqual({
+          ok: false,
+          code: 'owner_unavailable',
+        });
+        await expect(
+          createApplicationModel(db).exists({ _id: first.applicationId }),
+        ).resolves.toBeNull();
       }));
 
     it('resumes an unpublished reservation without exposing it through reads', () =>

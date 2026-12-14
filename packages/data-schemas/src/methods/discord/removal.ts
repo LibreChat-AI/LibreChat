@@ -79,7 +79,11 @@ export function createDiscordApplicationRemoval(
     const fence = { ...current, revision: randomUUID() };
     // Applications older than stored generations derive it from their revision; it is written
     // before the revision moves, so this removal and a retry both find their servers.
-    const seen = await applications.findOne(current).select('generation').read('primary').lean();
+    const seen = await applications
+      .findOne(current)
+      .select('generation movedFrom')
+      .read('primary')
+      .lean();
     if (!seen) return { ok: false, code: 'application_changed' };
     const generation = seen.generation ?? current.revision;
     const app = await applications
@@ -90,7 +94,12 @@ export function createDiscordApplicationRemoval(
       )
       .lean();
     if (!app) return { ok: false, code: 'application_changed' };
-    const servers = { tenantId, applicationId: id, generation };
+    // A takeover still moving rows leaves servers on the generation it came from.
+    const servers = {
+      tenantId,
+      applicationId: id,
+      generation: seen.movedFrom ? { $in: [generation, seen.movedFrom] } : generation,
+    };
     for (;;) {
       const rows = await guilds
         .find(servers)

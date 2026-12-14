@@ -205,11 +205,26 @@ describe.each(['standalone', 'replica set'])('Discord management service on %s',
         ok: false,
         error: { code: 'owner_token_required' },
       });
-      const taken = await service.configure(manager, { ...save, botToken: 'test-bot' });
+      // The move of its servers and links is interrupted once.
+      jest
+        .spyOn(db.models.DiscordBinding, 'updateMany')
+        .mockRejectedValueOnce(new Error('offline'));
+      await expect(service.configure(manager, { ...save, botToken: 'test-bot' })).resolves.toEqual({
+        ok: false,
+        error: { code: 'unavailable' },
+      });
+      const moving = await applications.credentials(applicationId);
+      expect(moving).toMatchObject({ createdBy: manager.id, moving: true });
+      // Saving again unchanged finishes the move instead of only sealing the stored envelopes.
+      const taken = await service.configure(manager, {
+        applicationId,
+        expectedRevision: moving?.revision,
+      });
       if (!taken.ok) throw new Error(taken.error.code);
       const stored = await applications.credentials(applicationId);
       if (!stored) throw new Error('missing application');
       expect(stored.createdBy).toBe(manager.id);
+      expect(stored.moving).toBeUndefined();
       // The kept secret moves to the new generation the token is sealed to.
       const bound = discordCredentialScope(tenantId, applicationId, stored.generation);
       await expect(current.open('cred', stored.encryptedBotToken, bound)).resolves.toBe('test-bot');
