@@ -2451,6 +2451,51 @@ describe('OpenAIChatCompletionController', () => {
       ).toHaveBeenCalledWith(toolError, { signal: loadAgentTools.mock.calls.at(-1)[0].signal });
     });
 
+    it('names the servers a run that is not strict was refused for, with its 503', async () => {
+      const actual = jest.requireActual('@librechat/api');
+      const { initializeAgent, createErrorResponse } = require('@librechat/api');
+      const { loadAgentTools } = require('~/server/services/ToolService');
+      createErrorResponse.mockImplementationOnce(actual.createErrorResponse);
+      // As the tool load does when the agent's only MCP server needs its owner to sign in.
+      loadAgentTools.mockImplementationOnce(async ({ req: request, agent }) => {
+        const context = actual.getMCPRequestContext(request, undefined, {
+          cleanupOnResponse: false,
+        });
+        actual.noteMCPLoadFailure(context, 'warehouse', { reason: 'oauth_required' });
+        actual.endMCPLoad(context, agent.id, [{ server: 'warehouse', listed: false }]);
+        const missing = Object.assign(new Error('Expected MCP tools are unavailable'), {
+          name: 'AgentToolInitializationError',
+          code: 'AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE',
+          status: 503,
+          statusCode: 503,
+        });
+        throw actual.asMCPLoadError(request, missing);
+      });
+      initializeAgent.mockImplementationOnce(async ({ req, res, loadTools, agent }) => {
+        await loadTools({
+          req,
+          res,
+          tools: ['run_query_mcp_warehouse'],
+          model: agent.model,
+          agentId: agent.id,
+          provider: agent.provider,
+        });
+      });
+
+      await OpenAIChatCompletionController(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(503);
+      expect(res.json).toHaveBeenCalledWith({
+        error: {
+          message: 'Expected MCP tools are unavailable',
+          type: 'server_error',
+          param: null,
+          code: 'AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE',
+        },
+        mcp: [{ server: 'warehouse', agentId: 'agent-123', status: 'mcp_reauth_required' }],
+      });
+    });
+
     it('returns the resource recovery status and code before model invocation', async () => {
       const { createErrorResponse, initializeAgent } = require('@librechat/api');
       const { loadAgentTools } = require('~/server/services/ToolService');
