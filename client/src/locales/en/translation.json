@@ -818,7 +818,6 @@
   "com_agents_update_success_name": "Successfully updated {{name}}",
   "com_auth_already_have_account": "Have an account?",
   "com_auth_apple_login": "Continue with Apple",
-  "com_auth_back_to_login": "Back to Login",
   "com_auth_back_to_sign_in": "Back to sign in",
   "com_auth_backup_code": "Backup code",
   "com_auth_check_email": "Check your email",
