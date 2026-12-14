@@ -9,6 +9,7 @@ import { CREDENTIAL_RETIREMENT_INCOMPLETE_CODE, loginPage } from 'librechat-data
 import type { TResetPassword } from 'librechat-data-provider';
 import type { TLoginLayoutContext } from '~/common';
 import AuthStatus, { AuthLink } from './Status';
+import { ErrorMessage } from './ErrorMessage';
 import { useLocalize } from '~/hooks';
 
 function ResetPassword() {
@@ -27,17 +28,26 @@ function ResetPassword() {
   const [retirementIncomplete, setRetirementIncomplete] = useState(false);
   /** The server refused the link: it expired, was used, or never matched this account. */
   const [expired, setExpired] = useState(false);
+  /** The request failed on its way (network, rate limit, server): the link may still be good. */
+  const [failed, setFailed] = useState(false);
   const { startupConfig } = useOutletContext<TLoginLayoutContext>();
 
   const onSubmit = (data: TResetPassword) => {
+    setFailed(false);
     resetPassword.mutate(data, {
       onError: (error) => {
-        const code = (error as { response?: { data?: { code?: string } } })?.response?.data?.code;
-        if (code === CREDENTIAL_RETIREMENT_INCOMPLETE_CODE) {
+        const response = (error as { response?: { status?: number; data?: { code?: string } } })
+          ?.response;
+        if (response?.data?.code === CREDENTIAL_RETIREMENT_INCOMPLETE_CODE) {
           setRetirementIncomplete(true);
           return;
         }
-        setExpired(true);
+        /** Only the server's refusal of the link ends the form; anything else can be retried. */
+        if (response?.status === 400) {
+          setExpired(true);
+          return;
+        }
+        setFailed(true);
       },
     });
   };
@@ -101,6 +111,7 @@ function ResetPassword() {
       method="POST"
       onSubmit={handleSubmit(onSubmit)}
     >
+      {failed && <ErrorMessage>{localize('com_auth_error_login_server')}</ErrorMessage>}
       <div>
         <div className="relative">
           <input
