@@ -1,5 +1,5 @@
-import { ExternalLink } from 'lucide-react';
 import { Radio } from '@librechat/client';
+import { ExternalLink } from 'lucide-react';
 import { useFormContext, useWatch } from 'react-hook-form';
 import { Tools, MemoryScope, ArtifactModes, AgentCapabilities } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks/useLocalize';
@@ -12,8 +12,8 @@ import CodeSettings from '../../../Code/Settings';
 import SearchAction from '../../../Search/Action';
 import FileContext from '../../../FileContext';
 import FileSearch from '../../../FileSearch';
-import Group from '../../../Builder/Group';
 import CodeFiles from '../../../Code/Files';
+import Group from '../../../Builder/Group';
 import { useLocalize } from '~/hooks';
 
 interface Props {
