@@ -330,11 +330,22 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
   test('renders date-grouped flat rows with no per-row menus and opens the selected project @scenario:projects-flat-rows-open-project', async ({
     page,
   }) => {
-    const now = Date.now();
+    await page.goto('/c/new', { timeout: 15000 });
+    const { todayIso, weekIso, olderIso } = await page.evaluate(() => {
+      const now = new Date();
+      const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      const twoDaysAgo = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 2, 12, 0, 0);
+      const older = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 30, 12, 0, 0);
+      return {
+        todayIso: today.toISOString(),
+        weekIso: twoDaysAgo.toISOString(),
+        olderIso: older.toISOString(),
+      };
+    });
     const projects = makeSyntheticProjects(3);
-    projects[0].lastConversationAt = new Date(now - 3_600_000).toISOString();
-    projects[1].lastConversationAt = new Date(now - 2 * 86_400_000).toISOString();
-    projects[2].lastConversationAt = '2026-10-10T12:00:00.000Z';
+    projects[0].lastConversationAt = todayIso;
+    projects[1].lastConversationAt = weekIso;
+    projects[2].lastConversationAt = olderIso;
     await page.route(
       (url) => url.pathname === '/api/projects',
       (route) => fulfillJson(route, 200, { projects, nextCursor: null }),

@@ -4,6 +4,7 @@ import {
   formatProjectChatDate,
   formatProjectCount,
   formatProjectRelativeDate,
+  getNextRelativeDateDelayMs,
   getProjectErrorStatus,
   groupProjectsByDate,
   resolveProjectSortTimestamp,
@@ -148,6 +149,37 @@ describe('Projects format helpers', () => {
           ?.label,
       ).toBe('Sep 4, 2025');
       expect(formatProjectRelativeDate(null, options)).toBeNull();
+    });
+  });
+
+  describe('getNextRelativeDateDelayMs', () => {
+    const now = new Date('2026-12-14T15:00:00.000Z');
+
+    it('returns the earliest boundary delay among same-day timestamps and null for older rows', () => {
+      expect(
+        getNextRelativeDateDelayMs([resolveProjectTimestamp('2026-12-14T14:59:40.000Z')], now),
+      ).toBe(40_000);
+      expect(
+        getNextRelativeDateDelayMs([resolveProjectTimestamp('2026-12-14T14:58:25.000Z')], now),
+      ).toBe(25_000);
+      expect(
+        getNextRelativeDateDelayMs([resolveProjectTimestamp('2026-12-14T13:30:00.000Z')], now),
+      ).toBe(1_800_000);
+      expect(
+        getNextRelativeDateDelayMs(
+          [
+            resolveProjectTimestamp('2026-12-14T13:30:00.000Z'),
+            resolveProjectTimestamp('2026-12-14T14:59:40.000Z'),
+          ],
+          now,
+        ),
+      ).toBe(40_000);
+      expect(
+        getNextRelativeDateDelayMs(
+          [resolveProjectTimestamp('2026-12-13T12:00:00.000Z'), null],
+          now,
+        ),
+      ).toBeNull();
     });
   });
 

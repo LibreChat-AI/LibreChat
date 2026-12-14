@@ -9,7 +9,6 @@ import {
   useState,
 } from 'react';
 import { Plus } from 'lucide-react';
-import { useAtomValue } from 'jotai';
 import { useTranslation } from 'react-i18next';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
@@ -39,7 +38,6 @@ import {
   VirtualGrid,
   useRefresh,
 } from '~/components/ui';
-import { localDayStartAtom, useFreshLocalDay } from '~/components/Conversations/facets';
 import { useGetStartupConfig, useProjectsInfiniteQuery } from '~/data-provider';
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import { useWorkspace } from '~/components/Workspace/presentation';
@@ -49,6 +47,7 @@ import { projectIdFromPath, projectPath } from './links';
 import ProjectCreateDialog from './ProjectCreateDialog';
 import useRevealChat from '~/hooks/Nav/useRevealChat';
 import ProjectsSortMenu from './ProjectsSortMenu';
+import { useRelativeClock } from './clock';
 import { ProjectIcon } from './icon';
 import { cn } from '~/utils';
 
@@ -158,8 +157,6 @@ function ProjectsSkeleton() {
 export default function ProjectsView() {
   const localize = useLocalize();
   const workspace = useWorkspace();
-  useFreshLocalDay();
-  const dayStart = useAtomValue(localDayStartAtom);
   const { pathname } = useLocation();
   const activeId = projectIdFromPath(pathname);
   const { i18n } = useTranslation();
@@ -386,8 +383,13 @@ export default function ProjectsView() {
     onLoadMore: loadNextPage,
   };
 
+  const projectTimestamps = useMemo(
+    () => projects.map((project) => resolveProjectSortTimestamp(project, sortBy)),
+    [projects, sortBy],
+  );
+  const now = useRelativeClock(projectTimestamps);
+
   const listChildren = useMemo(() => {
-    const now = new Date(Math.max(dayStart, Date.now()));
     const groupSpacing = workspace ? 'pt-5' : 'pt-4';
     const renderItem = (project: TChatProject) => (
       <ProjectItem
@@ -418,7 +420,7 @@ export default function ProjectsView() {
       </GridHeading>,
       ...group.projects.map(renderItem),
     ]);
-  }, [activeId, dayStart, locale, localize, projects, showDescription, sortBy, workspace]);
+  }, [activeId, locale, localize, now, projects, showDescription, sortBy, workspace]);
 
   return (
     <section

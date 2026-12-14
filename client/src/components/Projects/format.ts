@@ -200,6 +200,42 @@ export function formatProjectRelativeDate(
 }
 
 /**
+ * Returns milliseconds until the earliest same-day relative label changes
+ * ("just now" -> "1m ago", minute ticks, or hour ticks), or null when no
+ * timestamp falls on the current local day. Midnight transitions are driven
+ * separately by `useFreshLocalDay`.
+ */
+export function getNextRelativeDateDelayMs(
+  timestamps: ReadonlyArray<ResolvedTimestamp | null>,
+  now: Date,
+): number | null {
+  const nowMs = now.getTime();
+  let shortest: number | null = null;
+
+  for (const resolved of timestamps) {
+    if (!resolved || !isSameDay(resolved.date, now)) {
+      continue;
+    }
+    const diffMs = nowMs - resolved.date.getTime();
+    let delay: number;
+    if (diffMs < -MINUTE_MS) {
+      delay = -diffMs - MINUTE_MS;
+    } else if (diffMs < MINUTE_MS) {
+      delay = MINUTE_MS - diffMs;
+    } else if (diffMs < HOUR_MS) {
+      delay = MINUTE_MS - (diffMs % MINUTE_MS);
+    } else {
+      delay = HOUR_MS - (diffMs % HOUR_MS);
+    }
+    if (shortest == null || delay < shortest) {
+      shortest = delay;
+    }
+  }
+
+  return shortest;
+}
+
+/**
  * Formats a project's most recent valid activity timestamp for metadata display.
  */
 export function formatProjectActivity(

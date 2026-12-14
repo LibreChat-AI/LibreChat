@@ -150,9 +150,16 @@ describe('ProjectsView', () => {
   });
 
   it('groups rows by date (Today, Previous 7 days, Older), formats counts, and suppresses sentinel dates', async () => {
-    const now = Date.now();
-    const todayIso = new Date(now - 2 * 3_600_000).toISOString();
-    const yesterdayIso = new Date(now - 26 * 3_600_000).toISOString();
+    const now = new Date();
+    const todayIso = new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString();
+    const yesterdayIso = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate() - 1,
+      12,
+      0,
+      0,
+    ).toISOString();
     handleProjectsRequest = async () => ({
       projects: [
         makeProject(1, {
@@ -367,5 +374,29 @@ describe('ProjectsView', () => {
     act(() => {
       getDefaultStore().set(leaveGuardAtom, null);
     });
+  });
+
+  it('refreshes same-day relative timestamps as time passes without a refetch', async () => {
+    jest.useFakeTimers();
+    const base = new Date(2026, 11, 14, 15, 0, 0, 0);
+    jest.setSystemTime(base);
+    try {
+      handleProjectsRequest = async () => ({
+        projects: [makeProject(1, { lastConversationAt: base.toISOString() })],
+        nextCursor: null,
+      });
+
+      renderView();
+      expect(await screen.findByText('com_ui_just_now')).toBeInTheDocument();
+
+      act(() => {
+        jest.advanceTimersByTime(60_100);
+      });
+      expect(screen.queryByText('com_ui_just_now')).not.toBeInTheDocument();
+      expect(screen.getByText(/1m ago/)).toBeInTheDocument();
+      expect(projectRequests).toHaveLength(1);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });
