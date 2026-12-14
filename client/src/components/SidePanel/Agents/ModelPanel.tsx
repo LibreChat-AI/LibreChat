@@ -100,7 +100,7 @@ export default function ModelPanel({
         }
       >
         <div className="min-w-0 flex-1">
-          <ModelSelect providers={providers} labelledBy="model-label" />
+          <ModelSelect id="model-provider" providers={providers} labelledBy="model-label" />
         </div>
       </Field>
       {modelsError && <Alert variant="error">{localize('com_error_models_not_loaded')}</Alert>}

@@ -47,7 +47,7 @@ async function setSwitch(form: Locator, name: string, checked: boolean) {
 }
 
 async function fillAnthropicStyleModelParameters(page: Page) {
-  const form = page.getByRole('form', { name: 'Agent configuration form' });
+  const form = page.getByRole('dialog', { name: 'Model', exact: true });
 
   await expect(form.getByLabel('Max Context Tokens')).toBeVisible();
   await expect(form.locator('#maxOutputTokens-dynamic-input')).toBeVisible();
@@ -81,7 +81,7 @@ async function fillAnthropicStyleModelParameters(page: Page) {
 }
 
 async function expectAnthropicStyleModelParameters(page: Page) {
-  const form = page.getByRole('form', { name: 'Agent configuration form' });
+  const form = page.getByRole('dialog', { name: 'Model', exact: true });
 
   await expect(form.locator('#maxContextTokens-dynamic-input')).toHaveValue(
     `${MODEL_PARAMETERS.maxContextTokens}`,
@@ -140,10 +140,8 @@ test.describe('agent builder', () => {
       await openModelParameters(page);
       await fillAnthropicStyleModelParameters(page);
       await page
-        .getByRole('form', { name: 'Agent configuration form' })
-        .getByRole('button', {
-          name: 'Back to builder',
-        })
+        .getByRole('dialog', { name: 'Model', exact: true })
+        .getByRole('button', { name: 'Done', exact: true })
         .click();
       form = page.getByRole('form', { name: 'Agent configuration form' });
 
@@ -186,9 +184,9 @@ test.describe('agent builder', () => {
         INSTRUCTIONS,
       );
 
-      await openModelParameters(page);
+      const model = await openModelParameters(page);
       await expectAnthropicStyleModelParameters(page);
-      await form.getByRole('button', { name: 'Back to builder' }).click();
+      await model.getByRole('button', { name: 'Done', exact: true }).click();
 
       await form.getByRole('button', { name: 'Select Agent' }).click();
 

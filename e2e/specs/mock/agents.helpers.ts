@@ -164,11 +164,13 @@ export async function closeMobileDrawer(page: Page) {
   }).toPass();
 }
 
-/** Opens the model's parameters from the builder's Model row. */
+/** Opens the Model dialog from the parameters button on the builder's Model row. */
 export async function openModelParameters(page: Page) {
   const form = page.getByRole('form', { name: 'Agent configuration form' });
   await form.getByRole('button', { name: 'Model Parameters', exact: true }).click();
-  await expect(form.getByText('Model Parameters', { exact: true })).toBeVisible();
+  const dialog = page.getByRole('dialog', { name: 'Model', exact: true });
+  await expect(dialog).toBeVisible();
+  return dialog;
 }
 
 export async function selectMockModel(page: Page) {
