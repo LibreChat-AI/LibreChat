@@ -1,12 +1,12 @@
 import React from 'react';
-import { DialogLayer } from '@librechat/client';
 import userEvent from '@testing-library/user-event';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { OGDialog, OGDialogContent, OGDialogTitle } from '@librechat/client';
 import { CustomMenu, CustomMenuItem } from '../CustomMenu';
 
 jest.mock('~/utils', () => ({ cn: (...values: unknown[]) => values.filter(Boolean).join(' ') }));
 
-const labels = { trigger: 'Choices', model: 'Model' };
+const labels = { trigger: 'Choices', model: 'Model', dialog: 'Agent model' };
 
 it.each(['pointer', 'keyboard'])('reports menu opening by %s and closing', async (interaction) => {
   const onOpenChange = jest.fn();
@@ -94,21 +94,35 @@ it.each([
   },
 );
 
-/** The agent Model dialog hosts this menu; at its own z-40 the options opened behind the dialog. */
-it('layers its menu and submenu above the dialog that hosts it', async () => {
+/** The agent Model dialog hosts this menu; at its own z-40 the options opened behind the dialog,
+ *  and the modal's `pointer-events: none` on the body left them unclickable. */
+it('opens above the dialog that hosts it and takes clicks there', async () => {
+  /** jsdom loads no Tailwind, so the one utility this depends on is declared here. */
+  const sheet = document.createElement('style');
+  sheet.textContent = '.pointer-events-auto { pointer-events: auto; }';
+  document.head.appendChild(sheet);
+  const onClick = jest.fn();
   render(
-    <DialogLayer>
-      <CustomMenu trigger={<button>{labels.trigger}</button>}>
-        <CustomMenu label="Provider">
-          <CustomMenuItem>{labels.model}</CustomMenuItem>
+    <OGDialog open>
+      <OGDialogContent>
+        <OGDialogTitle>{labels.dialog}</OGDialogTitle>
+        <CustomMenu trigger={<button>{labels.trigger}</button>}>
+          <CustomMenu label="Provider">
+            <CustomMenuItem onClick={onClick}>{labels.model}</CustomMenuItem>
+          </CustomMenu>
         </CustomMenu>
-      </CustomMenu>
-    </DialogLayer>,
+      </OGDialogContent>
+    </OGDialog>,
   );
   await userEvent.click(screen.getByRole('button', { name: 'Choices' }));
   await userEvent.click(await screen.findByRole('menuitem', { name: 'Provider' }));
-  await screen.findByRole('menuitem', { name: 'Model' });
-  for (const menu of screen.getAllByRole('menu')) {
+  const model = await screen.findByRole('menuitem', { name: 'Model' });
+  const menus = screen.getAllByRole('menu');
+  expect(menus).toHaveLength(2);
+  for (const menu of menus) {
     expect(menu).toHaveStyle({ zIndex: '150' });
   }
+  await userEvent.click(model);
+  expect(onClick).toHaveBeenCalled();
+  sheet.remove();
 });

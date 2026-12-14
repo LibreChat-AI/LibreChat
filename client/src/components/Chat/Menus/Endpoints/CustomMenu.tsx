@@ -56,7 +56,8 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
   });
   const isOpen = menuStore.useState('open');
   const handleEscape = useMenuEscape(menuStore);
-  /** Inside a dialog the menu portals above it; elsewhere it keeps its own layer. */
+  /** Inside a dialog the menu portals above it and takes pointer events back from the body,
+   *  which a modal sets to none; elsewhere it keeps its own layer. */
   const inDialog = useDialogDepth() > 0;
   const zIndex = usePopoverZIndex();
   const rootMenuStateClass = isOpen
@@ -95,6 +96,7 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
         style={inDialog ? { zIndex } : undefined}
         className={cn(
           parent ? 'animate-popover-left ms-3' : 'animate-popover',
+          inDialog && 'pointer-events-auto',
           'z-40 flex max-h-[min(28.125rem,var(--popover-available-height))] w-full outline-hidden!',
           'border-border-menu rounded-theme-menu-panel w-[var(--menu-width,auto)] min-w-[min(18.75rem,90vw)] flex-col overflow-auto border',
           'bg-surface-menu text-text-primary text-sm shadow-lg',
