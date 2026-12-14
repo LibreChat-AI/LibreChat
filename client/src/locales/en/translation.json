@@ -2135,7 +2135,6 @@
   "com_ui_backup_code_number": "Code #{{number}}",
   "com_ui_backup_code_verification_required": "Enter your backup code to continue",
   "com_ui_backup_codes": "Backup Codes",
-  "com_ui_backup_codes_left": "{{0}} of {{1}} left",
   "com_ui_backup_codes_regenerate_error": "There was an error regenerating backup codes",
   "com_ui_backup_codes_regenerated": "Backup codes have been regenerated successfully",
   "com_ui_backup_codes_security_info": "For security reasons, backup codes are only displayed once when generated. Please save them in a secure location.",
