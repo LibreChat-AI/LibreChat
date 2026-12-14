@@ -8,7 +8,17 @@ import {
   MOCK_ENDPOINTS,
   NEW_CHAT_PATH,
 } from './helpers';
+import type { Locator } from '@playwright/test';
 import { expect, test } from './fixtures';
+
+/** Expands one tool's settings in the server dialog and returns them. */
+async function toolDetails(dialog: Locator, tool: string): Promise<Locator> {
+  const expand = dialog.getByRole('button', { name: `Tool details: ${tool}`, exact: true });
+  if ((await expand.getAttribute('aria-expanded')) !== 'true') {
+    await expand.click();
+  }
+  return dialog.locator(`[id="${await expand.getAttribute('aria-controls')}"]`);
+}
 
 for (const [theme, width] of [
   ['light', 1280],
@@ -50,7 +60,7 @@ for (const [theme, width] of [
         .click();
       const dialog = page.getByTestId('item-dialog');
       await expect(dialog.getByText('Tools in this server')).toBeVisible();
-      const row = dialog.getByRole('button', { name: 'remember_fact', exact: true }).locator('..');
+      const row = await toolDetails(dialog, 'remember_fact');
       await row.getByRole('button', { name: /^Tool approval mode:/ }).click();
       const menu = page.getByRole('menu');
       await expect(menu).toBeVisible();
@@ -114,7 +124,10 @@ for (const [theme, width] of [
         .getByRole('button', { name: 'Manage', exact: true })
         .click();
       await expect(
-        dialog.getByRole('button', { name: 'Tool approval mode: Ask once per chat', exact: true }),
+        (await toolDetails(dialog, 'remember_fact')).getByRole('button', {
+          name: 'Tool approval mode: Ask once per chat',
+          exact: true,
+        }),
       ).toBeVisible();
       await testInfo.attach('MCP tool approval controls', {
         body: await dialog.screenshot(),
