@@ -315,7 +315,9 @@ const TwoFactorSetupScreen: React.FC = React.memo(() => {
   if (!tempToken) {
     return (
       <div>
-        <ErrorMessage>{localize('com_auth_two_factor_setup_expired')}</ErrorMessage>
+        <ErrorMessage className="mt-6">
+          {localize('com_auth_two_factor_setup_expired')}
+        </ErrorMessage>
         <Button variant="link" onClick={restartLogin} className="mt-4 w-full">
           {localize('com_auth_back_to_login')}
         </Button>

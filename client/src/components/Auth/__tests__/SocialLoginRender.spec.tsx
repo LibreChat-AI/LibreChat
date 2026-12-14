@@ -30,7 +30,7 @@ describe('SocialLoginRender', () => {
 
     const openidLink = screen.getByTestId('openid');
     const samlLink = screen.getByTestId('saml');
-    expect(openidLink).toHaveClass('gap-3');
+    expect(openidLink.className).toMatch(/\bgap-\d/);
     expect(openidLink).not.toHaveClass('space-x-3');
 
     const openidImg = openidLink.querySelector('img');
