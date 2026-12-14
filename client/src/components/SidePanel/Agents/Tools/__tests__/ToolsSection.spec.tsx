@@ -4,6 +4,7 @@ import { render, screen, fireEvent } from '@testing-library/react';
 import type { AgentItem } from '../items/types';
 import type { MCPServerInfo } from '~/common';
 import { makeSkill, makePlugin, makeMcpServer } from 'test/itemFactories';
+import { WorkspaceContext } from '~/components/Workspace/presentation';
 import ToolsSection from '../ToolsSection';
 
 let mockSelected: AgentItem[] = [];
@@ -17,7 +18,6 @@ let mockFileEntries: {
 } = { contextFiles: [], knowledgeFiles: [], codeFiles: [] };
 const mockSetValue = jest.fn();
 let mockFormValues: Record<string, unknown> = {};
-/** The page lists every attached item with a remove control on its row; the panel groups them. */
 let mockWorkspace = true;
 
 jest.mock('react-hook-form', () => ({
@@ -32,11 +32,7 @@ jest.mock('react-hook-form', () => ({
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
   useHasAccess: () => true,
-  useAgentCapabilities: () => ({ contextEnabled: false }),
-}));
-
-jest.mock('~/components/Workspace/presentation', () => ({
-  useWorkspace: () => mockWorkspace,
+  useAgentCapabilities: jest.requireActual('~/hooks/Agents/useAgentCapabilities').default,
 }));
 
 jest.mock('~/Providers', () => ({
@@ -193,6 +189,11 @@ const skillItem: AgentItem = {
   skill: makeSkill({ _id: 's1', name: 'Skill' }),
 };
 
+/** The page lists every attached item with a remove control on its row; the panel groups them. */
+const wrapper = ({ children }: { children: React.ReactNode }) => (
+  <WorkspaceContext.Provider value={mockWorkspace}>{children}</WorkspaceContext.Provider>
+);
+
 beforeEach(() => {
   mockSelected = [];
   mockCatalog = [];
@@ -206,16 +207,16 @@ beforeEach(() => {
 
 describe('ToolsSection', () => {
   test('renders Tools header', () => {
-    render(<ToolsSection agentId="a" />);
+    render(<ToolsSection agentId="a" />, { wrapper });
     expect(screen.getByText('com_ui_tools_section_title')).toBeInTheDocument();
   });
 
   test('renders the SkillsSection component', () => {
-    render(<ToolsSection agentId="a" />);
+    render(<ToolsSection agentId="a" />, { wrapper });
     expect(screen.getByTestId('skills-section')).toBeInTheDocument();
   });
   test('renders Add button that opens the marketplace dialog', () => {
-    render(<ToolsSection agentId="a" />);
+    render(<ToolsSection agentId="a" />, { wrapper });
     const addButton = screen.getByRole('button', { name: 'com_ui_add_tools' });
     fireEvent.click(addButton);
     expect(screen.getByTestId('marketplace-open')).toBeInTheDocument();
@@ -229,7 +230,7 @@ describe('ToolsSection', () => {
       skills_scope: 'selected',
       skill_authoring_enabled: true,
     };
-    render(<ToolsSection agentId="a" />);
+    render(<ToolsSection agentId="a" />, { wrapper });
     fireEvent.click(screen.getByRole('button', { name: 'skills-add' }));
     expect(screen.getByTestId('skills-dialog-open')).toBeInTheDocument();
 
@@ -255,7 +256,7 @@ describe('ToolsSection', () => {
 
   test('renders the Tools empty state when nothing is selected', () => {
     mockWorkspace = false;
-    render(<ToolsSection agentId="a" />);
+    render(<ToolsSection agentId="a" />, { wrapper });
     expect(screen.getByText('com_ui_tools_empty')).toBeInTheDocument();
   });
 
@@ -283,7 +284,7 @@ describe('ToolsSection', () => {
       }),
     );
 
-    render(<ToolsSection agentId="a" />);
+    render(<ToolsSection agentId="a" />, { wrapper });
 
     const row = screen.getByRole('button', { name: 'remove-shared' });
     expect(row).toHaveTextContent(count);
@@ -294,13 +295,13 @@ describe('ToolsSection', () => {
 
   test('does not show an unattached consume-only server', () => {
     mockMcpServers.set('shared', makeMcpServer({ serverName: 'shared', consumeOnly: true }));
-    render(<ToolsSection agentId="a" />);
+    render(<ToolsSection agentId="a" />, { wrapper });
     expect(screen.queryByRole('button', { name: 'remove-shared' })).not.toBeInTheDocument();
   });
 
   test('keeps an attached missing server visible as needing setup', () => {
     mockAgentTools = ['search_mcp_missing'];
-    render(<ToolsSection agentId="a" />);
+    render(<ToolsSection agentId="a" />, { wrapper });
     expect(screen.getByRole('button', { name: 'remove-missing' })).toHaveAttribute(
       'data-status',
       'needs_setup',
@@ -327,7 +328,7 @@ describe('ToolsSection', () => {
       },
     ];
 
-    render(<ToolsSection agentId="a" />);
+    render(<ToolsSection agentId="a" />, { wrapper });
 
     expect(screen.getByRole('button', { name: 'remove-runtime' })).toHaveTextContent('2');
   });
@@ -335,7 +336,7 @@ describe('ToolsSection', () => {
   test('opens the config dialog instead of toggling when a file-backed built-in holds files', () => {
     mockSelected = [fileSearchItem];
     mockFileEntries = { contextFiles: [], knowledgeFiles: [['f1', {}]], codeFiles: [] };
-    render(<ToolsSection agentId="a" />);
+    render(<ToolsSection agentId="a" />, { wrapper });
     fireEvent.click(screen.getByRole('button', { name: 'remove-file_search' }));
     expect(screen.getByTestId('item-dialog')).toHaveTextContent('file_search');
     expect(mockSetValue).not.toHaveBeenCalledWith('file_search', false, expect.anything());
@@ -344,7 +345,7 @@ describe('ToolsSection', () => {
   test('toggles the flag off when a file-backed built-in has no files', () => {
     mockSelected = [fileSearchItem];
     mockFileEntries = { contextFiles: [], knowledgeFiles: [], codeFiles: [] };
-    render(<ToolsSection agentId="a" />);
+    render(<ToolsSection agentId="a" />, { wrapper });
     fireEvent.click(screen.getByRole('button', { name: 'remove-file_search' }));
     expect(screen.queryByTestId('item-dialog')).not.toBeInTheDocument();
     expect(mockSetValue).toHaveBeenCalledWith('file_search', false, { shouldDirty: true });
@@ -367,7 +368,7 @@ describe('ToolsSection', () => {
       },
     };
 
-    render(<ToolsSection agentId="a" />);
+    render(<ToolsSection agentId="a" />, { wrapper });
     fireEvent.click(screen.getByRole('button', { name: 'remove-execute_code' }));
 
     expect(mockSetValue).toHaveBeenCalledWith('execute_code', false, { shouldDirty: true });
@@ -395,7 +396,7 @@ test.each(['subagents', 'handoffs'] as const)(
     const handoff = { from: 'parent', to: 'reviewer' };
     const direct = { from: 'parent', to: ['left', 'right'] };
     mockFormValues = { subagents, edges: [handoff, direct] };
-    render(<ToolsSection agentId="a" />);
+    render(<ToolsSection agentId="a" />, { wrapper });
     fireEvent.click(screen.getByRole('button', { name: `remove-${id}` }));
     expect(mockSetValue.mock.calls).toEqual(
       id === 'subagents'
@@ -416,7 +417,7 @@ describe('ToolsSection in the panel', () => {
     ];
     mockFileEntries = { contextFiles: [], knowledgeFiles: [], codeFiles: [['f1', {}]] };
     mockCatalog = mockSelected;
-    render(<ToolsSection agentId="a" />);
+    render(<ToolsSection agentId="a" />, { wrapper });
     fireEvent.click(screen.getByRole('switch', { name: 'Run Code' }));
     expect(screen.getByTestId('item-dialog')).toHaveTextContent('execute_code');
     expect(mockSetValue).not.toHaveBeenCalled();
@@ -433,7 +434,7 @@ describe('ToolsSection in the panel', () => {
     };
     mockSelected = [tool];
     mockFormValues = { tools: ['wolfram'] };
-    render(<ToolsSection agentId="a" />);
+    render(<ToolsSection agentId="a" />, { wrapper });
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_manage' }));
     fireEvent.click(screen.getByRole('button', { name: 'dialog-remove' }));
     expect(mockSetValue).toHaveBeenCalledWith('tools', [], { shouldDirty: true });
