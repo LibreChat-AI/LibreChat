@@ -155,6 +155,41 @@ describe.each(['standalone', 'replica set'])(
         await Promise.all([guilds, bindings, consents].map((rows) => rows.deleteMany({})));
       }));
 
+    it('leaves member links with the owner when an earlier takeover writes late', () =>
+      tenant(async () => {
+        const first = request();
+        await storage.configure(first);
+        const bindings = createBindingModel(db);
+        const owned = { tenantId, applicationId: first.applicationId, applicationOwner: owner };
+        await bindings.collection.insertOne({
+          ...owned,
+          installationOwner: owner,
+          externalChannelId: '3',
+        });
+        const manager = new mongoose.Types.ObjectId();
+        await db.models.User.collection.insertOne({ _id: manager, tenantId });
+        const takeover = {
+          ...request(),
+          actorId: String(manager),
+          expectedRevision: first.operationId,
+        };
+        const back = { ...request(), expectedRevision: takeover.operationId };
+        // The first link write of the takeover lands only after the owner took the app back.
+        const update = bindings.updateMany.bind(bindings);
+        jest
+          .spyOn(bindings, 'updateMany')
+          .mockImplementationOnce(((...args: Parameters<typeof update>) =>
+            storage.configure(back).then(() => update(...args))) as typeof update);
+        await storage.configure(takeover);
+        await expect(storage.read(first.applicationId)).resolves.toMatchObject({
+          createdBy: owner,
+        });
+        await expect(bindings.collection.findOne({})).resolves.toMatchObject({
+          applicationOwner: owner,
+        });
+        await bindings.collection.deleteMany({});
+      }));
+
     it('resumes an unpublished reservation without exposing it through reads', () =>
       tenant(async () => {
         const input = request();

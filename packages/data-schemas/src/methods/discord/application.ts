@@ -82,11 +82,7 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
       { writeConcern: { w: 'majority', j: true } },
     );
   }
-  /**
-   * Moves servers, channels and member links to the owner and generation a transfer set. Each move
-   * names the generation or owner it leaves, so a sweep that resumes after a later takeover finds
-   * nothing left to move.
-   */
+  /** Moves servers, channels and member links to the owner and generation a transfer set. */
   async function finishTransfer(
     record: Pick<ApplicationRecord, '_id' | 'tenantId' | 'createdBy' | 'revision' | 'movedFrom'> & {
       generation?: string;
@@ -96,29 +92,39 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
     if (!from) return;
     const tenantId = record.tenantId ?? null;
     const owned = { tenantId, applicationId: record._id };
-    const owner = { applicationOwner: record.createdBy };
     const options = { overwriteImmutable: true, writeConcern: { w: 'majority' as const, j: true } };
     const guilds = createGuildModel(db);
     // A server still being connected was authorized for the previous owner; it starts over.
-    await guilds.deleteMany({ ...owned, generation: from.generation, state: 'pending' });
+    await guilds.deleteMany({ ...owned, generation: from, state: 'pending' });
     await guilds.updateMany(
-      { ...owned, generation: from.generation },
-      { $set: { ...owner, generation: record.generation ?? record.revision } },
+      { ...owned, generation: from },
+      {
+        $set: {
+          applicationOwner: record.createdBy,
+          generation: record.generation ?? record.revision,
+        },
+      },
       options,
     );
-    const left = { ...owned, applicationOwner: from.owner };
-    await Promise.all([
-      createBindingModel(db).updateMany(left, { $set: owner }, options),
-      createConsentModel(db).updateMany(left, { $set: owner }, options),
-    ]);
+    // Links carry no generation, so they converge on whoever owns the application once written:
+    // a sweep resuming after a later takeover reads the new owner and writes it again.
+    const [bindings, consents] = [createBindingModel(db), createConsentModel(db)];
+    for (let owner: string | undefined = record.createdBy; owner; ) {
+      const moved = { ...owned, applicationOwner: { $ne: owner } };
+      const update = { $set: { applicationOwner: owner } };
+      await Promise.all([
+        bindings.updateMany(moved, update, options),
+        consents.updateMany(moved, update, options),
+      ]);
+      const now = await applications
+        .findOne({ _id: record._id, tenantId })
+        .select('createdBy')
+        .read('primary')
+        .lean();
+      owner = now && now.createdBy !== owner ? now.createdBy : undefined;
+    }
     await applications.updateOne(
-      {
-        _id: record._id,
-        tenantId,
-        revision: record.revision,
-        'movedFrom.generation': from.generation,
-        'movedFrom.owner': from.owner,
-      },
+      { _id: record._id, tenantId, revision: record.revision, movedFrom: from },
       { $unset: { movedFrom: '' } },
       { writeConcern: options.writeConcern },
     );
@@ -386,7 +392,7 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
             : {
                 createdBy: actorId,
                 generation: revision,
-                movedFrom: { generation, owner: current.createdBy },
+                movedFrom: generation,
               };
         const updated = await applications
           .findOneAndUpdate(
