@@ -128,10 +128,10 @@ const buttonVariantRecipe = cva(
           'bg-surface-destructive text-text-on-status hover:bg-surface-destructive-hover theme-destructive-soft:bg-surface-destructive/10 theme-destructive-soft:text-text-destructive theme-destructive-soft:hover:bg-surface-destructive/14 theme-destructive-soft:hover:active:bg-surface-destructive/17',
         outline:
           'text-text-primary border border-border-light bg-transparent hover:bg-surface-hover hover:active:bg-surface-pressed hover:text-text-primary',
-        /** A way into the sign-in flow (a passkey, an identity provider): an outlined row with a
-         *  firmer edge and a larger label than `outline`, so it reads beside the auth fields. */
+        /** A way into the sign-in flow (a passkey, an identity provider): an outlined row with the
+         *  control border and a larger label than `outline`, so it matches the auth fields. */
         provider:
-          'text-text-primary border border-border-medium bg-transparent text-1sm font-medium hover:bg-surface-hover hover:active:bg-surface-pressed',
+          'text-text-primary border border-border-control bg-transparent text-1sm font-medium hover:bg-surface-hover hover:active:bg-surface-pressed',
         /**
          * A control floating over scrolling content, such as the scroll-to-bottom chip. A theme that
          * draws no chrome outline gives it an opaque fill and a lift instead, so it never reads as a
