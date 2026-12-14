@@ -598,6 +598,7 @@ describe('HoverButtons submission state', () => {
   }
 
   it('withholds and restores rerun on a settled row as a send starts and ends', () => {
+    jest.useFakeTimers();
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const regenerate = jest.fn();
     const buttons = (
@@ -656,8 +657,11 @@ describe('HoverButtons submission state', () => {
     expect(rerun).not.toHaveAttribute('aria-hidden');
     expect(rerun).not.toHaveAttribute('data-concealed');
     expect(rerun).not.toHaveClass('lg:invisible');
+    /** A regenerate holds its spin for a second; the next press counts once that has passed. */
+    act(() => jest.advanceTimersByTime(1000));
     fireEvent.click(rerun);
     expect(regenerate).toHaveBeenCalledTimes(2);
+    jest.useRealTimers();
   });
 });
 
