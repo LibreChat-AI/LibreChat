@@ -186,7 +186,7 @@ describe('listing blobs', () => {
 });
 
 describe('discardListingVersion', () => {
-  it('removes the blobs of the discarded version that no other version uses', async () => {
+  it('deletes the pending version and leaves its blobs to the sweep', async () => {
     const [shared, own] = ['f', '9'].map((char) => char.repeat(64));
     await inTenant('t1', async () => {
       const card = { name: 'Writer', summary: '', category: '', tags: [] };
@@ -220,7 +220,8 @@ describe('discardListingVersion', () => {
       const discarded = await cut('discarded', [shared, own]);
       await listings.discardListingVersion(discarded._id);
       expect(await listings.getListingBlob(shared)).toBe('shared');
-      expect(await listings.getListingBlob(own)).toBeNull();
+      expect(await listings.getListingBlob(own)).toBe('own');
+      expect(await mongoose.models.ListingVersion.exists({ _id: discarded._id })).toBeNull();
     });
   });
 });

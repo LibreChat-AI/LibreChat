@@ -829,9 +829,11 @@ export function createListingModerationMethods(
     if (listing.state !== 'removed' || listing.kind === 'mcpServer') {
       return { ok: false, code: 'invalid_state' };
     }
-    if (
-      await Job().exists({ listingId, type: 'takedown', state: { $in: ['pending', 'running'] } })
-    ) {
+    const jobs = await Job()
+      .find({ listingId, type: 'takedown' }, { _id: 1, state: 1 })
+      .read('primary')
+      .lean<Array<{ _id: Types.ObjectId; state: string }>>();
+    if (jobs.some((job) => job.state !== 'done')) {
       return { ok: false, code: 'invalid_state' };
     }
     /** Idempotent writes first: a failure leaves the listing removed and the restore retryable. */
@@ -843,7 +845,17 @@ export function createListingModerationMethods(
       );
     }
     await Install().updateMany({ listingId, state: 'disabled' }, { $set: { state: 'active' } });
-    await Job().deleteMany({ listingId, type: 'takedown' });
+    /**
+     * Only the finished jobs validated above are cleared, and only while still finished: a takedown
+     * another moderator queued since keeps its job, and the listing stays removed for it to run.
+     */
+    const cleared = await Job().deleteMany({
+      _id: { $in: jobs.map((job) => job._id) },
+      state: 'done',
+    });
+    if (cleared.deletedCount < jobs.length) {
+      return { ok: false, code: 'invalid_state' };
+    }
     const result = await Listing().updateOne(
       { _id: listingId, state: 'removed' },
       {

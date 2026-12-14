@@ -621,24 +621,8 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
 
   async function discardListingVersion(versionId: Id): Promise<void> {
     const ListingVersion = mongoose.models.ListingVersion as Model<IListingVersionDocument>;
-    const version = await ListingVersion.findOneAndDelete(
-      { _id: versionId, 'review.state': 'pending' },
-      { projection: { files: 1 } },
-    ).lean<{ files?: Array<{ sha256: string }> }>();
-    const hashes = [...new Set((version?.files ?? []).map((file) => file.sha256))];
-    if (hashes.length === 0) {
-      return;
-    }
-    /** Blobs are shared by hash, so only those no remaining version points at are removed. */
-    const kept = await ListingVersion.find({ 'files.sha256': { $in: hashes } }, { files: 1 }).lean<
-      Array<{ files?: Array<{ sha256: string }> }>
-    >();
-    const used = new Set(kept.flatMap((row) => (row.files ?? []).map((file) => file.sha256)));
-    const orphaned = hashes.filter((hash) => !used.has(hash));
-    if (orphaned.length > 0) {
-      const ListingBlob = mongoose.models.ListingBlob as Model<IListingBlobDocument>;
-      await ListingBlob.deleteMany({ sha256: { $in: orphaned } });
-    }
+    /** Blobs are shared by hash and may be reused by a concurrent publication, so the age-guarded sweep collects them. */
+    await ListingVersion.deleteOne({ _id: versionId, 'review.state': 'pending' });
   }
 
   /** A listing whose first version, or resubmission after a rejection, awaits review shows as `pending`. */

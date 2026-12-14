@@ -374,9 +374,14 @@ export function createPublishService(deps: PublishDeps): PublishService {
       await db.discardListingVersion(version._id.toString());
       return fail(ListingErrorCodes.REMOVED);
     }
+    /** Content a removed listing carried goes back to a moderator, whoever republishes it. */
+    const held =
+      review ||
+      (context.config.moderation.autoApprove.includes(kind.kind) &&
+        (await db.hasRemovedVersionHash(prepared.hash)));
     /** A promoted listing is an endorsement: its card and content change only through a moderator. */
     const allowed =
-      !review &&
+      !held &&
       stored?.promoted !== true &&
       context.config.moderation.autoApprove.includes(kind.kind);
     let auto = false;
@@ -594,9 +599,7 @@ export function createPublishService(deps: PublishDeps): PublishService {
       accessRoleId: AccessRoleIds.LISTING_OWNER,
       grantedBy: context.user.id,
     });
-    /** Content a removed listing carried goes back to a moderator, whoever republishes it. */
-    const review = await db.hasRemovedVersionHash(prepared.value.hash);
-    const result = await cut(context, kind, listing, prepared.value, request, review);
+    const result = await cut(context, kind, listing, prepared.value, request);
     return result.ok
       ? {
           ok: true,

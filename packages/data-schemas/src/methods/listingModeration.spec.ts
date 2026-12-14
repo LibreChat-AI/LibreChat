@@ -234,6 +234,37 @@ describe('listing and restoring', () => {
       });
     });
   });
+
+  it('keeps the listing removed when a takedown is queued again during a restore', async () => {
+    await inTenant('t-restore-race', async () => {
+      const listing = await createPublished();
+      await moderation.takedownListing({
+        listingId: listing._id,
+        reason: 'spam',
+        disableCopies: false,
+      });
+      await mongoose.models.ListingJob.updateOne(
+        { listingId: listing._id },
+        { $set: { state: 'done' } },
+      );
+      const install = mongoose.models.Install;
+      const original = install.updateMany.bind(install);
+      const spy = jest.spyOn(install, 'updateMany').mockImplementationOnce(((
+        ...args: unknown[]
+      ) => {
+        void args;
+        return mongoose.models.ListingJob.updateOne(
+          { listingId: listing._id },
+          { $set: { state: 'pending' } },
+        ).then(() => original({ _id: null }, {}));
+      }) as never);
+      const result = await moderation.restoreListing(listing._id);
+      spy.mockRestore();
+      expect(result).toEqual({ ok: false, code: 'invalid_state' });
+      expect(await stateOf(listing._id)).toBe('removed');
+      expect(await mongoose.models.ListingJob.countDocuments({ listingId: listing._id })).toBe(1);
+    });
+  });
 });
 
 describe('review decisions', () => {
