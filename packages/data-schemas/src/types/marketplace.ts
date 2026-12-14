@@ -180,6 +180,8 @@ export interface IInstall {
   error?: { code: string };
   idempotencyKey: string;
   attempts: number;
+  /** Dependency skill ids this install created and has yet to switch on, kept across a retry. */
+  pendingActivation?: string[];
   createdAt?: Date;
   updatedAt?: Date;
 }

@@ -21,6 +21,8 @@ export interface InstallRow {
   state: InstallState;
   attempts?: number;
   error?: { code: string };
+  /** Dependency skill ids this install created and still has to switch on. */
+  pendingActivation?: string[];
 }
 
 export interface InstallPrincipal {
@@ -85,6 +87,8 @@ export interface InstallDb {
     attempts?: number;
     error?: { code: string };
   }) => Promise<InstallRow | null>;
+  addPendingActivation: (id: string, dependencyIds: string[]) => Promise<void>;
+  clearPendingActivation: (id: string) => Promise<void>;
   deleteInstall: (id: string) => Promise<boolean>;
   recountListingInstalls: (listingId: string) => Promise<number>;
 }

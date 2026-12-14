@@ -10,7 +10,7 @@ import {
   normalizeServerName,
 } from 'librechat-data-provider';
 import type { MCPOptions, TMarketplaceConfigInput } from 'librechat-data-provider';
-import type { AllMethods } from '@librechat/data-schemas';
+import type { PluginAuthMethods } from '@librechat/data-schemas';
 import type { MCPOAuthTeardownOptions, OAuthAclSubject } from '~/mcp/oauth/cleanup';
 import type { AddServerResult, ParsedServerConfig } from '~/mcp/types';
 import type { ApprovalCommit, ApprovedListing } from './approval';
@@ -23,22 +23,53 @@ import { getMissingCustomUserVars } from '~/mcp/utils';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { createDistributedLock } from '~/cache/lock';
 
-type Methods = Pick<
-  AllMethods,
-  | 'getListing'
-  | 'getListingVersion'
-  | 'setListingMaterialized'
-  | 'setListingMaterializedVersion'
-  | 'setListingVersionTools'
-  | 'findMCPServerByObjectId'
-  | 'findMCPServerByListingId'
-  | 'findMCPServerViewerEntries'
-  | 'findMCPServerViewerUserIds'
-  | 'findMCPServerOAuthTokenUserIds'
-  | 'findPluginAuthsByKeys'
-  | 'getUserPrincipals'
-  | 'orphanListingInstalls'
->;
+/** Anything that prints as an id, so a driver id type fits without being named here. */
+interface Ref {
+  toString(): string;
+}
+
+/** The listing fields the MCP flow reads. */
+export interface ListingMCPRow {
+  kind: string;
+  state: string;
+  ownerId: Ref;
+  materializedId?: Ref | null;
+  materializedVersion?: number | null;
+  latestVersion?: number | null;
+  latestVersionId?: Ref | null;
+}
+
+/** The marketplace-owned server fields the MCP flow reads. */
+export interface ListingMCPServerRow {
+  _id: Ref;
+  serverName: string;
+  config?: { apiKey?: unknown; oauth?: unknown; requiresOAuth?: boolean; [key: string]: unknown };
+}
+
+/** The database methods the MCP flow calls, with plain values; the data-schemas methods object satisfies it. */
+export interface ListingMCPDb {
+  getListing: (id: string, options?: { primary?: boolean }) => Promise<ListingMCPRow | null>;
+  getListingVersion: (
+    listingId: string,
+    versionId: string,
+    options?: { primary?: boolean },
+  ) => Promise<{ version: number; payload: unknown } | null>;
+  setListingMaterialized: (listingId: string, serverId: string) => Promise<void>;
+  setListingMaterializedVersion: (listingId: string, version: number) => Promise<void>;
+  setListingVersionTools: (versionId: string, tools: string[]) => Promise<void>;
+  findMCPServerByObjectId: (id: string) => Promise<ListingMCPServerRow | null>;
+  findMCPServerByListingId: (
+    listingId: string,
+    options?: { primary?: boolean },
+  ) => Promise<ListingMCPServerRow | null>;
+  findMCPServerViewerEntries: (serverId: string) => Promise<OAuthAclSubject[]>;
+  findMCPServerViewerUserIds: (entries: OAuthAclSubject[]) => Promise<string[]>;
+  findMCPServerOAuthTokenUserIds: (serverName: string) => Promise<string[]>;
+  /** The keyed lookup the shared auth-map reader takes. */
+  findPluginAuthsByKeys: PluginAuthMethods['findPluginAuthsByKeys'];
+  getUserPrincipals: (params: { userId: string }) => Promise<OAuthAclSubject[]>;
+  orphanListingInstalls: (listingId: string) => Promise<void>;
+}
 
 /** The registry operations a marketplace server goes through, the same ones a user server does. */
 export interface ListingMCPRegistry {
@@ -67,7 +98,7 @@ export interface ListingMCPRegistry {
 }
 
 export interface ListingMCPDeps {
-  db: Methods;
+  db: ListingMCPDb;
   getRegistry: () => ListingMCPRegistry;
   /** Moves the shared tool-catalog fence, so every replica drops its connection on next use. */
   invalidateCachedTools: (options: { userId: string; serverName: string }) => Promise<unknown>;
