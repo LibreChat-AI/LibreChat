@@ -166,7 +166,7 @@ for (const [action, endpoint] of [
       if (bulk) {
         await openSettings(page);
         const settings = page.getByRole('dialog', { name: 'Settings' });
-        await settings.getByRole('tab', { name: 'Data & Privacy' }).click();
+        await settings.getByRole('tab', { name: 'Data controls' }).click();
         await settings.getByRole('button', { name: action }).click();
         const archive = action === 'Archive all chats';
         await page

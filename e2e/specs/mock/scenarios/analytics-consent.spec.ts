@@ -96,7 +96,7 @@ async function openNewChat(page: Page) {
 async function openDataSettings(page: Page) {
   await openSettings(page);
   const dialog = page.getByRole('dialog');
-  await dialog.getByRole('tab', { name: 'Data & Privacy' }).click();
+  await dialog.getByRole('tab', { name: 'Data controls' }).click();
   return dialog.getByRole('switch', { name: 'Allow analytics' });
 }
 
@@ -250,7 +250,7 @@ test.describe('analytics consent', () => {
 
     await openSettings(page);
     const dialog = page.getByRole('dialog');
-    await dialog.getByRole('tab', { name: 'Data & Privacy' }).click();
+    await dialog.getByRole('tab', { name: 'Data controls' }).click();
     await expect(dialog.getByRole('button', { name: 'Archive all chats' })).toBeVisible();
     await expect(dialog.getByRole('switch', { name: 'Allow analytics' })).toHaveCount(0);
     expect(gtm.requests()).toBe(0);
@@ -273,7 +273,7 @@ test.describe('analytics consent', () => {
     /** There is no choice left for the viewer, so Settings offers none. */
     await openSettings(page);
     const dialog = page.getByRole('dialog');
-    await dialog.getByRole('tab', { name: 'Data & Privacy' }).click();
+    await dialog.getByRole('tab', { name: 'Data controls' }).click();
     await expect(dialog.getByRole('button', { name: 'Archive all chats' })).toBeVisible();
     await expect(dialog.getByRole('switch', { name: 'Allow analytics' })).toHaveCount(0);
   });
