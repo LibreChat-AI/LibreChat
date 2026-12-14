@@ -20,12 +20,16 @@ export default function Action({
   searchProvider,
   scraperProvider,
   rerankerType,
+  onDone,
 }: {
   authTypes?: [string, AuthType][];
   isToolAuthenticated?: boolean;
   searchProvider?: SearchProviders;
   scraperProvider?: ScraperProviders;
   rerankerType?: RerankerTypes;
+  /** Given by the web search dialog: the key form renders in place and this runs after it
+   *  saves or revokes, instead of a button opening the form in a dialog of its own. */
+  onDone?: () => void;
 }) {
   const localize = useLocalize();
   const { setValue } = useFormContext<AgentForm>();
@@ -39,10 +43,18 @@ export default function Action({
   } = useSearchApiKeyForm({
     onSubmit: () => {
       setValue(AgentCapabilities.web_search, true, { shouldDirty: true });
+      if (onDone) {
+        onDone();
+        return;
+      }
       setTimeout(() => apiKeyButtonRef.current?.focus(), 100);
     },
     onRevoke: () => {
       setValue(AgentCapabilities.web_search, false, { shouldDirty: true });
+      if (onDone) {
+        onDone();
+        return;
+      }
       setTimeout(() => apiKeyButtonRef.current?.focus(), 100);
     },
   });
@@ -51,6 +63,26 @@ export default function Action({
 
   if (!isUserProvided) {
     return null;
+  }
+
+  if (onDone) {
+    return (
+      <ApiKeyDialog
+        inline
+        isOpen
+        onOpenChange={() => undefined}
+        onSubmit={onSubmit}
+        authTypes={authTypes}
+        onRevoke={handleRevokeApiKey}
+        register={keyFormMethods.register}
+        setValue={keyFormMethods.setValue}
+        isToolAuthenticated={isToolAuthenticated}
+        handleSubmit={keyFormMethods.handleSubmit}
+        searchProvider={searchProvider}
+        scraperProvider={scraperProvider}
+        rerankerType={rerankerType}
+      />
+    );
   }
 
   return (

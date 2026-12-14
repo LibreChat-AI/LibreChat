@@ -464,4 +464,30 @@ describe('ApiKeyDialog', () => {
     expect(screen.getByText('com_ui_web_search_scraper')).toBeInTheDocument();
     expect(screen.queryByText('com_ui_web_search_reranker')).not.toBeInTheDocument();
   });
+
+  it('inline, saves the keys from its own Save and offers Revoke once keys are saved', () => {
+    mockUseGetStartupConfig.mockReturnValue({ data: {} });
+    const onSubmit = jest.fn();
+    const onRevoke = jest.fn();
+    const { rerender } = render(
+      <ApiKeyDialog {...defaultProps} inline onSubmit={onSubmit} onRevoke={onRevoke} />,
+    );
+
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'com_ui_revoke_keys' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_save' }));
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <ApiKeyDialog
+        {...defaultProps}
+        inline
+        isToolAuthenticated
+        onSubmit={onSubmit}
+        onRevoke={onRevoke}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_revoke_keys' }));
+    expect(onRevoke).toHaveBeenCalledTimes(1);
+  });
 });

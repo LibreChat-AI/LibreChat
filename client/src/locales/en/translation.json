@@ -1987,6 +1987,7 @@
   "com_ui_any": "Any",
   "com_ui_any_time": "Any time",
   "com_ui_api_key": "API Key",
+  "com_ui_api_url": "API URL",
   "com_ui_api_key_create_error": "Failed to create API key",
   "com_ui_api_key_created": "API key created successfully",
   "com_ui_api_key_delete_confirm": "Delete \"{{0}}\"? This action cannot be undone.",
