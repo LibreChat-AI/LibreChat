@@ -1,6 +1,6 @@
 import React, { memo, useRef, useState, useCallback, useEffect } from 'react';
 import * as Ariakit from '@ariakit/react';
-import { getTagsForRating } from 'librechat-data-provider';
+import { getTagByKey, getTagsForRating } from 'librechat-data-provider';
 import {
   AlertCircle,
   PenTool,
@@ -26,7 +26,7 @@ import {
   OGDialogContent,
   dropdownItemSpacing,
 } from '@librechat/client';
-import type { TFeedback, TFeedbackTag } from 'librechat-data-provider';
+import type { TFeedback, TFeedbackTag, TFeedbackTagKey } from 'librechat-data-provider';
 import type { NamedExoticComponent } from 'react';
 
 import Flyout from './Flyout';
@@ -73,7 +73,7 @@ function FeedbackOptionButton({
         'text-text-primary focus:bg-surface-hover h-auto w-full justify-start text-start',
         dropdownItemSpacing,
       )}
-      render={<Button variant="ghost" aria-label={label} />}
+      render={<Button variant="ghost" />}
       onClick={(e) => {
         onClick(e);
         menu?.hide();
@@ -82,7 +82,9 @@ function FeedbackOptionButton({
       <Icon size="1.1875rem" aria-hidden="true" />
       <span className="flex-1">{label}</span>
       {checked && <Check className="size-4 shrink-0" aria-hidden="true" />}
-      {checked && <Ariakit.VisuallyHidden>{localize('com_a11y_selected')}</Ariakit.VisuallyHidden>}
+      {checked && (
+        <Ariakit.VisuallyHidden>{` ${localize('com_a11y_selected')}`}</Ariakit.VisuallyHidden>
+      )}
     </Ariakit.MenuItem>
   );
 }
@@ -162,15 +164,26 @@ function FeedbackButtons({
   );
 }
 
+/** A loaded message carries its stored tag as a bare key; the panel and dialog need the tag itself. */
+function resolveTag(feedback: TFeedback | undefined): TFeedback | undefined {
+  const tag: TFeedbackTag | string | undefined = feedback?.tag;
+  if (!feedback || typeof tag !== 'string') {
+    return feedback;
+  }
+  return { ...feedback, tag: getTagByKey(tag as TFeedbackTagKey) };
+}
+
 function Feedback({ handleFeedback, feedback: initialFeedback }: FeedbackProps) {
   const localize = useLocalize();
   const triggerRef = useRef<HTMLButtonElement>(null);
   const previousRating = useRef<TFeedback['rating'] | undefined>(initialFeedback?.rating);
   const [openDialog, setOpenDialog] = useState(false);
-  const [feedback, setFeedback] = useState<TFeedback | undefined>(initialFeedback);
+  const [feedback, setFeedback] = useState<TFeedback | undefined>(() =>
+    resolveTag(initialFeedback),
+  );
 
   useEffect(() => {
-    setFeedback(initialFeedback);
+    setFeedback(resolveTag(initialFeedback));
   }, [initialFeedback]);
 
   const propagateMinimal = useCallback(

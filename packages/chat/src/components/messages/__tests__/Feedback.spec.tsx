@@ -3,6 +3,7 @@
  */
 import * as Ariakit from '@ariakit/react';
 import { fireEvent, render, screen, within } from '@testing-library/react';
+import type { TFeedback } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import { initEnglish } from '../../../__fixtures__/i18n';
 import Feedback from '../Feedback';
@@ -43,6 +44,21 @@ describe('Feedback', () => {
     expect(handleFeedback).toHaveBeenCalledWith({
       feedback: { rating, tag: expect.objectContaining({ key }) },
     });
+  });
+
+  it('checks the stored reason of a rating loaded with its tag as a bare key', async () => {
+    const stored = { rating: 'thumbsUp', tag: 'accurate_reliable' } as unknown as TFeedback;
+    render(
+      <InMenu>
+        <Feedback handleFeedback={handleFeedback} feedback={stored} />
+      </InMenu>,
+    );
+
+    fireEvent.click(screen.getByRole('menuitem', { name: /^Love this selected$/i }));
+    const panel = await screen.findByRole('menu', { name: 'Love this' });
+    expect(
+      await within(panel).findByRole('menuitem', { name: /^Accurate and Reliable selected$/i }),
+    ).toBeVisible();
   });
 
   it('asks for a comment when the "other" tag is picked', async () => {
