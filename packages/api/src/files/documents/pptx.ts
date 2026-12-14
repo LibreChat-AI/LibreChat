@@ -136,7 +136,8 @@ function extractPptxParts(buffer: Buffer): Promise<PptxParts> {
 /**
  * Pull the visible text out of a slide XML. PPTX text lives in `<a:t>`
  * elements, grouped by `<a:p>` (paragraph). We keep paragraph boundaries so
- * the rendered slide preserves bullet/line structure.
+ * the rendered slide preserves bullet/line structure, and a soft line break
+ * (`<a:br>`) inside a paragraph as a newline.
  *
  * Pure regex (no DOMParser available in Node by default; the markup is
  * tightly defined by the OOXML spec, so regex is robust enough for the text-
@@ -148,9 +149,9 @@ function extractSlideText(xml: string): { title: string; body: string[] } {
   for (const match of paragraphMatches) {
     const innerXml = match[1];
     const runs: string[] = [];
-    const runMatches = innerXml.matchAll(/<a:t\b[^>]*>([\s\S]*?)<\/a:t>/g);
+    const runMatches = innerXml.matchAll(/<a:t\b[^>]*>([\s\S]*?)<\/a:t>|<a:br\b[^>]*>/g);
     for (const run of runMatches) {
-      runs.push(decodeXmlEntities(run[1]));
+      runs.push(run[1] == null ? '\n' : decodeXmlEntities(run[1]));
     }
     const text = runs.join('').trim();
     if (text.length > 0) {
@@ -176,7 +177,8 @@ function decodeXmlEntities(input: string): string {
 /**
  * File-name numbers of the slides in the order the presentation shows them, which `p:sldIdLst`
  * gives through the relationships part. Empty when the package does not say, as for a deck
- * without those parts.
+ * without those parts or with a listed slide whose target is not a `slides/slideN.xml` path:
+ * a partial order would drop that slide.
  */
 function slideOrder({ presentation, relationships }: PptxParts): number[] {
   if (!presentation || !relationships) {
@@ -185,7 +187,7 @@ function slideOrder({ presentation, relationships }: PptxParts): number[] {
   const targets = new Map<string, number>();
   for (const [tag] of relationships.matchAll(/<Relationship\b[^>]*>/g)) {
     const id = tag.match(/\sId="([^"]+)"/)?.[1];
-    const slide = tag.match(/\sTarget="(?:\/ppt\/)?slides\/slide(\d+)\.xml"/)?.[1];
+    const slide = tag.match(/\sTarget="(?:\/ppt\/|\.\/)?slides\/slide(\d+)\.xml"/)?.[1];
     if (id && slide) {
       targets.set(id, Number.parseInt(slide, 10));
     }
@@ -194,9 +196,10 @@ function slideOrder({ presentation, relationships }: PptxParts): number[] {
   const order: number[] = [];
   for (const [, id] of list.matchAll(/<p:sldId\b[^>]*\sr:id="([^"]+)"/g)) {
     const number = targets.get(id);
-    if (number != null) {
-      order.push(number);
+    if (number == null) {
+      return [];
     }
+    order.push(number);
   }
   return order;
 }

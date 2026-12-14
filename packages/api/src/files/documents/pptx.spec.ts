@@ -9,9 +9,13 @@ const paragraph = (...runs: string[]): string => `<a:p>${runs.map(run).join('')}
 /**
  * A package holding one slide part per entry of `slides`, keyed by the number in its file name.
  * `order` lists those numbers as the presentation shows them; without it the package has no
- * slide list.
+ * slide list. `target` writes the relationship target of a slide.
  */
-async function pptx(slides: Record<number, string>, order?: number[]): Promise<Buffer> {
+async function pptx(
+  slides: Record<number, string>,
+  order?: number[],
+  target = (number: number): string => `slides/slide${number}.xml`,
+): Promise<Buffer> {
   const zip = new JSZip();
   if (order) {
     zip.file(
@@ -23,7 +27,7 @@ async function pptx(slides: Record<number, string>, order?: number[]): Promise<B
     zip.file(
       'ppt/_rels/presentation.xml.rels',
       `<Relationships><Relationship Id="rId100" Target="slideMasters/slideMaster1.xml"/>` +
-        `${order.map((number) => `<Relationship Id="rId${number}" Target="slides/slide${number}.xml"/>`).join('')}` +
+        `${order.map((number) => `<Relationship Id="rId${number}" Target="${target(number)}"/>`).join('')}` +
         `</Relationships>`,
     );
   }
@@ -67,6 +71,24 @@ describe('pptxToText', () => {
     expect(await pptxToText(await pptx(slides, [1]))).toBe('Slide 1\nShown');
   });
 
+  it('resolves a slide target written relative to the current folder', async () => {
+    const slides = { 1: paragraph('Agenda'), 2: paragraph('Opening') };
+    const deck = await pptx(slides, [2, 1], (number) =>
+      number === 2 ? './slides/slide2.xml' : 'slides/slide1.xml',
+    );
+
+    expect(await pptxToText(deck)).toBe('Slide 1\nOpening\n\nSlide 2\nAgenda');
+  });
+
+  it('falls back to file-name order when a listed slide target cannot be resolved', async () => {
+    const slides = { 1: paragraph('Agenda'), 2: paragraph('Opening') };
+    const deck = await pptx(slides, [2, 1], (number) =>
+      number === 2 ? '../ppt/slides/slide2.xml' : 'slides/slide1.xml',
+    );
+
+    expect(await pptxToText(deck)).toBe('Slide 1\nAgenda\n\nSlide 2\nOpening');
+  });
+
   it('falls back to file-name order when the package has no slide list', async () => {
     const deck = await pptx({ 10: paragraph('Tenth'), 2: paragraph('Second') });
 
@@ -88,6 +110,14 @@ describe('pptxToText', () => {
     const deck = await pptx({ 1: paragraph('R&amp;D ', '&lt;draft&gt;') });
 
     expect(await pptxToText(deck)).toBe('Slide 1\nR&D <draft>');
+  });
+
+  it('keeps a soft line break inside a paragraph', async () => {
+    const deck = await pptx({
+      1: `<a:p>${run('First line')}<a:br><a:rPr lang="en-US"/></a:br>${run('Second line')}<a:br/></a:p>`,
+    });
+
+    expect(await pptxToText(deck)).toBe('Slide 1\nFirst line\nSecond line');
   });
 
   it('leaves out slides without text and keeps the positions of the others', async () => {
