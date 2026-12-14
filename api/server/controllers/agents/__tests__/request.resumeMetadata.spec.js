@@ -260,6 +260,7 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  classifyTurnFailure: jest.requireActual('@librechat/api').classifyTurnFailure,
   createScheduleDispatch: jest.requireActual('@librechat/api').createScheduleDispatch,
   createFixedOccurrenceWriter: jest.requireActual('@librechat/api').createFixedOccurrenceWriter,
   admitFixedOccurrence: jest.requireActual('@librechat/api').admitFixedOccurrence,
@@ -6548,6 +6549,71 @@ describe('ResumableAgentController resume metadata', () => {
         expect(outcomes).toEqual([]);
       }
       expect(mockRecordScheduleOutcome).not.toHaveBeenCalled();
+    });
+  });
+
+  describe.each([
+    [
+      'a balance refusal as skipped for the balance',
+      new Error(JSON.stringify({ type: 'token_balance', balance: 0, tokenCost: 12 })),
+      { status: 'skipped_balance' },
+    ],
+    [
+      'a provider failure as an error',
+      new Error('provider exploded'),
+      { status: 'error', error: 'provider exploded' },
+    ],
+  ])('when a triggered turn fails, it settles %s', (_name, failure, expected) => {
+    // Finishing the failed job aborts its controller, as the real manager does for every
+    // terminal status: the failure must be classified from the signal as it was before that.
+    it('reports the failure, not a stop', async () => {
+      const settleTriggeredRun = require('~/server/services/Events/settle');
+      settleTriggeredRun.mockClear();
+      const abortController = new AbortController();
+      mockGenerationJobManager.createJob.mockResolvedValueOnce({
+        createdAt: 1000,
+        metadata: { checkpointNamespace: '1000' },
+        readyPromise: Promise.resolve(),
+        abortController,
+        emitter: { on: jest.fn() },
+      });
+      mockGenerationJobManager.completeJob.mockImplementationOnce(
+        async (_streamId, _error, _createdAt, options) => {
+          await options?.beforeErrorPublication?.();
+          abortController.abort();
+          return true;
+        },
+      );
+      const req = {
+        user: { id: 'user-123' },
+        body: {
+          text: 'Run the event.',
+          messageId: 'user-msg',
+          conversationId: 'conversation-123',
+          endpointOption: { endpoint: 'agents', modelOptions: { model: 'gpt-4.1' } },
+        },
+        config: {},
+      };
+      const client = { options: {}, sendMessage: jest.fn().mockRejectedValue(failure) };
+
+      await AgentController(
+        req,
+        createResumableResponse(),
+        jest.fn(),
+        jest.fn().mockResolvedValue({ client }),
+        null,
+      );
+      await nextTick();
+
+      expect(abortController.signal.aborted).toBe(true);
+      expect(settleTriggeredRun.mock.calls.map(([, outcome]) => outcome)).toEqual([
+        {
+          ...expected,
+          conversationId: 'conversation-123',
+          clearConversationId: false,
+          jobCreatedAt: 1000,
+        },
+      ]);
     });
   });
 
