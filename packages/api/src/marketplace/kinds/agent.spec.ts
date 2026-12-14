@@ -156,9 +156,11 @@ async function kindWith(
       ? {}
       : { listingId: new Types.ObjectId(options.docsListing ?? DOCS_LISTING) }),
   });
-  if (options.actions?.length) {
+  /** The fixture agent references `action`, so it is stored unless a test passes its own set. */
+  const stored = options.actions ?? (doc.actions?.length ? [action] : []);
+  if (stored.length) {
     await mongoose.models.Action.collection.insertMany(
-      options.actions.map((entry) => ({
+      stored.map((entry) => ({
         ...entry,
         user: AUTHOR,
         agent_id: doc.id,
@@ -329,6 +331,15 @@ describe('agent kind', () => {
     expect(loaded).toEqual({
       ok: false,
       error: { code: ListingErrorCodes.DEPENDENCY_MISSING, path: 'tools.search_mcp_docs' },
+    });
+  });
+
+  it('refuses an agent whose referenced action no longer exists', async () => {
+    const loaded = await load(await kindWith(agent, { actions: [] }));
+
+    expect(loaded).toEqual({
+      ok: false,
+      error: { code: ListingErrorCodes.DEPENDENCY_MISSING, path: 'actions.0' },
     });
   });
 

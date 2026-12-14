@@ -592,8 +592,8 @@ export function createAgentKind(deps: AgentKindDeps): MarketplaceKind {
       if (scope === SkillsScope.all) {
         return fail(ListingErrorCodes.INVALID, 'skills_scope');
       }
-      const bound = skillsOff ? [] : (agent.skills ?? []);
-      if (new Set(bound).size > cap) {
+      const bound = [...new Set(skillsOff ? [] : (agent.skills ?? []))];
+      if (bound.length > cap) {
         return fail(ListingErrorCodes.INVALID, 'skills');
       }
       const skills = await mapWithConcurrency(bound, 4, async (skillId) => {
@@ -601,6 +601,16 @@ export function createAgentKind(deps: AgentKindDeps): MarketplaceKind {
         return skill ? reference(ResourceType.SKILL, skillId, skill.marketplace?.listingId) : null;
       });
       const actions = await deps.getActions({ agentId: agent.id });
+      /** Every action the agent references must exist whole, or the published copy would lose it. */
+      const missing = (agent.actions ?? []).findIndex((ref) => {
+        const at = ref.indexOf(actionDelimiter);
+        const id = at > 0 ? ref.slice(at + actionDelimiter.length) : ref;
+        const found = actions.find((action) => action.action_id === id);
+        return !found?.metadata?.domain || !found.metadata.raw_spec;
+      });
+      if (missing >= 0) {
+        return fail(ListingErrorCodes.DEPENDENCY_MISSING, `actions.${missing}`);
+      }
       const projected = projectAgent({ agent, actions, servers, skills }, limits.agents);
       if (!projected.ok) {
         return projected;
