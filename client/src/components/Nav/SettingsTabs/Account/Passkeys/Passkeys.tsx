@@ -29,6 +29,7 @@ import { isPasswordRejection, usePasskeyRegistration } from '~/hooks/Auth/usePas
 import { useAuthContext, useLocalize } from '~/hooks';
 import PasskeyItem from './PasskeyItem';
 import '../security.css';
+import Row from '~/components/Nav/Settings/Row';
 
 const PASSWORD_FIELD_ID = 'passkey-confirm-password';
 const PASSWORD_ERROR_ID = 'passkey-confirm-password-error';
@@ -190,16 +191,13 @@ function Passkeys() {
 
   return (
     <OGDialog open={isDialogOpen} onOpenChange={handleOpenChange}>
-      <div className="flex items-center justify-between">
-        <div className="flex items-center space-x-3">
-          <Label variant="row">{localize('com_ui_passkeys')}</Label>
-        </div>
+      <Row label={localize('com_ui_passkeys')}>
         <OGDialogTrigger asChild>
           <Button variant="outline" aria-label={localize('com_ui_passkeys')}>
             {localize('com_ui_manage')}
           </Button>
         </OGDialogTrigger>
-      </div>
+      </Row>
 
       <OGDialogContent className="w-11/12 max-w-lg" showCloseButton={true}>
         <OGDialogHeader>
