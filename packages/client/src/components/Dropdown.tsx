@@ -218,6 +218,8 @@ const Dropdown: React.FC<DropdownProps> = ({
           disabledFillClasses,
           /** Horizontal padding would squeeze the icon, which flex-shrinks to fit */
           iconOnly ? 'size-theme-button justify-center px-0' : 'w-fit max-w-full gap-2 px-3',
+          /** A default trigger is as tall as the default Button, so a row's controls line up */
+          variant === 'default' && !iconOnly && 'h-theme-button py-0',
           variant === 'field' && [fieldControl, fieldInvalid],
           variant === 'compact' && 'h-theme-button-compact px-2.5 py-0 text-xs transition-none',
           triggerClassName,
