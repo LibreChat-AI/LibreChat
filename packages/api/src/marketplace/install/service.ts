@@ -205,8 +205,6 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
       if (counted(row.state)) {
         await db.recountListingInstalls(row.listingId);
       }
-      /** Or between the row turning active and its switched-on skills being recorded for uninstall. */
-      await settleActivation(row);
       return row.state;
     }
     let current = row.state;
@@ -326,17 +324,7 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
     if (prev) {
       await db.recountListingInstalls(row.listingId);
     }
-    await settleActivation(row);
     return state;
-  }
-
-  /** Activation succeeded: the skills it switched on are kept on the row, so an uninstall can switch them off. */
-  async function settleActivation(row: Row): Promise<void> {
-    if (!row.pendingActivation?.length) {
-      return;
-    }
-    await db.addActivatedSkills(row._id, row.pendingActivation);
-    await db.clearPendingActivation(row._id);
   }
 
   const locked = <T>(
@@ -430,9 +418,10 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
       db.getInstallStatus(caller.user.id, listingId),
     ]);
     let live = before.install?.state === 'active' || before.install?.state === 'needs_auth';
+    let kind = found.ok ? found.value.listing.kind : undefined;
     if (live && before.install) {
       /** A row whose copy the user deleted is not installed: it falls through to install it again. */
-      const kind = found.ok ? found.value.listing.kind : (await db.getListing(listingId))?.kind;
+      kind ??= (await db.getListing(listingId))?.kind;
       const installer = kind ? deps.installers.get(kind) : undefined;
       live =
         !installer ||
@@ -443,11 +432,27 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
         }));
     }
     const old = live && (before.version ?? 0) < minVersion;
+    const key = `dep:${row._id.toString()}:${listingId}`;
+    /**
+     * A skill dependency records this parent among the installs that need it on, before anything
+     * switches it on, so an uninstall can always find it. Only a skill the parent's own dependency
+     * install made (its key) is fresh and switched on; one other parents already switched on is
+     * shared, and one the user installed keeps the user's state.
+     */
+    const claim = async (outcome: DependencyResult): Promise<DependencyResult> => {
+      if (kind !== 'skill' || outcome.targetId == null) {
+        return outcome;
+      }
+      const owned = await db.claimSkillActivation({
+        userId: caller.user.id,
+        listingId,
+        installId: row._id.toString(),
+        key,
+      });
+      return owned === 'created' ? { ...outcome, fresh: true } : outcome;
+    };
     if (live && !old) {
-      const ready = outcomeOf(toInstall(before.install as Row, before.version));
-      /** This parent created it in an earlier attempt that stopped before switching it on. */
-      const mine = ready.targetId != null && row.pendingActivation?.includes(ready.targetId);
-      return mine ? { ...ready, fresh: true } : ready;
+      return claim(outcomeOf(toInstall(before.install as Row, before.version)));
     }
     const usable =
       found.ok && found.value.listing.kind !== 'agent' && found.value.version.version >= minVersion;
@@ -459,12 +464,7 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
     const reviewed = parent.dependencies?.[listingId];
     const result = old
       ? await service.update(caller, listingId, reviewed)
-      : await service.install(
-          caller,
-          listingId,
-          `dep:${row._id.toString()}:${listingId}`,
-          reviewed,
-        );
+      : await service.install(caller, listingId, key, reviewed);
     if (!result.ok) {
       /** A busy lock is temporary: the parent stays pending and the repair sweep retries it. */
       return {
@@ -475,15 +475,8 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
     if (result.value.version !== undefined && result.value.version < minVersion) {
       return { state: 'unavailable' };
     }
-    const outcome = outcomeOf(result.value);
-    /** A row another request is still installing is theirs: it is neither switched on nor reported fresh. */
-    const created = !live && !result.joined;
-    if (created && outcome.targetId != null && found.ok && found.value.listing.kind === 'skill') {
-      /** Only skills are switched on. Written before activation is attempted, so a retry or the repair sweep still knows this parent created it. */
-      await db.addPendingActivation(row._id, [outcome.targetId]);
-      row.pendingActivation = [...(row.pendingActivation ?? []), outcome.targetId];
-    }
-    return { ...outcome, ...(created && { fresh: true }) };
+    /** A row another request is installing was made under its key, so it is not claimed as created. */
+    return claim(outcomeOf(result.value));
   }
 
   const DEPENDENCY_STATES: Record<string, DependencyResult['state']> = {
@@ -602,6 +595,8 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
           versionId: latest.value.version._id.toString(),
           targetType: installer.resourceType,
           idempotencyKey: key,
+          /** Kept on the row, so a repair of an interrupted install applies the versions the user saw. */
+          ...(dependencies && { dependencies }),
         });
         const settled = latest.value.version;
         const files = (settled.files ?? []).map(({ path, sha256 }) => ({ path, sha256 }));
@@ -753,7 +748,6 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
         if (!moved) {
           return fail(ListingErrorCodes.INSTALL_CONFLICT);
         }
-        await settleActivation(row);
         return { ok: true, value: await view(row) };
       };
       return locked(lockKey(caller, listingId), caller.config.install.lockMs, run, async () =>
@@ -800,7 +794,6 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
           targetId: row.targetId,
           userId: caller.user.id,
           listingId: row.listingId,
-          activatedSkills: row.activatedSkills,
         };
         /**
          * A shared target (an MCP grant) is always revoked. A copy is deleted only while the user
@@ -833,6 +826,14 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
             }
             await installer.remove(target);
           }
+        }
+        /** Runs whether or not a copy was removed, and before the row goes, so a retry finds what is left. */
+        if (installer?.release) {
+          const removed = !(await installer.exists(target));
+          if (!held()) {
+            return fail(ListingErrorCodes.INSTALL_CONFLICT);
+          }
+          await installer.release({ ...target, installId: row._id }, removed);
         }
         /**
          * The row goes before the recount, so a failed recount fails the request with the count

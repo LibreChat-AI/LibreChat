@@ -64,6 +64,8 @@ export interface BeginInstallInput {
   versionId: Id;
   targetType: ResourceType;
   idempotencyKey: string;
+  /** The version id each dependency was shown to the user at, by listing id; kept for the repair sweep. */
+  dependencies?: Record<string, string>;
 }
 
 export interface ListingInstallDeps {
@@ -154,16 +156,25 @@ export interface ListingInstallMethods {
   claimStaleInstall: (params: { before: Date; maxAttempts: number }) => Promise<InstallRow | null>;
   /** Gives back the attempt a claim took, for a row whose repair did not run. */
   releaseInstallAttempt: (id: Id) => Promise<void>;
-  /** Records dependency ids this install created and still has to activate. */
-  addPendingActivation: (id: Id, dependencyIds: string[]) => Promise<void>;
-  /** Forgets them once activation succeeded. */
-  clearPendingActivation: (id: Id) => Promise<void>;
-  /** Records skills this install switched on. */
-  addActivatedSkills: (id: Id, skillIds: string[]) => Promise<void>;
   /**
-   * Whether something of the user other than the copy `exceptTargetId` still needs the skill:
-   * another install that switched it on, or an agent of theirs that binds it.
+   * Adds `installId` to the owners of the user's install of the skill listing: `created` when
+   * that install was made under `key` (the parent's own dependency install), `joined` when other
+   * parents already own it, `null` (no write) when it is the user's own install.
    */
+  claimSkillActivation: (params: {
+    userId: Id;
+    listingId: Id;
+    installId: string;
+    key: string;
+  }) => Promise<'created' | 'joined' | null>;
+  /** The skills `installId` owns, with whether it is their only owner. */
+  listSkillActivations: (
+    userId: Id,
+    installId: string,
+  ) => Promise<Array<{ skillId: string; sole: boolean }>>;
+  /** Removes `installId` from the owners of every skill install of the user. */
+  releaseSkillActivations: (userId: Id, installId: string) => Promise<void>;
+  /** Whether an agent of the user other than `exceptTargetId` still binds the skill. */
   isSkillInUse: (userId: Id, skillId: string, exceptTargetId: Id) => Promise<boolean>;
   /** Bumps a pending row's `updatedAt`, so a sweep that could not finish it moves on to later rows. */
   touchInstall: (id: Id) => Promise<void>;
@@ -294,6 +305,12 @@ export function createListingInstallMethods(
 
   async function beginInstall(input: BeginInstallInput): Promise<InstallRow> {
     const { userId, listingId, versionId, targetType, idempotencyKey } = input;
+    const dependencies = input.dependencies
+      ? Object.entries(input.dependencies).map(([id, version]) => ({
+          listingId: id,
+          versionId: version,
+        }))
+      : undefined;
     const existing = await getInstall(userId, listingId);
     if (existing?.state === 'failed') {
       const retried = await Install()
@@ -308,8 +325,9 @@ export function createListingInstallMethods(
               idempotencyKey,
               targetId: new Types.ObjectId(),
               attempts: 1,
+              ...(dependencies && { dependencies }),
             },
-            $unset: { error: '' },
+            $unset: { error: '', ...(!dependencies && { dependencies: '' }) },
           },
           { new: true },
         )
@@ -329,6 +347,7 @@ export function createListingInstallMethods(
         state: 'pending',
         idempotencyKey,
         attempts: 1,
+        ...(dependencies && { dependencies }),
       });
       return toRecord(created.toObject() as IInstall);
     } catch (error) {
@@ -561,32 +580,54 @@ export function createListingInstallMethods(
     );
   }
 
-  async function addPendingActivation(id: Id, dependencyIds: string[]): Promise<void> {
-    await Install().updateOne(
-      { _id: id },
-      { $addToSet: { pendingActivation: { $each: dependencyIds } } },
+  async function claimSkillActivation(params: {
+    userId: Id;
+    listingId: Id;
+    installId: string;
+    key: string;
+  }): Promise<'created' | 'joined' | null> {
+    const { userId, listingId, installId, key } = params;
+    const owner = { $addToSet: { activatedBy: installId } };
+    const created = await Install().updateOne({ userId, listingId, idempotencyKey: key }, owner);
+    if (created.matchedCount > 0) {
+      return 'created';
+    }
+    const joined = await Install().updateOne(
+      { userId, listingId, 'activatedBy.0': { $exists: true } },
+      owner,
     );
+    return joined.matchedCount > 0 ? 'joined' : null;
   }
 
-  async function clearPendingActivation(id: Id): Promise<void> {
-    await Install().updateOne({ _id: id }, { $unset: { pendingActivation: '' } });
+  async function listSkillActivations(
+    userId: Id,
+    installId: string,
+  ): Promise<Array<{ skillId: string; sole: boolean }>> {
+    const rows = await Install()
+      .find({ userId, activatedBy: installId }, { targetId: 1, activatedBy: 1 })
+      .read('primary')
+      .lean<Array<Pick<IInstall, 'targetId' | 'activatedBy'>>>();
+    return rows.map((row) => ({
+      skillId: row.targetId.toString(),
+      sole: (row.activatedBy ?? []).every((owner) => owner === installId),
+    }));
   }
 
-  async function addActivatedSkills(id: Id, skillIds: string[]): Promise<void> {
-    await Install().updateOne({ _id: id }, { $addToSet: { activatedSkills: { $each: skillIds } } });
+  async function releaseSkillActivations(userId: Id, installId: string): Promise<void> {
+    await Install().updateMany(
+      { userId, activatedBy: installId },
+      { $pull: { activatedBy: installId } },
+    );
   }
 
   async function isSkillInUse(userId: Id, skillId: string, exceptTargetId: Id): Promise<boolean> {
     const Agent = mongoose.models.Agent as Model<{ author: Types.ObjectId; skills?: string[] }>;
-    const [install, agent] = await Promise.all([
-      Install()
-        .exists({ userId, activatedSkills: skillId, targetId: { $ne: exceptTargetId } })
-        .read('primary'),
-      Agent.exists({ author: userId, skills: skillId, _id: { $ne: exceptTargetId } }).read(
-        'primary',
-      ),
-    ]);
-    return install != null || agent != null;
+    const agent = await Agent.exists({
+      author: userId,
+      skills: skillId,
+      _id: { $ne: exceptTargetId },
+    }).read('primary');
+    return agent != null;
   }
 
   async function touchInstall(id: Id): Promise<void> {
@@ -628,9 +669,9 @@ export function createListingInstallMethods(
     orphanListingInstalls,
     claimStaleInstall,
     releaseInstallAttempt,
-    addPendingActivation,
-    clearPendingActivation,
-    addActivatedSkills,
+    claimSkillActivation,
+    listSkillActivations,
+    releaseSkillActivations,
     isSkillInUse,
     touchInstall,
     listExhaustedInstalls,

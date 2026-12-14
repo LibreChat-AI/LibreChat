@@ -61,8 +61,6 @@ export interface InstallTarget {
   targetId: string;
   userId: string;
   listingId: string;
-  /** Skills the install switched on, for a kind that switches them off on removal. */
-  activatedSkills?: string[];
 }
 
 /** `needsAuth` is for kinds whose copy still needs the user's credentials; prompts and skills never do. */
@@ -91,6 +89,12 @@ export interface MarketplaceInstaller {
   update(context: InstallContext): Promise<InstallOutcome>;
   /** Deletes the copy through the normal delete path, or revokes the user's grant. */
   remove(target: InstallTarget): Promise<void>;
+  /**
+   * Gives up what the install `installId` holds beyond its copy (the skills it switched on), on
+   * uninstall, whether or not the copy was there to remove. `removed` says whether the copy is gone.
+   * Idempotent: an uninstall that stops part way runs it again.
+   */
+  release?(target: InstallTarget & { installId: string }, removed: boolean): Promise<void>;
   /**
    * Whether the user still has to supply credentials for the copy, read at view time so a user
    * who connected after installing reads `active`. Without it the recorded state stands.

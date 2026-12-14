@@ -131,6 +131,12 @@ export function createInstallRepair(deps: InstallRepairDeps): InstallRepair {
               idOnTheSource: (req.user as { idOnTheSource?: string } | undefined)?.idOnTheSource,
             })
           : undefined,
+        /** The dependency versions the user was shown, so a repair never installs a later one. */
+        ...(row.dependencies && {
+          dependencies: Object.fromEntries(
+            row.dependencies.map(({ listingId, versionId }) => [listingId, versionId]),
+          ),
+        }),
       },
       row,
       {

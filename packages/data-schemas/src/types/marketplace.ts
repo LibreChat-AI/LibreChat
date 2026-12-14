@@ -185,10 +185,13 @@ export interface IInstall {
   error?: { code: string };
   idempotencyKey: string;
   attempts: number;
-  /** Dependency skill ids this install created and has yet to switch on, kept across a retry. */
-  pendingActivation?: string[];
-  /** Dependency skill ids this install switched on, so an uninstall can switch them off again. */
-  activatedSkills?: string[];
+  /**
+   * On a skill dependency's row: the ids of the parent installs that need the skill switched on.
+   * Each is added before the skill is switched on and removed when its parent is uninstalled.
+   */
+  activatedBy?: string[];
+  /** On a parent row: the version id each dependency was shown to the user at, so a repair installs that one. */
+  dependencies?: Array<{ listingId: string; versionId: string }>;
   createdAt?: Date;
   updatedAt?: Date;
 }
