@@ -247,7 +247,11 @@ function Endpoint({
   useEffect(() => () => clearTimeout(timer.current), []);
   const turning = held || rotate.isLoading;
   const usage = useEventConnectionUsage(source?.id ?? '', asking === 'remove');
-  const failure: unknown = create.error ?? rotate.error;
+  /** The shared mutations outlive a closed dialog, so each error shows only where it was asked. */
+  const created: unknown = source == null ? create.error : undefined;
+  const rotated: unknown =
+    source != null && rotate.variables === source.id ? rotate.error : undefined;
+  const failure = created ?? rotated;
 
   const add = () => {
     const trimmed = name.trim();
