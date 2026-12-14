@@ -1,4 +1,9 @@
-const { EModelEndpoint, Providers, ViolationTypes } = require('librechat-data-provider');
+const {
+  ErrorTypes,
+  EModelEndpoint,
+  Providers,
+  ViolationTypes,
+} = require('librechat-data-provider');
 
 jest.mock('~/server/controllers/ModelController', () => ({
   getModelsConfig: jest.fn(),
@@ -64,7 +69,10 @@ describe('validateModel', () => {
 
       expect(next).not.toHaveBeenCalled();
       expect(logViolation).not.toHaveBeenCalled();
-      expect(sentError(res)).toEqual({ text: 'Endpoint unavailable' });
+      expect(JSON.parse(sentError(res).text)).toEqual({
+        type: ErrorTypes.ENDPOINT_MODELS_NOT_LOADED,
+        info: 'Claude',
+      });
     });
 
     /* Endpoints that do not filter keep the violation they have always logged. */

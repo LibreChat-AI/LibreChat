@@ -1,4 +1,4 @@
-import { resolveModelCatalogKey, ViolationTypes } from 'librechat-data-provider';
+import { ErrorTypes, ViolationTypes, resolveModelCatalogKey } from 'librechat-data-provider';
 import type { TEndpointsConfig, TModelsConfig } from 'librechat-data-provider';
 import type { NextFunction, Response } from 'express';
 import type { ServerRequest } from '~/types';
@@ -59,7 +59,8 @@ export function createValidateModel(
     /** A filter-managed endpoint serving no models is unavailable, not being asked for an illegal
      *  model: a violation would penalize users whose stored conversations name it. */
     if (isEndpointWithheld(req.config, catalogKey, availableModels)) {
-      return handleError(res, { text: 'Endpoint unavailable' });
+      const type = ErrorTypes.ENDPOINT_MODELS_NOT_LOADED;
+      return handleError(res, { text: JSON.stringify({ type, info: endpoint }) });
     }
 
     const { ILLEGAL_MODEL_REQ_SCORE: score = 1 } = process.env ?? {};
