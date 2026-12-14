@@ -2484,6 +2484,35 @@ describe('marketplace agent install', () => {
     expect(user?.skillStates?.[bound!.skills[0]]).toBe(true);
   });
 
+  it('switches on a dependency skill an earlier attempt installed before the agent was created', async () => {
+    const skill = await seedSkill();
+    const id = await seedListing(
+      'agent',
+      'helper',
+      {
+        ...agentPayload(new Types.ObjectId().toString()),
+        tools: ['calculator'],
+        mcpServers: [],
+        skills: [{ listingId: skill, minVersion: 1 }],
+      },
+      { requires: [{ listingId: skill, minVersion: 1 }] },
+    );
+    const spy = jest.spyOn(methods, 'createAgent').mockRejectedValueOnce(new Error('write failed'));
+    await post(`/listings/${id}/install`, { idempotencyKey: 'k-retry' });
+    spy.mockRestore();
+
+    const retried = await post(`/listings/${id}/install`, { idempotencyKey: 'k-retry' });
+
+    expect(retried.body).toMatchObject({ installed: true, state: 'active' });
+    const bound = await mongoose.models.Agent.findById(retried.body.targetId).lean<{
+      skills: string[];
+    }>();
+    const user = await mongoose.models.User.findById(VIEWER).lean<{
+      skillStates?: Record<string, boolean>;
+    }>();
+    expect(user?.skillStates?.[bound!.skills[0]]).toBe(true);
+  });
+
   it('keeps a dependency skill the user already switched off off when an agent binds it', async () => {
     const skill = await seedSkill();
     const own = await post(`/listings/${skill}/install`, { idempotencyKey: 'k-own' });

@@ -154,6 +154,10 @@ export interface ListingInstallMethods {
   claimStaleInstall: (params: { before: Date; maxAttempts: number }) => Promise<InstallRow | null>;
   /** Gives back the attempt a claim took, for a row whose repair did not run. */
   releaseInstallAttempt: (id: Id) => Promise<void>;
+  /** Records dependency ids this install created and still has to activate. */
+  addPendingActivation: (id: Id, dependencyIds: string[]) => Promise<void>;
+  /** Forgets them once activation succeeded. */
+  clearPendingActivation: (id: Id) => Promise<void>;
   /** Bumps a pending row's `updatedAt`, so a sweep that could not finish it moves on to later rows. */
   touchInstall: (id: Id) => Promise<void>;
   /**
@@ -550,6 +554,17 @@ export function createListingInstallMethods(
     );
   }
 
+  async function addPendingActivation(id: Id, dependencyIds: string[]): Promise<void> {
+    await Install().updateOne(
+      { _id: id },
+      { $addToSet: { pendingActivation: { $each: dependencyIds } } },
+    );
+  }
+
+  async function clearPendingActivation(id: Id): Promise<void> {
+    await Install().updateOne({ _id: id }, { $unset: { pendingActivation: '' } });
+  }
+
   async function touchInstall(id: Id): Promise<void> {
     await Install().updateOne({ _id: id, state: 'pending' }, { $set: { updatedAt: new Date() } });
   }
@@ -589,6 +604,8 @@ export function createListingInstallMethods(
     orphanListingInstalls,
     claimStaleInstall,
     releaseInstallAttempt,
+    addPendingActivation,
+    clearPendingActivation,
     touchInstall,
     listExhaustedInstalls,
   };

@@ -316,6 +316,9 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
     if (prev) {
       await db.recountListingInstalls(row.listingId);
     }
+    if (row.pendingActivation?.length) {
+      await db.clearPendingActivation(row._id);
+    }
     return state;
   }
 
@@ -418,7 +421,10 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
     }
     const old = live && (before.version ?? 0) < minVersion;
     if (live && !old) {
-      return outcomeOf(toInstall(before.install as Row, before.version));
+      const ready = outcomeOf(toInstall(before.install as Row, before.version));
+      /** This parent created it in an earlier attempt that stopped before switching it on. */
+      const mine = ready.targetId != null && row.pendingActivation?.includes(ready.targetId);
+      return mine ? { ...ready, fresh: true } : ready;
     }
     const usable =
       found.ok && found.value.listing.kind !== 'agent' && found.value.version.version >= minVersion;
@@ -439,7 +445,13 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
     if (result.value.version !== undefined && result.value.version < minVersion) {
       return { state: 'unavailable' };
     }
-    return { ...outcomeOf(result.value), ...(!live && { fresh: true }) };
+    const outcome = outcomeOf(result.value);
+    if (!live && outcome.targetId != null) {
+      /** Written before activation is attempted, so a retry or the repair sweep still knows this parent created it. */
+      await db.addPendingActivation(row._id, [outcome.targetId]);
+      row.pendingActivation = [...(row.pendingActivation ?? []), outcome.targetId];
+    }
+    return { ...outcome, ...(!live && { fresh: true }) };
   }
 
   const DEPENDENCY_STATES: Record<string, DependencyResult['state']> = {
@@ -699,6 +711,9 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
         });
         if (!moved) {
           return fail(ListingErrorCodes.INSTALL_CONFLICT);
+        }
+        if (row.pendingActivation?.length) {
+          await db.clearPendingActivation(row._id);
         }
         return { ok: true, value: await view(row) };
       };
