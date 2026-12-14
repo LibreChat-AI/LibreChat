@@ -188,6 +188,35 @@ describe.each(['standalone', 'replica set'])('Discord management service on %s',
       expect(next.encryptedClientSecret).toBe(stored.encryptedClientSecret);
       await expect(keys.open('cred', next.encryptedBotToken, bound)).resolves.toBe('next-bot');
     }));
+  it('lets another manager take an app over only with its bot token', () =>
+    scope(async () => {
+      const { service, applications } = fixture();
+      const first = await service.configure(principal, {
+        applicationId,
+        botToken: 'test-bot',
+        clientSecret: 'test-secret',
+      });
+      if (!first.ok) throw new Error(first.error.code);
+      const other = new mongoose.Types.ObjectId();
+      await db.models.User.collection.insertOne({ _id: other, tenantId, role: 'ADMIN' });
+      const manager = { id: String(other), tenantId };
+      const save = { applicationId, expectedRevision: first.value.revision };
+      await expect(service.configure(manager, save)).resolves.toEqual({
+        ok: false,
+        error: { code: 'owner_token_required' },
+      });
+      const taken = await service.configure(manager, { ...save, botToken: 'test-bot' });
+      if (!taken.ok) throw new Error(taken.error.code);
+      const stored = await applications.credentials(applicationId);
+      if (!stored) throw new Error('missing application');
+      expect(stored.createdBy).toBe(manager.id);
+      // The kept secret moves to the new generation the token is sealed to.
+      const bound = discordCredentialScope(tenantId, applicationId, stored.generation);
+      await expect(current.open('cred', stored.encryptedBotToken, bound)).resolves.toBe('test-bot');
+      await expect(current.open('cred', stored.encryptedClientSecret, bound)).resolves.toBe(
+        'test-secret',
+      );
+    }));
   it('reads credentials stored in the earlier format and seals them again on rotation', () =>
     scope(async () => {
       const keys = current;

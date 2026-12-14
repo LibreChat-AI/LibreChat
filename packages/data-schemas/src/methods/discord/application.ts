@@ -8,6 +8,7 @@ import { consentCleared, createConsentModel } from '~/models/discord/consent';
 import { createApplicationModel } from '~/models/discord/application';
 import { runAsSystem, tenantStorage } from '~/config/tenantContext';
 import { activeDiscordOwners, active, tenant } from './authority';
+import { createBindingModel } from '~/models/discord/binding';
 import { createDiscordApplicationRemoval } from './removal';
 import { createChannelIndexGate } from '../channelIndexes';
 import { finishDiscordConfirmation } from './confirmation';
@@ -81,7 +82,34 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
       { writeConcern: { w: 'majority', j: true } },
     );
   }
+  /** Moves servers, channels and member links to the owner and generation a transfer set. */
+  async function finishTransfer(record: ApplicationRecord): Promise<void> {
+    const from = record.movedFrom;
+    if (!from) return;
+    const tenantId = record.tenantId ?? null;
+    const owned = { tenantId, applicationId: record._id };
+    const owner = { applicationOwner: record.createdBy };
+    const options = { overwriteImmutable: true, writeConcern: { w: 'majority' as const, j: true } };
+    const guilds = createGuildModel(db);
+    // A server still being connected was authorized for the previous owner; it starts over.
+    await guilds.deleteMany({ ...owned, generation: from, state: 'pending' });
+    await guilds.updateMany(
+      { ...owned, generation: from },
+      { $set: { ...owner, generation: record.generation ?? record.revision } },
+      options,
+    );
+    await Promise.all([
+      createBindingModel(db).updateMany(owned, { $set: owner }, options),
+      createConsentModel(db).updateMany(owned, { $set: owner }, options),
+    ]);
+    await applications.updateOne(
+      { _id: record._id, tenantId, revision: record.revision, movedFrom: from },
+      { $unset: { movedFrom: '' } },
+      { writeConcern: options.writeConcern },
+    );
+  }
   async function finishRotation(record: ApplicationRecord): Promise<Write> {
+    await finishTransfer(record);
     // Every reserved or published guild must reject callbacks admitted under older credentials
     // before rotation returns. Replays finish interrupted sweeps, including overlapping rotations.
     const guilds = createGuildModel(db);
@@ -332,6 +360,13 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
           return { ok: false, code: 'owner_unavailable' };
         if (current.confirmation)
           await finishDiscordConfirmation(db, partition, current.confirmation);
+        // Another manager saving verified credentials takes the application over, under a new
+        // generation its credentials are sealed to; its servers, channels and links move with it.
+        const generation = current.generation ?? expectedRevision;
+        const transfer =
+          current.createdBy === actorId
+            ? { generation }
+            : { createdBy: actorId, generation: revision, movedFrom: generation };
         const updated = await applications
           .findOneAndUpdate(
             {
@@ -344,7 +379,7 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
               removing: { $exists: false },
             },
             {
-              $set: { ...fields, revision, generation: current.generation ?? expectedRevision },
+              $set: { ...fields, ...transfer, revision },
               $inc: { credentialEpoch: 1 },
               $unset: { registrationChange: '', healthStatus: '', healthObservedAt: '' },
             },
@@ -356,7 +391,7 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
           (await applications
             .findOne({
               ...partition,
-              createdBy: current.createdBy,
+              createdBy: { $in: [current.createdBy, actorId] },
               revision,
               pendingUntil: { $exists: false },
             })
@@ -586,6 +621,24 @@ export function createDiscordPublicKeys(db: typeof import('mongoose')) {
 }
 
 /** A delayed breaker transition can update only the sealed credential it examined. */
+/** Whether the user owns a published Discord application, which account deletion by an admin keeps. */
+export async function ownsDiscordApplication(
+  db: typeof import('mongoose'),
+  userId: string,
+  tenantId?: string | null,
+): Promise<boolean> {
+  const found = await runAsSystem(() =>
+    createApplicationModel(db)
+      .exists({
+        createdBy: userId,
+        tenantId: tenantId || { $in: [null, ''] },
+        pendingUntil: { $exists: false },
+      })
+      .read('primary'),
+  );
+  return found != null;
+}
+
 export function createDiscordHealthWriter(db: typeof import('mongoose')) {
   const model = createApplicationModel(db);
   return async (

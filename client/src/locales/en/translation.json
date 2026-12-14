@@ -115,6 +115,7 @@
   "com_ui_discord_servers_help": "The Discord servers this bot has been added to. To have an agent reply in one, its owner picks the server's channels in Agent Builder > Channels.",
   "com_ui_discord_connect_server": "Connect a server",
   "com_ui_discord_open_in_discord": "Open in Discord",
+  "com_ui_discord_owner_token_required": "Another manager owns this app. Enter its bot token to take it over.",
   "com_ui_discord_app_ready": "Ready · Slash commands active",
   "com_ui_discord_app_commands_needed": "Slash commands not registered",
   "com_ui_discord_app_command_attention": "A slash command needs attention",

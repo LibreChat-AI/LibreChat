@@ -6,6 +6,9 @@ import { eraseChannelPersistenceForUser } from '../channelErasure';
 import { createResponseScopeModel } from '~/models/responseScope';
 import { createDiscordInboxModel } from '~/models/discord/inbox';
 import { createDiscordApplicationStorage } from './application';
+import { createConsentModel } from '~/models/discord/consent';
+import { createBindingModel } from '~/models/discord/binding';
+import { createGuildModel } from '~/models/discord/guild';
 import { tenantStorage } from '~/config/tenantContext';
 import { closeResponseScopes } from '../responseScope';
 import { createModels } from '~/models';
@@ -92,6 +95,56 @@ describe.each(['standalone', 'replica set'])(
         await expect(
           storage.configure({ ...request(), expectedRevision: first.operationId }),
         ).resolves.toEqual({ ok: false, code: 'changed' });
+      }));
+
+    it('moves servers, channels and member links to a manager who takes the app over', () =>
+      tenant(async () => {
+        const first = request();
+        await storage.configure(first);
+        const raw = (model: { collection: unknown }) =>
+          model.collection as import('mongoose').mongo.Collection<Record<string, unknown>>;
+        const guilds = raw(createGuildModel(db));
+        const bindings = raw(createBindingModel(db));
+        const consents = raw(createConsentModel(db));
+        const owned = { tenantId, applicationId: first.applicationId, applicationOwner: owner };
+        const generation = first.operationId;
+        await guilds.insertMany([
+          { ...owned, generation, guildId: '1', state: 'active', createdBy: owner },
+          { ...owned, generation, guildId: '2', state: 'pending', createdBy: owner },
+        ]);
+        await bindings.insertOne({ ...owned, installationOwner: owner, externalChannelId: '3' });
+        await consents.insertOne({ ...owned, installationOwner: owner, userId: owner });
+        const manager = new mongoose.Types.ObjectId();
+        await db.models.User.collection.insertOne({ _id: manager, tenantId });
+        const takeover = {
+          ...request(),
+          actorId: String(manager),
+          expectedRevision: first.operationId,
+        };
+        // The move is interrupted once; trying again finishes it.
+        jest
+          .spyOn(createBindingModel(db), 'updateMany')
+          .mockRejectedValueOnce(new Error('offline'));
+        await expect(storage.configure(takeover)).rejects.toThrow('offline');
+        await expect(storage.configure(takeover)).resolves.toMatchObject({
+          ok: true,
+          application: { createdBy: String(manager), generation: takeover.operationId },
+        });
+        const moved = { applicationOwner: String(manager) };
+        await expect(
+          guilds.find({ applicationId: first.applicationId }).toArray(),
+        ).resolves.toEqual([
+          expect.objectContaining({ ...moved, guildId: '1', generation: takeover.operationId }),
+        ]);
+        await expect(bindings.findOne({})).resolves.toMatchObject(moved);
+        await expect(consents.findOne({})).resolves.toMatchObject(moved);
+        await expect(
+          createApplicationModel(db).exists({
+            _id: first.applicationId,
+            movedFrom: { $exists: true },
+          }),
+        ).resolves.toBeNull();
+        await Promise.all([guilds, bindings, consents].map((rows) => rows.deleteMany({})));
       }));
 
     it('resumes an unpublished reservation without exposing it through reads', () =>

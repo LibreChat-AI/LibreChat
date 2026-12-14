@@ -47,6 +47,7 @@ export {
   createDiscordApplicationStorage,
   createDiscordApplicationLookup,
   createDiscordPublicKeys,
+  ownsDiscordApplication,
 } from './methods/discord/application';
 export { createSlackWorkspaceStorage } from './methods/slackWorkspace';
 export { createSlackRouteStorage } from './methods/slackRoute';
