@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { dataService, QueryKeys, request } from 'librechat-data-provider';
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import type { ComponentProps } from 'react';
+import { installSentinelObserver, reachListEnd } from 'test/sentinel';
 import Apps from './Apps';
 
 jest.mock('librechat-data-provider', () => {
@@ -176,6 +177,21 @@ test('closing the app dialog after a cancelled inner dialog returns focus to its
   await user.keyboard('{Escape}');
   await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   expect(screen.getByRole('button', { name: /^com_ui_slack_manage_named:/ })).toHaveFocus();
+});
+
+test('the app dialog loads the next page of workspaces when its list end is reached', async () => {
+  const user = userEvent.setup();
+  const more = jest.fn();
+  installSentinelObserver();
+  page({
+    workspaces: [workspace],
+    hasMoreWorkspaces: true,
+    onLoadMore: more,
+    renderWorkspace: (value) => <li key={value.workspaceId}>{value.teamName}</li>,
+  });
+  await openApp(user, /A123/);
+  await reachListEnd();
+  expect(more).toHaveBeenCalled();
 });
 
 test('requires confirmation and handles an in-use app without exposing remote details', async () => {

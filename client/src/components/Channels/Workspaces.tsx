@@ -539,6 +539,9 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
               {first && (
                 <Apps
                   nested={nested}
+                  loadingMore={status.isFetchingNextPage}
+                  loadFailed={status.isError}
+                  onLoadMore={() => void status.fetchNextPage({ cancelRefetch: false })}
                   principalKey={principalKey}
                   busy={busy}
                   onInstall={(appId) => start(undefined, appId)}

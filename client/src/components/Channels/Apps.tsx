@@ -40,6 +40,9 @@ export default function Apps({
   configured = true,
   hasMoreWorkspaces = false,
   nested,
+  onLoadMore,
+  loadingMore = false,
+  loadFailed = false,
 }: {
   principalKey: string;
   busy: boolean;
@@ -51,6 +54,10 @@ export default function Apps({
   hasMoreWorkspaces?: boolean;
   /** Dialogs the workspace rows open; they render inside the app dialog so they stack above it. */
   nested?: ReactNode;
+  /** Loads the next page of workspaces, so the app dialog can page its own list. */
+  onLoadMore?: () => void;
+  loadingMore?: boolean;
+  loadFailed?: boolean;
 }) {
   const localize = useLocalize();
   const { user } = useAuthContext();
@@ -284,7 +291,7 @@ export default function Apps({
                   )}
                 </div>
               )}
-              {(managedChildren.length > 0 || canInstall) && (
+              {(managedChildren.length > 0 || canInstall || hasMoreWorkspaces) && (
                 <div className="flex flex-col gap-3">
                   <ul
                     aria-label={localize('com_ui_slack_workspaces_list')}
@@ -292,6 +299,14 @@ export default function Apps({
                   >
                     {managedChildren.map((workspace) => renderWorkspace?.(workspace))}
                   </ul>
+                  {onLoadMore && (
+                    <ScrollSentinel
+                      hasMore={hasMoreWorkspaces}
+                      loading={loadingMore}
+                      disabled={loadFailed}
+                      onReach={onLoadMore}
+                    />
+                  )}
                   {canInstall && (
                     <Button
                       variant="outline"
