@@ -121,22 +121,21 @@ export function discordAskAnswer(
     return reserved + prefix.length + link.length <= 2000 ? prefix + link : link;
   };
   if (cutoff === 'input') return { content: footerFor('Respond in LibreChat: ') };
-  const escaped = answer.replace(/@/g, '@\u200b');
-  const tooLarge = escaped.length > 2000 && Buffer.byteLength(escaped) > attachmentLimit;
+  const tooLarge = answer.length > 2000 && Buffer.byteLength(answer) > attachmentLimit;
   let note = '';
   if (cutoff === 'artifact') note = 'View file or image in LibreChat: ';
   else if (cutoff) note = 'Open the conversation in LibreChat: ';
   else if (tooLarge) note = 'Read full answer in LibreChat: ';
-  const separator = escaped && note ? '\n\n' : '';
+  const separator = answer && note ? '\n\n' : '';
   const linkFooter = note ? footerFor(note, separator ? separator.length + 1 : 0) : '';
   const available = 2000 - linkFooter.length - separator.length;
   const budget = Math.max(0, available);
   const footer = (budget ? separator : '') + linkFooter;
-  if (escaped.length <= budget) return { content: escaped + footer };
+  if (answer.length <= budget) return { content: answer + footer };
   let end = budget - 1;
-  if (/[\uD800-\uDBFF]/.test(escaped[end - 1])) end--;
+  if (/[\uD800-\uDBFF]/.test(answer[end - 1])) end--;
   return {
-    content: (budget > 0 ? escaped.slice(0, end) + '…' : '') + footer,
-    ...(Buffer.byteLength(escaped) <= attachmentLimit && { attachment: escaped }),
+    content: (budget > 0 ? answer.slice(0, end) + '…' : '') + footer,
+    ...(Buffer.byteLength(answer) <= attachmentLimit && { attachment: answer }),
   };
 }

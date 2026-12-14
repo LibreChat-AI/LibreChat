@@ -12,6 +12,7 @@ import { slack as provider } from './providers';
 import { ServiceError } from './transport';
 import { connectSocket } from './socket';
 import { ChannelClient } from './client';
+import { scrapeAllowed } from './http';
 import { SlackClient } from './slack';
 import { GatewayApp } from './app';
 import { logger } from './types';
@@ -105,6 +106,11 @@ async function main(): Promise<void> {
     const listener = createServer((request, response) => {
       response.on('finish', () => httpRequests.labels(String(response.statusCode)).inc());
       if (request.method === 'GET' && request.url === '/metrics') {
+        if (!scrapeAllowed(request.headers.authorization, process.env.METRICS_SECRET)) {
+          response.writeHead(401);
+          response.end();
+          return;
+        }
         void registry
           .metrics()
           .then((metrics) => {

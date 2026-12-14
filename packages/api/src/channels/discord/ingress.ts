@@ -33,7 +33,9 @@ export function createDiscordIngressRuntime(deps: {
   security: ReturnType<typeof createDiscordApplicationLookup>;
   admission: ReturnType<typeof createDiscordAdmissionLookup>;
   signingKey?: () => string | undefined;
-  publicKeys?: (limit: number) => Promise<Array<{ id: string; key: string }>>;
+  publicKeys?: (
+    limit: number,
+  ) => Promise<{ applications: Array<{ id: string; key: string }>; complete: boolean }>;
   queue?: Pick<ReturnType<typeof createDiscordQueue>, 'wake'>;
   rateStore?: DiscordBucketStore<'redis'>;
   inbox: (
@@ -72,13 +74,16 @@ export function createDiscordIngressRuntime(deps: {
       if (key.asymmetricKeyType !== 'ed25519')
         throw new Error('Invalid Discord manifest signing key');
       const issuedAt = clock();
-      const applications = await deps.publicKeys(policy.edge.maxApplications);
+      const { applications, complete } = await deps.publicKeys(policy.edge.maxApplications);
       const payload = JSON.stringify(
         discordKeyManifest.parse({
           version: 1,
           issuedAt,
           expiresAt: issuedAt + policy.edge.manifestLifetimeMs,
           applications,
+          complete,
+          rereadIntervalMs: policy.edge.rereadIntervalMs,
+          rereadWaitMs: policy.edge.rereadWaitMs,
           maxBodyBytes: policy.ingress.maxBodyBytes,
           signatureToleranceSeconds: policy.ingress.signatureToleranceSeconds,
         }),
@@ -98,6 +103,7 @@ export function createDiscordIngressRuntime(deps: {
     serviceToken: deps.serviceToken,
     slackToken: deps.slackToken,
     security: deps.security,
+    unknown: async () => (await deps.readSettings()).edge,
     flushed: (app, event, security) =>
       tenantStorage.run({ tenantId: security.tenantId }, async () => {
         await deps.markFlushed(app, event);

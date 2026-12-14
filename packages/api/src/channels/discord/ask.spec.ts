@@ -78,10 +78,9 @@ describe('Discord answer projection', () => {
       attachment: 'details',
     });
   });
-  it('escapes mentions and keeps a short answer in the original response', () => {
-    expect(discordAskAnswer('Hello @everyone', continuation, false)).toEqual({
-      content: 'Hello @\u200beveryone',
-    });
+  it('keeps code and addresses verbatim, since replies allow no mentions', () => {
+    const text = 'Write to `ops@example.com` or run `npm i @scope/pkg`';
+    expect(discordAskAnswer(text, continuation, false)).toEqual({ content: text });
   });
   it('compares the Markdown attachment size in UTF-8 bytes at the signed limit', () => {
     const text = '🌘'.repeat(1200);

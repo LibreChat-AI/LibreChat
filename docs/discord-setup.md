@@ -27,7 +27,7 @@ The gateway listens on loopback port 3082 by default. Change the host port with 
 
 Give the API the private Ed25519 signing key in `DISCORD_EDGE_SIGNING_KEY` as base64-encoded PKCS#8 DER. Give the gateway the matching public key in `DISCORD_EDGE_VERIFY_KEY` as base64-encoded SPKI DER. Keep the private key on the API. The gateway uses its existing dedicated service credential to fetch the signed manifest of registered applications.
 
-Upgrade every API replica before enabling the public key on the gateway. The gateway verifies signed PING locally and advertises direct replies for eligible commands. A gateway without the verification key uses the existing relay. Before downgrading an API, disable the gateway verification key and allow up to 15 minutes for existing direct interactions to expire.
+Upgrade every API replica before enabling the public key on the gateway. The gateway verifies signed PING locally and advertises direct replies for eligible commands. A gateway without the verification key uses the existing relay. When the manifest lists every application, the gateway refuses an unknown application id after one fresh read; if that read fails or takes longer than `edge.rereadWaitMs` (default 500, capped at half the interaction deadline), the API verifies the request instead. `edge.rereadIntervalMs` (default 1000) is the least time between two such reads. The API remembers ids it could not find for `edge.unknownCacheMs` (default 2000, 0 turns it off), up to `edge.unknownCacheSize` ids (default 1024). Before downgrading an API, disable the gateway verification key and allow up to 15 minutes for existing direct interactions to expire.
 
 ## Account linking modes
 
@@ -105,7 +105,9 @@ With `METRICS_SECRET` set, the LibreChat `/metrics` endpoint adds:
 - `discord_pacer_ratelimit_waits_total{scope}`
 - `discord_pacer_invalid_requests_total{status}` (401, 403 and 429 responses, which count toward Discord's invalid request limit)
 
-The gateway logs `discord_ingress_relayed` with `applicationId`, `status`, `latencyMs` and `traceId`, and exposes `channel_gateway_discord_interactions_total{status}` and `channel_gateway_discord_relay_seconds`.
+The gateway logs `discord_ingress_relayed` with `applicationId`, `status`, `latencyMs` and `traceId`, and exposes `channel_gateway_discord_interactions_total{status}` and `channel_gateway_discord_relay_seconds`. Its `/metrics` answers only a scraper that sends `Authorization: Bearer <METRICS_SECRET>`; without `METRICS_SECRET` on the gateway it returns 401. The Compose files pass `METRICS_SECRET` through, and the Helm chart reads it from `channelGateway.metricsSecretKey` in the gateway Secret.
+
+The gateway reads a request body before it takes a dispatch slot. `INGRESS_SOURCE_READERS` and `INGRESS_READERS` on the gateway bound the bodies read at once from one source address and from all of them (by default twice and four times the dispatch capacity), and `INGRESS_READ_TIMEOUT_MS` bounds how long one body may take (by default half the interaction deadline). Behind a reverse proxy every request shares one source address, so raise `INGRESS_SOURCE_READERS` there.
 
 Suggested alerts:
 
