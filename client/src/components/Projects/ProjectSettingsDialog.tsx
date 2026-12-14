@@ -29,6 +29,7 @@ type ProjectSettingsDialogProps = {
   initialField?: 'name' | 'description';
   showDelete?: boolean;
   triggerRef?: ComponentProps<typeof OGDialog>['triggerRef'];
+  fallbackTriggerRef?: ComponentProps<typeof OGDialog>['triggerRef'];
 };
 
 type ProjectSettingsForm = {
@@ -45,6 +46,7 @@ export default function ProjectSettingsDialog({
   initialField = 'name',
   showDelete = true,
   triggerRef,
+  fallbackTriggerRef,
 }: ProjectSettingsDialogProps) {
   const localize = useLocalize();
   const formId = useId();
@@ -58,6 +60,11 @@ export default function ProjectSettingsDialog({
   const [isDeleteOpen, setIsDeleteOpen] = useState(false);
   const deleteButtonRef = useRef<HTMLButtonElement>(null);
   const savingRef = useRef(false);
+  const deletedRef = useRef(false);
+  const syncedRef = useRef<{ open: boolean; projectId: string }>({
+    open: false,
+    projectId: project._id,
+  });
   const isBusy = savingRef.current || updateProject.isLoading;
 
   const {
@@ -75,14 +82,23 @@ export default function ProjectSettingsDialog({
 
   useEffect(() => {
     if (!open) {
+      syncedRef.current = { open: false, projectId: project._id };
       setIsDeleteOpen(false);
       return;
     }
-    reset({
+    const reopened = !syncedRef.current.open || syncedRef.current.projectId !== project._id;
+    syncedRef.current = { open: true, projectId: project._id };
+    const nextValues = {
       name: project.name,
       description: project.description ?? '',
-    });
-  }, [open, project.description, project.name, reset]);
+    };
+    if (reopened) {
+      deletedRef.current = false;
+      reset(nextValues);
+    } else {
+      reset(nextValues, { keepDirtyValues: true, keepErrors: true });
+    }
+  }, [open, project._id, project.description, project.name, reset]);
 
   const nameId = `${formId}-name`;
   const descriptionId = `${formId}-description`;
@@ -174,6 +190,21 @@ export default function ProjectSettingsDialog({
           event.preventDefault();
           const field = initialField === 'description' && hasDescription ? 'description' : 'name';
           setFocus(field);
+        }}
+        onCloseAutoFocus={(event) => {
+          if (deletedRef.current) {
+            return;
+          }
+          let target: HTMLElement | null = null;
+          if (triggerRef?.current?.isConnected) {
+            target = triggerRef.current;
+          } else if (fallbackTriggerRef?.current?.isConnected) {
+            target = fallbackTriggerRef.current;
+          }
+          if (target) {
+            event.preventDefault();
+            target.focus();
+          }
         }}
         onEscapeKeyDown={(event) => {
           if (savingRef.current || updateProject.isLoading || isDeleteOpen) {
@@ -272,7 +303,10 @@ export default function ProjectSettingsDialog({
                 onOpenChange={setIsDeleteOpen}
                 project={project}
                 triggerRef={deleteButtonRef}
-                onDeleted={() => onOpenChange(false)}
+                onDeleted={() => {
+                  deletedRef.current = true;
+                  onOpenChange(false);
+                }}
               />
             )}
           </>

@@ -290,6 +290,21 @@ describe('sidebar project editing', () => {
     const dialog = screen.getByRole('dialog', { name: 'com_ui_project_settings' });
     expect(within(dialog).getByRole('textbox', { name: 'com_ui_name' })).toHaveValue(name);
   });
+
+  it('restores focus to the row More options trigger when settings closes on Escape', async () => {
+    renderSection();
+    edit(0);
+    const dialog = screen.getByRole('dialog', { name: 'com_ui_project_settings' });
+    const name = within(dialog).getByRole('textbox', { name: 'com_ui_name' });
+    fireEvent.keyDown(name, { key: 'Escape' });
+
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'com_ui_project_settings' })).toBeNull(),
+    );
+    await waitFor(() =>
+      expect(screen.getAllByRole('button', { name: 'com_ui_more_options' })[0]).toHaveFocus(),
+    );
+  });
 });
 
 describe('ProjectsSection without PROJECTS.CREATE', () => {

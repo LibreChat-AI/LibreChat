@@ -569,6 +569,7 @@ export default function ProjectWorkspace() {
         project={project}
         initialField={initialSettingsField}
         triggerRef={settingsTriggerRef}
+        fallbackTriggerRef={settingsButtonRef}
       />
       {hasInstructions && (
         <ProjectInstructionsDialog
