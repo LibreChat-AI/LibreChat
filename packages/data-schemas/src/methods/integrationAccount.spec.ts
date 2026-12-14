@@ -152,6 +152,7 @@ describe('IntegrationAccounts', () => {
         reason: 'missing_scope',
       });
       expect((await accounts.update(U1, id1, { status: 'active' }))?.reason).toBeUndefined();
+      expect((await accounts.list(U1, { host: 'GitHub.COM:443' })).map((r) => r.id)).toContain(id1);
       expect((await accounts.get(U1, { provider: 'github', accountId: '101' }))?.id).toBe(id1);
       expect((await accounts.remove(U1, id1))?.credential.type).toBe('integration_oauth');
       expect(await accounts.get(U1, id1)).toBeNull();
