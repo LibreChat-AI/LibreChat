@@ -1172,6 +1172,58 @@ describe('marketplace install', () => {
     expect(await installsOf(id)).toBe(0);
   });
 
+  it('records the version a rebuild installs, so an interrupted rebuild is repaired at it', async () => {
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+    await post(`/listings/${id}/install`, { idempotencyKey: 'k-rv' }).expect(200);
+    const newer = await nextVersion(id, { ...promptPayload, prompt: 'Newer {{text}}' });
+    await mongoose.models.PromptGroup.deleteMany({});
+    const prompt = installers().get('prompt')!;
+    const stopped = createInstallerRegistry([
+      {
+        ...prompt,
+        create: async (context) => {
+          await prompt.create(context);
+          throw new Error('stopped before the grant finished');
+        },
+      },
+    ]);
+
+    await request(app(stopped))
+      .post(`/api/marketplace/listings/${id}/install`)
+      .send({ idempotencyKey: 'k-rv' });
+
+    const row = await mongoose.models.Install.findOne({ listingId: id }).lean<{
+      state: string;
+      versionId: Types.ObjectId;
+    }>();
+    expect(row?.state).toBe('pending');
+    expect(row?.versionId.toString()).toBe(newer._id.toString());
+  });
+
+  it('claims dependency skills for the new copy when a deleted agent is rebuilt', async () => {
+    const skill = await seedSkill();
+    const id = await seedListing(
+      'agent',
+      'helper',
+      {
+        ...agentPayload(new Types.ObjectId().toString()),
+        tools: ['calculator'],
+        mcpServers: [],
+        skills: [{ listingId: skill, minVersion: 1 }],
+      },
+      { requires: [{ listingId: skill, minVersion: 1 }] },
+    );
+    await post(`/listings/${id}/install`, { idempotencyKey: 'k-ra' }).expect(200);
+    await mongoose.models.Agent.deleteMany({});
+
+    const rebuilt = await post(`/listings/${id}/install`, { idempotencyKey: 'k-ra' }).expect(200);
+
+    const row = await mongoose.models.Install.findOne({ listingId: skill }).lean<{
+      activatedBy?: string[];
+    }>();
+    expect(row?.activatedBy).toContain(rebuilt.body.targetId);
+  });
+
   it('stops an install at the next write once its lease is lost, leaving the row pending', async () => {
     const id = await seedListing('prompt', 'summarize', promptPayload);
     let lost = false;
