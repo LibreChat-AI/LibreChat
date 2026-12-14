@@ -17,6 +17,7 @@ import {
 import type { TRegisterUser, TError } from 'librechat-data-provider';
 import type { TLoginLayoutContext } from '~/common';
 import { useLocalize, TranslationKeys } from '~/hooks';
+import SocialLoginRender from './SocialLoginRender';
 import { AUTH_EMAIL_MAX_LENGTH } from '~/utils';
 import { ErrorMessage } from './ErrorMessage';
 import LegalConsent from './LegalConsent';
@@ -147,6 +148,9 @@ const Registration: React.FC = () => {
       )}
       {!startupConfigError && startupConfig != null && (
         <>
+          <div className="mt-6 flex w-full flex-col gap-5 empty:hidden">
+            <SocialLoginRender startupConfig={startupConfig} />
+          </div>
           <form
             className="mt-6"
             aria-label="Registration form"
