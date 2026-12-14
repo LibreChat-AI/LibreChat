@@ -33,6 +33,7 @@ function VerifyEmail() {
   const [showResendLink, setShowResendLink] = useState<boolean>(false);
   const [verificationStatus, setVerificationStatus] = useState<boolean>(false);
   const [submitted, setSubmitted] = useState<boolean>(false);
+  const [retryable, setRetryable] = useState<boolean>(false);
   const token = useMemo(() => params.get('token') || '', [params]);
   const email = useMemo(() => params.get('email') || '', [params]);
   const userId = useMemo(() => params.get('userId') || '', [params]);
@@ -57,16 +58,29 @@ function VerifyEmail() {
       setOutcome({ icon: Check, tone: 'success', title: 'com_auth_email_verification_success' });
       setVerificationStatus(true);
     },
-    onError: (_error: unknown) => {
+    onError: (error: unknown) => {
+      setVerificationStatus(true);
+      /** Only the server's refusal of the token means the link is spent; anything else can be retried. */
+      if ((error as { response?: { status?: number } })?.response?.status !== 400) {
+        setOutcome({ icon: MailX, title: 'com_auth_error_login_server' });
+        setRetryable(true);
+        return;
+      }
       setOutcome({
         icon: Clock,
         title: 'com_auth_link_expired',
         description: 'com_auth_link_expired_verify',
       });
       setShowResendLink(true);
-      setVerificationStatus(true);
     },
   });
+
+  const retryVerification = () => {
+    setRetryable(false);
+    setOutcome(null);
+    setVerificationStatus(false);
+    verifyEmailMutation.mutate({ email, token });
+  };
 
   const confirmEmailChangeMutation = useConfirmEmailChangeMutation({
     onSuccess: () => {
@@ -192,6 +206,7 @@ function VerifyEmail() {
             : shown.description && localize(shown.description)
         }
       >
+        {retryable && actionButton('com_auth_try_again', retryVerification)}
         {verifyEmailMutation.isSuccess &&
           actionButton('com_auth_continue', () => navigate('/c/new', { replace: true }))}
         {canResend &&
