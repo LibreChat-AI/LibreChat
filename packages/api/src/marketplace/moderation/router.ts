@@ -1,8 +1,10 @@
 import express from 'express';
 import { logger, SystemCapabilities } from '@librechat/data-schemas';
 import {
+  Permissions,
   ResourceType,
   PermissionBits,
+  PermissionTypes,
   ListingErrorCodes,
   ModerationErrorCodes,
   getMarketplaceConfig,
@@ -19,12 +21,12 @@ import type {
   TReviewVersion,
   TReviewFile,
   TReportedPage,
-  TListingReport,
+  TListingReportPage,
   TListingReview,
   TListingJob,
   TListingJobPage,
 } from 'librechat-data-provider';
-import type { ModerationResult } from '@librechat/data-schemas';
+import type { ModerationResult, IRole, IUser } from '@librechat/data-schemas';
 import type { Request, Response, Router } from 'express';
 import type { AdminAuditEvent, RecordAuditEntry } from '~/admin/audit';
 import type { HasCapabilityFn } from '~/middleware/capabilities';
@@ -35,11 +37,14 @@ import type { ModerationDb } from './db';
 import { runApprovalCommit, runBeforeApprove } from '../approval';
 import { createAdminAuditEmitter } from '~/admin/audit';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { checkAccess } from '~/middleware/access';
 import { sendFailure } from '../http';
 
 export interface MarketplaceModerationDeps {
   db: ModerationDb;
   hasCapability: HasCapabilityFn;
+  /** Reads a role's permissions; relisting needs the role's `PUBLISH` for anyone but a moderator. */
+  getRoleByName: (roleName: string, fieldsToSelect?: string | string[]) => Promise<IRole | null>;
   checkPermission: (params: PermissionParams) => Promise<boolean>;
   recordAuditEntry?: RecordAuditEntry;
   /** Whether approve, reject, takedown and promotion refuse to run without their audit entry. */
@@ -58,6 +63,7 @@ const STATE_CODE: Record<string, string> = {
   invalid_state: ModerationErrorCodes.INVALID_STATE,
   version_not_pending: ModerationErrorCodes.NOT_PENDING,
   listing_unavailable: ListingErrorCodes.NOT_FOUND,
+  forbidden: ListingErrorCodes.FORBIDDEN,
 };
 
 function encodeCursor(next: object | null): string | null {
@@ -353,11 +359,13 @@ export function createMarketplaceModerationRouter(deps: MarketplaceModerationDep
         return sendFailure(res, ListingErrorCodes.NOT_FOUND);
       }
       const rows = await deps.db.listListingReviews(listing._id.toString(), pageSize(req));
+      /** An approval's optional notes are for moderators; the author reads the reasons for rejections. */
+      const moderates = await isModerator(req);
       const body: TListingReview[] = rows.map((row) => ({
         versionId: row.versionId,
         version: row.version,
         state: row.state as TListingReview['state'],
-        notes: row.notes,
+        notes: moderates || row.state === 'rejected' ? row.notes : undefined,
         reviewedAt: row.reviewedAt?.toISOString(),
         createdAt: row.createdAt?.toISOString(),
       }));
@@ -369,13 +377,25 @@ export function createMarketplaceModerationRouter(deps: MarketplaceModerationDep
   router.get(
     '/listings/:id/reports',
     route(true, async (req, res) => {
-      const rows = await deps.db.listListingReports(req.params.id, pageSize(req));
-      const body: TListingReport[] = rows.map((row) => ({
-        reason: row.reason as TListingReport['reason'],
-        note: row.note,
-        versionId: row.versionId,
-        reportedAt: (row.updatedAt ?? row.createdAt)?.toISOString(),
-      }));
+      const raw = req.query.cursor;
+      const after = raw === undefined ? null : decodeCursor(raw);
+      if (raw !== undefined && !after) {
+        return sendFailure(res, ListingErrorCodes.INVALID);
+      }
+      const page = await deps.db.listListingReports({
+        listingId: req.params.id,
+        limit: pageSize(req),
+        after,
+      });
+      const body: TListingReportPage = {
+        items: page.items.map((row) => ({
+          reason: row.reason as TListingReportPage['items'][number]['reason'],
+          note: row.note,
+          versionId: row.versionId,
+          reportedAt: (row.updatedAt ?? row.createdAt)?.toISOString(),
+        })),
+        nextCursor: encodeCursor(page.next),
+      };
       return res.json(body);
     }),
   );
@@ -465,31 +485,97 @@ export function createMarketplaceModerationRouter(deps: MarketplaceModerationDep
     }),
   );
 
-  for (const [action, listed] of [
-    ['unlist', false],
-    ['relist', true],
-  ] as const) {
-    router.post(
-      `/listings/:id/${action}`,
-      route(false, async (req, res) => {
-        const listing = await manageable(req);
-        if (!listing) {
-          return sendFailure(res, ListingErrorCodes.NOT_FOUND);
-        }
-        const result = await deps.db.setListingListed(listing._id.toString(), listed);
-        if (!result.ok) {
-          return sendFailure(res, STATE_CODE[result.code]);
-        }
-        if (!listed) {
-          await emit(req as ServerRequest, {
-            action: 'marketplace.unlist',
-            target: target(listing._id.toString(), listing.card?.name),
-          });
-        }
-        return res.json({ ok: true });
-      }),
-    );
-  }
+  /** Whether the caller's role carries the Marketplace `PUBLISH` permission. */
+  const canPublish = async (req: Request): Promise<boolean> => {
+    const user = caller(req);
+    return user
+      ? checkAccess({
+          req,
+          user: user as unknown as IUser,
+          permissionType: PermissionTypes.MARKETPLACE,
+          permissions: [Permissions.PUBLISH],
+          getRoleByName: deps.getRoleByName,
+        })
+      : false;
+  };
+
+  router.post(
+    '/listings/:id/unlist',
+    route(false, async (req, res) => {
+      const listing = await manageable(req);
+      if (!listing) {
+        return sendFailure(res, ListingErrorCodes.NOT_FOUND);
+      }
+      const result = await deps.db.setListingListed(listing._id.toString(), false, {
+        userId: caller(req)?.id as string,
+        moderator: await isModerator(req),
+      });
+      if (!result.ok) {
+        return sendFailure(res, STATE_CODE[result.code]);
+      }
+      await emit(req as ServerRequest, {
+        action: 'marketplace.unlist',
+        target: target(listing._id.toString(), listing.card?.name),
+      });
+      return res.json({ ok: true });
+    }),
+  );
+
+  /** Relisting publishes again: it needs `PUBLISH` (a moderator is exempt) and cannot undo a moderator's unlist. */
+  router.post(
+    '/listings/:id/relist',
+    route(false, async (req, res) => {
+      const listing = await manageable(req);
+      if (!listing) {
+        return sendFailure(res, ListingErrorCodes.NOT_FOUND);
+      }
+      const moderator = await isModerator(req);
+      if (!moderator && !(await canPublish(req))) {
+        return sendFailure(res, ListingErrorCodes.FORBIDDEN);
+      }
+      const result = await deps.db.setListingListed(listing._id.toString(), true, {
+        userId: caller(req)?.id as string,
+        moderator,
+      });
+      if (!result.ok) {
+        return sendFailure(res, STATE_CODE[result.code]);
+      }
+      await emit(req as ServerRequest, {
+        action: 'marketplace.relist',
+        target: target(listing._id.toString(), listing.card?.name),
+      });
+      return res.json({ ok: true });
+    }),
+  );
+
+  router.post(
+    '/listings/:id/restore',
+    route(true, async (req, res) => {
+      const id = req.params.id;
+      const done = await audited(
+        req,
+        res,
+        { action: 'marketplace.restore', target: target(id), severity: 'warning' },
+        () => deps.db.restoreListing(id),
+      );
+      return done ? res.json({ ok: true }) : undefined;
+    }),
+  );
+
+  /** Closes a listing's open reports without acting on the listing. */
+  router.post(
+    '/listings/:id/reports/dismiss',
+    route(true, async (req, res) => {
+      const id = req.params.id;
+      const done = await audited(
+        req,
+        res,
+        { action: 'marketplace.dismiss', target: target(id) },
+        () => deps.db.dismissListingReports(id),
+      );
+      return done ? res.json({ ok: true }) : undefined;
+    }),
+  );
 
   router.post(
     '/listings/:id/promote',

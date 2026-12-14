@@ -350,7 +350,10 @@ export const reviewVersionFile = (versionId: string, path: string) =>
   `${reviewVersionDetail(versionId)}/file?path=${encodeURIComponent(path)}`;
 export const reportedListings = (cursor?: string) =>
   `${BASE_URL}/api/marketplace/reported${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`;
-export const listingReports = (id: string) => listingAction(id, 'reports');
+export const listingReports = (id: string, cursor?: string) =>
+  `${listingAction(id, 'reports')}${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`;
+export const dismissListingReports = (id: string) => listingAction(id, 'reports/dismiss');
+export const restoreListing = (id: string) => listingAction(id, 'restore');
 export const listingReviews = (id: string) => listingAction(id, 'reviews');
 export const unlistListing = (id: string) => listingAction(id, 'unlist');
 export const relistListing = (id: string) => listingAction(id, 'relist');

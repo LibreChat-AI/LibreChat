@@ -9,6 +9,7 @@ import type {
   IListingBlob,
   IListingVersion,
   IListingBlobDocument,
+  IListingReportDocument,
   IListingVersionDocument,
   IListingDocument,
 } from '~/types';
@@ -105,7 +106,8 @@ export const LANDING_GRACE_MS = 60_000;
 /** Default for `marketplace.moderation.settleAttempts`: write-and-check rounds settling a listing's state. */
 export const SETTLE_ATTEMPTS = 5;
 const PUBLISHABLE_STATES: IListing['state'][] = ['draft', 'pending', 'rejected', 'published'];
-const UNLISTABLE_STATES: IListing['state'][] = ['draft', 'pending', 'rejected', 'published'];
+/** Why an erased account's listings are removed; the detail read and relist treat it as any removal. */
+const ERASED_REASON = 'account_erased';
 const SLUG_ATTEMPTS = 50;
 /** Tries with a random suffix once the numbered slugs are exhausted. */
 const SLUG_RANDOM_ATTEMPTS = 5;
@@ -155,7 +157,7 @@ export interface ListingMethods {
   /** Records the tool names inspection saw on an approved MCP version. */
   setListingVersionTools: (versionId: Id, tools: string[]) => Promise<void>;
   detachListingSources: (type: ResourceType, ids: Id[]) => Promise<number>;
-  unlistOwnerListings: (userId: Id) => Promise<number>;
+  eraseOwnerListings: (userId: Id) => Promise<number>;
   saveListingBlobs: (
     blobs: ReadonlyArray<Pick<IListingBlob, 'sha256' | 'content'>>,
   ) => Promise<void>;
@@ -643,10 +645,13 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
     logger.warn('[markListingPending] listing state did not settle', { listingId: String(id) });
   }
 
-  /** Listings a user owns that count against the publish cap (everything but `removed`). */
+  /** Listings a user owns that count against the publish cap (not `draft`, `unlisted` or `removed`). */
   async function countOwnerListings(ownerId: Id): Promise<number> {
     const Listing = mongoose.models.Listing as Model<IListingDocument>;
-    return Listing.countDocuments({ ownerId, state: { $ne: 'removed' } });
+    return Listing.countDocuments({
+      ownerId,
+      state: { $nin: ['draft', 'unlisted', 'removed'] },
+    });
   }
 
   /** Versions the user's listings received since `since`, for the daily cap. */
@@ -688,16 +693,38 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
     return result.modifiedCount;
   }
 
-  /** Account erasure: the user's listings leave browse. Installs keep working. */
-  async function unlistOwnerListings(userId: Id): Promise<number> {
+  /**
+   * Account erasure: the user's listings are removed (served to no one, refused by relist) and the
+   * reports the user filed are deleted, with the counts of the listings they touched recounted.
+   * Installed copies keep working.
+   */
+  async function eraseOwnerListings(userId: Id): Promise<number> {
     if (!Types.ObjectId.isValid(userId) || !mongoose.models.Listing) {
       return 0;
     }
     const Listing = mongoose.models.Listing as Model<IListingDocument>;
+    const user = new Types.ObjectId(userId.toString());
     const result = await Listing.updateMany(
-      { ownerId: new Types.ObjectId(userId.toString()), state: { $in: UNLISTABLE_STATES } },
-      { $set: { state: 'unlisted' } },
+      { ownerId: user, state: { $ne: 'removed' } },
+      {
+        $set: {
+          state: 'removed',
+          removedAt: new Date(),
+          removedReason: ERASED_REASON,
+          promoted: false,
+        },
+        $unset: { promotedRank: '' },
+      },
     );
+    const Report = mongoose.models.ListingReport as Model<IListingReportDocument> | undefined;
+    if (Report) {
+      const reported = await Report.distinct('listingId', { reporterId: user });
+      await Report.deleteMany({ reporterId: user });
+      for (const listingId of reported) {
+        const open = await Report.countDocuments({ listingId, state: 'open' }).read('primary');
+        await Listing.updateOne({ _id: listingId }, { $set: { 'stats.reports': open } });
+      }
+    }
     return result.modifiedCount;
   }
 
@@ -770,7 +797,7 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
     setListingMaterializedVersion,
     setListingVersionTools,
     detachListingSources,
-    unlistOwnerListings,
+    eraseOwnerListings,
     saveListingBlobs,
     getListingBlob,
     getListingBlobs,

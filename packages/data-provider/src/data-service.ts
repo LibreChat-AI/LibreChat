@@ -1320,8 +1320,14 @@ export const getReviewVersionFile = (versionId: string, path: string): Promise<m
 export const getReportedListings = (cursor?: string): Promise<mod.TReportedPage> =>
   request.get(endpoints.reportedListings(cursor));
 
-export const getListingReports = (id: string): Promise<mod.TListingReport[]> =>
-  request.get(endpoints.listingReports(id));
+export const getListingReports = (id: string, cursor?: string): Promise<mod.TListingReportPage> =>
+  request.get(endpoints.listingReports(id, cursor));
+
+export const dismissListingReports = (id: string): Promise<{ ok: true }> =>
+  request.post(endpoints.dismissListingReports(id));
+
+export const restoreListing = (id: string): Promise<{ ok: true }> =>
+  request.post(endpoints.restoreListing(id));
 
 export const getListingReviews = (id: string): Promise<mod.TListingReview[]> =>
   request.get(endpoints.listingReviews(id));

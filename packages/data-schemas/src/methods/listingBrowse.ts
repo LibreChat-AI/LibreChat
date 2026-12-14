@@ -160,6 +160,8 @@ export type ListingDetailRecord = {
       > & { _id: Types.ObjectId })
     | null;
   versions: Array<Pick<IListingVersion, 'version' | 'createdAt' | 'changelog'>>;
+  /** When and why a removed listing was taken down; the caller decides who may be told. */
+  removal?: { at?: Date; reason?: string };
 };
 
 export type ListingDetailResult =
@@ -606,8 +608,13 @@ export function createListingBrowseMethods(
   ): Promise<ListingDetailResult> {
     const notFound = { ok: false, error: { code: ListingErrorCodes.NOT_FOUND } } as const;
     const listing = await Listing()
-      .findOne({ slug }, { ...BROWSE_PROJECTION, latestVersionId: 1 })
-      .lean<RawRow & { latestVersionId?: Types.ObjectId }>()
+      .findOne(
+        { slug },
+        { ...BROWSE_PROJECTION, latestVersionId: 1, removedAt: 1, removedReason: 1 },
+      )
+      .lean<
+        RawRow & { latestVersionId?: Types.ObjectId; removedAt?: Date; removedReason?: string }
+      >()
       .then((row) => (row ? plain(row) : null));
     if (!listing) {
       return notFound;
@@ -665,12 +672,13 @@ export function createListingBrowseMethods(
     if (!allowed) {
       return notFound;
     }
-    const { latestVersionId: _latest, ...row } = listing;
+    const { latestVersionId: _latest, removedAt, removedReason, ...row } = listing;
     const latest = shown ?? null;
     return {
       ok: true,
       value: {
         listing: row,
+        ...(row.state === 'removed' && { removal: { at: removedAt, reason: removedReason } }),
         version: latest,
         versions: versions.map(({ version, createdAt, changelog }) => ({
           version,

@@ -290,3 +290,38 @@ describe('moderation', () => {
     expect([...job.steps].sort()).toEqual([...TAKEDOWN_STEPS].sort());
   });
 });
+
+describe('unlist and relist', () => {
+  it('lets an author relist only with publish rights, and never undo a moderator unlist', async () => {
+    const { listingId } = await pendingListing(AUTHOR);
+    await tenantStorage.run({ tenantId: TENANT }, () =>
+      mongoose.models.Listing.updateOne(
+        { _id: listingId },
+        { $set: { state: 'published', latestVersionId: new Types.ObjectId() } },
+      ),
+    );
+    const setPublish = (value: boolean) =>
+      mongoose.models.Role.updateOne(
+        { name: 'MARKET', tenantId: TENANT },
+        { $set: { [`permissions.${PermissionTypes.MARKETPLACE}.${Permissions.PUBLISH}`]: value } },
+      );
+    const post = (action: string) =>
+      request(app()).post(`/api/marketplace/listings/${listingId}/${action}`);
+
+    caller = AUTHOR;
+    moderator = false;
+    expect((await post('unlist')).status).toBe(200);
+    expect((await post('relist')).status).toBe(403);
+    await setPublish(true);
+    expect((await post('relist')).status).toBe(200);
+
+    moderator = true;
+    expect((await post('unlist')).status).toBe(200);
+    moderator = false;
+    expect((await post('relist')).status).toBe(403);
+    moderator = true;
+    expect((await post('relist')).status).toBe(200);
+    expect(audit).toContain('marketplace.relist:success');
+    await setPublish(false);
+  });
+});

@@ -2,6 +2,7 @@ import { Types } from 'mongoose';
 import type { ListingCapability, ListingKind, TListingCard } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
 import type {
+  IInstall,
   IListingDocument,
   IListingJobDocument,
   IListingReportDocument,
@@ -11,6 +12,9 @@ import { LANDING_GRACE_MS, SETTLE_ATTEMPTS } from './listing';
 import logger from '~/config/winston';
 
 export type Id = string | Types.ObjectId;
+
+/** What a Marketplace copy carries that a restore touches. */
+type CopyDocument = { marketplace?: { disabled?: boolean } };
 
 const toId = (id: Id): Types.ObjectId | null =>
   Types.ObjectId.isValid(id) ? new Types.ObjectId(id.toString()) : null;
@@ -89,6 +93,7 @@ export interface ReportedListing {
 }
 
 export interface ListingReportRow {
+  id: string;
   reason: string;
   note?: string;
   versionId?: string;
@@ -137,7 +142,7 @@ export interface ListingJobRecord {
 
 export type ModerationResult<T = undefined> =
   | { ok: true; value: T }
-  | { ok: false; code: 'not_found' | 'not_pending' | 'invalid_state' };
+  | { ok: false; code: 'not_found' | 'not_pending' | 'invalid_state' | 'forbidden' };
 
 /** Default retry delays of a failed job; `marketplace.takedown.retryDelaysMs` overrides them. */
 export const LISTING_JOB_RETRY_DELAYS_MS: readonly number[] = [
@@ -159,7 +164,11 @@ export interface ListingModerationMethods {
     limit: number;
     after?: { reports: number; id: string } | null;
   }): Promise<{ items: ReportedListing[]; next: { reports: number; id: string } | null }>;
-  listListingReports(listingId: Id, limit: number): Promise<ListingReportRow[]>;
+  listListingReports(params: {
+    listingId: Id;
+    limit: number;
+    after?: { at: string; id: string } | null;
+  }): Promise<{ items: ListingReportRow[]; next: { at: string; id: string } | null }>;
   listListingReviews(listingId: Id, limit: number): Promise<ListingReviewRow[]>;
   rejectListingVersion(params: {
     versionId: Id;
@@ -168,7 +177,16 @@ export interface ListingModerationMethods {
     graceMs?: number;
     settleAttempts?: number;
   }): Promise<ModerationResult>;
-  setListingListed(id: Id, listed: boolean): Promise<ModerationResult>;
+  /** `actor` is recorded on an unlist; a relist by a non-moderator is refused after a moderator's unlist. */
+  setListingListed(
+    id: Id,
+    listed: boolean,
+    actor?: { userId: Id; moderator: boolean },
+  ): Promise<ModerationResult>;
+  /** Marks a listing's open reports resolved and resets its count. */
+  dismissListingReports(id: Id): Promise<ModerationResult>;
+  /** Brings a taken-down listing back as `unlisted` and re-enables its copies and installs. */
+  restoreListing(id: Id): Promise<ModerationResult>;
   setListingPromotion(
     id: Id,
     promotion: { promoted: true; rank: number } | { promoted: false },
@@ -223,6 +241,7 @@ export function createListingModerationMethods(
   const Version = () => mongoose.models.ListingVersion as Model<IListingVersionDocument>;
   const Report = () => mongoose.models.ListingReport as Model<IListingReportDocument>;
   const Job = () => mongoose.models.ListingJob as Model<IListingJobDocument>;
+  const Install = () => mongoose.models.Install as Model<IInstall>;
 
   /**
    * Pending versions, oldest first, on the `{tenantId, review.state, createdAt}` index. Listing
@@ -477,27 +496,44 @@ export function createListingModerationMethods(
     return { items, next };
   }
 
-  /** A listing's open reports, newest first, with what the reporter wrote. */
-  async function listListingReports(listingId: Id, limit: number): Promise<ListingReportRow[]> {
-    const id = toId(listingId);
+  /** A listing's open reports, newest first, with what the reporter wrote; `next` pages on. */
+  async function listListingReports(params: {
+    listingId: Id;
+    limit: number;
+    after?: { at: string; id: string } | null;
+  }): Promise<{ items: ListingReportRow[]; next: { at: string; id: string } | null }> {
+    const id = toId(params.listingId);
     if (!id) {
-      return [];
+      return { items: [], next: null };
+    }
+    const afterId = params.after ? toId(params.after.id) : null;
+    const filter: Record<string, unknown> = { listingId: id, state: 'open' };
+    if (params.after && afterId) {
+      const at = new Date(params.after.at);
+      filter.$or = [{ updatedAt: { $lt: at } }, { updatedAt: at, _id: { $lt: afterId } }];
     }
     const rows = await Report()
-      .find(
-        { listingId: id, state: 'open' },
-        { reason: 1, note: 1, versionId: 1, createdAt: 1, updatedAt: 1 },
-      )
+      .find(filter, { reason: 1, note: 1, versionId: 1, createdAt: 1, updatedAt: 1 })
       .sort({ updatedAt: -1, _id: -1 })
-      .limit(limit)
+      .limit(params.limit + 1)
       .lean<IListingReportDocument[]>();
-    return rows.map((row) => ({
-      reason: row.reason,
-      note: row.note || undefined,
-      versionId: row.versionId?.toString(),
-      createdAt: row.createdAt,
-      updatedAt: row.updatedAt,
-    }));
+    const page = rows.slice(0, params.limit);
+    const last = page[page.length - 1];
+    const stamp = last?.updatedAt ?? last?.createdAt;
+    return {
+      items: page.map((row) => ({
+        id: row._id.toString(),
+        reason: row.reason,
+        note: row.note || undefined,
+        versionId: row.versionId?.toString(),
+        createdAt: row.createdAt,
+        updatedAt: row.updatedAt,
+      })),
+      next:
+        rows.length > params.limit && last && stamp
+          ? { at: stamp.toISOString(), id: last._id.toString() }
+          : null,
+    };
   }
 
   /** A listing's versions newest first, with each review's state and the reviewer's notes. */
@@ -710,25 +746,114 @@ export function createListingModerationMethods(
 
   /**
    * Moves a listing between `published` and `unlisted`. Unlisted listings leave browse and search;
-   * copies already installed keep working.
+   * copies already installed keep working. An unlist records who did it; once a moderator unlisted
+   * a listing, only a moderator can relist it.
    */
-  async function setListingListed(id: Id, listed: boolean): Promise<ModerationResult> {
+  async function setListingListed(
+    id: Id,
+    listed: boolean,
+    actor?: { userId: Id; moderator: boolean },
+  ): Promise<ModerationResult> {
     const listingId = toId(id);
     if (!listingId) {
       return { ok: false, code: 'not_found' };
     }
     const from = listed ? 'unlisted' : 'published';
     const to = listed ? 'published' : 'unlisted';
+    const by = actor ? toId(actor.userId) : null;
     /** Relisting publishes, so it needs an approved version; an unlisted draft stays unlisted. */
     const result = await Listing().updateOne(
-      { _id: listingId, state: from, ...(listed && { latestVersionId: { $exists: true } }) },
-      { $set: { state: to } },
+      {
+        _id: listingId,
+        state: from,
+        ...(listed && { latestVersionId: { $exists: true } }),
+        ...(listed && actor?.moderator === false && { unlistedByModerator: { $ne: true } }),
+      },
+      listed
+        ? { $set: { state: to }, $unset: { unlistedBy: '', unlistedByModerator: '' } }
+        : {
+            $set: {
+              state: to,
+              ...(by ? { unlistedBy: by, unlistedByModerator: actor?.moderator === true } : {}),
+            },
+          },
     );
     if (result.matchedCount > 0) {
       return { ok: true, value: undefined };
     }
-    const exists = await Listing().exists({ _id: listingId });
-    return { ok: false, code: exists ? 'invalid_state' : 'not_found' };
+    const current = await Listing()
+      .findById(listingId, { state: 1, unlistedByModerator: 1 })
+      .lean<IListingDocument>();
+    if (!current) {
+      return { ok: false, code: 'not_found' };
+    }
+    const locked = listed && current.state === 'unlisted' && current.unlistedByModerator === true;
+    return {
+      ok: false,
+      code: locked && actor?.moderator === false ? 'forbidden' : 'invalid_state',
+    };
+  }
+
+  /**
+   * Resolves a listing's open reports and resets its count, so a dismissed report neither stays
+   * in the reported list nor counts toward the next ones.
+   */
+  async function dismissListingReports(id: Id): Promise<ModerationResult> {
+    const listingId = toId(id);
+    if (!listingId || !(await Listing().exists({ _id: listingId }))) {
+      return { ok: false, code: 'not_found' };
+    }
+    await Report().updateMany({ listingId, state: 'open' }, { $set: { state: 'resolved' } });
+    const open = await Report().countDocuments({ listingId, state: 'open' }).read('primary');
+    await Listing().updateOne({ _id: listingId }, { $set: { 'stats.reports': open } });
+    return { ok: true, value: undefined };
+  }
+
+  /**
+   * Undoes a takedown: copies and installs the takedown disabled are enabled again, the finished
+   * takedown job is cleared, and the listing returns as `unlisted` for its owner to relist. A
+   * takedown still running, or an MCP server listing (its server was removed), is refused.
+   */
+  async function restoreListing(id: Id): Promise<ModerationResult> {
+    const listingId = toId(id);
+    if (!listingId) {
+      return { ok: false, code: 'not_found' };
+    }
+    const listing = await Listing()
+      .findById(listingId, { state: 1, kind: 1 })
+      .read('primary')
+      .lean<IListingDocument>();
+    if (!listing) {
+      return { ok: false, code: 'not_found' };
+    }
+    if (listing.state !== 'removed' || listing.kind === 'mcpServer') {
+      return { ok: false, code: 'invalid_state' };
+    }
+    if (
+      await Job().exists({ listingId, type: 'takedown', state: { $in: ['pending', 'running'] } })
+    ) {
+      return { ok: false, code: 'invalid_state' };
+    }
+    /** Idempotent writes first: a failure leaves the listing removed and the restore retryable. */
+    for (const name of ['PromptGroup', 'Skill', 'Agent']) {
+      await (mongoose.models[name] as Model<CopyDocument> | undefined)?.updateMany(
+        { 'marketplace.listingId': listingId, 'marketplace.disabled': true },
+        { $unset: { 'marketplace.disabled': '' } },
+        { timestamps: false },
+      );
+    }
+    await Install().updateMany({ listingId, state: 'disabled' }, { $set: { state: 'active' } });
+    await Job().deleteMany({ listingId, type: 'takedown' });
+    const result = await Listing().updateOne(
+      { _id: listingId, state: 'removed' },
+      {
+        $set: { state: 'unlisted', unlistedByModerator: true },
+        $unset: { removedAt: '', removedReason: '', unlistedBy: '' },
+      },
+    );
+    return result.matchedCount > 0
+      ? { ok: true, value: undefined }
+      : { ok: false, code: 'invalid_state' };
   }
 
   /** Promotes a published tenant-visible listing (the only kind the rail shows) to the rail at `rank` (lower first), or takes it off. */
@@ -801,7 +926,7 @@ export function createListingModerationMethods(
      * number of distinct reporters.
      */
     /** From the primary: a lagging secondary could miss the report just written. */
-    const reports = await Report().countDocuments({ listingId }).read('primary');
+    const reports = await Report().countDocuments({ listingId, state: 'open' }).read('primary');
     /** `$max`: a slower recount from a concurrent report never lowers a newer, higher one. */
     await Listing().updateOne({ _id: listingId }, { $max: { 'stats.reports': reports } });
     return { ok: true, value: { created } };
@@ -1160,6 +1285,8 @@ export function createListingModerationMethods(
     listListingReviews,
     rejectListingVersion,
     setListingListed,
+    dismissListingReports,
+    restoreListing,
     setListingPromotion,
     reportListing,
     hideListing,

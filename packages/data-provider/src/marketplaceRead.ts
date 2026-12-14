@@ -72,6 +72,8 @@ export interface TListingDetail {
   /** `null` while the listing has no approved version. */
   version: TListingVersionDetail | null;
   versions: TListingVersionSummary[];
+  /** Why and when a removed listing was taken down; only its owner and moderators receive it. */
+  removal?: { at?: string; reason?: string };
 }
 
 export interface TPromotedListings {

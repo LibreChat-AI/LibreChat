@@ -159,8 +159,8 @@ interface ErasureCascade<File extends { file_id: string }> {
   deleteUserAgents: DeleteUserRecords;
   deleteLegacyAssistants: DeleteUserRecords;
   deleteHandoffs: DeleteUserRecords;
-  /** Marketplace listings the user owns leave browse; installs of them keep working. */
-  unlistOwnerListings?: DeleteUserRecords;
+  /** Marketplace listings the user owns are removed and their reports deleted; installs keep working. */
+  eraseOwnerListings?: DeleteUserRecords;
   /** Marketplace install rows of the user, with their listings' install counts. */
   deleteUserInstalls?: DeleteUserRecords;
   deleteUserPrompts: DeleteUserRecords;
@@ -583,7 +583,7 @@ async function runErasure<File extends ErasureSnapshot>(
     deps.deleteHandoffs(userId),
   ]);
   await deps.deleteSharedLinks(userId);
-  await deps.unlistOwnerListings?.(userId);
+  await deps.eraseOwnerListings?.(userId);
   await deps.deleteUserInstalls?.(userId);
   await deps.deleteUserAgents(userId);
   await ownership.deleteAllAgentApiKeys(userId);

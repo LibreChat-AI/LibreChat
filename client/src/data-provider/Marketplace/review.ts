@@ -6,7 +6,7 @@ import type {
   TReviewFile,
   TReviewVersion,
   TReportedPage,
-  TListingReport,
+  TListingReportPage,
   TReviewQueuePage,
   TListingJobPage,
   TTakedownListingRequest,
@@ -75,11 +75,18 @@ export const useIncompleteListingJobsQuery = (enabled: boolean) =>
     },
   );
 
+/** What reporters wrote about one listing, newest first, a page at a time. */
 export const useListingReportsQuery = (id: string, enabled: boolean) =>
-  useQuery<TListingReport[]>(
+  useInfiniteQuery<TListingReportPage>(
     [QueryKeys.listingReports, id],
-    () => dataService.getListingReports(id),
-    { enabled, refetchOnWindowFocus: false, retry: false },
+    ({ pageParam }) =>
+      dataService.getListingReports(id, typeof pageParam === 'string' ? pageParam : undefined),
+    {
+      enabled,
+      getNextPageParam: (last) => last.nextCursor ?? undefined,
+      refetchOnWindowFocus: false,
+      retry: false,
+    },
   );
 
 export type ReviewDecision =
@@ -119,6 +126,8 @@ export type ListingAction =
   | { id: string; action: 'demote' }
   | { id: string; action: 'unlist' }
   | { id: string; action: 'relist' }
+  | { id: string; action: 'restore' }
+  | { id: string; action: 'dismiss' }
   | ({ id: string; action: 'takedown' } & TTakedownListingRequest);
 
 export const useListingActionMutation = (options?: Options<{ ok: true }, ListingAction>) => {
@@ -137,6 +146,12 @@ export const useListingActionMutation = (options?: Options<{ ok: true }, Listing
       if (vars.action === 'relist') {
         return dataService.relistListing(vars.id);
       }
+      if (vars.action === 'restore') {
+        return dataService.restoreListing(vars.id);
+      }
+      if (vars.action === 'dismiss') {
+        return dataService.dismissListingReports(vars.id);
+      }
       return dataService.takedownListing(vars.id, {
         reason: vars.reason,
         disableCopies: vars.disableCopies,
@@ -153,9 +168,15 @@ export const useListingActionMutation = (options?: Options<{ ok: true }, Listing
         queryClient.invalidateQueries([QueryKeys.reportedListings]);
         queryClient.invalidateQueries([QueryKeys.listingReviews]);
         queryClient.invalidateQueries([QueryKeys.listingJobs, vars.id]);
+        queryClient.invalidateQueries([QueryKeys.listingReports, vars.id]);
         queryClient.invalidateQueries([QueryKeys.incompleteListingJobs]);
         /* These change what an install can do: its status and the copies it made. */
-        if (vars.action === 'takedown' || vars.action === 'unlist' || vars.action === 'relist') {
+        if (
+          vars.action === 'takedown' ||
+          vars.action === 'unlist' ||
+          vars.action === 'relist' ||
+          vars.action === 'restore'
+        ) {
           invalidate(queryClient, vars.id);
         }
         return options?.onSuccess?.(data, vars, context);
