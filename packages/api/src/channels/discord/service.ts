@@ -24,10 +24,10 @@ import type {
 import type { DiscordProviderClient, DiscordProviderError } from './client';
 import type { SafeErrorMetadata } from '~/utils/errors';
 import type { DiscordKeyring } from './keys';
-import { getSafeErrorMetadata } from '~/utils/errors';
 import { reconcileCommands } from './registration';
 import { discordCredentialScope } from './keys';
 import { discordOAuthState } from './states';
+import { diagnose } from './diagnostics';
 
 type Applications = ReturnType<typeof createDiscordApplicationStorage>;
 type Guilds = ReturnType<typeof createDiscordGuildStorage>;
@@ -148,7 +148,7 @@ export function createDiscordManagementService(deps: {
     try {
       return await work();
     } catch (error) {
-      deps.logError?.(getSafeErrorMetadata(error));
+      deps.logError?.(diagnose(error));
       return failure('unavailable');
     }
   }
@@ -225,7 +225,7 @@ export function createDiscordManagementService(deps: {
     try {
       await deps.applications.storeIcon(applicationId, new Date(now()), read, false);
     } catch (error) {
-      deps.logError?.(getSafeErrorMetadata(error));
+      deps.logError?.(diagnose(error));
     }
   }
   async function allowed(principal: DiscordManagementPrincipal, agentId: string) {
@@ -431,9 +431,7 @@ export function createDiscordManagementService(deps: {
       return protect(async () => {
         if (!(await authorized(principal))) return failure('forbidden');
         const page = await deps.directory.applications(cursor, deps.pageSize);
-        void refreshAppIcons(page.items).catch((error) =>
-          deps.logError?.(getSafeErrorMetadata(error)),
-        );
+        void refreshAppIcons(page.items).catch((error) => deps.logError?.(diagnose(error)));
         return { ok: true, value: { applications: page.items, next: page.next } };
       });
     },
@@ -445,9 +443,7 @@ export function createDiscordManagementService(deps: {
         if (!(await authorized(principal))) return failure('forbidden');
         const page = await deps.directory.guilds(cursor, deps.pageSize);
         // Icons are decoration: the page never waits on Discord for them.
-        void refreshGuildIcons(page.items).catch((error) =>
-          deps.logError?.(getSafeErrorMetadata(error)),
-        );
+        void refreshGuildIcons(page.items).catch((error) => deps.logError?.(diagnose(error)));
         return { ok: true, value: { guilds: page.items, next: page.next } };
       });
     },

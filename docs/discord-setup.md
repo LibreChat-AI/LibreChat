@@ -65,7 +65,7 @@ endpoints:
 
 ## Limit management requests
 
-Settings reads that reach Discord, management writes and provider metadata lookups are unlimited and uncached by default. To bound them per user and cache Discord metadata briefly:
+Each manager may make 300 settings reads and 30 management writes a minute by default, and Discord metadata is not cached. A lookup Discord refused is remembered by each process for 10 seconds (at most 4096 of them), so a bad token is not retried on every read. To change the ceilings or cache metadata briefly:
 
 ```yaml
 endpoints:
@@ -76,9 +76,11 @@ endpoints:
           readsPerMinute: 15
           writesPerMinute: 30
           metadataCacheMs: 45000
+          refusalMemoryMs: 10000
+          refusalMemorySize: 4096
 ```
 
-A ceiling of `0` turns that limit off. The counters use Redis when `USE_REDIS` is set; if Redis is unavailable, requests are let through rather than refused.
+A ceiling of `0` turns that limit off, and `refusalMemoryMs: 0` turns the refusal memory off. With a metadata cache lifetime set, a refusal is remembered for that lifetime instead, up to 60 seconds. The counters use Redis when `USE_REDIS` is set; if Redis is unavailable, requests are let through rather than refused.
 
 ### Limit concurrent bot reads
 

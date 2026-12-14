@@ -19,9 +19,9 @@ import {
   REFRESH_TOKEN_COOKIE,
   OAUTH_CSRF_COOKIE,
 } from '~/oauth/csrf';
-import { getSafeErrorMetadata } from '~/utils/errors';
 import { getOAuthCallbackUrl } from '~/oauth/url';
 import { slackPublicURL } from '../workspaces';
+import { diagnose } from './diagnostics';
 import { digest } from './service';
 
 export const DISCORD_MANAGEMENT_PATH = '/api/channels/discord';
@@ -196,7 +196,7 @@ export function createDiscordManagementHandlers(deps: {
       try {
         await action(req, res, principal);
       } catch (error) {
-        deps.logError(getSafeErrorMetadata(error));
+        deps.logError(diagnose(error));
         res.status(503).json({ ok: false, error: { code: 'unavailable' } });
       }
     };
@@ -501,7 +501,7 @@ export function createDiscordManagementHandlers(deps: {
         }
         res.redirect(landing(true, undefined, result.value.installationId));
       } catch (error) {
-        deps.logError(getSafeErrorMetadata(error));
+        deps.logError(diagnose(error));
         fail('unavailable');
       }
     }) as RequestHandler,

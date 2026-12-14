@@ -27,8 +27,8 @@ import { createDiscordProviderClient, createDiscordLookupState } from './client'
 import { createDiscordManagementHandlers, DISCORD_CALLBACK_PATH } from './http';
 import { createSlackWorkspaceAdminGuard } from '../workspaceRuntime';
 import { createDiscordManagementService } from './service';
-import { getSafeErrorMetadata } from '~/utils/errors';
 import { getOAuthCallbackUrl } from '~/oauth/url';
+import { diagnose } from './diagnostics';
 
 export type DiscordHttpConfig = Omit<
   DiscordChannelConfig,
@@ -82,7 +82,13 @@ export function createDiscordProviderFactory(deps: {
       fetch: deps.fetch,
       cache: deps.cache,
       lookups,
-      config: { ...config, redirectUri, metadataCacheMs: config.management.metadataCacheMs },
+      config: {
+        ...config,
+        redirectUri,
+        metadataCacheMs: config.management.metadataCacheMs,
+        refusalMemoryMs: config.management.refusalMemoryMs,
+        refusalMemorySize: config.management.refusalMemorySize,
+      },
     });
 }
 
@@ -194,7 +200,7 @@ export function createDiscordManagementRuntime(
         });
         await handlers[method](req, res, next);
       } catch (error) {
-        logError(getSafeErrorMetadata(error));
+        logError(diagnose(error));
         if (method === 'callback') {
           res.redirect(
             getOAuthCallbackUrl(clientBaseUrl, '/oauth/error?error=discord_unavailable'),
