@@ -28,6 +28,9 @@ const SETTLED: ReadonlyArray<readonly [string, number]> = [
   ['reset-password', 23.25],
 ];
 const DEFAULT_REM = 27;
+/** Screens that render without the startup config, so a config that fails to load leaves them up
+ *  instead of replacing them with the retry screen. */
+const STANDALONE = ['2fa', 'reset-password'];
 /** What the table cannot know (provider and passkey buttons, a consent sentence, a deployment
  *  without the email form) is in the card the loaded config renders, so that card is measured once,
  *  as it mounts, and placed from its own height. A card within this many rem of its table keeps the
@@ -68,6 +71,10 @@ function AuthLayout({
   );
   const headHidden = ownHeads > 0;
   const hasStartupConfigError = startupConfigError !== null && startupConfigError !== undefined;
+  const blocked =
+    hasStartupConfigError &&
+    startupConfig == null &&
+    !STANDALONE.some((screen) => pathname.includes(screen));
   const isInitialLoading = isFetching && startupConfig == null;
   const isRegister = pathname.includes('register');
   const isLogin = !pathname.includes('2fa') && pathname.includes('login');
@@ -128,9 +135,9 @@ function AuthLayout({
   };
 
   const renderCard = () => {
-    /** Only a screen with no config to render from is replaced: a background refetch that fails
-     *  keeps the form, and whatever the user typed, on screen. */
-    if (hasStartupConfigError && startupConfig == null) {
+    /** Only a screen that needs a config it does not have is replaced: a background refetch that
+     *  fails keeps the form, and whatever the user typed, on screen. */
+    if (blocked) {
       return (
         <AuthStatus
           icon={CloudOff}
