@@ -1,7 +1,7 @@
 import { useId, useRef, useState, useEffect } from 'react';
 import { Plus, RefreshCw } from 'lucide-react';
-import { CopyButton } from '@librechat/chat/components';
 import { useQueryClient } from '@tanstack/react-query';
+import { CopyButton } from '@librechat/chat/components';
 import { CONNECTION_NAME_MAX_LENGTH, MutationKeys } from 'librechat-data-provider';
 import {
   Chip,
