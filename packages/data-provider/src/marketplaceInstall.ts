@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { AGENT_DEPENDENCIES_CEILING } from './marketplace';
 
 /** Where an install is: `pending` while its copy is being made, `failed` carries an error code. */
 export const INSTALL_STATES = [
@@ -11,10 +12,13 @@ export const INSTALL_STATES = [
 ] as const;
 export type InstallState = (typeof INSTALL_STATES)[number];
 
+/** An agent carries up to the ceiling in skills and in MCP servers, each; the map names them all. */
+const MAX_DEPENDENCY_VERSIONS = 2 * AGENT_DEPENDENCIES_CEILING;
+
 /** The version id each dependency listing was shown at; a dependency applies that version or none. */
 const dependencyVersionsSchema = z
   .record(z.string().max(64), z.string().max(64))
-  .refine((versions) => Object.keys(versions).length <= 64);
+  .refine((versions) => Object.keys(versions).length <= MAX_DEPENDENCY_VERSIONS);
 
 /** The client's key for one install attempt; a retry with the same key makes no second copy. */
 export const installListingRequestSchema = z

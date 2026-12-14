@@ -104,6 +104,7 @@ export interface PublishMethods {
     graceMs?: number;
   }) => Promise<{ ok: true; listing: { state: ListingState } } | { ok: false; code: string }>;
   markListingPending: (id: string, attempts?: number) => Promise<void>;
+  addListingVersionCapabilities: (versionId: string, capabilities: string[]) => Promise<void>;
   discardListingVersion: (versionId: string) => Promise<void>;
   countOwnerListings: (ownerId: string) => Promise<number>;
   /** Whether a version with this payload hash belongs to a removed listing. */
@@ -383,6 +384,8 @@ export function createPublishService(deps: PublishDeps): PublishService {
     let decided: ListingReviewState | undefined;
     let listingState: TPublishListingResponse['listingState'] | undefined;
     let gate: Awaited<ReturnType<typeof runBeforeApprove>> | null = null;
+    /** What inspection revealed beyond the payload: it counts toward the decision like the declared ones. */
+    let revealed: readonly string[] = [];
     /** Approval is bound to the baseline compared here; another approval landing first forces a recheck. */
     for (
       let attempt = 0;
@@ -390,7 +393,16 @@ export function createPublishService(deps: PublishDeps): PublishService {
       attempt++
     ) {
       const { id, capabilities } = base;
-      if (requiresReview(prepared.capabilities, capabilities)) {
+      const wide = () =>
+        requiresReview(
+          [...prepared.capabilities, ...revealed] as ListingCapability[],
+          capabilities,
+        );
+      if (wide()) {
+        /** Revealed by an earlier pass against a baseline that has since moved. */
+        if (revealed.length > 0) {
+          await db.addListingVersionCapabilities(version._id.toString(), [...revealed]);
+        }
         break;
       }
       gate ??= await runBeforeApprove(deps.beforeApprove, {
@@ -400,6 +412,12 @@ export function createPublishService(deps: PublishDeps): PublishService {
       });
       if ('refused' in gate) {
         return fail(gate.refused as ListingErrorCode);
+      }
+      revealed = gate.commit?.capabilities ?? [];
+      if (revealed.length > 0 && wide()) {
+        /** A moderator decides, and sees what inspection found. */
+        await db.addListingVersionCapabilities(version._id.toString(), [...revealed]);
+        break;
       }
       const result = await db.approveListingVersion({
         listingId,
@@ -449,7 +467,7 @@ export function createPublishService(deps: PublishDeps): PublishService {
         version: version.version,
         reviewState: auto ? 'approved' : (decided ?? 'pending'),
         listingState: listingState ?? 'pending',
-        capabilities: prepared.capabilities,
+        capabilities: [...new Set([...prepared.capabilities, ...revealed])] as ListingCapability[],
         warnings: prepared.scan.warnings,
       },
     };

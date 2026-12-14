@@ -11,7 +11,10 @@ export interface ApprovedListing {
 
 /** Applies what a kind prepared, once the approval itself has landed. */
 /** `held` reports whether the caller still holds the listing's lock; a lost one writes nothing. */
-export type ApprovalCommit = (held?: () => boolean) => Promise<void>;
+export type ApprovalCommit = ((held?: () => boolean) => Promise<void>) & {
+  /** Capabilities the pre-approval inspection revealed; they take part in the review decision. */
+  capabilities?: readonly string[];
+};
 
 /**
  * What may run before a version is approved; see `MarketplaceModerationDeps.beforeApprove`. It

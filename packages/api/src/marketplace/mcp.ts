@@ -443,7 +443,7 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
   async function prepare(
     { listingId, versionId }: ApprovedListing,
     held: () => boolean = () => true,
-  ): Promise<(held?: () => boolean) => Promise<boolean>> {
+  ): Promise<((held?: () => boolean) => Promise<boolean>) & { capabilities: string[] }> {
     const [listing, version] = await Promise.all([
       deps.db.getListing(listingId, { primary: true }),
       deps.db.getListingVersion(listingId, versionId, { primary: true }),
@@ -502,7 +502,9 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
     } catch (error) {
       throw notMaterialized(error);
     }
-    return async (held: () => boolean = () => true) => {
+    /** OAuth the server revealed only when inspected reaches the capabilities installers are shown. */
+    const revealed = inspectedCapabilities(config as unknown as MCPServerPayload, parsed);
+    const commit = async (held: () => boolean = () => true) => {
       /**
        * Approval only moves the listing forward, so an older version approved after a newer
        * one is recorded but must not roll the shared server back to its config.
@@ -553,8 +555,6 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
         await fence([...viewers, ...holders], target.serverName, true);
       }
       await deps.db.setListingVersionTools(versionId, toolNames(parsed));
-      /** OAuth the server revealed only when inspected reaches the capabilities installers are shown. */
-      const revealed = inspectedCapabilities(config as unknown as MCPServerPayload, parsed);
       if (revealed.length > 0) {
         await deps.db.addListingVersionCapabilities(versionId, revealed);
       }
@@ -570,6 +570,7 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
       const after = await deps.db.getListing(listingId, { primary: true });
       return (after?.latestVersion ?? 0) > (after?.materializedVersion ?? 0);
     };
+    return Object.assign(commit, { capabilities: revealed });
   }
 
   return {
@@ -581,9 +582,12 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
         return undefined;
       }
       const commit = await locked(approved.listingId, (held) => prepare(approved, held));
-      return async () => {
-        await locked(approved.listingId, commit);
-      };
+      return Object.assign(
+        async () => {
+          await locked(approved.listingId, commit);
+        },
+        { capabilities: commit.capabilities },
+      );
     },
 
     async current(listingId) {

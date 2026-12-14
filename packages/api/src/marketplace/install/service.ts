@@ -60,7 +60,7 @@ export const principalsOf =
     }));
 
 export type InstallResult =
-  | { ok: true; value: TListingInstall }
+  | { ok: true; value: TListingInstall; joined?: boolean }
   | { ok: false; error: { code: ListingErrorCode } };
 
 /** Default for `marketplace.install.lockMs`. */
@@ -474,12 +474,14 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
       return { state: 'unavailable' };
     }
     const outcome = outcomeOf(result.value);
-    if (!live && outcome.targetId != null && found.ok && found.value.listing.kind === 'skill') {
+    /** A row another request is still installing is theirs: it is neither switched on nor reported fresh. */
+    const created = !live && !result.joined;
+    if (created && outcome.targetId != null && found.ok && found.value.listing.kind === 'skill') {
       /** Only skills are switched on. Written before activation is attempted, so a retry or the repair sweep still knows this parent created it. */
       await db.addPendingActivation(row._id, [outcome.targetId]);
       row.pendingActivation = [...(row.pendingActivation ?? []), outcome.targetId];
     }
-    return { ...outcome, ...(!live && { fresh: true }) };
+    return { ...outcome, ...(created && { fresh: true }) };
   }
 
   const DEPENDENCY_STATES: Record<string, DependencyResult['state']> = {
@@ -619,6 +621,8 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
         const row = await db.getInstall(caller.user.id, listingId);
         return {
           ok: true,
+          /** The row is another request's work: callers must not treat it as created by them. */
+          joined: true,
           value: row
             ? await view(row)
             : { installed: false, state: 'pending', updateAvailable: false },
