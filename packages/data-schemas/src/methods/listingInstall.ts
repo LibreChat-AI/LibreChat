@@ -179,7 +179,7 @@ export interface ListingInstallMethods {
   releaseSkillActivation: (userId: Id, installId: string, skillId: string) => Promise<boolean>;
   /** Adds `installId` back as an owner of the skill, so a release whose switch-off failed can be retried. */
   reclaimSkillActivation: (userId: Id, installId: string, skillId: string) => Promise<void>;
-  /** Whether an agent of the user other than `exceptTargetId` still binds the skill. */
+  /** Whether one of the user's own agents (not a marketplace copy) other than `exceptTargetId` still binds the skill. */
   isSkillInUse: (userId: Id, skillId: string, exceptTargetId: Id) => Promise<boolean>;
   /** Bumps a pending row's `updatedAt`, so a sweep that could not finish it moves on to later rows. */
   touchInstall: (id: Id) => Promise<void>;
@@ -646,10 +646,12 @@ export function createListingInstallMethods(
 
   async function isSkillInUse(userId: Id, skillId: string, exceptTargetId: Id): Promise<boolean> {
     const Agent = mongoose.models.Agent as Model<{ author: Types.ObjectId; skills?: string[] }>;
+    /** Marketplace copies hold the skill through the owner set; only the user's own agents count here. */
     const agent = await Agent.exists({
       author: userId,
       skills: skillId,
       _id: { $ne: exceptTargetId },
+      'marketplace.listingId': { $exists: false },
     }).read('primary');
     return agent != null;
   }
