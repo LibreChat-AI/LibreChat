@@ -2585,6 +2585,34 @@ describe('marketplace agent install', () => {
     expect(user?.skillStates?.[own.body.targetId]).toBe(false);
   });
 
+  it('does not claim a dependency skill another request is still installing', async () => {
+    const skill = await seedSkill();
+    const own = await post(`/listings/${skill}/install`, { idempotencyKey: 'k-own' });
+    await mongoose.models.Install.updateOne({ listingId: skill }, { state: 'pending' });
+    const id = await seedListing(
+      'agent',
+      'helper',
+      {
+        ...agentPayload(new Types.ObjectId().toString()),
+        tools: ['calculator'],
+        mcpServers: [],
+        skills: [{ listingId: skill, minVersion: 1 }],
+      },
+      { requires: [{ listingId: skill, minVersion: 1 }] },
+    );
+    const key = installLockKey({ id: VIEWER.toString(), tenantId: TENANT }, skill);
+    const held = await lock.acquire(key, 60_000);
+
+    const waiting = await post(`/listings/${id}/install`, { idempotencyKey: 'k-join' });
+    await lock.release(key, held!);
+
+    expect(waiting.body).toMatchObject({ installed: false, state: 'pending' });
+    const row = await mongoose.models.Install.findOne({ listingId: id }).lean<{
+      pendingActivation?: string[];
+    }>();
+    expect(row?.pendingActivation ?? []).not.toContain(own.body.targetId);
+  });
+
   it('does not update an installed skill below the version an agent needs', async () => {
     const skill = await seedSkill();
     const own = await post(`/listings/${skill}/install`, { idempotencyKey: 'k-old' });

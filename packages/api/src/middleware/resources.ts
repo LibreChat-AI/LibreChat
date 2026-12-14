@@ -2,6 +2,8 @@ import { PrincipalType, ResourceType, getMarketplaceConfig } from 'librechat-dat
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import type { TMarketplaceConfigInput } from 'librechat-data-provider';
 import type { PermissionPlan } from '~/acl/audit';
+import type { ServerRequest } from '~/types';
+import { runAuditedPermissionUpdate } from '~/acl/audit';
 
 /** Finds a resource's ACL id from the id a route names it by, for types that differ. */
 export type ResourceIdResolver = (id: string) => Promise<unknown>;
@@ -145,4 +147,63 @@ export function createPermissionUpdateHook(deps: {
       },
     };
   };
+}
+
+/** Write options the app's grant update takes from the route, beyond the principals it applies. */
+export interface PermissionWriteOptions {
+  maxWriteAttempts?: number;
+  leaseTtlMs?: number;
+  leaseWaitMs?: number;
+  leasePollMs?: number;
+  leaseIndexBuildWaitMs?: number;
+  beforeWrite: (plan: PermissionPlan) => Promise<void>;
+  afterWrite?: () => Promise<void>;
+}
+
+type AuditDeps = Parameters<typeof runAuditedPermissionUpdate>[0]['deps'];
+
+/**
+ * Runs one resource permission update: the audited write, with a listing's visibility kept in
+ * step with its ACL rows (see `createPermissionUpdateHook`). The caller supplies the grant update
+ * as `write`, which receives the options to forward.
+ */
+export function runPermissionUpdate<T>({
+  req,
+  resourceType,
+  resourceId,
+  listing,
+  audit,
+  write,
+}: {
+  req: ServerRequest;
+  resourceType: ResourceType;
+  resourceId: string;
+  listing: Parameters<typeof createPermissionUpdateHook>[0];
+  audit: AuditDeps;
+  write: (options: PermissionWriteOptions) => Promise<T>;
+}): Promise<T> {
+  const step = createPermissionUpdateHook(listing)(
+    resourceType,
+    resourceId,
+    req.config?.config?.marketplace,
+  );
+  const permissions = req.config?.config?.permissions;
+  return step.run(() =>
+    runAuditedPermissionUpdate({
+      req,
+      resourceType,
+      resourceId,
+      deps: audit,
+      update: (beforeWrite, afterWrite) =>
+        write({
+          maxWriteAttempts: permissions?.maxWriteAttempts,
+          leaseTtlMs: permissions?.leaseTtlMs,
+          leaseWaitMs: permissions?.leaseWaitMs,
+          leasePollMs: permissions?.leasePollMs,
+          leaseIndexBuildWaitMs: permissions?.leaseIndexBuildWaitMs,
+          beforeWrite: step.before(beforeWrite),
+          afterWrite: step.wrap(afterWrite),
+        }),
+    }),
+  );
 }

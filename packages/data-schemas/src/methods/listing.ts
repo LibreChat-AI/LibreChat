@@ -843,8 +843,15 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
       .lean<Array<{ files?: Array<{ sha256: string }> }>>();
     const kept = new Set(used.flatMap((row) => (row.files ?? []).map((file) => file.sha256)));
     const ids = candidates.filter((blob) => !kept.has(blob.sha256)).map((blob) => blob._id);
+    /** Still-eligible is part of the delete: a text refreshed since the read above belongs to a publication under way. */
     const result =
-      ids.length > 0 ? await ListingBlob.deleteMany({ _id: { $in: ids } }) : { deletedCount: 0 };
+      ids.length > 0
+        ? await ListingBlob.deleteMany({
+            _id: { $in: ids },
+            createdAt: { $lt: olderThan },
+            $or: [{ updatedAt: { $exists: false } }, { updatedAt: { $lt: olderThan } }],
+          })
+        : { deletedCount: 0 };
     return {
       deleted: result.deletedCount ?? 0,
       next:

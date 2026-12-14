@@ -344,6 +344,31 @@ describe('publishing a skill', () => {
     });
   });
 
+  it('queues a version whose inspection reveals a cross-domain OAuth host, and keeps what it found', async () => {
+    const revealed = ['oauthMismatch:login.other.example.org'];
+    const checked = createPublishService({
+      db,
+      kinds: createKindRegistry([
+        createPromptKind({ getPromptGroup: (filter) => db.getPromptGroup(filter) }),
+      ]),
+      beforeApprove: async () => Object.assign(async () => undefined, { capabilities: revealed }),
+      checkPermission: async () => true,
+      grantPermission: async () => undefined,
+    });
+    const result = await inTenant(async () => {
+      const id = await createPrompt();
+      return checked.first(context(), { source: { type: 'promptGroup', id } });
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      value: { reviewState: 'pending', capabilities: revealed },
+    });
+    const stored = await inTenant(async () =>
+      mongoose.models.ListingVersion.findOne({}).lean<{ capabilities: string[] }>().exec(),
+    );
+    expect(stored?.capabilities).toEqual(expect.arrayContaining(revealed));
+  });
+
   it('releases an approval whose baseline moved and approves against the current one', async () => {
     const outcome = await inTenant(async () => {
       const id = await createSkill({ frontmatter: { 'allowed-tools': ['Read'] } });

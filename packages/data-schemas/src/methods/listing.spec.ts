@@ -272,6 +272,39 @@ describe('sweepUnreferencedListingBlobs', () => {
   });
 });
 
+describe('sweepUnreferencedListingBlobs with a concurrent publication', () => {
+  it('keeps a blob that was refreshed after the sweep selected it', async () => {
+    const sha = 'a'.repeat(64);
+    await inTenant('t1', async () => {
+      await listings.saveListingBlobs([{ sha256: sha, content: 'reused' }]);
+      const old = new Date(Date.now() - 2 * 3_600_000);
+      await mongoose.models.ListingBlob.collection.updateMany(
+        {},
+        { $set: { createdAt: old, updatedAt: old } },
+      );
+      const model = mongoose.models.ListingBlob;
+      const find = model.find.bind(model);
+      const spy = jest.spyOn(model, 'find').mockImplementationOnce(((...args: unknown[]) => {
+        const query = (
+          find as (...a: unknown[]) => { lean: (...a: unknown[]) => Promise<unknown> }
+        )(...args);
+        const lean = query.lean.bind(query);
+        query.lean = async (...a: unknown[]) => {
+          const rows = await lean(...a);
+          await listings.saveListingBlobs([{ sha256: sha, content: 'reused' }]);
+          return rows;
+        };
+        return query;
+      }) as never);
+      const olderThan = new Date(Date.now() - 3_600_000);
+      const swept = await listings.sweepUnreferencedListingBlobs({ olderThan, limit: 10 });
+      spy.mockRestore();
+      expect(swept.deleted).toBe(0);
+      expect(await listings.getListingBlob(sha)).toBe('reused');
+    });
+  });
+});
+
 describe('approveListingVersion', () => {
   it('never moves the latest version backwards when an older version is approved last', async () => {
     await inTenant('t1', async () => {
