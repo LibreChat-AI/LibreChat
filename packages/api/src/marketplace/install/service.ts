@@ -474,8 +474,8 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
       return { state: 'unavailable' };
     }
     const outcome = outcomeOf(result.value);
-    if (!live && outcome.targetId != null) {
-      /** Written before activation is attempted, so a retry or the repair sweep still knows this parent created it. */
+    if (!live && outcome.targetId != null && found.ok && found.value.listing.kind === 'skill') {
+      /** Only skills are switched on. Written before activation is attempted, so a retry or the repair sweep still knows this parent created it. */
       await db.addPendingActivation(row._id, [outcome.targetId]);
       row.pendingActivation = [...(row.pendingActivation ?? []), outcome.targetId];
     }
