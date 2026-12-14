@@ -470,13 +470,7 @@ function AskUserQuestionSingle({
       />
 
       <div className={cn('flex items-center gap-3', NAV_CLEARANCE.pad)}>
-        <Button
-          size="compact"
-          shape="round"
-          variant="outline"
-          disabled={locked}
-          onClick={handleSkip}
-        >
+        <Button size="compact" variant="outline" disabled={locked} onClick={handleSkip}>
           {localize('com_ui_skip')}
         </Button>
         {(status === 'expired' || status === 'error') && (
@@ -487,7 +481,6 @@ function AskUserQuestionSingle({
         )}
         <Button
           size="compact"
-          shape="round"
           variant="submit"
           className="ms-auto"
           disabled={!canSubmit || locked}
