@@ -8,6 +8,9 @@ import {
   Dropdown,
   Label,
   OGDialog,
+  OGDialogTitle,
+  OGDialogHeader,
+  OGDialogContent,
   OGDialogTemplate,
   OGDialogTrigger,
   Spinner,
@@ -27,6 +30,7 @@ import {
   useUpdateCodeEnvironmentSettingsMutation,
 } from '~/data-provider';
 import { useLocalize } from '~/hooks';
+import Row from './Row';
 
 const statusPresentation = {
   offline: { label: 'com_ui_code_environment_status_offline', tone: 'error' },
@@ -171,15 +175,12 @@ function EnvironmentPermissions({ environment }: { environment: TCodeEnvironment
   ].filter((control) => control.field != null);
 
   return (
-    <div className="border-border-light mt-3 grid gap-3 border-t pt-3 sm:grid-cols-2">
+    <div className="flex flex-col">
       {controls.map(({ category, label, field }) => {
         if (field == null) return null;
         const value = effectivePermission(field, environment.settings?.permissions?.[category]);
         return (
-          <div key={category} className="flex flex-col gap-1.5">
-            <div id={`${idPrefix}-${category}`} className="text-text-primary text-sm font-medium">
-              {localize(label)}
-            </div>
+          <Row key={category} id={`${idPrefix}-${category}`} label={localize(label)}>
             <Dropdown
               value={value}
               options={field.allowed.map((decision) => ({
@@ -192,17 +193,17 @@ function EnvironmentPermissions({ environment }: { environment: TCodeEnvironment
               }
               aria-labelledby={`${idPrefix}-${category}`}
               testId={`code-environment-${category}`}
-              variant="field"
               minWidth="12rem"
             />
-          </div>
+          </Row>
         );
       })}
     </div>
   );
 }
 
-export default function CodeEnvironments() {
+/** The Code environments dialog body: pairing a new environment and the paired list. */
+export function CodeEnvironmentsManager() {
   const localize = useLocalize();
   const nameId = useId();
   const planeId = useId();
@@ -214,6 +215,8 @@ export default function CodeEnvironments() {
   const [controlPlaneId, setControlPlaneId] = useState('');
   const [pairing, setPairing] = useState<CodeEnvironmentPairingResponse['pairing']>();
   const [removingId, setRemovingId] = useState<string | null>(null);
+  const [managingId, setManagingId] = useState<string | null>(null);
+  const manageTriggerRef = useRef<HTMLButtonElement | null>(null);
   const mountedRef = useRef(true);
   const pairButtonRef = useRef<HTMLButtonElement>(null);
   const restorePairFocusRef = useRef(false);
@@ -300,6 +303,7 @@ export default function CodeEnvironments() {
       onSuccess: () => {
         if (mountedRef.current) {
           setRemovingId(null);
+          setManagingId(null);
         }
         showToast({
           message: localize('com_ui_code_environment_removed'),
@@ -398,110 +402,158 @@ export default function CodeEnvironments() {
     );
   }
 
+  const environments = query.data?.environments ?? [];
+  const managed = environments.find((environment) => environment.id === managingId);
+  const isRemoveOpen = managed != null && removingId === managed.id;
+  const isDeleting = deleteMutation.isLoading && isRemoveOpen;
+
   return (
     <div className="flex w-full flex-col gap-4">
-      <div>
-        <h3 className="text-text-primary text-sm font-medium">
-          {localize('com_ui_code_environments')}
-        </h3>
-        <p className="text-text-secondary mt-1 text-xs">
-          {localize('com_ui_code_environments_description')}
-        </p>
-      </div>
-
       {pairingControls}
 
       {pairing != null && <WorkerCommand pairing={pairing} />}
 
-      <div className="flex flex-col gap-2">
-        {(query.data?.environments ?? []).map((environment) => (
-          <div key={environment.id} className="border-border-medium rounded-lg border p-3">
-            <div className="flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <p className="text-text-primary truncate text-sm font-medium">{environment.name}</p>
-                <p className="text-text-secondary truncate text-xs">{environment.id}</p>
-              </div>
-              <div className="flex shrink-0 items-center gap-2">
-                <EnvironmentStatus environmentId={environment.id} />
-                {environment.canDelete &&
-                  (() => {
-                    const isRemoveOpen = removingId === environment.id;
-                    const isDeleting = deleteMutation.isLoading && isRemoveOpen;
-                    return (
-                      <OGDialog
-                        open={isRemoveOpen}
-                        onOpenChange={(nextOpen) =>
-                          handleRemoveOpenChange(environment.id, nextOpen)
-                        }
+      {environments.length > 0 && (
+        <div className="flex flex-col">
+          {environments.map((environment) => (
+            <Row
+              key={environment.id}
+              label={environment.name}
+              description={<span className="block truncate">{environment.id}</span>}
+            >
+              <EnvironmentStatus environmentId={environment.id} />
+              {(environment.canDelete || environment.canEdit) && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={(event) => {
+                    manageTriggerRef.current = event.currentTarget;
+                    setManagingId(environment.id);
+                  }}
+                  aria-label={localize('com_ui_manage_var', { 0: environment.name })}
+                >
+                  {localize('com_ui_manage')}
+                </Button>
+              )}
+            </Row>
+          ))}
+        </div>
+      )}
+
+      <OGDialog
+        open={managed != null}
+        triggerRef={manageTriggerRef}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && !deleteMutation.isLoading) {
+            setManagingId(null);
+          }
+        }}
+      >
+        {managed != null && (
+          <OGDialogContent className="w-11/12 max-w-md" showCloseButton>
+            <OGDialogHeader className="min-w-0 pe-8">
+              <OGDialogTitle className="truncate">{managed.name}</OGDialogTitle>
+            </OGDialogHeader>
+            <EnvironmentPermissions environment={managed} />
+            {managed.canDelete && (
+              <div className="flex justify-end pt-2">
+                <OGDialog
+                  open={isRemoveOpen}
+                  onOpenChange={(nextOpen) => handleRemoveOpenChange(managed.id, nextOpen)}
+                >
+                  <OGDialogTrigger asChild>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={deleteMutation.isLoading}
+                      aria-label={localize('com_ui_delete_var', { 0: managed.name })}
+                    >
+                      {deleteLabel}
+                    </Button>
+                  </OGDialogTrigger>
+                  <OGDialogTemplate
+                    className="max-w-md grid-cols-1"
+                    footerClassName="sm:flex-wrap"
+                    showCloseButton={false}
+                    cancelDisabled={isDeleting}
+                    onEscapeKeyDown={(event) => {
+                      if (isDeleting) {
+                        event.preventDefault();
+                      }
+                    }}
+                    onInteractOutside={(event) => {
+                      if (isDeleting) {
+                        event.preventDefault();
+                      }
+                    }}
+                    title={localize('com_ui_code_environment_remove_title')}
+                    main={
+                      <p className="text-text-secondary text-sm">
+                        {localize('com_ui_code_environment_remove_description')}
+                      </p>
+                    }
+                    selection={
+                      <Button
+                        ref={removeConfirmRef}
+                        type="button"
+                        variant="destructive"
+                        onClick={() => confirmRemove(managed.id)}
+                        disabled={isDeleting}
+                        aria-busy={isDeleting || undefined}
+                        aria-label={deleteLabel}
                       >
-                        <OGDialogTrigger asChild>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            disabled={deleteMutation.isLoading}
-                            aria-label={localize('com_ui_delete_var', { 0: environment.name })}
+                        <span className="inline-grid place-items-center">
+                          <span
+                            aria-hidden={isDeleting || undefined}
+                            className={cn('col-start-1 row-start-1', isDeleting && 'opacity-0')}
                           >
                             {deleteLabel}
-                          </Button>
-                        </OGDialogTrigger>
-                        <OGDialogTemplate
-                          className="max-w-md grid-cols-1"
-                          footerClassName="sm:flex-wrap"
-                          showCloseButton={false}
-                          cancelDisabled={isDeleting}
-                          onEscapeKeyDown={(event) => {
-                            if (isDeleting) {
-                              event.preventDefault();
-                            }
-                          }}
-                          onInteractOutside={(event) => {
-                            if (isDeleting) {
-                              event.preventDefault();
-                            }
-                          }}
-                          title={localize('com_ui_code_environment_remove_title')}
-                          main={
-                            <p className="text-text-secondary text-sm">
-                              {localize('com_ui_code_environment_remove_description')}
-                            </p>
-                          }
-                          selection={
-                            <Button
-                              ref={isRemoveOpen ? removeConfirmRef : undefined}
-                              type="button"
-                              variant="destructive"
-                              onClick={() => confirmRemove(environment.id)}
-                              disabled={isDeleting}
-                              aria-busy={isDeleting || undefined}
-                              aria-label={deleteLabel}
-                            >
-                              <span className="inline-grid place-items-center">
-                                <span
-                                  aria-hidden={isDeleting || undefined}
-                                  className={cn(
-                                    'col-start-1 row-start-1',
-                                    isDeleting && 'opacity-0',
-                                  )}
-                                >
-                                  {deleteLabel}
-                                </span>
-                                {isDeleting && (
-                                  <Spinner size={16} className="col-start-1 row-start-1 size-4" />
-                                )}
-                              </span>
-                            </Button>
-                          }
-                        />
-                      </OGDialog>
-                    );
-                  })()}
+                          </span>
+                          {isDeleting && (
+                            <Spinner size={16} className="col-start-1 row-start-1 size-4" />
+                          )}
+                        </span>
+                      </Button>
+                    }
+                  />
+                </OGDialog>
               </div>
-            </div>
-            <EnvironmentPermissions environment={environment} />
-          </div>
-        ))}
-      </div>
+            )}
+          </OGDialogContent>
+        )}
+      </OGDialog>
     </div>
+  );
+}
+
+/** The Code environments row: how many are paired, and the dialog that manages them. */
+export default function CodeEnvironments() {
+  const localize = useLocalize();
+  const query = useCodeEnvironmentsQuery();
+  const count = query.data?.environments?.length ?? 0;
+
+  return (
+    <Row
+      id="code-environments-label"
+      label={localize('com_ui_code_environments')}
+      info={localize('com_ui_code_environments_description')}
+      description={
+        count > 0 ? localize('com_ui_code_environments_connected', { 0: count }) : undefined
+      }
+    >
+      <OGDialog>
+        <OGDialogTrigger asChild>
+          <Button variant="outline" aria-labelledby="code-environments-label">
+            {localize('com_ui_manage')}
+          </Button>
+        </OGDialogTrigger>
+        <OGDialogContent className="w-11/12 max-w-2xl" showCloseButton>
+          <OGDialogHeader>
+            <OGDialogTitle>{localize('com_ui_code_environments')}</OGDialogTitle>
+          </OGDialogHeader>
+          <CodeEnvironmentsManager />
+        </OGDialogContent>
+      </OGDialog>
+    </Row>
   );
 }

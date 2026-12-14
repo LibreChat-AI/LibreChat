@@ -5,7 +5,6 @@ import * as Menu from '@ariakit/react/menu';
 import { useNavigate } from 'react-router-dom';
 import { GearIcon, Avatar, Skeleton, TooltipAnchor, useMenuEscape } from '@librechat/client';
 import {
-  Archive,
   ChevronRight,
   CircleHelp,
   Files,
@@ -16,7 +15,6 @@ import {
   ShieldCheck,
   Plug,
 } from 'lucide-react';
-import { ArchivedChatsModal } from '~/components/Nav/SettingsTabs/General/ArchivedChatsModal';
 import { filesDialogTriggerAtom, showFilesDialogAtom } from '~/store/filesDialog';
 import useDirection, { inlineSide } from '~/hooks/Nav/useDirection';
 import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
@@ -116,7 +114,6 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
   const setShowFiles = useSetAtom(showFilesDialogAtom);
   const setFilesDialogTrigger = useSetAtom(filesDialogTriggerAtom);
   const setShowShortcutsDialog = useSetRecoilState(store.showShortcutsDialog);
-  const [showArchived, setShowArchived] = useState(false);
   /** Asked once the menu has opened, and only where the deployment has events on. */
   const [opened, setOpened] = useState(false);
   const navigate = useNavigate();
@@ -205,10 +202,6 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
           privacyPolicyURL={privacyPolicyUrl}
           onShowShortcuts={() => setShowShortcutsDialog(true)}
         />
-        <Menu.MenuItem onClick={() => setShowArchived(true)} className="select-item text-sm">
-          <SidebarIcon icon={Archive} className="icon-md" />
-          {localize('com_nav_archived_chats')}
-        </Menu.MenuItem>
 
         <Menu.MenuItem
           onClick={() => {
@@ -258,13 +251,6 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
           {localize('com_nav_log_out')}
         </Menu.MenuItem>
       </Menu.Menu>
-      {showArchived && (
-        <ArchivedChatsModal
-          open={showArchived}
-          onOpenChange={setShowArchived}
-          triggerRef={accountSettingsButtonRef}
-        />
-      )}
     </Menu.MenuProvider>
   );
 }
