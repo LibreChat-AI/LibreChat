@@ -216,9 +216,7 @@ test.describe('message menu side panels', () => {
         .click(),
     ]);
     expect(response.ok()).toBeTruthy();
-    const rated = page.getByRole('menuitemcheckbox', { name: 'Love this' });
-    await expect(rated).toHaveAttribute('aria-checked', 'true');
-    await expect(rated).toBeFocused();
+    await expect(page.getByRole('menuitem', { name: 'Love this Selected' })).toBeFocused();
   });
 
   test('the "other" reason keeps its comment dialog open and saves the comment @scenario:message-menu-other-reason', async ({
@@ -231,7 +229,7 @@ test.describe('message menu side panels', () => {
       .getByRole('menu', { name: 'Needs improvement', exact: true })
       .getByRole('menuitem', { name: 'Other issue' })
       .click();
-    const dialog = page.getByRole('dialog', { name: 'Provide additional feedback' });
+    const dialog = page.getByRole('dialog', { name: 'Feedback' });
     await expect(dialog).toBeVisible();
     await dialog.getByRole('textbox').fill('Too long');
     await page.waitForTimeout(500);
@@ -248,7 +246,7 @@ test.describe('message menu side panels', () => {
     ]);
     expect(request.postDataJSON()).toMatchObject({ feedback: { rating: 'thumbsDown' } });
     await expect(dialog).toBeHidden();
-    await expect(page.getByRole('menuitemcheckbox', { name: 'Needs improvement' })).toBeFocused();
+    await expect(page.getByRole('menuitem', { name: 'Needs improvement Selected' })).toBeFocused();
   });
 
   test.describe('touch', () => {

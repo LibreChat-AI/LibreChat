@@ -5,6 +5,7 @@ import {
   Button,
   useRemScale,
   useMediaQuery,
+  useLocalize,
   usePopoverZIndex,
   dropdownItemSpacing,
   dropdownPanelClasses,
@@ -20,6 +21,8 @@ export type FlyoutProps = {
   /** Extra classes for the side panel, which takes its width from its content. */
   className?: string;
   testId?: string;
+  /** The row holds the current choice, such as a reply's saved rating: announced as selected. */
+  selected?: boolean;
 };
 
 /**
@@ -34,7 +37,9 @@ export default function Flyout({
   className,
   triggerRef,
   testId,
+  selected = false,
 }: FlyoutProps): React.JSX.Element {
+  const localize = useLocalize();
   /** Ariakit takes the gutter in pixels while the parent menu's padding is in rem. */
   const scale = useRemScale();
   /** Beside a menu there is no room for a panel on a phone: it opens under its row instead. */
@@ -55,6 +60,9 @@ export default function Flyout({
         <span className="flex items-center gap-2">
           {icon}
           {label}
+          {selected && (
+            <Ariakit.VisuallyHidden>{` ${localize('com_a11y_selected')}`}</Ariakit.VisuallyHidden>
+          )}
         </span>
         <Ariakit.MenuButtonArrow className="stroke-1 text-base opacity-75" />
       </Ariakit.MenuItem>
