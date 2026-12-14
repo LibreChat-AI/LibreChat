@@ -914,10 +914,10 @@ async function balanceCase(
 /* ------------------------------------------------------------------------------------------ */
 
 function longPrompt(seconds: number): string {
-  // About 30 tokens a second is typical; ask for enough text to outlast `seconds`. Faster
-  // models need more lines: LIVE_LONG_LINES sets the count directly.
-  const lines = num('LIVE_LONG_LINES', Math.max(400, Math.round((seconds * 30) / 8)));
-  return `Write the numbers from 1 to ${lines} in English words, one per line (e.g. "one", "two"), with no other text. Do not stop early or abbreviate.`;
+  // About 4 lines a second at 30 tokens a second; faster models need more lines, which
+  // LIVE_LONG_LINES sets directly. Digits, not words: models write a plain count out in full.
+  const lines = num('LIVE_LONG_LINES', Math.max(400, seconds * 4));
+  return `Count from 1 to ${lines}, one number per line, with no other text. Do not stop early, skip numbers or summarize.`;
 }
 
 async function longStreamCase(agent: string): Promise<Result> {
@@ -940,12 +940,18 @@ async function longStreamCase(agent: string): Promise<Result> {
   if (reply.status !== 200) return fail(reply, 'expected 200');
   const text = chatStreamText(reply.events);
   if (text == null) return fail(reply, 'stream did not end with [DONE] (cut by a proxy?)');
-  if (reply.ms < least)
+  if (reply.ms < least) {
+    const finish = reply.events
+      .filter(isRecord)
+      .map((event) => (Array.isArray(event.choices) ? event.choices[0] : undefined))
+      .find((choice) => isRecord(choice) && choice.finish_reason != null);
+    const reason = isRecord(finish) ? String(finish.finish_reason) : '?';
     return {
       outcome: 'fail',
       status: 200,
-      note: `run took ${Math.round(reply.ms / 1000)} s, under ${least / 1000} s; raise the length`,
+      note: `the answer ended after ${Math.round(reply.ms / 1000)} s (finish_reason ${reason}, ${text.split('\n').length} lines), under ${least / 1000} s; raise LIVE_LONG_LINES`,
     };
+  }
   const most = num('LIVE_MAX_GAP_SECONDS', 30) * 1000;
   if (gap > most)
     return {
