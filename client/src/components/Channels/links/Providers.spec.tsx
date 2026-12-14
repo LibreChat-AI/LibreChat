@@ -491,7 +491,7 @@ describe('manage dialog', () => {
     api.getChannelProviderLinks.mockResolvedValue(page([link('d1')]));
     const { user } = setup();
     const dialog = await openDiscord(user);
-    await user.click(await within(dialog).findByRole('button', { name: /^Disconnect Guild d1/ }));
+    await user.click(await within(dialog).findByRole('button', { name: /^Disconnect #chan-d1/ }));
     api.getChannelProviderLinks.mockResolvedValue(page([link('d1', { state: 'revoked' })]));
     let release = () => {};
     api.getChannelLinksSummary.mockImplementationOnce(
@@ -513,7 +513,9 @@ describe('manage dialog', () => {
   test('Escape pressed during a Disconnect all closes once it succeeds', async () => {
     const { user } = setup();
     const dialog = await openDiscord(user);
-    await user.click(await within(dialog).findByRole('button', { name: 'Disconnect all' }));
+    await user.click(
+      await within(dialog).findByRole('button', { name: /^Disconnect all active links/ }),
+    );
     let finish = () => {};
     api.revokeChannelProviderLinks.mockImplementationOnce(
       () =>
@@ -521,7 +523,7 @@ describe('manage dialog', () => {
           finish = () => resolve({ provider: 'discord', revokedCount: 3 });
         }),
     );
-    await user.click(within(dialog).getByRole('button', { name: 'Confirm' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Disconnect' }));
     await user.keyboard('{Escape}');
     expect(dialog).toBeInTheDocument();
     finish();
