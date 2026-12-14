@@ -4,10 +4,10 @@ import { generateKeyPairSync, sign } from 'node:crypto';
 import { discordChannelConfigSchema } from 'librechat-data-provider';
 import type { DiscordAdmission, DiscordInteraction } from './control';
 import type { DiscordIngressDecision } from './telemetry';
+import { createDiscordKeyring, DiscordKeyError } from './keys';
 import { normalizeDiscordInteraction } from './normalize';
 import { createDiscordComponents } from './component';
 import { createDiscordControl } from './control';
-import { createDiscordKeyring } from './keys';
 import copy from './locales/en.json';
 
 const service = 'd'.repeat(40);
@@ -228,6 +228,33 @@ describe('Discord interaction decisions', () => {
     expect(burst.map((res) => res.status)).toEqual([401, 401, 401]);
     expect((await deliver()).status).toBe(401);
     expect(lookup).toHaveBeenCalledTimes(1);
+  });
+
+  it('logs the class and code of a failure it answers with 503, never its message', async () => {
+    const logError = jest.fn();
+    const control = createDiscordControl({
+      channels: { normalize: normalizeDiscordInteraction },
+      serviceToken: () => service,
+      slackToken: () => slack,
+      policy: async () => policy,
+      security: async () => {
+        throw new DiscordKeyError('key_unavailable');
+      },
+      submit: async () => 'accepted',
+      flushed: async () => undefined,
+      logError,
+    });
+    const server = express();
+    server.post('/control/:applicationId/events/:eventId/flushed', control.flushed);
+    await request(server)
+      .post('/control/' + app + '/events/' + id + '/flushed')
+      .set('Authorization', 'Bearer ' + service)
+      .expect(503);
+    expect(logError).toHaveBeenCalledWith({
+      type: 'Error',
+      name: 'DiscordKeyError',
+      code: 'key_unavailable',
+    });
   });
 
   it('omits a malformed trace context and survives a failing observer', async () => {

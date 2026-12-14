@@ -1,3 +1,4 @@
+import { AxiosError } from 'axios';
 import userEvent from '@testing-library/user-event';
 import { dataService, QueryKeys } from 'librechat-data-provider';
 import { act, render, screen, waitFor } from '@testing-library/react';
@@ -256,4 +257,19 @@ it('shows the refreshed inspection after a rejected assignment and keeps the dra
   expect(await screen.findByText('com_ui_discord_guild_error')).toBeVisible();
   expect(input).toHaveValue('789');
   expect(screen.getByRole('button', { name: 'com_ui_discord_assign' })).toBeDisabled();
+});
+
+it('says why a write was refused instead of reporting a change', async () => {
+  renderBinding();
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('com_ui_discord_channel_link'), '789');
+  const action = screen.getByRole('button', { name: 'com_ui_discord_assign' });
+  await waitFor(() => expect(action).toBeEnabled());
+  const refused = Object.assign(new AxiosError('refused'), {
+    response: { status: 403, data: { error: { code: 'outgoing_share_required' } } },
+  });
+  jest.spyOn(dataService, 'assignDiscordBinding').mockRejectedValueOnce(refused);
+  await user.click(action);
+  expect(await screen.findByText('com_ui_discord_share_required')).toBeVisible();
+  expect(screen.queryByText('com_ui_discord_changed')).toBeNull();
 });

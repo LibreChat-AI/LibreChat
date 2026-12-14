@@ -6,10 +6,12 @@ import type { DiscordChannelConfig } from 'librechat-data-provider';
 import type { RequestHandler } from 'express';
 import type { DiscordChannels, DiscordCommand, DiscordScope } from './normalize';
 import type { DiscordIngressDecision, DiscordIngressReason } from './telemetry';
+import type { DiscordErrorMetadata } from './diagnostics';
 import type { DiscordPrivateReply } from './webhook';
 import type { DiscordSyncReply } from './component';
 import { acceptsChannelServiceToken } from '../service';
 import { discordTraceId } from './telemetry';
+import { diagnose } from './diagnostics';
 
 type DiscordIngressPolicy = DiscordChannelConfig['ingress'];
 /** An admitted command with the reply token the gateway relayed beside it. */
@@ -63,6 +65,8 @@ export function createDiscordControl(deps: {
   /** The provider's normalizer, called only after the service token, signature and application pass. */
   channels: Pick<DiscordChannels, 'normalize'>;
   observe?: (decision: DiscordIngressDecision) => void;
+  /** Records why a request was answered 503; never request content. */
+  logError?: (metadata: DiscordErrorMetadata) => void;
 }): {
   manifest: RequestHandler;
   bootstrap: RequestHandler;
@@ -110,7 +114,8 @@ export function createDiscordControl(deps: {
       if (!deps.manifest) return void res.sendStatus(404);
       try {
         res.json(await deps.manifest());
-      } catch {
+      } catch (error) {
+        deps.logError?.(diagnose(error));
         res.sendStatus(503);
       }
     },
@@ -126,7 +131,8 @@ export function createDiscordControl(deps: {
         if (!security) return void res.sendStatus(404);
         await deps.flushed(application.data, event.data, security);
         res.sendStatus(204);
-      } catch {
+      } catch (error) {
+        deps.logError?.(diagnose(error));
         res.sendStatus(503);
       }
     },
@@ -145,7 +151,8 @@ export function createDiscordControl(deps: {
         const { workerPlane, ...ingress } = policy;
         if (workerPlane) res.set('X-Discord-Workers', '1');
         res.json(ingress);
-      } catch {
+      } catch (error) {
+        deps.logError?.(diagnose(error));
         res.sendStatus(503);
       }
     },
@@ -296,7 +303,8 @@ export function createDiscordControl(deps: {
           data: { flags: typeof result === 'object' && value.ask?.public ? 0 : 64 },
         });
         report(200, 'ok', state);
-      } catch {
+      } catch (error) {
+        deps.logError?.(diagnose(error));
         refuse(503, 'error');
       }
     },

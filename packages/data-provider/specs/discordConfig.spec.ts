@@ -72,9 +72,11 @@ describe('Discord deployment policy', () => {
       applicationClaimTtlMs: 60_000,
       commandRecreationTtlMs: 60_000,
       management: {
-        readsPerMinute: 0,
-        writesPerMinute: 0,
+        readsPerMinute: 300,
+        writesPerMinute: 30,
         metadataCacheMs: 0,
+        refusalMemoryMs: 10_000,
+        refusalMemorySize: 4096,
         iconRefreshMs: 86_400_000,
         iconConcurrency: 2,
       },
@@ -111,10 +113,12 @@ describe('Discord deployment policy', () => {
     ).toHaveProperty('personalLookupConcurrency', 4);
   });
 
-  it('keeps each management guard off until a deployment sets it', () => {
+  it('keeps the management settings a deployment sets', () => {
     const management = { readsPerMinute: 15, writesPerMinute: 30, metadataCacheMs: 45_000 };
     expect(channelConfigSchema.parse({ discord: { management } }).discord?.management).toEqual({
       ...management,
+      refusalMemoryMs: 10_000,
+      refusalMemorySize: 4096,
       iconRefreshMs: 86_400_000,
       iconConcurrency: 2,
     });
@@ -130,6 +134,8 @@ describe('Discord deployment policy', () => {
     { iconRefreshMs: -1 },
     { iconConcurrency: 0 },
     { iconConcurrency: 17 },
+    { refusalMemoryMs: 60_001 },
+    { refusalMemorySize: 0 },
     { burst: 5 },
   ])('rejects out-of-range management settings %j', (management) => {
     expect(channelConfigSchema.safeParse({ discord: { management } }).success).toBe(false);

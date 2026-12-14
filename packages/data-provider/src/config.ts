@@ -1486,14 +1486,20 @@ export const discordChannelConfigSchema = z
     applicationClaimTtlMs: z.number().int().min(1000).max(3_600_000).default(60_000),
     commandRecreationTtlMs: z.number().int().min(1000).max(300_000).default(60_000),
     /**
-     * Per-user management and link read ceilings and the provider metadata cache; 0 disables each
-     * and is the default, so a deployment opts in.
+     * Per-manager read and write ceilings, the provider metadata cache and the process refusal
+     * memory; 0 disables each. The ceilings and the refusal memory are on by default, the cache is
+     * off until a lifetime is set.
      */
     management: z
       .object({
-        readsPerMinute: z.number().int().min(0).max(600).default(0),
-        writesPerMinute: z.number().int().min(0).max(600).default(0),
+        /** Per manager; 0 turns the limit off. */
+        readsPerMinute: z.number().int().min(0).max(600).default(300),
+        writesPerMinute: z.number().int().min(0).max(600).default(30),
         metadataCacheMs: z.number().int().min(0).max(60_000).default(0),
+        /** How long one process remembers a refused lookup when no cache lifetime is set. */
+        refusalMemoryMs: z.number().int().min(0).max(60_000).default(10_000),
+        /** Refused lookups one process remembers before it starts over. */
+        refusalMemorySize: z.number().int().min(1).max(65_536).default(4096),
         /** How long a stored server icon stays fresh before the dialog re-reads it; 0 disables. */
         iconRefreshMs: z.number().int().min(0).max(604_800_000).default(86_400_000),
         /** Apps whose server icons one dialog load reads at once; each app reads one at a time. */

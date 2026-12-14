@@ -177,11 +177,11 @@ it('requires feature policy and Agent SHARE for management routes', async () => 
 });
 
 it.each([
-  ['/channels/discord/agents/agent/bindings', 'discord.agentBindings', []],
+  ['/channels/discord/agents/agent/bindings', 'discord.agentBindings', ['reads']],
   ['/channels/discord/agents/agent/binding?inspect=true', 'discord.binding', ['inspect']],
   ['/channels/discord/apps/1/commands?revision=r', 'discord.commands', ['reads']],
-  ['/channels/discord/apps', 'discord.applications', []],
-  ['/channels/discord/guilds', 'discord.guilds', []],
+  ['/channels/discord/apps', 'discord.applications', ['reads']],
+  ['/channels/discord/guilds', 'discord.guilds', ['reads']],
   ['/channels/links', 'identity.list', ['reads']],
   ['/channels/links/summary', 'links.summary', ['reads']],
   ['/channels/links/discord', 'links.page', ['page']],
