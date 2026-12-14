@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useAtom } from 'jotai';
-import { Alert, Button, Chip, GithubIcon } from '@librechat/client';
+import { Webhook } from 'lucide-react';
+import { Alert, Button, Chip, OGDialog, GithubIcon, OGDialogTemplate } from '@librechat/client';
 import type { ComponentType, ReactNode } from 'react';
 import type { IntegrationDialog } from '~/components/Events/state';
 import {
@@ -18,6 +19,7 @@ import DiscordSettings from '~/components/Channels/discord/Settings';
 import { ProviderIcon } from '~/components/Events/Provider';
 import Workspaces from '~/components/Channels/Workspaces';
 import Letters from '~/components/Events/Letters';
+import Sources from '~/components/Events/Sources';
 import Detail from './Detail';
 import { cn } from '~/utils';
 
@@ -167,6 +169,14 @@ export default function Integrations() {
       row: <DiscordSettings />,
     });
   }
+  if (canList) {
+    entries.push({
+      key: 'webhook',
+      name: localize('com_ui_events_provider_webhooks'),
+      icon: <Webhook className={markClass} aria-hidden="true" />,
+      connected: false,
+    });
+  }
 
   const loading =
     startupConfig == null ||
@@ -227,7 +237,11 @@ export default function Integrations() {
           data-testid={`integration-${entry.key}`}
           onClick={() => setOpen(entry.key)}
         >
-          {localize(entry.connected ? 'com_ui_manage' : 'com_ui_pr_account_connect')}
+          {localize(
+            entry.connected || entry.key === 'webhook'
+              ? 'com_ui_manage'
+              : 'com_ui_pr_account_connect',
+          )}
         </Button>
       </div>
     );
@@ -329,6 +343,17 @@ export default function Integrations() {
             triggerRef={triggerRef}
           />
         ) : null,
+      )}
+      {canList && access.data != null && (
+        <OGDialog open={open === 'webhook'} onOpenChange={close} triggerRef={triggerRef}>
+          <OGDialogTemplate
+            className="w-11/12 max-w-2xl"
+            mainClassName="max-h-[70vh] overflow-y-auto"
+            title={localize('com_ui_events_provider_webhooks')}
+            showCancelButton={false}
+            main={<Sources access={access.data} />}
+          />
+        </OGDialog>
       )}
     </div>
   );

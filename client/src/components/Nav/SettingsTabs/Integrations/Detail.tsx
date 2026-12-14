@@ -95,10 +95,11 @@ export default function Detail({
     window.location.assign(url);
   };
 
-  const start = () => {
+  /** Installs the app, or (`authorize`) binds an installation that already exists. */
+  const start = (link: 'url' | 'authorize') => {
     if (setup == null) return;
     setBlocked(false);
-    install.mutate(setup, { onSuccess: (links) => setBlocked(!leave(links.url, go)) });
+    install.mutate(setup, { onSuccess: (links) => setBlocked(!leave(links[link], go)) });
   };
 
   const item = (connection: AdminConnection, action?: ReactNode) => (
@@ -228,7 +229,7 @@ export default function Detail({
                     size="sm"
                     disabled={install.isLoading}
                     aria-busy={install.isLoading}
-                    onClick={start}
+                    onClick={() => start('url')}
                   >
                     {localize('com_ui_integrations_install_app')}
                   </Button>
@@ -236,6 +237,18 @@ export default function Detail({
               </div>
               {installs.length > 0 && (
                 <ul className="flex flex-col gap-2">{installs.map((one) => item(one))}</ul>
+              )}
+              {installable && github && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="self-start"
+                  disabled={install.isLoading}
+                  onClick={() => start('authorize')}
+                >
+                  {localize('com_ui_events_connect_installed')}
+                </Button>
               )}
             </section>
           )}

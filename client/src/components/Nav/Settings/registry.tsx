@@ -790,6 +790,7 @@ export const registry: SettingEntry[] = [
       'linear',
       'slack',
       'discord',
+      'webhook',
       'pull request',
       'automations',
       'events',

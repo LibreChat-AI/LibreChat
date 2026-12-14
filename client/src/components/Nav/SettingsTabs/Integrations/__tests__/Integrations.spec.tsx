@@ -70,6 +70,7 @@ jest.mock('~/components/Nav/Settings/ConnectedAccounts', () => ({
 jest.mock('~/components/Channels/discord/Settings', () => () => <p data-testid="discord" />);
 jest.mock('~/components/Channels/Workspaces', () => () => <div data-testid="slack-row" />);
 jest.mock('~/components/Events/Letters', () => () => <div data-testid="letters" />);
+jest.mock('~/components/Events/Sources', () => () => <div data-testid="sources" />);
 
 function renderList(store = createStore()) {
   return render(
@@ -145,6 +146,12 @@ describe('Integrations', () => {
       expect(before(text(key), available)).toBe(true);
     }
     expect(before(available, screen.getByTestId('discord'))).toBe(true);
+  });
+
+  it('keeps webhook sources manageable from the list', async () => {
+    renderList();
+    fireEvent.click(screen.getByTestId('integration-webhook'));
+    expect(await screen.findByTestId('sources')).toBeInTheDocument();
   });
 
   it('opens the provider a deep link asks for, once', async () => {

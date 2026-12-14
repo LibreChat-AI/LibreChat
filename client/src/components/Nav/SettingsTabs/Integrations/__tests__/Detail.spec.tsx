@@ -4,6 +4,7 @@ import { dataService } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import type { AdminConnections } from 'librechat-data-provider';
+import { leave } from '~/components/Events/pending';
 import Detail from '../Detail';
 
 jest.mock('librechat-data-provider', () => ({
@@ -12,7 +13,12 @@ jest.mock('librechat-data-provider', () => ({
     ...jest.requireActual('librechat-data-provider').dataService,
     getAgentEventSetupConnections: jest.fn(),
     markAgentEventConnection: jest.fn(),
+    startAgentEventInstall: jest.fn(),
   },
+}));
+jest.mock('~/components/Events/pending', () => ({
+  ...jest.requireActual('~/components/Events/pending'),
+  leave: jest.fn(() => true),
 }));
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
@@ -67,5 +73,34 @@ describe('Detail', () => {
       await screen.findByRole('button', { name: 'com_ui_events_way_github_token_instead' }),
     );
     expect(await screen.findByTestId('token-form')).toBeInTheDocument();
+  });
+
+  it('offers the authorize flow for a GitHub app that is already installed', async () => {
+    jest.mocked(dataService.getAgentEventSetupConnections).mockResolvedValue({
+      connections: [],
+      providers: [{ provider: 'github', configured: true }],
+    } as unknown as AdminConnections);
+    jest.mocked(dataService.startAgentEventInstall).mockResolvedValue({
+      url: 'https://github.test/install',
+      authorize: 'https://github.test/authorize',
+    } as never);
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <Provider>
+          <Detail
+            open
+            provider="github"
+            access={{ read: true, manage: true, use: true }}
+            pull={false}
+            onOpenChange={() => {}}
+            triggerRef={createRef()}
+          />
+        </Provider>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'com_ui_events_connect_installed' }));
+    await waitFor(() =>
+      expect(leave).toHaveBeenCalledWith('https://github.test/authorize', expect.any(Function)),
+    );
   });
 });
