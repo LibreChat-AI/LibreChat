@@ -317,9 +317,22 @@ test('loads Resource Provisioner with five native tools and approval-gated mutat
   assert.match(provisioner.instructions, /existing Persona Creator card/);
   assert.match(provisioner.instructions, /persistent `personaId`/);
   assert.match(provisioner.instructions, /current tenant\/user/);
+  assert.match(provisioner.instructions, /Align acquisition with the selected persona/);
+  assert.match(
+    provisioner.instructions,
+    /`location`, `occupation`, `interests`, `active_hours`, and `details`/,
+  );
+  assert.match(
+    provisioner.instructions,
+    /home location is not automatically the right exit location/,
+  );
+  assert.match(provisioner.instructions, /fictional backstory/);
+  assert.match(provisioner.instructions, /does not replace acquisition approval/);
   assert.doesNotMatch(provisioner.instructions, /fixed organization and persona/);
   assert.match(provisioner.instructions, /`next\[\]`/);
   assert.match(provisioner.instructions, /`requirements\[\]`/);
+  assert.match(provisioner.instructions, /lists unresolved inputs/);
+  assert.match(provisioner.instructions, /selection: \{\}/);
   assert.match(provisioner.instructions, /`relaxations\[\]`/);
   assert.match(provisioner.instructions, /one or two explicit `changes`/);
   assert.match(provisioner.instructions, /point-in-time/);

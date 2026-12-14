@@ -44,32 +44,32 @@ describe('provisioning client', () => {
 
   it('uses field-omitted progressive discovery and preserves its self-describing plan', async () => {
     const plan = {
-      resourceProvider: 'agentcard',
-      selection: { card_type: 'multi_use' },
+      resourceProvider: 'byteful',
+      selection: { kind: 'isp' },
       next: [
         {
-          field: 'amount_dollars',
-          options: [{ value: 20, label: '$20' }],
-          required: [],
-          used: ['card_type'],
+          field: 'country',
+          options: ['us'],
+          required: ['kind'],
+          used: ['kind'],
         },
       ],
-      requirements: [{ field: 'first_name', kind: 'string', required: true, sensitive: true }],
+      requirements: [{ field: 'country', kind: 'option', required: true, sensitive: false }],
       empty_reason: null,
       relaxations: [],
       page: { limit: 25, cursor: null, has_more: false },
     };
     const fetchImpl = jest.fn(async () => json(plan));
     const client = createProvisioningClient({ config, token: 'secret', fetchImpl })!;
-    const selection = { card_type: 'multi_use' };
-    await expect(client.discover({ selection, resourceProvider: 'agentcard' })).resolves.toEqual({
+    const selection = { kind: 'isp' };
+    await expect(client.discover({ selection, resourceProvider: 'byteful' })).resolves.toEqual({
       ok: true,
       value: plan,
     });
     const [url, init] = calls(fetchImpl)[0];
     expect(url).toBe('http://127.0.0.1:9200/tools/discovery');
     expect(init.method).toBe('POST');
-    expect(JSON.parse(String(init.body))).toEqual({ provider: 'agentcard', selection });
+    expect(JSON.parse(String(init.body))).toEqual({ provider: 'byteful', selection });
     expect(plan).not.toHaveProperty('complete');
     expect(plan).not.toHaveProperty('candidate');
   });

@@ -5,6 +5,7 @@ import {
   createProvisioningTools,
   PROVISIONING_TOOL_NAMES,
   provisioningToolParameters,
+  provisioningToolDescriptions,
 } from './tools';
 import { RESOURCE_PROVIDERS } from './client';
 
@@ -154,6 +155,16 @@ describe('provisioning tools', () => {
     expect(legacy).not.toContain('"purpose"');
     expect(legacy).not.toContain('"card_id"');
     expect(legacy).not.toContain('"address"');
+  });
+
+  it('describes unresolved requirements and canonical next options accurately', () => {
+    const description = provisioningToolDescriptions.discover_resource_options;
+    expect(description).toContain('requirements lists unresolved inputs');
+    expect(description).toContain('next supplies canonical options for a subset');
+    expect(description).toContain('Byteful, Oxylabs, and Decodo accept an empty selection');
+    expect(description).toContain('Empty next means no more catalog choices');
+    expect(description).toContain('retains calculated relaxations');
+    expect(description).not.toContain('empty next and requirements means nothing more to discover');
   });
 
   it('routes provider and progressive discovery calls with an omitted field and empty selection', async () => {
