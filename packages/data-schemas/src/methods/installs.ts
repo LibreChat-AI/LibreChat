@@ -169,6 +169,13 @@ export async function releaseSkillActivations(
         { $set: { [key]: false } },
       );
       changed ||= modifiedCount > 0;
+      /** A consumer that joined while this ran keeps the skill on, whichever write landed last. */
+      const joined = await Install.exists({ _id, 'activatedBy.0': { $exists: true } }).read(
+        'primary',
+      );
+      if (joined != null && modifiedCount > 0) {
+        await User.updateOne({ _id: userId }, { $set: { [key]: true } });
+      }
     } catch (error) {
       /** The owners come back, so a retry still finds this skill to switch off. */
       await Install.updateOne({ _id }, { $addToSet: { activatedBy: { $each: held } } });

@@ -2818,6 +2818,55 @@ describe('marketplace agent install', () => {
     expect(row?.activatedBy ?? []).toHaveLength(0);
   });
 
+  it('keeps a dependency skill on for an agent installed while another copy releases it', async () => {
+    const skill = await seedSkill();
+    const agent = (slug: string) =>
+      seedListing(
+        'agent',
+        slug,
+        {
+          ...agentPayload(new Types.ObjectId().toString()),
+          tools: ['calculator'],
+          mcpServers: [],
+          skills: [{ listingId: skill, minVersion: 1 }],
+        },
+        { requires: [{ listingId: skill, minVersion: 1 }] },
+      );
+    const first = await agent('helper');
+    const second = await agent('helper-two');
+    const installed = await post(`/listings/${first}/install`, { idempotencyKey: 'k-first' });
+    const bound = await mongoose.models.Agent.findById(installed.body.targetId).lean<{
+      id: string;
+      skills: string[];
+    }>();
+    const exists = mongoose.models.Agent.exists.bind(mongoose.models.Agent);
+    /** The second install lands after the last owner is pulled, before the skill goes off. */
+    let held = false;
+    const spy = jest.spyOn(mongoose.models.Agent, 'exists').mockImplementation(((
+      filter: Record<string, unknown>,
+    ) => {
+      const query = exists(filter);
+      if (held || !('skills' in filter)) {
+        return query;
+      }
+      held = true;
+      const run = query.exec.bind(query);
+      query.exec = async () => {
+        await post(`/listings/${second}/install`, { idempotencyKey: 'k-second' }).expect(200);
+        return run();
+      };
+      return query;
+    }) as never);
+
+    await tenantStorage.run({ tenantId: TENANT }, () => methods.deleteAgent({ id: bound!.id }));
+    spy.mockRestore();
+
+    const user = await mongoose.models.User.findById(VIEWER).lean<{
+      skillStates?: Record<string, boolean>;
+    }>();
+    expect(user?.skillStates?.[bound!.skills[0]]).toBe(true);
+  });
+
   it('switches a shared dependency skill off when both agents are uninstalled at once', async () => {
     const skill = await seedSkill();
     const agent = (slug: string) =>

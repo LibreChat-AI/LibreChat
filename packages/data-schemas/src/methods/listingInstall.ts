@@ -613,8 +613,9 @@ export function createListingInstallMethods(
     if (created.matchedCount > 0) {
       return 'created';
     }
+    /** A row once owned stays joinable after its last owner goes, so a release cannot strand a new consumer. */
     const joined = await Install().updateOne(
-      { userId, listingId, 'activatedBy.0': { $exists: true } },
+      { userId, listingId, activatedBy: { $exists: true } },
       owner,
     );
     return joined.matchedCount > 0 ? 'joined' : null;
