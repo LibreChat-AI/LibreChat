@@ -322,7 +322,8 @@ export function createListingInstallMethods(
               attempts: 1,
               ...(dependencies && { dependencies }),
             },
-            $unset: { error: '', ...(!dependencies && { dependencies: '' }) },
+            /** Owners of the failed copy hold nothing on the fresh one; a parent's retry claims it again. */
+            $unset: { error: '', activatedBy: '', ...(!dependencies && { dependencies: '' }) },
           },
           { new: true },
         )

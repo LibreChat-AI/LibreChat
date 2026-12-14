@@ -456,7 +456,8 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
      * keeps the user's state.
      */
     const claim = async (outcome: DependencyResult): Promise<DependencyResult> => {
-      if (kind !== 'skill' || outcome.targetId == null) {
+      /** An unavailable dependency is not bound by the parent, so the parent does not hold it on. */
+      if (kind !== 'skill' || outcome.targetId == null || outcome.state === 'unavailable') {
         return outcome;
       }
       const owned = await db.claimSkillActivation({
