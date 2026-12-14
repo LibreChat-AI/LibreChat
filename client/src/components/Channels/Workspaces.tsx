@@ -45,6 +45,7 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
   const [confirm, setConfirm] = useState<SlackWorkspace | null>(null);
   const [managing, setManaging] = useState<string | null>(null);
   const actionRef = useRef<HTMLElement | null>(null);
+  const workspaceRef = useRef<HTMLElement | null>(null);
   const manageRef = useRef<HTMLButtonElement | null>(null);
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const settingsRef = useRef<HTMLElement | null>(null);
@@ -275,7 +276,7 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
         onManage={
           first?.canManage
             ? (event) => {
-                actionRef.current = event.currentTarget;
+                workspaceRef.current = event.currentTarget;
                 settingsRef.current = event.currentTarget.closest<HTMLElement>('[role="dialog"]');
                 setManaging(workspace.workspaceId);
               }
@@ -357,7 +358,7 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
       </OGDialog>
       <OGDialog
         open={managed != null && first?.canManage === true}
-        triggerRef={actionRef}
+        triggerRef={workspaceRef}
         onOpenChange={(next) => {
           if (!next && !busy) setManaging(null);
         }}
@@ -370,8 +371,8 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
           footerClassName="hidden"
           onCloseAutoFocus={(event) => {
             event.preventDefault();
-            if (actionRef.current?.isConnected) actionRef.current.focus();
-            else manageRef.current?.focus();
+            if (workspaceRef.current?.isConnected) workspaceRef.current.focus();
+            else settingsRef.current?.focus();
           }}
           main={
             managed && (

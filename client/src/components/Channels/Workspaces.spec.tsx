@@ -513,6 +513,21 @@ test('a workspace row is a dot, a name and Manage, with its actions in its dialo
   await waitFor(() => expect(connect).toHaveBeenCalledWith('workspace-1', undefined));
 });
 
+test('closing a workspace dialog after a cancelled confirmation returns focus to its Manage row', async () => {
+  const user = userEvent.setup();
+  await page();
+  const manage = await screen.findByRole('button', { name: 'com_ui_slack_manage_named' });
+  await user.click(manage);
+  await user.click(await workspaceAction('com_ui_slack_workspaces_disconnect'));
+  await user.click(screen.getByRole('button', { name: 'Cancel' }));
+  await waitFor(() =>
+    expect(screen.queryByRole('dialog', { name: 'com_ui_slack_workspaces_disconnect' })).toBeNull(),
+  );
+  await user.keyboard('{Escape}');
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Engineering' })).toBeNull());
+  expect(await screen.findByRole('button', { name: 'com_ui_slack_manage_named' })).toHaveFocus();
+});
+
 test('opens a focused status dialog before start completes and cancels its late flow safely', async () => {
   let complete!: (value: SlackWorkspaceConnect) => void;
   connect.mockImplementationOnce(
