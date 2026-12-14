@@ -520,6 +520,38 @@ describe('marketplace install', () => {
     expect(await count('Skill')).toBe(200);
   });
 
+  it('does not hold a dependency skill that failed to install for the agent', async () => {
+    const skill = await seedSkill();
+    const ids = Array.from({ length: 200 }, () => new Types.ObjectId());
+    await mongoose.models.Skill.collection.insertMany(
+      ids.map((_id) => ({ _id, name: 'held', tenantId: TENANT })),
+    );
+    await mongoose.models.User.updateOne(
+      { _id: VIEWER },
+      { $set: { skillStates: Object.fromEntries(ids.map((key) => [key.toString(), true])) } },
+    );
+    const id = await seedListing(
+      'agent',
+      'helper',
+      {
+        ...agentPayload(new Types.ObjectId().toString()),
+        tools: ['calculator'],
+        mcpServers: [],
+        skills: [{ listingId: skill, minVersion: 1 }],
+      },
+      { requires: [{ listingId: skill, minVersion: 1 }] },
+    );
+
+    await post(`/listings/${id}/install`, { idempotencyKey: 'k-unavailable' }).expect(200);
+
+    const row = await mongoose.models.Install.findOne({ listingId: skill }).lean<{
+      state: string;
+      activatedBy?: string[];
+    }>();
+    expect(row?.state).toBe('failed');
+    expect(row?.activatedBy ?? []).toHaveLength(0);
+  });
+
   it('does not count overrides of deleted skills toward the skill-state limit', async () => {
     const id = await seedSkill();
     const orphans = Object.fromEntries(
