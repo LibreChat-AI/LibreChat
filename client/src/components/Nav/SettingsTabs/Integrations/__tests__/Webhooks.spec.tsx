@@ -92,6 +92,40 @@ describe('Webhooks', () => {
     expect(screen.getByRole('button', { name: 'com_ui_rotate' })).toBeEnabled();
   });
 
+  it('keeps a new draft open when an earlier creation lands', async () => {
+    let answer: (value: unknown) => void = () => {};
+    jest
+      .mocked(dataService.createAgentEventSource)
+      .mockReturnValue(new Promise((resolve) => (answer = resolve)) as never);
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <Webhooks
+          open
+          access={{ read: true, manage: true, use: true }}
+          onOpenChange={() => {}}
+          triggerRef={createRef()}
+        />
+      </QueryClientProvider>,
+    );
+    const add = await screen.findByRole('button', { name: 'com_ui_integrations_add_webhook' });
+    fireEvent.click(add);
+    fireEvent.change(await screen.findByLabelText('com_ui_name'), {
+      target: { value: 'CI alerts' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_add' }));
+    await act(async () => {
+      jest.advanceTimersByTime(10);
+    });
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    fireEvent.click(add);
+    fireEvent.change(await screen.findByLabelText('com_ui_name'), { target: { value: 'Builds' } });
+    const made = { id: 's2', name: 'CI alerts', url: 'https://x.test/hook/s2', status: 'active' };
+    await act(async () => {
+      answer({ source: made, secret: 'whsec_made' });
+    });
+    expect(screen.getByLabelText('com_ui_name')).toHaveValue('Builds');
+  });
+
   it('keeps a webhook created while its dialog closed, with its secret shown once', async () => {
     let answer: (value: unknown) => void = () => {};
     jest

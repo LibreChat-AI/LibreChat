@@ -60,7 +60,12 @@ export default function Webhooks({
   const [secrets, setSecrets] = useState<Record<string, string>>({});
   const keep = (answer: EventSourceSecret) =>
     setSecrets((current) => ({ ...current, [answer.source.id]: answer.secret }));
+  /** Counts Add webhook drafts, so a creation only selects its result in the draft that sent it. */
+  const drafts = useRef(0);
   const show = (target: string | 'new') => {
+    if (target === 'new') {
+      drafts.current += 1;
+    }
     setSelected(target);
     setEditing(true);
   };
@@ -147,7 +152,14 @@ export default function Webhooks({
           mutations={mutations}
           secret={source != null ? secrets[source.id] : undefined}
           onAnswer={keep}
-          onCreated={(made) => setSelected((current) => (current === 'new' ? made : current))}
+          onCreate={() => {
+            const draft = drafts.current;
+            return (made) => {
+              if (drafts.current === draft) {
+                setSelected((current) => (current === 'new' ? made : current));
+              }
+            };
+          }}
           onClose={() => {
             if (source != null) {
               setSecrets(({ [source.id]: _seen, ...rest }) => rest);
@@ -223,7 +235,7 @@ function Endpoint({
   mutations,
   secret,
   onAnswer,
-  onCreated,
+  onCreate,
   onClose,
 }: {
   open: boolean;
@@ -233,7 +245,8 @@ function Endpoint({
   /** This endpoint's secret, while it has not been shown and closed yet. */
   secret?: string;
   onAnswer: (answer: EventSourceSecret) => void;
-  onCreated: (id: string) => void;
+  /** Called when a creation is sent; returns what to do with its id once it lands. */
+  onCreate: () => (id: string) => void;
   onClose: () => void;
 }) {
   const localize = useLocalize();
@@ -256,12 +269,13 @@ function Endpoint({
   const add = () => {
     const trimmed = name.trim();
     if (trimmed === '' || create.isLoading) return;
+    const created = onCreate();
     create.mutate(
       { name: trimmed },
       {
         onSuccess: (made) => {
           onAnswer(made);
-          onCreated(made.source.id);
+          created(made.source.id);
         },
       },
     );
