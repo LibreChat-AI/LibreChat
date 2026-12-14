@@ -121,6 +121,8 @@ export interface IListingBlob {
   bytes: number;
   content: string;
   createdAt?: Date;
+  /** Moved each time a version saves this text, so a sweep never takes a blob in use. */
+  updatedAt?: Date;
 }
 
 export type IListingBlobDocument = IListingBlob & Document<Types.ObjectId>;

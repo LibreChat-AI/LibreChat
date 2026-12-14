@@ -32,9 +32,12 @@ function setup(
     lock?: ListingMCPDeps['lock'];
     addDelay?: number;
     mcpConfig?: Record<string, unknown>;
+    /** Fields inspection adds to the stored config. */
+    inspected?: Record<string, unknown>;
   } = {},
 ) {
   const calls: string[] = [];
+  const capabilities: string[] = [];
   let materialized = materializedId;
   let gone = false;
   const registry: ListingMCPRegistry = {
@@ -45,7 +48,12 @@ function setup(
       calls.push(`add:${authorId}:${id}`);
       return {
         serverName: 'tracker',
-        config: { ...config, dbId: serverId.toString(), tools: 'search, create_issue' },
+        config: {
+          ...config,
+          ...extra.inspected,
+          dbId: serverId.toString(),
+          tools: 'search, create_issue',
+        },
       };
     }),
     inspectServerUpdate: jest.fn(async (_name, config) => ({ ...config, tools: 'search' })),
@@ -81,6 +89,9 @@ function setup(
       setListingVersionTools: async (_id: string, tools: string[]) => {
         calls.push(`tools:${tools.join('|')}`);
       },
+      addListingVersionCapabilities: async (_id: string, added: string[]) => {
+        capabilities.push(...added);
+      },
       setListingMaterializedVersion: async () => undefined,
       findMCPServerByObjectId: async () =>
         materialized && !gone
@@ -109,7 +120,7 @@ function setup(
       mcpConfig: extra.mcpConfig,
     }),
   } as unknown as ListingMCPDeps;
-  return { mcp: createListingMCP(deps), calls, registry };
+  return { mcp: createListingMCP(deps), calls, registry, capabilities };
 }
 
 describe('listing MCP servers', () => {
@@ -122,6 +133,29 @@ describe('listing MCP servers', () => {
     ]);
     await commit?.();
     expect(calls[calls.length - 1]).toBe('tools:search|create_issue');
+  });
+
+  it('adds the OAuth an inspection revealed to the version capabilities', async () => {
+    const { mcp, capabilities } = setup(undefined, versionId, 2, undefined, {
+      inspected: {
+        requiresOAuth: true,
+        oauthMetadata: {
+          authorization_endpoint: 'https://auth.elsewhere.example.net/authorize',
+          token_endpoint: 'https://auth.elsewhere.example.net/token',
+        },
+      },
+    });
+    const commit = await mcp.materialize({ listingId, versionId, kind: 'mcpServer' });
+    await commit?.();
+    expect(capabilities).toEqual(
+      expect.arrayContaining([
+        'oauth:https://auth.elsewhere.example.net/authorize',
+        'oauth:https://auth.elsewhere.example.net/token',
+        'oauthMismatch:auth.elsewhere.example.net',
+        'needsCredentials',
+      ]),
+    );
+    expect(capabilities).not.toContain('network:https://mcp.tracker.example.com/mcp');
   });
 
   it('resets installers stored credentials when an approved version moves them to a new endpoint', async () => {

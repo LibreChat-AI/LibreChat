@@ -14,10 +14,14 @@ import {
 import { createCopyTakedownSteps } from './install/takedown';
 import { createPromptCacheHooks } from './install/hooks';
 import { startListingJobs } from './moderation/jobs';
+import { startBlobSweep } from './blobs';
 
 export interface MarketplaceJobsDeps {
   /** Plain string-id methods only: what the job runner, the repair sweep and the takedown steps call. */
-  db: ListingJobRunnerDeps['db'] & InstallRepairDeps['db'] & TakedownDb;
+  db: ListingJobRunnerDeps['db'] &
+    InstallRepairDeps['db'] &
+    TakedownDb &
+    Parameters<typeof startBlobSweep>[1]['db'];
   installers: InstallRepairDeps['installers'];
   lock: DistributedLock;
   getAppConfig: Parameters<typeof createInstallRequestBuilder>[0]['getAppConfig'];
@@ -55,6 +59,7 @@ export function startMarketplaceJobs(
       ...deps.steps,
     },
   } satisfies ListingJobRunnerDeps);
+  startBlobSweep(config, { db, lock });
   startInstallRepair(config, {
     db,
     installers,

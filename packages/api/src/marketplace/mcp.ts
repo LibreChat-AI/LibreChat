@@ -15,11 +15,13 @@ import type { MCPOAuthTeardownOptions, OAuthAclSubject } from '~/mcp/oauth/clean
 import type { AddServerResult, ParsedServerConfig } from '~/mcp/types';
 import type { ApprovalCommit, ApprovedListing } from './approval';
 import type { TakedownStepHandler } from './moderation/jobs';
+import type { MCPServerPayload } from './kinds/mcpServer';
 import type { DistributedLock } from '~/cache/lock';
 import { diffApiKeyBinding, getChangedOAuthSecretBindingFields } from '~/mcp/registry/binding';
 import { isMCPDomainNotAllowedError, MCPCommittedWriteError } from '~/mcp/errors';
 import { cleanupDeletedMCPServerOAuthUsers } from '~/mcp/oauth/cleanup';
 import { getServerCustomUserVars, getUserMCPAuthMap } from '~/mcp/auth';
+import { inspectedCapabilities } from './kinds/mcpServer';
 import { getMissingCustomUserVars } from '~/mcp/utils';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { createDistributedLock } from '~/cache/lock';
@@ -58,6 +60,8 @@ export interface ListingMCPDb {
   setListingMaterialized: (listingId: string, serverId: string) => Promise<void>;
   setListingMaterializedVersion: (listingId: string, version: number) => Promise<void>;
   setListingVersionTools: (versionId: string, tools: string[]) => Promise<void>;
+  /** Adds capability strings to a version, keeping the ones it has. */
+  addListingVersionCapabilities: (versionId: string, capabilities: string[]) => Promise<void>;
   findMCPServerByObjectId: (id: string) => Promise<ListingMCPServerRow | null>;
   findMCPServerByListingId: (
     listingId: string,
@@ -549,6 +553,11 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
         await fence([...viewers, ...holders], target.serverName, true);
       }
       await deps.db.setListingVersionTools(versionId, toolNames(parsed));
+      /** OAuth the server revealed only when inspected reaches the capabilities installers are shown. */
+      const revealed = inspectedCapabilities(config as unknown as MCPServerPayload, parsed);
+      if (revealed.length > 0) {
+        await deps.db.addListingVersionCapabilities(versionId, revealed);
+      }
       /** Only the latest version is recorded; an older one leaves the next use to repair the server. */
       if (latest) {
         /** A lapsed lock records nothing: the next use sees the version behind and repairs it. */

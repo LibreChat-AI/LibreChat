@@ -292,6 +292,31 @@ export function mcpServerCapabilities(payload: MCPServerPayload): ListingCapabil
 }
 
 /**
+ * Capabilities inspection revealed beyond the payload: OAuth the server asks for without
+ * declaring it, with the endpoints it advertises. Empty when the payload already covered them.
+ */
+export function inspectedCapabilities(
+  payload: MCPServerPayload,
+  inspected: { requiresOAuth?: boolean; oauthMetadata?: Record<string, unknown> | null },
+): ListingCapability[] {
+  const text = (value: unknown) => (typeof value === 'string' ? value : undefined);
+  const found: MCPServerPayload = {
+    ...payload,
+    oauth: {
+      authorization_url:
+        payload.oauth?.authorization_url ?? text(inspected.oauthMetadata?.authorization_endpoint),
+      token_url: payload.oauth?.token_url ?? text(inspected.oauthMetadata?.token_endpoint),
+    },
+  };
+  const credentials = inspected.requiresOAuth === true || inspected.oauthMetadata != null;
+  const declared = new Set(mcpServerCapabilities(payload));
+  return [
+    ...mcpServerCapabilities(found),
+    ...(credentials ? (['needsCredentials'] as const) : []),
+  ].filter((capability) => !declared.has(capability));
+}
+
+/**
  * Resolves every host, failing closed: a name that does not resolve, or resolves to an address
  * the SSRF guard blocks, refuses the version, as does a host outside `mcpSettings.allowedDomains`.
  * The connect-time guards still apply on every connection; this keeps a listing from pointing at

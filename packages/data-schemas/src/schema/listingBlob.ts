@@ -15,7 +15,7 @@ const listingBlobSchema: Schema<IListingBlobDocument> = new Schema<IListingBlobD
     content: { type: String, default: '' },
     tenantId: { type: String, index: true },
   },
-  { timestamps: { createdAt: true, updatedAt: false } },
+  { timestamps: true },
 );
 
 tenantIndex(listingBlobSchema, { tenantId: 1, sha256: 1 }, { unique: true });

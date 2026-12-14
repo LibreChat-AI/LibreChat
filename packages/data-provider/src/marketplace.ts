@@ -247,6 +247,18 @@ export const marketplaceConfigSchema = z
       })
       .strict()
       .prefault({}),
+    /** The sweep that deletes listing text no version points at. */
+    blobs: z
+      .object({
+        /** How often each process sweeps; 0 keeps the sweep off. */
+        sweepIntervalMs: z.number().int().min(0).max(86_400_000).default(0),
+        /** A blob written more recently than this is never swept. */
+        graceMs: z.number().int().min(60_000).max(2_592_000_000).default(3_600_000),
+        /** Blobs one sweep pass examines. */
+        batchSize: z.number().int().min(1).max(5_000).default(500),
+      })
+      .strict()
+      .prefault({}),
     /** The sweep that finishes or fails installs a request left `pending`. */
     installRepair: z
       .object({
