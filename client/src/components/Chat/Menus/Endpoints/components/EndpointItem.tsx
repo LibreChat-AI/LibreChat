@@ -1,11 +1,10 @@
 import { useCallback, useMemo } from 'react';
-import { Spinner } from '@librechat/client';
-import { VisuallyHidden } from '@ariakit/react';
-import { CheckCircle2, SettingsIcon } from 'lucide-react';
+import { KeyRound } from 'lucide-react';
+import { Button, Skeleton } from '@librechat/client';
 import { EModelEndpoint, isAgentsEndpoint } from 'librechat-data-provider';
 import type { TModelSpec } from 'librechat-data-provider';
 import type { Endpoint } from '~/common';
-import { CustomMenu as Menu, CustomMenuItem as MenuItem, CustomMenuSeparator } from '../CustomMenu';
+import { CustomMenu as Menu, CustomMenuItem as MenuItem, CustomMenuGroup } from '../CustomMenu';
 import { renderEndpointModels, VIRTUALIZE_THRESHOLD } from './EndpointModelItem';
 import MarketplaceItem, { marketplaceSearchMatches } from './Marketplace';
 import { filterModels, shouldRenderEndpointOption } from '../utils';
@@ -13,83 +12,74 @@ import { useModelSelectorContext } from '../ModelSelectorContext';
 import VirtualizedModelList from './VirtualizedModelList';
 import { useFavorites, useLocalize } from '~/hooks';
 import { ModelSpecItem } from './ModelSpecItem';
-import { cn } from '~/utils';
+import SelectedMark from './SelectedMark';
 
 interface EndpointItemProps {
   endpoint: Endpoint;
   endpointIndex: number;
 }
 
-const SettingsButton = ({
+/** Opens the key dialog for an endpoint that runs on the user's own key. A neutral outline
+ *  chip in the row's trailing slot, so every row keeps the same layout with or without it. */
+const SetKeyButton = ({
   endpoint,
-  className,
   handleOpenKeyDialog,
 }: {
   endpoint: Endpoint;
-  className?: string;
   handleOpenKeyDialog: (endpoint: EModelEndpoint, e: React.MouseEvent) => void;
 }) => {
   const localize = useLocalize();
-  const text = localize('com_endpoint_config_key');
-
-  const handleClick = (e: React.MouseEvent<HTMLButtonElement>) => {
-    if (!endpoint.value) {
-      return;
-    }
+  const open = (e: React.MouseEvent | React.KeyboardEvent) => {
     e.stopPropagation();
-    handleOpenKeyDialog(endpoint.value as EModelEndpoint, e);
-  };
-
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
-    if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault();
-      e.stopPropagation();
-      if (endpoint.value) {
-        handleOpenKeyDialog(endpoint.value as EModelEndpoint, e as unknown as React.MouseEvent);
-      }
+    if (endpoint.value) {
+      handleOpenKeyDialog(endpoint.value as EModelEndpoint, e as React.MouseEvent);
     }
   };
-
   return (
-    <button
+    <Button
       type="button"
+      variant="outline"
+      size="xs"
       id={`endpoint-${endpoint.value}-settings`}
-      onClick={handleClick}
-      onKeyDown={handleKeyDown}
-      className={cn(
-        'group/button -my-0.5 flex min-h-6 items-center justify-center gap-1.5 rounded-md px-1.5',
-        /* Both targets (24px, 32px on touch) spill into the row's padding instead of growing it. */
-        'any-pointer-coarse:-my-1.5 any-pointer-coarse:min-h-8 any-pointer-coarse:min-w-8',
-        'text-text-secondary transition-colors duration-150',
-        'hover:bg-surface-tertiary hover:text-text-primary',
-        'focus-visible:bg-surface-tertiary focus-visible:text-text-primary',
-        'focus-visible:ring-text-primary focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:outline-hidden',
-        className,
-      )}
-      aria-label={`${text} ${endpoint.label}`}
+      onClick={open}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          open(e);
+        }
+      }}
+      aria-label={`${localize('com_endpoint_config_key')} ${endpoint.label}`}
+      className="-my-1"
     >
-      <SettingsIcon className="size-4 shrink-0" aria-hidden="true" />
-      <span
-        aria-hidden="true"
-        className={cn(
-          'duration-theme-fast transition-grid-cols grid grid-cols-[0fr] overflow-hidden ease-out motion-reduce:transition-none',
-          'no-touch:group-hover/button:grid-cols-[1fr]',
-          'group-focus-visible/button:grid-cols-[1fr]',
-        )}
-      >
-        <span
-          className={cn(
-            'duration-theme-fast min-w-0 truncate pe-0.5 opacity-0 transition-opacity ease-out motion-reduce:transition-none',
-            'no-touch:group-hover/button:opacity-100',
-            'group-focus-visible/button:opacity-100',
-          )}
-        >
-          {text}
-        </span>
-      </span>
-    </button>
+      <KeyRound className="size-3.5 shrink-0" aria-hidden="true" />
+      {localize('com_ui_set_key')}
+    </Button>
   );
 };
+
+/** The bars of the placeholder rows, of uneven lengths like the names they stand for. */
+const SKELETON_BARS = [
+  <Skeleton key="0" className="h-2.5 w-28 rounded-full" />,
+  <Skeleton key="1" className="h-2.5 w-22 rounded-full" />,
+  <Skeleton key="2" className="h-2.5 w-34 rounded-full" />,
+  <Skeleton key="3" className="h-2.5 w-25 rounded-full" />,
+  <Skeleton key="4" className="h-2.5 w-20 rounded-full" />,
+];
+
+/** Placeholder rows while a list loads: the shape of the rows to come, not a spinner. */
+export function SkeletonRows({ count = SKELETON_BARS.length }: { count?: number }) {
+  const localize = useLocalize();
+  return (
+    <div role="status" aria-label={localize('com_ui_loading')} className="flex flex-col">
+      {SKELETON_BARS.slice(0, count).map((bar) => (
+        <div key={bar.key} className="flex h-9 items-center gap-2 px-3" aria-hidden="true">
+          <Skeleton className="size-5 shrink-0 rounded-full" />
+          {bar}
+        </div>
+      ))}
+    </div>
+  );
+}
 
 /**
  * Lazily-rendered content for an endpoint submenu. By extracting this into a
@@ -117,13 +107,19 @@ function EndpointMenuContent({
   }, [modelSpecs, endpoint.value]);
 
   if (endpoint.isLoading && !endpoint.models?.length) {
+    return <SkeletonRows />;
+  }
+
+  if (endpoint.isUnavailable && !endpoint.models?.length && !endpointSpecs.length) {
     return (
-      <div
-        className="flex items-center justify-center p-2"
-        role="status"
-        aria-label={localize('com_ui_loading')}
-      >
-        <Spinner aria-hidden="true" />
+      <div className="flex flex-col items-center gap-3 px-3 py-6 text-center">
+        <p className="text-text-primary text-sm">{localize('com_ui_models_load_error')}</p>
+        <MenuItem
+          onClick={endpoint.onRetry}
+          className="border-border-medium w-auto justify-center rounded-lg border px-3 py-1.5 before:hidden"
+        >
+          {localize('com_ui_retry')}
+        </MenuItem>
       </div>
     );
   }
@@ -139,7 +135,6 @@ function EndpointMenuContent({
   const renderedModels = filteredModels ?? endpoint.models?.map((model) => model.name) ?? [];
   const showMarketplace =
     endpoint.showMarketplace === true && marketplaceSearchMatches(searchValue, localize);
-  const hasSelectableRows = endpointSpecs.length > 0 || renderedModels.length > 0;
 
   /**
    * Once the model list is windowed, the DOM no longer holds every option, so a screen
@@ -160,7 +155,6 @@ function EndpointMenuContent({
           setSize={listboxSetSize}
         />
       )}
-      {showMarketplace && hasSelectableRows && <CustomMenuSeparator />}
       {endpointSpecs.map((spec: TModelSpec, specIndex: number) => (
         <ModelSpecItem
           key={spec.name}
@@ -173,15 +167,7 @@ function EndpointMenuContent({
       {endpoint.isUnavailable && (
         <MenuItem onClick={endpoint.onRetry}>{localize('com_ui_retry')}</MenuItem>
       )}
-      {endpoint.isLoading && endpoint.models != null && (
-        <div
-          role="status"
-          aria-label={localize('com_ui_loading')}
-          className="flex justify-center p-2"
-        >
-          <Spinner aria-hidden="true" />
-        </div>
-      )}
+      {endpoint.isLoading && endpoint.models != null && <SkeletonRows count={2} />}
       <EndpointModels
         endpoint={endpoint}
         renderedModels={renderedModels}
@@ -212,6 +198,7 @@ function EndpointModels({
   searchValue: string;
   precedingOptionCount: number;
 }) {
+  const localize = useLocalize();
   const { isFavoriteModel, toggleFavoriteModel, isFavoriteAgent, toggleFavoriteAgent } =
     useFavorites();
   const isAgent = isAgentsEndpoint(endpoint.value);
@@ -238,12 +225,18 @@ function EndpointModels({
     [models],
   );
 
+  /** Unfiltered, the endpoint's pinned rows lead under their own heading and leave the full
+   *  list; a search shows one flat list of matches instead. */
+  const pinned = searchValue ? [] : renderedModels.filter(isFavorite);
+  const pinnedSet = new Set(pinned);
+  const rest = pinned.length ? renderedModels.filter((id) => !pinnedSet.has(id)) : renderedModels;
+
   if (!renderedModels.length) {
     return null;
   }
 
-  if (renderedModels.length > VIRTUALIZE_THRESHOLD) {
-    return (
+  const list =
+    renderedModels.length > VIRTUALIZE_THRESHOLD ? (
       /**
        * Keyed on the filter so a new result set starts at the top. `Grid` keeps its
        * scroll offset across prop changes and, when the row count shrinks, clamps it to
@@ -254,20 +247,44 @@ function EndpointModels({
       <VirtualizedModelList
         key={searchValue}
         endpoint={endpoint}
-        modelIds={renderedModels}
+        modelIds={rest}
         globalByName={globalByName}
         isFavorite={isFavorite}
         onToggleFavorite={onToggleFavorite}
         endpointIndex={endpointIndex}
-        precedingOptionCount={precedingOptionCount}
+        precedingOptionCount={precedingOptionCount + pinned.length}
+        listboxSetSize={precedingOptionCount + renderedModels.length}
       />
+    ) : (
+      renderEndpointModels(endpoint, models, rest, endpointIndex, {
+        isFavorite,
+        onToggleFavorite,
+      })
     );
+
+  if (searchValue) {
+    return list;
   }
 
-  return renderEndpointModels(endpoint, models, renderedModels, endpointIndex, {
-    isFavorite,
-    onToggleFavorite,
-  });
+  return (
+    <>
+      {pinned.length > 0 && (
+        <CustomMenuGroup label={localize('com_ui_pinned')}>
+          {renderEndpointModels(endpoint, models, pinned, endpointIndex, {
+            isFavorite,
+            onToggleFavorite,
+          })}
+        </CustomMenuGroup>
+      )}
+      <CustomMenuGroup
+        label={localize(isAgent ? 'com_ui_all_agents_count' : 'com_ui_all_models_count', {
+          0: String(renderedModels.length),
+        })}
+      >
+        {list}
+      </CustomMenuGroup>
+    </>
+  );
 }
 
 export function EndpointItem({ endpoint, endpointIndex }: EndpointItemProps) {
@@ -308,31 +325,24 @@ export function EndpointItem({ endpoint, endpointIndex }: EndpointItemProps) {
   }
 
   if (endpoint.hasModels) {
-    const placeholder = isAgentsEndpoint(endpoint.value)
-      ? localize('com_endpoint_search_var', { 0: endpoint.label })
-      : localize('com_endpoint_search_endpoint_models', { 0: endpoint.label });
+    const placeholder = localize('com_endpoint_search_var', { 0: endpoint.label });
     return (
       <Menu
         id={`endpoint-${endpoint.value}-menu`}
         key={`endpoint-${endpoint.value}-item`}
         searchValue={searchValue}
         onSearch={(value) => setEndpointSearchValue(endpoint.value, value)}
-        combobox={<input placeholder=" " />}
+        combobox={<input />}
         comboboxLabel={placeholder}
         onClick={() => handleSelectEndpoint(endpoint)}
         label={
           <div className="group flex w-full min-w-0 items-center justify-between gap-1.5 py-1 text-sm">
             {renderIconLabel()}
-            <div className="flex shrink-0 items-center gap-1">
+            <div className="flex shrink-0 items-center gap-2">
               {isUserProvided && (
-                <SettingsButton endpoint={endpoint} handleOpenKeyDialog={handleOpenKeyDialog} />
+                <SetKeyButton endpoint={endpoint} handleOpenKeyDialog={handleOpenKeyDialog} />
               )}
-              {isEndpointSelected && (
-                <>
-                  <CheckCircle2 className="text-text-primary size-4 shrink-0" aria-hidden="true" />
-                  <VisuallyHidden>{localize('com_a11y_selected')}</VisuallyHidden>
-                </>
-              )}
+              {isEndpointSelected && <SelectedMark />}
             </div>
           </div>
         }
@@ -351,15 +361,10 @@ export function EndpointItem({ endpoint, endpointIndex }: EndpointItemProps) {
       >
         {renderIconLabel()}
         <div className="flex shrink-0 items-center gap-2">
-          {endpointRequiresUserKey(endpoint.value) && (
-            <SettingsButton endpoint={endpoint} handleOpenKeyDialog={handleOpenKeyDialog} />
+          {isUserProvided && (
+            <SetKeyButton endpoint={endpoint} handleOpenKeyDialog={handleOpenKeyDialog} />
           )}
-          {isEndpointSelected && (
-            <>
-              <CheckCircle2 className="text-text-primary size-4 shrink-0" aria-hidden="true" />
-              <VisuallyHidden>{localize('com_a11y_selected')}</VisuallyHidden>
-            </>
-          )}
+          {isEndpointSelected && <SelectedMark />}
         </div>
       </MenuItem>
     );
