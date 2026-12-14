@@ -1,29 +1,35 @@
 import { logger } from '@librechat/data-schemas';
-import { EModelEndpoint, normalizeEndpointName } from 'librechat-data-provider';
+import { EModelEndpoint } from 'librechat-data-provider';
 import type { TEndpointsConfig, TModelsConfig, TConfig } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
+import type { ServedCustomEndpoint } from '~/endpoints/custom/config';
 import type { ServerRequest } from '~/types';
+import { resolveServedCustomEndpoints } from '~/endpoints/custom/config';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { isUserProvided } from '~/utils/common';
 
 /**
- * Names of the custom endpoints whose served list is decided by `models.filter`.
- * `filter` requires `fetch` — without a fetched catalog there is nothing to
- * intersect against. Keyed by `normalizeEndpointName`, matching the models config.
+ * The served definition of each custom endpoint whose list is decided by `models.filter`, by
+ * served name: the last served definition of a name, as the endpoint and model routes use.
+ * `filter` requires `fetch`, since without a fetched catalog there is nothing to intersect.
  */
-export function filterManagedEndpoints(appConfig?: AppConfig | null): Set<string> {
-  const managed = new Set<string>();
+function servedFilteredEndpoints(appConfig?: AppConfig | null): Map<string, ServedCustomEndpoint> {
+  const managed = new Map<string, ServedCustomEndpoint>();
   const custom = appConfig?.endpoints?.[EModelEndpoint.custom];
   if (!Array.isArray(custom)) {
     return managed;
   }
-
-  for (const endpoint of custom) {
-    if (endpoint?.name && endpoint.models?.filter && endpoint.models.fetch) {
-      managed.add(normalizeEndpointName(endpoint.name));
+  for (const [name, endpoint] of resolveServedCustomEndpoints(custom)) {
+    if (endpoint.models?.filter && endpoint.models.fetch) {
+      managed.set(name, endpoint);
     }
   }
   return managed;
+}
+
+/** Served names of the custom endpoints whose list is decided by `models.filter`. */
+export function filterManagedEndpoints(appConfig?: AppConfig | null): Set<string> {
+  return new Set(servedFilteredEndpoints(appConfig).keys());
 }
 
 /**
@@ -94,14 +100,9 @@ export async function getAvailableEndpointsConfig(
   req: ServerRequest,
   deps: AvailableEndpointsDeps,
 ): Promise<TEndpointsConfig> {
-  const custom = req.config?.endpoints?.[EModelEndpoint.custom];
   /** Only server-key endpoints are withheld, so only their catalogs are worth fetching here. */
-  const checked = (Array.isArray(custom) ? custom : []).filter(
-    (endpoint) =>
-      endpoint?.models?.filter &&
-      endpoint.models.fetch &&
-      !isUserProvided(endpoint.apiKey) &&
-      !isUserProvided(endpoint.baseURL),
+  const checked = [...servedFilteredEndpoints(req.config).values()].filter(
+    (endpoint) => !isUserProvided(endpoint.apiKey) && !isUserProvided(endpoint.baseURL),
   );
   if (req.config == null || checked.length === 0) {
     return deps.getEndpointsConfig(req);

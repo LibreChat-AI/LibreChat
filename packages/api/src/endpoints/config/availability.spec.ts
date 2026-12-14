@@ -141,8 +141,7 @@ describe('loadConfigModels – endpoints without `filter` are unchanged', () => 
 });
 
 describe('filterManagedEndpoints', () => {
-  const appConfig = (endpoints: Record<string, unknown>[]) =>
-    ({ endpoints: { [EModelEndpoint.custom]: endpoints } }) as never;
+  const appConfig = (endpoints: Record<string, unknown>[]) => buildAppConfig(endpoints) as never;
 
   it('collects only endpoints that both filter and fetch', () => {
     const managed = filterManagedEndpoints(
@@ -158,6 +157,14 @@ describe('filterManagedEndpoints', () => {
     expect([...managed].sort()).toEqual(['Claude', 'Gemini']);
     expect(filterManagedEndpoints(undefined).size).toBe(0);
     expect(filterManagedEndpoints({ endpoints: {} } as never).size).toBe(0);
+  });
+
+  it('follows the last served definition of a name, as the endpoint routes do', () => {
+    const filtered = { name: 'Claude', models: { default: ['a'], fetch: true, filter: true } };
+    const plain = { name: 'Claude', models: { default: ['a'] } };
+
+    expect(filterManagedEndpoints(appConfig([filtered, plain])).has('Claude')).toBe(false);
+    expect(filterManagedEndpoints(appConfig([plain, filtered])).has('Claude')).toBe(true);
   });
 
   it('keys by the normalized endpoint name, as the models config is', () => {
@@ -318,6 +325,21 @@ describe('getAvailableEndpointsConfig', () => {
     expect(loadConfigModels).toHaveBeenCalledTimes(1);
     const custom = loadConfigModels.mock.calls[0][0].config.endpoints?.[EModelEndpoint.custom];
     expect(custom?.map(({ name }) => name)).toEqual(['Anthropic']);
+  });
+
+  it('does not check a filtered definition a later one of the same name supersedes', async () => {
+    const req = {
+      user: { id: 'user-1' },
+      config: buildAppConfig([
+        { name: 'Google', models: { default: ['gemini'], fetch: true, filter: true } },
+        { name: 'Google', models: { default: ['gemini'] } },
+      ]),
+    } as unknown as ServerRequest;
+    const loadConfigModels = jest.fn(async () => ({ Google: [] }));
+    const result = await getAvailableEndpointsConfig(req, { getEndpointsConfig, loadConfigModels });
+
+    expect(loadConfigModels).not.toHaveBeenCalled();
+    expect(Object.keys(result ?? {})).toEqual(['Anthropic', 'Google']);
   });
 
   it('never resolves models when no endpoint filters', async () => {

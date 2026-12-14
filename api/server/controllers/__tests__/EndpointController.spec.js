@@ -16,6 +16,8 @@ const filtering = (...names) => ({
     endpoints: {
       [EModelEndpoint.custom]: names.map((name) => ({
         name,
+        apiKey: 'gateway-key',
+        baseURL: 'https://gateway.example.com/v1',
         models: { default: ['claude-sonnet-5'], fetch: true, filter: true },
       })),
     },

@@ -48,7 +48,12 @@ describe('validateModel', () => {
       req.config = {
         endpoints: {
           [EModelEndpoint.custom]: [
-            { name: 'Claude', models: { default: ['claude-opus-5'], fetch: true, filter: true } },
+            {
+              name: 'Claude',
+              apiKey: 'gateway-key',
+              baseURL: 'https://gateway.example.com/v1',
+              models: { default: ['claude-opus-5'], fetch: true, filter: true },
+            },
           ],
         },
       };
