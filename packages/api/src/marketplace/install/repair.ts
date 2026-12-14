@@ -186,6 +186,14 @@ export function createInstallRepair(deps: InstallRepairDeps): InstallRepair {
       }
       await installer.remove(target);
     }
+    /** The abandoned install lets go of the skills it switched on, as an uninstall does. */
+    if (installer?.release) {
+      const removed = !(await installer.exists(target));
+      if (!held()) {
+        return;
+      }
+      await installer.release({ ...target, installId: row._id }, removed);
+    }
     if (!held()) {
       return;
     }

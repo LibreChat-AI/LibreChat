@@ -289,6 +289,14 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
               }
               await installer.remove(target);
             }
+            /** The abandoned install lets go of the skills it switched on, as an uninstall does. */
+            if (installer.release) {
+              const removed = !(await installer.exists(target));
+              if (!held()) {
+                return false;
+              }
+              await installer.release({ ...target, installId: row._id }, removed);
+            }
             return true;
           })
           .catch((error) => {
@@ -435,9 +443,10 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
     const key = `dep:${row._id.toString()}:${listingId}`;
     /**
      * A skill dependency records this parent among the installs that need it on, before anything
-     * switches it on, so an uninstall can always find it. Only a skill the parent's own dependency
-     * install made (its key) is fresh and switched on; one other parents already switched on is
-     * shared, and one the user installed keeps the user's state.
+     * switches it on, so an uninstall can always find it. A skill the parent's own dependency
+     * install made (its key), or one other parents hold the activation of, is switched on (idempotent,
+     * so a first owner still pending cannot leave this parent without it); one the user installed
+     * keeps the user's state.
      */
     const claim = async (outcome: DependencyResult): Promise<DependencyResult> => {
       if (kind !== 'skill' || outcome.targetId == null) {
@@ -449,7 +458,7 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
         installId: row._id.toString(),
         key,
       });
-      return owned === 'created' ? { ...outcome, fresh: true } : outcome;
+      return owned != null ? { ...outcome, fresh: true } : outcome;
     };
     if (live && !old) {
       return claim(outcomeOf(toInstall(before.install as Row, before.version)));
