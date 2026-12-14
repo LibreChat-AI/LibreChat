@@ -7,7 +7,7 @@ import {
 } from 'librechat-data-provider';
 import type { MarketplaceKind, Projection, KindResult, KindLimits } from './types';
 import { extractPromptContent } from '~/protection/adapters/submissions';
-import { buildCard } from './types';
+import { buildCard, withOrigin } from './types';
 
 const PROMPT_DEFAULT_MAX = 200_000;
 
@@ -48,16 +48,16 @@ export interface PromptSource {
   command?: string | null;
   category?: string;
   source?: string;
-  numberOfGenerations?: number;
   productionPrompt?: { prompt?: string; type?: string } | null;
-  marketplace?: { disabled?: boolean };
+  author?: { toString(): string } | null;
+  marketplace?: { disabled?: boolean; listingId?: { toString(): string } | null };
 }
 
 export interface PromptKindDeps {
   getPromptGroup: (filter: { _id: string }) => Promise<PromptSource | null>;
 }
 
-/** Named fields only: the group's name, command, category, numberOfGenerations and production prompt. */
+/** Named fields only: the group's name, command, category and production prompt. */
 export function projectPrompt(
   source: PromptSource,
   limits?: Pick<KindLimits, 'maxPromptLength'>,
@@ -75,7 +75,6 @@ export function projectPrompt(
     category: source.category ?? '',
     prompt: production.prompt,
     type: production.type ?? 'text',
-    ...(source.numberOfGenerations ? { numberOfGenerations: source.numberOfGenerations } : {}),
   });
   if (!parsed.success) {
     const path = parsed.error.issues[0]?.path.join('.') || 'payload';
@@ -94,7 +93,7 @@ export function createPromptKind(deps: PromptKindDeps): MarketplaceKind {
       if (!group || group.marketplace?.disabled === true) {
         return { ok: false, error: { code: ListingErrorCodes.SOURCE_UNAVAILABLE } };
       }
-      return projectPrompt(group, limits);
+      return withOrigin(projectPrompt(group, limits), group);
     },
     capabilities: () => [],
     card({ payload }, input, base) {

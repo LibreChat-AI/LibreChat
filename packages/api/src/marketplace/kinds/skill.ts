@@ -15,8 +15,8 @@ import type { MarketplaceKind, Projection, KindResult, KindFailure, KindLimits }
 import type { ServerRequest } from '~/types';
 import { extractSkillContent } from '~/protection/adapters/submissions';
 import { isBinaryBuffer } from '~/skills/binary';
+import { buildCard, withOrigin } from './types';
 import { redactPath } from '../scan';
-import { buildCard } from './types';
 
 /** The skill payload; bundled file text travels beside it, snapshotted, never inline. */
 
@@ -71,7 +71,8 @@ export interface SkillDoc {
   alwaysApply?: boolean;
   disableModelInvocation?: boolean;
   deletingAt?: Date;
-  marketplace?: { disabled?: boolean };
+  author?: { toString(): string } | null;
+  marketplace?: { disabled?: boolean; listingId?: { toString(): string } | null };
 }
 
 /** A bundled file row; `text` is its content once it has been read and found to be text. */
@@ -211,7 +212,7 @@ export function createSkillKind(deps: SkillKindDeps): MarketplaceKind {
       if (!files.ok) {
         return files;
       }
-      return projectSkill({ skill, files: files.value }, limits);
+      return withOrigin(projectSkill({ skill, files: files.value }, limits), skill);
     },
     capabilities({ payload }) {
       const capabilities = new Set<ListingCapability>();

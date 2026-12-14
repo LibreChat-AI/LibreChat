@@ -7,8 +7,8 @@ import type { MarketplaceKind, Projection, KindResult, KindFailure } from './typ
 import type { ServerRequest } from '~/types';
 import { extractPromptContent } from '~/protection/adapters/submissions';
 import { isMCPDomainAllowed, resolveHostnameSSRF } from '~/auth/domain';
-import { scanListingContent } from '../scan';
-import { buildCard } from './types';
+import { scanListingContent, hasRandomToken } from '../scan';
+import { buildCard, withOrigin } from './types';
 
 /**
  * The MCP server payload. Only remote transports, only user-held credentials: the installer
@@ -69,6 +69,9 @@ export const mcpServerPayloadSchema: z.ZodType<MCPServerPayload> = z
 /** The stored config fields projection reads; secrets are read only to refuse them. */
 export interface ListingMCPSource {
   serverName?: string;
+  author?: { toString(): string } | null;
+  /** Set on a server the marketplace materialized from a listing. */
+  listingId?: { toString(): string } | null;
   config?: {
     type?: string;
     url?: string;
@@ -112,6 +115,25 @@ function generatedHeader(name: string, apiKey: NonNullable<ListingMCPSource['con
     : lower === 'authorization';
 }
 
+/** Whether a path segment or query value of the URL looks like a random token. */
+function urlCarriesToken(value: string): boolean {
+  try {
+    const url = new URL(value);
+    const parts = [...url.pathname.split('/'), ...[...url.searchParams.values()]];
+    return parts.some((part) => {
+      let text = part;
+      try {
+        text = decodeURIComponent(part);
+      } catch {
+        /* an undecodable part is checked as written */
+      }
+      return hasRandomToken(text);
+    });
+  } catch {
+    return false;
+  }
+}
+
 /** Named fields only, with every author-held credential refused rather than dropped. */
 export function projectMCPServer(source: ListingMCPSource): KindResult<Projection> {
   const config = source.config ?? {};
@@ -142,6 +164,10 @@ export function projectMCPServer(source: ListingMCPSource): KindResult<Projectio
     typeof config.url === 'string' &&
     scanListingContent({ url: config.url }, []).blocked.length
   ) {
+    return fail(ListingErrorCodes.SECRET_DETECTED, 'url');
+  }
+  /** A long random path segment or query value is a credential carried in the URL. */
+  if (typeof config.url === 'string' && urlCarriesToken(config.url)) {
     return fail(ListingErrorCodes.SECRET_DETECTED, 'url');
   }
   /** A `{{VAR}}` user variable needs a declaration the payload cannot carry, so installers could not resolve it. */
@@ -200,7 +226,7 @@ export function projectMCPServer(source: ListingMCPSource): KindResult<Projectio
 
 const DEFAULT_PORTS: Record<string, string> = { 'http:': '80', 'https:': '443' };
 
-const endpointOf = (url?: string): { host: string; port: string } | null => {
+const endpointOf = (url?: string): { host: string; port: string; target: string } | null => {
   try {
     if (!url) {
       return null;
@@ -210,6 +236,8 @@ const endpointOf = (url?: string): { host: string; port: string } | null => {
       /** `URL` keeps IPv6 brackets; resolvers and the SSRF guard want the bare address. */
       host: parsed.hostname.toLowerCase().replace(/^\[|\]$/g, ''),
       port: parsed.port || DEFAULT_PORTS[parsed.protocol] || '',
+      /** Scheme, host, port and path: a change to any of them is a different endpoint. */
+      target: `${parsed.origin.toLowerCase()}${parsed.pathname}`,
     };
   } catch {
     return null;
@@ -219,8 +247,8 @@ const endpointOf = (url?: string): { host: string; port: string } | null => {
 /** Every endpoint a payload reaches: the server and its OAuth endpoints, with their ports. */
 export function payloadHosts(
   payload: MCPServerPayload,
-): Array<{ path: string; host: string; port: string }> {
-  const hosts: Array<{ path: string; host: string; port: string }> = [];
+): Array<{ path: string; host: string; port: string; target: string }> {
+  const hosts: Array<{ path: string; host: string; port: string; target: string }> = [];
   const add = (path: string, url?: string) => {
     const endpoint = endpointOf(url);
     if (endpoint) {
@@ -235,8 +263,9 @@ export function payloadHosts(
 
 /** Whether an OAuth host sits off the server's registrable domain, or has none (an IP). */
 export function offDomain(server: string, host: string): boolean {
-  const home = getDomain(server);
-  return !home || getDomain(host) !== home;
+  /** Private suffixes (`github.io`, `vercel.app`) are registrable boundaries: tenants there are different owners. */
+  const home = getDomain(server, { allowPrivateDomains: true });
+  return !home || getDomain(host, { allowPrivateDomains: true }) !== home;
 }
 
 /**
@@ -246,8 +275,8 @@ export function offDomain(server: string, host: string): boolean {
  */
 export function mcpServerCapabilities(payload: MCPServerPayload): ListingCapability[] {
   const capabilities = new Set<ListingCapability>();
-  for (const { path, host } of payloadHosts(payload)) {
-    capabilities.add(path === 'url' ? `network:${host}` : `oauth:${host}`);
+  for (const { path, target } of payloadHosts(payload)) {
+    capabilities.add(path === 'url' ? `network:${target}` : `oauth:${target}`);
   }
   /** An OAuth endpoint off the server's registrable domain, or with no registrable domain (an IP), needs a moderator. */
   const [server, ...endpoints] = payloadHosts(payload);
@@ -314,7 +343,7 @@ export function createMCPServerKind(deps: MCPServerKindDeps): MarketplaceKind {
         projected.value.payload as MCPServerPayload,
         settings,
       );
-      return refused ? { ok: false, error: refused } : projected;
+      return refused ? { ok: false, error: refused } : withOrigin(projected, server);
     },
     capabilities: ({ payload }) => mcpServerCapabilities(payload as MCPServerPayload),
     card({ payload }, input, base) {

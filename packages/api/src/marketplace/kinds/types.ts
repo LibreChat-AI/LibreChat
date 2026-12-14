@@ -19,6 +19,45 @@ export interface KindFile {
 export interface Projection {
   payload: Record<string, unknown>;
   files: KindFile[];
+  /** Who authored the source and which listing it was installed from; never part of the stored version. */
+  origin?: SourceOrigin;
+}
+
+/** The provenance fields of a source document. */
+export interface SourceOrigin {
+  author?: string;
+  /** Set on a copy installed from a listing. */
+  listingId?: string;
+}
+
+/** Fields a source document carries for provenance. */
+export interface OriginFields {
+  author?: { toString(): string } | null;
+  marketplace?: { listingId?: { toString(): string } | null } | null;
+  /** Where an MCP server records the listing it was materialized from. */
+  listingId?: { toString(): string } | null;
+}
+
+/** Attaches the source's provenance to a successful projection. */
+export function withOrigin(
+  result: KindResult<Projection>,
+  source: OriginFields,
+): KindResult<Projection> {
+  if (!result.ok) {
+    return result;
+  }
+  const author = source.author?.toString();
+  const listingId = (source.marketplace?.listingId ?? source.listingId)?.toString();
+  return {
+    ok: true,
+    value: {
+      ...result.value,
+      origin: {
+        ...(author ? { author } : {}),
+        ...(listingId ? { listingId } : {}),
+      },
+    },
+  };
 }
 
 export interface KindLimits {

@@ -232,6 +232,51 @@ describe('publishing a prompt', () => {
   });
 });
 
+describe('provenance and promotion', () => {
+  it('lets only the source author publish it, and not an installed copy', async () => {
+    const result = await inTenant(async () => {
+      const mine = await createPrompt();
+      const copy = await createPrompt('Installed copy');
+      await mongoose.models.PromptGroup.updateOne(
+        { _id: copy },
+        { $set: { marketplace: { listingId: new Types.ObjectId(), disabled: false } } },
+      );
+      return {
+        other: await service.first(context({ user: { id: new Types.ObjectId().toString() } }), {
+          source: { type: 'promptGroup', id: mine },
+        }),
+        copy: await service.first(context(), { source: { type: 'promptGroup', id: copy } }),
+      };
+    });
+    expect(result.other).toMatchObject({ ok: false, error: { code: ListingErrorCodes.FORBIDDEN } });
+    expect(result.copy).toMatchObject({
+      ok: false,
+      error: { code: ListingErrorCodes.FIELD_UNSUPPORTED },
+    });
+  });
+
+  it('queues content a removed listing carried, and a version of a promoted listing', async () => {
+    const result = await inTenant(async () => {
+      const id = await createPrompt();
+      const first = await service.first(context(), { source: { type: 'promptGroup', id } });
+      const listingId = 'value' in first ? first.value.listingId : '';
+      await mongoose.models.Listing.updateOne({ _id: listingId }, { $set: { promoted: true } });
+      await mongoose.models.Prompt.updateOne({ groupId: id }, { $set: { prompt: 'Changed.' } });
+      const promoted = await service.next(context(), listingId, {});
+      await mongoose.models.Listing.updateOne({ _id: listingId }, { $set: { state: 'removed' } });
+      await mongoose.models.PromptGroup.deleteMany({});
+      const again = await createPrompt();
+      const reissued = await service.first(context(), {
+        source: { type: 'promptGroup', id: again },
+      });
+      return { first, promoted, reissued };
+    });
+    expect(result.first).toMatchObject({ ok: true, value: { reviewState: 'approved' } });
+    expect(result.promoted).toMatchObject({ ok: true, value: { reviewState: 'pending' } });
+    expect(result.reissued).toMatchObject({ ok: true, value: { reviewState: 'pending' } });
+  });
+});
+
 describe('publishing a skill', () => {
   const publish = async (id: string) => {
     const source = { type: 'skill', id };

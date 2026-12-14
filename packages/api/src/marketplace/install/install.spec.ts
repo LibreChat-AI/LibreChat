@@ -1085,7 +1085,7 @@ describe('marketplace install', () => {
     expect(group?.name).toBe('Renamed');
   });
 
-  it('carries the usage count to the copy and applies a changed one on update', async () => {
+  it('does not carry a stored usage count to the copy', async () => {
     const id = await seedListing('prompt', 'summarize', {
       ...promptPayload,
       numberOfGenerations: 5,
@@ -1094,15 +1094,15 @@ describe('marketplace install', () => {
     const generations = async () =>
       (
         await mongoose.models.PromptGroup.findById(installed.body.targetId).lean<{
-          numberOfGenerations: number;
+          numberOfGenerations?: number;
         }>()
-      )?.numberOfGenerations;
-    expect(await generations()).toBe(5);
+      )?.numberOfGenerations ?? 0;
+    expect(await generations()).toBe(0);
 
     await nextVersion(id, { ...promptPayload, numberOfGenerations: 9 });
     await post(`/listings/${id}/install/update`).expect(200);
 
-    expect(await generations()).toBe(9);
+    expect(await generations()).toBe(0);
   });
 
   it('rebuilds a deleted copy as a pending install, so a stop part way is repaired whole', async () => {

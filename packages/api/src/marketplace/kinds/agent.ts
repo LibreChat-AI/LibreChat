@@ -25,8 +25,8 @@ import { validateActionOAuthMetadata } from '~/oauth/validation';
 import { NUMERIC_PARAM_KEYS } from '~/agents/parameters';
 import { isActionDomainAllowed } from '~/auth/domain';
 import { mapWithConcurrency } from '~/utils/promise';
+import { buildCard, withOrigin } from './types';
 import { offDomain } from './mcpServer';
-import { buildCard } from './types';
 
 const httpUrl = z
   .string()
@@ -218,7 +218,8 @@ export interface AgentDoc {
   model?: string | null;
   model_parameters?: Record<string, unknown>;
   /** Set by a takedown that disabled this copy. */
-  marketplace?: { disabled?: boolean };
+  author?: { toString(): string } | null;
+  marketplace?: { disabled?: boolean; listingId?: { toString(): string } | null };
   tools?: string[];
   /** Action references, `<encoded domain><delimiter><action id>`. */
   actions?: string[];
@@ -622,7 +623,7 @@ export function createAgentKind(deps: AgentKindDeps): MarketplaceKind {
         return fail(ListingErrorCodes.VERSION_TOO_LARGE, 'actions');
       }
       const refusal = await checkActions(specs, actionPolicyOf(req));
-      return refusal ? { ok: false, error: refusal } : projected;
+      return refusal ? { ok: false, error: refusal } : withOrigin(projected, agent);
     },
     requires({ payload }) {
       const latest = new Map<string, number>();

@@ -148,6 +148,8 @@ export interface ListingMethods {
   /** Deletes a version nobody decided on yet, for a publish that lost a race with a takedown. */
   discardListingVersion: (versionId: Id) => Promise<void>;
   countOwnerListings: (ownerId: Id) => Promise<number>;
+  /** Whether a version with this payload hash belongs to a removed listing. */
+  hasRemovedVersionHash: (payloadHash: string) => Promise<boolean>;
   countUserVersionsSince: (userId: Id, since: Date) => Promise<number>;
   detachListingSource: (source: { type: ResourceType; id: Id }) => Promise<number>;
   /** Records the marketplace-owned MCP server a listing materialized. */
@@ -654,6 +656,20 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
     });
   }
 
+  async function hasRemovedVersionHash(payloadHash: string): Promise<boolean> {
+    const ListingVersion = mongoose.models.ListingVersion as Model<IListingVersionDocument>;
+    const Listing = mongoose.models.Listing as Model<IListingDocument>;
+    const rows = await ListingVersion.find({ payloadHash }).select('listingId').limit(50).lean();
+    if (rows.length === 0) {
+      return false;
+    }
+    const removed = await Listing.exists({
+      _id: { $in: rows.map((row) => row.listingId) },
+      state: 'removed',
+    });
+    return removed != null;
+  }
+
   /** Versions the user's listings received since `since`, for the daily cap. */
   async function countUserVersionsSince(userId: Id, since: Date): Promise<number> {
     const ListingVersion = mongoose.models.ListingVersion as Model<IListingVersionDocument>;
@@ -791,6 +807,7 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
     markListingPending,
     discardListingVersion,
     countOwnerListings,
+    hasRemovedVersionHash,
     countUserVersionsSince,
     detachListingSource,
     setListingMaterialized,

@@ -44,6 +44,7 @@ export interface PublishListing {
   source?: { id: Ref };
   state: ListingState;
   latestVersionId?: Ref;
+  promoted?: boolean;
   card: TListingCard;
 }
 
@@ -105,6 +106,8 @@ export interface PublishMethods {
   markListingPending: (id: string, attempts?: number) => Promise<void>;
   discardListingVersion: (versionId: string) => Promise<void>;
   countOwnerListings: (ownerId: string) => Promise<number>;
+  /** Whether a version with this payload hash belongs to a removed listing. */
+  hasRemovedVersionHash: (payloadHash: string) => Promise<boolean>;
   countUserVersionsSince: (userId: string, since: Date) => Promise<number>;
   saveListingBlobs: (blobs: Array<{ sha256: string; content: string }>) => Promise<void>;
 }
@@ -334,6 +337,8 @@ export function createPublishService(deps: PublishDeps): PublishService {
     listing: Pick<PublishListing, '_id' | 'card'>,
     prepared: Prepared,
     input: Pick<TPublishVersionRequest, 'changelog'>,
+    /** Skips auto-approval, so a moderator decides. */
+    review = false,
   ): Promise<PublishResult> {
     const listingId = listing._id.toString();
     /* The baseline gates auto-approval, so it comes from the primary, and before anything is stored. */
@@ -363,11 +368,16 @@ export function createPublishService(deps: PublishDeps): PublishService {
       context.config.publish.versionAttempts,
     );
     /** A takedown that landed while the version was stored: the version goes, nothing is queued. */
-    if ((await db.getListing(listingId, { primary: true }))?.state === 'removed') {
+    const stored = await db.getListing(listingId, { primary: true });
+    if (stored?.state === 'removed') {
       await db.discardListingVersion(version._id.toString());
       return fail(ListingErrorCodes.REMOVED);
     }
-    const allowed = context.config.moderation.autoApprove.includes(kind.kind);
+    /** A promoted listing is an endorsement: its card and content change only through a moderator. */
+    const allowed =
+      !review &&
+      stored?.promoted !== true &&
+      context.config.moderation.autoApprove.includes(kind.kind);
     let auto = false;
     /** Another worker decided on this version first; its outcome stands and is reported. */
     let decided: ListingReviewState | undefined;
@@ -452,6 +462,26 @@ export function createPublishService(deps: PublishDeps): PublishService {
     return used >= context.config.publish.maxVersionsPerDay;
   }
 
+  /** Names the existing listing only to a caller who can edit it. */
+  async function alreadyListed(
+    context: PublishContext,
+    existing?: PublishListing | null,
+  ): Promise<PublishFailure> {
+    const editable =
+      existing != null &&
+      (await deps.checkPermission({
+        userId: context.user.id,
+        role: context.user.role,
+        resourceType: ResourceType.LISTING,
+        resourceId: existing._id.toString(),
+        requiredPermission: PermissionBits.EDIT,
+      }));
+    return {
+      code: ListingErrorCodes.ALREADY_LISTED,
+      ...(editable ? { listingId: existing._id.toString() } : {}),
+    };
+  }
+
   async function first(
     context: PublishContext,
     request: TPublishListingRequest,
@@ -486,7 +516,7 @@ export function createPublishService(deps: PublishDeps): PublishService {
         ? existing
         : null;
     if (existing && !resume) {
-      return fail(ListingErrorCodes.ALREADY_LISTED, { listingId: existing._id.toString() });
+      return { ok: false, error: await alreadyListed(context, existing) };
     }
     const dryRun = request.dryRun === true;
     if (!dryRun) {
@@ -502,6 +532,14 @@ export function createPublishService(deps: PublishDeps): PublishService {
     const prepared = await prepare(context, kind, sourceId, request, undefined, dryRun);
     if (!prepared.ok) {
       return prepared;
+    }
+    /** Only the source's author publishes it, and an installed copy is not a source of its own. */
+    const origin = prepared.value.projection.origin;
+    if (!origin?.author || origin.author !== context.user.id) {
+      return fail(ListingErrorCodes.FORBIDDEN);
+    }
+    if (origin.listingId) {
+      return fail(ListingErrorCodes.FIELD_UNSUPPORTED);
     }
     if (!dryRun && changed(prepared.value, request)) {
       return fail(ListingErrorCodes.PREVIEW_CHANGED);
@@ -524,9 +562,7 @@ export function createPublishService(deps: PublishDeps): PublishService {
         card,
       });
       if (!created.ok) {
-        return fail(ListingErrorCodes.ALREADY_LISTED, {
-          ...(created.existing ? { listingId: created.existing._id.toString() } : {}),
-        });
+        return { ok: false, error: await alreadyListed(context, created.existing) };
       }
       listing = created.listing;
     } else if (dryRun) {
@@ -540,7 +576,9 @@ export function createPublishService(deps: PublishDeps): PublishService {
       accessRoleId: AccessRoleIds.LISTING_OWNER,
       grantedBy: context.user.id,
     });
-    const result = await cut(context, kind, listing, prepared.value, request);
+    /** Content a removed listing carried goes back to a moderator, whoever republishes it. */
+    const review = await db.hasRemovedVersionHash(prepared.value.hash);
+    const result = await cut(context, kind, listing, prepared.value, request, review);
     return result.ok
       ? {
           ok: true,
@@ -569,8 +607,9 @@ export function createPublishService(deps: PublishDeps): PublishService {
       resourceId: listingId,
       requiredPermission: PermissionBits.EDIT,
     });
+    /** A listing the caller cannot edit is not revealed to them. */
     if (!editable) {
-      return fail(ListingErrorCodes.FORBIDDEN);
+      return fail(ListingErrorCodes.NOT_FOUND);
     }
     if (listing.state === 'removed') {
       return fail(ListingErrorCodes.REMOVED);

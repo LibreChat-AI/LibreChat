@@ -344,10 +344,14 @@ export interface TListingCard {
   tags: string[];
 }
 
-/** Fields an author may set on a card; anything left out is derived from the source. */
+/** Fields an author may set on a card; anything left out is derived from the source. The name is NFKC-normalized and loses invisible and control characters. */
 const cardInputSchema = z
   .object({
-    name: z.string().trim().min(1).max(128).optional(),
+    name: z
+      .string()
+      .transform((value) => value.normalize('NFKC').replace(/[\p{Cf}\p{Cc}]/gu, ''))
+      .pipe(z.string().trim().min(1).max(128))
+      .optional(),
     summary: z.string().trim().max(512).optional(),
     category: z.string().trim().max(64).optional(),
     tags: z.array(z.string().trim().min(1).max(32)).max(10).optional(),

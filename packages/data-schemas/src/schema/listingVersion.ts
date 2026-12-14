@@ -88,6 +88,8 @@ tenantIndex(listingVersionSchema, { tenantId: 1, 'review.state': 1, createdAt: 1
 tenantIndex(listingVersionSchema, { tenantId: 1, 'files.sha256': 1 });
 /** The daily version cap: one user's submissions since a time. */
 tenantIndex(listingVersionSchema, { tenantId: 1, submittedBy: 1, createdAt: 1 });
+/** Finds the versions of a payload by hash, for the first-publish provenance check. */
+tenantIndex(listingVersionSchema, { tenantId: 1, payloadHash: 1 });
 /** Approvals interrupted between the version and listing writes, so the queue can offer them again. */
 tenantIndex(
   listingVersionSchema,
