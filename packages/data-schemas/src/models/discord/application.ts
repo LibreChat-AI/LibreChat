@@ -23,8 +23,8 @@ export interface ApplicationRecord {
   pendingUntil?: Date;
   /** Set while a removal runs; configuration is refused until the row is gone. */
   removing?: Date;
-  /** The generation a transfer left; set until its servers, channels and links have moved. */
-  movedFrom?: string;
+  /** The generation and owner a transfer left; set until its servers, channels and links have moved. */
+  movedFrom?: { generation: string; owner: string };
   botUserId?: string;
   publicKey?: string;
   name?: string;
@@ -55,7 +55,7 @@ export function createApplicationModel(db: typeof import('mongoose')): Model<App
     revision: { type: String, required: true },
     pendingUntil: Date,
     removing: Date,
-    movedFrom: String,
+    movedFrom: new Schema({ generation: String, owner: String }, { _id: false }),
     botUserId: String,
     publicKey: String,
     name: String,

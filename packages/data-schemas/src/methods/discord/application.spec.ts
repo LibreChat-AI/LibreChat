@@ -121,20 +121,28 @@ describe.each(['standalone', 'replica set'])(
           actorId: String(manager),
           expectedRevision: first.operationId,
         };
-        // The move is interrupted once; trying again finishes it.
+        // The move is interrupted once; a later takeover finishes it before moving everything on.
         jest
           .spyOn(createBindingModel(db), 'updateMany')
           .mockRejectedValueOnce(new Error('offline'));
         await expect(storage.configure(takeover)).rejects.toThrow('offline');
-        await expect(storage.configure(takeover)).resolves.toMatchObject({
+        const next = new mongoose.Types.ObjectId();
+        await db.models.User.collection.insertOne({ _id: next, tenantId });
+        const later = {
+          ...request(),
+          actorId: String(next),
+          expectedRevision: takeover.operationId,
+        };
+        await expect(storage.configure(later)).resolves.toMatchObject({
           ok: true,
-          application: { createdBy: String(manager), generation: takeover.operationId },
+          application: { createdBy: String(next), generation: later.operationId },
         });
-        const moved = { applicationOwner: String(manager) };
+        await expect(storage.configure(takeover)).resolves.toEqual({ ok: false, code: 'changed' });
+        const moved = { applicationOwner: String(next) };
         await expect(
           guilds.find({ applicationId: first.applicationId }).toArray(),
         ).resolves.toEqual([
-          expect.objectContaining({ ...moved, guildId: '1', generation: takeover.operationId }),
+          expect.objectContaining({ ...moved, guildId: '1', generation: later.operationId }),
         ]);
         await expect(bindings.findOne({})).resolves.toMatchObject(moved);
         await expect(consents.findOne({})).resolves.toMatchObject(moved);
