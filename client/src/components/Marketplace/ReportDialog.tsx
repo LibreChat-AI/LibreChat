@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { LISTING_REPORT_REASONS } from 'librechat-data-provider';
 import {
   Alert,
@@ -43,8 +43,11 @@ export default function ReportDialog({ id, name, open, onOpenChange }: Props) {
     }
   }
   const { reset } = report;
+  /** Counts openings, so a send from an earlier opening cannot close the report open now. */
+  const opening = useRef(0);
   useEffect(() => {
     if (open) {
+      opening.current += 1;
       reset();
     }
   }, [open, reset]);
@@ -53,12 +56,15 @@ export default function ReportDialog({ id, name, open, onOpenChange }: Props) {
     if (reason === '') {
       return;
     }
+    const sent = opening.current;
     report.mutate(
       { id, reason, note: note.trim() || undefined },
       {
         onSuccess: () => {
           showToast({ message: localize('com_marketplace_report_sent'), status: 'success' });
-          onOpenChange(false);
+          if (sent === opening.current) {
+            onOpenChange(false);
+          }
         },
       },
     );
