@@ -351,6 +351,7 @@ export default function Integrations() {
             className="w-11/12 max-w-2xl"
             mainClassName="max-h-[70vh] overflow-y-auto"
             title={localize('com_ui_events_provider_webhooks')}
+            showCloseButton={true}
             showCancelButton={false}
             main={<Sources access={access.data} />}
           />

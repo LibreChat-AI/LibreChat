@@ -190,6 +190,7 @@ describe('Integrations', () => {
     renderList();
     fireEvent.click(await screen.findByTestId('integration-webhook'));
     expect(await screen.findByText('com_ui_events_sources_empty')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Close' })).toBeInTheDocument();
   });
 
   it('opens the provider a deep link asks for, once', async () => {
