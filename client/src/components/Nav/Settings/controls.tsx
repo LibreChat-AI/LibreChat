@@ -34,7 +34,7 @@ export function toggleControl(opts: {
 export function ThemeSetting() {
   const { theme, setTheme } = useContext(ThemeContext);
   const onChange = useCallback((value: string) => setTheme(value), [setTheme]);
-  return <ThemeSelector theme={theme} onChange={onChange} />;
+  return <ThemeSelector theme={theme} onChange={onChange} row />;
 }
 
 export function LangSetting() {
@@ -48,5 +48,5 @@ export function LangSetting() {
     },
     [setLangcode],
   );
-  return <LangSelector langcode={langcode} onChange={onChange} />;
+  return <LangSelector langcode={langcode} onChange={onChange} row />;
 }
