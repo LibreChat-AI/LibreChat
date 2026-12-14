@@ -59,6 +59,7 @@ export default function Apps({
   const [form, setForm] = useState<ConfigureSlackApp | null>(null);
   const [confirm, setConfirm] = useState<SlackAppRegistration | null>(null);
   const actionRef = useRef<HTMLElement | null>(null);
+  const rowRef = useRef<HTMLElement | null>(null);
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const submission = useRef<ConfigureSlackApp | null>(null);
   const original = useRef({ name: '', clientId: '' });
@@ -220,7 +221,7 @@ export default function Apps({
       )}
       <OGDialog
         open={managed}
-        triggerRef={actionRef}
+        triggerRef={rowRef}
         onOpenChange={(open) => {
           if (!open && !busy) setManaging(null);
         }}
@@ -234,7 +235,7 @@ export default function Apps({
           footerClassName="hidden"
           onCloseAutoFocus={(event) => {
             event.preventDefault();
-            if (actionRef.current?.isConnected) actionRef.current.focus();
+            if (rowRef.current?.isConnected) rowRef.current.focus();
             else headingRef.current?.focus();
           }}
           main={
@@ -491,7 +492,7 @@ export default function Apps({
               status={{ tone, label: localize(state as TranslationKeys) }}
               label={localize('com_ui_slack_manage_named', { 0: name })}
               onManage={(event) => {
-                actionRef.current = event.currentTarget;
+                rowRef.current = event.currentTarget;
                 setManaging(appId);
               }}
             />

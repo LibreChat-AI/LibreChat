@@ -278,6 +278,7 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
             ? (event) => {
                 workspaceRef.current = event.currentTarget;
                 settingsRef.current = event.currentTarget.closest<HTMLElement>('[role="dialog"]');
+                retire.reset();
                 setManaging(workspace.workspaceId);
               }
             : undefined
@@ -377,6 +378,11 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
           main={
             managed && (
               <div className="flex flex-col gap-6">
+                {retire.isError && (
+                  <Alert variant="error">
+                    {localize(channelErrorLabel(retire.error, 'com_ui_slack_workspaces_error'))}
+                  </Alert>
+                )}
                 {first?.configured && managed.status !== 'disconnected' && (
                   <BotManagers workspace={managed} principalKey={principalKey} disabled={busy} />
                 )}

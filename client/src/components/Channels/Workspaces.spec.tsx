@@ -528,6 +528,21 @@ test('closing a workspace dialog after a cancelled confirmation returns focus to
   expect(await screen.findByRole('button', { name: 'com_ui_slack_manage_named' })).toHaveFocus();
 });
 
+test('a failed disconnect is reported inside the workspace dialog', async () => {
+  disconnect.mockRejectedValueOnce(new Error('Workspace changed'));
+  const user = userEvent.setup();
+  await page();
+  await user.click(await workspaceAction('com_ui_slack_workspaces_disconnect'));
+  await user.click(
+    within(screen.getByRole('dialog', { name: 'com_ui_slack_workspaces_disconnect' })).getByRole(
+      'button',
+      { name: 'com_ui_slack_workspaces_disconnect' },
+    ),
+  );
+  const dialog = await screen.findByRole('dialog', { name: 'Engineering' });
+  expect(await within(dialog).findByRole('alert')).toBeInTheDocument();
+});
+
 test('opens a focused status dialog before start completes and cancels its late flow safely', async () => {
   let complete!: (value: SlackWorkspaceConnect) => void;
   connect.mockImplementationOnce(

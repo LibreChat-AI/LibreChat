@@ -168,6 +168,16 @@ test('edits credentials with a revision fence and clears secrets after saving', 
     ),
   ).not.toContain('private-');
 });
+test('closing the app dialog after a cancelled inner dialog returns focus to its Manage row', async () => {
+  const user = userEvent.setup();
+  page();
+  await user.click(await action('com_ui_slack_apps_update'));
+  await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: /cancel/i }));
+  await user.keyboard('{Escape}');
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  expect(screen.getByRole('button', { name: /^com_ui_slack_manage_named:/ })).toHaveFocus();
+});
+
 test('requires confirmation and handles an in-use app without exposing remote details', async () => {
   jest.spyOn(dataService, 'removeSlackApp').mockRejectedValue({
     response: { data: { error: { code: 'workspace_in_use' }, private: 'secret-detail' } },
