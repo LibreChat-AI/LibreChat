@@ -1,21 +1,20 @@
 import { SlidersHorizontal } from 'lucide-react';
-import { Button, Input, Label } from '@librechat/client';
-import { getEndpointField } from 'librechat-data-provider';
+import { Button, Input, TooltipAnchor } from '@librechat/client';
 import { Controller, useWatch, useFormContext } from 'react-hook-form';
 import type { ReactNode } from 'react';
 import type { InstructionsPromptStatus } from './Instructions';
 import type { AgentForm, StringOption } from '~/common';
 import { Disclosure, RowHead, Rows, Section } from '~/components/Workspace/Page/Section';
-import { ResolvedProviderIcon } from '~/components/Endpoints/ResolvedProviderIcon';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { FieldLabel } from '~/components/Workspace/Page/Field';
 import AgentCategorySelector from './AgentCategorySelector';
+import { Field } from './Builder/Row';
+import Group from './Builder/Group';
 import { useLocalize, useAgentCapabilities } from '~/hooks';
-import { validateEmail, getModelLabel, cn } from '~/utils';
+import { validateEmail, cn } from '~/utils';
 import AdvancedPanel from './Advanced/AdvancedPanel';
 import { useAgentFileEntries } from './Tools/hooks';
 import { useAgentPanelContext } from '~/Providers';
-import { useProviderIcon } from '~/hooks/Endpoint';
 import VersionPanel from './Version/VersionPanel';
 import ToolsSection from './Tools/ToolsSection';
 import Instructions from './Instructions';
@@ -55,60 +54,17 @@ export default function AgentConfig({
   const localize = useLocalize();
   const workspace = useWorkspace();
   const methods = useFormContext<AgentForm>();
-  const { setActivePanel, endpointsConfig, agentsConfig } = useAgentPanelContext();
+  const { setActivePanel, agentsConfig } = useAgentPanelContext();
   const { contextEnabled } = useAgentCapabilities(agentsConfig?.capabilities);
 
   const {
     control,
     formState: { errors, isSubmitted },
   } = methods;
-  const provider = useWatch({ control, name: 'provider' });
   const model = useWatch({ control, name: 'model' });
   const agent = useWatch({ control, name: 'agent' });
   const agent_id = useWatch({ control, name: 'id' });
   const { contextFiles } = useAgentFileEntries();
-
-  const providerValue = typeof provider === 'string' ? provider : provider?.value;
-  const modelLabels = getEndpointField(
-    endpointsConfig,
-    typeof providerValue === 'string' ? providerValue : undefined,
-    'modelLabels',
-  );
-  const modelDisplayName = model ? (getModelLabel(modelLabels, model) ?? model) : undefined;
-  const { provider: providerId, imageURL } = useProviderIcon({
-    endpoint: providerValue as string,
-    endpointsConfig,
-  });
-
-  const modelButton = (
-    <button
-      id="provider"
-      type="button"
-      onClick={() => setActivePanel(Panel.model)}
-      aria-labelledby="agent-model-label provider-value"
-      title={modelDisplayName}
-      className={cn(
-        'border-border-control bg-surface-secondary text-text-primary hover:bg-surface-tertiary focus-visible:ring-ring-primary relative flex h-9 w-full min-w-0 items-center overflow-hidden rounded-lg border text-sm font-medium transition-colors focus:outline-hidden focus-visible:ring-2',
-        model != null && model ? 'px-1' : 'px-3',
-      )}
-    >
-      <div className="flex w-full min-w-0 items-center gap-2">
-        {providerValue !== undefined && (
-          <div className="avatar-stroke bg-surface-primary text-text-primary relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full">
-            <ResolvedProviderIcon
-              provider={providerId}
-              imageURL={imageURL}
-              size={16}
-              className="h-2/3 w-2/3"
-            />
-          </div>
-        )}
-        <span id="provider-value" className="truncate">
-          {modelDisplayName || localize('com_ui_select_model')}
-        </span>
-      </div>
-    </button>
-  );
 
   const nameField = (
     <Controller
@@ -167,65 +123,6 @@ export default function AgentConfig({
     />
   );
 
-  const identity = (
-    <>
-      {/* IDENTITY: flat header, always visible, avatar inline */}
-      <div className="mt-1 mb-3 flex items-center gap-3">
-        <div className="shrink-0">
-          <AgentAvatar avatar={agent?.['avatar'] ?? null} />
-        </div>
-        <div className="flex min-w-0 flex-1 flex-col gap-2">
-          {nameField}
-          {descriptionField}
-        </div>
-      </div>
-    </>
-  );
-  const modelField = (
-    <div className="flex min-w-0 flex-col">
-      <Label
-        id="agent-model-label"
-        variant="secondary"
-        className="text-2xs mb-1 block font-medium tracking-wide uppercase"
-        htmlFor="provider"
-      >
-        {localize('com_ui_model')}{' '}
-        <span className="text-text-destructive" aria-hidden="true">
-          *
-        </span>
-      </Label>
-      {modelButton}
-    </div>
-  );
-  const categoryField = (
-    <div className="flex flex-col">
-      <Label
-        id="agent-category-label"
-        variant="secondary"
-        className="text-2xs mb-1 block font-medium tracking-wide uppercase"
-        htmlFor="category-selector"
-      >
-        {localize('com_ui_category')}{' '}
-        <span className="text-text-destructive" aria-hidden="true">
-          *
-        </span>
-      </Label>
-      <AgentCategorySelector
-        className="w-full rounded-lg"
-        labelledBy="agent-category-label"
-        required={true}
-      />
-    </div>
-  );
-  const modelFields = (
-    <>
-      {/* MODEL + CATEGORY: balanced 2-column grid */}
-      <div className="mb-3 grid grid-cols-2 gap-2">
-        {modelField}
-        {categoryField}
-      </div>
-    </>
-  );
   const instructions = (
     <>
       {/* INSTRUCTIONS */}
@@ -241,11 +138,7 @@ export default function AgentConfig({
       <ToolsSection agentId={agent_id} />
 
       {/* FILE CONTEXT: standalone section, separate from the tool library */}
-      {contextEnabled && (
-        <div className={workspace ? undefined : 'mb-3'}>
-          <FileContext agent_id={agent_id} files={contextFiles} />
-        </div>
-      )}
+      {contextEnabled && <FileContext agent_id={agent_id} files={contextFiles} />}
     </>
   );
   const starters = (
@@ -332,26 +225,9 @@ export default function AgentConfig({
       />
     </div>
   );
-  const details = (
-    <>
-      {/* CHANNELS: where else people can talk to the agent */}
-      {channels}
 
-      {/* EVENTS: what outside events start a run of the agent */}
-      {events}
-
-      {/* SUPPORT CONTACT */}
-      <fieldset className="mb-3 min-w-0 border-0 p-0">
-        <legend className="text-text-secondary text-2xs mb-1 block w-full p-0 font-medium tracking-wide uppercase">
-          {localize('com_ui_support_contact')}
-        </legend>
-        {supportContact}
-      </fieldset>
-    </>
-  );
-
+  const modelMissing = isSubmitted && !model;
   if (workspace) {
-    const modelMissing = isSubmitted && !model;
     /* Two columns of one build pane. The first holds what the author writes: who the agent
        is, which model runs it, how a chat opens and what it is told. The second holds what the author
        attaches, as one list. Every group opens with the same heading, so the columns and
@@ -490,14 +366,88 @@ export default function AgentConfig({
     );
   }
 
+  /* The panel reads top to bottom as the agent is made: who it is, what runs it, what it is
+     told and offered, what it can do and carry, and how people reach it. Each group is a
+     heading and its rows; spacing alone sets the groups apart. */
   return (
-    <div className="h-auto pt-1">
-      {identity}
-      {modelFields}
+    <div className="@container flex h-auto flex-col gap-6 pt-5 pb-2">
+      <div className="flex flex-col gap-3">
+        <div className="flex items-center gap-3">
+          <div className="shrink-0">
+            <AgentAvatar avatar={agent?.['avatar'] ?? null} />
+          </div>
+          <div className="flex min-w-0 flex-1 flex-col gap-2">
+            {nameField}
+            {descriptionField}
+          </div>
+        </div>
+        <Field
+          id="agent-category-label"
+          htmlFor="category-selector"
+          label={
+            <>
+              {localize('com_ui_category')} <span className="text-text-destructive" aria-hidden="true">*</span>
+            </>
+          }
+        >
+          <AgentCategorySelector className="w-full rounded-lg" labelledBy="agent-category-label" required={true} />
+        </Field>
+      </div>
+
+      <Group title={localize('com_agents_section_model')}>
+        <Field
+          id="agent-model-label"
+          label={
+            <>
+              {localize('com_ui_model')} <span className="text-text-destructive" aria-hidden="true">*</span>
+            </>
+          }
+        >
+          <div className="min-w-0 flex-1">
+            <ModelSelect
+              providers={providers}
+              invalid={modelMissing}
+              describedBy={modelMissing ? 'agent-model-error' : undefined}
+              labelledBy="agent-model-label"
+            />
+          </div>
+          <TooltipAnchor
+            description={localize('com_ui_model_parameters')}
+            render={
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                className="shrink-0"
+                aria-label={localize('com_ui_model_parameters')}
+                /* Parameters belong to a model, so there is nothing to tune until one is picked. */
+                disabled={!model}
+                onClick={() => setActivePanel(Panel.model)}
+              >
+                <SlidersHorizontal className="size-4" aria-hidden="true" />
+              </Button>
+            }
+          />
+        </Field>
+        {modelMissing && (
+          <span id="agent-model-error" role="alert" className="text-text-destructive text-xs">
+            {localize('com_agents_editor_model_required')}
+          </span>
+        )}
+      </Group>
+
       {instructions}
-      {tools}
       {starters}
-      {details}
+      <ToolsSection agentId={agent_id} />
+
+      <Group title={localize('com_agents_editor_access')}>
+        {channels}
+        {events}
+        <fieldset className="min-w-0 border-0 p-0">
+          <legend className="text-text-primary mb-2 text-sm font-medium">{localize('com_ui_support_contact')}</legend>
+          {supportContact}
+        </fieldset>
+      </Group>
     </div>
   );
 }
