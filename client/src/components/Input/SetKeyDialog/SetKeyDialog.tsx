@@ -1,4 +1,4 @@
-import React, { useId, useState } from 'react';
+import React, { useId, useRef, useState } from 'react';
 import { useForm, Controller, FormProvider } from 'react-hook-form';
 import { EModelEndpoint, alternateName } from 'librechat-data-provider';
 import {
@@ -177,6 +177,7 @@ const SetKeyDialog = ({
   const { showToast } = useToastContext();
   const localize = useLocalize();
   const expiresId = useId();
+  const contentRef = useRef<HTMLDivElement>(null);
 
   const expirationOptions = Object.values(EXPIRY);
   const configuredEndpoint = endpointType ?? endpoint;
@@ -392,7 +393,15 @@ const SetKeyDialog = ({
 
   return (
     <OGDialog open={open} onOpenChange={onOpenChange}>
-      <OGDialogContent className="w-11/12 max-w-md">
+      <OGDialogContent
+        ref={contentRef}
+        className="w-11/12 max-w-md"
+        onOpenAutoFocus={(event) => {
+          /* The first focusable is the info trigger, which opens its card on focus: start in the key field. */
+          event.preventDefault();
+          contentRef.current?.querySelector<HTMLElement>('input, textarea')?.focus();
+        }}
+      >
         <OGDialogHeader>
           <OGDialogTitle>{localize('com_ui_endpoint_key', { 0: name })}</OGDialogTitle>
         </OGDialogHeader>
