@@ -38,11 +38,6 @@ if (
 }
 
 const selection = { provider: 'oxylabs', kind: 'residential', target: { asn: 12345 } };
-const options = data(await client.options(selection, 'oxylabs'), 'options');
-if (options == null || typeof options !== 'object' || Array.isArray(options)) {
-  throw new Error('SDK options returned an invalid response.');
-}
-
 const plan = client.plan({
   personaId: 'provisioning-pilot-persona',
   resourceProvider: 'oxylabs',

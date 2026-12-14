@@ -43,9 +43,7 @@ export type ResponseEnvelope<T = unknown> =
 
 export type ProvidersResponse = ResponseEnvelope;
 export type DiscoveryResponse = ResponseEnvelope;
-export type OptionsResponse = ResponseEnvelope;
 export type ResourcesResponse = ResponseEnvelope;
-export type OperationResponse = ResponseEnvelope;
 export type EventsResponse = ResponseEnvelope;
 
 export class ProvisioningError extends Error {
@@ -207,28 +205,10 @@ export class ProvisioningClient {
     });
   }
 
-  options(selection: Selection, provider: ResourceProvider): Promise<OptionsResponse> {
-    const validSelection = requiredSelection(selection);
-    const validProvider = requiredProvider(provider);
-    return this.request('/tools/options', {
-      method: 'POST',
-      body: { provider: validProvider, selection: validSelection },
-    });
-  }
-
   resources(personaId: string): Promise<ResourcesResponse> {
     const persona = requiredString(personaId, 'personaId');
     const query = new URLSearchParams({ persona_id: persona });
     return this.request(`/tools/resources?${query}`, { method: 'GET' });
-  }
-
-  operation(personaId: string, operationId: string): Promise<OperationResponse> {
-    const persona = requiredString(personaId, 'personaId');
-    const operation = requiredString(operationId, 'operationId');
-    const query = new URLSearchParams({ persona_id: persona });
-    return this.request(`/tools/operations/${encodeURIComponent(operation)}?${query}`, {
-      method: 'GET',
-    });
   }
 
   events(personaId: string, resourceId: string): Promise<EventsResponse> {

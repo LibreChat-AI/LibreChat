@@ -4,7 +4,7 @@ Small Node 24 ESM client for provisioning discovery, owner-scoped reads, and off
 
 ## Safety boundary
 
-This package is **read-only and plan only**. It cannot acquire, reconcile, change lifecycle state, bind, or clean up resources. `plan` performs no network I/O, requires a caller-supplied idempotency key, and acquires nothing. Acquisition remains in the native `acquire_proxy` tool and its approval flow.
+This package is **read-only and plan only**. It cannot acquire, change lifecycle state, bind, or clean up resources. `plan` performs no network I/O, requires a caller-supplied idempotency key, and acquires nothing. Acquisition remains in the native `acquire_proxy` tool and its approval flow.
 
 Upstream supplier payloads are exposed as `unknown` inside a discriminated response envelope; the SDK does not invent a supplier schema. Service, network, and parsing failures return a sanitized `{ code, message }` error without upstream response text or credentials. When proxy variables are present, `EnvHttpProxyAgent` handles them without changing ordinary direct-fetch behavior. Attached SRT requires its filtered proxy even for loopback, so ambient `NO_PROXY` does not bypass that proxy; SRT's domain allowlist remains the network boundary.
 
@@ -24,9 +24,7 @@ if (!baseURL || !token) {
 const client = new ProvisioningClient({ baseURL, token });
 const providers = await client.providers();
 const cities = await client.discover('cities', { country: 'us' }, 'byteful');
-const options = await client.options({ country: 'us', city: 'austin' }, 'byteful');
 const resources = await client.resources('persona-id');
-const operation = await client.operation('persona-id', 'operation-id');
 const events = await client.events('persona-id', 'resource-id');
 
 const plan = client.plan({
@@ -37,7 +35,7 @@ const plan = client.plan({
 });
 ```
 
-Each request resolves to one of:
+Discovery returns catalog data, not guaranteed inventory or acquisition success. Each request resolves to one of:
 
 ```ts
 { ok: true, status: number, data: unknown }
@@ -53,9 +51,7 @@ Build first, then use the `provision` bin. Network commands read `PROVISIONING_B
 ```sh
 provision providers --json
 provision discover --provider byteful --field cities --selection '{"country":"us"}' --json
-provision options --provider byteful --selection '{"country":"us","city":"austin"}' --json
 provision resources --persona ID --json
-provision operation --persona ID --operation ID --json
 provision events --persona ID --resource ID --json
 provision plan --provider byteful --persona ID --selection '{"country":"us"}' --key stable-key --json
 provision --help

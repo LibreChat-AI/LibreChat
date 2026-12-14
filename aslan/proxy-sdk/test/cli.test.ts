@@ -43,15 +43,7 @@ test('help explains every command and the read-only/plan-only boundary without c
   assert.equal(exit, 0);
   assert.equal(stderr.text(), '');
   assert.equal(requests, 0);
-  for (const command of [
-    'providers',
-    'discover',
-    'options',
-    'resources',
-    'operation',
-    'events',
-    'plan',
-  ]) {
+  for (const command of ['providers', 'discover', 'resources', 'events', 'plan']) {
     assert.match(stdout.text(), new RegExp(`\\b${command}\\b`));
   }
   for (const option of [
@@ -59,7 +51,6 @@ test('help explains every command and the read-only/plan-only boundary without c
     '--field',
     '--selection',
     '--persona',
-    '--operation',
     '--resource',
     '--key',
     '--json',
@@ -117,21 +108,9 @@ const commandCases: readonly CommandCase[] = [
     body: { provider: 'byteful', field: 'cities', selection: { country: 'us' } },
   },
   {
-    args: ['options', '--provider', 'oxylabs', '--selection', '{"country":"gb"}', '--json'],
-    method: 'POST',
-    path: '/tools/options',
-    body: { provider: 'oxylabs', selection: { country: 'gb' } },
-  },
-  {
     args: ['resources', '--persona', 'persona one', '--json'],
     method: 'GET',
     path: '/tools/resources',
-    persona: 'persona one',
-  },
-  {
-    args: ['operation', '--persona', 'persona one', '--operation', 'op/1', '--json'],
-    method: 'GET',
-    path: '/tools/operations/op%2F1',
     persona: 'persona one',
   },
   {
@@ -228,8 +207,29 @@ test('CLI usage and configuration failures are predictable and offline', async (
       code: 'invalid_usage',
     },
     {
+      name: 'removed preflight command',
+      args: ['options', '--provider', 'byteful', '--selection', '{}', '--json'],
+      env: ENV,
+      code: 'invalid_usage',
+    },
+    {
+      name: 'removed operation command',
+      args: ['operation', '--persona', 'persona-1', '--operation', 'op-1', '--json'],
+      env: ENV,
+      code: 'invalid_usage',
+    },
+    {
       name: 'invalid selection',
-      args: ['options', '--provider', 'byteful', '--selection', 'not-json', '--json'],
+      args: [
+        'discover',
+        '--provider',
+        'byteful',
+        '--field',
+        'cities',
+        '--selection',
+        'not-json',
+        '--json',
+      ],
       env: ENV,
       code: 'invalid_usage',
     },

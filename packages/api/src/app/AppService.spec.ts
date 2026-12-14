@@ -74,6 +74,17 @@ describe('AppService', () => {
     expect((await AppService({ config: {} })).githubCompare).toBeUndefined();
   });
 
+  it('preserves provisioning policy in the effective request configuration', async () => {
+    const provisioning = {
+      enabled: true,
+      baseURL: 'http://host.docker.internal:9200',
+      tokenEnv: 'PROVISIONING_SANDBOX_TOKEN',
+      timeoutMs: 140000,
+    };
+    expect((await AppService({ config: { provisioning } })).provisioning).toEqual(provisioning);
+    expect((await AppService({ config: {} })).provisioning).toBeUndefined();
+  });
+
   it('preserves the YAML passkey cap in the effective configuration', async () => {
     const result = await AppService({ config: { passkeys: { perUserMax: 2 } } });
     expect(result?.passkeys).toEqual({ perUserMax: 2 });

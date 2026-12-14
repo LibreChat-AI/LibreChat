@@ -4025,6 +4025,82 @@ describe('GitHub comparison configuration', () => {
   });
 });
 
+describe('provisioning sandbox configuration', () => {
+  it('is disabled unless explicitly configured and fills safe defaults', () => {
+    expect(configSchema.parse({ version: '1.0' }).provisioning).toBeUndefined();
+    expect(configSchema.parse({ version: '1.0', provisioning: {} }).provisioning).toEqual({
+      enabled: false,
+      mode: 'sandbox',
+      allowAcquisition: false,
+      tokenEnv: 'PROVISIONING_SANDBOX_TOKEN',
+      timeoutMs: 140000,
+    });
+  });
+
+  it('accepts an explicitly enabled sandbox gateway', () => {
+    expect(
+      configSchema.parse({
+        version: '1.0',
+        provisioning: { enabled: true, baseURL: 'http://127.0.0.1:9200', timeoutMs: 5000 },
+      }).provisioning,
+    ).toEqual({
+      enabled: true,
+      mode: 'sandbox',
+      allowAcquisition: false,
+      baseURL: 'http://127.0.0.1:9200',
+      tokenEnv: 'PROVISIONING_SANDBOX_TOKEN',
+      timeoutMs: 5000,
+    });
+  });
+
+  it('requires only the organization in direct mode and accepts a per-request persona', () => {
+    expect(
+      configSchema.safeParse({
+        version: '1.0',
+        provisioning: { enabled: true, mode: 'direct', baseURL: 'http://127.0.0.1:8096' },
+      }).success,
+    ).toBe(false);
+    expect(
+      configSchema.parse({
+        version: '1.0',
+        provisioning: {
+          enabled: true,
+          mode: 'direct',
+          baseURL: 'http://127.0.0.1:8096',
+          organization: 'sandbox',
+          allowAcquisition: false,
+        },
+      }).provisioning,
+    ).toMatchObject({ mode: 'direct', organization: 'sandbox', allowAcquisition: false });
+  });
+
+  it('requires an HTTP base URL when enabled and rejects unknown or invalid settings', () => {
+    expect(
+      configSchema.safeParse({ version: '1.0', provisioning: { enabled: true } }).success,
+    ).toBe(false);
+    expect(
+      configSchema.safeParse({
+        version: '1.0',
+        provisioning: { enabled: true, baseURL: 'file:///tmp/provisioning' },
+      }).success,
+    ).toBe(false);
+    expect(
+      configSchema.safeParse({
+        version: '1.0',
+        provisioning: { enabled: true, baseURL: 'http://127.0.0.1:9200', unknown: true },
+      }).success,
+    ).toBe(false);
+    for (const timeoutMs of [0, -1, 1.5, 150001]) {
+      expect(
+        configSchema.safeParse({
+          version: '1.0',
+          provisioning: { baseURL: 'http://127.0.0.1:9200', timeoutMs },
+        }).success,
+      ).toBe(false);
+    }
+  });
+});
+
 describe('agent recursion limits', () => {
   it.each(['recursionLimit', 'maxRecursionLimit'])(
     '%s takes a whole number of at least 1',

@@ -249,6 +249,29 @@ describe('Tool Handlers', () => {
       }
     });
 
+    it('loads only the selected plan-store tools for each agent', async () => {
+      const options = { req: { user: fakeUser, config: {} } };
+      const mission = await loadTools({
+        user: fakeUser._id,
+        tools: ['create_mission_plan', 'get_mission_plan'],
+        options,
+      });
+      expect(mission.loadedTools.map((tool) => tool.name).sort()).toEqual([
+        'create_mission_plan',
+        'get_mission_plan',
+      ]);
+
+      const persona = await loadTools({
+        user: fakeUser._id,
+        tools: ['create_persona_cards', 'list_mission_plans'],
+        options,
+      });
+      expect(persona.loadedTools.map((tool) => tool.name).sort()).toEqual([
+        'create_persona_cards',
+        'list_mission_plans',
+      ]);
+    });
+
     it('should initialize an authenticated tool or one without authentication', async () => {
       const authTool = await loadTool1();
       const tool = await loadTool3();

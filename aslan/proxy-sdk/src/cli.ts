@@ -6,24 +6,14 @@ import { fileURLToPath } from 'node:url';
 import { createAcquisitionPlan, ProvisioningClient, ProvisioningError } from './index.js';
 import type { FetchImpl, ResourceProvider, ResponseEnvelope, Selection } from './index.js';
 
-const COMMANDS = [
-  'providers',
-  'discover',
-  'options',
-  'resources',
-  'operation',
-  'events',
-  'plan',
-] as const;
+const COMMANDS = ['providers', 'discover', 'resources', 'events', 'plan'] as const;
 
 type Command = (typeof COMMANDS)[number];
 
 const FLAGS: Record<Command, readonly string[]> = {
   providers: [],
   discover: ['provider', 'field', 'selection'],
-  options: ['provider', 'selection'],
   resources: ['persona'],
-  operation: ['persona', 'operation'],
   events: ['persona', 'resource'],
   plan: ['provider', 'persona', 'selection', 'key'],
 };
@@ -33,19 +23,15 @@ const HELP = `provision - read-only provisioning discovery and offline planning
 Usage:
   provision providers [--json]
   provision discover --provider PROVIDER --field FIELD --selection JSON [--json]
-  provision options --provider PROVIDER --selection JSON [--json]
   provision resources --persona ID [--json]
-  provision operation --persona ID --operation ID [--json]
   provision events --persona ID --resource ID [--json]
   provision plan --provider PROVIDER --persona ID --selection JSON --key KEY [--json]
   provision --help
 
 Commands:
   providers   List resource providers (GET /tools/providers).
-  discover    Discover canonical values for one field and selection.
-  options     Check options for an exact selection.
+  discover    Discover canonical catalog values for one field and selection.
   resources   List resources owned by a persona.
-  operation   Read one persona-scoped provisioning operation.
   events      Read events for one persona-scoped resource.
   plan        Return an exact acquisition plan locally; performs no network I/O.
 
@@ -54,7 +40,6 @@ Options:
   --field      Discovery field, such as cities.
   --selection  JSON object containing the explicit selection.
   --persona    Existing persona ID used for owner-scoped reads or planning.
-  --operation  Operation ID to read.
   --resource   Resource ID whose events are read.
   --key        Caller-supplied stable idempotency key; never generated.
   --json       Explicitly select JSON output. Command output is always JSON.
@@ -65,10 +50,10 @@ Environment (required for network commands, not plan):
   PROVISIONING_READER_TOKEN  Reader credential sent as a bearer token.
 
 Safety boundary:
-  This CLI is read-only and plan only. It exposes no acquisition, reconciliation,
-  lifecycle, binding, or cleanup operation. Acquisition stays native: use the
-  native acquire_proxy tool and its approval flow. The plan command never sends
-  a request and does not acquire anything.
+  This CLI is read-only and plan only. It exposes no acquisition, lifecycle,
+  binding, or cleanup operation. Acquisition stays with the native acquire_proxy
+  tool and its approval flow. The plan command never sends a request and does
+  not acquire anything.
 
 Output and exits:
   Successful command results are JSON on stdout. Diagnostics are JSON on stderr.
@@ -222,20 +207,8 @@ export async function runCli(
           provider(requiredFlag(flags, 'provider')),
         );
         break;
-      case 'options':
-        result = await client.options(
-          selection(requiredFlag(flags, 'selection')),
-          provider(requiredFlag(flags, 'provider')),
-        );
-        break;
       case 'resources':
         result = await client.resources(requiredFlag(flags, 'persona'));
-        break;
-      case 'operation':
-        result = await client.operation(
-          requiredFlag(flags, 'persona'),
-          requiredFlag(flags, 'operation'),
-        );
         break;
       case 'events':
         result = await client.events(

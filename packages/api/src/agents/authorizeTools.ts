@@ -9,6 +9,9 @@ import {
 } from 'librechat-data-provider';
 import type { AgentMCPGrant } from '@librechat/data-schemas';
 import type { ParsedServerConfig } from '~/mcp/types';
+import { PROVISIONING_TOOL_NAMES } from '~/tools/provisioning/tools';
+import { SubmitPersonaCardsToolName } from '~/tools/personas/cards';
+import { PLAN_TOOL_NAMES } from '~/tools/plans/store';
 import { findShadowedServerNames } from '~/mcp/utils';
 import { recordAgentMCPGrant } from './grants';
 
@@ -17,6 +20,9 @@ const systemTools = new Set<string>([
   Tools.file_search,
   Tools.web_search,
   Tools.memory,
+  SubmitPersonaCardsToolName,
+  ...PLAN_TOOL_NAMES,
+  ...PROVISIONING_TOOL_NAMES,
   AgentCapabilities.agent_builder,
 ]);
 

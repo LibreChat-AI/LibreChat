@@ -30,11 +30,11 @@ const expectedPlan = {
 };
 const instructions = `# Provisioning pilot workspace
 
-Use the \`provision\` CLI or the \`@aslan/provisioning-sdk\` TypeScript SDK only for providers, discovery, options, resources, operations, events, and pure acquisition plans.
+Use the \`provision\` CLI or the \`@aslan/provisioning-sdk\` TypeScript SDK only for providers, discovery, resources, events, and pure acquisition plans.
 
-Never call acquisition, reconcile, lifecycle, bind, unbind, or cleanup from scripts. Do not use direct HTTP requests or another SDK to bypass this boundary. A plan is data only: creating or reading it must not create an operation or resource.
+Never call acquisition, lifecycle, bind, unbind, or cleanup from scripts. Do not use direct HTTP requests or another SDK to bypass this boundary. A plan is data only: creating or reading it must not acquire a resource.
 
-After explicit user approval, pass the exact plan object unchanged to native \`acquire_proxy\`. Keep its personaId, resourceProvider, selection, and idempotencyKey exactly as saved. Never treat a plan, provider catalog, discovery response, or options response as proof of acquisition.
+After explicit user approval, pass the exact plan object unchanged to native \`acquire_proxy\`. Keep its personaId, resourceProvider, selection, and idempotencyKey exactly as saved. Never treat a plan, provider catalog, or discovery response as proof of acquisition or guaranteed availability.
 `;
 
 async function stop(child: ChildProcess) {
@@ -283,7 +283,7 @@ test('proxy SDK saves a plan and reader credentials cannot acquire', async ({ pa
 
     const workspaceInstructions = await turn('readInstructions');
     expect(workspaceInstructions).toContain('pure acquisition plans');
-    expect(workspaceInstructions).toContain('Never call acquisition, reconcile, lifecycle');
+    expect(workspaceInstructions).toContain('Never call acquisition, lifecycle');
     expect(workspaceInstructions).toContain(
       'exact plan object unchanged to native `acquire_proxy`',
     );

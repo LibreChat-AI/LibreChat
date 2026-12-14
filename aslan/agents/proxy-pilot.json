@@ -11,11 +11,8 @@
     "execute_code",
     "get_resource_providers",
     "discover_resource_options",
-    "check_resource_availability",
     "acquire_proxy",
     "verify_proxy",
-    "get_provisioning_operation",
-    "reconcile_provisioning_operation",
     "get_persona_resources"
   ],
   "recursion_limit": 24,

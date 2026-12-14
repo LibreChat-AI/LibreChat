@@ -67,40 +67,29 @@ test('methods use the required paths, query parameters, bodies, and headers', as
     data: { request: 1 },
   });
   await client.discover('cities', selection, 'byteful');
-  await client.options(selection, 'oxylabs');
   await client.resources('persona /+?');
-  await client.operation('persona /+?', 'operation/id +?');
   const events = await client.events('persona /+?', 'resource/id +?');
-  assert.deepEqual(events, { ok: true, status: 200, data: { request: 6 } });
+  assert.deepEqual(events, { ok: true, status: 200, data: { request: 4 } });
 
-  assert.equal(calls.length, 6);
+  assert.equal(calls.length, 4);
   assert.deepEqual(
     calls.map((call) => call.init?.method),
-    ['GET', 'POST', 'POST', 'GET', 'GET', 'GET'],
+    ['GET', 'POST', 'GET', 'GET'],
   );
   assert.equal(calls[0]?.url, `${BASE_URL}/tools/providers`);
   assert.equal(calls[1]?.url, `${BASE_URL}/tools/discovery`);
-  assert.equal(calls[2]?.url, `${BASE_URL}/tools/options`);
 
-  const resourcesURL = new URL(calls[3]!.url);
+  const resourcesURL = new URL(calls[2]!.url);
   assert.equal(resourcesURL.pathname, '/tools/resources');
   assert.equal(resourcesURL.searchParams.get('persona_id'), 'persona /+?');
 
-  const operationURL = new URL(calls[4]!.url);
-  assert.equal(operationURL.pathname, `/tools/operations/${encodeURIComponent('operation/id +?')}`);
-  assert.equal(operationURL.searchParams.get('persona_id'), 'persona /+?');
-
-  const eventsURL = new URL(calls[5]!.url);
+  const eventsURL = new URL(calls[3]!.url);
   assert.equal(eventsURL.pathname, `/tools/events/${encodeURIComponent('resource/id +?')}`);
   assert.equal(eventsURL.searchParams.get('persona_id'), 'persona /+?');
 
   assert.deepEqual(JSON.parse(String(calls[1]?.init?.body)), {
     provider: 'byteful',
     field: 'cities',
-    selection,
-  });
-  assert.deepEqual(JSON.parse(String(calls[2]?.init?.body)), {
-    provider: 'oxylabs',
     selection,
   });
   assert.equal(calls[0]?.init?.body, undefined);
@@ -113,7 +102,6 @@ test('methods use the required paths, query parameters, bodies, and headers', as
   }
   assert.equal(new Headers(calls[0]?.init?.headers).get('content-type'), null);
   assert.equal(new Headers(calls[1]?.init?.headers).get('content-type'), 'application/json');
-  assert.equal(new Headers(calls[2]?.init?.headers).get('content-type'), 'application/json');
 });
 
 test('base URL paths are retained without rewriting endpoint encoding', async () => {
@@ -180,10 +168,19 @@ test('plan is exact, validated, pure, and never generates a key or performs I/O'
   assert.equal(requests, 0);
 });
 
-test('client surface has no acquisition or mutation methods', () => {
+test('client surface has no acquisition, preflight, operation, or mutation methods', () => {
   const client = new ProvisioningClient(config(unusedFetch));
   const surface = client as unknown as Record<string, unknown>;
-  for (const method of ['acquire', 'reconcile', 'lifecycle', 'bind', 'cleanup', 'verify']) {
+  for (const method of [
+    'acquire',
+    'options',
+    'operation',
+    'reconcile',
+    'lifecycle',
+    'bind',
+    'cleanup',
+    'verify',
+  ]) {
     assert.equal(surface[method], undefined);
   }
 });

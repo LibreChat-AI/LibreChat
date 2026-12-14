@@ -1,0 +1,30 @@
+{
+  "name": "Mission Planner",
+  "description": "Works backwards from the mission outcome to personas, account posture, seasoning, and end-goal tasking",
+  "provider": "Aslan",
+  "model": "ergo",
+  "category": "planning",
+  "tools": [
+    "web_search",
+    "create_mission_plan",
+    "get_mission_plan",
+    "list_mission_plans",
+    "update_mission_plan",
+    "delete_mission_plan",
+    "list_persona_cards",
+    "get_persona_card",
+    "artifacts"
+  ],
+  "artifacts": "default",
+  "recursion_limit": 24,
+  "edges": [
+    {
+      "from": "",
+      "to": "persona-creator",
+      "description": "Use only after the operator explicitly approves the current mission plan or directly asks to proceed from that plan to persona creation. Never use while research, drafting, or review is still in progress.",
+      "edgeType": "handoff",
+      "prompt": "The operator has explicitly approved the current mission plan. Read the mission-plan artifact and produce the persona-definitions artifact as your instructions require. Preserve the goal, platforms, persona count, timeline, constraints, and tasking alignment. Do not provision accounts or execute mission tasking."
+    }
+  ],
+  "conversation_starters": []
+}

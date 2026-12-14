@@ -29,7 +29,7 @@ node e2e/byom/run.mjs
 1. One user registers and logs in, one real worker pairs, and a coding agent uses the attached native workspace.
 2. The worker can read `AGENTS.md` through `read_file`.
 3. `provision providers --json` returns `byteful`, `oxylabs`, and `decodo` in the persisted tool output.
-4. `node tasks/plan.ts` calls SDK providers, discovery, and options, then uses the pure planning API to write `tasks/plan.json`. It never calls acquisition.
+4. `node tasks/plan.ts` calls SDK providers and discovery, then uses the pure planning API to write `tasks/plan.json`. It never calls acquisition.
 5. A separate `read_file` turn returns the exact plan: test persona `provisioning-pilot-persona`, provider `oxylabs`, the explicit synthetic residential ASN selection, and stable key `provisioning-pilot-selection-v1`, with no additional fields.
 6. `node tasks/mutate.ts` sends that exact plan to the forbidden acquisition endpoint with the reader token. It requires a non-successful `read_only_credential` response and confirms zero persona resources.
 

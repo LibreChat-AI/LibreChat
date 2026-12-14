@@ -1,0 +1,10 @@
+{
+  "name": "Research Agent",
+  "description": "Collects focused public evidence without receiving unnecessary mission context",
+  "provider": "Inkling",
+  "model": "inkling2-small",
+  "category": "research",
+  "tools": ["web_search"],
+  "recursion_limit": 12,
+  "conversation_starters": []
+}

@@ -6,10 +6,12 @@ import { registerCodeExecutionTools, registerFileAuthoringTools } from '~/agents
 import { AskUserQuestionToolDefinition } from '~/agents/hitl/askUserQuestionTool';
 import { createToolSearchDefinition } from '~/tools/classification';
 import { toolDefinitions, getToolDefinition } from './definitions';
+import { PROVISIONING_TOOL_NAMES } from '../provisioning/tools';
 import { getMemoryToolDefinitions } from '~/agents/memory';
 import { MAX_TOOL_SCHEMA_STRING_LENGTH } from './schema';
 import { geminiToolkit } from '~/tools/toolkits/gemini';
 import { oaiToolkit } from '~/tools/toolkits/oai';
+import { PLAN_TOOL_NAMES } from '../plans/store';
 
 type NamedSchema = { name: string; schema: object | undefined };
 
@@ -72,9 +74,21 @@ function codeToolDefinitions(): NamedSchema[] {
 
 function builtInToolSchemas(): NamedSchema[] {
   const registered = Object.values(toolDefinitions).map(({ name, schema }) => ({ name, schema }));
-  const agentTools = ['github_compare', 'calculator', 'web_search', 'ask_user_question'].map(
-    (name) => ({ name, schema: getToolDefinition(name)?.schema }),
-  );
+  const agentTools = [
+    'github_compare',
+    'calculator',
+    'web_search',
+    'submit_persona_cards',
+    'ask_user_question',
+  ].map((name) => ({ name, schema: getToolDefinition(name)?.schema }));
+  const planTools = PLAN_TOOL_NAMES.map((name) => ({
+    name,
+    schema: getToolDefinition(name)?.schema,
+  }));
+  const provisioningTools = PROVISIONING_TOOL_NAMES.map((name) => ({
+    name,
+    schema: getToolDefinition(name)?.schema,
+  }));
   const toolkits = [
     oaiToolkit.image_gen_oai,
     oaiToolkit.image_edit_oai,
@@ -92,6 +106,8 @@ function builtInToolSchemas(): NamedSchema[] {
   return [
     ...registered,
     ...agentTools,
+    ...planTools,
+    ...provisioningTools,
     ...toolkits,
     ...background,
     ...fromDefinitions(getMemoryToolDefinitions(['preferences'])),
