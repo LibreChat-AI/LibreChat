@@ -1800,6 +1800,7 @@ async function loadToolsForExecution({
   const isBashToolRequested = toolNames.includes(AgentConstants.BASH_TOOL);
   const isCodeExecutionToolRequested = requiresCodeExecutionCapabilities(toolNames);
   const isSkillToolRequested = toolNames.includes(AgentConstants.SKILL_TOOL);
+  const isSkillFileCopyRequested = toolNames.includes(Constants.COPY_SKILL_FILES);
   const isSandboxFileToolRequested = toolNames.some((name) =>
     [AgentConstants.READ_FILE, CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME].includes(name),
   );
@@ -1810,6 +1811,7 @@ async function loadToolsForExecution({
     isPTCRequested ||
     isCodeExecutionToolRequested ||
     isSkillToolRequested ||
+    isSkillFileCopyRequested ||
     isSandboxFileToolRequested
   ) {
     enabledCapabilities = await resolveAgentCapabilities(req, appConfig, agent?.id);
@@ -2037,6 +2039,7 @@ async function loadToolsForExecution({
     AgentConstants.BASH_PROGRAMMATIC_TOOL_CALLING,
     AgentConstants.BASH_TOOL,
     AgentConstants.SKILL_TOOL,
+    Constants.COPY_SKILL_FILES,
     AgentConstants.READ_FILE,
     ...fileAuthoringToolNames,
     ...WORKTREE_LIFECYCLE_TOOLS,

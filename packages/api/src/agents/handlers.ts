@@ -6207,7 +6207,11 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
               for (const tc of allowedToolCalls) {
                 const args = tc.args as { path?: unknown; skillName?: unknown };
                 let skillName: string | undefined;
-                if (tc.name === Constants.SKILL_TOOL && typeof args.skillName === 'string') {
+                if (
+                  (tc.name === Constants.SKILL_TOOL ||
+                    offersSkillFileCopy(tc, mergedConfigurable, callerCapabilityProjection)) &&
+                  typeof args.skillName === 'string'
+                ) {
                   skillName = args.skillName;
                 } else if (
                   typeof args.path === 'string' &&

@@ -2946,7 +2946,7 @@ describe('ToolService - Action Capability Gating', () => {
       }
     });
 
-    it.each(['read_file', 'create_file', 'edit_file'])(
+    it.each(['read_file', 'create_file', 'edit_file', 'copy_skill_files'])(
       'resolves stateful routing for standalone %s with the controller conversation ID',
       async (toolName) => {
         const capabilities = [
@@ -2986,7 +2986,7 @@ describe('ToolService - Action Capability Gating', () => {
       },
     );
 
-    it.each(['read_file', 'create_file', 'edit_file'])(
+    it.each(['read_file', 'create_file', 'edit_file', 'copy_skill_files'])(
       'keeps standalone %s on the selected attached worker',
       async (toolName) => {
         const capabilities = [
@@ -3619,6 +3619,62 @@ describe('ToolService - Action Capability Gating', () => {
       } finally {
         delete process.env.LIBRECHAT_CODE_BASEURL_STATEFUL;
       }
+    });
+
+    it('resolves stateful routing when copy_skill_files is the only requested tool', async () => {
+      const capabilities = [
+        AgentCapabilities.tools,
+        AgentCapabilities.execute_code,
+        AgentCapabilities.stateful_code_sessions,
+      ];
+      const req = createMockReq(capabilities);
+      mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
+      process.env.LIBRECHAT_CODE_BASEURL_STATEFUL = 'http://code-stateful.test/v1';
+
+      try {
+        const result = await loadToolsForExecution({
+          req,
+          res: {},
+          agent: {
+            id: 'stateful-agent',
+            tools: [Tools.execute_code],
+            stateful_code_sessions: true,
+            stateful_code_environment: 'agent-user',
+          },
+          toolNames: [Constants.COPY_SKILL_FILES],
+          actionsEnabled: false,
+        });
+
+        /** The copy uploads to this route, so it must be the one the agent's code runs on. */
+        expect(result.configurable.codeExecutionContext).toEqual(
+          expect.objectContaining({
+            baseUrl: 'http://code-stateful.test/v1',
+            executionProfile: 'stateful',
+            runtimeSessionHint: `v2:agent-user:${fingerprint('user_123', 'stateful-agent')}`,
+          }),
+        );
+      } finally {
+        delete process.env.LIBRECHAT_CODE_BASEURL_STATEFUL;
+      }
+    });
+
+    it('keeps copy_skill_files out of the tools handed to the tool loader', async () => {
+      const capabilities = [AgentCapabilities.tools, AgentCapabilities.execute_code];
+      const req = createMockReq(capabilities);
+      mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
+
+      await loadToolsForExecution({
+        req,
+        res: {},
+        agent: { id: 'agent_123', tools: [Tools.execute_code] },
+        toolNames: [Constants.COPY_SKILL_FILES, 'lookup_mcp_example'],
+        actionsEnabled: false,
+      });
+
+      expect(mockLoadToolsUtil).toHaveBeenCalledTimes(1);
+      expect(mockLoadToolsUtil).toHaveBeenCalledWith(
+        expect.objectContaining({ tools: ['lookup_mcp_example'] }),
+      );
     });
 
     it('loads bash PTC under the legacy programmatic tool name when code capabilities are enabled', async () => {

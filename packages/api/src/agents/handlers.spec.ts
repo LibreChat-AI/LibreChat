@@ -4272,6 +4272,98 @@ describe('createToolExecuteHandler', () => {
       }
     });
 
+    it.each(['allowed', 'revoked'])(
+      'restores authored identity for a copy_skill_files call after approval: %s',
+      async (scenario) => {
+        const skill = {
+          _id: SKILL_ID,
+          name: 'resumed-skill',
+          body: '# Authored body',
+          fileCount: 1,
+          version: 1,
+        };
+        const twinId = new Types.ObjectId();
+        /** The run's accessible skills hold a same-name twin; only the authored id pins the doc. */
+        const getSkillByName = jest.fn(async (_name: string, ids: Array<{ toString(): string }>) =>
+          ids.some((id) => id.toString() === SKILL_ID.toString())
+            ? skill
+            : { ...skill, _id: twinId, body: '# Same-name twin' },
+        );
+        const batchUploadCodeEnvFiles = jest.fn(
+          async ({ files }: { files: Array<{ filename: string }> }) => ({
+            storage_session_id: 'session-copied',
+            files: files.map((file, index) => ({
+              fileId: `file-${index}`,
+              filename: file.filename,
+            })),
+          }),
+        );
+        const copyReq = {
+          user: { id: 'user-1', tenantId: 'tenant-1' },
+          app: { locals: { codeApiUploadRegistry: createCodeApiUploadRegistry() } },
+          config: { endpoints: { agents: { skills: { codeEnvFiles: 'onRequest' } } } },
+        };
+        const resumed = makeAuthoringHandler(
+          {
+            getSkillByName,
+            getAuthorSkillByName: jest.fn(async () => skill),
+            canEditSkill: jest.fn(async () => scenario === 'allowed'),
+            listSkillFiles: jest.fn(async () => [
+              {
+                relativePath: 'scripts/run.py',
+                filename: 'run.py',
+                filepath: '/storage/resumed-skill/scripts/run.py',
+                source: 's3',
+                bytes: 16,
+              },
+            ]) as unknown as ToolExecuteOptions['listSkillFiles'],
+            getStrategyFunctions: jest.fn(() => ({
+              getDownloadStream: jest.fn(async () => Readable.from(Buffer.from('text'))),
+            })) as unknown as ToolExecuteOptions['getStrategyFunctions'],
+            batchUploadCodeEnvFiles:
+              batchUploadCodeEnvFiles as unknown as ToolExecuteOptions['batchUploadCodeEnvFiles'],
+          },
+          { req: copyReq, accessibleSkillIds: [twinId], codeEnvAvailable: true },
+        );
+        restoreAuthoredSkills(resumed, [
+          { agentId: '', name: skill.name, id: SKILL_ID.toString(), primed: true },
+        ]);
+
+        const [copied] = await invokeHandlerWithConfig(
+          resumed,
+          [
+            {
+              id: 'copy-authored',
+              name: 'copy_skill_files',
+              args: { skillName: skill.name, paths: ['scripts/run.py'] },
+            },
+          ],
+          { req: copyReq, accessibleSkillIds: [] },
+        );
+
+        if (scenario === 'revoked') {
+          expect(copied.status).toBe('error');
+          expect(copied.errorMessage).toBe('Skill "resumed-skill" not found or not accessible.');
+          expect(batchUploadCodeEnvFiles).not.toHaveBeenCalled();
+          return;
+        }
+        expect(copied.status).toBe('success');
+        expect(copied.artifact).toEqual({
+          session_id: 'session-copied',
+          files: [
+            {
+              id: 'file-1',
+              resource_id: SKILL_ID.toString(),
+              name: 'skills/resumed-skill/scripts/run.py',
+              storage_session_id: 'session-copied',
+              kind: 'skill',
+              version: 1,
+            },
+          ],
+        });
+      },
+    );
+
     it('creates a new SKILL.md through create_file', async () => {
       const createSkill = jest.fn(async () => ({
         skill: {
