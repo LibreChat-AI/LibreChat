@@ -11,10 +11,10 @@ import { ComposerHostProvider } from '../../../react/input';
 import { NO_HOST_BINDINGS } from '../../../core/shortcuts';
 import ComposerPalette from '../Palette';
 
-jest.mock('librechat-data-provider', () => ({
-  ...jest.requireActual('librechat-data-provider'),
-  resolveAppUrl: (url?: string) => (url?.startsWith('/images/') ? `/sub${url}` : url),
-}));
+jest.mock('librechat-data-provider', () => {
+  const actual = jest.requireActual('librechat-data-provider');
+  return { ...actual, resolveAppUrl: (url?: string) => actual.resolveAppUrl(url, '/sub') };
+});
 
 /**
  * Keyboard and list contract of the package palette. The app host supplies real rows; here the

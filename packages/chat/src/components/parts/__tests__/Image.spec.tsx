@@ -3,6 +3,7 @@
  */
 import React from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
+import { MediaBaseContext } from '../../../react/parts/media';
 import Image, { _resetImageCaches } from '../Image';
 
 jest.mock('librechat-data-provider', () => ({
@@ -241,11 +242,17 @@ describe('Image', () => {
   });
 
   describe('image URL resolution', () => {
-    it('passes /images/ paths through with base URL', () => {
-      render(<Image {...defaultProps} imagePath="/images/test.png" />);
-      const img = screen.getByRole('img');
-      expect(img).toHaveAttribute('src', '/images/test.png');
-    });
+    it.each(['/images/test.png', '/sub/images/test.png'])(
+      'resolves %s against the media base exactly once',
+      (imagePath) => {
+        render(
+          <MediaBaseContext.Provider value="/sub">
+            <Image {...defaultProps} imagePath={imagePath} />
+          </MediaBaseContext.Provider>,
+        );
+        expect(screen.getByRole('img')).toHaveAttribute('src', '/sub/images/test.png');
+      },
+    );
 
     it('passes absolute http URLs through unchanged', () => {
       render(<Image {...defaultProps} imagePath="https://example.com/photo.jpg" />);

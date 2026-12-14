@@ -11,10 +11,10 @@ import { FilesHostProvider } from '../../../../react/files';
 import { initEnglish } from '../../../../__fixtures__/i18n';
 import FileRow from '../FileRow';
 
-jest.mock('librechat-data-provider', () => ({
-  ...jest.requireActual('librechat-data-provider'),
-  resolveAppUrl: (url?: string) => (url?.startsWith('/images/') ? `/sub${url}` : url),
-}));
+jest.mock('librechat-data-provider', () => {
+  const actual = jest.requireActual('librechat-data-provider');
+  return { ...actual, resolveAppUrl: (url?: string) => actual.resolveAppUrl(url, '/sub') };
+});
 
 beforeAll(initEnglish);
 

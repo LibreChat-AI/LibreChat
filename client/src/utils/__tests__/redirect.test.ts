@@ -43,6 +43,11 @@ describe('withBasePath', () => {
     setBaseHref('https://example.com/librechat/');
     expect(withBasePath('/login/2fa?tempToken=abc')).toBe('/librechat/login/2fa?tempToken=abc');
   });
+
+  it('does not prefix a redirect that already has the base', () => {
+    setBaseHref('/librechat/');
+    expect(withBasePath('/librechat/c/new?agent_id=a')).toBe('/librechat/c/new?agent_id=a');
+  });
 });
 
 describe('isRequiredTwoFactorSetupRoute', () => {

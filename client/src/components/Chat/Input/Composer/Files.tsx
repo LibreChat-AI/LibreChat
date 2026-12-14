@@ -1,7 +1,7 @@
 import { memo, useRef, useMemo, useState, useEffect } from 'react';
 import { Eye, Search } from 'lucide-react';
 import { getPreviewKind } from '@librechat/chat';
-import { apiBaseUrl } from 'librechat-data-provider';
+import { resolveAppUrl } from 'librechat-data-provider';
 import { Button, IconButton, Spinner, useToastContext } from '@librechat/client';
 import { FilePreview, getFileType, DialogImage } from '@librechat/chat/components';
 import type { TFile, FileCatalogView } from 'librechat-data-provider';
@@ -12,7 +12,7 @@ import FilePreviewDialog, {
 } from '~/components/Chat/Messages/Content/FilePreviewDialog';
 import { useFileCatalog, useFilePreviewBlob } from '~/data-provider';
 import { useLocalize, useOnline, useAuthContext } from '~/hooks';
-import { toAbsoluteFilePath, triggerDownload } from '~/utils';
+import { triggerDownload } from '~/utils';
 
 export type FileView = FileCatalogView;
 
@@ -66,7 +66,7 @@ function Thumbnail({ file }: { file: TFile }) {
         className="bg-surface-tertiary size-10 shrink-0 overflow-hidden rounded-xl"
       >
         <img
-          src={toAbsoluteFilePath(file.filepath, apiBaseUrl())}
+          src={resolveAppUrl(file.filepath)}
           alt=""
           loading="lazy"
           onError={() => setFailed(true)}
@@ -305,7 +305,7 @@ export default function FileGrid({
         return;
       }
       /* A stored link can be expired: open only once it actually loads. */
-      const fallback = toAbsoluteFilePath(previewing.filepath, apiBaseUrl());
+      const fallback = resolveAppUrl(previewing.filepath);
       const probe = new Image();
       probe.onload = () => !cancelled && setImageUrl(fallback);
       probe.onerror = () => !cancelled && fail();

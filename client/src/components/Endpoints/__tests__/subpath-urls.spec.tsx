@@ -4,13 +4,10 @@ import { render } from '@testing-library/react';
 import { renderAgentAvatar } from '~/utils/agents';
 import { URLIcon } from '../URLIcon';
 
-jest.mock('librechat-data-provider', () => ({
-  ...jest.requireActual('librechat-data-provider'),
-  resolveAppUrl: (url?: string | null) =>
-    url && url.startsWith('/') && !url.startsWith('//') && !url.startsWith('/sub/')
-      ? `/sub${url}`
-      : url,
-}));
+jest.mock('librechat-data-provider', () => {
+  const actual = jest.requireActual('librechat-data-provider');
+  return { ...actual, resolveAppUrl: (url?: string | null) => actual.resolveAppUrl(url, '/sub') };
+});
 
 const srcOf = (ui: React.ReactElement) =>
   render(ui).container.querySelector('img')?.getAttribute('src');

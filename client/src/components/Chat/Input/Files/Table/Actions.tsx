@@ -3,7 +3,12 @@ import { atom, useAtom } from 'jotai';
 import { MenuButton } from '@ariakit/react';
 import { Ellipsis, Info, Eye, Download, Trash2 } from 'lucide-react';
 import { getPreviewKind, shouldUseExtractedTextPreview } from '@librechat/chat';
-import { apiBaseUrl, FileSources, checkOpenAIStorage } from 'librechat-data-provider';
+import {
+  apiBaseUrl,
+  FileSources,
+  checkOpenAIStorage,
+  codeOutputDownload,
+} from 'librechat-data-provider';
 import {
   Button,
   DropdownPopup,
@@ -98,12 +103,9 @@ const Actions = memo(function Actions({
     [setActivated, setMenu],
   );
 
-  const prefix = apiBaseUrl() + '/api/files/code/download/';
   const codePath =
-    file.source === FileSources.execute_code &&
-    file.filepath?.startsWith(prefix) &&
-    /^[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+(?:\?[^#]*)?$/.test(file.filepath.slice(prefix.length))
-      ? file.filepath
+    file.source === FileSources.execute_code && file.filepath
+      ? codeOutputDownload(file.filepath, apiBaseUrl())
       : undefined;
   const original =
     isLocallyStoredSource(file.source) ||

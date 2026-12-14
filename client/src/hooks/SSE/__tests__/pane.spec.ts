@@ -1,9 +1,9 @@
 import { replaceNewConversationUrl } from '../pane';
 
-jest.mock('librechat-data-provider', () => ({
-  ...jest.requireActual('librechat-data-provider'),
-  resolveAppUrl: (url: string) => (url.startsWith('/sub/') ? url : `/sub${url}`),
-}));
+jest.mock('librechat-data-provider', () => {
+  const actual = jest.requireActual('librechat-data-provider');
+  return { ...actual, resolveAppUrl: (url: string) => actual.resolveAppUrl(url, '/sub') };
+});
 jest.mock('@librechat/chat', () => ({ isStoppedRun: jest.fn(), resolveDetachedRunEnd: jest.fn() }));
 jest.mock('@librechat/chat/react', () => ({}));
 jest.mock('~/utils', () => ({ clearComposerDrafts: jest.fn(), resolveRunEndTarget: jest.fn() }));

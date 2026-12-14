@@ -211,6 +211,10 @@ describe('isAppPagePath', () => {
     '/share/abc',
     '/forgot-password',
     '/code/setup/1',
+    '/automations',
+    '/events/connect/slack',
+    '/settings/connections',
+    '/workspace/projects',
   ])('recognizes %s as a client page', (path) => {
     const { isAppPagePath } = loadModuleWithBase('/');
     expect(isAppPagePath(path)).toBe(true);
@@ -220,6 +224,9 @@ describe('isAppPagePath', () => {
     '/cookbook/c/new',
     '/chat',
     '/codex',
+    '/workspace-docs',
+    '/settings',
+    '/settings/profile',
     '/api/files/x',
     '/images/a.png',
     'c/new',

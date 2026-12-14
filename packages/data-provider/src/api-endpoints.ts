@@ -50,16 +50,15 @@ export function resolveAppUrl(
   return `${base}${url}`;
 }
 
-/**
- * First path segments of the pages the client router serves. Shared so the markdown link
- * allow-list and the server's reserved deployment-path segments cannot drift apart.
- */
-export const APP_PAGE_ROOTS: readonly string[] = [
+/** Page paths owned by the router. Only the connections page lives under `/settings`. */
+const APP_PAGE_PATHS = [
   'agents',
+  'automations',
   'c',
   'channels',
   'code',
   'd',
+  'events',
   'forgot-password',
   'insights',
   'login',
@@ -70,12 +69,17 @@ export const APP_PAGE_ROOTS: readonly string[] = [
   'reset-password',
   'responses',
   'search',
+  'settings/connections',
   'share',
   'skills',
   'verify',
+  'workspace',
 ];
 
-const APP_PAGE_PATH_PATTERN = new RegExp(`^/(?:${APP_PAGE_ROOTS.join('|')})(?:[/?#]|$)`, 'i');
+/** Reserve the first segment of each page path when validating deployment prefixes. */
+export const APP_PAGE_ROOTS: readonly string[] = APP_PAGE_PATHS.map((path) => path.split('/')[0]);
+
+const APP_PAGE_PATH_PATTERN = new RegExp(`^/(?:${APP_PAGE_PATHS.join('|')})(?:[/?#]|$)`, 'i');
 
 /** Whether a root-relative path is one of the client router's pages (`/c/new`, `/login`, ...). */
 export function isAppPagePath(path: string): boolean {
