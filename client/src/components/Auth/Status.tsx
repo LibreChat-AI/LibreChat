@@ -32,6 +32,18 @@ export function StatusMark({
   );
 }
 
+/** A text link of the auth screens, such as "Back to sign in". */
+export function AuthLink({ href, children }: { href: string; children: ReactNode }) {
+  return (
+    <a
+      href={href}
+      className="text-accent-primary hover:text-accent-primary-hover text-sm font-medium underline decoration-transparent underline-offset-2 transition-colors hover:decoration-current focus-visible:decoration-current"
+    >
+      {children}
+    </a>
+  );
+}
+
 /** Holds the place of a screen's fields and buttons while the config they depend on loads. */
 export function AuthSkeleton({ rows = 4 }: { rows?: number }) {
   return (
