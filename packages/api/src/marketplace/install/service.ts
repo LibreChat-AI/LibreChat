@@ -444,7 +444,7 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
     const old = live && (before.version ?? 0) < minVersion;
     const key = `dep:${row._id.toString()}:${listingId}`;
     /**
-     * A skill dependency records this parent among the installs that need it on, before anything
+     * A skill dependency records this parent's copy among the agents that need it on, before anything
      * switches it on, so an uninstall can always find it. A skill the parent's own dependency
      * install made (its key), or one other parents hold the activation of, is switched on (idempotent,
      * so a first owner still pending cannot leave this parent without it); one the user installed
@@ -457,7 +457,7 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
       const owned = await db.claimSkillActivation({
         userId: caller.user.id,
         listingId,
-        installId: row._id.toString(),
+        agentId: row.targetId.toString(),
         key,
       });
       return owned != null ? { ...outcome, fresh: true } : outcome;

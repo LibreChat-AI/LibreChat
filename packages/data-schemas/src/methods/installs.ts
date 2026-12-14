@@ -108,3 +108,72 @@ export async function untrackInstalls(
   }
   await Install.deleteMany({ _id: { $in: rows.map((row) => row._id) }, state: 'failed' });
 }
+
+/**
+ * Releases the skills the agent copies `agentIds` keep switched on for the user: a marketplace
+ * agent install records its copy on each dependency skill install it switched on, and the copy
+ * holds the skill on for as long as it exists. Runs before the copies go, so a failure leaves them
+ * for the retry. A skill left with no owner goes back off unless one of the user's own agents (not
+ * a marketplace copy, and not one of `agentIds`) still binds it. Answers whether any skill state
+ * changed, so the caller can refresh the user's cached document.
+ */
+export async function releaseSkillActivations(
+  mongoose: typeof import('mongoose'),
+  userId: Id,
+  agentIds: string[],
+): Promise<boolean> {
+  if (agentIds.length === 0) {
+    return false;
+  }
+  const Install = mongoose.models.Install as Model<IInstall>;
+  const Agent = mongoose.models.Agent as Model<{ author: Types.ObjectId; skills?: string[] }>;
+  const User = mongoose.models.User as Model<{ skillStates?: Record<string, boolean> }>;
+  const owners = new Set(agentIds);
+  const rows = await Install.find(
+    { userId, activatedBy: { $in: agentIds } },
+    { targetId: 1, activatedBy: 1 },
+  )
+    .read('primary')
+    .lean<Array<Pick<IInstall, '_id' | 'targetId' | 'activatedBy'>>>();
+  const excluded = agentIds.map(toId).filter((id): id is Types.ObjectId => id !== null);
+  let changed = false;
+  for (const { _id, targetId, activatedBy } of rows) {
+    const held = (activatedBy ?? []).filter((owner) => owners.has(owner));
+    if (held.length === 0) {
+      continue;
+    }
+    /** One atomic write per row: of two releases racing, exactly one sees the last owner go. */
+    const row = await Install.findOneAndUpdate(
+      { _id, activatedBy: { $in: held } },
+      { $pullAll: { activatedBy: held } },
+      { new: true, projection: { activatedBy: 1 } },
+    ).lean<Pick<IInstall, 'activatedBy'>>();
+    if (row == null || (row.activatedBy ?? []).length > 0) {
+      continue;
+    }
+    const skillId = targetId.toString();
+    try {
+      const used = await Agent.exists({
+        author: userId,
+        skills: skillId,
+        _id: { $nin: excluded },
+        'marketplace.listingId': { $exists: false },
+      }).read('primary');
+      if (used != null) {
+        continue;
+      }
+      /** Only an override the activation wrote is turned off, so no state cap applies. */
+      const key = `skillStates.${skillId}`;
+      const { modifiedCount } = await User.updateOne(
+        { _id: userId, [key]: { $exists: true } },
+        { $set: { [key]: false } },
+      );
+      changed ||= modifiedCount > 0;
+    } catch (error) {
+      /** The owners come back, so a retry still finds this skill to switch off. */
+      await Install.updateOne({ _id }, { $addToSet: { activatedBy: { $each: held } } });
+      throw error;
+    }
+  }
+  return changed;
+}

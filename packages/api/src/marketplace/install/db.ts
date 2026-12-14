@@ -21,7 +21,7 @@ export interface InstallRow {
   state: InstallState;
   attempts?: number;
   error?: { code: string };
-  /** On a skill dependency's row: the parent install ids that need it switched on. */
+  /** On a skill dependency's row: the agent copy ids that need it switched on. */
   activatedBy?: string[];
   /** On a parent row: the version id each dependency was shown to the user at. */
   dependencies?: Array<{ listingId: string; versionId: string }>;
@@ -91,13 +91,13 @@ export interface InstallDb {
     error?: { code: string };
   }) => Promise<InstallRow | null>;
   /**
-   * Adds the parent install `installId` to the owners of the user's skill install: `created` when
-   * it was made under `key`, `joined` when other parents already own it, `null` when it is the user's own.
+   * Adds the agent copy `agentId` to the owners of the user's skill install: `created` when it
+   * was made under `key`, `joined` when other copies already own it, `null` when it is the user's own.
    */
   claimSkillActivation: (params: {
     userId: string;
     listingId: string;
-    installId: string;
+    agentId: string;
     key: string;
   }) => Promise<'created' | 'joined' | null>;
   deleteInstall: (id: string) => Promise<boolean>;

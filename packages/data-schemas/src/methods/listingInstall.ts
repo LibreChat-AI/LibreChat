@@ -5,7 +5,7 @@ import type { Model } from 'mongoose';
 import type { IUser, IInstall, IListing, IPromptGroup, IListingVersion } from '~/types';
 import type { AclPrincipal, ListingPrincipal } from './listingBrowse';
 import type { ReadOptions } from './listing';
-import { COUNTED_INSTALL_STATES, recountInstalls, toId } from './installs';
+import { COUNTED_INSTALL_STATES, releaseSkillActivations, recountInstalls, toId } from './installs';
 import { filterExistingSkillIds } from './skill';
 import { toAcl } from './listingBrowse';
 
@@ -157,30 +157,18 @@ export interface ListingInstallMethods {
   /** Gives back the attempt a claim took, for a row whose repair did not run. */
   releaseInstallAttempt: (id: Id) => Promise<void>;
   /**
-   * Adds `installId` to the owners of the user's install of the skill listing: `created` when
-   * that install was made under `key` (the parent's own dependency install), `joined` when other
-   * parents already own it, `null` (no write) when it is the user's own install.
+   * Adds the agent copy `agentId` to the owners of the user's install of the skill listing:
+   * `created` when that install was made under `key` (the parent's own dependency install),
+   * `joined` when other copies already own it, `null` (no write) when it is the user's own install.
    */
   claimSkillActivation: (params: {
     userId: Id;
     listingId: Id;
-    installId: string;
+    agentId: string;
     key: string;
   }) => Promise<'created' | 'joined' | null>;
-  /** The skills `installId` owns, with whether it is their only owner. */
-  listSkillActivations: (
-    userId: Id,
-    installId: string,
-  ) => Promise<Array<{ skillId: string; sole: boolean }>>;
-  /**
-   * Removes `installId` from the owners of the user's install of one skill in a single write and
-   * answers whether no owner is left, so of two releases racing exactly one sees the last owner go.
-   */
-  releaseSkillActivation: (userId: Id, installId: string, skillId: string) => Promise<boolean>;
-  /** Adds `installId` back as an owner of the skill, so a release whose switch-off failed can be retried. */
-  reclaimSkillActivation: (userId: Id, installId: string, skillId: string) => Promise<void>;
-  /** Whether one of the user's own agents (not a marketplace copy) other than `exceptTargetId` still binds the skill. */
-  isSkillInUse: (userId: Id, skillId: string, exceptTargetId: Id) => Promise<boolean>;
+  /** Releases the skills the agent copies `agentIds` keep switched on; see `releaseSkillActivations`. */
+  releaseSkillActivations: (userId: Id, agentIds: string[]) => Promise<boolean>;
   /** Bumps a pending row's `updatedAt`, so a sweep that could not finish it moves on to later rows. */
   touchInstall: (id: Id) => Promise<void>;
   /**
@@ -588,11 +576,11 @@ export function createListingInstallMethods(
   async function claimSkillActivation(params: {
     userId: Id;
     listingId: Id;
-    installId: string;
+    agentId: string;
     key: string;
   }): Promise<'created' | 'joined' | null> {
-    const { userId, listingId, installId, key } = params;
-    const owner = { $addToSet: { activatedBy: installId } };
+    const { userId, listingId, agentId, key } = params;
+    const owner = { $addToSet: { activatedBy: agentId } };
     const created = await Install().updateOne({ userId, listingId, idempotencyKey: key }, owner);
     if (created.matchedCount > 0) {
       return 'created';
@@ -602,58 +590,6 @@ export function createListingInstallMethods(
       owner,
     );
     return joined.matchedCount > 0 ? 'joined' : null;
-  }
-
-  async function listSkillActivations(
-    userId: Id,
-    installId: string,
-  ): Promise<Array<{ skillId: string; sole: boolean }>> {
-    const rows = await Install()
-      .find({ userId, activatedBy: installId }, { targetId: 1, activatedBy: 1 })
-      .read('primary')
-      .lean<Array<Pick<IInstall, 'targetId' | 'activatedBy'>>>();
-    return rows.map((row) => ({
-      skillId: row.targetId.toString(),
-      sole: (row.activatedBy ?? []).every((owner) => owner === installId),
-    }));
-  }
-
-  async function releaseSkillActivation(
-    userId: Id,
-    installId: string,
-    skillId: string,
-  ): Promise<boolean> {
-    const row = await Install()
-      .findOneAndUpdate(
-        { userId, targetId: skillId, activatedBy: installId },
-        { $pull: { activatedBy: installId } },
-        { new: true, projection: { activatedBy: 1 } },
-      )
-      .lean<Pick<IInstall, 'activatedBy'>>();
-    return row != null && (row.activatedBy ?? []).length === 0;
-  }
-
-  async function reclaimSkillActivation(
-    userId: Id,
-    installId: string,
-    skillId: string,
-  ): Promise<void> {
-    await Install().updateOne(
-      { userId, targetId: skillId },
-      { $addToSet: { activatedBy: installId } },
-    );
-  }
-
-  async function isSkillInUse(userId: Id, skillId: string, exceptTargetId: Id): Promise<boolean> {
-    const Agent = mongoose.models.Agent as Model<{ author: Types.ObjectId; skills?: string[] }>;
-    /** Marketplace copies hold the skill through the owner set; only the user's own agents count here. */
-    const agent = await Agent.exists({
-      author: userId,
-      skills: skillId,
-      _id: { $ne: exceptTargetId },
-      'marketplace.listingId': { $exists: false },
-    }).read('primary');
-    return agent != null;
   }
 
   async function touchInstall(id: Id): Promise<void> {
@@ -696,10 +632,8 @@ export function createListingInstallMethods(
     claimStaleInstall,
     releaseInstallAttempt,
     claimSkillActivation,
-    listSkillActivations,
-    releaseSkillActivation,
-    reclaimSkillActivation,
-    isSkillInUse,
+    releaseSkillActivations: (userId, agentIds) =>
+      releaseSkillActivations(mongoose, userId, agentIds),
     touchInstall,
     listExhaustedInstalls,
   };
