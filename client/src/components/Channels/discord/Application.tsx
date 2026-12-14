@@ -2,33 +2,49 @@ import { useEffect, useId, useRef } from 'react';
 import axios from 'axios';
 import { useForm } from 'react-hook-form';
 import { useMutation } from '@tanstack/react-query';
-import { Alert, Button, Input, Label } from '@librechat/client';
 import { dataService, MutationKeys } from 'librechat-data-provider';
+import { Alert, Input, Label, InfoHoverCard, SecretInput, labelVariants } from '@librechat/client';
 import type {
   ConfigureDiscordApplication,
   DiscordApplicationSummary,
 } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
+import SharedLinkCopyButton from '~/components/Conversations/ConvoOptions/SharedLinkCopyButton';
 import { useLocalize } from '~/hooks';
 
 type Fields = { applicationId: string; name: string; botToken: string; clientSecret: string };
 
+/** The form only: the dialog renders its Cancel and Save, which submit it through `id`. */
 export default function Application({
+  id: formId,
   app,
+  verified,
+  callback,
   principal,
+  onDirty,
   onSaved,
-  onCancel,
   onConflict,
 }: {
+  id: string;
   app?: DiscordApplicationSummary;
+  verified: boolean;
+  /** The OAuth redirect URL field, which leads the Add form. */
+  callback?: ReactNode;
   principal: string;
+  /** Whether anything differs from the stored app, so the dialog's Save waits for a change. */
+  onDirty: (dirty: boolean) => void;
   onSaved: () => Promise<void>;
-  onCancel: () => void;
   onConflict: () => Promise<void>;
 }) {
   const localize = useLocalize();
   const id = useId();
   const input = useRef<ConfigureDiscordApplication>();
-  const { register, handleSubmit, setFocus } = useForm<Fields>({
+  const {
+    register,
+    handleSubmit,
+    setFocus,
+    formState: { isDirty },
+  } = useForm<Fields>({
     defaultValues: {
       applicationId: app?.applicationId ?? '',
       name: app?.name ?? '',
@@ -36,10 +52,14 @@ export default function Application({
       clientSecret: '',
     },
   });
+  /** The field the dialog focuses first: the ID to add, else the rejected token, else the name. */
+  let initial: keyof Fields = 'name';
+  if (!app) initial = 'applicationId';
+  else if (app.healthStatus === 'token_invalid') initial = 'botToken';
   useEffect(() => {
-    if (!app) setFocus('applicationId');
-    else setFocus(app.healthStatus === 'token_invalid' ? 'botToken' : 'name');
-  }, [app, setFocus]);
+    if (verified) setFocus(initial);
+  }, [initial, setFocus, verified]);
+  useEffect(() => onDirty(isDirty), [isDirty, onDirty]);
   const save = useMutation({
     mutationKey: [MutationKeys.discordConfigure, principal],
     mutationFn: async () => {
@@ -58,12 +78,14 @@ export default function Application({
     },
     onSuccess: onSaved,
   });
+  if (!verified) return null;
   return (
     <form
-      className="space-y-3"
+      id={formId}
+      className="flex flex-col gap-4"
       onSubmit={handleSubmit(async (values) => {
         input.current = {
-          applicationId: values.applicationId,
+          applicationId: app?.applicationId ?? values.applicationId,
           name: values.name.trim() || undefined,
           expectedRevision: app?.revision,
           botToken: values.botToken.trim() || undefined,
@@ -72,41 +94,82 @@ export default function Application({
         await save.mutateAsync().catch(() => undefined);
       })}
     >
-      <h4 className="font-medium">
-        {localize(app ? 'com_ui_discord_rotate' : 'com_ui_discord_add_app')}
-      </h4>
-      <p className="text-text-secondary text-sm">
-        {localize(app ? 'com_ui_discord_rotate_help' : 'com_ui_discord_dedicated')}
-      </p>
-      <Label htmlFor={id + '-app'}>{localize('com_ui_discord_app_id')}</Label>
-      <Input
-        id={id + '-app'}
-        {...register('applicationId')}
-        readOnly={!!app}
-        required
-        inputMode="numeric"
-        pattern="[0-9]{1,20}"
-      />
-      <Label htmlFor={id + '-name'}>{localize('com_ui_name')}</Label>
-      <Input id={id + '-name'} {...register('name')} maxLength={100} />
-      <Label htmlFor={id + '-token'}>{localize('com_ui_discord_bot_token')}</Label>
-      <Input
-        id={id + '-token'}
-        {...register('botToken')}
-        type="password"
-        autoComplete="new-password"
-        maxLength={512}
-        required={!app}
-      />
-      <Label htmlFor={id + '-secret'}>{localize('com_ui_slack_apps_client_secret')}</Label>
-      <Input
-        id={id + '-secret'}
-        {...register('clientSecret')}
-        type="password"
-        autoComplete="new-password"
-        maxLength={512}
-        required={!app}
-      />
+      {callback}
+      {app ? (
+        // The ID names the app being updated, so it is a read-only value to copy, not a field.
+        <div className="flex flex-col gap-1.5">
+          <p id={id + '-app'} className={labelVariants({ variant: 'section' })}>
+            {localize('com_ui_discord_app_id')}
+          </p>
+          <SharedLinkCopyButton
+            sharedLink={app.applicationId}
+            labelledBy={id + '-app'}
+            align="start"
+            copyLabel={localize('com_ui_discord_copy_app_id')}
+            copiedMessage={localize('com_ui_copied')}
+          />
+        </div>
+      ) : (
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor={id + '-app'}>{localize('com_ui_discord_app_id')}</Label>
+          <Input
+            id={id + '-app'}
+            {...register('applicationId')}
+            data-autofocus
+            required
+            inputMode="numeric"
+            pattern="[0-9]{1,20}"
+          />
+        </div>
+      )}
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor={id + '-name'}>
+          {localize('com_ui_name')}{' '}
+          <span className="text-text-secondary font-normal">{localize('com_ui_optional')}</span>
+        </Label>
+        <Input
+          id={id + '-name'}
+          {...register('name')}
+          data-autofocus={initial === 'name' || undefined}
+          maxLength={100}
+        />
+      </div>
+      <div className="flex flex-col gap-1.5">
+        <div className="flex items-center gap-1.5">
+          <Label htmlFor={id + '-token'} className="w-fit">
+            {localize('com_ui_discord_bot_token')}
+          </Label>
+          {app && <InfoHoverCard icon="info" text={localize('com_ui_discord_rotate_help')} />}
+        </div>
+        <SecretInput
+          id={id + '-token'}
+          {...register('botToken')}
+          data-autofocus={initial === 'botToken' || undefined}
+          // A stored app always holds both credentials (the API refuses to save one without them).
+          saved={app != null}
+          savedLabel={localize('com_ui_discord_credential_saved')}
+          autoComplete="new-password"
+          maxLength={512}
+          required={!app}
+        />
+      </div>
+      <div className="flex flex-col gap-1.5">
+        <div className="flex items-center gap-1.5">
+          <Label htmlFor={id + '-secret'} className="w-fit">
+            {localize('com_ui_slack_apps_client_secret')}
+          </Label>
+          {app && <InfoHoverCard icon="info" text={localize('com_ui_discord_rotate_help')} />}
+        </div>
+        <SecretInput
+          id={id + '-secret'}
+          {...register('clientSecret')}
+          saved={app != null}
+          savedLabel={localize('com_ui_discord_credential_saved')}
+          autoComplete="new-password"
+          maxLength={512}
+          required={!app}
+        />
+      </div>
       {save.isError && (
         <Alert variant="error">
           {localize(
@@ -116,14 +179,6 @@ export default function Application({
           )}
         </Alert>
       )}
-      <div className="flex flex-wrap gap-2">
-        <Button type="submit" variant="submit" disabled={save.isLoading}>
-          {localize('com_ui_save')}
-        </Button>
-        <Button type="button" variant="outline" disabled={save.isLoading} onClick={onCancel}>
-          {localize('com_ui_cancel')}
-        </Button>
-      </div>
     </form>
   );
 }

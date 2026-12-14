@@ -55,6 +55,8 @@ const disabledProvider: DiscordProviderClient = {
   inspectChannel: async () => refused,
   authorizationURL: () => refused,
   exchangeGuild: async () => refused,
+  guildIcon: async () => refused,
+  applicationIcon: async () => refused,
   identityURL: () => refused,
   exchangeIdentity: async () => refused,
 };
@@ -169,6 +171,9 @@ export function createDiscordManagementRuntime(
               commandRecreationTtlMs:
                 current?.commandRecreationTtlMs ?? config.commandRecreationTtlMs,
               applicationClaimTtlMs: current?.applicationClaimTtlMs ?? config.applicationClaimTtlMs,
+              iconRefreshMs: current?.management.iconRefreshMs ?? config.management.iconRefreshMs,
+              iconConcurrency:
+                current?.management.iconConcurrency ?? config.management.iconConcurrency,
             };
           },
         });
