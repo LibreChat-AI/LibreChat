@@ -2542,6 +2542,45 @@ describe('marketplace agent install', () => {
     expect(user?.skillStates?.[bound!.skills[0]]).toBe(false);
   });
 
+  it('switches the dependency skills off on uninstall when recording them was cut short', async () => {
+    const skill = await seedSkill();
+    const id = await seedListing(
+      'agent',
+      'helper',
+      {
+        ...agentPayload(new Types.ObjectId().toString()),
+        tools: ['calculator'],
+        mcpServers: [],
+        skills: [{ listingId: skill, minVersion: 1 }],
+      },
+      { requires: [{ listingId: skill, minVersion: 1 }] },
+    );
+    const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-cut' });
+    const bound = await mongoose.models.Agent.findById(installed.body.targetId).lean<{
+      skills: string[];
+    }>();
+    /** The row turned active but the switched-on skills were never moved into its record. */
+    const parent = await mongoose.models.Install.findOne({
+      listingId: id,
+      targetType: ResourceType.AGENT,
+    }).lean<{ _id: Types.ObjectId; activatedSkills?: string[] }>();
+    await mongoose.models.Install.updateOne(
+      { _id: parent!._id },
+      { $set: { pendingActivation: parent!.activatedSkills }, $unset: { activatedSkills: '' } },
+    );
+    await post(`/listings/${id}/install`, { idempotencyKey: 'k-cut-retry' });
+
+    await request(app())
+      .delete(`/api/marketplace/listings/${id}/install`)
+      .send({ deleteCopy: true })
+      .expect(200);
+
+    const user = await mongoose.models.User.findById(VIEWER).lean<{
+      skillStates?: Record<string, boolean>;
+    }>();
+    expect(user?.skillStates?.[bound!.skills[0]]).toBe(false);
+  });
+
   it('installs a dependency only at the version the user was shown', async () => {
     const skill = await seedSkill();
     const id = await seedListing(
