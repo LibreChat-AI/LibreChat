@@ -23,6 +23,17 @@ const initial = {
   pull: { provider: 'github', connected: false, configured: true } as object,
   letters: {} as object,
   slack: { data: { pages: [{ configured: false, workspaces: [] }] } } as object,
+  list: {
+    connections: [
+      {
+        id: 'c1',
+        provider: 'github',
+        kind: 'github_token',
+        account: { id: '1', name: 'octocat' },
+        status: 'active',
+      },
+    ],
+  } as object,
   access: {
     isInitialLoading: false,
     data: { read: false, manage: false, use: true },
@@ -37,20 +48,7 @@ jest.mock('~/data-provider', () => ({
 
 jest.mock('~/data-provider/Events', () => ({
   useEventSetupAccess: () => mockState.access,
-  useEventSetupConnections: () => ({
-    isInitialLoading: false,
-    data: {
-      connections: [
-        {
-          id: 'c1',
-          provider: 'github',
-          kind: 'github_token',
-          account: { id: '1', name: 'octocat' },
-          status: 'active',
-        },
-      ],
-    },
-  }),
+  useEventSetupConnections: () => ({ isInitialLoading: false, data: mockState.list }),
   useEventDeadLetters: () => mockState.letters,
   useEventTokenMutations: () => ({ remove: { isLoading: false, isError: false } }),
   useEventSetupMutations: () => ({ install: {}, mark: {}, remove: {} }),
@@ -93,6 +91,16 @@ describe('Integrations', () => {
     });
     renderList();
     expect(screen.getByTestId('pull-account')).toBeInTheDocument();
+  });
+
+  it('lists no GitHub entry when the deployment offers only Linear', () => {
+    Object.assign(mockState, {
+      startup: { agentEventsEnabled: true },
+      list: { connections: [], providers: [{ provider: 'linear', configured: true }] },
+    });
+    renderList();
+    expect(screen.getByTestId('integration-linear')).toBeInTheDocument();
+    expect(screen.queryByTestId('integration-github')).not.toBeInTheDocument();
   });
 
   it('keeps Slack listed when its workspaces fail to load, so its row can offer Retry', () => {

@@ -160,7 +160,18 @@ export default function Detail({
           )}
           {blocked && <Alert variant="error">{localize('com_ui_events_error')}</Alert>}
           {list.isError && (
-            <Alert variant="error">{localize('com_ui_events_connections_error')}</Alert>
+            <div className="flex flex-col items-start gap-2">
+              <Alert variant="error">{localize('com_ui_events_connections_error')}</Alert>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={list.isFetching}
+                onClick={() => void list.refetch()}
+              >
+                {localize('com_ui_retry')}
+              </Button>
+            </div>
           )}
           {(pull || tokens.length > 0 || addable) && (
             <section className="flex flex-col gap-2">

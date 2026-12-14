@@ -93,8 +93,16 @@ export default function Integrations() {
   const pullProvider = pull.data?.provider ?? startupConfig?.pullRequestsConnect;
   const pullConnected = pull.data?.connected === true;
 
+  /** GitHub is listed only when a token, an app install or an existing connection can fill it. */
+  const githubOffered =
+    named('github').length > 0 ||
+    list.data?.tokens === true ||
+    (access.data?.manage === true &&
+      list.data?.providers?.some((setup) => setup.provider === 'github' && setup.configured) ===
+        true);
+
   const entries: Entry[] = [];
-  if (canList || (pullShown && pullProvider === 'github')) {
+  if ((canList && githubOffered) || (pullShown && pullProvider === 'github')) {
     entries.push({
       key: 'github',
       name: localize('com_ui_pr_provider_github'),
