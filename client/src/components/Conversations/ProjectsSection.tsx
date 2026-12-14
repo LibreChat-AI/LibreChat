@@ -592,18 +592,6 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
   const dialogRef = useRef<SidebarProjectDialog | null>(null);
   dialogRef.current = dialog;
   const sectionToggleRef = useRef<HTMLButtonElement>(null);
-  const focusRestoreRef = useRef<{ timeout?: ReturnType<typeof setTimeout>; frame?: number }>({});
-  const cancelFocusRestore = useCallback(() => {
-    if (focusRestoreRef.current.timeout !== undefined) {
-      clearTimeout(focusRestoreRef.current.timeout);
-      focusRestoreRef.current.timeout = undefined;
-    }
-    if (focusRestoreRef.current.frame !== undefined) {
-      cancelAnimationFrame(focusRestoreRef.current.frame);
-      focusRestoreRef.current.frame = undefined;
-    }
-  }, []);
-  useEffect(() => cancelFocusRestore, [cancelFocusRestore]);
   const { canCreate } = useProjectsAccess();
   const conversation = useRecoilValue(store.conversationByIndex(0));
   const conversationProjectId = conversation?.chatProjectId ?? null;
@@ -687,10 +675,9 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
       closeMenu: () => void,
       menuTriggerRef?: RefObject<HTMLButtonElement>,
     ) => {
-      cancelFocusRestore();
       setDialog({ kind: 'edit', project, open: true, triggerRef, menuTriggerRef, closeMenu });
     },
-    [cancelFocusRestore],
+    [],
   );
 
   const openDeleteDialog = useCallback(
@@ -700,46 +687,19 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
       closeMenu: () => void,
       menuTriggerRef?: RefObject<HTMLButtonElement>,
     ) => {
-      cancelFocusRestore();
       setDialog({ kind: 'delete', project, open: true, triggerRef, menuTriggerRef, closeMenu });
     },
-    [cancelFocusRestore],
+    [],
   );
 
-  const handleDialogOpenChange = useCallback(
-    (open: boolean) => {
-      if (open) {
-        return;
-      }
-      const current = dialogRef.current;
-      setDialog((prev) => (prev ? { ...prev, open: false } : null));
-      current?.closeMenu();
-      cancelFocusRestore();
-      /** `OGDialog` focuses `triggerRef` (the menu item) in a 0ms timer, while `closeMenu()`
-       *  unmounts the menu; restore focus to the row's menu button once both have settled. */
-      focusRestoreRef.current.timeout = setTimeout(() => {
-        focusRestoreRef.current.timeout = undefined;
-        focusRestoreRef.current.frame = requestAnimationFrame(() => {
-          focusRestoreRef.current.frame = undefined;
-          const active = document.activeElement;
-          const shouldRestore =
-            active == null ||
-            active === document.body ||
-            !active.isConnected ||
-            active === current?.triggerRef?.current;
-          if (!shouldRestore) {
-            return;
-          }
-          if (current?.menuTriggerRef?.current?.isConnected) {
-            current.menuTriggerRef.current.focus();
-          } else {
-            sectionToggleRef.current?.focus();
-          }
-        });
-      }, 0);
-    },
-    [cancelFocusRestore],
-  );
+  const handleDialogOpenChange = useCallback((open: boolean) => {
+    if (open) {
+      return;
+    }
+    const current = dialogRef.current;
+    setDialog((prev) => (prev ? { ...prev, open: false } : null));
+    current?.closeMenu();
+  }, []);
 
   const activeDialogProject = useMemo(
     () =>
@@ -911,6 +871,8 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
           onOpenChange={handleDialogOpenChange}
           project={activeDialogProject}
           triggerRef={dialog.triggerRef}
+          fallbackTriggerRef={dialog.menuTriggerRef}
+          deletedFallbackRef={sectionToggleRef}
         />
       )}
 
@@ -920,6 +882,8 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
           onOpenChange={handleDialogOpenChange}
           project={activeDialogProject}
           triggerRef={dialog.triggerRef}
+          fallbackTriggerRef={dialog.menuTriggerRef}
+          deletedFallbackRef={sectionToggleRef}
         />
       )}
 

@@ -18,7 +18,7 @@ import {
 import type { TChatProject } from 'librechat-data-provider';
 import type { ComponentProps } from 'react';
 import { useGetStartupConfig, useUpdateProjectMutation } from '~/data-provider';
-import ProjectDeleteDialog from './ProjectDeleteDialog';
+import ProjectDeleteDialog, { restoreDialogFocus } from './ProjectDeleteDialog';
 import { NotificationSeverity } from '~/common';
 import { useLocalize } from '~/hooks';
 
@@ -30,6 +30,7 @@ type ProjectSettingsDialogProps = {
   showDelete?: boolean;
   triggerRef?: ComponentProps<typeof OGDialog>['triggerRef'];
   fallbackTriggerRef?: ComponentProps<typeof OGDialog>['triggerRef'];
+  deletedFallbackRef?: ComponentProps<typeof OGDialog>['triggerRef'];
 };
 
 type ProjectSettingsForm = {
@@ -47,6 +48,7 @@ export default function ProjectSettingsDialog({
   showDelete = true,
   triggerRef,
   fallbackTriggerRef,
+  deletedFallbackRef,
 }: ProjectSettingsDialogProps) {
   const localize = useLocalize();
   const formId = useId();
@@ -191,21 +193,14 @@ export default function ProjectSettingsDialog({
           const field = initialField === 'description' && hasDescription ? 'description' : 'name';
           setFocus(field);
         }}
-        onCloseAutoFocus={(event) => {
-          if (deletedRef.current) {
-            return;
-          }
-          let target: HTMLElement | null = null;
-          if (triggerRef?.current?.isConnected) {
-            target = triggerRef.current;
-          } else if (fallbackTriggerRef?.current?.isConnected) {
-            target = fallbackTriggerRef.current;
-          }
-          if (target) {
-            event.preventDefault();
-            target.focus();
-          }
-        }}
+        onCloseAutoFocus={(event) =>
+          restoreDialogFocus(event, {
+            deleted: deletedRef.current,
+            triggerRef,
+            fallbackTriggerRef,
+            deletedFallbackRef,
+          })
+        }
         onEscapeKeyDown={(event) => {
           if (savingRef.current || updateProject.isLoading || isDeleteOpen) {
             event.preventDefault();

@@ -3,6 +3,7 @@ import type { Locator, Page, Route } from '@playwright/test';
 import { FileContext } from 'librechat-data-provider';
 import { escapeRegExp, getAccessToken, uniqueName, NEW_CHAT_PATH } from '../helpers';
 import { requestResult } from '../content-filters.helpers';
+import { openChatHistory } from './sidebar';
 import { expect, test } from '../fixtures';
 
 type Project = { id: string; name: string };
@@ -112,13 +113,8 @@ test.describe('project dialogs', () => {
   }) => {
     const project = await createProject(page, 'E2E Edit Dialog');
     await page.goto('/c/new', { timeout: 10000 });
-    const openSidebar = page
-      .getByRole('main')
-      .getByRole('button', { name: 'Open sidebar', exact: true });
-    if (await openSidebar.isVisible()) {
-      await openSidebar.click();
-      await expect(page.getByTestId('close-sidebar-button')).toBeFocused();
-    }
+    await expect(page.getByRole('textbox', { name: 'Message input' })).toBeVisible();
+    await openChatHistory(page);
     const projects = page
       .getByRole('button', { name: 'Projects', exact: true })
       .and(page.locator('[aria-expanded]'));
@@ -181,13 +177,8 @@ test.describe('project dialogs', () => {
       },
     );
     await page.goto('/c/new', { timeout: 10000 });
-    const openSidebar = page
-      .getByRole('main')
-      .getByRole('button', { name: 'Open sidebar', exact: true });
-    if (await openSidebar.isVisible()) {
-      await openSidebar.click();
-      await expect(page.getByTestId('close-sidebar-button')).toBeFocused();
-    }
+    await expect(page.getByRole('textbox', { name: 'Message input' })).toBeVisible();
+    await openChatHistory(page);
     const projects = page
       .getByRole('button', { name: 'Projects', exact: true })
       .and(page.locator('[aria-expanded]'));
