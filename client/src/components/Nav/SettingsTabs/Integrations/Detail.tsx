@@ -216,38 +216,39 @@ export default function Detail({
           )}
           {access != null && setup != null && (installs.length > 0 || installable) && (
             <section className="flex flex-col gap-2">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className={headingClass}>
                   {localize('com_ui_integrations_organization')}
                   <InfoHoverCard text={localize('com_ui_integrations_organization_info')} />
                 </h3>
                 {installable && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={install.isLoading}
-                    aria-busy={install.isLoading}
-                    onClick={() => start('url')}
-                  >
-                    {localize('com_ui_integrations_install_app')}
-                  </Button>
+                  <span className="ms-auto flex items-center gap-1">
+                    {github && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        disabled={install.isLoading}
+                        onClick={() => start('authorize')}
+                      >
+                        {localize('com_ui_integrations_already_installed')}
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={install.isLoading}
+                      aria-busy={install.isLoading}
+                      onClick={() => start('url')}
+                    >
+                      {localize('com_ui_integrations_install_app')}
+                    </Button>
+                  </span>
                 )}
               </div>
               {installs.length > 0 && (
                 <ul className="flex flex-col gap-2">{installs.map((one) => item(one))}</ul>
-              )}
-              {installable && github && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="self-start"
-                  disabled={install.isLoading}
-                  onClick={() => start('authorize')}
-                >
-                  {localize('com_ui_events_connect_installed')}
-                </Button>
               )}
             </section>
           )}

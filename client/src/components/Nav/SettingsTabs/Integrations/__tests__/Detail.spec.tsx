@@ -98,7 +98,9 @@ describe('Detail', () => {
         </Provider>
       </QueryClientProvider>,
     );
-    fireEvent.click(await screen.findByRole('button', { name: 'com_ui_events_connect_installed' }));
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'com_ui_integrations_already_installed' }),
+    );
     await waitFor(() =>
       expect(leave).toHaveBeenCalledWith('https://github.test/authorize', expect.any(Function)),
     );

@@ -5260,5 +5260,6 @@
   "com_ui_integrations_organization_info": "Installed for everyone by an admin",
   "com_ui_integrations_add_account": "Add account",
   "com_ui_integrations_events_stop": "Its events stop reaching agents.",
+  "com_ui_integrations_already_installed": "Already installed",
   "com_ui_integrations_install_app": "Install app"
 }
