@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { QrCode, ExternalLink } from 'lucide-react';
 import { CopyButton } from '@librechat/chat/components';
+import { resolveAppUrl } from 'librechat-data-provider';
 import {
   Input,
   Button,
@@ -56,7 +57,7 @@ export default function McpOAuthDialog({
               aria-hidden="true"
             >
               <img
-                src={iconUrl}
+                src={resolveAppUrl(iconUrl)}
                 alt=""
                 className="h-full w-full object-cover"
                 loading="lazy"

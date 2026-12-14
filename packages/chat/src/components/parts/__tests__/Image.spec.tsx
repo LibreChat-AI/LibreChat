@@ -6,6 +6,7 @@ import { render, screen, fireEvent } from '@testing-library/react';
 import Image, { _resetImageCaches } from '../Image';
 
 jest.mock('librechat-data-provider', () => ({
+  ...jest.requireActual('librechat-data-provider'),
   apiBaseUrl: () => '',
 }));
 

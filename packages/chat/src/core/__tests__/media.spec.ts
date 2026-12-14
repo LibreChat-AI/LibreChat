@@ -10,6 +10,7 @@ import {
   findAttachmentByPath,
   resolveInlineMedia,
   toAbsoluteFilePath,
+  toAbsoluteLinkPath,
 } from '../media';
 import { attachmentIdentity } from '../attachments';
 
@@ -577,5 +578,27 @@ describe('stripSandboxScheme', () => {
     'javascript:alert(1)',
   ])('ignores non-sandbox URL %s', (url) => {
     expect(stripSandboxScheme(url)).toBeUndefined();
+  });
+});
+
+describe('toAbsoluteLinkPath', () => {
+  const base = 'https://chat.example.com/sub';
+
+  it.each(['/c/new', '/login?x=1', '/share/abc', '/images/u/a.png', '/api/files/download/u/f'])(
+    'prefixes the base onto %s',
+    (path) => {
+      expect(toAbsoluteLinkPath(path, base)).toBe(`${base}${path}`);
+    },
+  );
+
+  it.each(['/cookbook/c/new', 'https://example.com/c/new', 'c/new', ''])(
+    'leaves %s alone',
+    (path) => {
+      expect(toAbsoluteLinkPath(path, base)).toBe(path);
+    },
+  );
+
+  it('leaves app pages unchanged when the app is served from the root', () => {
+    expect(toAbsoluteLinkPath('/c/new', '')).toBe('/c/new');
   });
 });

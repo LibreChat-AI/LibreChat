@@ -90,6 +90,7 @@ const {
   protectSearchTelemetry,
   getAgentCheckpointer,
   parseTrustedProxyHops,
+  getBaseHref,
 } = require('@librechat/api');
 const { connectDb, indexSync } = require('~/db');
 const initializeOAuthReconnectManager = require('./services/initializeOAuthReconnectManager');
@@ -655,16 +656,11 @@ if (cluster.isMaster) {
     const indexPath = path.join(appConfig.paths.dist, 'index.html');
     let indexHTML = fs.readFileSync(indexPath, 'utf8');
 
-    /** Support serving in subdirectory if DOMAIN_CLIENT is set */
-    if (process.env.DOMAIN_CLIENT) {
-      const clientUrl = new URL(process.env.DOMAIN_CLIENT);
-      const baseHref = clientUrl.pathname.endsWith('/')
-        ? clientUrl.pathname
-        : `${clientUrl.pathname}/`;
-      if (baseHref !== '/') {
-        logger.info(`Setting base href to ${baseHref}`);
-        indexHTML = indexHTML.replace(/base href="\/"/, `base href="${baseHref}"`);
-      }
+    // Serving from a sub-directory sets the base href from the DOMAIN_CLIENT path.
+    const baseHref = getBaseHref();
+    if (baseHref !== '/') {
+      logger.info(`Setting base href to ${baseHref}`);
+      indexHTML = indexHTML.replace(/base href="\/"/, `base href="${baseHref}"`);
     }
 
     /* The composer lays out against whether a footer bar sits beneath it, and

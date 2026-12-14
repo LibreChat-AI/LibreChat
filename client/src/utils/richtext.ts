@@ -8,7 +8,12 @@ import { apiBaseUrl } from 'librechat-data-provider';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { directive } from 'micromark-extension-directive';
 import { directiveFromMarkdown } from 'mdast-util-directive';
-import { remarkApproxTilde, singleDollarMath } from '@librechat/chat';
+import {
+  remarkApproxTilde,
+  singleDollarMath,
+  toAbsoluteFilePath,
+  toAbsoluteLinkPath,
+} from '@librechat/chat';
 import type {
   AlignType,
   Definition,
@@ -183,24 +188,16 @@ function generatedFileUrl(url: string, userId: string | undefined): string {
     return url;
   }
 
-  const base = `${apiBaseUrl()}/api`;
-  return filepath.startsWith('files/') ? `${base}/${filepath}` : `${base}/files/${filepath}`;
+  return filepath.startsWith('files/') ? `/api/${filepath}` : `/api/files/${filepath}`;
 }
 
 const anchor = (url: string, children: string, userId: string | undefined): string => {
-  const resolved = resolveUrl(generatedFileUrl(url, userId));
+  const resolved = resolveUrl(toAbsoluteLinkPath(generatedFileUrl(url, userId), apiBaseUrl()));
   return resolved.length > 0 ? `<a href="${escapeHtml(resolved)}">${children}</a>` : children;
 };
 
-/**
- * The renderer prepends the deployment base to rooted `/images/` sources, which
- * a leading slash would otherwise discard on a subdirectory install.
- */
-const IMAGE_ROOT = '/images/';
-
 const image = (url: string, alt: string): string => {
-  const rooted = url.startsWith(IMAGE_ROOT) ? `${apiBaseUrl()}${url}` : url;
-  const resolved = resolveUrl(rooted);
+  const resolved = resolveUrl(toAbsoluteFilePath(url, apiBaseUrl()));
   return resolved.length > 0
     ? `<img src="${escapeHtml(resolved)}" alt="${escapeHtml(alt)}" />`
     : escapeHtml(alt);

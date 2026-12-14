@@ -1,4 +1,4 @@
-import { imageExtRegex } from 'librechat-data-provider';
+import { imageExtRegex, isAppPagePath, resolveAppUrl } from 'librechat-data-provider';
 import type { TAttachment, TMessage } from 'librechat-data-provider';
 import { attachmentIdentity, attachmentFileKey } from './attachments';
 
@@ -308,6 +308,15 @@ export function toAbsoluteFilePath(path: string, baseUrl: string): string {
     }
   }
   return SERVED_PATH_PATTERN.test(path) ? `${baseUrl}${path}` : path;
+}
+
+/**
+ * Absolute URL for a link destination: the file routes of `toAbsoluteFilePath` plus the pages
+ * the client router serves (`/c/new`, `/login`, ...). Other root paths may belong to another
+ * app on the same origin, so they are left alone.
+ */
+export function toAbsoluteLinkPath(path: string, baseUrl: string): string {
+  return isAppPagePath(path) ? resolveAppUrl(path, baseUrl) : toAbsoluteFilePath(path, baseUrl);
 }
 
 /**

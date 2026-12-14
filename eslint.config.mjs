@@ -55,6 +55,63 @@ const chatLiteralAttributes = {
   message: 'Localize user-facing attribute text with useLocalize().',
 };
 
+/**
+ * `<base href>` only resolves relative URLs: a root-relative one (`/images/x`, `/api/x`) is
+ * requested at the origin root and 404s when the app is served under a path prefix.
+ * `\x2F` is "/" (esquery regex literals cannot contain a slash). `(?!\x2F)` lets `//host` through.
+ */
+const rootRelative = '/^\\x2F(?!\\x2F)/';
+const urlAttribute = 'JSXAttribute[name.name=/^(src|href|poster|srcSet)$/]';
+const cssRootRelative = '/url\\(\\s*[\\x22\\x27]?\\x2F(?!\\x2F)/i';
+const originOwner = ":matches([object.name='location'], [object.property.name='location'])";
+/** `origin + resolveAppUrl(path)` is the correct way to build an absolute URL. */
+const resolved = (operand) => `[${operand}.callee.name='resolveAppUrl']`;
+const resolveHint = 'Use resolveAppUrl() from librechat-data-provider';
+const appUrlRestrictions = [
+  {
+    selector: [
+      `${urlAttribute}[value.type='Literal'][value.value=${rootRelative}]`,
+      `${urlAttribute} > JSXExpressionContainer > Literal[value=${rootRelative}]`,
+      `${urlAttribute} > JSXExpressionContainer > TemplateLiteral[quasis.0.value.cooked=${rootRelative}]`,
+    ].join(', '),
+    message: `Root-relative browser URLs ignore <base href> and 404 under a path prefix. ${resolveHint} (or a router Link / useHref for in-app navigation).`,
+  },
+  {
+    selector: `Literal[value=${cssRootRelative}], TemplateElement[value.cooked=${cssRootRelative}]`,
+    message: `A root-relative CSS url() ignores the deployment path prefix. ${resolveHint} for app assets.`,
+  },
+  {
+    selector: [
+      "CallExpression:matches([callee.name='fetch'], [callee.property.name='fetch'])" +
+        `[arguments.0.type='Literal'][arguments.0.value=${rootRelative}]`,
+      "CallExpression:matches([callee.name='fetch'], [callee.property.name='fetch'])" +
+        `[arguments.0.type='TemplateLiteral'][arguments.0.quasis.0.value.cooked=${rootRelative}]`,
+    ].join(', '),
+    message: `fetch('/...') ignores <base href> and 404s under a path prefix. ${resolveHint}, or use the data-provider request helpers.`,
+  },
+  {
+    selector: [
+      `BinaryExpression[operator='+']:not(${resolved('right')}) > MemberExpression.left[property.name='origin']${originOwner}`,
+      `TemplateLiteral:not(${resolved('expressions.1')}) > MemberExpression.expressions[property.name='origin']${originOwner}`,
+    ].join(', '),
+    message: `Prefixing location.origin drops the app's path prefix. ${resolveHint}, or build the URL from document.baseURI.`,
+  },
+  {
+    selector: [
+      `${urlAttribute} > JSXExpressionContainer > MemberExpression[property.name=/^(filepath|avatar|iconURL|preview)$/]`,
+      `${urlAttribute} > JSXExpressionContainer > ChainExpression > MemberExpression[property.name=/^(filepath|avatar|iconURL|preview)$/]`,
+    ].join(', '),
+    message: `Stored file/avatar/icon URLs are root-relative and ignore <base href>. Wrap in resolveAppUrl() from librechat-data-provider.`,
+  },
+];
+const appUrlTestFiles = [
+  '**/*.{spec,test}.{ts,tsx,js,jsx}',
+  '**/__tests__/**',
+  '**/__fixtures__/**',
+];
+
+export { appUrlRestrictions };
+
 export default [
   {
     ignores: [
@@ -684,6 +741,18 @@ export default [
     },
   },
   {
+    // Scoped to the three client surfaces; specs may assert literal URLs.
+    files: [
+      'client/src/**/*.{ts,tsx,js,jsx}',
+      'packages/client/src/**/*.{ts,tsx,js,jsx}',
+      'packages/chat/src/**/*.{ts,tsx,js,jsx}',
+    ],
+    ignores: appUrlTestFiles,
+    rules: {
+      'no-restricted-syntax': ['error', ...appUrlRestrictions],
+    },
+  },
+  {
     // What a chat source may load, judged on the resolved target however the specifier is
     // spelled (scripts/eslint/chat.mjs): nothing from the app, and no UI code in the core.
     files: ['packages/chat/src/**/*.{ts,tsx,js,jsx}'],
@@ -717,7 +786,7 @@ export default [
           'should-validate-template': true,
         },
       ],
-      'no-restricted-syntax': ['error', chatLiteralAttributes],
+      'no-restricted-syntax': ['error', chatLiteralAttributes, ...appUrlRestrictions],
     },
   },
   {
@@ -726,6 +795,7 @@ export default [
     rules: {
       'no-restricted-syntax': [
         'error',
+        ...appUrlRestrictions,
         {
           selector: 'JSXElement, JSXFragment',
           message:

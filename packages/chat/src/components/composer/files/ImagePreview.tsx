@@ -1,7 +1,7 @@
 import { useState, useCallback, useRef } from 'react';
 import { ImageOff, Maximize2, X } from 'lucide-react';
-import { FileSources } from 'librechat-data-provider';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
+import { FileSources, resolveAppUrl } from 'librechat-data-provider';
 import {
   cn,
   Button,
@@ -71,7 +71,7 @@ const ImagePreview = ({
     [handleOpenChange],
   );
 
-  const imageUrl = imageBase64 ?? url ?? '';
+  const imageUrl = imageBase64 ?? resolveAppUrl(url) ?? '';
 
   const handleThumbError = useCallback(() => {
     if (imageUrl) {
