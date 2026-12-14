@@ -158,6 +158,8 @@ export interface ListingMethods {
   setListingMaterializedVersion: (listingId: Id, version: number) => Promise<void>;
   /** Records the tool names inspection saw on an approved MCP version. */
   setListingVersionTools: (versionId: Id, tools: string[]) => Promise<void>;
+  /** Adds capability strings an inspection found to a version; existing ones are kept. */
+  addListingVersionCapabilities: (versionId: Id, capabilities: string[]) => Promise<void>;
   detachListingSources: (type: ResourceType, ids: Id[]) => Promise<number>;
   eraseOwnerListings: (userId: Id) => Promise<number>;
   saveListingBlobs: (
@@ -166,6 +168,16 @@ export interface ListingMethods {
   getListingBlob: (sha256: string) => Promise<string | null>;
   /** Several blobs in one query; a hash with no blob is absent from the map. */
   getListingBlobs: (sha256s: string[]) => Promise<Map<string, string>>;
+  /**
+   * Deletes blobs no version references that were last written before `olderThan`. Scans at most
+   * `limit` blobs after `after` (an id from the previous call) and returns where to resume;
+   * `next` is undefined once the end is reached.
+   */
+  sweepUnreferencedListingBlobs: (params: {
+    olderThan: Date;
+    limit: number;
+    after?: string;
+  }) => Promise<{ deleted: number; next?: string }>;
 }
 
 export function createListingMethods(mongoose: typeof import('mongoose')): ListingMethods {
@@ -347,6 +359,20 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
     await ListingVersion.updateOne(
       { _id: versionId, kind: 'mcpServer', 'review.state': 'approved' },
       { $set: { approvedTools: tools.slice(0, MCP_TOOLS_CEILING) } },
+    );
+  }
+
+  async function addListingVersionCapabilities(
+    versionId: Id,
+    capabilities: string[],
+  ): Promise<void> {
+    if (capabilities.length === 0) {
+      return;
+    }
+    const ListingVersion = mongoose.models.ListingVersion as Model<IListingVersionDocument>;
+    await ListingVersion.updateOne(
+      { _id: versionId },
+      { $addToSet: { capabilities: { $each: capabilities } } },
     );
   }
 
@@ -775,6 +801,55 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
         throw error;
       }
     }
+    /** A text a version is about to point at counts as just written, so a sweep leaves it alone. */
+    await ListingBlob.updateMany(
+      { sha256: { $in: unique.map((blob) => blob.sha256) } },
+      { $set: { updatedAt: new Date() } },
+    );
+  }
+
+  async function sweepUnreferencedListingBlobs({
+    olderThan,
+    limit,
+    after,
+  }: {
+    olderThan: Date;
+    limit: number;
+    after?: string;
+  }): Promise<{ deleted: number; next?: string }> {
+    const ListingBlob = mongoose.models.ListingBlob as Model<IListingBlobDocument>;
+    const ListingVersion = mongoose.models.ListingVersion as Model<IListingVersionDocument>;
+    const size = Math.max(1, limit);
+    const candidates = await ListingBlob.find(
+      {
+        ...(after && Types.ObjectId.isValid(after)
+          ? { _id: { $gt: new Types.ObjectId(after) } }
+          : {}),
+        createdAt: { $lt: olderThan },
+        $or: [{ updatedAt: { $exists: false } }, { updatedAt: { $lt: olderThan } }],
+      },
+      { sha256: 1 },
+    )
+      .sort({ _id: 1 })
+      .limit(size)
+      .lean<Array<{ _id: Types.ObjectId; sha256: string }>>();
+    if (candidates.length === 0) {
+      return { deleted: 0 };
+    }
+    const hashes = [...new Set(candidates.map((blob) => blob.sha256))];
+    /** From the primary: a version created a moment ago must already count as a reference. */
+    const used = await ListingVersion.find({ 'files.sha256': { $in: hashes } }, { files: 1 })
+      .read('primary')
+      .lean<Array<{ files?: Array<{ sha256: string }> }>>();
+    const kept = new Set(used.flatMap((row) => (row.files ?? []).map((file) => file.sha256)));
+    const ids = candidates.filter((blob) => !kept.has(blob.sha256)).map((blob) => blob._id);
+    const result =
+      ids.length > 0 ? await ListingBlob.deleteMany({ _id: { $in: ids } }) : { deletedCount: 0 };
+    return {
+      deleted: result.deletedCount ?? 0,
+      next:
+        candidates.length === size ? candidates[candidates.length - 1]._id.toString() : undefined,
+    };
   }
 
   async function getListingBlob(sha256: string): Promise<string | null> {
@@ -813,10 +888,12 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
     setListingMaterialized,
     setListingMaterializedVersion,
     setListingVersionTools,
+    addListingVersionCapabilities,
     detachListingSources,
     eraseOwnerListings,
     saveListingBlobs,
     getListingBlob,
     getListingBlobs,
+    sweepUnreferencedListingBlobs,
   };
 }

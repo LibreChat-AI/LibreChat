@@ -225,6 +225,53 @@ describe('discardListingVersion', () => {
   });
 });
 
+describe('sweepUnreferencedListingBlobs', () => {
+  it('deletes old blobs no version uses and keeps referenced and recent ones', async () => {
+    const [used, stale, fresh] = ['1', '2', '3'].map((char) => char.repeat(64));
+    await inTenant('t1', async () => {
+      const card = { name: 'Writer', summary: '', category: '', tags: [] };
+      const created = await listings.createListing({
+        kind: 'skill',
+        slug: 'sweeper',
+        ownerId: OWNER,
+        source: { type: ResourceType.SKILL, id: new Types.ObjectId() },
+        card,
+      });
+      if (!created.ok) {
+        throw new Error('listing not created');
+      }
+      await listings.saveListingBlobs([
+        { sha256: used, content: 'used' },
+        { sha256: stale, content: 'stale' },
+      ]);
+      await listings.createListingVersion({
+        listingId: created.listing._id,
+        kind: 'skill',
+        payload: { name: 'v' },
+        payloadHash: 'v',
+        files: [{ path: used, size: 1, sha256: used, storageKey: used }],
+        requires: [],
+        capabilities: [],
+        card,
+        scan: { blocked: false, warnings: [], scannerVersion: 1 },
+      });
+      const old = new Date(Date.now() - 2 * 3_600_000);
+      await mongoose.models.ListingBlob.collection.updateMany(
+        {},
+        { $set: { createdAt: old, updatedAt: old } },
+      );
+      await listings.saveListingBlobs([{ sha256: fresh, content: 'fresh' }]);
+      const olderThan = new Date(Date.now() - 3_600_000);
+      expect(await listings.sweepUnreferencedListingBlobs({ olderThan, limit: 10 })).toEqual({
+        deleted: 1,
+      });
+      expect(await listings.getListingBlob(used)).toBe('used');
+      expect(await listings.getListingBlob(stale)).toBeNull();
+      expect(await listings.getListingBlob(fresh)).toBe('fresh');
+    });
+  });
+});
+
 describe('approveListingVersion', () => {
   it('never moves the latest version backwards when an older version is approved last', async () => {
     await inTenant('t1', async () => {
