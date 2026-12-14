@@ -31,6 +31,7 @@ const {
   collectToolResourceFileIds,
   normalizeToolResourceFiles,
   resolveDuplicateToolResources,
+  omitOfficialStatusFromDuplicate,
   stripFileIdsFromToolResources,
   inspectContent,
   inspectContentWithTraversal,
@@ -898,6 +899,7 @@ const duplicateAgentHandler = async (req, res) => {
       });
     }
 
+    const duplicateSource = omitOfficialStatusFromDuplicate(agent);
     // The duplicate carries the source agent's link verbatim: no ACL VIEW, PROMPTS
     // USE, or resolvability check.
     const {
@@ -908,10 +910,9 @@ const duplicateAgentHandler = async (req, res) => {
       updatedAt: _updatedAt,
       tool_resources: _tool_resources = {},
       versions: _versions,
-      is_official: _is_official,
       __v: _v,
       ...cloneData
-    } = agent;
+    } = duplicateSource;
     cloneData.name = `${agent.name} (${new Date().toLocaleString('en-US', {
       dateStyle: 'short',
       timeStyle: 'short',

@@ -22,6 +22,7 @@ export * from './control';
 export * from './conversation';
 export * from './creates';
 export * from './deletion';
+export * from './duplicate';
 export * from './discovery';
 export * from './edges';
 export * from './errors';

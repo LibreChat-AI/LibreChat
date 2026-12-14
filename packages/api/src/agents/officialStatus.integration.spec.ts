@@ -5,8 +5,9 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import { PrincipalType, SystemRoles } from 'librechat-data-provider';
 import { createModels, createMethods, SystemCapabilities } from '@librechat/data-schemas';
 import type { AllMethods } from '@librechat/data-schemas';
-import type { Request } from 'express';
+import type { Request, RequestHandler } from 'express';
 import { generateCapabilityCheck, capabilityContextMiddleware } from '~/middleware/capabilities';
+import type { ServerRequest } from '~/types/http';
 import {
   createAgentOfficialStatusHandler,
   getAgentOfficialStatusStartupConfig,
@@ -70,19 +71,21 @@ describe('official agent status integration (MongoDB)', () => {
     });
     const app = express();
     app.use(express.json());
-    app.use(capabilityContextMiddleware);
+    app.use((req, res, next) => {
+      capabilityContextMiddleware(req as ServerRequest, res, next);
+    });
     app.use((req, _res, next) => {
       Object.assign(req, { user: caller });
       next();
     });
-    app.put(
-      '/agents/:id/official-status',
-      requireCapability(SystemCapabilities.MANAGE_AGENTS),
-      (req, res) => {
-        Object.assign(req, { config });
-        void handler(req as Request & { config?: Config }, res);
-      },
-    );
+    const authorize = requireCapability(SystemCapabilities.MANAGE_AGENTS);
+    const authorizeRequest: RequestHandler = (req, res, next) =>
+      authorize(req as ServerRequest, res, next);
+    const updateOfficialStatus: RequestHandler = (req, res) => {
+      Object.assign(req, { config });
+      void handler(req as Request & { config?: Config }, res);
+    };
+    app.put('/agents/:id/official-status', authorizeRequest, updateOfficialStatus);
 
     await expect(getAgentOfficialStatusStartupConfig(startupDeps, config, caller)).resolves.toEqual(
       { canManageAgentOfficialStatus: false },
