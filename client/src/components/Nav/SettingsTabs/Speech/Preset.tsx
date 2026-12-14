@@ -24,7 +24,6 @@ export default function Preset({ enabled, onApply }: { enabled: boolean; onApply
       <Button
         type="button"
         variant="outline"
-        size="sm"
         aria-describedby={`${id}-label ${id}-description`}
         onClick={applyPreset}
         disabled={!enabled}
