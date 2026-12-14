@@ -72,6 +72,19 @@ describe.each(['standalone', 'replica set'])('Discord destination consent on %s'
       }
     }));
 
+  it('issues a link after a takeover left a slot with the previous owner', () =>
+    scoped(async () => {
+      const before = { ...destination(), applicationId: '11' };
+      expect(await storage.issue(before, worker('71'), ticket())).toBeTruthy();
+      const next = new mongoose.Types.ObjectId();
+      await db.models.User.collection.insertOne({ _id: next, tenantId });
+      const apps = createApplicationModel(db).collection;
+      await apps.insertOne({ _id: '11' as never, tenantId, createdBy: String(next) });
+      const after = { ...before, applicationOwner: String(next) };
+      expect(await storage.issue(after, worker('72'), ticket())).toBeTruthy();
+      await apps.deleteOne({ _id: '11' as never });
+    }));
+
   it('requires a separate actor-bound confirmation and converges on event replay', () =>
     scoped(async () => {
       const scope = destination();
