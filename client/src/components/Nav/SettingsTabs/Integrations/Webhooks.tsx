@@ -149,6 +149,7 @@ export default function Webhooks({
       />
       {(selected === 'new' || source != null) && (
         <Endpoint
+          key={draft}
           open={editing}
           source={source}
           canManage={access.manage}

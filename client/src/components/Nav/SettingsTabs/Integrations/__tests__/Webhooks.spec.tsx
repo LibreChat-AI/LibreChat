@@ -120,7 +120,8 @@ describe('Webhooks', () => {
       });
       fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
       fireEvent.click(add);
-      fireEvent.change(await screen.findByLabelText('com_ui_name'), {
+      expect(await screen.findByLabelText('com_ui_name')).toHaveValue('');
+      fireEvent.change(screen.getByLabelText('com_ui_name'), {
         target: { value: 'Builds' },
       });
       const made = { id: 's2', name: 'CI alerts', url: 'https://x.test/hook/s2', status: 'active' };
