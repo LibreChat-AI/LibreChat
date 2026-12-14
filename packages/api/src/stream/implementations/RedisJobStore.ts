@@ -2700,7 +2700,10 @@ export class RedisJobStore implements IJobStoreV2 {
     if (!data || Object.keys(data).length === 0) {
       return null;
     }
-    const job = this.deserializeJob(data);
+    const job = this.deserializeJob(data, streamId);
+    if (!job) {
+      return null;
+    }
     if (
       job.preserveForScheduleReconcile === true &&
       data.__scheduleMembershipEpoch !== data.createdAt
@@ -2717,7 +2720,7 @@ export class RedisJobStore implements IJobStoreV2 {
 
   private async readJob(streamId: string): Promise<SerializableJobData | null> {
     const data = await this.redis.hgetall(KEYS.job(streamId));
-    return data && Object.keys(data).length > 0 ? this.deserializeJob(data) : null;
+    return data && Object.keys(data).length > 0 ? this.deserializeJob(data, streamId) : null;
   }
 
   private async commitScheduleMembership(
@@ -3285,7 +3288,7 @@ export class RedisJobStore implements IJobStoreV2 {
     if (!data || Object.keys(data).length === 0) {
       return null;
     }
-    return this.deserializeJob(data);
+    return this.deserializeJob(data, streamId);
   }
 
   /**
@@ -6159,8 +6162,23 @@ export class RedisJobStore implements IJobStoreV2 {
 
   /**
    * Deserialize job data from Redis hash.
+   * Returns null if the hash lacks a valid non-negative safe-integer `createdAt`.
    */
-  private deserializeJob(data: Record<string, string>): SerializableJobData {
+  private deserializeJob(
+    data: Record<string, string>,
+    streamId?: string,
+  ): SerializableJobData | null {
+    const rawCreatedAt = data.createdAt;
+    const createdAt =
+      typeof rawCreatedAt === 'string' && /^\d+$/.test(rawCreatedAt)
+        ? Number(rawCreatedAt)
+        : Number.NaN;
+    if (!Number.isSafeInteger(createdAt)) {
+      logger.warn(
+        `[RedisJobStore] Ignoring corrupt job hash with invalid createdAt: ${streamId ?? data.streamId ?? 'unknown'}`,
+      );
+      return null;
+    }
     const detachedAgentEventTerminalStatus =
       data.detachedAgentEventTerminalStatus === 'complete' ||
       data.detachedAgentEventTerminalStatus === 'aborted' ||
@@ -6172,7 +6190,7 @@ export class RedisJobStore implements IJobStoreV2 {
       userId: data.userId,
       tenantId: data.tenantId || undefined,
       status: detachedAgentEventTerminalStatus ?? (data.status as JobStatus),
-      createdAt: parseInt(data.createdAt, 10),
+      createdAt,
       generationProtocolVersion: data.generationProtocolVersion === '2' ? 2 : 1,
       checkpointNamespace: data.checkpointNamespace || undefined,
       completedAt: data.completedAt ? parseInt(data.completedAt, 10) : undefined,

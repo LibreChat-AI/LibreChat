@@ -102,6 +102,7 @@ import { terminalOutcome } from './terminalOutcome';
  * worth of removals plus in-flight arms fit without eviction in practice.
  */
 const PREEMPT_TOMBSTONE_MAX = STEER_QUEUE_MAX_DEPTH * 2;
+const MAX_RUNTIME_RECONCILE_ATTEMPTS = 8;
 import {
   SteeringLifecycle,
   toPendingSteer,
@@ -3627,10 +3628,17 @@ class GenerationJobManagerClass {
   private async getOrCreateRuntimeState(
     streamId: string,
     knownJobData?: SerializableJobData | null,
+    attempt = 0,
   ): Promise<RuntimeJobState | null> {
     const jobData =
       knownJobData === undefined ? await this.jobStore.getJob(streamId) : knownJobData;
     if (!jobData) {
+      return null;
+    }
+    if (!Number.isSafeInteger(jobData.createdAt) || jobData.createdAt < 0) {
+      logger.warn(
+        `[GenerationJobManager] Ignoring job with invalid createdAt for ${streamId}: ${String(jobData.createdAt)}`,
+      );
       return null;
     }
 
@@ -3739,7 +3747,21 @@ class GenerationJobManagerClass {
       return null;
     }
     if (confirmedJobData.createdAt !== runtime.createdAt) {
-      return this.getOrCreateRuntimeState(streamId, confirmedJobData);
+      if (
+        !Number.isSafeInteger(confirmedJobData.createdAt) ||
+        confirmedJobData.createdAt < 0 ||
+        attempt + 1 >= MAX_RUNTIME_RECONCILE_ATTEMPTS
+      ) {
+        logger.warn(
+          `[GenerationJobManager] Aborting runtime state reconciliation for ${streamId} after ${attempt + 1} attempt(s) (createdAt=${String(confirmedJobData.createdAt)})`,
+        );
+        this.releaseAbortSubscription(runtime);
+        runtime.abortController.abort();
+        this.stopSubscriberLease(runtime);
+        this.runtimeState.delete(streamId);
+        return null;
+      }
+      return this.getOrCreateRuntimeState(streamId, confirmedJobData, attempt + 1);
     }
     this.reconcileInactiveGeneration(
       streamId,
