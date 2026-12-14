@@ -1,7 +1,7 @@
 import { useState, useMemo, useEffect, useCallback } from 'react';
 import { Clock, Code2, Captions, Zap } from 'lucide-react';
 import { useFormContext, useWatch } from 'react-hook-form';
-import { Button, Spinner, Checkbox, Skeleton } from '@librechat/client';
+import { Button, Spinner, Skeleton } from '@librechat/client';
 import {
   AgentCapabilities,
   getToolApprovalConstraint,
@@ -492,26 +492,22 @@ export default function McpSection({ item }: Props) {
 
       <div className="flex flex-col">
         {(statusDisplay || showStatusAction) && (
-          <div
-            className={cn(
-              'flex items-center',
-              statusDisplay
-                ? 'border-border-light bg-surface-secondary justify-between rounded-xl border px-3 py-2.5'
-                : 'justify-end',
-            )}
-          >
-            {statusDisplay && (
-              <div className="flex items-center gap-2">
-                <span
-                  className={cn('size-2.5 rounded-full', statusDisplay.dotClass)}
-                  aria-hidden="true"
-                />
-                <span className="text-text-primary text-sm font-medium">
-                  {localize(statusDisplay.labelKey, { 0: serverName })}
+          <div className="flex min-h-9 items-center justify-between gap-3">
+            <span className="text-text-primary text-sm">{localize('com_ui_status')}</span>
+            <div className="flex min-w-0 items-center gap-2">
+              {statusDisplay && (
+                <span className="flex min-w-0 items-center gap-2">
+                  <span
+                    className={cn('size-2 shrink-0 rounded-full', statusDisplay.dotClass)}
+                    aria-hidden="true"
+                  />
+                  <span className="text-text-secondary truncate text-sm">
+                    {localize(statusDisplay.labelKey, { 0: serverName })}
+                  </span>
                 </span>
-              </div>
-            )}
-            {showStatusAction && <MCPServerStatusIcon {...statusIconProps} />}
+              )}
+              {showStatusAction && <MCPServerStatusIcon {...statusIconProps} />}
+            </div>
           </div>
         )}
 
@@ -528,7 +524,7 @@ export default function McpSection({ item }: Props) {
             <Button
               type="button"
               variant={canCancel ? 'outline' : 'submit'}
-              className="mt-5 w-full gap-2"
+              className="mt-5 w-full"
               disabled={isBusy && !canCancel}
               tabIndex={isReadyForAgent ? -1 : undefined}
               aria-hidden={isReadyForAgent || undefined}
@@ -615,25 +611,18 @@ export default function McpSection({ item }: Props) {
                   toolIntentsEnabled) && (
                   <span className="bg-border-light mx-1 h-4 w-px" aria-hidden="true" />
                 )}
-              <label className="text-text-secondary flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-xs">
-                <Checkbox
-                  checked={hasTools ? allSelected : isWildcardAttached}
-                  onCheckedChange={(checked) =>
-                    hasTools ? toggleAll(checked === true) : toggleRuntimeTools(checked === true)
-                  }
-                  aria-label={
-                    (hasTools ? allSelected : isWildcardAttached)
-                      ? localize('com_ui_tools_mcp_deselect_all')
-                      : localize('com_ui_tools_mcp_select_all')
-                  }
-                  className="border-border-medium rounded"
-                />
-                <span>
-                  {(hasTools ? allSelected : isWildcardAttached)
-                    ? localize('com_ui_tools_mcp_deselect_all')
-                    : localize('com_ui_tools_mcp_select_all')}
-                </span>
-              </label>
+              <Button
+                type="button"
+                variant="quiet"
+                size="sm"
+                onClick={() =>
+                  hasTools ? toggleAll(!allSelected) : toggleRuntimeTools(!isWildcardAttached)
+                }
+              >
+                {(hasTools ? allSelected : isWildcardAttached)
+                  ? localize('com_ui_tools_mcp_deselect_all')
+                  : localize('com_ui_tools_mcp_select_all')}
+              </Button>
             </div>
           )}
         </div>
@@ -642,7 +631,7 @@ export default function McpSection({ item }: Props) {
          * smoothly; the dialog's auto-height follows in a single motion. */}
         <div>
           <Collapse open={hasTools}>
-            <div className="flex flex-col gap-1">
+            <div className="flex flex-col">
               {tools.map((tool) => (
                 <MCPToolItem
                   key={tool.tool_id}

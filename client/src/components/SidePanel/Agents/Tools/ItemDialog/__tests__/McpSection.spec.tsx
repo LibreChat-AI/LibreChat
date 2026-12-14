@@ -294,7 +294,7 @@ describe('McpSection', () => {
       toolCount: 3,
     };
     render(<McpSection item={unsortedItem} />);
-    fireEvent.click(screen.getByLabelText('com_ui_tools_mcp_select_all'));
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_tools_mcp_select_all' }));
     expect(mockSetValue).toHaveBeenCalledWith(
       'tools',
       ['sys__server__sys_mcp_srv', 'mcp:srv:a', 'mcp:srv:t2', 'mcp:srv:t10'],
@@ -371,7 +371,7 @@ describe('McpSection', () => {
 
   test('select-all writes every tool id', () => {
     render(<McpSection item={item} />);
-    fireEvent.click(screen.getByLabelText('com_ui_tools_mcp_select_all'));
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_tools_mcp_select_all' }));
     expect(mockSetValue).toHaveBeenCalledWith(
       'tools',
       expect.arrayContaining(['mcp:srv:a', 'mcp:srv:b']),
@@ -382,7 +382,7 @@ describe('McpSection', () => {
   test('deselect-all strips every tool id but keeps the server attached via its token', () => {
     mockGetValues.mockReturnValue(['mcp:srv:a', 'mcp:srv:b', 'sys__server__sys_mcp_srv']);
     render(<McpSection item={item} />);
-    fireEvent.click(screen.getByLabelText('com_ui_tools_mcp_deselect_all'));
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_tools_mcp_deselect_all' }));
     expect(mockSetValue).toHaveBeenCalledWith(
       'tools',
       ['sys__server__sys_mcp_srv'],
@@ -598,7 +598,7 @@ describe('McpSection', () => {
       expect(screen.getByText('com_ui_tools_mcp_runtime_tools_available')).toBeInTheDocument();
       expect(mockSetValue).not.toHaveBeenCalled();
 
-      fireEvent.click(screen.getByLabelText('com_ui_tools_mcp_select_all'));
+      fireEvent.click(screen.getByRole('button', { name: 'com_ui_tools_mcp_select_all' }));
       expect(mockSetValue).toHaveBeenCalledWith(
         'tools',
         ['sys__server__sys_mcp_srv', 'sys__all__sys_mcp_srv'],
@@ -631,7 +631,7 @@ describe('McpSection', () => {
       render(<McpSection item={runtimeItem} />);
 
       expect(screen.getByText('com_ui_tools_mcp_runtime_tools')).toBeInTheDocument();
-      fireEvent.click(screen.getByLabelText('com_ui_tools_mcp_deselect_all'));
+      fireEvent.click(screen.getByRole('button', { name: 'com_ui_tools_mcp_deselect_all' }));
       expect(mockSetValue).toHaveBeenCalledWith('tools', ['dalle'], { shouldDirty: true });
     },
   );
@@ -652,7 +652,9 @@ describe('McpSection', () => {
 
       render(<McpSection item={disconnectedRuntimeItem} />);
 
-      expect(screen.queryByLabelText('com_ui_tools_mcp_select_all')).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: 'com_ui_tools_mcp_select_all' }),
+      ).not.toBeInTheDocument();
       expect(
         screen.queryByText('com_ui_tools_mcp_runtime_tools_available'),
       ).not.toBeInTheDocument();
@@ -692,7 +694,9 @@ describe('McpSection', () => {
     mockMcpToolsLoading = true;
     rerender(<McpSection item={empty} />);
     expect(screen.queryByTestId('oauth-dialog')).not.toBeInTheDocument();
-    expect(screen.queryByLabelText('com_ui_tools_mcp_select_all')).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'com_ui_tools_mcp_select_all' }),
+    ).not.toBeInTheDocument();
     expect(mockSetValue).not.toHaveBeenCalled();
 
     mockMcpToolsLoading = false;
@@ -723,7 +727,9 @@ describe('McpSection', () => {
         }}
       />,
     );
-    expect(screen.queryByLabelText('com_ui_tools_mcp_select_all')).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'com_ui_tools_mcp_select_all' }),
+    ).not.toBeInTheDocument();
     expect(mockSetValue).not.toHaveBeenCalled();
   });
 
