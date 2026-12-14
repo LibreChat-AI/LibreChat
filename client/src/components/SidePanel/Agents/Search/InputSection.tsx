@@ -3,11 +3,11 @@ import * as Menu from '@ariakit/react/menu';
 import { Input, Label, SecretInput, DropdownPopup } from '@librechat/client';
 import type { UseFormRegister } from 'react-hook-form';
 import type { SearchApiKeyFormData } from '~/hooks/Plugins/useAuthSearchTool';
-import type { MenuItemProps } from '~/common';
 import type { TranslationKeys } from '~/hooks/useLocalize';
+import type { MenuItemProps } from '~/common';
 import { Field } from '../Builder/Row';
-import Group from '../Builder/Group';
 import { useLocalize } from '~/hooks';
+import Group from '../Builder/Group';
 
 const KEY_LABELS: Record<'text' | 'password', TranslationKeys> = {
   password: 'com_ui_api_key',
