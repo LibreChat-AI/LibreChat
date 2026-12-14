@@ -134,10 +134,7 @@ function ProjectsSkeleton() {
             <Skeleton className={cn('h-3 rounded', groupIndex === 0 ? 'w-14' : 'w-24')} />
           </div>
           {Array.from({ length: count }, (_, index) => (
-            <div
-              key={index}
-              className="border-border-light flex items-center gap-3 border-b px-2 py-3"
-            >
+            <div key={index} className="flex items-center gap-3 rounded-lg px-2 py-3">
               <Skeleton className="size-4 shrink-0 rounded" />
               <div className="flex min-w-0 flex-1 flex-col gap-1.5">
                 <Skeleton className="h-3.5 w-44 max-w-[60%] rounded" />

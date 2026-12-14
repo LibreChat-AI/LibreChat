@@ -36,7 +36,7 @@ export const ProjectListRow = memo(function ProjectListRow({
       render={
         <GuardedLink
           to={path}
-          className="border-border-light hover:bg-surface-hover focus-visible:ring-text-primary duration-theme-fast flex w-full min-w-0 items-center gap-3 border-b px-2 py-3 text-start transition-colors focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset"
+          className="hover:bg-surface-hover focus-visible:ring-text-primary duration-theme-fast flex w-full min-w-0 items-center gap-3 rounded-lg px-2 py-3 text-start transition-colors focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset"
         >
           <ProjectIcon className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
           <span className="min-w-0 flex-1">
