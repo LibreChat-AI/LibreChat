@@ -109,10 +109,17 @@ describe('Integrations', () => {
     expect(screen.getByTestId('slack-row')).toBeInTheDocument();
   });
 
-  it('keeps failed deliveries reachable when they could not be read', () => {
+  it.each([
+    { listed: 'beside providers', state: {} },
+    {
+      listed: 'with no provider listed',
+      state: { startup: { agentEventsEnabled: true }, list: { connections: [] } },
+    },
+  ])('keeps failed deliveries reachable $listed', ({ state }) => {
     Object.assign(mockState, {
       access: { isInitialLoading: false, data: { read: true, manage: false, use: true } },
       letters: { isError: true },
+      ...state,
     });
     renderList();
     expect(screen.getByTestId('letters')).toBeInTheDocument();

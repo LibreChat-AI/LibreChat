@@ -283,13 +283,24 @@ export default function Integrations() {
     </div>
   );
 
+  /** Failed deliveries stay reachable even when no provider is listed. */
+  const deliveries = access.data?.read === true &&
+    (letters.isError || (letters.data?.total ?? 0) > 0) && (
+      <div className="mt-3">
+        <Letters access={access.data} hour12={hour12} />
+      </div>
+    );
+
   if (entries.length === 0) {
     return (
-      failed || (
-        <p className="text-text-secondary py-8 text-center text-sm">
-          {localize(loading ? 'com_ui_loading' : 'com_ui_integrations_empty')}
-        </p>
-      )
+      <div className="flex flex-col gap-4">
+        {failed || (
+          <p className="text-text-secondary py-8 text-center text-sm">
+            {localize(loading ? 'com_ui_loading' : 'com_ui_integrations_empty')}
+          </p>
+        )}
+        {deliveries}
+      </div>
     );
   }
 
@@ -305,11 +316,7 @@ export default function Integrations() {
           connected.length > 0,
         ),
       ]}
-      {access.data?.read === true && (letters.isError || (letters.data?.total ?? 0) > 0) && (
-        <div className="mt-3">
-          <Letters access={access.data} hour12={hour12} />
-        </div>
-      )}
+      {deliveries}
       {entries.map(({ key }) =>
         key === 'github' || key === 'linear' || key === 'gitlab' || key === 'bitbucket' ? (
           <Detail
