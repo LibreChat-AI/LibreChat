@@ -1,4 +1,5 @@
 import React from 'react';
+import { MemoryRouter } from 'react-router-dom';
 import { fireEvent, render, screen } from '@testing-library/react';
 import type { Endpoint, SelectedValues } from '~/common';
 import { EndpointItem } from '../EndpointItem';
@@ -39,6 +40,8 @@ jest.mock('~/components/Chat/Menus/Endpoints/CustomMenu', () => {
       return React.createElement('button', { ref, type: 'button', ...rest }, children);
     }),
     CustomMenuSeparator: () => React.createElement('hr'),
+    CustomMenuGroup: ({ children }: { children?: React.ReactNode }) =>
+      React.createElement('div', null, children),
   };
 });
 
@@ -75,5 +78,24 @@ describe('EndpointItem', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Custom' }));
 
     expect(mockHandleSelectEndpoint).toHaveBeenCalledWith(customEndpoint);
+  });
+
+  it('keeps the marketplace beside Retry when the agent list fails to load', () => {
+    const failed: Endpoint = {
+      ...disabledAgentsEndpoint,
+      hasModels: true,
+      models: [],
+      isUnavailable: true,
+      showMarketplace: true,
+      onRetry: jest.fn(),
+    };
+    render(
+      <MemoryRouter>
+        <EndpointItem endpoint={failed} endpointIndex={0} />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByTestId('model-selector-marketplace-item')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_retry' })).toBeInTheDocument();
   });
 });
