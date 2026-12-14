@@ -87,6 +87,7 @@ import { resolveRecursionLimit } from '../config';
 import { getDynamicToolContexts } from '../hitl';
 import { createSafeUser } from '~/utils';
 import { createApiModelCallbacks } from '../policy';
+import { setupStreamingResponse } from '../sse';
 
 /**
  * Dependencies for the chat completion service
@@ -976,11 +977,7 @@ export async function createAgentChatCompletion(
 
     // Set up response headers for streaming
     if (isStreaming) {
-      res.setHeader('Content-Type', 'text/event-stream');
-      res.setHeader('Cache-Control', 'no-cache');
-      res.setHeader('Connection', 'keep-alive');
-      res.setHeader('X-Accel-Buffering', 'no');
-      res.flushHeaders();
+      setupStreamingResponse(res);
 
       // Send initial chunk with role
       const initialChunk = createChunk(context, { role: 'assistant' });
