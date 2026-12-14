@@ -12,6 +12,7 @@ import {
 } from '@librechat/client';
 import type { ListingReportReason } from 'librechat-data-provider';
 import { useReportListingMutation } from '~/data-provider';
+import { marketplaceErrorKey } from './Publish/errors';
 import { REASON_LABELS } from './meta';
 import { useLocalize } from '~/hooks';
 import Dialog from './Dialog';
@@ -108,7 +109,7 @@ export default function ReportDialog({ id, name, open, onOpenChange }: Props) {
               />
             </div>
             {report.isError && (
-              <Alert variant="error">{localize('com_marketplace_error_generic')}</Alert>
+              <Alert variant="error">{localize(marketplaceErrorKey(report.error))}</Alert>
             )}
           </div>
         }

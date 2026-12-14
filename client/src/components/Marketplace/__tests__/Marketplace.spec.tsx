@@ -4,8 +4,8 @@ import { RecoilRoot } from 'recoil';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryKeys, dataService } from 'librechat-data-provider';
-import { act, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import type { TListingSummary } from 'librechat-data-provider';
 import { invalidate } from '~/data-provider/Marketplace/mutations';
 import en from '~/locales/en/translation.json';
@@ -26,6 +26,7 @@ jest.mock('librechat-data-provider', () => {
       getListing: jest.fn(),
       getListingInstall: jest.fn(),
       getListingReviews: jest.fn(),
+      unlistListing: jest.fn(),
       getSkillStates: jest.fn(),
       updateSkillStates: jest.fn(),
       getStartupConfig: jest.fn(),
@@ -75,7 +76,7 @@ const listing = (id: string, kind: TListingSummary['kind']): TListingSummary => 
   state: 'published',
   visibility: 'tenant',
   card: { name: `Listing ${id}`, summary: 'A summary', category: 'code', tags: [] },
-  author: { id: 'a', name: 'Ada' },
+  author: { name: 'Ada' },
   installs: 1200,
   version: 2,
   promoted: false,
@@ -89,6 +90,7 @@ const mockService = dataService as unknown as Record<
   | 'getListing'
   | 'getListingInstall'
   | 'getListingReviews'
+  | 'unlistListing'
   | 'getSkillStates'
   | 'updateSkillStates'
   | 'getStartupConfig'
@@ -381,6 +383,60 @@ describe('Listing detail', () => {
     renderDetail(false);
     await screen.findByText('Listing own');
     expect(screen.queryByRole('button', { name: 'Share listing' })).not.toBeInTheDocument();
+  });
+});
+
+describe('Detail actions', () => {
+  const open = (mine: boolean, state: TListingSummary['state'] = 'published') => {
+    mockCanShare = mine;
+    mockService.getListingInstall.mockResolvedValue({ installed: false, updateAvailable: false });
+    mockService.getListingReviews.mockResolvedValue([]);
+    mockService.getListing.mockResolvedValue({
+      listing: { ...listing('own', 'skill'), mine, state },
+      version: { version: 2, payload: {}, capabilities: [], requires: [] },
+      versions: [{ version: 2 }],
+    });
+    return render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <MemoryRouter initialEntries={['/l/own']}>
+          <Routes>
+            <Route path="/l/:slug" element={<Detail />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+  };
+
+  it('offers a report only on a live listing the caller does not own', async () => {
+    const first = open(false);
+    expect(await screen.findByRole('button', { name: en.com_marketplace_report })).toBeVisible();
+    first.unmount();
+
+    const second = open(true);
+    await screen.findByText('Listing own');
+    expect(
+      screen.queryByRole('button', { name: en.com_marketplace_report }),
+    ).not.toBeInTheDocument();
+    second.unmount();
+
+    open(false, 'pending');
+    await screen.findByText('Listing own');
+    expect(
+      screen.queryByRole('button', { name: en.com_marketplace_report }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('asks before unlisting a listing', async () => {
+    mockService.unlistListing.mockResolvedValue({ ok: true });
+    open(true);
+    await userEvent.click(await screen.findByRole('button', { name: en.com_marketplace_unlist }));
+    expect(mockService.unlistListing).not.toHaveBeenCalled();
+
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.click(within(dialog).getByRole('button', { name: en.com_marketplace_unlist }));
+    await waitFor(() => expect(mockService.unlistListing).toHaveBeenCalledWith('own'));
   });
 });
 

@@ -97,7 +97,7 @@ const Row = memo(function Row({
   const localize = useLocalize();
   const { i18n } = useTranslation();
   const { one } = KINDS[listing.kind];
-  const author = listing.author?.name || listing.author?.username;
+  const author = listing.author?.name;
   const date = listing.updatedAt ?? listing.publishedAt;
   const state = STATES[listing.state];
   const kind = <Chip tone="surface">{localize(one)}</Chip>;

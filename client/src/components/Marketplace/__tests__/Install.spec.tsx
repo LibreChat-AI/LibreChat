@@ -39,7 +39,7 @@ const listing: TListingSummary = {
   state: 'published',
   visibility: 'tenant',
   card: { name: 'Listing l1', summary: 'A summary', category: 'code', tags: [] },
-  author: { id: 'a', name: 'Ada' },
+  author: { name: 'Ada' },
   installs: 1,
   version: 2,
   promoted: false,

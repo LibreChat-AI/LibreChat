@@ -19,9 +19,7 @@ export type ListingCursorErrorCode =
   (typeof ListingCursorErrorCodes)[keyof typeof ListingCursorErrorCodes];
 
 export interface TListingAuthor {
-  id: string;
   name?: string;
-  username?: string;
 }
 
 /** One listing as browse shows it. Never carries the source resource. */

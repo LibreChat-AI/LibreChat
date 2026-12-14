@@ -56,9 +56,7 @@ export interface ListingReadDeps {
     viewer: ListingViewer,
     options?: { maxVersions?: number },
   ) => Promise<{ ok: true; value: ListingDetailView } | { ok: false; error: { code: string } }>;
-  getListingAuthors: (
-    ownerIds: ReadonlyArray<string>,
-  ) => Promise<Map<string, { name?: string; username?: string }>>;
+  getListingAuthors: (ownerIds: ReadonlyArray<string>) => Promise<Map<string, { name?: string }>>;
   getInstalledListingIds: (userId: string, listingIds: string[]) => Promise<InstalledRef[]>;
   installers: InstallerRegistry;
   getUserPrincipals: (params: {
@@ -144,7 +142,7 @@ async function toSummaries(
       state: row.state,
       visibility: row.visibility,
       card: row.card,
-      author: author ? { id: owner, ...author } : null,
+      author: author ? { name: author.name } : null,
       installs: row.stats?.installs ?? 0,
       ...(row.latestVersion !== undefined && { version: row.latestVersion }),
       promoted: row.promoted === true,
