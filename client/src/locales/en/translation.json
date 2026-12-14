@@ -2942,7 +2942,6 @@
   "com_ui_mcp_servers_allow_share": "Allow users to share MCP servers",
   "com_ui_mcp_servers_allow_use": "Allow users to use MCP servers",
   "com_ui_mcp_title_invalid": "Title must start with a letter or number and can include spaces, hyphens, and apostrophes",
-  "com_ui_mcp_tool_options": "Tool Options",
   "com_ui_mcp_transport": "Transport",
   "com_ui_mcp_type_sse": "SSE",
   "com_ui_mcp_type_streamable_http": "Streamable HTTPS",
