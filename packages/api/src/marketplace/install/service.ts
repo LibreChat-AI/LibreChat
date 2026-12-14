@@ -463,6 +463,7 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
       const owned = await db.claimSkillActivation({
         userId: caller.user.id,
         listingId,
+        targetId: outcome.targetId,
         agentId: row.targetId.toString(),
         key,
       });

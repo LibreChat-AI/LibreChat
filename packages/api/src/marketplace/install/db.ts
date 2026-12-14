@@ -99,6 +99,8 @@ export interface InstallDb {
   claimSkillActivation: (params: {
     userId: string;
     listingId: string;
+    /** The skill copy the agent binds: a row moved to another copy is not claimed. */
+    targetId: string;
     agentId: string;
     key: string;
   }) => Promise<'created' | 'joined' | null>;

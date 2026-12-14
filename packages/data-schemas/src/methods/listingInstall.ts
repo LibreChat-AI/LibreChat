@@ -166,6 +166,8 @@ export interface ListingInstallMethods {
   claimSkillActivation: (params: {
     userId: Id;
     listingId: Id;
+    /** The skill copy the agent binds: a row moved to another copy is not claimed. */
+    targetId: Id;
     agentId: string;
     key: string;
   }) => Promise<'created' | 'joined' | null>;
@@ -619,18 +621,27 @@ export function createListingInstallMethods(
   async function claimSkillActivation(params: {
     userId: Id;
     listingId: Id;
+    /** The skill copy the agent binds: a row moved to another copy is not claimed. */
+    targetId: Id;
     agentId: string;
     key: string;
   }): Promise<'created' | 'joined' | null> {
     const { userId, listingId, agentId, key } = params;
+    const targetId = toId(params.targetId);
+    if (!targetId) {
+      return null;
+    }
     const owner = { $addToSet: { activatedBy: agentId } };
-    const created = await Install().updateOne({ userId, listingId, idempotencyKey: key }, owner);
+    const created = await Install().updateOne(
+      { userId, listingId, targetId, idempotencyKey: key },
+      owner,
+    );
     if (created.matchedCount > 0) {
       return 'created';
     }
     /** A row once owned stays joinable after its last owner goes, so a release cannot strand a new consumer. */
     const joined = await Install().updateOne(
-      { userId, listingId, activatedBy: { $exists: true } },
+      { userId, listingId, targetId, activatedBy: { $exists: true } },
       owner,
     );
     return joined.matchedCount > 0 ? 'joined' : null;
