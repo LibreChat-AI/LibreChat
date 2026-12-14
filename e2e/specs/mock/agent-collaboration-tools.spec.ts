@@ -98,10 +98,7 @@ test('subagents and handoffs have separate native tools, settings, and persisten
 
     await form.getByRole('button', { name: 'Add tools', exact: true }).click();
     const library = page.getByRole('dialog', { name: 'Tool Library', exact: true });
-    await library
-      .getByRole('button', { name: /^Subagents/ })
-      .first()
-      .click();
+    await library.getByRole('button', { name: 'Add Subagents', exact: true }).first().click();
     await library.getByRole('button', { name: 'Close', exact: true }).click();
     await expect(subagents).toBeVisible();
     await handoffs.getByRole('button', { name: 'Manage', exact: true }).click();

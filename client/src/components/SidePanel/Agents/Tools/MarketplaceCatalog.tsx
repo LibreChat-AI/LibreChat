@@ -2,9 +2,10 @@ import { Search } from 'lucide-react';
 import { Skeleton } from '@librechat/client';
 import type { AgentItem, ItemFilter, ItemStatus } from './items/types';
 import type { TranslationKeys } from '~/hooks/useLocalize';
+import ToolCard, { KIND_LABEL_KEYS } from './ToolCard';
 import { itemKey } from './items/selectors';
 import { useLocalize } from '~/hooks';
-import ToolCard from './ToolCard';
+import Entry from './Entry';
 
 type View = NonNullable<ItemFilter['view']>;
 
@@ -25,7 +26,12 @@ interface MarketplaceCatalogProps {
   ariaLabel?: string;
   /** Live state per item, such as an MCP server's connection. */
   statusFor?: (item: AgentItem) => ItemStatus | undefined;
+  /** `rows` lists the items one per line, grouped by kind when more than one is shown. */
+  layout?: 'grid' | 'rows';
 }
+
+/** The order the kinds are grouped in when the catalog lists rows. */
+const KIND_ORDER: AgentItem['kind'][] = ['builtin', 'mcp', 'tool', 'action', 'skill'];
 
 const SKELETON_COUNT = 3;
 
@@ -64,6 +70,7 @@ export default function MarketplaceCatalog({
   emptyKey,
   ariaLabel,
   statusFor,
+  layout = 'grid',
 }: MarketplaceCatalogProps) {
   const localize = useLocalize();
   const showSkeletons = isLoadingSkills && skillsInView;
@@ -75,6 +82,62 @@ export default function MarketplaceCatalog({
         <p className="text-text-secondary mt-3 text-sm">
           {localize(emptyKey ?? EMPTY_COPY_KEYS[view])}
         </p>
+      </div>
+    );
+  }
+
+  if (layout === 'rows') {
+    const groups = KIND_ORDER.map((kind) => ({
+      kind,
+      items: items.filter((item) => item.kind === kind),
+    })).filter((group) => group.items.length > 0);
+    const headed = groups.length > 1;
+    const list = (entries: AgentItem[], label?: string) => (
+      <ul className="flex flex-col" aria-label={label}>
+        {entries.map((item) => (
+          <li key={itemKey(item)}>
+            <Entry
+              item={item}
+              selected={selectedIds.has(itemKey(item))}
+              onToggle={onToggle}
+              onConfigure={onConfigure}
+              isFavorited={favoriteKeys?.has(itemKey(item)) ?? false}
+              onToggleFavorite={onToggleFavorite}
+              status={statusFor?.(item)}
+            />
+          </li>
+        ))}
+      </ul>
+    );
+    return (
+      <div className="flex flex-col gap-4" aria-busy={showSkeletons}>
+        {headed
+          ? groups.map((group) => {
+              const title = localize(KIND_LABEL_KEYS[group.kind]);
+              return (
+                <section key={group.kind} className="flex flex-col gap-1">
+                  <h3 className="text-text-secondary text-2xs font-medium tracking-wide uppercase">
+                    {title}
+                  </h3>
+                  {list(group.items, title)}
+                </section>
+              );
+            })
+          : list(items, ariaLabel ?? localize('com_ui_tools_marketplace'))}
+        {showSkeletons &&
+          Array.from({ length: SKELETON_COUNT }, (_, index) => (
+            <div
+              key={`skeleton:${index}`}
+              aria-hidden="true"
+              className="flex items-center gap-3 py-2"
+            >
+              <Skeleton className="size-8 shrink-0 rounded-lg" />
+              <div className="flex-1 space-y-1.5">
+                <Skeleton className="h-4 w-1/3" />
+                <Skeleton className="h-3 w-1/2" />
+              </div>
+            </div>
+          ))}
       </div>
     );
   }

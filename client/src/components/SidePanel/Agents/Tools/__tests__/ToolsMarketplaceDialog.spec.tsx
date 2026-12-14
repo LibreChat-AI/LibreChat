@@ -55,7 +55,8 @@ const mockToggleFavorite = jest.fn();
 let mockFavoriteKeys = new Set<string>();
 
 jest.mock('~/hooks', () => ({
-  useLocalize: () => (key: string) => key,
+  useLocalize: () => (key: string, vars?: Record<string, unknown>) =>
+    vars ? `${key} ${Object.values(vars).join(' ')}` : key,
   useHasAccess: () => true,
   useCategories: () => ({ categories: [] }),
   useAuthContext: () => ({ user: { id: 'u1' } }),

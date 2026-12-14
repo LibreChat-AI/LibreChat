@@ -270,6 +270,7 @@ export default function ToolsMarketplaceDialog({
                 view={view}
                 favoriteKeys={favoriteKeys}
                 onToggleFavorite={toggleFavorite}
+                layout="rows"
               />
             </div>
           </div>

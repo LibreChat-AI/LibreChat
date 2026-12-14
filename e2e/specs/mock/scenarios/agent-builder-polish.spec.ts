@@ -62,7 +62,7 @@ test('the Memory tool offers where memories are kept as two cards @scenario:memo
   const library = await openToolLibrary(page);
   const card = library
     .getByRole('listitem')
-    .filter({ has: page.getByRole('button', { name: /^Memory/ }) });
+    .filter({ has: page.getByRole('button', { name: /^Add Memory/ }) });
   await card.hover();
   await card.getByRole('button', { name: /^(Configure|Tool details)$/ }).click();
   const dialog = page.getByRole('dialog').filter({ hasNotText: 'Tool Library' }).last();
