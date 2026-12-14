@@ -231,10 +231,11 @@ describe('HoverButtons', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
-  it('draws Delete message as a plain menu row in the destructive ink, without a tooltip', () => {
+  it('draws Delete message as a plain menu row in the primary ink, without a tooltip', () => {
     renderButtons({ renderDeleteDialog: () => null });
     const remove = deleteItem();
-    expect(remove).toHaveClass('text-text-destructive');
+    expect(remove).toHaveClass('text-text-primary');
+    expect(remove).not.toHaveClass('text-text-destructive');
     expect(remove.className).not.toMatch(/bg-surface-destructive|destructive-soft/);
     fireEvent.mouseEnter(remove);
     fireEvent.focus(remove);

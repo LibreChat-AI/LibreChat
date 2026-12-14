@@ -395,20 +395,22 @@ describe('ChatPanel message actions', () => {
     fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
     fireEvent.click(more());
-    const rated = await screen.findByRole('menuitemcheckbox', {
-      name: 'com_ui_feedback_positive',
+    const rated = await screen.findByRole('menuitem', {
+      name: 'com_ui_feedback_positive com_a11y_selected',
     });
-    expect(rated).toHaveAttribute('aria-checked', 'true');
 
-    /* Pressing it clears the rating; the next opening offers both again. */
+    /* Its panel adds a note or removes the rating; the next opening offers both again. */
     fireEvent.click(rated);
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'com_ui_feedback_add_details' }));
+    const dialog = await screen.findByRole('dialog', { name: 'com_ui_feedback' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'com_ui_feedback_remove_rating' }));
     await waitFor(() => expect(puts()).toBe(2));
     expect(calls.filter((call) => call.method === 'PUT')[1].body).toEqual({});
     fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
     fireEvent.click(more());
     expect(await screen.findByRole('menuitem', { name: 'com_ui_feedback_positive' })).toBeVisible();
-    expect(screen.queryByRole('menuitemcheckbox')).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: /com_a11y_selected/ })).toBeNull();
   });
 
   it('leaves ratings out where the deployment turned them off', async () => {

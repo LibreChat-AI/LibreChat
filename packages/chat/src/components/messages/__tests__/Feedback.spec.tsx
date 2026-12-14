@@ -56,25 +56,26 @@ describe('Feedback', () => {
     const panel = await screen.findByRole('menu', { name: 'Needs improvement' });
     fireEvent.click(await within(panel).findByRole('menuitem', { name: 'Other issue' }));
 
-    expect(
-      await screen.findByRole('dialog', { name: 'Provide additional feedback' }),
-    ).toBeVisible();
+    expect(await screen.findByRole('dialog', { name: 'Feedback' })).toBeVisible();
   });
 
-  it('shows a saved rating as one checked row instead of a panel', () => {
+  it('keeps one row for a saved rating, whose panel adds a note or removes the rating', async () => {
     render(
       <InMenu>
         <Feedback
           handleFeedback={handleFeedback}
-          feedback={{ rating: 'thumbsUp', tag: undefined } as never}
+          feedback={{ rating: 'thumbsUp', tag: { key: 'accurate_reliable' } } as never}
         />
       </InMenu>,
     );
 
-    expect(screen.getByRole('menuitemcheckbox', { name: 'Love this' })).toHaveAttribute(
-      'aria-checked',
-      'true',
-    );
-    expect(screen.queryByRole('menuitem', { name: 'Needs improvement' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: /Needs improvement/ })).toBeNull();
+    fireEvent.click(screen.getByRole('menuitem', { name: /Love this/ }));
+    const panel = await screen.findByRole('menu', { name: 'Love this' });
+    fireEvent.click(await within(panel).findByRole('menuitem', { name: 'Add details' }));
+
+    const dialog = await screen.findByRole('dialog', { name: 'Feedback' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove rating' }));
+    expect(handleFeedback).toHaveBeenLastCalledWith({ feedback: undefined });
   });
 });
