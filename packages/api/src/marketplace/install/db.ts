@@ -21,10 +21,10 @@ export interface InstallRow {
   state: InstallState;
   attempts?: number;
   error?: { code: string };
-  /** Dependency skill ids this install created and still has to switch on. */
-  pendingActivation?: string[];
-  /** Dependency skill ids this install switched on. */
-  activatedSkills?: string[];
+  /** On a skill dependency's row: the parent install ids that need it switched on. */
+  activatedBy?: string[];
+  /** On a parent row: the version id each dependency was shown to the user at. */
+  dependencies?: Array<{ listingId: string; versionId: string }>;
 }
 
 export interface InstallPrincipal {
@@ -77,6 +77,7 @@ export interface InstallDb {
     versionId: string;
     targetType: ResourceType;
     idempotencyKey: string;
+    dependencies?: Record<string, string>;
   }) => Promise<InstallRow>;
   setInstallState: (params: {
     id: string;
@@ -89,9 +90,16 @@ export interface InstallDb {
     attempts?: number;
     error?: { code: string };
   }) => Promise<InstallRow | null>;
-  addPendingActivation: (id: string, dependencyIds: string[]) => Promise<void>;
-  clearPendingActivation: (id: string) => Promise<void>;
-  addActivatedSkills: (id: string, skillIds: string[]) => Promise<void>;
+  /**
+   * Adds the parent install `installId` to the owners of the user's skill install: `created` when
+   * it was made under `key`, `joined` when other parents already own it, `null` when it is the user's own.
+   */
+  claimSkillActivation: (params: {
+    userId: string;
+    listingId: string;
+    installId: string;
+    key: string;
+  }) => Promise<'created' | 'joined' | null>;
   deleteInstall: (id: string) => Promise<boolean>;
   recountListingInstalls: (listingId: string) => Promise<number>;
 }

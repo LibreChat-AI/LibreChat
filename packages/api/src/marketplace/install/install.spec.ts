@@ -2542,7 +2542,7 @@ describe('marketplace agent install', () => {
     expect(user?.skillStates?.[bound!.skills[0]]).toBe(false);
   });
 
-  it('switches the dependency skills off on uninstall when recording them was cut short', async () => {
+  it('switches a dependency skill off on uninstall after the install stopped once it was switched on', async () => {
     const skill = await seedSkill();
     const id = await seedListing(
       'agent',
@@ -2555,30 +2555,80 @@ describe('marketplace agent install', () => {
       },
       { requires: [{ listingId: skill, minVersion: 1 }] },
     );
-    const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-cut' });
-    const bound = await mongoose.models.Agent.findById(installed.body.targetId).lean<{
+    /** The agent row turns active, then the install count write fails. */
+    const recount = methods.recountListingInstalls;
+    const spy = jest
+      .spyOn(methods, 'recountListingInstalls')
+      .mockImplementation(async (listingId) => {
+        if (listingId.toString() === id) {
+          throw new Error('count failed');
+        }
+        return recount(listingId);
+      });
+    await post(`/listings/${id}/install`, { idempotencyKey: 'k-cut' });
+    spy.mockRestore();
+    const parent = await mongoose.models.Install.findOne({ listingId: id }).lean<{
+      state: string;
+      targetId: Types.ObjectId;
+    }>();
+    const bound = await mongoose.models.Agent.findById(parent!.targetId).lean<{
       skills: string[];
     }>();
-    /** The row turned active but the switched-on skills were never moved into its record. */
-    const parent = await mongoose.models.Install.findOne({
-      listingId: id,
-      targetType: ResourceType.AGENT,
-    }).lean<{ _id: Types.ObjectId; activatedSkills?: string[] }>();
-    await mongoose.models.Install.updateOne(
-      { _id: parent!._id },
-      { $set: { pendingActivation: parent!.activatedSkills }, $unset: { activatedSkills: '' } },
-    );
-    await post(`/listings/${id}/install`, { idempotencyKey: 'k-cut-retry' });
+    const stateOf = async () =>
+      (
+        await mongoose.models.User.findById(VIEWER).lean<{
+          skillStates?: Record<string, boolean>;
+        }>()
+      )?.skillStates?.[bound!.skills[0]];
+    expect(parent?.state).toBe('active');
+    expect(await stateOf()).toBe(true);
 
     await request(app())
       .delete(`/api/marketplace/listings/${id}/install`)
       .send({ deleteCopy: true })
       .expect(200);
 
-    const user = await mongoose.models.User.findById(VIEWER).lean<{
-      skillStates?: Record<string, boolean>;
+    expect(await stateOf()).toBe(false);
+  });
+
+  it('keeps a dependency skill two agents share on until both are uninstalled', async () => {
+    const skill = await seedSkill();
+    const agent = (slug: string) =>
+      seedListing(
+        'agent',
+        slug,
+        {
+          ...agentPayload(new Types.ObjectId().toString()),
+          tools: ['calculator'],
+          mcpServers: [],
+          skills: [{ listingId: skill, minVersion: 1 }],
+        },
+        { requires: [{ listingId: skill, minVersion: 1 }] },
+      );
+    const first = await agent('helper');
+    const second = await agent('helper-two');
+    const installed = await post(`/listings/${first}/install`, { idempotencyKey: 'k-first' });
+    await post(`/listings/${second}/install`, { idempotencyKey: 'k-second' }).expect(200);
+    const bound = await mongoose.models.Agent.findById(installed.body.targetId).lean<{
+      skills: string[];
     }>();
-    expect(user?.skillStates?.[bound!.skills[0]]).toBe(false);
+    const stateOf = async () =>
+      (
+        await mongoose.models.User.findById(VIEWER).lean<{
+          skillStates?: Record<string, boolean>;
+        }>()
+      )?.skillStates?.[bound!.skills[0]];
+    const uninstall = (listingId: string) =>
+      request(app())
+        .delete(`/api/marketplace/listings/${listingId}/install`)
+        .send({ deleteCopy: true })
+        .expect(200);
+
+    await uninstall(first);
+    expect(await stateOf()).toBe(true);
+
+    await uninstall(second);
+    expect(await stateOf()).toBe(false);
   });
 
   it('installs a dependency only at the version the user was shown', async () => {
@@ -2600,6 +2650,79 @@ describe('marketplace agent install', () => {
       dependencies: { [skill]: new Types.ObjectId().toString() },
     });
 
+    expect(await mongoose.models.Install.countDocuments({ listingId: skill })).toBe(0);
+  });
+
+  it('the repair sweep installs a dependency only at the version the user was shown', async () => {
+    const skill = await seedSkill();
+    const shown = await mongoose.models.Listing.findById(skill).lean<{
+      latestVersionId: Types.ObjectId;
+    }>();
+    const id = await seedListing(
+      'agent',
+      'helper',
+      {
+        ...agentPayload(new Types.ObjectId().toString()),
+        tools: ['calculator'],
+        mcpServers: [],
+        skills: [{ listingId: skill, minVersion: 1 }],
+      },
+      { requires: [{ listingId: skill, minVersion: 1 }] },
+    );
+    /** The dependency is busy, so the agent install stops pending. */
+    const key = installLockKey({ id: VIEWER.toString(), tenantId: TENANT }, skill);
+    const held = await lock.acquire(key, 60_000);
+    await post(`/listings/${id}/install`, {
+      idempotencyKey: 'k-repair-shown',
+      dependencies: { [skill]: shown!.latestVersionId.toString() },
+    }).expect(200);
+    await lock.release(key, held!);
+    /** A later skill version is approved before the repair sweep runs. */
+    const later = await mongoose.models.ListingVersion.create({
+      listingId: skill,
+      version: 2,
+      kind: 'skill',
+      card: { name: 'n', summary: '', category: '', tags: [] },
+      payload: skillPayload,
+      files: [
+        { path: 'references/guide.md', size: 5, sha256: 'abc', storageKey: 'listingblob:abc' },
+      ],
+      payloadHash: 'h2',
+      review: { state: 'approved', selfApproved: false },
+      scan: { blocked: false, warnings: [], scannerVersion: 1 },
+      tenantId: TENANT,
+    });
+    await mongoose.models.Listing.updateOne(
+      { _id: skill },
+      { latestVersionId: later._id, latestVersion: 2 },
+    );
+    await runAsSystem(() =>
+      mongoose.models.Install.updateOne(
+        { listingId: id },
+        { $set: { updatedAt: new Date(Date.now() - 3_600_000) } },
+        { timestamps: false },
+      ),
+    );
+
+    await createInstallRepair({
+      db: methods,
+      installers: installers(),
+      lock,
+      checkPermission: async () => true,
+      getRoleByName: methods.getRoleByName,
+      buildRequest: async () =>
+        ({
+          user: { id: VIEWER.toString(), role: 'MARKET', tenantId: TENANT },
+          config: { config: { marketplace: { enabled: true } } },
+        }) as never,
+      isBanned: async () => false,
+      canInstall: async () => true,
+    }).runOnce();
+
+    const parent = await mongoose.models.Install.findOne({ listingId: id }).lean<{
+      state: string;
+    }>();
+    expect(parent?.state).toBe('active');
     expect(await mongoose.models.Install.countDocuments({ listingId: skill })).toBe(0);
   });
 
@@ -2646,10 +2769,12 @@ describe('marketplace agent install', () => {
     await lock.release(key, held!);
 
     expect(waiting.body).toMatchObject({ installed: false, state: 'pending' });
-    const row = await mongoose.models.Install.findOne({ listingId: id }).lean<{
-      pendingActivation?: string[];
+    const row = await mongoose.models.Install.findOne({ listingId: skill }).lean<{
+      targetId: Types.ObjectId;
+      activatedBy?: string[];
     }>();
-    expect(row?.pendingActivation ?? []).not.toContain(own.body.targetId);
+    expect(row?.targetId.toString()).toBe(own.body.targetId);
+    expect(row?.activatedBy ?? []).toHaveLength(0);
   });
 
   it('does not update an installed skill below the version an agent needs', async () => {

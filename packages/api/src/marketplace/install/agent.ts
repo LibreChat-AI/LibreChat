@@ -1,6 +1,5 @@
 import { nanoid } from 'nanoid';
 import { Types } from 'mongoose';
-import { logger } from '@librechat/data-schemas';
 import {
   ErrorTypes,
   ResourceType,
@@ -30,7 +29,6 @@ import { filterAttachableTools } from '~/agents/attachable';
 import { InstallPendingError, assertHeld } from './types';
 import { MAX_SKILL_STATES } from '~/skills/skillStates';
 import { retainAgentMCPGrants } from '~/agents/grants';
-import { getSafeErrorMetadata } from '~/utils/errors';
 import { mapWithConcurrency } from '~/utils/promise';
 import { checkAgentContent } from '~/agents/content';
 
@@ -154,8 +152,15 @@ export interface AgentInstallDeps {
     keep?: (skillId: string) => boolean,
   ) => Promise<boolean>;
   invalidateUserDoc: (userId: string) => Promise<void>;
-  /** Whether another install or agent of the user, besides the copy `exceptTargetId`, still needs the skill. */
+  /** Whether an agent of the user other than the copy `exceptTargetId` still binds the skill. */
   isSkillInUse: (userId: string, skillId: string, exceptTargetId: string) => Promise<boolean>;
+  /** The skills the install `installId` needs switched on, with whether it is the only install that does. */
+  listSkillActivations: (
+    userId: string,
+    installId: string,
+  ) => Promise<Array<{ skillId: string; sole: boolean }>>;
+  /** Removes the install `installId` from the installs that need each of the user's skills on. */
+  releaseSkillActivations: (userId: string, installId: string) => Promise<void>;
   /** The deployment skill ids, which have no Skill document. */
   getDeploymentSkillIds: () => Array<{ toString(): string }>;
 }
@@ -293,8 +298,8 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
     }
     /** A dependency another request is still installing is not absent: the copy waits for it. */
     if (busy) {
-      /** Fresh skills stay off while waiting: the parent row's pending activation list switches
-       *  them on once the agent copy exists, and a copy that never lands switches nothing on. */
+      /** Fresh skills stay off while waiting: the retry finds them fresh again (their install rows
+       *  name this parent) and switches them on once the agent copy exists. */
       throw new InstallPendingError('dependency install in progress');
     }
     return resolved;
@@ -781,29 +786,32 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
       }
       return unknown ? undefined : false;
     },
-    async remove({ targetId, userId, activatedSkills }) {
+    async remove({ targetId }) {
       const copy = await deps.getAgent({ _id: targetId });
       if (copy) {
         /** deleteAgent clears the actions' OAuth tokens, which it finds through the action documents. */
         await deps.deleteAgent({ id: copy.id });
       }
-      /** Skills this install switched on go back off, unless something else of the user still needs them. */
-      if (activatedSkills?.length) {
-        try {
-          for (const skillId of activatedSkills) {
-            if (!(await deps.isSkillInUse(userId, skillId, targetId))) {
-              await deps.setSkillState(userId, skillId, false, MAX_SKILL_STATES, isDeployment);
-            }
+    },
+    /**
+     * A skill this install switched on goes back off once no other install needs it and, with the
+     * copy gone, no other agent of the user binds it. Switched off before the install lets go of
+     * it, so a failure leaves the record for the retry.
+     */
+    async release({ installId, targetId, userId }, removed) {
+      const owned = await deps.listSkillActivations(userId, installId);
+      if (owned.length === 0) {
+        return;
+      }
+      try {
+        for (const { skillId, sole } of owned) {
+          if (removed && sole && !(await deps.isSkillInUse(userId, skillId, targetId))) {
+            await deps.setSkillState(userId, skillId, false, MAX_SKILL_STATES, isDeployment);
           }
-        } catch (error) {
-          /** The copy is already gone, so a retry could not find it again: the skills stay on and this is logged. */
-          logger.warn(
-            '[marketplace] dependency skills not switched off',
-            getSafeErrorMetadata(error),
-          );
-        } finally {
-          await deps.invalidateUserDoc(userId);
         }
+        await deps.releaseSkillActivations(userId, installId);
+      } finally {
+        await deps.invalidateUserDoc(userId);
       }
     },
   };
