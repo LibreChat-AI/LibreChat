@@ -29,6 +29,8 @@ type ModelSelectorContextType = {
   mappedEndpoints: Endpoint[];
   agentsMap: t.TAgentsMap | undefined;
   endpointsConfig: t.TEndpointsConfig;
+  /** The endpoint list's first load is still in flight. */
+  endpointsLoading: boolean;
 
   // Functions
   endpointRequiresUserKey: (endpoint: string) => boolean;
@@ -60,7 +62,7 @@ interface ModelSelectorProviderProps {
 export function ModelSelectorProvider({ children, startupConfig }: ModelSelectorProviderProps) {
   const agentsReady = useCatalogReady('agents');
   const agentsMap = useAgentsMapContext();
-  const { data: endpointsConfig } = useGetEndpointsQuery();
+  const { data: endpointsConfig, isLoading: endpointsLoading } = useGetEndpointsQuery();
   const { endpoint, model, spec, agent_id, getConversation, newConversation, only, onSelectModel } =
     useModelSelectorChatContext();
   const localize = useLocalize();
@@ -270,6 +272,7 @@ export function ModelSelectorProvider({ children, startupConfig }: ModelSelector
       modelSpecs,
       mappedEndpoints,
       endpointsConfig,
+      endpointsLoading,
       handleSelectSpec,
       handleSelectModel,
       setSelectedValues,
@@ -288,6 +291,7 @@ export function ModelSelectorProvider({ children, startupConfig }: ModelSelector
       modelSpecs,
       mappedEndpoints,
       endpointsConfig,
+      endpointsLoading,
       handleSelectSpec,
       handleSelectModel,
       setSelectedValues,

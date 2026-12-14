@@ -40,9 +40,12 @@ jest.mock('../components', () => ({
   renderEndpoints: () => null,
   renderSearchResults: () => null,
   renderCustomGroups: () => null,
+  PinnedItems: () => null,
+  SkeletonRows: () => null,
 }));
 jest.mock('../DialogManager', () => ({ __esModule: true, default: () => null }));
 jest.mock('../CustomMenu', () => ({
+  CustomMenuGroup: () => null,
   CustomMenu: ({
     trigger,
     popoverClassName,

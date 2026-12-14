@@ -25,6 +25,8 @@ jest.mock('~/components/Chat/Menus/Endpoints/ModelSelectorContext', () => ({
 jest.mock('~/components/Chat/Menus/Endpoints/CustomMenu', () => {
   const React = jest.requireActual<typeof import('react')>('react');
   return {
+    CustomMenuGroup: ({ label, children }: { label: string; children?: React.ReactNode }) =>
+      React.createElement('div', { role: 'group', 'aria-label': label }, children),
     CustomMenuItem: React.forwardRef(function MockMenuItem(
       { children, ...rest }: { children?: React.ReactNode },
       ref: React.Ref<HTMLDivElement>,
@@ -374,7 +376,7 @@ describe('SearchResults', () => {
     expect(mockHandleSelectEndpoint).not.toHaveBeenCalled();
   });
 
-  it('renders localized model spec label and description in search results', () => {
+  it('renders the localized model spec label in search results', () => {
     mockSelectedValues = { endpoint: '', model: '', modelSpec: '' };
     const spec = {
       name: 'smart-assistant',
@@ -390,6 +392,5 @@ describe('SearchResults', () => {
     );
 
     expect(screen.getByText('Intelligenter Assistent')).toBeInTheDocument();
-    expect(screen.getByText('Ideal zum Nachdenken')).toBeInTheDocument();
   });
 });

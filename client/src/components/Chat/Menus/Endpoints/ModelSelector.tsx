@@ -5,6 +5,8 @@ import { Skeleton, TooltipAnchor } from '@librechat/client';
 import { Constants, QueryKeys, isAgentsEndpoint } from 'librechat-data-provider';
 import type { ModelSelectorProps } from '~/common';
 import {
+  SkeletonRows,
+  PinnedItems,
   renderModelSpecs,
   renderEndpoints,
   renderSearchResults,
@@ -15,10 +17,10 @@ import { isModelSelectorResolving, readTriggerWidth, writeTriggerWidth } from '.
 import { ModelSelectorProvider, useModelSelectorContext } from './ModelSelectorContext';
 import { useShortcutAriaKey, useShortcutHint } from '~/hooks/useKeyboardShortcuts';
 import { useGetEndpointsQuery, useGetStartupConfig } from '~/data-provider';
+import { CustomMenu as Menu, CustomMenuGroup } from './CustomMenu';
 import { getSelectedIcon, getDisplayValue } from './utils';
 import { activateCatalog } from '~/hooks/useCatalogWarmup';
 import { useLocale } from '~/Providers/LocaleContext';
-import { CustomMenu as Menu } from './CustomMenu';
 import { isModelSelectorShown } from './shown';
 import DialogManager from './DialogManager';
 import { useLocalize } from '~/hooks';
@@ -44,6 +46,24 @@ export interface ModelSelectorField {
   popoverClassName?: string;
 }
 
+/** The menu's Presets section: ungrouped specs, then the spec groups that match no endpoint.
+ *  Specs grouped under an endpoint's name stay in that endpoint's submenu. */
+function Presets() {
+  const localize = useLocalize();
+  const { modelSpecs, mappedEndpoints, selectedValues } = useModelSelectorContext();
+  const presets = [
+    ...(renderModelSpecs(
+      modelSpecs?.filter((spec) => !spec.group) || [],
+      selectedValues.modelSpec || '',
+    ) ?? []),
+    ...renderCustomGroups(modelSpecs || [], mappedEndpoints ?? []),
+  ];
+  if (!presets.length) {
+    return null;
+  }
+  return <CustomMenuGroup label={localize('com_ui_presets')}>{presets}</CustomMenuGroup>;
+}
+
 export function ModelSelectorContent({
   field,
   resolving = false,
@@ -66,6 +86,7 @@ export function ModelSelectorContent({
     modelSpecs,
     mappedEndpoints,
     endpointsConfig,
+    endpointsLoading,
     // State
     searchValue,
     searchResults,
@@ -194,7 +215,7 @@ export function ModelSelectorContent({
           });
         }}
         onSearch={(value) => setSearchValue(value)}
-        combobox={<input id={field ? `${field.id}-search` : 'model-search'} placeholder=" " />}
+        combobox={<input id={field ? `${field.id}-search` : 'model-search'} />}
         comboboxLabel={localize('com_endpoint_search_models')}
         trigger={trigger}
       >
@@ -202,15 +223,16 @@ export function ModelSelectorContent({
           renderSearchResults(searchResults, localize, searchValue)
         ) : (
           <>
-            {/* Render ungrouped modelSpecs (no group field) */}
-            {renderModelSpecs(
-              modelSpecs?.filter((spec) => !spec.group) || [],
-              selectedValues.modelSpec || '',
-            )}
-            {/* Render endpoints (will include grouped specs matching endpoint names) */}
-            {renderEndpoints(mappedEndpoints ?? [])}
-            {/* Render custom groups (specs with group field not matching any endpoint) */}
-            {renderCustomGroups(modelSpecs || [], mappedEndpoints ?? [])}
+            <PinnedItems />
+            <Presets />
+            <CustomMenuGroup label={localize('com_ui_providers')}>
+              {/* Endpoints, each holding the specs grouped under its name */}
+              {!mappedEndpoints?.length && endpointsLoading ? (
+                <SkeletonRows />
+              ) : (
+                renderEndpoints(mappedEndpoints ?? [])
+              )}
+            </CustomMenuGroup>
           </>
         )}
       </Menu>
