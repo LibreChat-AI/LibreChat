@@ -80,6 +80,8 @@ module.exports = {
         'shortcut-shake': 'shortcut-shake 0.25s ease-in-out',
         'logo-blink': 'logo-blink 3s infinite',
         'refresh-link-spin': 'refresh-link-spin 300ms cubic-bezier(0.23, 1, 0.32, 1)',
+        /** One full turn of a rotate or refresh icon, as long as its button holds disabled. */
+        'rotate-once': 'refresh-link-spin 1s cubic-bezier(0.23, 1, 0.32, 1)',
         'reset-spin': 'reset-spin 300ms cubic-bezier(0.23, 1, 0.32, 1)',
       },
     },

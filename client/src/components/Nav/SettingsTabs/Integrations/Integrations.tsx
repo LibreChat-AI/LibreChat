@@ -1,10 +1,11 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useAtom } from 'jotai';
 import { Webhook } from 'lucide-react';
-import { Alert, Button, Chip, OGDialog, GithubIcon, OGDialogTemplate } from '@librechat/client';
+import { Alert, Button, Chip, GithubIcon } from '@librechat/client';
 import type { ComponentType, ReactNode } from 'react';
 import type { IntegrationDialog } from '~/components/Events/state';
 import {
+  useEventSources,
   useEventDeadLetters,
   useEventSetupAccess,
   useEventSetupConnections,
@@ -19,8 +20,8 @@ import DiscordSettings from '~/components/Channels/discord/Settings';
 import { ProviderIcon } from '~/components/Events/Provider';
 import Workspaces from '~/components/Channels/Workspaces';
 import Letters from '~/components/Events/Letters';
-import Sources from '~/components/Events/Sources';
 import { setups } from './setups';
+import Webhooks from './Webhooks';
 import Detail from './Detail';
 import { cn } from '~/utils';
 
@@ -64,6 +65,7 @@ export default function Integrations() {
     access.data != null &&
     (access.data.read === true || access.data.manage === true || access.data.use === true);
   const list = useEventSetupConnections(canList);
+  const sources = useEventSources(canList);
   /**
    * The first page Letters reads itself; failed deliveries show once there are some, or when
    * they could not be read, so Letters can say so and offer Retry.
@@ -170,12 +172,17 @@ export default function Integrations() {
       row: <DiscordSettings />,
     });
   }
+  const sourceCount = sources.data?.sources.length ?? 0;
   if (canList) {
     entries.push({
       key: 'webhook',
       name: localize('com_ui_events_provider_webhooks'),
       icon: <Webhook className={markClass} aria-hidden="true" />,
-      connected: false,
+      detail:
+        sourceCount > 0
+          ? localize('com_ui_integrations_endpoints', { count: sourceCount })
+          : undefined,
+      connected: sourceCount > 0,
     });
   }
 
@@ -346,16 +353,12 @@ export default function Integrations() {
         ) : null,
       )}
       {canList && access.data != null && (
-        <OGDialog open={open === 'webhook'} onOpenChange={close} triggerRef={triggerRef}>
-          <OGDialogTemplate
-            className="w-11/12 max-w-2xl"
-            mainClassName="max-h-[70vh] overflow-y-auto"
-            title={localize('com_ui_events_provider_webhooks')}
-            showCloseButton={true}
-            showCancelButton={false}
-            main={<Sources access={access.data} />}
-          />
-        </OGDialog>
+        <Webhooks
+          open={open === 'webhook'}
+          access={access.data}
+          onOpenChange={close}
+          triggerRef={triggerRef}
+        />
       )}
     </div>
   );
