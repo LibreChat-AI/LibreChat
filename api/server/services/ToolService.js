@@ -47,6 +47,9 @@ const {
   findShadowedServerNames,
   isNormalizationSensitiveName,
   AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE,
+  asMCPLoadError,
+  createMCPLoad,
+  denyMCPLoad,
   isFatalAgentInitializationError,
   codeExecutionAuthHeaders,
   createLaneGitRecorder,
@@ -540,10 +543,11 @@ async function loadToolDefinitionsWrapper({
     canUseTool,
     filter: isDefinitionToolAllowed,
   });
+  denyMCPLoad(getMCPRequestContext(req, res), agent.id, agent.tools, canUseMCP);
 
   if (!filteredTools || filteredTools.length === 0) {
     if (hasExpectedMCPTools) {
-      throw createExpectedMCPToolsUnavailableError(agent.name);
+      throw asMCPLoadError(req, createExpectedMCPToolsUnavailableError(agent.name));
     }
     return { toolDefinitions: [] };
   }
@@ -581,6 +585,7 @@ async function loadToolDefinitionsWrapper({
    * fail closed when the audit is incomplete.
    */
   let defsFilteredTools = filteredTools;
+  const load = createMCPLoad(getMCPRequestContext(req, res));
   /** Complete audit names, forwarded to the definitions loader so its alias
    *  fallback can tell "server not found" from "server found but currently
    *  unavailable" — only the former may fall back to the raw alias. */
@@ -615,6 +620,7 @@ async function loadToolDefinitionsWrapper({
           logger.warn(
             `[Tool Definitions] Skipping MCP tool "${tool}": server "${serverName}" is shadowed by a name collision (or the collision audit is unavailable); rename one server or retry.`,
           );
+          load.setAside(serverName);
           return false;
         }
         return true;
@@ -735,10 +741,11 @@ async function loadToolDefinitionsWrapper({
         req.user?.role,
         { idOnTheSource: req.user?.idOnTheSource },
       );
-    } catch {
+    } catch (error) {
       logger.warn(
         '[Tool Definitions] MCP registry unavailable; skipping tool exposure for one server',
       );
+      load.failed(serverName, error);
       return null;
     }
 
@@ -746,6 +753,7 @@ async function loadToolDefinitionsWrapper({
       logger.warn(
         '[Tool Definitions] Skipping one MCP server because its configuration is unavailable',
       );
+      load.unconfigured(serverName);
       return null;
     }
 
@@ -762,6 +770,7 @@ async function loadToolDefinitionsWrapper({
       logger.warn('[Tool Definitions] Skipping one MCP server with missing user configuration', {
         missingVariableCount: missingUserVars.length,
       });
+      load.incomplete(serverName);
       return null;
     }
 
@@ -812,6 +821,7 @@ async function loadToolDefinitionsWrapper({
       mcpApps,
     });
 
+    load.reinit(serverName, result);
     rememberMCPAvailableTools(serverName, result?.availableTools);
     return oauthDeferral.resolveReconnectTools(serverName, serverConfig, result?.availableTools);
   };
@@ -1074,8 +1084,9 @@ async function loadToolDefinitionsWrapper({
     }
   }
 
+  load.end(agent.id, mcpResolution?.unloaded ?? [], pendingOAuthServers);
   if (hasExpectedMCPTools && mcpResolution?.resolvedToolCount === 0) {
-    throw createExpectedMCPToolsUnavailableError(agent.name);
+    throw asMCPLoadError(req, createExpectedMCPToolsUnavailableError(agent.name));
   }
 
   /** @type {Record<string, string>} */
@@ -1271,9 +1282,10 @@ async function loadAgentTools({
         isContentFilterError(error) ||
         !agent.tools?.some(isExpectedMCPTool)
       ) {
-        throw error;
+        // A strict run stopped at a server's credential is refused with the servers' state.
+        throw asMCPLoadError(req, error);
       }
-      throw createExpectedMCPToolsUnavailableError(agent.name, error);
+      throw asMCPLoadError(req, createExpectedMCPToolsUnavailableError(agent.name, error));
     }
   }
 

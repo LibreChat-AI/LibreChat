@@ -35,8 +35,10 @@ import {
   LIBRECHAT_CHECKPOINT_NAMESPACE_KEY,
 } from '../checkpointer';
 import { combineResponseSegments, seedResponseAggregator } from './segments';
+import { AgentRunBalanceError, MCP_NOT_READY_MESSAGE } from '../errors';
 import { checkpointOwnerNamespacePrefix } from '~/stream/checkpoints';
 import { getRunDiscoveredTools, getRunMCPToolAliases } from '../run';
+import { PreflightError, refusedMCP } from '../authority/readiness';
 import { markNativeCodeToolApprovalRequests } from '../hitl/byom';
 import { resolveAgentBuilderAllowAlwaysPolicy } from '../builder';
 import { assertCodeExecutionApprovalBinding } from '../execution';
@@ -50,7 +52,6 @@ import { cleanupResponseCheckpoint } from './checkpoint';
 import { createResponseRetirement } from './retirement';
 import { collectReachableAgents } from '../traversal';
 import { pauseResponseForReview } from './pause';
-import { AgentRunBalanceError } from '../errors';
 import { generateResponseId } from './service';
 import { responseTenantId } from './scope';
 
@@ -160,6 +161,13 @@ export interface ResponseExecutionRuntime {
 function backgroundFailure(error: unknown): ResponseError {
   if (error instanceof AgentRunBalanceError)
     return { type: error.type, code: error.code, message: error.message };
+  // A strict run refused because an MCP server it needs did not load, as a foreground one is.
+  if (error instanceof PreflightError)
+    return {
+      type: error.status === 503 ? 'server_error' : 'invalid_request',
+      code: error.code,
+      message: MCP_NOT_READY_MESSAGE,
+    };
   return {
     type: 'server_error',
     code: 'execution_failed',
@@ -423,6 +431,7 @@ export function createResponseExecutionRuntime(
             completed_at: Math.floor(Date.now() / 1000),
             required_action: undefined,
             error: cancelled ? null : backgroundFailure(error),
+            ...(!cancelled && { mcp: refusedMCP(error) }),
           };
           let final = result;
           if (cancelled)

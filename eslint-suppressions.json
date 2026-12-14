@@ -106,14 +106,6 @@
       "count": 10
     }
   },
-  "client/src/components/Chat/Messages/Content/EditMessage.tsx": {
-    "design/disabled-recipe": {
-      "count": 1
-    },
-    "shadcn/no-restyle": {
-      "count": 9
-    }
-  },
   "client/src/components/Chat/Messages/Content/Parts/ArtifactRow.tsx": {
     "shadcn/no-restyle": {
       "count": 7

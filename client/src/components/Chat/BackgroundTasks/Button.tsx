@@ -1,7 +1,8 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
-import { Button, IconButton, TooltipAnchor } from '@librechat/client';
-import { ListTodo, Maximize2, Minimize2, Square, X } from 'lucide-react';
+import { Maximize2, Minimize2 } from 'lucide';
+import { ListTodo, Square, X } from 'lucide-react';
+import { Button, MorphIcon, IconButton, TooltipAnchor } from '@librechat/client';
 import {
   useOpenSubagentPanel,
   durableSubagentSelection,
@@ -172,11 +173,7 @@ function BackgroundTasksButton({
             onClick={() => setWide((value) => !value)}
             className="max-sm:hidden"
           >
-            {wide ? (
-              <Minimize2 className="size-4" aria-hidden="true" />
-            ) : (
-              <Maximize2 className="size-4" aria-hidden="true" />
-            )}
+            <MorphIcon icon={wide ? Minimize2 : Maximize2} className="size-4" />
           </Button>
           <Ariakit.PopoverDismiss aria-label={localize('com_ui_close')} className={iconButtonClass}>
             <X className="size-4" aria-hidden="true" />

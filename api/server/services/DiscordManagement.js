@@ -4,7 +4,6 @@ const {
   createDiscordManagementRuntime,
   createDiscordManagementSettingsReader,
   createDiscordDeploymentKeys,
-  createProxyAwareFetch,
   standardCache,
 } = require('@librechat/api');
 const {
@@ -37,7 +36,7 @@ module.exports = createDiscordManagementRuntime({
   link: require('./DiscordControl').link.callback,
   publicBaseUrl: process.env.DOMAIN_SERVER,
   clientBaseUrl: process.env.DOMAIN_CLIENT,
-  fetch: createProxyAwareFetch(),
+  fetch: require('./DiscordControl').fetchDiscord,
   cache: standardCache(CacheKeys.DISCORD_METADATA),
   logger,
 });

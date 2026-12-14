@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
-import { channelSnowflakeSchema } from 'librechat-data-provider';
+import { channelSnowflakeSchema, discordIconHashSchema } from 'librechat-data-provider';
 import type { CommandName } from './manifest';
 import { desired, remoteCommands } from './manifest';
 
@@ -43,14 +43,27 @@ const channelSchema = z.object({
     .transform((value) => value ?? []),
 });
 const guildSchema = z.object({ id: channelSnowflakeSchema, name: z.string().min(1).max(256) });
+/** A malformed image hash is dropped rather than failing the read it rides on. */
+const iconSchema = discordIconHashSchema
+  .nullish()
+  .catch(undefined)
+  .transform((value) => value ?? undefined);
+const guildIconSchema = guildSchema.extend({ icon: iconSchema });
 const applicationSchema = z.object({
   id: channelSnowflakeSchema,
   name: z.string().min(1).max(100),
-  bot: z.object({ id: channelSnowflakeSchema, bot: z.literal(true).optional() }).optional(),
+  icon: iconSchema,
+  bot: z
+    .object({ id: channelSnowflakeSchema, bot: z.literal(true).optional(), avatar: iconSchema })
+    .optional(),
   verify_key: z.string().regex(/^[a-f0-9]{64}$/i),
   bot_require_code_grant: z.boolean(),
 });
-const botSchema = z.object({ id: channelSnowflakeSchema, bot: z.literal(true) });
+const botSchema = z.object({
+  id: channelSnowflakeSchema,
+  bot: z.literal(true),
+  avatar: iconSchema,
+});
 const grantSchema = z.object({
   access_token: z.string().min(1).max(4096),
   token_type: z.literal('Bearer'),
@@ -120,12 +133,16 @@ export interface VerifiedDiscordApplication {
   botUserId: string;
   publicKey: string;
   name: string;
+  /** Public image hashes: the application's icon and its bot user's avatar. */
+  icon?: string;
+  avatar?: string;
 }
 
 export interface VerifiedDiscordGuildInstallation {
   application: VerifiedDiscordApplication;
   guildId: string;
   guildName: string;
+  guildIcon?: string;
 }
 export type DiscordProviderError =
   | 'invalid_input'
@@ -201,6 +218,17 @@ export interface DiscordProviderClient {
   exchangeGuild(
     input: ExchangeDiscordGuild,
   ): Promise<DiscordProviderResult<VerifiedDiscordGuildInstallation>>;
+  /** Reads the application's icon and its bot's avatar hashes with the bot token. */
+  applicationIcon(input: {
+    applicationId: string;
+    botToken: string;
+  }): Promise<DiscordProviderResult<{ icon?: string; avatar?: string }>>;
+  /** Reads a server's public icon hash with the bot token; absent when the server has none. */
+  guildIcon(input: {
+    applicationId: string;
+    guildId: string;
+    botToken: string;
+  }): Promise<DiscordProviderResult<{ icon?: string }>>;
   /** Authorization URL that only identifies the Discord account, bound to a PKCE challenge. */
   identityURL(input: {
     applicationId: string;
@@ -221,6 +249,7 @@ class ProviderFailure extends Error {
   constructor(
     readonly code: DiscordProviderError,
     readonly retryAfterMs?: number,
+    readonly global = false,
   ) {
     super(code);
   }
@@ -306,7 +335,7 @@ function computeChannelPermissions(input: {
  */
 export function createDiscordProviderClient(deps: {
   config: DiscordProviderConfig;
-  fetch: (url: string, init: RequestInit) => Promise<Response>;
+  fetch: (url: string, init: RequestInit, applicationId?: string) => Promise<Response>;
   cache?: DiscordMetadataCache;
   lookups?: DiscordLookupState;
 }): DiscordProviderClient {
@@ -324,7 +353,11 @@ export function createDiscordProviderClient(deps: {
   )
     throw new TypeError('Invalid Discord provider configuration');
 
-  async function request(path: string, init: RequestInit): Promise<unknown> {
+  async function request(
+    path: string,
+    init: RequestInit,
+    applicationId?: string,
+  ): Promise<unknown> {
     const controller = new AbortController();
     let rejectTimeout: (reason: ProviderFailure) => void = () => {};
     const expired = new Promise<never>((_resolve, reject) => {
@@ -335,12 +368,16 @@ export function createDiscordProviderClient(deps: {
       controller.abort();
     }, requestTimeoutMs);
     async function read(): Promise<unknown> {
-      const response = await deps.fetch(`${api}${path}`, {
-        ...init,
-        cache: 'no-store',
-        redirect: 'error',
-        signal: controller.signal,
-      });
+      const response = await deps.fetch(
+        `${api}${path}`,
+        {
+          ...init,
+          cache: 'no-store',
+          redirect: 'error',
+          signal: controller.signal,
+        },
+        applicationId,
+      );
       if (controller.signal.aborted) {
         void response.body?.cancel().catch(() => {});
         failure('timeout');
@@ -356,6 +393,8 @@ export function createDiscordProviderClient(deps: {
           throw new ProviderFailure(
             'rate_limited',
             Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds * 1000) : 1000,
+            response.headers.get('x-ratelimit-scope') === 'global' ||
+              response.headers.get('x-ratelimit-global') === 'true',
           );
         }
         if (response.status >= 500) failure('provider_unavailable');
@@ -416,13 +455,15 @@ export function createDiscordProviderClient(deps: {
     token: string,
     schema: z.ZodType<T>,
     fresh = false,
+    applicationId?: string,
   ): Promise<T> {
     const owner = createHash('sha256').update(token).digest('hex');
     const key = `${owner}:${kind}:${path}`;
-    const until = lookups.pausedUntil.get(owner);
-    if (until !== undefined) {
+    for (const id of [owner, key]) {
+      const until = lookups.pausedUntil.get(id);
+      if (until === undefined) continue;
       if (until > Date.now()) failure('rate_limited');
-      lookups.pausedUntil.delete(owner);
+      lookups.pausedUntil.delete(id);
     }
     if (cache && !fresh) {
       let stored: unknown;
@@ -446,18 +487,24 @@ export function createDiscordProviderClient(deps: {
       try {
         const value = parse(
           schema,
-          await request(path, { headers: { Authorization: `Bot ${token}` } }),
+          await request(path, { headers: { Authorization: `Bot ${token}` } }, applicationId),
         );
         await remember(value, metadataCacheMs);
         return value;
       } catch (error) {
         if (error instanceof ProviderFailure && error.code === 'provider_refused')
           await remember({ refused: error.code }, Math.min(metadataCacheMs, refusalCacheMs));
-        if (error instanceof ProviderFailure && error.code === 'rate_limited')
-          lookups.pausedUntil.set(
-            owner,
-            Date.now() + Math.min(error.retryAfterMs ?? 1000, maxPauseMs),
-          );
+        if (error instanceof ProviderFailure && error.code === 'rate_limited') {
+          const id = error.global ? owner : key;
+          const until = Date.now() + Math.min(error.retryAfterMs ?? 1000, maxPauseMs);
+          lookups.pausedUntil.set(id, until);
+          setTimeout(
+            () => {
+              if (lookups.pausedUntil.get(id) === until) lookups.pausedUntil.delete(id);
+            },
+            Math.max(0, until - Date.now()),
+          ).unref();
+        }
         throw error;
       }
     };
@@ -476,8 +523,15 @@ export function createDiscordProviderClient(deps: {
     snowflake(input.applicationId);
     credential(input.botToken);
     const [app, bot] = await Promise.all([
-      lookup('application', '/applications/@me', input.botToken, applicationSchema, input.fresh),
-      lookup('bot', '/users/@me', input.botToken, botSchema, input.fresh),
+      lookup(
+        'application',
+        '/applications/@me',
+        input.botToken,
+        applicationSchema,
+        input.fresh,
+        input.applicationId,
+      ),
+      lookup('bot', '/users/@me', input.botToken, botSchema, input.fresh, input.applicationId),
     ]);
     if (
       app.id !== input.applicationId ||
@@ -488,11 +542,14 @@ export function createDiscordProviderClient(deps: {
     )
       failure('application_changed');
     if (!app.bot_require_code_grant) failure('unsupported_installation');
+    const avatar = bot.avatar ?? app.bot?.avatar;
     return {
       applicationId: app.id,
       botUserId: bot.id,
       publicKey: app.verify_key.toLowerCase(),
       name: app.name,
+      ...(app.icon && { icon: app.icon }),
+      ...(avatar && { avatar }),
     };
   }
 
@@ -511,6 +568,7 @@ export function createDiscordProviderClient(deps: {
         const data = await request(
           '/applications/' + applicationId + '/commands?with_localizations=true',
           { headers: { Authorization: 'Bot ' + token } },
+          applicationId,
         );
         return { ok: true, value: parse(remoteCommands, data) };
       } catch (error) {
@@ -529,6 +587,7 @@ export function createDiscordProviderClient(deps: {
             headers: { Authorization: 'Bot ' + token, 'Content-Type': 'application/json' },
             body: JSON.stringify(desired(name)),
           },
+          applicationId,
         );
         return { ok: true, value: data };
       } catch (error) {
@@ -549,14 +608,29 @@ export function createDiscordProviderClient(deps: {
         });
         const targetMemberId = memberId ?? bot.botUserId;
         const [channel, guild, member] = await Promise.all([
-          lookup('channel', `/channels/${channelId}`, botToken, channelSchema, fresh),
-          lookup('roles', `/guilds/${guildId}`, botToken, guildPermissionsSchema, fresh),
+          lookup(
+            'channel',
+            `/channels/${channelId}`,
+            botToken,
+            channelSchema,
+            fresh,
+            application.applicationId,
+          ),
+          lookup(
+            'roles',
+            `/guilds/${guildId}`,
+            botToken,
+            guildPermissionsSchema,
+            fresh,
+            application.applicationId,
+          ),
           lookup(
             'member',
             `/guilds/${guildId}/members/${targetMemberId}`,
             botToken,
             guildMemberSchema,
             fresh,
+            application.applicationId,
           ),
         ]);
         if (channel.id !== channelId || channel.guild_id !== guildId || guild.id !== guildId)
@@ -624,6 +698,47 @@ export function createDiscordProviderClient(deps: {
           code_challenge_method: 'S256',
         }).toString();
         return { ok: true, value: url.toString() };
+      } catch (error) {
+        return resultError(error);
+      }
+    },
+    async applicationIcon(input) {
+      try {
+        snowflake(input.applicationId);
+        credential(input.botToken);
+        const app = await lookup(
+          'application',
+          '/applications/@me',
+          input.botToken,
+          applicationSchema,
+          false,
+          input.applicationId,
+        );
+        if (app.id !== input.applicationId) failure('application_changed');
+        const avatar = app.bot?.avatar;
+        return {
+          ok: true,
+          value: { ...(app.icon && { icon: app.icon }), ...(avatar && { avatar }) },
+        };
+      } catch (error) {
+        return resultError(error);
+      }
+    },
+    async guildIcon(input) {
+      try {
+        snowflake(input.applicationId);
+        snowflake(input.guildId);
+        credential(input.botToken);
+        const guild = await lookup(
+          'guild',
+          `/guilds/${input.guildId}`,
+          input.botToken,
+          guildIconSchema,
+          false,
+          input.applicationId,
+        );
+        if (guild.id !== input.guildId) failure('guild_changed');
+        return { ok: true, value: guild.icon ? { icon: guild.icon } : {} };
       } catch (error) {
         return resultError(error);
       }
@@ -726,12 +841,21 @@ export function createDiscordProviderClient(deps: {
           'guild',
           `/guilds/${grant.guild.id}`,
           input.botToken,
-          guildSchema,
+          guildIconSchema,
           true,
+          application.applicationId,
         );
         if (guild.id !== grant.guild.id) failure('guild_changed');
         // OAuth user tokens and provider payloads never leave this private exchange.
-        return { ok: true, value: { application, guildId: guild.id, guildName: guild.name } };
+        return {
+          ok: true,
+          value: {
+            application,
+            guildId: guild.id,
+            guildName: guild.name,
+            ...(guild.icon && { guildIcon: guild.icon }),
+          },
+        };
       } catch (error) {
         return resultError(error);
       }

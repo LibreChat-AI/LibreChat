@@ -32,7 +32,7 @@ import { getOAuthCallbackUrl } from '~/oauth/url';
 
 export type DiscordHttpConfig = Omit<
   DiscordChannelConfig,
-  'gateway' | 'nativeReviews' | 'inbox' | 'ingress'
+  'gateway' | 'nativeReviews' | 'inbox' | 'ingress' | 'edge' | 'worker' | 'pacer'
 >;
 
 export function createDiscordManagementSettingsReader(deps: {
@@ -55,12 +55,14 @@ const disabledProvider: DiscordProviderClient = {
   inspectChannel: async () => refused,
   authorizationURL: () => refused,
   exchangeGuild: async () => refused,
+  guildIcon: async () => refused,
+  applicationIcon: async () => refused,
   identityURL: () => refused,
   exchangeIdentity: async () => refused,
 };
 
 export function createDiscordProviderFactory(deps: {
-  fetch: (url: string, init: RequestInit) => Promise<Response>;
+  fetch: (url: string, init: RequestInit, applicationId?: string) => Promise<Response>;
   publicBaseUrl?: string;
   /** Shared metadata cache for read paths, bounded by `management.metadataCacheMs`. */
   cache?: DiscordMetadataCache;
@@ -96,7 +98,7 @@ export function createDiscordManagementRuntime(
     link?: (req: HttpRequest, res: HttpResponse) => Promise<boolean>;
     publicBaseUrl?: string;
     clientBaseUrl?: string;
-    fetch: (url: string, init: RequestInit) => Promise<Response>;
+    fetch: (url: string, init: RequestInit, applicationId?: string) => Promise<Response>;
     cache?: DiscordMetadataCache;
     logger: { error: (message: string, metadata: SafeErrorMetadata) => void };
   },
@@ -169,6 +171,9 @@ export function createDiscordManagementRuntime(
               commandRecreationTtlMs:
                 current?.commandRecreationTtlMs ?? config.commandRecreationTtlMs,
               applicationClaimTtlMs: current?.applicationClaimTtlMs ?? config.applicationClaimTtlMs,
+              iconRefreshMs: current?.management.iconRefreshMs ?? config.management.iconRefreshMs,
+              iconConcurrency:
+                current?.management.iconConcurrency ?? config.management.iconConcurrency,
             };
           },
         });

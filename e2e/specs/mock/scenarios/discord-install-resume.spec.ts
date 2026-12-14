@@ -107,12 +107,22 @@ for (const mode of [
     await page.route('https://discord.com/**', (route) =>
       route.fulfill({ contentType: 'text/plain', body: 'Mock authorization' }),
     );
-    await page.goto('/channels/discord/install?' + query);
-    await page.getByRole('button', { name: 'Continue', exact: true }).press('Enter');
+    // The dialog's Reconnect sends the same request and, on reauthentication, stores this record.
+    await page.goto('/c/new');
+    const path = '/channels/discord/install/resume?' + query;
+    await page.evaluate(
+      ([target, id, tenantId, lifetime]) =>
+        sessionStorage.setItem(
+          'discord-install-return',
+          JSON.stringify([target, id, tenantId, Date.now() + lifetime]),
+        ),
+      [path, operator.id, operator.tenantId, mode === 'expired' ? 60000 : 600000],
+    );
+    await page.goto(path);
     await expect(page.getByRole('alert')).toHaveText(
       'Sign in again to continue this Discord installation.',
     );
-    await page.getByRole('button', { name: 'Login', exact: true }).click();
+    await page.getByRole('button', { name: 'Sign in again', exact: true }).click();
     if (mode === 'interactive' || mode === 'expired') {
       const signIn = page.getByRole('button', { name: 'Sign in' });
       await expect(signIn).toBeVisible();
@@ -130,9 +140,10 @@ for (const mode of [
         applicationId: '123456789012345678',
         installationId: '550e8400-e29b-41d4-a716-446655440000',
       };
+      const returning = { id: operator.id, tenantId: operator.tenantId };
       expect(attempts).toEqual([
-        input,
-        { ...input, returning: { id: operator.id, tenantId: operator.tenantId } },
+        { ...input, returning },
+        { ...input, returning },
       ]);
     } else {
       await expect

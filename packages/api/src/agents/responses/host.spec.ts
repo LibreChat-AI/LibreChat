@@ -37,10 +37,12 @@ import { buildPendingBackgroundResponse, canonicalResponseJSON } from './backgro
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { createCheckpointNamespace } from '~/stream/checkpoints';
 import { createRequireApiKeyAuth } from '~/apiKeys/middleware';
+import { PreflightError } from '~/agents/authority/preflight';
 import { enrollAgentExecution } from '../remote/lifecycle';
 import { createResponseExecutionRuntime } from './runtime';
 import { createAgentRunConcurrency } from '../limits/runs';
 import { buildResponseInputChain } from './persistence';
+import { MCP_NOT_READY_MESSAGE } from '~/agents/errors';
 import { createBackgroundResponsesHost } from './host';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { createAgentRunEnvelope } from '../envelope';
@@ -1939,4 +1941,29 @@ it('fails a background response whose worker finds the owner out of balance, wit
     message: 'Insufficient token balance for this request.',
   });
   expect(modelCalled).toBe(false);
+});
+
+it('fails a background response refused for an MCP server it needs, with its code and servers', async () => {
+  const f = await fixture();
+  const refused = [
+    { server: 'warehouse', agentId: 'agent', status: 'mcp_reauth_required' as const },
+  ];
+  f.setGenerate(async () => {
+    // As a strict run's tool load refuses, once its tools have loaded and before the model.
+    throw new PreflightError(refused);
+  });
+
+  const created = await f.client
+    .post('/api/agents/v1/responses')
+    .auth(f.credential.key, { type: 'bearer' })
+    .send({ model: 'agent', input: 'Query the warehouse', background: true, store: true })
+    .expect(202);
+  const failed = await f.readUntil(created.body.id, 'failed');
+
+  expect(failed.body.error).toEqual({
+    type: 'invalid_request',
+    code: 'mcp_reauth_required',
+    message: MCP_NOT_READY_MESSAGE,
+  });
+  expect(failed.body.mcp).toEqual(refused);
 });

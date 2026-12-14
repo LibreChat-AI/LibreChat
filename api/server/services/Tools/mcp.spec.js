@@ -823,6 +823,31 @@ describe('scheduled MCP connection initialization', () => {
     });
   });
 
+  it('notes a server whose credential ended the load, so a strict run can name it', async () => {
+    const {
+      OpenIDReauthRequiredError,
+      createMCPRequestContext,
+      endMCPLoad,
+      readMCPLoad,
+    } = require('@librechat/api');
+    const failure = new OpenIDReauthRequiredError('Please sign in again');
+    const requestScopedConnections = createMCPRequestContext();
+    mockGetConnection.mockRejectedValueOnce(failure);
+
+    await expect(
+      reinitMCPServer({
+        user: { id: 'owner' },
+        serverName: 'Graph',
+        serverConfig: { type: 'streamable-http', url: 'https://mcp.example.com', source: 'yaml' },
+        requestScopedConnections,
+      }),
+    ).rejects.toBe(failure);
+    endMCPLoad(requestScopedConnections, 'agent_a', [{ server: 'Graph', listed: false }]);
+    expect(readMCPLoad(requestScopedConnections)).toEqual([
+      { server: 'Graph', agentId: 'agent_a', status: 'mcp_reauth_required' },
+    ]);
+  });
+
   it('preserves the connection error when the receipt store fails', async () => {
     const { OboTokenResolutionError } = require('@librechat/api');
     const failure = new OboTokenResolutionError('missing_upstream_provider', 'Provider missing');

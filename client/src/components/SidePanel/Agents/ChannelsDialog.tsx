@@ -1,7 +1,8 @@
 import { useId, useMemo, useState } from 'react';
-import { Search, MessageCircle } from 'lucide-react';
+import { Search } from 'lucide-react';
 import {
   Button,
+  DiscordIcon,
   FilterInput,
   OGDialog,
   OGDialogTitle,
@@ -26,13 +27,20 @@ const SlackLogo = ({ className }: { className?: string }): ReactElement => (
   <img src="assets/slack.svg" alt="" className={className} />
 );
 
+/** The Discord mark, sized by the icon box like the Slack one. */
+const DiscordLogo = ({ className }: { className?: string }): ReactElement => (
+  <span className={`${className ?? ''} flex [&_svg]:size-full`}>
+    <DiscordIcon />
+  </span>
+);
+
 /** Messaging apps an agent can be connected to; Slack is the first. */
 const CHANNELS: ChannelOption[] = [
   {
     kind: 'discord',
     name: 'com_ui_discord_name',
     description: 'com_ui_discord_channel_description',
-    icon: MessageCircle,
+    icon: DiscordLogo,
   },
   {
     kind: 'slack',
@@ -113,13 +121,13 @@ export default function ChannelsDialog({
                   const Icon = channel.icon;
                   return (
                     <li key={channel.kind}>
-                      <div className="border-border-light hover:border-border-medium hover:bg-surface-tertiary rounded-2xl border">
+                      <div className="border-border-light hover:border-border-medium hover:bg-surface-tertiary h-full rounded-2xl border">
                         <Button
                           type="button"
                           variant="card"
                           size="tile"
                           aria-describedby={`${id}-${channel.kind}`}
-                          className="w-full flex-col items-stretch"
+                          className="h-full w-full flex-col items-stretch"
                           onClick={() => onSelect(channel.kind)}
                         >
                           <span className="flex items-start gap-3">

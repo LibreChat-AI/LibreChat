@@ -191,6 +191,8 @@ export type { FlyoutProps } from './components/messages/Flyout';
 export { default as Feedback } from './components/messages/Feedback';
 export { default as MinimalHoverButtons } from './components/messages/MinimalHoverButtons';
 export { default as HoverButtons } from './components/messages/HoverButtons';
+export { EditorSurface } from './components/messages/Editor';
+export type { EditorSurfaceProps } from './components/messages/Editor';
 export { default as ContentRow } from './components/messages/ContentRow';
 export type { ContentRowProps } from './components/messages/ContentRow';
 export { default as MessageFooter } from './components/messages/MessageFooter';

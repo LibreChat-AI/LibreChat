@@ -1219,6 +1219,45 @@ describe('ToolService - Action Capability Gating', () => {
       });
     });
 
+    it('records a server the collision audit set aside as missing configuration', async () => {
+      const { resolveCollisionAuditNames } = require('~/server/services/MCP');
+      const { readMCPLoad, findMCPRequestContext } = jest.requireActual('@librechat/api');
+      const capabilities = [AgentCapabilities.tools];
+      const req = createMockReq(capabilities);
+      mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
+      // `ware house` normalizes to the name `ware_house` already has, so it is shadowed.
+      resolveCollisionAuditNames.mockResolvedValueOnce({
+        names: ['ware_house', 'ware house'],
+        complete: true,
+      });
+      mockLoadToolDefinitions.mockResolvedValueOnce({
+        toolDefinitions: [{ name: 'list_mcp_alpha', toolType: 'mcp' }],
+        toolRegistry: new Map(),
+        hasDeferredTools: false,
+        mcpResolution: { expectedToolCount: 1, resolvedToolCount: 1, unloaded: [] },
+      });
+
+      await loadAgentTools({
+        req,
+        res: {},
+        agent: {
+          id: 'agent_123',
+          tools: [
+            `list${Constants.mcp_delimiter}alpha`,
+            `search${Constants.mcp_delimiter}ware house`,
+          ],
+        },
+        definitionsOnly: true,
+      });
+
+      expect(mockLoadToolDefinitions.mock.calls[0][0].tools).not.toContain(
+        `search${Constants.mcp_delimiter}ware house`,
+      );
+      expect(readMCPLoad(findMCPRequestContext(req))).toEqual([
+        { server: 'ware house', agentId: 'agent_123', status: 'mcp_configuration_missing' },
+      ]);
+    });
+
     it('should filter MCP tool definitions when user lacks MCP server use permission', async () => {
       const { userCanUseMCPServers } = require('~/server/services/MCP');
       userCanUseMCPServers.mockResolvedValueOnce(false);

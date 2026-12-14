@@ -34,6 +34,7 @@ export * from './methods/discord/flow';
 export { createDiscordProofStorage } from './methods/discord/proof';
 export type { DiscordProofStorage, StartDiscordProof } from './methods/discord/proof';
 export type { DiscordProofView } from './models/discord/proof';
+export type { DiscordBucketStore, DiscordQuota } from './methods/discord/buckets';
 export { createDiscordInboxStorage } from './methods/discord/inbox';
 export type { DiscordInboxSubmission } from './methods/discord/inbox';
 export * from './methods/discord/effects';
@@ -45,6 +46,7 @@ export { createDiscordGuildStorage } from './methods/discord/guild';
 export {
   createDiscordApplicationStorage,
   createDiscordApplicationLookup,
+  createDiscordPublicKeys,
 } from './methods/discord/application';
 export { createSlackWorkspaceStorage } from './methods/slackWorkspace';
 export { createSlackRouteStorage } from './methods/slackRoute';
@@ -405,5 +407,11 @@ export type { DiscordApplicationAuthority } from './methods/discord/admission';
 export { createDiscordConsentStorage } from './methods/discord/consent';
 export type { DiscordConsentDestination } from './methods/discord/consent';
 
+export { configureDiscordClock } from './methods/discord/clock';
 export { createDiscordAckMarker } from './methods/discord/inbox';
+export { createDiscordHealthWriter } from './methods/discord/application';
+export { createDiscordPaceStore } from './methods/discord/pacer';
+export type { DiscordPaceStore, DiscordPaceState } from './methods/discord/pacer';
 export { createDiscordWebhookPause } from './methods/discord/pause';
+
+export type { DiscordDirectAdmission } from './methods/discord/consent';

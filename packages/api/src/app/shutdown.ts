@@ -108,7 +108,7 @@ export function isShutdownInProgress(): boolean {
  * safety net for long-lived connections such as SSE streams that may
  * not finish in time.
  */
-export function setupGracefulShutdown(server: Server): void {
+export function setupGracefulShutdown(server: Server | null = null): void {
   httpServer = server;
   for (const signal of SIGNALS) {
     process.on(signal, () => {

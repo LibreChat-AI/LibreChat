@@ -37,10 +37,13 @@ export function useProviderLinks(
 const status = (error: unknown) => (isAxiosError(error) ? error.response?.status : undefined);
 
 /** A failure the reader can act on: a changed link, a rate limit, or anything else. */
-export function failureLabel(error: unknown): TranslationKeys {
+export function failureLabel(
+  error: unknown,
+  fallback: TranslationKeys = 'com_ui_channel_link_error',
+): TranslationKeys {
   if (status(error) === 409) return 'com_ui_channel_link_changed';
   if (status(error) === 429) return 'com_ui_channel_links_rate_limited';
-  return 'com_ui_channel_link_error';
+  return fallback;
 }
 
 /**

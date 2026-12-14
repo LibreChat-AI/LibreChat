@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { channelSnowflakeSchema } from 'librechat-data-provider';
+import { channelSnowflakeSchema, discordIconHashSchema } from 'librechat-data-provider';
 import type { GuildRecord } from '~/models/discord/guild';
 import { createApplicationModel } from '~/models/discord/application';
 import { createDiscordApplicationStorage } from './application';
@@ -12,6 +12,7 @@ interface Installation {
   applicationRevision: string;
   guildId: string;
   name: string;
+  icon?: string;
   actorId: string;
   operationId: string;
   expectedRevision?: string;
@@ -24,6 +25,7 @@ const installation: z.ZodType<Installation> = z
     applicationRevision: z.uuid(),
     guildId: channelSnowflakeSchema,
     name: z.string().trim().min(1).max(256),
+    icon: discordIconHashSchema.optional(),
     actorId: z.string().min(1),
     operationId: z.uuid(),
     expectedRevision: z.uuid().optional(),
@@ -36,8 +38,16 @@ interface Guild {
   applicationId: string;
   guildId: string;
   name: string;
+  icon?: string;
   revision: string;
   state: 'active' | 'disconnected';
+}
+
+/** A server whose stored icon is missing or older than the refresh window. */
+interface StaleIcon {
+  installationId: string;
+  applicationId: string;
+  guildId: string;
 }
 
 type Result =
@@ -51,6 +61,7 @@ function view(row: GuildRecord): Guild {
     applicationId: row.applicationId,
     guildId: row.guildId,
     name: row.name,
+    ...(row.icon && { icon: row.icon }),
     revision: row.revision,
     state: row.state,
   };
@@ -201,9 +212,15 @@ export function createDiscordGuildStorage(db: typeof import('mongoose')) {
             ...(pending ? { pendingUntil: { $gt: new Date() } } : {}),
           },
           {
-            $set: { state: 'active', revision: command.operationId, name: command.name },
+            $set: {
+              state: 'active',
+              revision: command.operationId,
+              name: command.name,
+              iconCheckedAt: new Date(),
+              ...(command.icon && { icon: command.icon }),
+            },
             $max: { credentialEpoch: app.credentialEpoch },
-            $unset: { pendingUntil: '' },
+            $unset: { pendingUntil: '', ...(!command.icon && { icon: '' }) },
           },
           { new: true },
         )
@@ -225,6 +242,53 @@ export function createDiscordGuildStorage(db: typeof import('mongoose')) {
         };
       }
       return { ok: true, guild: view(result) };
+    },
+    /** Active servers among `installationIds` whose icon was not read since `before`. */
+    async stale(installationIds: string[], before: Date): Promise<StaleIcon[]> {
+      const ids = z.array(z.uuid()).max(100).parse(installationIds);
+      if (ids.length === 0) return [];
+      const rows = await guilds
+        .find({
+          tenantId: tenant() ?? null,
+          _id: { $in: ids },
+          state: 'active',
+          $or: [{ iconCheckedAt: { $exists: false } }, { iconCheckedAt: { $lt: before } }],
+        })
+        .select('_id applicationId guildId')
+        .read('primary')
+        .lean();
+      return rows.map((row) => ({
+        installationId: row._id,
+        applicationId: row.applicationId,
+        guildId: row.guildId,
+      }));
+    },
+    /**
+     * Claims one icon read, so concurrent dialog loads and processes read each server at most
+     * once per window. The claim stands even when the read fails.
+     */
+    async claimIcon(installationId: string, before: Date, at: Date): Promise<boolean> {
+      z.uuid().parse(installationId);
+      const result = await guilds.updateOne(
+        {
+          tenantId: tenant() ?? null,
+          _id: installationId,
+          state: 'active',
+          $or: [{ iconCheckedAt: { $exists: false } }, { iconCheckedAt: { $lt: before } }],
+        },
+        { $set: { iconCheckedAt: at } },
+      );
+      return result.modifiedCount === 1;
+    },
+    /** Stores a read made under the claim at `at`; a newer install or claim wins. */
+    async storeIcon(installationId: string, at: Date, icon?: string): Promise<boolean> {
+      z.uuid().parse(installationId);
+      if (icon !== undefined) discordIconHashSchema.parse(icon);
+      const result = await guilds.updateOne(
+        { tenantId: tenant() ?? null, _id: installationId, state: 'active', iconCheckedAt: at },
+        icon ? { $set: { icon } } : { $unset: { icon: '' } },
+      );
+      return result.matchedCount === 1;
     },
     async disconnect(
       applicationId: string,

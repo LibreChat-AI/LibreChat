@@ -23,6 +23,12 @@ docker compose -f docker-compose.yml -f docker-compose.discord.yml --profile dis
 
 The gateway listens on loopback port 3082 by default. Change the host port with `DISCORD_GATEWAY_PORT`. Route HTTPS POST requests for `/discord/<application-id>/interactions` to that port, preserving the raw request body and Discord signature headers. Route `/api/channels/discord/oauth/callback` to the ordinary LibreChat API. Keep control routes, health checks and metrics internal. The signed gateway uses HTTP, with native Discord ingestion and private Discord approvals off.
 
+### Verify interactions at the edge
+
+Give the API the private Ed25519 signing key in `DISCORD_EDGE_SIGNING_KEY` as base64-encoded PKCS#8 DER. Give the gateway the matching public key in `DISCORD_EDGE_VERIFY_KEY` as base64-encoded SPKI DER. Keep the private key on the API. The gateway uses its existing dedicated service credential to fetch the signed manifest of registered applications.
+
+Upgrade every API replica before enabling the public key on the gateway. The gateway verifies signed PING locally and advertises direct replies for eligible commands. A gateway without the verification key uses the existing relay. Before downgrading an API, disable the gateway verification key and allow up to 15 minutes for existing direct interactions to expire.
+
 ## Account linking modes
 
 `/link` proves that the Discord member who ran it and the LibreChat user who approves in the browser are the same person. Choose the proof with `endpoints.agents.channels.discord.linking.mode`.
@@ -73,6 +79,10 @@ endpoints:
 ```
 
 A ceiling of `0` turns that limit off. The counters use Redis when `USE_REDIS` is set; if Redis is unavailable, requests are let through rather than refused.
+
+### Limit concurrent bot reads
+
+Set `endpoints.agents.channels.discord.pacer.readConcurrency` to an integer from 1 to 3. The default allows up to three requests to distinct Discord buckets. The remaining consecutive 401 allowance can further reduce that number. Set it to 1 to serialize operations while keeping the existing breaker threshold. A waiting write drains active readers before new reads begin. Half-open credential probes run alone. Reads that have not learned their Discord bucket wait for other reads on the same major resource.
 
 ## Logs and metrics
 
@@ -132,3 +142,9 @@ redelivered interaction is still recognized as a duplicate while `CREDS_KEY_PREV
 Upgrading to this release changes the stored format of queued interactions. Stop the gateway and
 let the queue drain before replacing the API pods, so no older pod claims an interaction it
 cannot read, and do not rotate `CREDS_KEY` in the same restart.
+
+### External Discord workers
+
+The default `api` placement supports Mongo-only deployments. With `endpoints.agents.channels.discord.worker.placement: external`, set `USE_REDIS=true` and `USE_REDIS_STREAMS=true` on the API and worker and point both at the same Redis store and prefix. The worker needs shared generation state to detect approval and OAuth prompts and to stop the correct generation. Startup fails if external placement uses process-local generation streams.
+
+Run `npm run discord:worker` with the API's Mongo, Redis, encryption settings and configuration. It consumes Discord jobs without binding an HTTP port. General agent-trigger deliveries stay on API hosts. Set `AGENT_TRIGGERS_SELF_URL` to the reachable API origin if the worker runs on a different host. SIGTERM drains the Discord worker and closes its database connection. Mongo polling recovers missed inbox notifications.

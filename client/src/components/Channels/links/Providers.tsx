@@ -1,5 +1,5 @@
 import { useId, useRef, useState } from 'react';
-import { Button } from '@librechat/client';
+import { Button, Chip } from '@librechat/client';
 import type { ChannelProviderSummary, ChannelLinkProvider } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import { ErrorCard } from '~/components/ui';
@@ -47,15 +47,13 @@ function Provider({
         <h3 className="text-text-primary text-sm font-medium">{name}</h3>
         <p className="text-text-secondary mt-0.5 text-xs">
           {localize(text.count, { count: summary.activeCount })}
-          {summary.attentionCount > 0 && (
-            <>
-              <span aria-hidden="true"> · </span>
-              {localize(text.attention, { count: summary.attentionCount })}
-            </>
-          )}
         </p>
       </div>
-      <Status kind={summary.status} />
+      {summary.attentionCount > 0 ? (
+        <Chip tone="warning">{localize(text.attention, { count: summary.attentionCount })}</Chip>
+      ) : (
+        <Status kind={summary.status} />
+      )}
       <Button
         ref={manageRef}
         variant="outline"
@@ -90,13 +88,13 @@ export default function Providers({ principalKey }: { principalKey: string }) {
       aria-labelledby={`${id}-title`}
       data-testid="channel-provider-links"
     >
-      <h2 id={`${id}-title`} className="sr-only">
+      <h2 id={`${id}-title`} className="text-text-primary text-sm font-semibold">
         {localize('com_ui_channel_link_personal')}
       </h2>
       {summary.isLoading && <Loading label="com_ui_channel_link_loading" />}
       {summary.isError && (
         <ErrorCard
-          message={localize('com_ui_channel_link_error')}
+          message={localize('com_ui_channel_links_read_error')}
           action={{ label: localize('com_ui_retry'), onClick: () => void summary.refetch() }}
         />
       )}

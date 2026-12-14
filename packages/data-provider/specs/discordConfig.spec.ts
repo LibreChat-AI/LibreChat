@@ -26,9 +26,29 @@ describe('Discord deployment policy', () => {
         ingressConcurrency: 32,
         workerPollMs: 1000,
       },
+      edge: { manifestLifetimeMs: 30000, maxApplications: 1024 },
+      worker: {
+        placement: 'api',
+        minPollMs: 100,
+        maxPollMs: 2000,
+        reclaimMs: 30000,
+        streamLength: 4096,
+        maxPendingSignals: 64,
+      },
+      pacer: {
+        invalidThreshold: 3,
+        readConcurrency: 3,
+        probeDelayMs: 60000,
+        maxProbeDelayMs: 3600000,
+        timeoutMs: 30000,
+      },
       inbox: {
+        receiptFallbackMs: 1500,
         leaseMs: 30000,
         scanLimit: 20,
+        recoveryCooldownMs: 1000,
+        recoveryScanLimit: 8,
+        clockRefreshMs: 30000,
         maxPendingPerApplication: 1000,
         maxPendingPerActor: 20,
         maxPendingPerChannel: 100,
@@ -42,7 +62,13 @@ describe('Discord deployment policy', () => {
       botPermissions: '0',
       applicationClaimTtlMs: 60_000,
       commandRecreationTtlMs: 60_000,
-      management: { readsPerMinute: 0, writesPerMinute: 0, metadataCacheMs: 0 },
+      management: {
+        readsPerMinute: 0,
+        writesPerMinute: 0,
+        metadataCacheMs: 0,
+        iconRefreshMs: 86_400_000,
+        iconConcurrency: 2,
+      },
       linking: { mode: 'oauth', proofLifetimeMs: 300_000, pinAttempts: 5 },
       gateway: { enabled: gateway },
       nativeReviews,
@@ -78,9 +104,11 @@ describe('Discord deployment policy', () => {
 
   it('keeps each management guard off until a deployment sets it', () => {
     const management = { readsPerMinute: 15, writesPerMinute: 30, metadataCacheMs: 45_000 };
-    expect(channelConfigSchema.parse({ discord: { management } }).discord?.management).toEqual(
-      management,
-    );
+    expect(channelConfigSchema.parse({ discord: { management } }).discord?.management).toEqual({
+      ...management,
+      iconRefreshMs: 86_400_000,
+      iconConcurrency: 2,
+    });
   });
 
   it.each([
@@ -90,6 +118,9 @@ describe('Discord deployment policy', () => {
     { writesPerMinute: 601 },
     { metadataCacheMs: 60_001 },
     { metadataCacheMs: -1 },
+    { iconRefreshMs: -1 },
+    { iconConcurrency: 0 },
+    { iconConcurrency: 17 },
     { burst: 5 },
   ])('rejects out-of-range management settings %j', (management) => {
     expect(channelConfigSchema.safeParse({ discord: { management } }).success).toBe(false);

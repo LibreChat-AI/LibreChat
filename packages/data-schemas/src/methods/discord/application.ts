@@ -1,14 +1,15 @@
-import { channelSnowflakeSchema } from 'librechat-data-provider';
+import { z } from 'zod';
+import { channelSnowflakeSchema, discordIconHashSchema } from 'librechat-data-provider';
 import type { DiscordRegistration, DiscordCommandName } from 'librechat-data-provider';
 import type { ApplicationRecord } from '~/models/discord/application';
 import type { DiscordApplicationAuthority } from './admission';
 import { consentCleared, createConsentModel } from '~/models/discord/consent';
 import { createApplicationModel } from '~/models/discord/application';
 import { runAsSystem, tenantStorage } from '~/config/tenantContext';
+import { activeDiscordOwners, active, tenant } from './authority';
 import { createChannelIndexGate } from '../channelIndexes';
 import { finishDiscordConfirmation } from './confirmation';
 import { createGuildModel } from '~/models/discord/guild';
-import { active, tenant } from './authority';
 import { readServerTime } from './clock';
 
 interface Credentials {
@@ -28,6 +29,7 @@ interface Application {
   botUserId: string;
   publicKey: string;
   name?: string;
+  healthStatus?: 'token_invalid';
 }
 
 type Write =
@@ -46,6 +48,7 @@ function metadata(record: ApplicationRecord): Application {
     revision: record.revision,
     botUserId: record.botUserId,
     publicKey: record.publicKey,
+    ...(record.healthStatus && { healthStatus: record.healthStatus }),
     ...(record.name == null ? {} : { name: record.name }),
   };
 }
@@ -333,7 +336,7 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
             {
               $set: { ...fields, revision, generation: current.generation ?? expectedRevision },
               $inc: { credentialEpoch: 1 },
-              $unset: { registrationChange: '' },
+              $unset: { registrationChange: '', healthStatus: '', healthObservedAt: '' },
             },
             { new: true, overwriteImmutable: true },
           )
@@ -422,6 +425,65 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
         code: (await active(db, actorId, tenantId)) ? 'claim_expired' : 'owner_unavailable',
       };
     },
+    /** Published applications among `applicationIds` whose images were not read since `before`. */
+    async staleIcons(applicationIds: string[], before: Date): Promise<string[]> {
+      const ids = z.array(channelSnowflakeSchema).max(100).parse(applicationIds);
+      if (ids.length === 0) return [];
+      const rows = await applications
+        .find({
+          tenantId: tenant() ?? null,
+          _id: { $in: ids },
+          pendingUntil: { $exists: false },
+          healthStatus: { $exists: false },
+          $or: [{ iconCheckedAt: { $exists: false } }, { iconCheckedAt: { $lt: before } }],
+        })
+        .select('_id')
+        .read('primary')
+        .lean();
+      return rows.map((row) => row._id);
+    },
+    /** Claims one image read per window; the claim stands even when the read fails. */
+    async claimIcon(applicationId: string, before: Date, at: Date): Promise<boolean> {
+      channelSnowflakeSchema.parse(applicationId);
+      const result = await applications.updateOne(
+        {
+          tenantId: tenant() ?? null,
+          _id: applicationId,
+          pendingUntil: { $exists: false },
+          $or: [{ iconCheckedAt: { $exists: false } }, { iconCheckedAt: { $lt: before } }],
+        },
+        { $set: { iconCheckedAt: at } },
+      );
+      return result.modifiedCount === 1;
+    },
+    /**
+     * Stores the images read at `at`. With `claimed`, only the read that holds the claim at `at`
+     * writes, so a later save or claim wins; without it the write is a fresh verified read.
+     */
+    async storeIcon(
+      applicationId: string,
+      at: Date,
+      images: { icon?: string; avatar?: string },
+      claimed = true,
+    ): Promise<boolean> {
+      channelSnowflakeSchema.parse(applicationId);
+      const icon = discordIconHashSchema.optional().parse(images.icon);
+      const avatar = discordIconHashSchema.optional().parse(images.avatar);
+      const unset = { ...(!icon && { icon: '' }), ...(!avatar && { avatar: '' }) };
+      const result = await applications.updateOne(
+        {
+          tenantId: tenant() ?? null,
+          _id: applicationId,
+          pendingUntil: { $exists: false },
+          ...(claimed && { iconCheckedAt: at }),
+        },
+        {
+          $set: { iconCheckedAt: at, ...(icon && { icon }), ...(avatar && { avatar }) },
+          ...(Object.keys(unset).length > 0 && { $unset: unset }),
+        },
+      );
+      return result.matchedCount === 1;
+    },
   };
 }
 
@@ -450,5 +512,91 @@ export function createDiscordApplicationLookup(db: typeof import('mongoose')) {
           generation: app.generation,
         }
       : null;
+  };
+}
+
+/** The edge receives only keys whose application and owner pass the ordinary ingress lookup. */
+export function createDiscordPublicKeys(db: typeof import('mongoose')) {
+  const model = createApplicationModel(db);
+  let resumeAfter: string | undefined;
+  return (limit: number): Promise<Array<{ id: string; key: string }>> =>
+    runAsSystem(async () => {
+      const result: Array<{ id: string; key: string }> = [];
+      let cursor = resumeAfter;
+      let remaining = Math.max(256, limit * 2);
+      while (remaining > 0) {
+        const size = Math.min(256, remaining);
+        const page = await model
+          .find({
+            ...(cursor && { _id: { $gt: cursor } }),
+            pendingUntil: { $exists: false },
+            publicKey: { $exists: true },
+            botUserId: { $exists: true },
+          })
+          .select('tenantId createdBy publicKey botUserId')
+          .sort({ _id: 1 })
+          .limit(size + 1)
+          .read('primary')
+          .lean();
+        const rows = page.slice(0, size);
+        if (!rows.length) {
+          resumeAfter = undefined;
+          return result;
+        }
+        const owners = await activeDiscordOwners(db, rows);
+        for (const row of rows) {
+          if (
+            row.publicKey &&
+            row.botUserId &&
+            owners.has(row.createdBy) &&
+            owners.get(row.createdBy) === (row.tenantId || undefined)
+          ) {
+            result.push({ id: row._id, key: row.publicKey });
+            if (result.length === limit) {
+              resumeAfter =
+                page.length > size || row !== rows[rows.length - 1] ? row._id : undefined;
+              return result;
+            }
+          }
+        }
+        if (page.length <= size) {
+          resumeAfter = undefined;
+          return result;
+        }
+        cursor = rows[rows.length - 1]._id;
+        remaining -= rows.length;
+      }
+      // Continue after ineligible owners on the next bounded refresh. Unknown keys relay to core.
+      resumeAfter = cursor;
+      return result;
+    });
+}
+
+/** A delayed breaker transition can update only the sealed credential it examined. */
+export function createDiscordHealthWriter(db: typeof import('mongoose')) {
+  const model = createApplicationModel(db);
+  return async (
+    id: string,
+    revision: string,
+    seal: string,
+    invalid: boolean,
+    observedAt: number,
+  ): Promise<boolean> => {
+    const result = await model.updateOne(
+      {
+        tenantId: tenant() ?? null,
+        _id: id,
+        revision,
+        encryptedBotToken: seal,
+        pendingUntil: { $exists: false },
+        $or: [{ healthObservedAt: { $exists: false } }, { healthObservedAt: { $lte: observedAt } }],
+      },
+      {
+        $set: { healthObservedAt: observedAt, ...(invalid && { healthStatus: 'token_invalid' }) },
+        ...(!invalid && { $unset: { healthStatus: '' } }),
+      },
+      { writeConcern: { w: 'majority', j: true } },
+    );
+    return result.matchedCount === 1;
   };
 }

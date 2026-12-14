@@ -228,6 +228,7 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'interface.colorModeFromUrl': 'startup',
   'fileConfig.skills.deletionCleanupConcurrency': 'operator',
   'fileConfig.pptxMetafile': 'operator',
+  'langfuse.protectedTraces': 'operator',
   'registration.openidDiscovery': 'startup',
   'registration.bootstrap': 'operator',
   'registration.oauthStateTtlMs': 'startup',
@@ -1233,6 +1234,12 @@ const remoteApiIntegrationsSchema = z.object({
 const remoteApiSchema = z.object({
   auth: remoteApiAuthSchema.optional(),
   integrations: remoteApiIntegrationsSchema.optional(),
+  /**
+   * Refuse a run when an MCP server its agent selected does not load, as a schedule with
+   * `mcpStrict` does. Unset or false, the run goes on without the server and reports it in
+   * the response's `mcp` field. An API key's own setting overrides this. Default false.
+   */
+  mcpStrict: z.boolean().optional(),
   background: z
     .object({
       enabled: z.boolean().default(false),
@@ -1409,10 +1416,49 @@ export const discordChannelConfigSchema = z
       })
       .strict()
       .prefault({}),
+    edge: z
+      .strictObject({
+        manifestLifetimeMs: z.number().int().min(1000).max(60_000).default(30_000),
+        maxApplications: z.number().int().min(1).max(4096).default(1024),
+      })
+      .prefault({}),
+    pacer: z
+      .strictObject({
+        invalidThreshold: z.number().int().min(1).max(3).default(3),
+        readConcurrency: z.number().int().min(1).max(3).default(3),
+        probeDelayMs: z.number().int().min(1000).max(600_000).default(60_000),
+        maxProbeDelayMs: z.number().int().min(1000).max(86_400_000).default(3_600_000),
+        timeoutMs: z.number().int().min(100).max(120_000).default(30_000),
+      })
+      .refine((value) => value.probeDelayMs <= value.maxProbeDelayMs)
+      .prefault({}),
+    worker: z
+      .strictObject({
+        placement: z.enum(['api', 'external', 'legacy']).default('api'),
+        minPollMs: z.number().int().min(20).max(2000).default(100),
+        maxPollMs: z.number().int().min(100).max(60_000).default(2000),
+        reclaimMs: z.number().int().min(1000).max(300_000).default(30_000),
+        streamLength: z.number().int().min(32).max(100_000).default(4096),
+        maxPendingSignals: z.number().int().min(1).max(1024).default(64),
+      })
+      .refine((value) => value.minPollMs <= value.maxPollMs)
+      .prefault({}),
     inbox: z
       .object({
         leaseMs: z.number().int().min(5000).max(120_000).default(30_000),
+        receiptFallbackMs: z.number().int().min(100).max(3000).default(1500),
         scanLimit: z.number().int().min(1).max(100).default(20),
+        recoveryCooldownMs: z.number().int().min(0).max(60_000).default(1000),
+        recoveryScanLimit: z.number().int().min(1).max(1000).default(8),
+        clockRefreshMs: z.number().int().min(0).max(30_000).default(30_000),
+        /** Drain all old writers before enabling. Changing modes requires a drained interaction lifetime after the last admission attempt. */
+        admissionsPerMinute: z
+          .strictObject({
+            application: z.number().int().min(1).max(100_000),
+            actor: z.number().int().min(1).max(100_000),
+            channel: z.number().int().min(1).max(100_000),
+          })
+          .optional(),
         maxPendingPerApplication: z.number().int().min(1).max(100_000).default(1000),
         maxPendingPerActor: z.number().int().min(1).max(1000).default(20),
         maxPendingPerChannel: z.number().int().min(1).max(100_000).default(100),
@@ -1442,6 +1488,10 @@ export const discordChannelConfigSchema = z
         readsPerMinute: z.number().int().min(0).max(600).default(0),
         writesPerMinute: z.number().int().min(0).max(600).default(0),
         metadataCacheMs: z.number().int().min(0).max(60_000).default(0),
+        /** How long a stored server icon stays fresh before the dialog re-reads it; 0 disables. */
+        iconRefreshMs: z.number().int().min(0).max(604_800_000).default(86_400_000),
+        /** Apps whose server icons one dialog load reads at once; each app reads one at a time. */
+        iconConcurrency: z.number().int().min(1).max(16).default(2),
       })
       .strict()
       .prefault({}),
@@ -2908,6 +2958,9 @@ export const agentsEndpointSchema = baseEndpointSchema
               /** Minutes a run may stay active with no live generation before it is ended as
                *  interrupted. Default 30. */
               staleMinutes: z.number().int().min(5).max(1440).optional(),
+              /** Runs one pass of the sweep that finishes event runs a key posted, and nobody
+               *  reported, reads at most. Default 50. */
+              sweepBatch: z.number().int().min(1).max(1000).optional(),
               /** The most of a subscription's runs one request for its history may ask for; a
                *  request for more is refused. Default 20. */
               listed: z.number().int().min(1).max(100).optional(),
@@ -5740,6 +5793,9 @@ export const credentialsConfigSchema = z
 
 export type TCredentialsConfig = z.infer<typeof credentialsConfigSchema>;
 
+/** Text one span may have scanned for a protected trace before the rest of it is replaced. */
+export const DEFAULT_PROTECTED_TRACE_MAX_SPAN_CHARACTERS = 1_048_576;
+
 export const langfuseConfigSchema = z.object({
   enabled: z.boolean().optional(),
   publicKey: z.string().optional(),
@@ -5805,6 +5861,36 @@ export const langfuseConfigSchema = z.object({
        * trimming is rejected so a configured marker always exists. */
       redactionText: z.string().trim().min(1).max(128).optional(),
     })
+    .optional(),
+  /**
+   * What a chat sends to Langfuse when the deployment protects chats against
+   * PII (`filters.<source>.pii`, `messageFilter.pii` or `outputProtection`).
+   * Set in librechat.yaml only.
+   * - mode `masked` (the default) exports the trace to every destination an
+   *   ordinary chat reaches, after every text value in it has been scanned
+   *   with the deployment's PII patterns and each match replaced. A span's
+   *   failure message, media, encoded bytes and anything else the scan
+   *   cannot read is replaced whole, and no user field is exported.
+   * - mode `tenant` exports the same masked trace through fanout to the
+   *   tenant's own Langfuse project only, and its feedback scores with it.
+   *   Without fanout or a tenant project, the chat is not traced.
+   * - mode `off` sends nothing.
+   * - maxCharacters: the longest text value scanned (default 65536). A
+   *   longer one is replaced whole.
+   * - maxSpanCharacters: the text scanned for one span (default 1048576).
+   *   Past it, the rest of that span's text is replaced whole.
+   *
+   * Fails closed: with no PII pattern to scan with, a pattern that does not
+   * compile, `privacy.mode: metricsOnly`, or a tracing runtime that cannot
+   * mask, a protected chat is not traced.
+   */
+  protectedTraces: z
+    .object({
+      mode: z.enum(['masked', 'tenant', 'off']).optional(),
+      maxCharacters: z.number().int().positive().max(262_144).optional(),
+      maxSpanCharacters: z.number().int().positive().max(16_777_216).optional(),
+    })
+    .strict()
     .optional(),
 });
 

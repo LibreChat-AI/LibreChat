@@ -12,6 +12,10 @@ export interface GuildRecord {
   createdBy: string;
   guildId: string;
   name?: string;
+  /** Discord's public icon hash; absent when the server has none or it was never read. */
+  icon?: string;
+  /** When the icon was last read from Discord, successfully or not. */
+  iconCheckedAt?: Date;
   revision: string;
   state: 'pending' | 'active' | 'disconnected';
   pendingUntil?: Date;
@@ -30,6 +34,8 @@ export function createGuildModel(db: typeof import('mongoose')): Model<GuildReco
     createdBy: { type: String, required: true, immutable: true },
     guildId: { type: String, required: true, immutable: true },
     name: String,
+    icon: String,
+    iconCheckedAt: Date,
     revision: { type: String, required: true },
     state: { type: String, required: true, enum: ['pending', 'active', 'disconnected'] },
     pendingUntil: Date,

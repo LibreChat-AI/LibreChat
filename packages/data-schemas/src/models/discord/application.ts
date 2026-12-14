@@ -24,9 +24,16 @@ export interface ApplicationRecord {
   botUserId?: string;
   publicKey?: string;
   name?: string;
+  /** Public image hashes: the application's icon and its bot user's avatar. */
+  icon?: string;
+  avatar?: string;
+  /** When the images were last read from Discord, successfully or not. */
+  iconCheckedAt?: Date;
   registration?: DiscordRegistration;
   confirmation?: ConfirmationReceipt;
   registrationChange?: { previous: string; next: DiscordRegistration };
+  healthStatus?: 'token_invalid';
+  healthObservedAt?: number;
   encryptedBotToken?: string;
   encryptedClientSecret?: string;
 }
@@ -46,9 +53,14 @@ export function createApplicationModel(db: typeof import('mongoose')): Model<App
     botUserId: String,
     publicKey: String,
     name: String,
+    icon: String,
+    avatar: String,
+    iconCheckedAt: Date,
     registrationChange: { type: Schema.Types.Mixed, select: false },
     confirmation: { type: Schema.Types.Mixed, select: false },
     registration: { type: Schema.Types.Mixed, select: false },
+    healthStatus: { type: String, enum: ['token_invalid'] },
+    healthObservedAt: Number,
     encryptedBotToken: { type: String, select: false },
     encryptedClientSecret: { type: String, select: false },
   });

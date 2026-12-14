@@ -1,7 +1,7 @@
 import { parse } from 'node:url';
 import { context, trace } from '@opentelemetry/api';
-import { decideDestinationWrite } from 'librechat-data-provider';
 import { suppressTracing, unsuppressTracing } from '@opentelemetry/core';
+import { decideDestinationWrite, destinationPolicyVersion } from 'librechat-data-provider';
 import { getProtectedTelemetryScope, withProtectedTelemetryScope } from '@librechat/data-schemas';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { RequestHandler } from 'express';
@@ -31,6 +31,45 @@ export function allowsProtectedTrace(tenantId?: string, writeId?: string): boole
     source: 'system_metadata',
     payload: 'safe_metadata',
   }).ok;
+}
+
+/** Where a protected chat's masked trace is about to be written. */
+export interface TraceWrite {
+  readonly scope: 'tenant' | 'central';
+  /** The tenant's Langfuse destination, or the deployment's central one. */
+  readonly scopeId: string;
+  readonly tenantId?: string;
+  readonly traceId: string;
+  /** Whether the exporter's mask is installed for this exact trace. */
+  readonly masked: boolean;
+}
+
+/**
+ * Whether a protected chat's content may reach a trace destination. A trace
+ * mixes what the user sent, what the model answered and what tools returned,
+ * so every one of them must be admitted as masked text. The host's own
+ * OpenTelemetry spans are not this: `allowsProtectedTrace` still decides those.
+ */
+export function allowsProtectedTraceContent(write: TraceWrite): boolean {
+  const binding = {
+    tenantId: write.tenantId ? `tenant:${write.tenantId}` : 'standalone',
+    scopeId: write.scopeId,
+    writeId: write.traceId,
+  };
+  return (['user_message', 'assistant_reply', 'tool_result'] as const).every((source) => {
+    const target = {
+      destination: 'trace_export',
+      scope: write.scope,
+      binding,
+      source,
+      payload: 'masked_text',
+    } as const;
+    return decideDestinationWrite(target, {
+      ...target,
+      version: destinationPolicyVersion,
+      proof: write.masked ? 'redacted' : 'unavailable',
+    }).ok;
+  });
 }
 
 const replayPath =

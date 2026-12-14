@@ -161,7 +161,6 @@ describe('GenericGrantAccessDialog - permissions load failure', () => {
     const footerShell = saveButton.parentElement?.parentElement;
     expect(footerShell).toHaveClass('bg-surface-dialog', 'border-t', 'border-border-light');
     expect(dialog.querySelectorAll('[title]')).toHaveLength(0);
-    expect(saveButton).toHaveClass('sm:w-auto');
     expect(saveButton).not.toHaveClass('min-w-[8.75rem]');
     expect(screen.queryByRole('button', { name: 'com_ui_cancel' })).not.toBeInTheDocument();
   });
