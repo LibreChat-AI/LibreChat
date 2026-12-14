@@ -17,6 +17,9 @@ interface RowProps {
   badge?: ReactNode;
   /** The control, shown on the right. */
   children?: ReactNode;
+  /** A slider between the label and the control (its value); on a narrow pane it drops to a
+   *  full-width line under them. */
+  slider?: ReactNode;
   className?: string;
 }
 
@@ -29,6 +32,7 @@ export default function Row({
   description,
   badge,
   children,
+  slider,
   className,
 }: RowProps) {
   return (
@@ -36,6 +40,7 @@ export default function Row({
       data-row
       className={cn(
         'flex min-h-11 flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg px-2 py-1.5',
+        slider != null && '@container',
         className,
       )}
     >
@@ -52,6 +57,9 @@ export default function Row({
           <div className="text-text-secondary text-xs break-words">{description}</div>
         )}
       </div>
+      {slider != null && (
+        <div className="order-last flex basis-full @md:order-none @md:basis-36">{slider}</div>
+      )}
       {children != null && (
         <div className="ms-auto flex max-w-full shrink-0 items-center gap-2">{children}</div>
       )}
