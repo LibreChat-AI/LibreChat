@@ -64,16 +64,19 @@ export default function ItemDialog({ item, agentId, onClose, onRemove }: Props) 
                 <ItemDialogBody item={item} agentId={agentId} onClose={onClose} />
               </AgentPickerPortalContext.Provider>
             </div>
-            {!isAction && (
+            {(!isAction || onRemove != null) && (
               <div className="flex items-center gap-2 px-6 pb-6">
                 {onRemove != null && (
                   <Button type="button" variant="outline" onClick={onRemove}>
                     {localize('com_ui_tools_remove')}
                   </Button>
                 )}
-                <Button type="button" className="ms-auto" onClick={onClose}>
-                  {localize('com_ui_done')}
-                </Button>
+                {/* An action saves from its own form, so it ends there instead of in Done. */}
+                {!isAction && (
+                  <Button type="button" className="ms-auto" onClick={onClose}>
+                    {localize('com_ui_done')}
+                  </Button>
+                )}
               </div>
             )}
           </div>
