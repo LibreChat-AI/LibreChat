@@ -121,7 +121,7 @@ test('subagents and handoffs have separate native tools, settings, and persisten
     await page.getByRole('option', { name: parent.name, exact: true }).click();
     await expect(reopened.getByLabel('Agent name')).toHaveValue(parent.name ?? '');
     await expect(toolRow(reopened, 'Subagents')).toBeVisible();
-    await expect(toolRow(reopened, 'Handoffs')).toHaveCount(0);
+    await expect(toolRow(reopened, 'Handoffs')).toContainText('None');
   } finally {
     await cleanupAgent(page, parent?.id);
     await cleanupAgent(page, child.id);
