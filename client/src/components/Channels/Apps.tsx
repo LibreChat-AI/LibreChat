@@ -299,6 +299,12 @@ export default function Apps({
                   >
                     {managedChildren.map((workspace) => renderWorkspace?.(workspace))}
                   </ul>
+                  {onLoadMore && loadFailed && (
+                    <ErrorCard
+                      message={localize('com_ui_slack_workspaces_error')}
+                      action={{ label: localize('com_ui_retry'), onClick: onLoadMore }}
+                    />
+                  )}
                   {onLoadMore && (
                     <ScrollSentinel
                       hasMore={hasMoreWorkspaces}

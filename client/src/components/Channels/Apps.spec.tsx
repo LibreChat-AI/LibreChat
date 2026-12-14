@@ -194,6 +194,23 @@ test('the app dialog loads the next page of workspaces when its list end is reac
   expect(more).toHaveBeenCalled();
 });
 
+test('a failed workspace page shows its error and Retry in the app dialog', async () => {
+  const user = userEvent.setup();
+  const more = jest.fn();
+  page({
+    workspaces: [workspace],
+    hasMoreWorkspaces: true,
+    loadFailed: true,
+    onLoadMore: more,
+    renderWorkspace: (value) => <li key={value.workspaceId}>{value.teamName}</li>,
+  });
+  await openApp(user, /A123/);
+  await user.click(
+    within(screen.getByRole('dialog')).getByRole('button', { name: 'com_ui_retry' }),
+  );
+  expect(more).toHaveBeenCalled();
+});
+
 test('requires confirmation and handles an in-use app without exposing remote details', async () => {
   jest.spyOn(dataService, 'removeSlackApp').mockRejectedValue({
     response: { data: { error: { code: 'workspace_in_use' }, private: 'secret-detail' } },
