@@ -20,6 +20,7 @@ import { ProviderIcon } from '~/components/Events/Provider';
 import Workspaces from '~/components/Channels/Workspaces';
 import Letters from '~/components/Events/Letters';
 import Sources from '~/components/Events/Sources';
+import { setups } from './setups';
 import Detail from './Detail';
 import { cn } from '~/utils';
 
@@ -100,8 +101,7 @@ export default function Integrations() {
     named('github').length > 0 ||
     list.data?.tokens === true ||
     (access.data?.manage === true &&
-      list.data?.providers?.some((setup) => setup.provider === 'github' && setup.configured) ===
-        true);
+      setups(list.data).some((setup) => setup.provider === 'github' && setup.configured));
 
   const entries: Entry[] = [];
   if ((canList && githubOffered) || (pullShown && pullProvider === 'github')) {
@@ -134,7 +134,8 @@ export default function Integrations() {
     });
   }
   const linearOffered =
-    list.data?.providers?.some((setup) => setup.provider === 'linear') === true ||
+    (access.data?.manage === true &&
+      setups(list.data).some((setup) => setup.provider === 'linear' && setup.configured)) ||
     named('linear').length > 0;
   if (canList && linearOffered) {
     entries.push({

@@ -97,11 +97,22 @@ describe('Integrations', () => {
   it('lists no GitHub entry when the deployment offers only Linear', () => {
     Object.assign(mockState, {
       startup: { agentEventsEnabled: true },
+      access: { isInitialLoading: false, data: { read: true, manage: true, use: true } },
       list: { connections: [], providers: [{ provider: 'linear', configured: true }] },
     });
     renderList();
     expect(screen.getByTestId('integration-linear')).toBeInTheDocument();
     expect(screen.queryByTestId('integration-github')).not.toBeInTheDocument();
+  });
+
+  it('lists GitHub for a manager when an older server answers without a provider list', () => {
+    Object.assign(mockState, {
+      startup: { agentEventsEnabled: true },
+      access: { isInitialLoading: false, data: { read: true, manage: true, use: true } },
+      list: { connections: [], configured: true, ingress: 'https://chat.acme.dev/hook' },
+    });
+    renderList();
+    expect(screen.getByTestId('integration-github')).toBeInTheDocument();
   });
 
   it('keeps Slack listed when its workspaces fail to load, so its row can offer Retry', () => {

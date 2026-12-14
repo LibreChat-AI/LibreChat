@@ -30,6 +30,7 @@ import Tokens, { Hooks } from '~/components/Events/Tokens';
 import { leave } from '~/components/Events/pending';
 import Share from '~/components/Events/Share';
 import { useLocalize } from '~/hooks';
+import { setups } from './setups';
 import Confirm from './Confirm';
 
 type Provider = PullRequestProvider | 'linear';
@@ -72,7 +73,7 @@ export default function Detail({
   const connections = (list.data?.connections ?? []).filter((one) => one.provider === setup);
   const tokens = connections.filter((one) => one.kind === 'github_token');
   const installs = connections.filter((one) => one.kind !== 'github_token');
-  const offer = list.data?.providers?.find((one) => one.provider === setup);
+  const offer = setups(list.data).find((one) => one.provider === setup);
   const installable = access?.manage === true && offer?.configured === true;
   const signIn = list.data?.tokenSignIn;
   const addable = github && access != null && list.data?.tokens === true;
