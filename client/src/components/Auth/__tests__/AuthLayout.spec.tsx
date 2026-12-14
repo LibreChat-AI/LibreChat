@@ -249,6 +249,17 @@ describe('AuthLayout stability', () => {
     expect(screen.getByRole('form', { name: 'Registration form' })).toBeInTheDocument();
   });
 
+  test('keeps a screen that needs no config mounted when the config fails to load', () => {
+    setup({
+      pathname: '/login/2fa/setup',
+      startupConfig: null,
+      startupConfigError: new Error('x'),
+    });
+
+    expect(screen.getByRole('form', { name: 'Registration form' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
+  });
+
   test('keeps the form mounted when a background config refetch fails', () => {
     setup({ pathname: '/login', startupConfigError: new Error('offline') });
 
