@@ -160,7 +160,8 @@ export interface AgentInstallDeps {
     installId: string,
   ) => Promise<Array<{ skillId: string; sole: boolean }>>;
   /** Removes the install `installId` from the installs that need each of the user's skills on. */
-  releaseSkillActivations: (userId: string, installId: string) => Promise<void>;
+  releaseSkillActivation: (userId: string, installId: string, skillId: string) => Promise<boolean>;
+  reclaimSkillActivation: (userId: string, installId: string, skillId: string) => Promise<void>;
   /** The deployment skill ids, which have no Skill document. */
   getDeploymentSkillIds: () => Array<{ toString(): string }>;
 }
@@ -804,12 +805,20 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
         return;
       }
       try {
-        for (const { skillId, sole } of owned) {
-          if (removed && sole && !(await deps.isSkillInUse(userId, skillId, targetId))) {
+        for (const { skillId } of owned) {
+          /** Ownership goes first, atomically: of two releases racing, only the last owner switches off. */
+          const last = await deps.releaseSkillActivation(userId, installId, skillId);
+          if (!removed || !last || (await deps.isSkillInUse(userId, skillId, targetId))) {
+            continue;
+          }
+          try {
             await deps.setSkillState(userId, skillId, false, MAX_SKILL_STATES, isDeployment);
+          } catch (error) {
+            /** The owner comes back, so a retry still finds this skill to switch off. */
+            await deps.reclaimSkillActivation(userId, installId, skillId);
+            throw error;
           }
         }
-        await deps.releaseSkillActivations(userId, installId);
       } finally {
         await deps.invalidateUserDoc(userId);
       }
