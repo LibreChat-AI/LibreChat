@@ -18,20 +18,24 @@ const validateCredentials = (credentials: Record<string, unknown>) => {
   return result.success;
 };
 
-const GoogleConfig = ({ userKey, setUserKey }: Pick<TConfigProps, 'userKey' | 'setUserKey'>) => {
+const GoogleConfig = ({
+  userKey,
+  setUserKey,
+  hint,
+}: Pick<TConfigProps, 'userKey' | 'setUserKey' | 'hint'>) => {
   const localize = useLocalize();
   const { getMultiKey, setMultiKey } = useMultipleKeys(setUserKey);
 
   return (
     <>
-      <div className="flex flex-row">
+      <div className="flex flex-row items-center gap-1">
         <Label htmlFor={AuthKeys.GOOGLE_SERVICE_KEY} className="text-start text-sm font-medium">
           {localize('com_endpoint_config_google_service_key')}
         </Label>
         <Label variant="secondary" className="mx-1 text-end text-sm">
           {localize('com_endpoint_config_google_cloud_platform')}
         </Label>
-        <br />
+        {hint}
       </div>
       <FileUpload
         id={AuthKeys.GOOGLE_SERVICE_KEY}

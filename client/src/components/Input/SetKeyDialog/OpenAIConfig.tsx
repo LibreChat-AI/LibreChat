@@ -1,13 +1,16 @@
 import { EModelEndpoint } from 'librechat-data-provider';
 import { useFormContext, Controller } from 'react-hook-form';
+import type { ReactNode } from 'react';
 import InputWithLabel from './InputWithLabel';
 
 const OpenAIConfig = ({
   endpoint,
   userProvideURL,
+  hint,
 }: {
   endpoint: EModelEndpoint | string;
   userProvideURL?: boolean | null;
+  hint?: ReactNode;
 }) => {
   const { control } = useFormContext();
   const isAzure = endpoint === EModelEndpoint.azureOpenAI;
@@ -22,6 +25,7 @@ const OpenAIConfig = ({
               id="apiKey"
               {...field}
               label={`${isAzure ? 'Azure q' : ''}OpenAI API Key`}
+              hint={hint}
               labelClassName="mb-1"
               inputClassName="mb-2"
               secret
@@ -39,6 +43,7 @@ const OpenAIConfig = ({
                 id="azureOpenAIApiKey"
                 {...field}
                 label={'Azure OpenAI API Key'}
+                hint={hint}
                 labelClassName="mb-1"
                 secret
               />

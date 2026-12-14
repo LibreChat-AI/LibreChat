@@ -1,8 +1,6 @@
 import React from 'react';
 import { Pin, PinOff } from 'lucide';
-import { CheckCircle2 } from 'lucide-react';
-import { MorphIcon } from '@librechat/client';
-import { VisuallyHidden } from '@ariakit/react';
+import { MorphIcon, TooltipAnchor } from '@librechat/client';
 import { resolveLocalizedString } from 'librechat-data-provider';
 import type { TModelSpec } from 'librechat-data-provider';
 import { useFavorites, useLocalize, useIsActiveItem } from '~/hooks';
@@ -11,8 +9,44 @@ import OverflowTooltip from '~/components/ui/OverflowTooltip';
 import { CustomMenuItem as MenuItem } from '../CustomMenu';
 import { useLocale } from '~/Providers/LocaleContext';
 import { cn, getSpecAgentAvatarURL } from '~/utils';
-import SpecDescription from './SpecDescription';
+import SelectedMark from './SelectedMark';
 import SpecIcon from './SpecIcon';
+
+/**
+ * A spec row's hint. A spec with a description shows it on hover and focus, which keeps every
+ * row one line tall; one without shows its own name only when that name is cut off.
+ */
+export function SpecTooltip({
+  label,
+  description,
+  render,
+}: {
+  label: string;
+  description?: string;
+  render: React.ReactElement;
+}) {
+  if (description) {
+    return (
+      <TooltipAnchor
+        description={description}
+        enableHTML={description.trim().startsWith('<')}
+        side="top"
+        focusOutline="hidden"
+        tabIndex={-1}
+        render={render}
+      />
+    );
+  }
+  return (
+    <OverflowTooltip
+      description={label}
+      side="top"
+      focusOutline="hidden"
+      tabIndex={-1}
+      render={render}
+    />
+  );
+}
 
 interface ModelSpecItemProps {
   spec: TModelSpec;
@@ -20,9 +54,17 @@ interface ModelSpecItemProps {
   /** Set when the sibling model list is virtualized; see `VirtualizedModelList`. */
   posInSet?: number;
   setSize?: number;
+  /** Where every row is pinned, the pin shows on hover like an unpinned one, not on every row. */
+  quietPin?: boolean;
 }
 
-export function ModelSpecItem({ spec, isSelected, posInSet, setSize }: ModelSpecItemProps) {
+export function ModelSpecItem({
+  spec,
+  isSelected,
+  posInSet,
+  setSize,
+  quietPin = false,
+}: ModelSpecItemProps) {
   const localize = useLocalize();
   const lang = useLocale();
   const { handleSelectSpec, endpointsConfig, agentsMap } = useModelSelectorContext();
@@ -45,11 +87,9 @@ export function ModelSpecItem({ spec, isSelected, posInSet, setSize }: ModelSpec
   };
 
   return (
-    <OverflowTooltip
-      description={label}
-      side="top"
-      focusOutline="hidden"
-      tabIndex={-1}
+    <SpecTooltip
+      label={label}
+      description={description}
       render={
         <MenuItem
           ref={itemRef}
@@ -59,12 +99,7 @@ export function ModelSpecItem({ spec, isSelected, posInSet, setSize }: ModelSpec
           aria-setsize={setSize}
           className="group flex w-full cursor-pointer items-center justify-between rounded-lg px-2 text-sm"
         >
-          <div
-            className={cn(
-              'flex w-full min-w-0 gap-2 px-1 py-1',
-              description ? 'items-start' : 'items-center',
-            )}
-          >
+          <div className="flex w-full min-w-0 items-center gap-2 px-1 py-1">
             {showIconInMenu && (
               <div className="shrink-0">
                 <SpecIcon
@@ -74,12 +109,9 @@ export function ModelSpecItem({ spec, isSelected, posInSet, setSize }: ModelSpec
                 />
               </div>
             )}
-            <div className="flex min-w-0 flex-col items-start gap-1">
-              <span data-overflow-target="" dir="auto" className="max-w-full truncate">
-                {label}
-              </span>
-              <SpecDescription description={description} />
-            </div>
+            <span data-overflow-target="" dir="auto" className="min-w-0 truncate">
+              {label}
+            </span>
           </div>
           <button
             type="button"
@@ -88,7 +120,7 @@ export function ModelSpecItem({ spec, isSelected, posInSet, setSize }: ModelSpec
             aria-label={isFavorite ? localize('com_ui_unpin') : localize('com_ui_pin')}
             className={cn(
               'hover:bg-surface-hover focus-visible:ring-ring-primary text-text-secondary rounded-md p-1 focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset',
-              isFavorite
+              isFavorite && !quietPin
                 ? 'visible'
                 : // Visible by default so it's tappable on touch (no hover to
                   // reveal it); only hidden-until-hover where no pointer is coarse,
@@ -101,15 +133,7 @@ export function ModelSpecItem({ spec, isSelected, posInSet, setSize }: ModelSpec
           >
             <MorphIcon icon={isFavorite ? PinOff : Pin} className="h-4 w-4" />
           </button>
-          {isSelected && (
-            <>
-              <CheckCircle2
-                className="text-text-primary size-4 shrink-0 self-center"
-                aria-hidden="true"
-              />
-              <VisuallyHidden>{localize('com_a11y_selected')}</VisuallyHidden>
-            </>
-          )}
+          {isSelected && <SelectedMark />}
         </MenuItem>
       }
     />

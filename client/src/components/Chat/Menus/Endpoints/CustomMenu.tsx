@@ -1,7 +1,9 @@
 import * as React from 'react';
+import { Search, X } from 'lucide-react';
 import * as Ariakit from '@ariakit/react';
-import { useMenuEscape } from '@librechat/client';
+import { Button, useMenuEscape } from '@librechat/client';
 import useDirection, { inlineSide } from '~/hooks/Nav/useDirection';
+import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
 export interface CustomMenuProps extends Ariakit.MenuButtonProps<'div'> {
@@ -21,6 +23,45 @@ export interface CustomMenuProps extends Ariakit.MenuButtonProps<'div'> {
 }
 
 const PopoverClassContext = React.createContext<string | undefined>(undefined);
+
+/** The menu's search box: a filled field with a search mark, and a clear button once it holds a
+ *  query. */
+function SearchField({
+  combobox,
+  label,
+}: {
+  combobox?: Ariakit.ComboboxProps['render'];
+  label?: string;
+}) {
+  const localize = useLocalize();
+  const store = Ariakit.useComboboxContext();
+  const value = Ariakit.useStoreState(store, 'value');
+  return (
+    <div className="sticky top-0 z-10 bg-inherit p-1.5">
+      <div className="bg-surface-search text-text-primary theme-field-fill:border theme-field-fill:border-border-control flex h-10 min-w-0 items-center gap-2 rounded-lg ps-2.5 pe-1 sm:h-9">
+        <Search className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
+        {label && <Ariakit.ComboboxLabel className="sr-only">{label}</Ariakit.ComboboxLabel>}
+        <Ariakit.Combobox
+          autoSelect
+          render={combobox}
+          placeholder={label}
+          className="placeholder:text-text-secondary m-0 h-full min-w-0 flex-1 border-none bg-transparent p-0 text-base leading-tight focus-visible:outline-hidden sm:text-sm"
+        />
+        {value ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label={localize('com_ui_clear_search')}
+            onClick={() => store?.setValue('')}
+          >
+            <X className="size-4" aria-hidden="true" />
+          </Button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
 
 export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(function CustomMenu(
   {
@@ -104,25 +145,10 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
           <SearchableContext.Provider value={searchable}>
             {searchable ? (
               <>
-                <div className="sticky top-0 z-10 bg-inherit p-1">
-                  <div className="relative">
-                    <Ariakit.Combobox
-                      autoSelect
-                      render={combobox}
-                      className={cn(
-                        'peer flex h-10 w-full items-center justify-center rounded-lg border-none bg-transparent px-2 text-base',
-                        'sm:h-8 sm:text-sm',
-                        'focus-visible:ring-focus-control focus:ring-0 focus:outline-hidden focus-visible:ring-2',
-                      )}
-                    />
-                    {comboboxLabel && (
-                      <Ariakit.ComboboxLabel className="text-text-secondary peer-[:not(:placeholder-shown)]:bg-surface-menu dir-rtl:origin-top-right duration-theme-fast dir-rtl:peer-[:not(:placeholder-shown)]:translate-x-1 pointer-events-none absolute inset-s-2.5 top-2.5 origin-top-left text-sm transition-transform ease-out peer-[:not(:placeholder-shown)]:-translate-x-1 peer-[:not(:placeholder-shown)]:-translate-y-4 peer-[:not(:placeholder-shown)]:scale-[0.857] motion-reduce:transition-none sm:top-1.5 sm:peer-[:not(:placeholder-shown)]:-translate-y-3">
-                        {comboboxLabel}
-                      </Ariakit.ComboboxLabel>
-                    )}
-                  </div>
-                </div>
-                <Ariakit.ComboboxList className="p-0.5 pt-0">{children}</Ariakit.ComboboxList>
+                <SearchField combobox={combobox} label={comboboxLabel} />
+                <Ariakit.ComboboxList className="px-1.5 pt-0 pb-1.5">
+                  {children}
+                </Ariakit.ComboboxList>
               </>
             ) : (
               children
@@ -162,6 +188,29 @@ export const CustomMenuSeparator = React.forwardRef<HTMLHRElement, Ariakit.MenuS
 );
 
 const SearchableContext = React.createContext(false);
+
+/** A labeled section of the menu, such as Pinned or Providers: a small heading over its rows,
+ *  set apart by space rather than a line. Rendered as the list's own group, so a screen reader
+ *  hears the heading as the name of the rows under it. */
+export function CustomMenuGroup({
+  label,
+  children,
+  className,
+}: {
+  label: React.ReactNode;
+  children: React.ReactNode;
+  className?: string;
+}) {
+  const searchable = React.useContext(SearchableContext);
+  const Group = searchable ? Ariakit.ComboboxGroup : Ariakit.MenuGroup;
+  const Label = searchable ? Ariakit.ComboboxGroupLabel : Ariakit.MenuGroupLabel;
+  return (
+    <Group className={cn('flex flex-col', className)}>
+      <Label className="text-text-secondary cursor-default px-2 pt-2 pb-1 text-xs">{label}</Label>
+      {children}
+    </Group>
+  );
+}
 
 export interface CustomMenuItemProps extends Omit<Ariakit.ComboboxItemProps, 'store'> {
   name?: string;

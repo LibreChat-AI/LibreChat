@@ -7,7 +7,7 @@ function HelpText({ endpoint }: { endpoint: string }) {
   const textMap = {
     [EModelEndpoint.google]: (
       <>
-        <small className="text-text-secondary mt-4 wrap-anywhere">
+        <p className="wrap-anywhere">
           {localize('com_endpoint_config_google_service_key')}
           {': '}
           {localize('com_endpoint_config_key_google_need_to')}{' '}
@@ -30,8 +30,8 @@ function HelpText({ endpoint }: { endpoint: string }) {
           </a>
           {'. '}
           {localize('com_endpoint_config_key_google_vertex_api_role')}
-        </small>
-        <small className="text-text-secondary wrap-anywhere">
+        </p>
+        <p className="wrap-anywhere">
           {localize('com_endpoint_config_google_api_key')}
           {': '}
           {localize('com_endpoint_config_google_api_info')}{' '}
@@ -43,7 +43,7 @@ function HelpText({ endpoint }: { endpoint: string }) {
           >
             {localize('com_endpoint_config_click_here')}
           </a>{' '}
-        </small>
+        </p>
       </>
     ),
   };
