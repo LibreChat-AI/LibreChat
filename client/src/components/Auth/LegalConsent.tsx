@@ -2,6 +2,7 @@ import { Trans } from 'react-i18next';
 import type { TStartupConfig } from 'librechat-data-provider';
 import { hasPublishedPolicies, policyUrls } from '~/utils/policies';
 import { useLocalize } from '~/hooks';
+import { cn } from '~/utils';
 
 /** The links sit inside a sentence, so they keep an underline of their own:
  *  colour alone would be the only thing telling them apart from the text
@@ -28,7 +29,13 @@ const consentKey = (privacyPolicyUrl?: string, termsOfServiceUrl?: string) => {
  * through a provider creates an account too. Absent entirely on a deployment
  * that published neither policy.
  */
-function LegalConsent({ startupConfig }: { startupConfig: TStartupConfig | null | undefined }) {
+function LegalConsent({
+  startupConfig,
+  className,
+}: {
+  startupConfig: TStartupConfig | null | undefined;
+  className?: string;
+}) {
   const localize = useLocalize();
   const { privacyPolicyUrl, termsOfServiceUrl } = policyUrls(startupConfig);
 
@@ -40,7 +47,7 @@ function LegalConsent({ startupConfig }: { startupConfig: TStartupConfig | null 
   }
 
   return (
-    <p className="text-text-tertiary mt-8 text-center text-xs leading-4.5">
+    <p className={cn('text-text-tertiary mt-8 text-center text-xs leading-4.5', className)}>
       <Trans
         i18nKey={consentKey(privacyPolicyUrl, termsOfServiceUrl)}
         components={{

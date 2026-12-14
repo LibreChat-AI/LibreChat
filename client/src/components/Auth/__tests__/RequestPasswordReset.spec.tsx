@@ -49,13 +49,11 @@ describe('RequestPasswordReset', () => {
   it('offers administrator recovery without accepting an address when email is disabled', () => {
     setup(false);
 
-    expect(screen.getByRole('alert')).toHaveTextContent(
-      'Email delivery is not configured. Contact your administrator to reset your password.',
-    );
+    expect(screen.getByRole('alert')).toHaveTextContent('Password reset is off on this server.');
     expect(screen.queryByRole('form')).not.toBeInTheDocument();
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Back to Login' })).toHaveAttribute('href', '/login');
-    expect(screen.queryByText(/instructions has been sent/)).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Back to sign in' })).toHaveAttribute('href', '/login');
+    expect(screen.queryByText(/reset link is on its way/)).not.toBeInTheDocument();
     expect(mockMutate).not.toHaveBeenCalled();
     expect(mockSetHeaderText).not.toHaveBeenCalled();
   });
@@ -80,14 +78,17 @@ describe('RequestPasswordReset', () => {
       await userEvent.type(screen.getByRole('textbox', { name: 'Email' }), 'user@example.com');
       await userEvent.click(screen.getByRole('button', { name: 'Continue with password reset' }));
 
-      expect(await screen.findByRole('alert')).toHaveTextContent(
-        'If an account with that email exists, an email with password reset instructions has been sent.',
-      );
+      expect(await screen.findByRole('heading', { name: 'Check your email' })).toBeInTheDocument();
+      expect(
+        screen.getByText('If user@example.com has an account, a reset link is on its way.'),
+      ).toBeInTheDocument();
       expect(mockMutate).toHaveBeenCalledWith({ email: 'user@example.com' }, expect.any(Object));
-      expect(mockSetHeaderText).toHaveBeenCalledWith('com_auth_reset_password_link_sent');
       expect(screen.queryByRole('form')).not.toBeInTheDocument();
       expect(screen.getAllByRole('link')).toHaveLength(1);
-      expect(screen.getByRole('link', { name: 'Back to Login' })).toHaveAttribute('href', '/login');
+      expect(screen.getByRole('link', { name: 'Back to sign in' })).toHaveAttribute(
+        'href',
+        '/login',
+      );
     },
   );
 

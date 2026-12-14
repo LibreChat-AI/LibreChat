@@ -93,7 +93,7 @@ const SCREENS: Screen[] = [
   {
     name: 'email verification',
     path: '/verify?email=synthetic-user%40example.com&token=synthetic-token',
-    ready: (page) => page.getByRole('button', { name: /verify email/i }),
+    ready: (page) => page.getByRole('button', { name: /confirm email/i }),
     standalone: true,
   },
 ];

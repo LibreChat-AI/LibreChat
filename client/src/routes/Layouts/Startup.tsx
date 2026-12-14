@@ -15,9 +15,14 @@ const headerMap: Record<string, TranslationKeys> = {
   '/login': 'com_auth_sign_in_to',
   '/register': 'com_auth_create_account',
   '/forgot-password': 'com_auth_reset_password',
-  '/reset-password': 'com_auth_reset_password',
+  '/reset-password': 'com_auth_set_new_password',
   '/login/2fa': 'com_auth_verify_your_identity',
   '/login/2fa/setup': 'com_auth_two_factor_setup_required',
+};
+
+/** The line under a screen's title, for the screens that carry one. */
+const descriptionMap: Record<string, TranslationKeys> = {
+  '/forgot-password': 'com_auth_reset_password_description',
 };
 
 export default function StartupLayout({ isAuthenticated }: { isAuthenticated?: boolean }) {
@@ -101,6 +106,11 @@ export default function StartupLayout({ isAuthenticated }: { isAuthenticated?: b
   return (
     <AuthLayout
       header={header(headerText ?? headerMap[location.pathname])}
+      description={
+        headerText == null && descriptionMap[location.pathname] != null
+          ? localize(descriptionMap[location.pathname])
+          : undefined
+      }
       onRetry={() => void refetch()}
       isFetching={isFetching}
       startupConfig={startupConfig}
