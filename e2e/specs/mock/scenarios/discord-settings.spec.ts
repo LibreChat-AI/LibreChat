@@ -96,10 +96,9 @@ test('configures the first Discord app, registers commands, rotates credentials 
   await page.goto('/settings/connections');
   const settings = page
     .getByRole('dialog')
-    .filter({ has: page.getByRole('tab', { name: 'Account', exact: true }) });
+    .filter({ has: page.getByRole('tab', { name: 'Integrations', exact: true }) });
   await expect(page).toHaveURL(/\/c\/new$/);
-  await expect(settings.getByRole('tab', { name: 'Account', selected: true })).toBeVisible();
-  await expect(settings.getByRole('heading', { name: 'Connected accounts' })).toBeInViewport();
+  await expect(settings.getByRole('tab', { name: 'Integrations', selected: true })).toBeVisible();
   await settings.getByRole('button', { name: 'Manage Discord applications' }).click();
   const directory = page.getByRole('dialog', { name: 'Discord', exact: true });
   await expect(directory.getByText('No Discord apps yet')).toBeVisible();

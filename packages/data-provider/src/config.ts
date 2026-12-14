@@ -7324,6 +7324,10 @@ export enum SettingsTabValues {
    */
   LANGFUSE = 'langfuse',
   /**
+   * Tab for provider accounts, installs and webhooks
+   */
+  INTEGRATIONS = 'integrations',
+  /**
    * Tab for Beta Features
    */
   BETA = 'beta',

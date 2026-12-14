@@ -5255,5 +5255,14 @@
   "com_ui_automations_agent_schedules_other": "{{count}} schedules",
   "com_ui_automations_agent_events_one": "1 event trigger",
   "com_ui_automations_agent_events_other": "{{count}} event triggers",
-  "com_ui_automations_manage": "Manage"
+  "com_ui_automations_manage": "Manage",
+  "com_ui_integrations": "Integrations",
+  "com_ui_integrations_connected": "Connected",
+  "com_ui_integrations_available": "Available",
+  "com_ui_integrations_empty": "No integrations available",
+  "com_ui_integrations_accounts": "Accounts",
+  "com_ui_integrations_organization": "Organization",
+  "com_ui_integrations_organization_info": "Installed for everyone by an admin",
+  "com_ui_integrations_add_account": "Add account",
+  "com_ui_integrations_install_app": "Install app"
 }

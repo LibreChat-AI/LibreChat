@@ -44,7 +44,7 @@ export default function SettingsConnections() {
       return;
     }
     if (canList) {
-      setInitialProvider(dialogRequest.provider);
+      setInitialProvider(dialogRequest.provider === 'discord' ? undefined : dialogRequest.provider);
       setRequestNonce(dialogRequest.nonce);
       setOpen(true);
       setDialogRequest(null);
