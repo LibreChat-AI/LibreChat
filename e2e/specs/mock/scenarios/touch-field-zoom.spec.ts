@@ -4,7 +4,8 @@ import type { Page } from '@playwright/test';
 /**
  * iOS zooms into a focused field whose text is under 16px, and the installed PWA
  * never zooms back out. A touch device keeps every shared field at 16px or more;
- * a pointer-only desktop keeps the compact 14px scale.
+ * a pointer-only desktop keeps the compact 14px scale. The sign-in fields draw 16px
+ * text by design, so the desktop check uses a small field of its own.
  */
 
 const IOS_ZOOM_THRESHOLD = 16;
@@ -74,12 +75,20 @@ test.describe('focused text fields do not trigger iOS zoom', () => {
   test.describe('pointer only', () => {
     test.use(loggedOut);
 
-    test('the login email field keeps the compact scale on desktop @scenario:desktop-field-scale-unchanged', async ({
+    test('a small field keeps the compact scale on desktop @scenario:desktop-field-scale-unchanged', async ({
       page,
     }) => {
+      await page.goto('/login', { timeout: 10000 });
+      await expect(page.locator('#email')).toBeVisible();
       const matchesCoarse = await page.evaluate(() => matchMedia('(any-pointer: coarse)').matches);
       test.skip(matchesCoarse, 'this project emulates a touch device');
-      expect(await emailFontSize(page)).toBe(14);
+      const size = await page.evaluate(() => {
+        const node = document.createElement('input');
+        node.className = 'text-sm';
+        document.body.appendChild(node);
+        return parseFloat(getComputedStyle(node).fontSize);
+      });
+      expect(size).toBe(14);
     });
   });
 
