@@ -13,6 +13,7 @@ import { SET_MEMORY_TOOL_NAME, DELETE_MEMORY_TOOL_NAME } from '~/agents/memory';
 import { isStatefulCodeEnvironmentToolName } from '~/agents/hitl/byom';
 import { AGENT_BUILDER_READ_TOOL_NAMES } from '~/agents/builder';
 import { CHECK_BACKGROUND_TASK_NAME } from '~/agents/background';
+import { COPY_SKILL_FILES_TOOL_NAME } from '~/agents/tools';
 import { WATCH_TOOLS } from '~/agents/events/controls';
 import { RunGrantPolicyError } from './policy';
 
@@ -177,7 +178,9 @@ export function createRunPolicy(
    * Whether the grant lists this tool of the agent's, one that is not an MCP tool. Some items
    * the owner allows run as tools of other names: the code environment's tools are all allowed
    * by code execution, the two memory tools by memory, and the tools an agent reads and
-   * runs its skills with by skills, and the Agent Builder's read tools by its marker.
+   * runs its skills with by skills, and the Agent Builder's read tools by its marker. The tool
+   * that copies a skill's files into the code environment takes both skills and code
+   * execution: the catalog registers it only for an agent that has both.
    */
   const allowsTool = (agentId: string, name: string): boolean =>
     execution.grantsTool(agentId, name) ||
@@ -185,6 +188,9 @@ export function createRunPolicy(
       execution.grantsTool(agentId, Tools.execute_code)) ||
     (MEMORY_TOOL_NAMES.has(name) && execution.grantsTool(agentId, Tools.memory)) ||
     (SKILL_TOOL_NAMES.has(name) && execution.grantsTool(agentId, AgentCapabilities.skills)) ||
+    (name === COPY_SKILL_FILES_TOOL_NAME &&
+      execution.grantsTool(agentId, AgentCapabilities.skills) &&
+      execution.grantsTool(agentId, Tools.execute_code)) ||
     (AGENT_BUILDER_READ_TOOL_NAMES.has(name) &&
       execution.grantsTool(agentId, AgentCapabilities.agent_builder));
   // A run held without a grant starts nothing in the background: what it started would

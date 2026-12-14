@@ -189,7 +189,9 @@ agent can use now or is given later: a skill is content the agent reads, and wha
 does is done with tools that are items of their own (code execution for a skill's scripts).
 
 - Allowed, the agent's skills are resolved as in chat, and the run's hook lets through the
-  two tools the catalog registers (`skill`, `read_file`).
+  two tools the catalog registers (`skill`, `read_file`). The tool it registers where skill
+  files are copied into the code environment on request (`copy_skill_files`) writes there, so
+  the hook lets it through only when code execution is allowed too.
 - Left out, `initializeAgent` resolves none for that agent: no catalog is injected, no skill
   tool is registered, and manual or always-apply skills are not primed, so the model is not
   offered what it would be refused.
