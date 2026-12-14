@@ -552,6 +552,39 @@ describe('marketplace install', () => {
     expect(row?.activatedBy ?? []).toHaveLength(0);
   });
 
+  it('does not claim a dependency skill rebuilt onto another copy while the agent installs', async () => {
+    const skill = await seedSkill();
+    await post(`/listings/${skill}/install`, { idempotencyKey: 'k-skill' }).expect(200);
+    const id = await seedListing(
+      'agent',
+      'helper',
+      {
+        ...agentPayload(new Types.ObjectId().toString()),
+        tools: ['calculator'],
+        mcpServers: [],
+        skills: [{ listingId: skill, minVersion: 1 }],
+      },
+      { requires: [{ listingId: skill, minVersion: 1 }] },
+    );
+    await mongoose.models.Install.updateOne({ listingId: skill }, { $set: { activatedBy: [] } });
+    const claim = methods.claimSkillActivation;
+    const spy = jest.spyOn(methods, 'claimSkillActivation').mockImplementation(async (params) => {
+      await mongoose.models.Install.updateOne(
+        { listingId: skill },
+        { $set: { targetId: new Types.ObjectId() } },
+      );
+      return claim(params);
+    });
+
+    await post(`/listings/${id}/install`, { idempotencyKey: 'k-moved' }).expect(200);
+    spy.mockRestore();
+
+    const row = await mongoose.models.Install.findOne({ listingId: skill }).lean<{
+      activatedBy?: string[];
+    }>();
+    expect(row?.activatedBy ?? []).toHaveLength(0);
+  });
+
   it('does not count overrides of deleted skills toward the skill-state limit', async () => {
     const id = await seedSkill();
     const orphans = Object.fromEntries(
