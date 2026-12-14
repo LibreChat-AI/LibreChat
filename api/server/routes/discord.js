@@ -55,6 +55,13 @@ router.delete(
   handlers.disconnect,
 );
 router.put('/apps', requireJwtAuth, requireSameOrigin, limits.writes, handlers.configure);
+router.delete(
+  '/apps/:applicationId',
+  requireJwtAuth,
+  requireSameOrigin,
+  limits.writes,
+  handlers.remove,
+);
 router.post(
   '/connect',
   requireJwtAuth,

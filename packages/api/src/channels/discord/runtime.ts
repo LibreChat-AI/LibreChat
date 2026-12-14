@@ -16,7 +16,7 @@ import type {
   DiscordInstallStorage,
 } from '@librechat/data-schemas';
 import type { Request as HttpRequest, Response as HttpResponse, RequestHandler } from 'express';
-import type { DiscordChannelConfig } from 'librechat-data-provider';
+import type { ChannelStorageConfig, DiscordChannelConfig } from 'librechat-data-provider';
 import type { DiscordProviderClient, DiscordMetadataCache } from './client';
 import type { SlackWorkspaceAdminDependencies } from '../workspaceRuntime';
 import type { GetAppConfigOptions } from '~/app/service';
@@ -33,16 +33,21 @@ import { getOAuthCallbackUrl } from '~/oauth/url';
 export type DiscordHttpConfig = Omit<
   DiscordChannelConfig,
   'gateway' | 'nativeReviews' | 'inbox' | 'ingress' | 'edge' | 'worker' | 'pacer'
->;
+> &
+  Partial<Pick<ChannelStorageConfig, 'erasureBatchSize'>>;
 
 export function createDiscordManagementSettingsReader(deps: {
   readAppConfig: (options?: GetAppConfigOptions) => Promise<Pick<AppConfig, 'endpoints'>>;
-}): () => Promise<DiscordChannelConfig> {
+}): () => Promise<DiscordChannelConfig & Partial<Pick<ChannelStorageConfig, 'erasureBatchSize'>>> {
   return async () => {
     const config = await deps.readAppConfig({ baseOnly: true, failClosed: true });
     const channels = channelConfigSchema.parse(config.endpoints?.agents?.channels ?? {});
     const discord = channels.discord ?? discordChannelConfigSchema.parse({});
-    return { ...discord, enabled: channels.enabled && discord.enabled };
+    return {
+      ...discord,
+      enabled: channels.enabled && discord.enabled,
+      erasureBatchSize: channels.erasureBatchSize,
+    };
   };
 }
 
@@ -174,6 +179,7 @@ export function createDiscordManagementRuntime(
               iconRefreshMs: current?.management.iconRefreshMs ?? config.management.iconRefreshMs,
               iconConcurrency:
                 current?.management.iconConcurrency ?? config.management.iconConcurrency,
+              erasureBatchSize: current?.erasureBatchSize,
             };
           },
         });
@@ -204,6 +210,7 @@ export function createDiscordManagementRuntime(
     applications: handle('applications'),
     guilds: handle('guilds'),
     disconnect: handle('disconnect'),
+    remove: handle('remove'),
     configure: handle('configure'),
     commands: handle('commands'),
     connect: handle('connect'),

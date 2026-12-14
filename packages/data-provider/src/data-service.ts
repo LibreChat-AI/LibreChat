@@ -339,6 +339,17 @@ export function configureDiscordApplication(
 ): Promise<DiscordApplicationSummary> {
   return request.put(endpoints.discordApplications(), input);
 }
+export function removeDiscordApplication(
+  applicationId: string,
+  revision: string,
+): Promise<{ applicationId: string }> {
+  return request.deleteWithOptions(
+    endpoints.discordApplications() + '/' + encodeURIComponent(applicationId),
+    {
+      data: { revision },
+    },
+  );
+}
 export function getDiscordCommands(
   applicationId: string,
   revision: string,
@@ -404,6 +415,11 @@ export function connectDiscordGuild(input: {
   installationId?: string;
 }): Promise<{ url: string; flowId: string; expiresInSeconds: number }> {
   return request.post(endpoints.discordConnect(), input);
+}
+
+/** Ends an authorization the browser never opened, so its flow and cookie go now. */
+export function cancelDiscordConnect(flowId: string): Promise<void> {
+  return request.delete(endpoints.discordAttempt(flowId));
 }
 
 export function connectSlackWorkspace(

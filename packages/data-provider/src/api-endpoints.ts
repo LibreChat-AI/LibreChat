@@ -42,6 +42,8 @@ export const discordBinding = (agentId: string): string =>
   `${apiBaseUrl()}/api/channels/discord/agents/${encodeURIComponent(agentId)}/binding`;
 
 export const discordConnect = (): string => `${apiBaseUrl()}/api/channels/discord/connect`;
+export const discordAttempt = (flowId: string): string =>
+  `${apiBaseUrl()}/api/channels/discord/attempts/${encodeURIComponent(flowId)}`;
 
 export const channelLinksSummary = (): string => `${apiBaseUrl()}/api/channels/links/summary`;
 export const channelProviderLinks = (provider: string, linkId?: string): string =>
