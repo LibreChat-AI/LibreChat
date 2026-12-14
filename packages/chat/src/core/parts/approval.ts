@@ -163,13 +163,17 @@ const hunk = (removed: string, added: string): string =>
   ['@@', ...rows(removed, '-'), ...rows(added, '+')].join('\n');
 
 /** The change a create or an edit proposes, as diff text, or `undefined` when its arguments name
- *  none or one of its edits replaces every match. An edit reads the way the tool reads it: `edits` (which models may send as JSON text) or
- *  a single `old_text` and `new_text`. */
+ *  none, a create overwrites a file, or one of its edits replaces every match. An edit reads the
+ *  way the tool reads it: `edits` (which models may send as JSON text) or a single `old_text` and
+ *  `new_text`. */
 function changeDiff(
   kind: ApprovalPreview['kind'],
   args: Record<string, unknown>,
 ): string | undefined {
   if (kind === 'create') {
+    if (args.overwrite === true) {
+      return undefined;
+    }
     const content = stringField(args, 'content');
     return content ? hunk('', content) : undefined;
   }
@@ -221,7 +225,10 @@ export function buildApprovalPreview(
   } else if (request.source === 'librechat_code' && request.name === 'create_file' && parsed) {
     kind = 'create';
     target = stringField(parsed, 'path', 'file_path') || undefined;
-    rawBody = stringField(parsed, 'content') || stringifyArguments(request.arguments);
+    /** Contents alone would read as a new file, so an overwrite shows its arguments and flag. */
+    rawBody =
+      (parsed.overwrite !== true && stringField(parsed, 'content')) ||
+      stringifyArguments(request.arguments);
   } else if (request.source === 'librechat_code' && request.name === 'edit_file' && parsed) {
     kind = 'edit';
     target = stringField(parsed, 'path', 'file_path') || undefined;

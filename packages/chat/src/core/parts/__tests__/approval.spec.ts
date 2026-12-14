@@ -228,6 +228,18 @@ describe('buildApprovalPreview', () => {
       expect(preview.body).toContain('"replace_all": true');
     });
 
+    test('keeps the argument preview, with its flag, for a create that overwrites a file', () => {
+      const preview = buildApprovalPreview({
+        name: 'create_file',
+        source: 'librechat_code',
+        tool_call_id: 'call-1',
+        arguments: { path: 'skills/notes/SKILL.md', content: 'Be brief.', overwrite: true },
+      });
+
+      expect(preview.skill).toBeUndefined();
+      expect(preview.body).toContain('"overwrite": true');
+    });
+
     test('keeps the generic preview when no replacement can be read', () => {
       const preview = edit({});
 
