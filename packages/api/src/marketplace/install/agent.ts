@@ -280,16 +280,8 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
     }
     /** A dependency another request is still installing is not absent: the copy waits for it. */
     if (busy) {
-      /** The retry sees these as already installed and would not switch them on. Blocked content switches nothing on. */
-      const content = await checkAgentContent({
-        filters: context.req.config?.filters,
-        user: context.req.user as AgentContentCheckInput['user'],
-        agentData: fieldsOf(payload, resolved) as AgentContentCheckInput['agentData'],
-        getFiles: deps.getFiles,
-      });
-      if (content.ok) {
-        await activate(context, { ...resolved, skills: resolved.fresh });
-      }
+      /** Fresh skills stay off while waiting: the parent row's pending activation list switches
+       *  them on once the agent copy exists, and a copy that never lands switches nothing on. */
       throw new InstallPendingError('dependency install in progress');
     }
     return resolved;
