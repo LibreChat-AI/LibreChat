@@ -446,6 +446,7 @@ export type TChatProjectFile = {
   filename?: string;
   type?: string;
   bytes?: number;
+  createdAt?: string;
   availability: 'ready' | 'unavailable';
 };
 

@@ -166,10 +166,11 @@ test.describe('pending form and confirmation button geometry', () => {
       timeout: 15_000,
     });
 
-    await page.getByRole('button', { name: 'Project options', exact: true }).click();
-    await page.getByRole('menuitem', { name: /Delete/i }).click();
+    await page.getByRole('button', { name: 'Project settings', exact: true }).click();
+    const settingsDialog = page.getByRole('dialog', { name: 'Project settings' });
+    await settingsDialog.getByRole('button', { name: 'Delete', exact: true }).click();
 
-    const dialog = page.getByRole('dialog', { name: 'Delete project?' });
+    const dialog = page.getByRole('alertdialog');
     await assertStablePendingConfirmation({
       page,
       dialog,

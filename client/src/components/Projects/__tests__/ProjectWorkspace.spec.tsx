@@ -39,10 +39,9 @@ jest.mock('~/hooks/Nav/useDrawerViewport', () => ({
 }));
 
 jest.mock('~/components/Chat/Menus/OpenSidebar', () => () => null);
-jest.mock('../ProjectDeleteDialog', () => () => null);
+jest.mock('../ProjectSettingsDialog', () => () => null);
 jest.mock('../ProjectInstructionsDialog', () => () => null);
 jest.mock('../ProjectResources', () => () => null);
-jest.mock('../ProjectEditor', () => () => null);
 jest.mock('../ProjectChatOptions', () => () => null);
 jest.mock('~/components/Conversations/ConversationEndpointIcon', () => () => null);
 

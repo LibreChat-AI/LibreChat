@@ -40,13 +40,12 @@ import {
   useActiveJobs,
   useConversationsInfiniteQuery,
 } from '~/data-provider';
-import { workspaceFocusEvent, workspaceNameInput } from '~/components/Projects/ProjectEditor';
 import { PROJECTS_PATH, projectIdFromPath, projectPath } from '~/components/Projects/links';
 import { useLocalize, useLocalStorage, useNewConvo, useProjectsAccess } from '~/hooks';
+import ProjectSettingsDialog from '~/components/Projects/ProjectSettingsDialog';
 import ProjectCreateDialog from '~/components/Projects/ProjectCreateDialog';
 import ProjectDeleteDialog from '~/components/Projects/ProjectDeleteDialog';
 import { runPlaygroundAction } from '~/components/Chat/Playground/state';
-import ProjectEditDialog from '~/components/Projects/ProjectEditDialog';
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import { getProjectErrorStatus } from '~/components/Projects/format';
 import { clearMessagesCache, cn, rowActionClasses } from '~/utils';
@@ -421,18 +420,7 @@ const ProjectItem = memo(
           id: `${menuId}-rename`,
           label: localize('com_ui_edit'),
           icon: <Pencil className="text-text-secondary size-4" aria-hidden="true" />,
-          onClick: () => {
-            const input = workspaceNameInput(project._id);
-            if (!input) {
-              onEdit(project, editMenuRef, closeMenu);
-              return;
-            }
-            setIsMenuOpen(false);
-            toggleNav(() => {
-              // Let the drawer release focus and the menu finish closing.
-              setTimeout(() => input.dispatchEvent(new Event(workspaceFocusEvent)), 0);
-            });
-          },
+          onClick: () => onEdit(project, editMenuRef, closeMenu),
           hideOnClick: false,
           ref: editMenuRef,
           render: (props) => <button {...props} />,
@@ -447,7 +435,7 @@ const ProjectItem = memo(
           render: (props) => <button {...props} />,
         },
       ],
-      [closeMenu, localize, menuId, onDelete, onEdit, openProject, project, toggleNav],
+      [closeMenu, localize, menuId, onDelete, onEdit, openProject, project],
     );
 
     return (
@@ -872,7 +860,7 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
       </Collapse>
 
       {dialog?.kind === 'edit' && activeDialogProject != null && (
-        <ProjectEditDialog
+        <ProjectSettingsDialog
           open={dialog.open}
           onOpenChange={handleDialogOpenChange}
           project={activeDialogProject}

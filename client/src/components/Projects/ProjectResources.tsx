@@ -9,7 +9,6 @@ import {
   Loader2,
   Paperclip,
   Plus,
-  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -58,6 +57,7 @@ import FileGrid, { FILE_VIEWS } from '~/components/Chat/Input/Composer/Files';
 import { CatalogContent } from '~/components/Chat/Input/Composer/Catalog';
 import { NotificationSeverity, type LocalizeFunction } from '~/common';
 import { getResponseErrorCode } from '~/utils/errors';
+import ProjectFileDialog from './ProjectFileDialog';
 import { ScrollSentinel } from '~/components/ui';
 type ProjectResourcesProps = {
   project: { _id: string; fileCount?: number };
@@ -158,9 +158,11 @@ export default function ProjectResources({ project }: ProjectResourcesProps) {
   const { showToast } = useToastContext();
   const inputRef = useRef<HTMLInputElement>(null);
   const pickerMenuRef = useRef<HTMLButtonElement>(null);
+  const fileTriggerRef = useRef<HTMLButtonElement | null>(null);
   const fileMenuId = useId();
   const [isFileMenuOpen, setIsFileMenuOpen] = useState(false);
   const [isPickerOpen, setIsPickerOpen] = useState(false);
+  const [selectedFile, setSelectedFile] = useState<TChatProjectFile | null>(null);
   const [pickerSearch, setPickerSearch] = useState('');
   const deferredPickerSearch = useDeferredValue(pickerSearch);
   const [pickerView, setPickerView] = useState<FileView>('all');
@@ -409,17 +411,24 @@ export default function ProjectResources({ project }: ProjectResourcesProps) {
     }
   };
 
-  const remove = async (fileId: string) => {
+  const remove = async (fileId: string): Promise<boolean> => {
     try {
       await removeFile.mutateAsync({ projectId: project._id, file_id: fileId });
+      return true;
     } catch {
       showToast({
         message: localize('com_ui_project_file_remove_error'),
         severity: NotificationSeverity.ERROR,
         showIcon: true,
       });
+      return false;
     }
   };
+
+  const activeFile = selectedFile
+    ? (projectFiles?.find((candidate) => candidate.file_id === selectedFile.file_id) ??
+      selectedFile)
+    : null;
 
   const retryUpload = (item: UploadState) => {
     if (pendingUploadIdsRef.current.has(item.id) || (!item.fileId && !canUploadFromDevice)) {
@@ -607,45 +616,51 @@ export default function ProjectResources({ project }: ProjectResourcesProps) {
                 )}
               </div>
             ))}
-            {projectFiles?.map((file) => (
-              <div
-                key={file.file_id}
-                role="listitem"
-                className="border-border-light bg-surface-secondary flex items-center gap-3 rounded-xl border px-3.5 py-3"
-              >
-                <Paperclip className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
-                <TooltipAnchor
-                  description={file.filename ?? file.file_id}
-                  render={
-                    <span className="text-text-primary min-w-0 flex-1 truncate text-sm">
-                      {file.filename ?? file.file_id}
+            {projectFiles?.map((file) => {
+              const displayName = file.filename ?? file.file_id;
+              return (
+                <div
+                  key={file.file_id}
+                  role="listitem"
+                  className="border-border-light bg-surface-secondary hover:bg-surface-hover rounded-xl border transition-colors"
+                >
+                  <Button
+                    type="button"
+                    variant="row-content"
+                    className="h-auto w-full min-w-0"
+                    aria-label={localize('com_ui_project_file_details', { name: displayName })}
+                    onClick={(event) => {
+                      fileTriggerRef.current = event.currentTarget;
+                      setSelectedFile(file);
+                    }}
+                  >
+                    <span className="flex w-full min-w-0 items-center gap-3 px-1.5 py-2.5">
+                      <Paperclip
+                        className="text-text-secondary size-4 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <TooltipAnchor
+                        description={displayName}
+                        render={
+                          <span className="text-text-primary min-w-0 flex-1 truncate text-start text-sm">
+                            {displayName}
+                          </span>
+                        }
+                      />
+                      <span
+                        className={
+                          file.availability === 'ready'
+                            ? 'text-text-secondary text-xs'
+                            : 'text-text-destructive text-xs'
+                        }
+                      >
+                        {statusLabel(localize, file.availability)}
+                      </span>
                     </span>
-                  }
-                />
-                <span
-                  className={
-                    file.availability === 'ready'
-                      ? 'text-text-secondary text-xs'
-                      : 'text-text-destructive text-xs'
-                  }
-                >
-                  {statusLabel(localize, file.availability)}
-                </span>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="size-8 shrink-0"
-                  aria-label={localize('com_ui_project_remove_file', {
-                    name: file.filename ?? file.file_id,
-                  })}
-                  onClick={() => void remove(file.file_id)}
-                  disabled={removeFile.isLoading}
-                >
-                  <Trash2 className="size-4" aria-hidden="true" />
-                </Button>
-              </div>
-            ))}
+                  </Button>
+                </div>
+              );
+            })}
             {!uploading.length && !projectFiles?.length && (
               <EmptyState
                 icon={Files}
@@ -656,6 +671,19 @@ export default function ProjectResources({ project }: ProjectResourcesProps) {
           </div>
         </>
       )}
+
+      <ProjectFileDialog
+        open={selectedFile != null}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) {
+            setSelectedFile(null);
+          }
+        }}
+        file={activeFile}
+        onRemove={remove}
+        isRemoving={removeFile.isLoading}
+        triggerRef={fileTriggerRef}
+      />
 
       <OGDialog
         open={isPickerOpen}

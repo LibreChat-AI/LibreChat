@@ -7,15 +7,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useDefaultLayout } from 'react-resizable-panels';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Constants, QueryKeys, projectFilesEnabled } from 'librechat-data-provider';
-import {
-  ArrowUpDown,
-  Check,
-  MoreHorizontal,
-  NotebookPen,
-  Pencil,
-  Plus,
-  Trash2,
-} from 'lucide-react';
+import { ArrowUpDown, Check, NotebookPen, Pencil, Plus, Settings } from 'lucide-react';
 import {
   Button,
   DropdownPopup,
@@ -25,6 +17,7 @@ import {
   ResizablePanel,
   ResizablePanelGroup,
   Spinner,
+  TooltipAnchor,
 } from '@librechat/client';
 import type { ConversationListResponse } from 'librechat-data-provider';
 import {
@@ -39,13 +32,12 @@ import ProjectInstructionsDialog from './ProjectInstructionsDialog';
 import { useElementSize, useLocalize, useNewConvo } from '~/hooks';
 import useDocumentDirection from '~/hooks/useDocumentDirection';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
-import ProjectDeleteDialog from './ProjectDeleteDialog';
+import ProjectSettingsDialog from './ProjectSettingsDialog';
 import Back from '~/components/Workspace/Page/Back';
 import ProjectResources from './ProjectResources';
 import ProjectChatList from './ProjectChatList';
 import { clearMessagesCache } from '~/utils';
 import { ErrorCard } from '~/components/ui';
-import ProjectEditor from './ProjectEditor';
 import { PROJECTS_PATH } from './links';
 import { ProjectIcon } from './icon';
 import store from '~/store';
@@ -82,19 +74,15 @@ export default function ProjectWorkspace() {
   const { projectId = '' } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
   const [sortBy, setSortBy] = useState<ChatSortField>('updatedAt');
-  const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
-  const [initialEditField, setInitialEditField] = useState<'name' | 'description'>('name');
-  const isEditOpen = editingProjectId === projectId || searchParams.get('edit') === '1';
+  const [settingsProjectId, setSettingsProjectId] = useState<string | null>(null);
+  const [initialSettingsField, setInitialSettingsField] = useState<'name' | 'description'>('name');
+  const isSettingsOpen = settingsProjectId === projectId || searchParams.get('edit') === '1';
   const [isInstructionsOpen, setIsInstructionsOpen] = useState(false);
-  const [isDeleteOpen, setIsDeleteOpen] = useState(false);
-  const projectMenuId = useId();
   const sortMenuId = useId();
-  const [isProjectMenuOpen, setIsProjectMenuOpen] = useState(false);
   const [isSortMenuOpen, setIsSortMenuOpen] = useState(false);
-  const nameInputRef = useRef<HTMLInputElement>(null);
-  const titleButtonRef = useRef<HTMLButtonElement>(null);
+  const settingsButtonRef = useRef<HTMLButtonElement>(null);
   const descriptionButtonRef = useRef<HTMLButtonElement>(null);
-  const deleteMenuRef = useRef<HTMLButtonElement>(null);
+  const settingsTriggerRef = useRef<HTMLButtonElement | null>(null);
   const instructionsButtonRef = useRef<HTMLButtonElement>(null);
   const {
     data: project,
@@ -140,22 +128,19 @@ export default function ProjectWorkspace() {
     Math.max(0, Math.floor((detailsGroupHeight - DETAILS_PANEL_HANDLE_ALLOWANCE) / 2)),
   )}px`;
 
-  const startEditing = (field: 'name' | 'description') => {
-    setInitialEditField(field);
-    setEditingProjectId(projectId);
+  const openSettings = (field: 'name' | 'description', trigger?: HTMLButtonElement | null) => {
+    settingsTriggerRef.current = trigger ?? settingsButtonRef.current;
+    setInitialSettingsField(field);
+    setSettingsProjectId(projectId);
   };
 
-  const finishEditing = () => {
-    setEditingProjectId(null);
-    if (searchParams.has('edit')) {
+  const handleSettingsOpenChange = (open: boolean) => {
+    setSettingsProjectId(open ? projectId : null);
+    if (!open && searchParams.has('edit')) {
       const nextParams = new URLSearchParams(searchParams);
       nextParams.delete('edit');
       setSearchParams(nextParams, { replace: true });
     }
-    requestAnimationFrame(() => {
-      const target = initialEditField === 'description' ? descriptionButtonRef : titleButtonRef;
-      target.current?.focus();
-    });
   };
 
   const sortOptions = useMemo(
@@ -329,48 +314,34 @@ export default function ProjectWorkspace() {
     );
   }
 
-  const detailsHeader = isEditOpen ? (
-    <ProjectEditor
-      key={project._id}
-      project={project}
-      inputRef={nameInputRef}
-      initialField={initialEditField}
-      onDone={finishEditing}
-    />
-  ) : (
+  const detailsHeader = (
     <div className="min-w-0">
       <div className="flex min-w-0 items-start gap-4">
         <span className="bg-surface-tertiary text-text-secondary flex size-10 shrink-0 items-center justify-center rounded-xl">
           <ProjectIcon className="size-5" aria-hidden="true" />
         </span>
-        <h2 className="min-w-0 flex-1">
-          <Button
-            ref={titleButtonRef}
-            type="button"
-            variant="inline-edit"
-            onClick={() => startEditing('name')}
-            className="min-h-10 w-full min-w-0"
-          >
-            <span className="line-clamp-2 min-w-0 text-xl font-semibold tracking-tight wrap-anywhere md:line-clamp-1">
-              {project.name}
-            </span>
-            <span className="sr-only">, {localize('com_ui_project_edit_name')}</span>
-          </Button>
-        </h2>
+        <div className="min-w-0 flex-1">
+          <h2 className="line-clamp-2 min-w-0 text-xl font-semibold tracking-tight wrap-anywhere md:line-clamp-1">
+            {project.name}
+          </h2>
+          {hasDescription &&
+            (project.description ? (
+              <p className="text-text-secondary mt-1 line-clamp-3 min-w-0 text-sm leading-relaxed font-normal wrap-anywhere">
+                {project.description}
+              </p>
+            ) : (
+              <Button
+                ref={descriptionButtonRef}
+                type="button"
+                variant="inline-link"
+                onClick={(event) => openSettings('description', event.currentTarget)}
+                className="mt-1"
+              >
+                {localize('com_ui_add_description')}
+              </Button>
+            ))}
+        </div>
       </div>
-      <Button
-        ref={descriptionButtonRef}
-        type="button"
-        variant="inline-edit"
-        onClick={() => startEditing('description')}
-        className="mt-1 min-h-10 w-full min-w-0"
-        hidden={!hasDescription}
-      >
-        <span className="text-text-secondary line-clamp-3 min-w-0 text-sm leading-relaxed font-normal wrap-anywhere">
-          {project.description || localize('com_ui_add_description')}
-        </span>
-        <span className="sr-only">, {localize('com_ui_project_edit_description')}</span>
-      </Button>
     </div>
   );
 
@@ -573,40 +544,31 @@ export default function ProjectWorkspace() {
           <Plus className="size-4" aria-hidden="true" />
           <span className="hidden sm:inline">{localize('com_ui_new_chat')}</span>
         </Button>
-        <DropdownPopup
-          portal={true}
-          focusLoop={true}
-          unmountOnHide={true}
-          menuId={projectMenuId}
-          isOpen={isProjectMenuOpen}
-          setIsOpen={setIsProjectMenuOpen}
-          trigger={
-            <Ariakit.MenuButton
-              aria-label={localize('com_ui_project_options')}
-              className="aria-expanded:bg-surface-hover shrink-0"
-              render={<Button type="button" variant="ghost" size="icon" />}
+        <TooltipAnchor
+          description={localize('com_ui_project_settings')}
+          side="bottom"
+          render={
+            <Button
+              ref={settingsButtonRef}
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="shrink-0"
+              aria-label={localize('com_ui_project_settings')}
+              onClick={(event) => openSettings('name', event.currentTarget)}
             >
-              <MoreHorizontal className="size-4" aria-hidden="true" />
-            </Ariakit.MenuButton>
+              <Settings className="size-4" aria-hidden="true" />
+            </Button>
           }
-          items={[
-            {
-              label: localize('com_ui_delete_project_action'),
-              icon: <Trash2 className="text-text-secondary size-4" aria-hidden="true" />,
-              onClick: () => setIsDeleteOpen(true),
-              hideOnClick: false,
-              ref: deleteMenuRef,
-              render: (props) => <button {...props} />,
-            },
-          ]}
         />
       </WorkspaceActions>
 
-      <ProjectDeleteDialog
-        open={isDeleteOpen}
-        onOpenChange={setIsDeleteOpen}
+      <ProjectSettingsDialog
+        open={isSettingsOpen}
+        onOpenChange={handleSettingsOpenChange}
         project={project}
-        triggerRef={deleteMenuRef}
+        initialField={initialSettingsField}
+        triggerRef={settingsTriggerRef}
       />
       {hasInstructions && (
         <ProjectInstructionsDialog

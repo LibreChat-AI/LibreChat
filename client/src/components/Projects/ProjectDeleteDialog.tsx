@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { useTranslation } from 'react-i18next';
 import { useNavigate, useLocation } from 'react-router-dom';
 import {
   cn,
@@ -7,22 +8,26 @@ import {
   OGDialog,
   OGDialogClose,
   OGDialogTitle,
+  OGDialogFooter,
   OGDialogHeader,
   OGDialogContent,
+  OGDialogDescription,
   useToastContext,
 } from '@librechat/client';
 import type { TChatProject } from 'librechat-data-provider';
-import type { ComponentProps } from 'react';
+import type { RefObject } from 'react';
 import { PROJECTS_PATH, projectIdFromPath } from './links';
 import { useDeleteProjectMutation } from '~/data-provider';
 import { NotificationSeverity } from '~/common';
+import { formatProjectCount } from './format';
 import { useLocalize } from '~/hooks';
 
 type ProjectDeleteDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   project: TChatProject;
-  triggerRef?: ComponentProps<typeof OGDialog>['triggerRef'];
+  triggerRef?: RefObject<HTMLElement | null>;
+  onDeleted?: () => void;
 };
 
 export default function ProjectDeleteDialog({
@@ -30,14 +35,18 @@ export default function ProjectDeleteDialog({
   onOpenChange,
   project,
   triggerRef,
+  onDeleted,
 }: ProjectDeleteDialogProps) {
   const localize = useLocalize();
+  const { i18n } = useTranslation();
+  const locale = i18n?.language || undefined;
   const navigate = useNavigate();
   const location = useLocation();
   const deleteProject = useDeleteProjectMutation();
   const { showToast } = useToastContext();
   const confirmRef = useRef<HTMLButtonElement>(null);
   const mountedRef = useRef(true);
+  const deletedRef = useRef(false);
   const restoreFocusRef = useRef(false);
   const isPending = deleteProject.isLoading;
 
@@ -49,7 +58,9 @@ export default function ProjectDeleteDialog({
   }, []);
 
   useEffect(() => {
-    if (!open) {
+    if (open) {
+      deletedRef.current = false;
+    } else {
       restoreFocusRef.current = false;
       return;
     }
@@ -76,7 +87,9 @@ export default function ProjectDeleteDialog({
         if (!mountedRef.current) {
           return;
         }
+        deletedRef.current = true;
         onOpenChange(false);
+        onDeleted?.();
         if (projectIdFromPath(location.pathname) === project._id) {
           navigate(PROJECTS_PATH);
         }
@@ -96,13 +109,26 @@ export default function ProjectDeleteDialog({
     });
   };
 
+  const chatCount = project.conversationCount ?? 0;
+  let description: string;
+  if (chatCount === 1) {
+    description = localize('com_ui_project_delete_chats_stay_single');
+  } else if (chatCount > 1) {
+    description = localize('com_ui_project_delete_chats_stay', {
+      replace: { count: formatProjectCount(chatCount, locale) },
+    });
+  } else {
+    description = localize('com_ui_project_delete_chats_stay_empty');
+  }
+
   const deleteLabel = localize('com_ui_delete');
 
   return (
     <OGDialog open={open} onOpenChange={handleOpenChange} triggerRef={triggerRef}>
       <OGDialogContent
-        className="w-11/12 max-w-md grid-cols-1"
+        role="alertdialog"
         showCloseButton={false}
+        className="w-11/12 max-w-md"
         onEscapeKeyDown={(event) => {
           if (isPending) {
             event.preventDefault();
@@ -113,26 +139,40 @@ export default function ProjectDeleteDialog({
             event.preventDefault();
           }
         }}
+        onCloseAutoFocus={(event) => {
+          if (deletedRef.current || !triggerRef?.current?.isConnected) {
+            return;
+          }
+          event.preventDefault();
+          triggerRef.current.focus();
+        }}
+        onClick={(event) => event.stopPropagation()}
       >
         <OGDialogHeader>
-          <OGDialogTitle>{localize('com_ui_delete_project')}</OGDialogTitle>
+          <OGDialogTitle className="wrap-anywhere">
+            {localize('com_ui_project_delete_title', { name: project.name })}
+          </OGDialogTitle>
+          <OGDialogDescription>{description}</OGDialogDescription>
         </OGDialogHeader>
-        <div className="text-text-secondary min-w-0 text-sm wrap-anywhere">
-          {localize('com_ui_delete_project_confirm', { name: project.name })}
-        </div>
-        <div className="flex flex-wrap justify-end gap-4 pt-4">
+        <OGDialogFooter>
           <OGDialogClose asChild>
-            <Button aria-label={localize('com_ui_cancel')} variant="outline" disabled={isPending}>
+            <Button
+              type="button"
+              variant="outline"
+              aria-label={localize('com_ui_cancel')}
+              disabled={isPending}
+            >
               {localize('com_ui_cancel')}
             </Button>
           </OGDialogClose>
           <Button
             ref={confirmRef}
+            type="button"
             variant="destructive"
-            onClick={confirmDelete}
             disabled={isPending}
             aria-busy={isPending || undefined}
             aria-label={deleteLabel}
+            onClick={confirmDelete}
           >
             <span className="inline-grid place-items-center">
               <span
@@ -144,7 +184,7 @@ export default function ProjectDeleteDialog({
               {isPending && <Spinner size={16} className="col-start-1 row-start-1 size-4" />}
             </span>
           </Button>
-        </div>
+        </OGDialogFooter>
       </OGDialogContent>
     </OGDialog>
   );
