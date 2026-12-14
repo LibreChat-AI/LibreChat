@@ -19,7 +19,6 @@ import type { ReactNode, RefObject } from 'react';
 import {
   useEventSetupMutations,
   useEventTokenMutations,
-  useEventConnectionUsage,
   useEventSetupConnections,
 } from '~/data-provider/Events';
 import ConnectedAccounts, { PROVIDERS } from '~/components/Nav/Settings/ConnectedAccounts';
@@ -299,7 +298,6 @@ function Item({
   const [open, setOpen] = useState(false);
   const [removing, setRemoving] = useState(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const usage = useEventConnectionUsage(connection.id, removing);
   const name = connection.name ?? connection.account.name;
   const token = connection.kind === 'github_token';
   const active = connection.status === 'active';
@@ -385,6 +383,7 @@ function Item({
           />
           <Confirm
             open={removing}
+            connection={connection.id}
             title={localize('com_ui_events_connection_remove')}
             action={localize('com_ui_remove')}
             pending={busy}
@@ -399,13 +398,7 @@ function Item({
                 setOpen(false);
               })
             }
-          >
-            {usage.data != null &&
-              localize('com_ui_events_connection_usage', {
-                0: usage.data.subscriptions,
-                1: usage.data.watches,
-              })}
-          </Confirm>
+          />
         </OGDialog>
       )}
     </li>
@@ -423,7 +416,6 @@ function Disconnect({
   const localize = useLocalize();
   const { remove } = useEventTokenMutations();
   const [confirming, setConfirming] = useState(false);
-  const usage = useEventConnectionUsage(connection.id, confirming);
   const name = connection.name ?? connection.account.name;
   const removable =
     canManage || ((connection.access?.permissions ?? 0) & PermissionBits.DELETE) !== 0;
@@ -443,6 +435,7 @@ function Disconnect({
       </Button>
       <Confirm
         open={confirming}
+        connection={connection.id}
         title={localize('com_ui_pr_account_disconnect_title', { 0: name })}
         action={localize('com_ui_pr_account_disconnect')}
         pending={remove.isLoading}
@@ -452,13 +445,7 @@ function Disconnect({
           remove.reset();
         }}
         onConfirm={() => remove.mutate(connection.id, { onSuccess: () => setConfirming(false) })}
-      >
-        {usage.data != null &&
-          localize('com_ui_events_connection_usage', {
-            0: usage.data.subscriptions,
-            1: usage.data.watches,
-          })}
-      </Confirm>
+      />
     </>
   );
 }

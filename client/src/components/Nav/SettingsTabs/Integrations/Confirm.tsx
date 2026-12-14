@@ -11,13 +11,18 @@ import {
   AlertDialogDescription,
 } from '@librechat/client';
 import type { ReactNode } from 'react';
+import { useEventConnectionUsage } from '~/data-provider/Events';
 import { useLocalize } from '~/hooks';
 
-/** Asks before something stops working, with a solid red action held open until it settles. */
+/**
+ * Asks before something stops working, with a solid red action held open until it settles.
+ * With `connection`, it always says that connection's events stop, then counts what uses it.
+ */
 export default function Confirm({
   open,
   title,
   children,
+  connection,
   action,
   pending,
   error,
@@ -27,6 +32,7 @@ export default function Confirm({
   open: boolean;
   title: string;
   children?: ReactNode;
+  connection?: string;
   action: string;
   pending: boolean;
   error?: string;
@@ -45,9 +51,12 @@ export default function Confirm({
       <AlertDialogContent className="w-11/12 max-w-md">
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>
-          {children != null && (
+          {(children != null || connection != null) && (
             <AlertDialogDescription asChild>
-              <div className="text-text-secondary text-sm">{children}</div>
+              <div className="text-text-secondary text-sm">
+                {children}
+                {connection != null && <Usage id={connection} open={open} />}
+              </div>
             </AlertDialogDescription>
           )}
         </AlertDialogHeader>
@@ -73,5 +82,25 @@ export default function Confirm({
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
+  );
+}
+
+function Usage({ id, open }: { id: string; open: boolean }) {
+  const localize = useLocalize();
+  const usage = useEventConnectionUsage(id, open);
+  let count = localize('com_ui_events_connection_usage_loading');
+  if (usage.data != null) {
+    count = localize('com_ui_events_connection_usage', {
+      0: usage.data.subscriptions,
+      1: usage.data.watches,
+    });
+  } else if (usage.isError) {
+    count = localize('com_ui_events_connection_usage_error');
+  }
+  return (
+    <>
+      <p>{localize('com_ui_integrations_events_stop')}</p>
+      <p>{count}</p>
+    </>
   );
 }
