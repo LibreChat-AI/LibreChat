@@ -73,6 +73,7 @@ type SidebarProjectDialog = {
   project: TChatProject;
   open: boolean;
   triggerRef: RefObject<HTMLButtonElement>;
+  menuTriggerRef?: RefObject<HTMLButtonElement>;
   closeMenu: () => void;
 };
 
@@ -265,11 +266,13 @@ type ProjectItemProps = {
     project: TChatProject,
     triggerRef: RefObject<HTMLButtonElement>,
     closeMenu: () => void,
+    menuTriggerRef?: RefObject<HTMLButtonElement>,
   ) => void;
   onDelete: (
     project: TChatProject,
     triggerRef: RefObject<HTMLButtonElement>,
     closeMenu: () => void,
+    menuTriggerRef?: RefObject<HTMLButtonElement>,
   ) => void;
 };
 
@@ -420,7 +423,7 @@ const ProjectItem = memo(
           id: `${menuId}-rename`,
           label: localize('com_ui_edit'),
           icon: <Pencil className="text-text-secondary size-4" aria-hidden="true" />,
-          onClick: () => onEdit(project, trigger, closeMenu),
+          onClick: () => onEdit(project, editMenuRef, closeMenu, trigger),
           hideOnClick: false,
           ref: editMenuRef,
           render: (props) => <button {...props} />,
@@ -429,7 +432,7 @@ const ProjectItem = memo(
           id: `${menuId}-delete`,
           label: localize('com_ui_delete'),
           icon: <Trash2 className="text-text-secondary size-4" aria-hidden="true" />,
-          onClick: () => onDelete(project, trigger, closeMenu),
+          onClick: () => onDelete(project, deleteMenuRef, closeMenu, trigger),
           hideOnClick: false,
           ref: deleteMenuRef,
           render: (props) => <button {...props} />,
@@ -589,6 +592,18 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
   const dialogRef = useRef<SidebarProjectDialog | null>(null);
   dialogRef.current = dialog;
   const sectionToggleRef = useRef<HTMLButtonElement>(null);
+  const focusRestoreRef = useRef<{ timeout?: ReturnType<typeof setTimeout>; frame?: number }>({});
+  const cancelFocusRestore = useCallback(() => {
+    if (focusRestoreRef.current.timeout !== undefined) {
+      clearTimeout(focusRestoreRef.current.timeout);
+      focusRestoreRef.current.timeout = undefined;
+    }
+    if (focusRestoreRef.current.frame !== undefined) {
+      cancelAnimationFrame(focusRestoreRef.current.frame);
+      focusRestoreRef.current.frame = undefined;
+    }
+  }, []);
+  useEffect(() => cancelFocusRestore, [cancelFocusRestore]);
   const { canCreate } = useProjectsAccess();
   const conversation = useRecoilValue(store.conversationByIndex(0));
   const conversationProjectId = conversation?.chatProjectId ?? null;
@@ -666,34 +681,65 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
   }, [askBeforeLeaving, navigate, toggleNav]);
 
   const openEditDialog = useCallback(
-    (project: TChatProject, triggerRef: RefObject<HTMLButtonElement>, closeMenu: () => void) => {
-      setDialog({ kind: 'edit', project, open: true, triggerRef, closeMenu });
+    (
+      project: TChatProject,
+      triggerRef: RefObject<HTMLButtonElement>,
+      closeMenu: () => void,
+      menuTriggerRef?: RefObject<HTMLButtonElement>,
+    ) => {
+      cancelFocusRestore();
+      setDialog({ kind: 'edit', project, open: true, triggerRef, menuTriggerRef, closeMenu });
     },
-    [],
+    [cancelFocusRestore],
   );
 
   const openDeleteDialog = useCallback(
-    (project: TChatProject, triggerRef: RefObject<HTMLButtonElement>, closeMenu: () => void) => {
-      setDialog({ kind: 'delete', project, open: true, triggerRef, closeMenu });
+    (
+      project: TChatProject,
+      triggerRef: RefObject<HTMLButtonElement>,
+      closeMenu: () => void,
+      menuTriggerRef?: RefObject<HTMLButtonElement>,
+    ) => {
+      cancelFocusRestore();
+      setDialog({ kind: 'delete', project, open: true, triggerRef, menuTriggerRef, closeMenu });
     },
-    [],
+    [cancelFocusRestore],
   );
 
-  const handleDialogOpenChange = useCallback((open: boolean) => {
-    if (open) {
-      return;
-    }
-    const current = dialogRef.current;
-    setDialog((prev) => (prev ? { ...prev, open: false } : null));
-    current?.closeMenu();
-    if (current?.kind === 'delete') {
-      requestAnimationFrame(() => {
-        if (document.activeElement === document.body) {
-          sectionToggleRef.current?.focus();
-        }
-      });
-    }
-  }, []);
+  const handleDialogOpenChange = useCallback(
+    (open: boolean) => {
+      if (open) {
+        return;
+      }
+      const current = dialogRef.current;
+      setDialog((prev) => (prev ? { ...prev, open: false } : null));
+      current?.closeMenu();
+      cancelFocusRestore();
+      /** `OGDialog` focuses `triggerRef` (the menu item) in a 0ms timer, while `closeMenu()`
+       *  unmounts the menu; restore focus to the row's menu button once both have settled. */
+      focusRestoreRef.current.timeout = setTimeout(() => {
+        focusRestoreRef.current.timeout = undefined;
+        focusRestoreRef.current.frame = requestAnimationFrame(() => {
+          focusRestoreRef.current.frame = undefined;
+          const active = document.activeElement;
+          const shouldRestore =
+            active == null ||
+            active === document.body ||
+            !active.isConnected ||
+            active === current?.triggerRef?.current;
+          if (!shouldRestore) {
+            return;
+          }
+          if (current?.menuTriggerRef?.current?.isConnected) {
+            current.menuTriggerRef.current.focus();
+          } else {
+            sectionToggleRef.current?.focus();
+          }
+        });
+      }, 0);
+    },
+    [cancelFocusRestore],
+  );
 
   const activeDialogProject = useMemo(
     () =>
