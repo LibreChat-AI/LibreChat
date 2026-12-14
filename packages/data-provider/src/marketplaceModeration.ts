@@ -130,6 +130,11 @@ export interface TListingReport {
   reportedAt?: string;
 }
 
+export interface TListingReportPage {
+  items: TListingReport[];
+  nextCursor: string | null;
+}
+
 /** One version's review as its author sees it: rejected versions carry the reviewer's notes. */
 export interface TListingReview {
   versionId: string;

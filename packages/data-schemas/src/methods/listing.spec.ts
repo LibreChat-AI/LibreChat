@@ -347,3 +347,30 @@ describe('setListingVersionTools', () => {
     });
   });
 });
+
+describe('account erasure', () => {
+  it('removes the erased owner listings for good, and unlisted or draft ones stay off the cap', async () => {
+    await inTenant('t-erase', async () => {
+      const owner = new Types.ObjectId();
+      const make = (state: string) =>
+        Listing.create({
+          kind: 'prompt',
+          slug: `erase-${new Types.ObjectId().toString()}`,
+          ownerId: owner,
+          state,
+          card: { name: 'Release notes writer', summary: '', category: '', tags: [] },
+        });
+      const published = await make('published');
+      await make('draft');
+      await make('unlisted');
+      expect(await listings.countOwnerListings(owner)).toBe(1);
+
+      expect(await listings.eraseOwnerListings(owner)).toBe(3);
+      expect(await listings.countOwnerListings(owner)).toBe(0);
+      expect(await Listing.findById(published._id).lean()).toMatchObject({
+        state: 'removed',
+        removedReason: 'account_erased',
+      });
+    });
+  });
+});

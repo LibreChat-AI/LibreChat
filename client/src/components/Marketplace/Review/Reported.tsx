@@ -35,6 +35,8 @@ function Reports({ id }: { id: string }) {
   const localize = useLocalize();
   const { i18n } = useTranslation();
   const query = useListingReportsQuery(id, true);
+  const paging = usePageRetry(query);
+  const reports = query.data?.pages.flatMap((page) => page.items) ?? [];
   if (query.isLoading) {
     return (
       <div aria-busy="true">
@@ -49,14 +51,14 @@ function Reports({ id }: { id: string }) {
     <Alert variant="error">
       <div className="flex w-full flex-wrap items-center justify-between gap-2">
         <span>{localize('com_marketplace_reports_error')}</span>
-        <Retry working={query.isFetching} onClick={() => query.refetch()} />
+        <Retry working={query.isFetching} onClick={paging.retry} />
       </div>
     </Alert>
   );
-  if (error && !query.data?.length) {
+  if (error && reports.length === 0) {
     return error;
   }
-  if (!query.data?.length) {
+  if (reports.length === 0) {
     return (
       <div role="status" className="flex items-center justify-center py-8">
         <EmptyState icon={Flag} title={localize('com_marketplace_reports_none')} />
@@ -67,7 +69,7 @@ function Reports({ id }: { id: string }) {
     <div className="flex flex-col gap-3">
       {error}
       <ul className="flex flex-col gap-4">
-        {query.data.map((report, index) => (
+        {reports.map((report, index) => (
           <li key={`${report.reportedAt ?? ''}:${index}`} className="text-sm">
             <p className="text-text-primary font-medium">
               {localize(REASON_LABELS[report.reason] ?? REASON_LABELS.other)}
@@ -92,6 +94,18 @@ function Reports({ id }: { id: string }) {
           </li>
         ))}
       </ul>
+      {query.hasNextPage && !query.isError && (
+        <Button
+          type="button"
+          variant="outline"
+          className="self-center"
+          disabled={query.isFetchingNextPage}
+          onClick={paging.next}
+        >
+          {query.isFetchingNextPage && <Spinner className="size-4" />}
+          {localize('com_ui_load_more')}
+        </Button>
+      )}
     </div>
   );
 }
@@ -161,6 +175,7 @@ function Row({ item }: { item: TReportedListing }) {
                 state={item.state}
                 visibility={item.visibility}
                 promoted={item.promoted}
+                dismissible
                 part="buttons"
               />
             }

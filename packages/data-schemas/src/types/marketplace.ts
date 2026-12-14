@@ -47,6 +47,9 @@ export interface IListing {
   publishedAt?: Date;
   removedAt?: Date;
   removedReason?: string;
+  /** Who unlisted the listing, and whether they did it as a moderator (only a moderator can relist it then). */
+  unlistedBy?: Types.ObjectId;
+  unlistedByModerator?: boolean;
   createdAt?: Date;
   updatedAt?: Date;
 }

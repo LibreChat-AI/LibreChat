@@ -78,6 +78,7 @@ export interface ReportedItem {
 }
 
 export interface ReportItem {
+  id: string;
   reason: string;
   note?: string;
   versionId?: string;
@@ -129,7 +130,13 @@ export interface ModerationDb {
     graceMs?: number;
     settleAttempts?: number;
   }) => Promise<ModerationResult>;
-  setListingListed: (id: string, listed: boolean) => Promise<ModerationResult>;
+  setListingListed: (
+    id: string,
+    listed: boolean,
+    actor?: { userId: string; moderator: boolean },
+  ) => Promise<ModerationResult>;
+  dismissListingReports: (id: string) => Promise<ModerationResult>;
+  restoreListing: (id: string) => Promise<ModerationResult>;
   setListingPromotion: (
     id: string,
     promotion: { promoted: true; rank: number } | { promoted: false },
@@ -158,6 +165,10 @@ export interface ModerationDb {
     limit: number;
     after?: { reports: number; id: string } | null;
   }) => Promise<{ items: ReportedItem[]; next: { reports: number; id: string } | null }>;
-  listListingReports: (listingId: string, limit: number) => Promise<ReportItem[]>;
+  listListingReports: (params: {
+    listingId: string;
+    limit: number;
+    after?: { at: string; id: string } | null;
+  }) => Promise<{ items: ReportItem[]; next: { at: string; id: string } | null }>;
   listListingReviews: (listingId: string, limit: number) => Promise<ReviewItem[]>;
 }

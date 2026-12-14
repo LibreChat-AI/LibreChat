@@ -1,6 +1,6 @@
 import { useId, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Star, StarOff, Ban, Eye, EyeOff } from 'lucide-react';
+import { Star, StarOff, Ban, Eye, EyeOff, Undo2, FlagOff } from 'lucide-react';
 import {
   Label,
   Alert,
@@ -119,6 +119,65 @@ function Takedown({
   );
 }
 
+const CONFIRM = {
+  restore: {
+    title: 'com_marketplace_restore_title',
+    desc: 'com_marketplace_restore_desc',
+    label: 'com_marketplace_restore',
+    done: 'com_marketplace_restore_done',
+  },
+  dismiss: {
+    title: 'com_marketplace_dismiss_reports_title',
+    desc: 'com_marketplace_dismiss_reports_desc',
+    label: 'com_marketplace_dismiss_reports',
+    done: 'com_marketplace_dismiss_reports_done',
+  },
+} as const;
+
+/** A moderator's one-step action on a listing, behind a confirmation with a solid button. */
+function Confirm({
+  id,
+  name,
+  action,
+  onClose,
+}: {
+  id: string;
+  name: string;
+  action: keyof typeof CONFIRM;
+  onClose: () => void;
+}) {
+  const localize = useLocalize();
+  const { showToast } = useToastContext();
+  const copy = CONFIRM[action];
+  const mutation = useListingActionMutation({
+    onSuccess: () => {
+      onClose();
+      showToast({ status: 'success', message: localize(copy.done) });
+    },
+    onError: (error) =>
+      showToast({ status: 'error', message: localize(marketplaceErrorKey(error)) }),
+  });
+  return (
+    <Dialog
+      width="confirm"
+      title={localize(copy.title, { 0: name })}
+      description={localize(copy.desc)}
+      cancelDisabled={mutation.isLoading}
+      selection={
+        <Button
+          type="button"
+          variant="default"
+          disabled={mutation.isLoading}
+          onClick={() => mutation.mutate({ id, action })}
+        >
+          {mutation.isLoading && <Spinner className="size-4" />}
+          {localize(copy.label)}
+        </Button>
+      }
+    />
+  );
+}
+
 const JOB_LABELS = {
   pending: 'com_marketplace_job_pending',
   running: 'com_marketplace_job_running',
@@ -189,6 +248,7 @@ export default function ModerationActions({
   promoted = false,
   visibility,
   moderator = true,
+  dismissible = false,
   part = 'all',
 }: {
   id: string;
@@ -200,6 +260,8 @@ export default function ModerationActions({
   /** Only a tenant-visible listing can appear on the rail, so only it can be promoted. */
   visibility?: ListingVisibility;
   moderator?: boolean;
+  /** Offers Dismiss reports, for a view of a reported listing. */
+  dismissible?: boolean;
   /**
    * Which actions, laid out for where they sit. `all` is a page bar: a lone action as itself,
    * several in a menu. In a dialog's action row the takedown is `removal`, the dialog's solid destructive button
@@ -213,6 +275,8 @@ export default function ModerationActions({
   const { showToast } = useToastContext();
   const [open, setOpen] = useState(false);
   const takedownRef = useRef<HTMLButtonElement>(null);
+  const confirmRef = useRef<HTMLButtonElement>(null);
+  const [confirm, setConfirm] = useState<keyof typeof CONFIRM | null>(null);
   const mutation = useListingActionMutation({
     onSuccess: (_, vars) =>
       showToast({
@@ -251,6 +315,24 @@ export default function ModerationActions({
       icon: <Eye className="text-text-secondary size-4" aria-hidden="true" />,
       show: state === 'unlisted',
       onClick: () => mutation.mutate({ id, action: 'relist' }),
+    },
+    {
+      id: 'dismiss',
+      label: localize('com_marketplace_dismiss_reports'),
+      icon: <FlagOff className="text-text-secondary size-4" aria-hidden="true" />,
+      show: moderator && dismissible && state !== 'removed',
+      hideOnClick: false,
+      ref: confirmRef,
+      onClick: () => setConfirm('dismiss'),
+    },
+    {
+      id: 'restore',
+      label: localize('com_marketplace_restore'),
+      icon: <Undo2 className="text-text-secondary size-4" aria-hidden="true" />,
+      show: moderator && state === 'removed',
+      hideOnClick: false,
+      ref: confirmRef,
+      onClick: () => setConfirm('restore'),
     },
     {
       id: 'takedown',
@@ -292,6 +374,15 @@ export default function ModerationActions({
       {part !== 'removal' && direct.length === 0 && rest.length > 1 && (
         <More items={rest} footer={footer} />
       )}
+      <OGDialog
+        open={confirm != null}
+        onOpenChange={(next) => !next && setConfirm(null)}
+        triggerRef={confirmRef}
+      >
+        {confirm && (
+          <Confirm id={id} name={name} action={confirm} onClose={() => setConfirm(null)} />
+        )}
+      </OGDialog>
       <OGDialog open={open} onOpenChange={setOpen} triggerRef={takedownRef}>
         <Takedown
           id={id}

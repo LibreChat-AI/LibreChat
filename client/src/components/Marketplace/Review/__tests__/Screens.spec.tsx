@@ -92,9 +92,12 @@ describe('Moderation screens', () => {
       ],
       nextCursor: null,
     });
-    service.getListingReports.mockResolvedValue([
-      { reason: 'malicious', note: 'It deletes files', reportedAt: '2026-12-01T00:00:00.000Z' },
-    ]);
+    service.getListingReports.mockResolvedValue({
+      items: [
+        { reason: 'malicious', note: 'It deletes files', reportedAt: '2026-12-01T00:00:00.000Z' },
+      ],
+      nextCursor: null,
+    });
     renderWithClient(<Reported />);
 
     expect(await screen.findByText('Shell helper')).toBeInTheDocument();

@@ -45,6 +45,7 @@ export interface ListingDetailView {
       })
     | null;
   versions: ListingDetailRecord['versions'];
+  removal?: ListingDetailRecord['removal'];
 }
 
 export interface ListingReadDeps {
@@ -156,9 +157,16 @@ async function toSummaries(
 }
 
 function toDetail(record: ListingDetailView, listing: TListingSummary): TListingDetail {
-  const { version, versions } = record;
+  const { version, versions, removal } = record;
   return {
     listing,
+    /** A removed listing is readable only by its owner and moderators, who may both know why. */
+    ...(removal && {
+      removal: {
+        ...(removal.at && { at: iso(removal.at) }),
+        ...(removal.reason && { reason: removal.reason }),
+      },
+    }),
     version: version && {
       id: version._id.toString(),
       version: version.version,

@@ -130,8 +130,108 @@ describe('reported listings', () => {
       expect(second.items.map((item) => item.id)).toEqual([once._id.toString()]);
       expect(second.next).toBeNull();
 
-      const notes = await moderation.listListingReports(twice._id, 10);
-      expect(notes.map((row) => row.note).sort()).toEqual(['empty output', 'wrong language']);
+      const firstNote = await moderation.listListingReports({ listingId: twice._id, limit: 1 });
+      expect(firstNote.next).not.toBeNull();
+      const secondNote = await moderation.listListingReports({
+        listingId: twice._id,
+        limit: 1,
+        after: firstNote.next,
+      });
+      expect(secondNote.next).toBeNull();
+      expect([...firstNote.items, ...secondNote.items].map((row) => row.note).sort()).toEqual([
+        'empty output',
+        'wrong language',
+      ]);
+    });
+  });
+
+  it('counts only open reports, and a dismissal resets the count', async () => {
+    await inTenant('t-dismiss', async () => {
+      const listing = await createPublished();
+      const reporter = new Types.ObjectId();
+      const report = () =>
+        moderation.reportListing({
+          listingId: listing._id,
+          reporterId: reporter,
+          reason: 'broken',
+        });
+      const count = async () =>
+        (
+          await mongoose.models.Listing.findById(listing._id).lean<{
+            stats?: { reports?: number };
+          }>()
+        )?.stats?.reports;
+      await report();
+      await report();
+      expect(await count()).toBe(1);
+
+      expect(await moderation.dismissListingReports(listing._id)).toEqual({
+        ok: true,
+        value: undefined,
+      });
+      expect(await count()).toBe(0);
+      expect(
+        (await moderation.listListingReports({ listingId: listing._id, limit: 10 })).items,
+      ).toEqual([]);
+
+      await report();
+      expect(await count()).toBe(1);
+    });
+  });
+});
+
+describe('listing and restoring', () => {
+  const stateOf = async (id: Types.ObjectId) =>
+    (await mongoose.models.Listing.findById(id).lean<{ state: string }>())?.state;
+
+  it('keeps a moderator unlist for moderators to undo', async () => {
+    await inTenant('t-relist', async () => {
+      const listing = await createPublished();
+      await mongoose.models.Listing.updateOne(
+        { _id: listing._id },
+        { $set: { latestVersionId: new Types.ObjectId() } },
+      );
+      const owner = { userId: listing.ownerId, moderator: false };
+      const staff = { userId: new Types.ObjectId(), moderator: true };
+
+      await moderation.setListingListed(listing._id, false, staff);
+      expect(await moderation.setListingListed(listing._id, true, owner)).toEqual({
+        ok: false,
+        code: 'forbidden',
+      });
+      expect(await stateOf(listing._id)).toBe('unlisted');
+      expect((await moderation.setListingListed(listing._id, true, staff)).ok).toBe(true);
+
+      await moderation.setListingListed(listing._id, false, owner);
+      expect((await moderation.setListingListed(listing._id, true, owner)).ok).toBe(true);
+      expect(await stateOf(listing._id)).toBe('published');
+    });
+  });
+
+  it('restores a taken-down listing as unlisted, unless its takedown is still running', async () => {
+    await inTenant('t-restore', async () => {
+      const listing = await createPublished();
+      await moderation.takedownListing({
+        listingId: listing._id,
+        reason: 'spam',
+        disableCopies: false,
+      });
+      expect(await moderation.restoreListing(listing._id)).toEqual({
+        ok: false,
+        code: 'invalid_state',
+      });
+      await mongoose.models.ListingJob.updateOne(
+        { listingId: listing._id },
+        { $set: { state: 'done' } },
+      );
+
+      expect((await moderation.restoreListing(listing._id)).ok).toBe(true);
+      expect(await stateOf(listing._id)).toBe('unlisted');
+      expect(await moderation.getListingJobs(listing._id)).toEqual([]);
+      expect(await moderation.restoreListing(listing._id)).toEqual({
+        ok: false,
+        code: 'invalid_state',
+      });
     });
   });
 });
