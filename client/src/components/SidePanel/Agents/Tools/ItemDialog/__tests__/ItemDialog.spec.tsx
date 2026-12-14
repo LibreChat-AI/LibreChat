@@ -66,6 +66,8 @@ jest.mock('@librechat/client', () => {
       React.createElement('h2', rest, children),
     OGDialogDescription: ({ children, ...rest }: { children: React.ReactNode }) =>
       React.createElement('p', rest, children),
+    Button: ({ children, ...rest }: { children: React.ReactNode }) =>
+      React.createElement('button', rest, children),
   };
 });
 

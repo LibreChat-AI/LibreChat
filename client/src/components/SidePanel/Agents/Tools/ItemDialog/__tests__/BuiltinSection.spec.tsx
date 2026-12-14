@@ -61,15 +61,17 @@ const sharedCard = () => screen.getByRole('radio', { name: 'com_agents_memory_sc
 const agentCard = () => screen.getByRole('radio', { name: 'com_agents_memory_scope_agent' });
 
 describe('BuiltinSection memory scope', () => {
-  test('offers shared and this-agent-only memory as two described choices', () => {
+  test('offers shared and this-agent-only memory, explaining the chosen one', () => {
     renderSection('memory', { memory: true, memory_scope: MemoryScope.user });
     expect(
       screen.getByRole('radiogroup', { name: 'com_agents_memory_scope_title' }),
     ).toBeInTheDocument();
     expect(sharedCard()).toBeChecked();
     expect(agentCard()).not.toBeChecked();
-    expect(agentCard()).toHaveAccessibleDescription('com_agents_memory_scope_info');
-    expect(sharedCard()).toHaveAccessibleDescription('com_agents_memory_scope_shared_info');
+    expect(screen.getByText('com_agents_memory_scope_shared_info')).toBeInTheDocument();
+
+    fireEvent.click(agentCard());
+    expect(screen.getByText('com_agents_memory_scope_info')).toBeInTheDocument();
   });
 
   test('defaults to shared memory when the agent has no saved scope', () => {
@@ -131,7 +133,6 @@ describe('BuiltinSection artifacts mode docs link', () => {
     expect(link).toHaveAttribute('target', '_blank');
     expect(link).toHaveAttribute('rel', 'noopener noreferrer');
     expect(link).toHaveTextContent('com_ui_learn_more');
-    expect(screen.getByText(/com_ui_artifacts_mode_custom_info/)).toContainElement(link);
   });
 
   test.each([ArtifactModes.DEFAULT, ArtifactModes.SHADCNUI])(

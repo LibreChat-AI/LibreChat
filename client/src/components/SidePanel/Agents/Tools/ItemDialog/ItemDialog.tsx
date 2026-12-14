@@ -54,7 +54,7 @@ export default function ItemDialog({ item, agentId, onClose, onRemove }: Props) 
             <ItemDialogHeader item={item} />
             <div
               className={cn(
-                'px-6 pt-2 pb-6',
+                'px-6 pt-1 pb-6',
                 isAction
                   ? 'flex min-h-0 flex-1 flex-col overflow-hidden'
                   : 'flex-1 overflow-y-auto',
@@ -64,10 +64,15 @@ export default function ItemDialog({ item, agentId, onClose, onRemove }: Props) 
                 <ItemDialogBody item={item} agentId={agentId} onClose={onClose} />
               </AgentPickerPortalContext.Provider>
             </div>
-            {onRemove != null && (
-              <div className="flex px-6 pb-5">
-                <Button type="button" variant="outline" onClick={onRemove}>
-                  {localize('com_ui_tools_remove')}
+            {!isAction && (
+              <div className="flex items-center gap-2 px-6 pb-6">
+                {onRemove != null && (
+                  <Button type="button" variant="outline" onClick={onRemove}>
+                    {localize('com_ui_tools_remove')}
+                  </Button>
+                )}
+                <Button type="button" className="ms-auto" onClick={onClose}>
+                  {localize('com_ui_done')}
                 </Button>
               </div>
             )}
