@@ -727,6 +727,38 @@ describe('marketplace install', () => {
     expect(list.body.items[0].installed).toBe(false);
   });
 
+  it('moves a pending install to the version a retry installs, before settling it', async () => {
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+    const first = await mongoose.models.Listing.findById(id).lean<{
+      latestVersionId: Types.ObjectId;
+    }>();
+    await tenantStorage.run({ tenantId: TENANT }, () =>
+      methods.beginInstall({
+        userId: VIEWER,
+        listingId: id,
+        versionId: first!.latestVersionId,
+        targetType: ResourceType.PROMPTGROUP,
+        idempotencyKey: 'k-retry',
+      }),
+    );
+    const newer = await nextVersion(id, { ...promptPayload, prompt: 'Newer {{text}}' });
+    const leaky = createPromptInstaller({ ...methods, grantPermission });
+    const registry = createInstallerRegistry([
+      { ...leaky, create: (context) => leaky.create({ ...context, held: () => false }) },
+    ]);
+
+    await request(app(registry))
+      .post(`/api/marketplace/listings/${id}/install`)
+      .send({ idempotencyKey: 'k-retry' });
+
+    const row = await mongoose.models.Install.findOne({ listingId: id }).lean<{
+      state: string;
+      versionId: Types.ObjectId;
+    }>();
+    expect(row?.state).toBe('pending');
+    expect(row?.versionId.toString()).toBe(newer._id.toString());
+  });
+
   it('retries a failed install onto a fresh target', async () => {
     filters = {
       prompts: {

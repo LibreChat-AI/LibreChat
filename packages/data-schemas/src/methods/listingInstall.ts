@@ -327,6 +327,34 @@ export function createListingInstallMethods(
         .lean<IInstall>();
       return (retried && toRecord(retried)) ?? (await getInstall(userId, listingId)) ?? existing;
     }
+    if (existing?.state === 'pending') {
+      /**
+       * A retry of a pending row settles the version it was given, so the durable record is
+       * brought to that version and map, and a repair of an interruption rebuilds the same copy.
+       * Only while the row is still pending, so a concurrent settle is not overwritten.
+       */
+      const current = existing.dependencies ?? [];
+      const same =
+        existing.versionId === versionId.toString() &&
+        current.length === (dependencies?.length ?? 0) &&
+        (dependencies ?? []).every(
+          (dep) =>
+            current.find((held) => held.listingId === dep.listingId)?.versionId === dep.versionId,
+        );
+      if (same) {
+        return existing;
+      }
+      const updated = await Install()
+        .findOneAndUpdate(
+          { _id: existing._id, state: 'pending' },
+          dependencies
+            ? { $set: { versionId, dependencies } }
+            : { $set: { versionId }, $unset: { dependencies: '' } },
+          { new: true },
+        )
+        .lean<IInstall>();
+      return (updated && toRecord(updated)) ?? (await getInstall(userId, listingId)) ?? existing;
+    }
     if (existing) {
       return existing;
     }
